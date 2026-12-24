@@ -429,6 +429,7 @@ class TestGetWorkspace:
         data = resp.json()
         assert data["contract_summary"]["total_contracts"] == 4
         assert data["contract_summary"]["total_links"] == 1
+        assert data["contract_summary"]["links_between_repos"] == 1
         assert data["contract_summary"]["by_type"]["http"] == 3
 
     @pytest.mark.asyncio

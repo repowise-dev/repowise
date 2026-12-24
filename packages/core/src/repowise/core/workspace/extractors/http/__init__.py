@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from repowise.core.analysis.import_drift import import_resolver
+from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
+from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
 
 from ..base import ScanContext, select_files
 from ..dialect import ContractDialect, run_dialect, union_extensions
@@ -177,6 +179,10 @@ def _is_component(rel_path: str) -> bool:
     return os.path.splitext(rel_path)[1].lower() in JS_COMPONENTS
 
 
+def _count(stats: dict[str, int], key: str, found: int) -> None:
+    stats[key] = stats.get(key, 0) + found
+
+
 class HttpExtractor:
     """Extract HTTP route contracts from source files via registered dialects."""
 
@@ -219,6 +225,9 @@ class HttpExtractor:
         They are counted rather than dropped, so a recall figure built from
         these contracts states its own denominator.
 
+        :data:`..contracts.ROUTES_UNRESOLVED_STAT` counts the routes located in
+        serving code whose full path the source does not settle.
+
         *route_reads* and *call_reads* hold each file's routes and calls from
         an earlier read; a file whose answers still stand is not read again.
         """
@@ -242,8 +251,8 @@ class HttpExtractor:
         contracts: list[Contract] = []
         for rel_path, suffix, content in scanned:
             ctx = context(rel_path, suffix, content, mounts, repo_index)
-            from_parse, declared = (
-                ([], [])
+            from_parse, declared, unplaced = (
+                ([], [], 0)
                 if _is_component(rel_path)
                 else self._file_routes(ctx)
                 if route_reads is None
@@ -254,15 +263,17 @@ class HttpExtractor:
                 if call_reads is None
                 else call_reads.rows(ctx, world, self._file_calls)
             )
-            if stats is not None and unresolved:
-                stats["http_consumer_unresolved"] = (
-                    stats.get("http_consumer_unresolved", 0) + unresolved
-                )
+            if stats is not None:
+                if unresolved:
+                    _count(stats, "http_consumer_unresolved", unresolved)
+                if unplaced and path_origin(rel_path) not in NON_SERVING_ORIGINS:
+                    _count(stats, ROUTES_UNRESOLVED_STAT, unplaced)
             contracts += [*from_parse, *calls_from_parse, *declared, *called]
         return contracts
 
-    def _file_routes(self, ctx: ScanContext) -> tuple[list[Contract], list[Contract]]:
-        """One file's routes: ``(read from the index, read by the dialects)``."""
+    def _file_routes(self, ctx: ScanContext) -> tuple[list[Contract], list[Contract], int]:
+        """One file's routes: ``(read from the index, read by the dialects,
+        located but left out)``."""
         from ..from_index import extract_http_providers
 
         symbols = _described_symbols(ctx) if ctx.suffix in PYTHON else []
@@ -279,7 +290,8 @@ class HttpExtractor:
             if from_parse and dialect.name in _INDEX_BACKED_DIALECTS:
                 continue  # superseded by the index pass above
             declared.extend(run_dialect(dialect, ctx))
-        return from_parse, declared
+        # Before the client calls are read: they note their own on the same file.
+        return from_parse, declared, ctx.unresolved_calls
 
     def _file_calls(self, ctx: ScanContext) -> tuple[list[Contract], list[Contract], int]:
         """One file's client calls: ``(read from the index, read by the dialects,

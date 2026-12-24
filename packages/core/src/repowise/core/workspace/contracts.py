@@ -140,8 +140,9 @@ SERVICES_FP_KEY = "services_fp"
 # route decorators (#7366).
 # Version 21 keeps a ``.proto`` service whose options hold ``/*`` in a string,
 # reads a Go ``NewXClient(`` as gRPC only for an ``XService`` or in a file that
-# imports gRPC or a generated package, and names the queue of a two-argument Spring
-# ``convertAndSend``.
+# imports gRPC or a generated package, names the queue of a two-argument Spring
+# ``convertAndSend``, and refuses a topic named by a Spring ``#{...}`` expression or a
+# Functions ``%Setting%``.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
@@ -161,6 +162,9 @@ TOPIC_ROUTING_KEY_UNRESOLVED = "routing_key_unresolved"
 #: ``extraction_stats`` key: broker calls located whose destination name the
 #: file does not settle (an env var, a constant in another file), so no contract.
 TOPIC_NAMES_UNRESOLVED_STAT = "topic_names_unresolved"
+#: ``extraction_stats`` key: routes located whose full path the source does not
+#: settle (an app prefix read from the environment), so left out, not guessed.
+ROUTES_UNRESOLVED_STAT = "http_provider_unresolved"
 #: ``meta`` key of a consumer subscribed by pattern (``orders.*``); its value
 #: names the pattern syntax.
 TOPIC_PATTERN = "pattern"

@@ -75,6 +75,19 @@ _FILES = {
         'class Items(CrudView):\n    def delete(self):\n        return ""\n\n\n'
         'bp.add_url_rule("/things", view_func=Items.as_view("items"))\n'
     ),
+    # NestJS: the bootstrap's prefix and the controller's path are other files' constants,
+    # one of them behind a re-export.
+    "nest/src/main.ts": (
+        "import { NestFactory } from '@nestjs/core';\nimport { API_PREFIX } from './config';\n"
+        "const app = await NestFactory.create(AppModule);\napp.setGlobalPrefix(API_PREFIX);\n"
+    ),
+    "nest/src/config/index.ts": "export * from './prefix';\n",
+    "nest/src/config/prefix.ts": "export const API_PREFIX = 'nest';\n",
+    "nest/src/cats.controller.ts": (
+        "import { Controller, Get } from '@nestjs/common';\nimport { PATHS } from './paths';\n"
+        "@Controller(PATHS.cats)\nexport class Cats {\n  @Get()\n  all() {}\n}\n"
+    ),
+    "nest/src/paths.ts": "export const PATHS = { cats: 'cats' };\n",
     # Clients: a call on its own, one through another file's instance, and one
     # through another file's URL builder.
     "web/client.js": "fetch('/api/users');\n",
@@ -185,6 +198,7 @@ def test_kept_routes_give_the_contracts_a_fresh_read_gives(repo: Path) -> None:
         "http::GET::/shop/items",
         "http::GET::/things",
         "http::DELETE::/things",
+        "http::GET::/nest/cats",
     }
     _keep(repo)
     kept = _kept(repo)
@@ -242,6 +256,13 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
             "const express = require('express');\nconst shop = require('./shop');\n"
             "const app = express();\napp.use('/outlet', shop);\n",
         ),
+        # The constants a NestJS bootstrap and controller import.
+        _swap("nest/src/config/prefix.ts", "'nest'", "'v2'"),
+        _swap("nest/src/config/prefix.ts", "'nest'", "process.env.PREFIX"),
+        _swap("nest/src/config/index.ts", "./prefix", "./gone"),
+        _swap("nest/src/paths.ts", "'cats'", "'dogs'"),
+        _add("nest/src/config.ts", "export const API_PREFIX = 'nearer';\n"),
+        _drop("nest/src/paths.ts"),
         # The class the index places elsewhere gains a verb.
         _swap("flask_app/base.py", "    def get(self)", "    def post(self)"),
         # Files the extraction asked the disk about, there or not.
@@ -466,7 +487,9 @@ def test_a_question_that_cannot_be_asked_again_keeps_nothing(
 #: Modules that read the disk. Each must reach it through the ``repo_root`` of
 #: the context it was handed (or a root derived from it), and be covered by an
 #: edit above; a file ``apex_callouts`` finds by a glob is read each time.
-_DISK_READERS = {"apex_callouts", "fastapi", "flask_views", "go_register", "rails_routes"}
+_DISK_READERS = {
+    "apex_callouts", "fastapi", "flask_views", "go_register", "js_constants", "rails_routes",
+}  # fmt: skip
 _DISK_CALLS = {
     "exists", "glob", "is_dir", "is_file", "isdir", "isfile", "iter_glob", "iterdir",
     "listdir", "open", "read_bytes", "read_text", "rglob", "scandir", "stat",
@@ -607,6 +630,6 @@ def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.Monke
 
 
 def test_only_a_repo_that_reads_its_contracts_keeps_routes(repo: Path) -> None:
-    assert repo_routes._reads_for_contracts(repo, reuse=False) is None
-    (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: true\n", encoding="utf-8")
     assert repo_routes._reads_for_contracts(repo, reuse=False) is not None
+    (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: false\n", encoding="utf-8")
+    assert repo_routes._reads_for_contracts(repo, reuse=False) is None

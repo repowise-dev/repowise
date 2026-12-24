@@ -51,6 +51,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `contracts.py` | `run_contract_extraction`, `ContractStore`, reuse and fingerprints, `CONTRACTS_VERSION` |
 | `manifests.py`, `maven_dependencies.py`, `cross_repo.py` | Package dependencies by ecosystem, cross-repo co-change, the overlay |
 | `system_graph.py` | `build_system_graph`, `SystemGraph.adjacency()` |
+| `run_view/` | What runs and what it talks to: `build.py` makes the view, `access.py` decides when it opens first and what a reader of some repos sees |
 | `graph_evidence.py` | `measured` / `partial` / `insufficient` for one graph |
 | `network_probe.py` | Counts files that call out but yielded no consumer contract |
 | `diagnostics.py` | Per-repo counts, unmatched reasons, coverage |
@@ -71,9 +72,10 @@ index take part.
 | 2a. Co-change and packages | `cross_repo.py::run_cross_repo_analysis` | `cross_repo_edges.json` |
 | 2b. Contract extraction and matching (runs alongside 2a) | `contracts.py::run_contract_extraction` | `contracts.json` |
 | 3. System graph | `system_graph.py::run_system_graph_build` | `system_graph.json`, diagnostics embedded |
-| 4. Breaking changes | `breaking_change.py`, the new store against the one on disk before step 2b | `breaking_changes.json` |
-| 5. Conformance and cycles | `conformance.py`, `cycles.py` | `conformance.json` |
-| 6. Workspace store | `store.py::refresh_workspace_store` | `workspace.db` |
+| 4. Run view | `run_view/`, from step 2b's contracts and names and step 1's services | `run_view.json` |
+| 5. Breaking changes | `breaking_change.py`, the new store against the one on disk before step 2b | `breaking_changes.json` |
+| 6. Conformance and cycles | `conformance.py`, `cycles.py` | `conformance.json` |
+| 7. Workspace store | `store.py::refresh_workspace_store` | `workspace.db` |
 
 Architecture metrics, blast radius and test impact are computed on read.
 
@@ -114,7 +116,9 @@ and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP
 figure. A topic dialect that locates a call but cannot settle its name records it
-with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
+with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`. A route
+dialect does the same for a route whose served path it cannot settle: the route is
+left out, and the per-repo count is `http_routes_unresolved`.
 
 An OpenAPI operation that no code route declares (a controller implementing a
 generated `OwnersApi` interface carries no route annotations) names its
@@ -141,6 +145,8 @@ links are appended after it.
    consumer's host or base token is resolved, in order, through a
    `contracts.service_bases` entry, a repo alias (also the leading label of an
    internal DNS name such as `catalog.svc.cluster.local`), and the service-name map.
+   A host whose end the code sets at run time (`http://user${domain}`) is kept as
+   `meta['host_prefix']` and goes the same way, on that exact name only.
    The consumer's `meta` records `target_repo`, `target_via` (the source) and, for a
    map entry, `target_evidence` (the file). A public dotted host nothing maps is
    `external` and never linked. So is a call whose base token and path match a
@@ -170,7 +176,10 @@ links are appended after it.
    `base_resolved_pass`, `candidate_pass` (`unique_path`, `ambiguous_path`, `prefix_stripped`), `segment_pass` (`param_segment`) and `service_pass`; topic
    `binding_pass` (`binding_routed`); data `shared_table_pass` (`shared_table`) and
    `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
-   bare `table` provider when exactly one repo declares it).
+   bare `table` provider when exactly one repo declares it). In the exact pass and
+   both of these, `data.own_schema_first` keeps a repo that creates a table to its own.
+   Within a repo, `SchemaScripts` (`matching/schemas.py`) takes the exact and model
+   links to another database's schema script, and to a model on that database, away.
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic
    operational path (`/health`, `/metrics`, the root) links only to the consumer's
    resolved target repo, or with none to its own repo when its base or host does not
@@ -234,15 +243,17 @@ with named reasons. Each rule is one function in `_RULES`:
 | `too_few_services` | `insufficient` |
 | `no_cross_service_edges` | `insufficient` |
 | `build_edges_only` (every edge is a `package` edge) | `partial` |
+| `services_without_runtime_edge` (linked only by a `package` edge) | `partial` |
 | `isolated_services` | `partial` |
 | `repos_without_contracts` (read, yielded nothing) | `partial` |
+| `routes_left_out` (located, served path not settled) | `partial` |
 
 The state is the worst any reason implies; no reason is `measured`. What each output
 does with it:
 
 | Output | `insufficient` | `partial` |
 |--------|----------------|-----------|
-| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | Figures computed, reasons attached |
+| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | Figures computed, reasons attached. Every view prints `evidence.coverage` beside the score |
 | Conformance, `workspace check` | `cycles_determined: false`; "dependency cycles not determined", exit 0 | "no dependency cycles among the edges detected (partial evidence)" |
 | Blast radius | `evidence` attached | `evidence` attached |
 | MCP `get_architecture`, `get_blast_radius`, `get_conformance`, REST | Carry the same `evidence` block | Same |
@@ -266,6 +277,7 @@ Everything lives in `.repowise-workspace/`:
 | `contracts.json` | `contracts`, `contract_links`, `service_links`, `service_names`, `extraction_stats`, `repo_provenance` | `CONTRACTS_VERSION`; per repo `head`, `config_fp`, `services_fp`, `indexed`, `extracted_at`; the service-name map's `fingerprint` |
 | `cross_repo_edges.json` | Co-change pairs, package dependencies, repo summaries | File mtime against each repo's `state.json` |
 | `system_graph.json` | Nodes, edges, diagnostics, `repo_provenance` | `version` |
+| `run_view.json` | Programs, topics, stores, outside systems, and the edges between them, each with the file it was read from | `RUN_VIEW_VERSION`; a file of another version is not read |
 | `breaking_changes.json` | Provider breaks since the previous store | `generated_at` |
 | `conformance.json` | Violations, cycles, `evidence` | |
 | `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with, and the version of each format it wrote. Either one changed: the next update runs the analysis with no repo changed | `WorkspaceConfig.analysis_fingerprint()`, `update/phases.py::_analysis_stamp` |
@@ -479,7 +491,7 @@ A type counts as a message only when declared at the top level of a non-generic 
 - A Fastify, Koa or hapi plugin mounted at two different prefixes is left out. A Go group handed to a package-level register function (`articles.Register(v1.Group("/articles"))`) serves that function's routes under the group, at both prefixes when registered under two. A group from `g.Use(mw)` serves under `g`. Once indexed, a Go register function called only where another copy is imported (a duplicate router package nothing mounts) registers no routes.
 - An Express router handed to a module's exported function (`require('./routes/users')(api)`) serves that function's routes under the router's mount. A function handed routers at two prefixes keeps its in-function paths.
 - Laravel `routes/api.php` serves under `/api` unless `bootstrap/app.php` (`apiPrefix`) or a route provider says otherwise. `Route::resource` / `apiResource` expand into their routes.
-- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix.
+- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix. Each may be a constant of the file or one it imports by a relative path (`js_constants.py`). When one is not settled, such as a prefix read from the environment, the app's routes are left out and counted.
 - ASP.NET: a controller with no `[Route]` serves under its nearest base class's (in any file), and `[controller]`, `[action]` and `[area]` are replaced per action. Azure Functions `[HttpTrigger]` routes default to the function name when no `Route` is set.
 - Javalin: `app.get`, v7 `config.routes` and `ApiBuilder` paths. Feign `@FeignClient` with Spring MVC annotations reads its `name` as the host.
 - Client bases: an axios, ky, got or ofetch instance's `baseURL` / `prefixUrl`, also from another file. Angular `HttpClient` on any receiver typed or injected as `HttpClient`, with `environment.apiUrl` folded from `src/environments/` (an interceptor's base is not read). Node `request` with a URL or options object in a local, and a base from a required `module.exports = { ... }` module, a member that reads one environment variable taking the variable (`commonjs.py` states when it does not). C# `HttpClient` takes the `BaseAddress` its typed (`AddHttpClient<T>`), named (`CreateClient("name")`) or Refit (`AddRefitClient<T>`, `RestService.For<T>`) registration sets in the same repo, none when a type is registered twice with different bases. C# also reads URLs in locals and `const` / `readonly` fields, `new Uri(base, path)` and `CombineUri`, and wrapper methods whose body sends a string parameter. Apache HttpClient reads a base passed to a helper's constructor in another file.
@@ -527,8 +539,8 @@ HTTP coverage is calls resolved over calls located, plus one per file making a n
   counts a token inside a string literal, counts each file once whatever its call
   count, and a file whose calls were located but unresolved can be counted both
   there and as unresolved.
-- Evidence is read from the graph alone. `build_edges_only` treats every `package`
-  edge as a build reference.
+- Evidence is read from the graph alone. Every `package` edge counts as a build
+  reference.
 - A member's refresh digest does not read the working tree: an uncommitted edit the
   editor generator reads live shows at the next commit, index write or day.
 - An extraction setting edit re-extracts every repo.

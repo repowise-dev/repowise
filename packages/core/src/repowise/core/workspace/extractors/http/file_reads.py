@@ -63,6 +63,7 @@ ROUTE_SOURCES = (
     "ingestion/framework_routes_next_pages.py",
     "ingestion/commonjs_exports.py",
     "ingestion/languages",
+    "ingestion/parser/grammars.py",
     "ingestion/python_local_refs.py",
     "ingestion/resolvers/go.py",
     "ingestion/source_mask.py",

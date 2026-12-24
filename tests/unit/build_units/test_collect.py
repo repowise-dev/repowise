@@ -505,6 +505,93 @@ def test_gradle_root_project_and_quoted_configurations(tmp_path):
     assert _owners(index, "lib/src/main/kotlin/l/Lib.kt") == ["gradle::lib"]
 
 
+def _renamed_gradle(tmp_path, settings: str, *deps: str, extra: str = "") -> tuple[str, ...]:
+    """The deps stored for ``:app`` in a build of ``core``, ``rest`` and ``app``."""
+    script = "".join(f"    implementation project('{dep}')\n" for dep in deps)
+    index = _collect(tmp_path, {
+        "settings.gradle": f"include 'core', 'rest', 'app'{extra}\n{settings}\n",
+        "core/build.gradle": "",
+        "rest/build.gradle": "",
+        "acme-core/build.gradle": "",
+        "tools/gen/build.gradle": "",
+        "app/build.gradle": "dependencies {\n" + script + "}\n",
+    })
+    return _deps(index)["gradle::app"]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "rootProject.children.each {it.name=\"acme-${it.name}\"}",
+        "rootProject.name = 'acme'\n"
+        "rootProject.children.each { p -> p.name = \"${rootProject.name}-${p.name}\" }",
+        "rootProject.name = 'acme'\n"
+        "for (project in rootProject.children) {\n"
+        "  project.name = rootProject.name + \"-\" + project.name\n}",
+        "project(':core').name = 'acme-core'\nproject(':rest').name = \"acme-rest\"",
+        "rootProject.name = 'acme'\n"
+        "rootProject.children.each { it.name = \"$rootProject.name-$it.name\" }",
+    ],
+)
+def test_gradle_reads_a_reference_to_a_renamed_project(tmp_path, settings):
+    assert _renamed_gradle(tmp_path, settings, ":acme-core", ":acme-rest") == (
+        "gradle::core",
+        "gradle::rest",
+    )
+
+
+def test_gradle_reads_a_renamed_project_below_a_group(tmp_path):
+    settings = "for (tool in project(':tools').children) { tool.name = \"acme-${tool.name}\" }"
+    deps = _renamed_gradle(tmp_path, settings, ":tools:acme-gen", extra=", 'tools:gen'")
+    assert deps == ("gradle::tools:gen",)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "",
+        "// rootProject.children.each {it.name=\"acme-${it.name}\"}",
+        "rootProject.children.each {it.name = it.name + '_' + scalaVersion}",
+        "rootProject.children.each {it.name = \"${prefix}-${it.name}\"}",
+        "rootProject.children.each {it.name = dirOf(it).name}",
+        "rootProject.children.each {it.name = \"other-${it.name}\"}",
+        "project(':core').name = 'acme-core'.replace('core', 'x')",
+    ],
+)
+def test_gradle_leaves_a_reference_no_declared_name_explains(tmp_path, settings):
+    assert _renamed_gradle(tmp_path, settings, ":acme-core") == ()
+
+
+def test_gradle_leaves_a_new_name_two_projects_fit(tmp_path):
+    settings = (
+        "rootProject.children.each {it.name=\"acme-${it.name}\"}\n"
+        "project(':rest').name = 'acme-core'"
+    )
+    assert _renamed_gradle(tmp_path, settings, ":acme-core") == ()
+
+
+def test_gradle_tries_two_renaming_loops_one_after_the_other(tmp_path):
+    settings = (
+        "rootProject.children.each {it.name=\"acme-${it.name}\"}\n"
+        "rootProject.children.each {it.name=\"${it.name}-lib\"}"
+    )
+    assert _renamed_gradle(tmp_path, settings, ":acme-core-lib") == ("gradle::core",)
+    # With an ``acme-core`` beside ``core``, the name may be either's.
+    both = _renamed_gradle(tmp_path, settings, ":acme-core-lib", extra=", 'acme-core'")
+    assert both == ()
+
+
+def test_gradle_reads_two_projects_that_swap_names(tmp_path):
+    settings = "project(':core').name = 'rest'\nproject(':rest').name = 'old'"
+    assert _renamed_gradle(tmp_path, settings, ":rest") == ("gradle::core",)
+
+
+def test_gradle_included_path_wins_over_a_new_name(tmp_path):
+    settings = "rootProject.children.each {it.name=\"acme-${it.name}\"}"
+    deps = _renamed_gradle(tmp_path, settings, ":acme-core", ":core", extra=", 'acme-core'")
+    assert deps == ("gradle::acme-core", "gradle::core")
+
+
 def test_cargo_crate_outside_the_workspace_reads_its_path_deps(tmp_path):
     index = _collect(tmp_path, {
         "Cargo.toml": '[workspace]\nmembers = ["crates/globset"]\nexclude = ["fuzz"]\n',

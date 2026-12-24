@@ -89,6 +89,8 @@ describe("parseContractId", () => {
       qualifier: "@scope/pkg",
     });
     expect(parseContractId("data::users").label).toBe("users");
+    expect(parseContractId("grpc::shop.Cart/*").label).toBe("shop.Cart");
+    expect(parseContractId("grpc::shop.Cart/Get").label).toBe("shop.Cart/Get");
     expect(parseContractId("plain").label).toBe("plain");
   });
 });

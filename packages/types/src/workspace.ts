@@ -29,6 +29,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 
@@ -299,6 +301,8 @@ export interface SystemEdge {
   contract_refs?: string[] | null;
   /** Distinct refs the full edge keeps; set by the lean view in place of the list. */
   ref_count?: number;
+  /** The refs are gRPC services as a whole, not methods of one; set by the lean view. */
+  whole_services?: boolean;
   /** Strategy of the link that gave the edge its confidence; null on a co-change edge. */
   strategy?: LinkStrategyWire | null;
   /** The kind's family, set by core (an unknown kind is `history`). */
@@ -395,6 +399,8 @@ export interface ExtractionDiagnostics {
   /** Per repo, files using a messaging SDK and no topic contract; `null` before the count existed. */
   unrecognised_message_files?: Record<string, number> | null;
   unrecognised_message_file_count?: number | null;
+  /** Per repo, routes located whose full path the source does not settle, so left out. */
+  http_routes_unresolved?: Record<string, number>;
 }
 
 /** One reason a graph's evidence is short of measured. */
@@ -414,10 +420,13 @@ export interface GraphEvidenceReason {
 export interface GraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  /** What an architecture score rests on, in words. Shown wherever the score is. */
+  coverage?: string;
   /** The reasons as one sentence; empty when measured. */
   summary: string;
   reasons: GraphEvidenceReason[];
   services: number;
+  services_covered?: number;
   runtime_edges: number;
   build_edges: number;
   providers: number;

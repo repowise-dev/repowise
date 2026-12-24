@@ -22,6 +22,7 @@ from .paths import (
     consumer_meta,
     extract_path_from_url,
     flatten_interpolations,
+    host_prefix,
     is_opaque_url,
     is_unusable_consumer_path,
     names_a_target,
@@ -44,6 +45,8 @@ _VERB_TOKENS = frozenset(METHODS.split("|"))
 
 # Identifier tokens, splitting camelCase and acronym runs: ``apiJSONPost`` ->
 # ``api``, ``JSON``, ``Post``.
+# A base ending in ``/`` before a path starting with one; a URL inside the path keeps its ``://``.
+_DOUBLED_SLASH_RE = re.compile(r"(?<!:)/{2,}")
 _CAMEL_TOKEN_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
 
 
@@ -148,7 +151,8 @@ def build_consumer_contract(
     call to it is kept when its host, or a base placeholder one of
     *bound_bases* names, places it on a target (:func:`names_a_target`), so the
     matcher can resolve it. A root call with neither is still dropped, as the
-    path alone would match any service.
+    path alone would match any service. So is one with only the start of a host
+    (:func:`host_prefix`): whether that names a service is known when matching.
 
     A JS call at *offset* whose URL ends in the first parameter of the
     function holding it (`` baseFetch(`/api/v1${endpoint}`) `` inside
@@ -164,6 +168,7 @@ def build_consumer_contract(
     path, base_token = strip_leading_base_expr(path)
     if "${" in path:
         path = flatten_interpolations(path)
+    path = _DOUBLED_SLASH_RE.sub("/", path)
     if offset is not None and ctx.suffix in JS_TS:
         tail = trailing_glued_name(path)
         if tail and js_first_parameter_scope(ctx.content, tail, offset):
@@ -182,5 +187,5 @@ def build_consumer_contract(
         symbol_name=f"{client}:{method} {url}",
         origin=origin,
         line=line,
-        meta=consumer_meta(method, norm_path, client, base_token, host),
+        meta=consumer_meta(method, norm_path, client, base_token, host, host_prefix(url)),
     )

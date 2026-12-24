@@ -87,19 +87,23 @@ _cache_lock = threading.Lock()
 
 
 def load_repo_contracts(repo_path: Any) -> RepoContracts | None:
-    """The repo's contract links, or None without a store or without links.
+    """The repo's contract links, or None without a store, without links, or
+    where the repo keeps none (an earlier run can have left a store).
 
     Re-read when the file changes (an update rewrites it), else served from
     memory. Never raises.
     """
     if repo_path is None:
         return None
+    from repowise.core.workspace.config import in_repo_contracts_on
     from repowise.core.workspace.repo_contracts import repo_contracts_path
 
     path = repo_contracts_path(Path(repo_path))
     try:
         stat = path.stat()
     except OSError:
+        return None
+    if not in_repo_contracts_on(repo_path):
         return None
     stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     key = str(path)

@@ -334,6 +334,36 @@ def test_a_setting_with_a_public_default_stays_the_base(
     assert _tokens(_write(tmp_path, files)) == {("src/a.ts", path, token)}
 
 
+@pytest.mark.parametrize("call", ["${E}orders", "${E}/orders"])
+@pytest.mark.parametrize(
+    ("value", "path"),
+    [
+        ("process.env.API || 'https://api.example.com/v1/'", "/v1/orders"),
+        ("process.env.API || 'http://localhost:5000/'", "/orders"),
+        ("process.env.API || '/api/'", "/api/orders"),
+        ("'https://api.example.com/v1/'", "/v1/orders"),
+    ],
+)
+def test_a_base_ending_in_a_slash(tmp_path: Path, value: str, path: str, call: str) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": f"export const E = {value};\n",
+        "src/a.ts": f"import axios from 'axios';\nimport {{ E }} from './config';\naxios.get(`{call}`);\n",
+    }
+    assert {p for _, p, _ in _tokens(_write(tmp_path, files))} == {path}
+
+
+@pytest.mark.parametrize("value", ["'/'", "process.env.API || '/'"])
+def test_a_lone_slash_is_not_read_as_the_start_of_a_host(tmp_path: Path, value: str) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": f"export const E = {value};\n",
+        "src/a.ts": "import axios from 'axios';\nimport { E } from './config';\naxios.get(`${E}/orders`);\n",
+    }
+    found = HttpExtractor().extract(_write(tmp_path, files), "web")
+    assert [(c.meta["path"], c.meta.get("host")) for c in found] == [("/orders", None)]
+
+
 def _verbs(tmp_path: Path, wrapper: str, calls: str) -> list[str]:
     repo = _write(tmp_path, {"api.js": wrapper + calls})
     found = [c for c in HttpExtractor().extract(repo, "web") if c.meta.get("path") == "/orders"]
@@ -374,6 +404,7 @@ _SPREADS = "const request = (url, options) => fetch(url, %s);\n"
         ("{ ...(body && { [options.key]: 'POST' }) }", ", raw", []),
         ("{ ...(!options?.headers.has('X') && { headers }) }", ", raw", ["GET"]),
         ("{ ...(!isEmpty(Object.keys(options)) && { headers }) }", ", raw", ["GET"]),
+        ("{ ...(raw && { headers: { a: `Bearer ${raw}` } }) }", ", raw", ["GET"]),
         ("{ ...((raw || body) && { body: raw || body }) }", ", raw", ["GET"]),
         ("{ ...options }", ", { method: raw.method }", []),
         ("{ ...options }", ", { method: raw.method, ...rest }", []),
