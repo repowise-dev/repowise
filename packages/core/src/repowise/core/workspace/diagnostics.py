@@ -138,7 +138,7 @@ class UnmatchedConsumer:
 class UnmatchedCounts:
     """How many consumers matched no provider, the one count every surface shows.
 
-    A row is one contract id in one file. Calls to outside hosts are left out of
+    A row is one contract id in one file for one reason. Calls to outside hosts are left out of
     ``total``: nothing in the workspace was meant to serve them.
     """
 

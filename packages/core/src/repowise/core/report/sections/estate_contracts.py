@@ -222,7 +222,7 @@ def _dangling(graph: Any, store: Any) -> dict[str, Any]:
             )
         ),
         details=details,
-        method=_METHOD + "; one row per consumer file and contract id",
+        method=_METHOD + "; one row per consumer file, contract id and reason",
         basis="measured",
         data={"dangling": dangling, "external": counts.outside_hosts},
     )

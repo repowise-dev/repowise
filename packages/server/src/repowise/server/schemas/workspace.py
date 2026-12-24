@@ -479,7 +479,7 @@ class WorkspaceExtractionDiagnostics(BaseModel):
     repo_breakdown: list[WorkspaceRepoDiagnostics] = []
     unmatched_consumers: list[WorkspaceUnmatchedConsumer] = []
     unmatched_by_reason: dict[str, int] = {}
-    #: ``None`` on an artifact written before the count existed.
+    #: ``None`` when a system graph stored before the count existed is served as it is.
     unmatched_counts: WorkspaceUnmatchedCounts | None = None
     orphan_providers: list[WorkspaceOrphanProvider] = []
     #: Consumers served by their own repo + service, kept out of the unmatched list.
