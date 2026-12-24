@@ -134,6 +134,9 @@ left out, and the per-repo count is `http_routes_unresolved`.
 - A name in a Go route is a function of the file's package or of an imported one, or
   a method of the type its value has: a receiver's field, a parameter, a package
   variable, or a local a constructor returned.
+- A Go route given several handlers is served by the last one with gin, Hertz and fiber,
+  which run them in order, and by the first with echo, where middleware follows. In a
+  file importing none of them, or both kinds, it is not settled.
 - A handler that is a call in a Node or Go route (`adminOnly(hasID(a.List))`) is the one
   function or method among the names it is given, when each other name is settled as
   a constant (`auth.PermRead`). A Node call given more than one name is not

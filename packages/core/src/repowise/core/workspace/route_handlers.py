@@ -83,7 +83,7 @@ _GO_RECEIVER_RE = re.compile(r"^func \([^()]*\) ")
 #: A Node handler's parameters: a request and more, or the one context Koa and Hono pass.
 #: One that takes an error first answers only for a failed request.
 _NODE_REQUEST_RE = re.compile(
-    r"[^(]*?(?:\((?!\s*(?:_?err(?:or)?|e)\b)(?:[^(),]+,[^()]*|\s*(?:ctx|context|c)\b[^(),]*)\)"
+    r"(?:(?!=>)[^(])*?(?:\((?!\s*(?:_?err(?:or)?|e)\b)(?:[^(),]+,[^()]*|\s*(?:ctx|context|c)\b[^(),]*)\)"
     r"|\b(?:ctx|context|c)\s*=>)"
 )
 #: ``next()``, with no error, is Node middleware: what answers comes after it.

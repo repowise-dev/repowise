@@ -54,23 +54,36 @@ if TYPE_CHECKING:
     from ..base import ScanContext
 
 
-_LAST_ARGUMENT_RE = re.compile(r"\s*,?\s*\)")
+#: Which argument serves a route given several handlers, by the router the file imports.
+#: gin, Hertz and fiber run them in order, middleware first (``GET(path, handlers ...)``);
+#: echo takes its handler, then the middleware (``GET(path, h, m ...)``).
+_SERVING_ARGUMENT = {
+    "github.com/gin-gonic/gin": -1,
+    "github.com/cloudwego/hertz": -1,
+    "github.com/gofiber/fiber": -1,
+    "github.com/labstack/echo": 0,
+}
+_HANDLER_RE = re.compile(r"(?!(?:func|struct)\b)(?P<name>[A-Za-z_][\w.]*)\s*(?P<after>[({]|$)")
 
 
-def _handler(route: RouteMatch) -> str | None:
-    """A wrapped handler names the middleware, not the route's own function."""
-    return None if route.handler_call else route.handler
-
-
-def _wraps(ctx: ScanContext, route: RouteMatch) -> tuple[str, ...]:
-    """The names a wrapped handler is given: ``pm(hasID(a.ViewList), auth.PermList)``."""
-    if not route.handler_call or route.handler_offset is None:
-        return ()
+def _handler(ctx: ScanContext, route: RouteMatch) -> tuple[str | None, tuple[str, ...]]:
+    """The name of *route*'s handler, or the names a wrapper around it is given
+    (``pm(hasID(a.ViewList), auth.PermList)``)."""
     code = ctx._mask(strings=True) or ctx.content
+    handlers = [a for a in (call_arguments(code, route.paren_offset) or [])[1:] if a]
+    if len(handlers) > 1:
+        serving = {at for router, at in _SERVING_ARGUMENT.items() if router in ctx.content}
+        if len(serving) != 1:
+            return None, ()
+        written = handlers[serving.pop()]
+        m = _HANDLER_RE.match(written)
+        if m is None:
+            return None, ()  # written in the call
+        return (None, wrapped_names(written)) if m["after"] == "(" else (m["name"], ())
+    if not route.handler_call or route.handler_offset is None:
+        return route.handler, ()
     close = match_paren(code, code.index("(", route.handler_offset))
-    if close < 0 or not _LAST_ARGUMENT_RE.match(code, close + 1):
-        return ()  # `r.GET("/x", auth.Check(), a.List)`: middleware before the handler
-    return wrapped_names(code[route.handler_offset : close + 1])
+    return None, wrapped_names(code[route.handler_offset : close + 1]) if close > 0 else ()
 
 
 def _method(verb: str) -> str | None:
@@ -129,6 +142,7 @@ class GoDialect:
             path = route.path if route.path is not None else _expression_path(route, strings)
             if path is None:
                 continue
+            handler, wraps = _handler(ctx, route)
             # An empty path under a group is still that group's route, so the
             # emptiness rule is `build_provider_contract`'s, after stitching —
             # the same order ASP.NET's MapGroup uses.
@@ -139,8 +153,8 @@ class GoDialect:
                     path_raw=path_raw,
                     framework="go",
                     line=line_at(content, route.offset),
-                    handler=_handler(route),
-                    handler_wraps=_wraps(ctx, route),
+                    handler=handler,
+                    handler_wraps=wraps,
                 )
                 if c is not None:
                     out.append(c)

@@ -65,6 +65,7 @@ def test_the_names_a_wrapper_is_given(code: str, names: tuple[str, ...]) -> None
         ("graph(users.options)", None),
         ("wrap(users.show)", ("users.show", "users.js::show")),
         ("wrap(users.bare)", ("users.bare", "users.js::bare")),
+        ("wrap(users.ids)", None),
         # Called for a failed request only.
         ("route({ list }, users.fail)", None),
         ("express.static('public')", None),
@@ -81,6 +82,7 @@ def test_a_wrapped_node_handler(
         "export function connect() { return new Db(); }\n"
         "export function options(req) { return {}; }\n"
         "export const bare = async ctx => { ctx.body = 1; };\n"
+        "export const ids = rows => rows.map(c => c.id);\n"
         "export function fail(err, req, res, next) {}\n"
         "export async function show(ctx) { /* never calls next() */ }\n"
         "export function make() { return (req, res) => {}; }\nexport class Tour {}\n",
@@ -106,7 +108,7 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
         '\tr.GET("/one", a.page(pm(a.List, auth.Read, auth.Strict)))\n'
         '\tr.GET("/two", pm(a.List, auth.Check))\n\tr.GET("/three", a.Login())\n'
         '\tr.GET("/four", pm(a.Store()))\n\tr.GET("/five", serve("x", trim))\n'
-        '\tr.GET("/six", a.Login(), later)\n}\n',
+        '\tr.GET("/six", a.Login(), later)\n\tr.GET("/seven", a.Login(), a.List)\n}\n',
     }
     routes = _routes(tmp_path, files)
     # A constant is not the handler, so the other name is. Two functions settle nothing.
@@ -116,7 +118,8 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
         ["a.List", "auth.Check"],
     )
     assert routes["/three"].symbol_id == "a.go::App::Login"
-    # A store, a converter and middleware before the handler.
+    assert routes["/seven"].symbol_id == "a.go::App::List"
+    # A store, a converter and middleware before a handler this cannot find.
     assert {routes[p].symbol_id for p in ("/four", "/five", "/six")} == {None}
 
 
@@ -153,3 +156,34 @@ def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
         f'\tmux.Handle("/x", {handler})\n}}\n',
     }
     assert [r.symbol_id for r in _routes(tmp_path, files).values()] == [None]
+
+
+@pytest.mark.parametrize(
+    ("router", "verb", "arguments", "handler"),
+    [
+        ("gin-gonic/gin", "GET", "a.Require, a.List", "List"),
+        ("gin-gonic/gin", "GET", 'a.Require,\n\t\ta.Log("x, y"),\n\t\ta.List,\n\t', "List"),
+        ("gin-gonic/gin", "POST", "a.Require, wrap(a.List)", "List"),
+        ("gin-gonic/gin", "GET", "a.Require, func(c *gin.Context) {}", None),
+        ("cloudwego/hertz/pkg/route", "GET", "a.Require, a.List", "List"),
+        ("gofiber/fiber/v2", "Get", "a.Require, a.List", "List"),
+        # echo takes the handler first.
+        ("labstack/echo/v4", "GET", "a.List, a.Require", "List"),
+        ("labstack/echo/v4", "GET", "wrap(a.List), a.Require", "List"),
+        ("labstack/echo/v4", "GET", "a.List", "List"),
+        # Which order this router has is not known.
+        ("other/router", "GET", "a.Require, a.List", None),
+    ],
+)
+def test_a_go_route_given_several_handlers(
+    tmp_path: Path, router: str, verb: str, arguments: str, handler: str | None
+) -> None:
+    files = {
+        "go.mod": "module x\n",
+        "a.go": f'package main\n\nimport "github.com/{router}"\n\ntype App struct{{}}\n\n'
+        "func (a *App) Require(c *gin.Context) {}\n\nfunc (a *App) List(c *gin.Context) {}\n\n"
+        "func routes(a *App) {\n\tr := fiber.New()\n"
+        f'\tr.{verb}("/x", {arguments})\n}}\n',
+    }
+    found = _routes(tmp_path, files)["/x"].symbol_id
+    assert found == (handler and f"a.go::App::{handler}")
