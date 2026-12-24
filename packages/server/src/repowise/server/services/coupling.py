@@ -94,9 +94,10 @@ class CouplingModel:
             paths = {p for e in self.edges for p in (e.source, e.target)}
             # Any area that holds no more than half the coupled files will do,
             # so no minimum count of areas; the depth is relative to the root.
-            found = self._depths[root] = choose_depth(
-                paths, base=root, min_areas=1, small=0, max_depth=MAX_DEPTH
-            ) - area_depth(root)
+            found = self._depths[root] = (
+                choose_depth(paths, base=root, min_areas=1, small=0, max_depth=MAX_DEPTH)
+                - area_depth(root)
+            )
         return found
 
 
@@ -167,9 +168,7 @@ def _resolved(model: CouplingModel, scope: CouplingScope) -> CouplingScope:
     return scope if scope.depth > 0 else replace(scope, depth=model.depth_for(scope.root))
 
 
-def graph_payload(
-    model: CouplingModel, scope: CouplingScope, limit: int
-) -> tuple[CouplingGraph, int]:
+def graph_payload(model: CouplingModel, scope: CouplingScope, limit: int) -> tuple[CouplingGraph, int]:
     """The file-pair graph the scope keeps, capped, and the depth it was placed at."""
     scope = _resolved(model, scope)
     placed = place_edges(model.edges, scope, is_test=model.is_test)

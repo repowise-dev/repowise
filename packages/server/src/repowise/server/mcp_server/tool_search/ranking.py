@@ -62,7 +62,10 @@ async def _file_ranking_data(
 ) -> tuple[FileTestFlags, dict[str, str]]:
     """Share one batch of file flags between kind filtering and origin ranking."""
     paths = {p for item in output if (p := hit_file_path(item))}
-    flags = await file_test_flags(session, repo_id, paths)
+    try:
+        flags = await file_test_flags(session, repo_id, paths)
+    except Exception:  # ranking degrades to the path rules, the search still answers
+        flags = FileTestFlags()
     return flags, await file_origins(session, repo_id, paths, test_flags=flags)
 
 

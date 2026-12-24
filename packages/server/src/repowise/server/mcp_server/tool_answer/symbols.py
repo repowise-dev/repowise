@@ -124,9 +124,7 @@ def _extract_question_identifiers(question: str) -> set[str]:
 
 def _named_file_stems(question: str) -> set[str]:
     """Stems of the file names *question* writes (``call_resolver.py`` -> ``call_resolver``)."""
-    stems = [
-        os.path.splitext(t)[0] for t in _WORD_CHAIN_RE.findall(question) if _has_code_extension(t)
-    ]
+    stems = [os.path.splitext(t)[0] for t in _WORD_CHAIN_RE.findall(question) if _has_code_extension(t)]
     return {part for stem in stems for part in (stem, *stem.split("."))}
 
 
@@ -190,7 +188,9 @@ async def role_named_symbols(session, repo_id: str, question: str, known: set[st
     return named
 
 
-def union_defers_to_synthesis(question: str, question_ids: set[str], union_groups: dict) -> bool:
+def union_defers_to_synthesis(
+    question: str, question_ids: set[str], union_groups: dict
+) -> bool:
     """True when an answer-by-union should fall through to synthesis.
 
     A union answers a small set of parallel implementations, not a prose
@@ -249,7 +249,9 @@ def _value_entry(s: dict, path: str) -> dict | None:
     return entry
 
 
-def _extract_value_answer(hits: list[dict], question_ids: set[str], question: str) -> dict | None:
+def _extract_value_answer(
+    hits: list[dict], question_ids: set[str], question: str
+) -> dict | None:
     """Verbatim-assignment answer for value-shaped questions (the C1 fast path).
 
     A matched constant/variable's signature is the verbatim assignment from
@@ -264,9 +266,7 @@ def _extract_value_answer(hits: list[dict], question_ids: set[str], question: st
     spelled: dict | None = None
     for h in hits[:_ENRICH_TOP_N_HITS]:
         path = h.get("target_path")
-        if not path:
-            continue
-        for s in h.get("symbols") or []:
+        for s in (h.get("symbols") or []) if path else []:
             entry = _value_entry(s, path)
             if entry is None:
                 continue
@@ -567,10 +567,10 @@ class _TopicGuard:
         rows, complete, _unread = await self._scan(token)
         if scope:
             rows = [r for r in rows if in_scope(r["path"], scope)]
-        if rows:
-            written = await asyncio.to_thread(_writes_as_code, self.root, rows, token, self.flags)
-            if written:
-                return True
+        if rows and await asyncio.to_thread(
+            _writes_as_code, self.root, rows, token, self.flags
+        ):
+            return True
         return False if complete else None
 
     async def trusts(self, token: str, row) -> bool:
@@ -617,21 +617,13 @@ _TEST_NAME_RE = re.compile(r"^(?:test_|Test[A-Z])|[a-z0-9](?:Test|Tests|TestCase
 # out (``*ptr = x``; block comment bodies are masked), and ``#`` counts only
 # where it starts a comment: it is code in ``#define``, ``#[derive]``, ``#field``.
 _COMMENT_OR_DOC_START_RE = re.compile(r"""(?://|/\*|[rRbBuUfF]{0,2}(?:\"\"\"|'''))""")
-_HASH_COMMENT_SUFFIXES = frozenset(
-    {".py", ".pyi", ".rb", ".sh", ".bash", ".pl", ".r", ".ex", ".exs"}
-)
+_HASH_COMMENT_SUFFIXES = frozenset({".py", ".pyi", ".rb", ".sh", ".bash", ".pl", ".r", ".ex", ".exs"})
 # A quoted string on one line, for test lines (see _writes_as_code). Single
 # quotes only where they delimit strings: elsewhere they are chars or lifetimes.
 _DOUBLE_QUOTED_RE = re.compile(r""""(?:\\.|[^"\\])*"|`[^`]*`""")
 _SINGLE_QUOTED_RE = re.compile(r"""'(?:\\.|[^'\\])*'""")
 _SINGLE_QUOTE_STRING_SUFFIXES = _HASH_COMMENT_SUFFIXES | {
-    ".js",
-    ".jsx",
-    ".mjs",
-    ".cjs",
-    ".ts",
-    ".tsx",
-    ".php",
+    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".php"
 }
 
 
@@ -840,7 +832,8 @@ def _without_constructors(cands: list) -> list:
         c
         for c in cands
         if not (
-            (c.file_path, c.name) in classes and (c.parent_name or "").rsplit(".", 1)[-1] == c.name
+            (c.file_path, c.name) in classes
+            and (c.parent_name or "").rsplit(".", 1)[-1] == c.name
         )
     ]
 
@@ -1049,7 +1042,9 @@ def _file_page_hit(path: str, score: float) -> dict:
     }
 
 
-def _boost_or_insert_file_hit(hits: list[dict], by_path: dict, path: str, score: float) -> dict:
+def _boost_or_insert_file_hit(
+    hits: list[dict], by_path: dict, path: str, score: float
+) -> dict:
     """The hit for *path* raised to at least *score*, or a new one at the front.
 
     Shared by the symbol and concept anchors, which differ only in the flags
@@ -1114,8 +1109,8 @@ def build_homonym_union_bodies(
     more: list[dict] = []
     spent = 0
     defs: list[dict] = []
-    for group_name in sorted(union_groups):
-        for d in sorted(union_groups[group_name], key=lambda x: x.get("file_path") or ""):
+    for name in sorted(union_groups):
+        for d in sorted(union_groups[name], key=lambda x: (x.get("file_path") or "")):
             defs.append(d)
 
     for d in defs:

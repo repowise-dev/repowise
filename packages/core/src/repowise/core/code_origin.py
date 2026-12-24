@@ -443,13 +443,8 @@ _EXTRACTED_LICENSE_RE = re.compile(
 _LEADING_COMMENTS_RE = re.compile(r"\A(?:\s*(?:/\*.*?\*/|//[^\n]*))*\s*", re.DOTALL)
 
 
-def _leading_comments_end(text: str) -> int:
-    match = _LEADING_COMMENTS_RE.match(text)
-    return match.end() if match else 0
-
-
 def _is_bundler_output(header: str) -> bool:
-    code = header[_leading_comments_end(header) :]
+    code = header[_LEADING_COMMENTS_RE.match(header).end() :]
     lines = code.count("\n") + 1
     if len(code) >= _MINIFIED_MIN_HEAD and len(code) > _MINIFIED_MEAN_LINE * lines:
         return True
@@ -461,7 +456,7 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     if not name.lower().endswith(_SCRIPT_SUFFIXES):
         return False
     body = _SHEBANG_RE.sub("", header)
-    code_at = _leading_comments_end(body)
+    code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
         _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
@@ -1040,7 +1035,7 @@ def _preserved(header: str, comments: str) -> bool:
     prefix is stripped from *comments*, so the opener is read from the raw head."""
     opener = _PRESERVED_OPENER_RE.match(header.lstrip("\ufeff \t\r\n"))
     # ``@preserve`` keeps any comment, so it names a library only with a release.
-    return opener is not None and (opener.group(1) == "!" or bool(_RELEASE_RE.search(comments)))
+    return bool(opener) and (opener.group(1) == "!" or bool(_RELEASE_RE.search(comments)))
 
 
 def _has_banner(

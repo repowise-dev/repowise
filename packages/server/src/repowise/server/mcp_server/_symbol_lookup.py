@@ -55,7 +55,7 @@ def parse_symbol_id(symbol_id: str) -> tuple[str | None, str | None]:
     return (file_part or None, name_part or None)
 
 
-def name_variants(name: str | None) -> list[str]:
+def name_variants(name: str) -> list[str]:
     """Generate all separator variants of a qualified name segment.
 
     Given ``"App.update_template_context"`` we yield the same name with every
@@ -152,7 +152,7 @@ def _names_query(query: str, name: str | None, qualified_name: str | None) -> bo
     qualified = _dotted(qualified_name or "")
     for fold in (False, True):
         a = q.lower() if fold else q
-        candidates: tuple[str, ...] = (name or "", qualified)
+        candidates = (name or "", qualified)
         if fold:
             candidates = tuple(c.lower() for c in candidates)
         if a in candidates or (bool(qualified) and candidates[1].endswith("." + a)):
@@ -395,7 +395,9 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
                 WikiSymbol.name == bare_name(dotted),
                 or_(
                     WikiSymbol.qualified_name == dotted,
-                    WikiSymbol.qualified_name.like(f"%.{escape_like(dotted)}", escape=LIKE_ESCAPE),
+                    WikiSymbol.qualified_name.like(
+                        f"%.{escape_like(dotted)}", escape=LIKE_ESCAPE
+                    ),
                 ),
             )
         )
@@ -444,6 +446,7 @@ def _pathless_qualified_name(symbol_id: str) -> str | None:
         return None
     dotted = name_variants(base)[0] if base else ""
     return dotted if "." in dotted else None
+
 
 
 #: How many "did you mean" ids a missed target carries.
@@ -564,7 +567,9 @@ async def nearest_symbol_ids(
     for sid, name, qualified, _path in rows:
         key = ".".join(_dotted(qualified or name).split(".")[-depth:])
         by_key.setdefault(key, []).append(sid)
-    keys = difflib.get_close_matches(dotted, list(by_key), n=NEAREST_LIMIT, cutoff=_NEAREST_CUTOFF)
+    keys = difflib.get_close_matches(
+        dotted, list(by_key), n=NEAREST_LIMIT, cutoff=_NEAREST_CUTOFF
+    )
     return [sid for key in keys for sid in by_key[key]][:NEAREST_LIMIT]
 
 

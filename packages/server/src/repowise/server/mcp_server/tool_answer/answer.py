@@ -483,11 +483,11 @@ async def _run_retrieval_pipeline(
         def _in_scope(paths: list[str]) -> list[str]:
             return [p for p in paths if in_scope(p, scope)]
 
-        if traced_files := _in_scope(issue.traced):
-            hits = lead_with_files(hits, traced_files)
-        if named_files := _in_scope(issue.named):
-            hits = place_named_files(hits, named_files)
-        elif not traced_files:
+        if traced := _in_scope(issue.traced):
+            hits = lead_with_files(hits, traced)
+        if named := _in_scope(issue.named):
+            hits = place_named_files(hits, named)
+        elif not traced:
             # Words spelling a symbol name ("bus factor" -> ``_bus_factor``)
             # place its defining files the same way.
             with contextlib.suppress(Exception):
@@ -1342,7 +1342,7 @@ _get_answer_raw = get_answer
 _projected_get_answer = projected_answer(_get_answer_raw)
 
 
-@mcp.tool(  # type: ignore[no-redef]
+@mcp.tool(
     surface_order=10,
     artifact_type="answer",
     presentation="answer",

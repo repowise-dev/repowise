@@ -581,16 +581,12 @@ def _tests_to_run(
     selection = tests.selection
     if selection is None:
         # Nothing vouches for a subset, so the answer is every test.
-        return (
-            [],
-            "none",
-            {
-                "tests_run_all": True,
-                "tests_run_all_reasons": [tests.message, UNAVAILABLE_REASON],
-                "tests_status": tests.status,
-                "tests_status_reason": tests.message,
-            },
-        )
+        return [], "none", {
+            "tests_run_all": True,
+            "tests_run_all_reasons": [tests.message, UNAVAILABLE_REASON],
+            "tests_status": tests.status,
+            "tests_status_reason": tests.message,
+        }
     # In run order (``test_ranking``); the tests counted apart still run.
     population, *apart = split_apart(selection)
     counts = dict(zip(APART_FIELDS, apart, strict=True))
@@ -598,9 +594,9 @@ def _tests_to_run(
     # counted in ``tests_always_run_total``, but never takes a listed slot.
     counts[ALWAYS_RUN_FIELD] = [t for t in population if not of_the_change(selection, t)]
     population = [t for t in population if of_the_change(selection, t)]
-    for key, items in counts.items():
-        if items:
-            collector.add(f"directive.{key.removesuffix('_total')} ({len(items)})", items)
+    for key, tests in counts.items():
+        if tests:
+            collector.add(f"directive.{key.removesuffix('_total')} ({len(tests)})", tests)
     reasons = list(selection.reasons)
     # A subset holding most of the suite saves little; the ranked head still leads.
     # Its notes were never on the wire for a subset, so only this reason is.
@@ -707,7 +703,9 @@ def _build_pr_directive(
         # Tests to edit, not to run; a file can sit in both lists.
         "tests_to_update": all_tests_to_update,
         **(
-            recommendation_fields(all_recommendations, _TESTS_TO_RUN_LIMIT) if include_tests else {}
+            recommendation_fields(all_recommendations, _TESTS_TO_RUN_LIMIT)
+            if include_tests
+            else {}
         ),
         **coverage_fields(test_impact, coverage),
         "test_unknown_files": [],

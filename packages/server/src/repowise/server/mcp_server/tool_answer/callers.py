@@ -130,7 +130,7 @@ def is_impact_question(question: str, question_ids: set[str]) -> bool:
     if is_caller_question(question, question_ids) or _IMPACT_QUESTION.search(question):
         return True
     weak = _WEAK_IMPACT_QUESTION.search(question)
-    return weak is not None and bool(weak.group("pronoun") or _named_ids(question_ids))
+    return bool(weak) and bool(weak.group("pronoun") or _named_ids(question_ids))
 
 
 def _named_ids(question_ids: set[str]) -> list[str]:

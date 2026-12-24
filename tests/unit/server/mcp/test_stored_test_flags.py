@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
+from repowise.core.persistence import batches
 from repowise.core.persistence.models import (
     ExternalSystem,
     GitMetadata,
@@ -21,6 +22,7 @@ from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server import (
     _answer_pipeline,
     _edit_sites,
+    _entry_trace,
     _flow_path,
     _line_hits,
     _symbol_facts,
@@ -29,10 +31,17 @@ from repowise.server.mcp_server import (
     tool_search_symbols,
 )
 from repowise.server.mcp_server._prose_symbols import search_symbols_by_terms
-from repowise.server.mcp_server.tool_answer import answer, symbols, value_lines
+from repowise.server.mcp_server.tool_answer import (
+    answer,
+    concept_names,
+    origin,
+    pointers,
+    symbols,
+    value_lines,
+)
 from repowise.server.mcp_server.tool_flows import _entry_node
 from repowise.server.mcp_server.tool_risk.directives import ChangeTests, _tests_to_update
-from repowise.server.mcp_server.tool_search import tool
+from repowise.server.mcp_server.tool_search import ranking, tool
 from repowise.server.mcp_server.tool_search.concept_lift import definition_lifts
 from repowise.server.mcp_server.tool_search_symbols import search_symbols_single
 from repowise.server.mcp_server.tool_why.loading import _defining_files
@@ -93,6 +102,22 @@ async def test_one_batch_preserves_false_support_and_missing(indexed, session, m
     assert flags.is_test(_MISSING) and flags.is_test_material(_MISSING)
     assert not flags.is_test("core/worker.py")
     execute.assert_awaited_once()
+
+
+async def test_a_long_path_list_is_read_in_pieces(indexed, session, monkeypatch):
+    monkeypatch.setattr(batches, "_IN_CLAUSE_CHUNK", 3)
+    execute = AsyncMock(wraps=session.execute)
+    monkeypatch.setattr(session, "execute", execute)
+    paths = [*(f"src/absent{i}.py" for i in range(5)), *_FILES]
+    assert await file_test_flags(session, indexed.id, paths) == _FILES
+    assert execute.await_count == 3
+
+
+async def test_search_ranking_survives_a_failed_flag_lookup(session, monkeypatch):
+    monkeypatch.setattr(ranking, "file_test_flags", AsyncMock(side_effect=RuntimeError("locked")))
+    flags, _origins = await ranking._file_ranking_data(session, "repo", [{"target_path": _TEST}])
+    assert flags == {}
+    assert flags.is_test_material("tests/test_x.py")
 
 
 async def test_search_keeps_production_score_without_health_metrics(indexed, session, monkeypatch):
@@ -314,3 +339,31 @@ async def test_caller_fact_without_health_uses_file_flag(indexed, session, path,
     await session.flush()
     fact = await _symbol_facts._caller_fact(session, indexed.id, f"{_TARGET}::choose_subset")
     assert fact == f"1 resolved caller{suffix}"
+
+
+async def test_answer_lookups_keep_the_production_definition(indexed, session):
+    """Each lookup that keeps only shipped code reads the file's flag, not its name."""
+    assert await _entry_trace.symbols_named(session, indexed.id, "run_cases") == [
+        f"{_CALLER}::run_cases"
+    ]
+    for edge in await session.scalars(select(GraphEdge)):
+        edge.resolution_origin, edge.confidence = "import_scoped", 0.9
+    await session.flush()
+    into = await _entry_trace.call_path(
+        session, indexed.id, f"{_TARGET}::choose_subset", upstream=True
+    )
+    assert len(into) == 1 and _CALLER in into[0]
+    assert await concept_names.concept_defining_files(
+        session, indexed.id, "how does run cases work"
+    ) == [_CALLER]
+
+    ask = SimpleNamespace(repo_id=indexed.id, exclude_spec=None)
+    subject = await origin._behaviour_subject(session, ask, "when did it run cases", [], None)
+    assert subject == ("run_cases", [_CALLER], "symbol")
+
+    rows, flags = await pointers._named_rows(indexed, {"run_cases"})
+    named = [(None, "run_cases", "run_cases()", True)]
+    anchors = pointers.anchor_names(
+        named, rows, set(), set(), lambda _p: None, lambda _r: (1, 2), flags
+    )
+    assert anchors == {"run_cases()": f"{_CALLER}:1-2"}

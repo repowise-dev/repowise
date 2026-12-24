@@ -518,7 +518,6 @@ async def _lead_with_pr_directive(
     paths = touched or changed_files
     unknown = await _unknown_paths(ctx, paths)
     known = [p for p in paths if p not in unknown]
-    assert evidence.pr_blast_radius is not None
     _build_pr_directive(
         response,
         evidence.pr_blast_radius,
@@ -618,7 +617,7 @@ async def get_risk(
     )
     if routes is not None and changed_files:
         routes = settle_missing(routes, set(changed_files))
-    if routes is not None and needs_routing(routes):
+    if needs_routing(routes):
         alias = single_repo(routes)
         if alias is None:
             return {**one_repo_refusal("get_risk", routes), "_meta": _build_meta()}

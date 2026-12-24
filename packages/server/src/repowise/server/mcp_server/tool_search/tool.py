@@ -117,12 +117,12 @@ def _clamp_limit(limit: int | str, ignored: list[dict[str, Any]]) -> int:
     A numeric string counts as its number. One that spells no number takes
     :data:`DEFAULT_LIMIT` and is reported in *ignored*.
     """
-    value, unread = numeric_argument(limit, DEFAULT_LIMIT)
+    limit, unread = numeric_argument(limit, DEFAULT_LIMIT)
     if unread is not None:
         ignored.append({"argument": "limit", "values": [unread], "default": DEFAULT_LIMIT})
-    if value <= MAX_LIMIT:
-        return value
-    ignored.append({"argument": "limit", "values": [value], "clamped_to": MAX_LIMIT})
+    if limit <= MAX_LIMIT:
+        return limit
+    ignored.append({"argument": "limit", "values": [limit], "clamped_to": MAX_LIMIT})
     return MAX_LIMIT
 
 

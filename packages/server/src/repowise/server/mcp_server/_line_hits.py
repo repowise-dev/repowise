@@ -107,12 +107,7 @@ OVER_LINES = f"over {MAX_LINES} lines"
 _KIND_ORDER = {"definition": 0, "import": 1, "call": 2, "reference": 3, "string": 4, "match": 5}
 # Under the short mixed-query cap, call sites say more than imports.
 _MIXED_KIND_ORDER = {
-    "definition": 0,
-    "call": 1,
-    "import": 2,
-    "reference": 3,
-    "string": 3,
-    "match": 3,
+    "definition": 0, "call": 1, "import": 2, "reference": 3, "string": 3, "match": 3
 }
 _QUOTED = re.compile(r"""^(["'`])(.+)\1$""")
 # One token: a name, a dotted name, a flag or hyphenated name
@@ -610,24 +605,8 @@ _TYPED_HEAD = re.compile(
     r"(?P<names>[A-Za-z_]\w*)\s*(?=[(=;,\[])"
 )
 _C_TYPE_WORDS = frozenset(
-    {
-        "void",
-        "int",
-        "char",
-        "long",
-        "short",
-        "float",
-        "double",
-        "bool",
-        "boolean",
-        "byte",
-        "signed",
-        "unsigned",
-        "auto",
-        "var",
-        "string",
-        "size_t",
-    }
+    {"void", "int", "char", "long", "short", "float", "double", "bool", "boolean", "byte",
+     "signed", "unsigned", "auto", "var", "string", "size_t"}
 )
 
 
@@ -708,9 +687,7 @@ def _unindexed_branch_reason(unindexed: list[str]) -> str:
     return f"full scan: {noun} {shown}{suffix} {verb} no required literal"
 
 
-def _scan_listed_regex(
-    root: Path, pattern: re.Pattern[str]
-) -> tuple[list[dict[str, Any]], list[str]]:
+def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[str, Any]], list[str]]:
     """Lines matching a regex query in every listed file, declarations first.
 
     git grep narrows the files to those holding the pattern's required text
@@ -772,7 +749,7 @@ def production_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _hit_kinds(
-    rel: str, found: list[tuple[int, str]], definition: Callable[[str], bool | re.Match[str] | None]
+    rel: str, found: list[tuple[int, str]], definition: Callable[[str], bool]
 ) -> list[tuple[int, str, str]]:
     """``(line number, line, kind)`` per hit in *rel*.
 
@@ -790,7 +767,7 @@ def _line_row(rel: str, n: int, line: str, kind: str) -> dict[str, Any]:
 def _with_tails(
     rows: list[dict[str, Any]],
     tails: list[tuple[str, list[tuple[int, str]]]],
-    definition: Callable[[str], bool | re.Match[str] | None],
+    definition: Callable[[str], bool],
     capped: int,
 ) -> tuple[list[dict[str, Any]], int]:
     """``(rows, files still cut)``: *rows* with each cut file's remaining lines
@@ -868,7 +845,7 @@ def _scan(
     root: Path,
     files: list[str],
     pattern: re.Pattern[str],
-    definition: Callable[[str], bool | re.Match[str] | None],
+    definition: Callable[[str], bool],
     raw: bytes | tuple[bytes, ...] | None,
     *,
     per_line: bool = False,
@@ -911,7 +888,7 @@ class _ScanRun:
         self,
         root: Path,
         pattern: re.Pattern[str],
-        definition: Callable[[str], bool | re.Match[str] | None],
+        definition: Callable[[str], bool],
         raw: bytes | tuple[bytes, ...] | None,
         per_line: bool = False,
     ) -> None:
@@ -1063,16 +1040,12 @@ class _ScanRun:
         return rows, reasons
 
 
-async def _exact_symbols(
-    session, repo_id: str, query: str, candidates: list[str]
-) -> list[GraphNode]:
+async def _exact_symbols(session, repo_id: str, query: str, candidates: list[str]) -> list[GraphNode]:
     """Graph symbols the query names exactly: by id, by name, or by dotted qualified name."""
     plain = {c for c in candidates if "." not in c}
     dotted = {_qual_norm(c) for c in candidates if "." in c}
     if canonical := _canonical_symbol_query(query):
-        clause = GraphNode.node_id.in_(
-            symbol_id_variants(make_symbol_id(canonical[0], canonical[1]))
-        )
+        clause = GraphNode.node_id.in_(symbol_id_variants(make_symbol_id(canonical[0], canonical[1])))
     else:
         clause = GraphNode.name.in_(plain | {d.rsplit(".", 1)[-1] for d in dotted})
     stmt = select(GraphNode).where(
@@ -1134,9 +1107,7 @@ async def _name_enclosing(rows: list[dict[str, Any]], ctx: Any) -> None:
     is in: *ctx*'s for untagged rows, each tagged row's ``repo`` otherwise."""
     ranges: dict[Any, dict[str, Any]] = {}
     for alias in dict.fromkeys(r.get("repo") for r in rows):
-        paths = {
-            r["path"] for r in rows if r.get("repo") == alias and r.get("kind") != "definition"
-        }
+        paths = {r["path"] for r in rows if r.get("repo") == alias and r.get("kind") != "definition"}
         if not paths:
             continue
         try:
@@ -1163,7 +1134,9 @@ async def _attach(
     if mode != "path" and (shape := query_pattern(query)):
         return await _attach_pattern(response, query, shape, repo, fed)
     literal = _literal(query)
-    if mode == "path" and (response.get("results") or literal is None or "/" not in literal[0]):
+    if mode == "path" and (
+        response.get("results") or literal is None or "/" not in literal[0]
+    ):
         return None
     candidates = _identifier_candidates(query, mode, names)
     if literal and not (literal[1] and _NAME_TOKEN.fullmatch(literal[0])):
@@ -1272,13 +1245,10 @@ def _drop_pages_beside_definitions(response: dict, *, every_page: bool) -> None:
     if not isinstance(results, list):
         return
     kept = [
-        r
-        for r in results
+        r for r in results
         if not (
             isinstance(r, dict)
-            and (
-                r.get("type") == "page" if every_page else r.get("relation") == NOT_THE_NAMED_SYMBOL
-            )
+            and (r.get("type") == "page" if every_page else r.get("relation") == NOT_THE_NAMED_SYMBOL)
         )
     ]
     if len(kept) < len(results):
@@ -1405,9 +1375,7 @@ def _without_tests_beside_shipped(
             group = kept
         out.append(group)
     if cut:
-        reasons.append(
-            f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them"
-        )
+        reasons.append(f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them")
     return out
 
 
@@ -1491,9 +1459,7 @@ async def _repo_line_rows(
     spec = _get_exclude_spec(ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
-        found = (
-            await _exact_symbols(session, repository.id, query, candidates) if candidates else []
-        )
+        found = await _exact_symbols(session, repository.id, query, candidates) if candidates else []
         nodes = [n for n in found if not is_excluded(n.file_path, spec)]
         if serves_no_source():
             # Where a checkout would have lines to read, say where they are.
@@ -1743,7 +1709,7 @@ def _lines_after_budget(result: dict[str, Any]) -> None:
     if "lines_total" not in result and not dropped:
         return
     result["complete"] = False
-    reasons = result["reasons"] if isinstance(result.get("reasons"), list) else []
+    reasons = result.get("reasons") if isinstance(result.get("reasons"), list) else []
     result["reasons"] = [*reasons, "lines cut to fit the response budget"]
 
 

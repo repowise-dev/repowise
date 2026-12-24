@@ -190,8 +190,8 @@ def _covered_positions(
     if len(stems) < _NAME_COVER_MIN_WORDS:
         return Counter()
     hits: Counter[int] = Counter()
-    for word in stems:
-        hits.update(postings.get(word, ()))
+    for stem in stems:
+        hits.update(postings.get(stem, ()))
     return Counter(
         {
             i: n

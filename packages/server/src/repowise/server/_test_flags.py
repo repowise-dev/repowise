@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.persistence.batches import rows_in
 from repowise.core.persistence.models import GraphNode
 from repowise.core.test_paths import is_test_path, is_test_related_path, is_test_support_path
 
@@ -32,16 +33,12 @@ class FileTestFlags(dict[str, bool]):
 async def file_test_flags(
     session: AsyncSession, repo_id: str, paths: Iterable[str] | None = None
 ) -> FileTestFlags:
-    """Fetch one batch, or the whole file projection for repository-wide scans."""
+    """The flags of *paths*, or of every indexed file for repository-wide scans."""
     stmt = select(GraphNode.node_id, GraphNode.is_test).where(
         GraphNode.repository_id == repo_id, GraphNode.node_type == "file"
     )
     if paths is None:
         stmt = stmt.where(~GraphNode.node_id.startswith("external:"))
-    else:
-        wanted = {p for p in paths if p}
-        if not wanted:
-            return FileTestFlags()
-        stmt = stmt.where(GraphNode.node_id.in_(wanted))
-    rows = await session.execute(stmt)
-    return FileTestFlags((path, flag) for path, flag in rows.all())
+    wanted = None if paths is None else (p for p in paths if p)
+    rows = await rows_in(session, stmt, GraphNode.node_id, wanted)
+    return FileTestFlags((path, flag) for path, flag in rows)

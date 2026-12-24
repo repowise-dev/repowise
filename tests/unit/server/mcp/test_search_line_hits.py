@@ -219,12 +219,7 @@ async def test_a_name_with_no_symbol_but_live_lines_is_not_reported_missing(tree
 
 
 def test_fuzzy_results_beside_literal_lines_keep_a_short_label():
-    out = {
-        "results": [{"name": "connect_pool"}],
-        "exact_match": False,
-        "note": "x",
-        "grep_hint": "y",
-    }
+    out = {"results": [{"name": "connect_pool"}], "exact_match": False, "note": "x", "grep_hint": "y"}
 
     _line_hits._reconcile_symbol_miss(out, literal_scan=True)
 
@@ -361,10 +356,7 @@ async def test_too_many_exact_symbols_list_the_definitions(tree, session):
     assert {r["kind"] for r in out["lines"]} == {"definition"}
     assert not in_results & in_lines
     assert in_results | in_lines == {
-        ("pkg/catalog.py", 4),
-        ("pkg/m0.py", 1),
-        ("pkg/m1.py", 1),
-        ("pkg/m2.py", 1),
+        ("pkg/catalog.py", 4), ("pkg/m0.py", 1), ("pkg/m1.py", 1), ("pkg/m2.py", 1)
     }
     assert out["complete"] is False
     assert out["reasons"][0].startswith("4 symbols share this name: definitions only")
@@ -430,7 +422,9 @@ def test_paths_that_leave_the_root_are_refused(tmp_path):
 
 
 def test_definition_patterns():
-    rows, reasons = _line_hits.scan_literal(_line_hits.Path(__file__).parent, [], "x", True)
+    rows, reasons = _line_hits.scan_literal(
+        _line_hits.Path(__file__).parent, [], "x", True
+    )
     assert rows == [] and reasons == []
     word = _line_hits._definition_re("MAX_SIZE", True)
     assert word.search("MAX_SIZE = 3")
@@ -477,9 +471,7 @@ async def test_mock_heavy_python_test_collapses_into_recoverable_counts(tree, se
         + "".join(f"mock.patch('pkg.catalog.backend_of', side_effect={i})\n" for i in range(20)),
         encoding="utf-8",
     )
-    _importer(
-        session, setup_mcp, "tests/test_widget.py", "pkg/catalog.py", '["backend_of"]', "python"
-    )
+    _importer(session, setup_mcp, "tests/test_widget.py", "pkg/catalog.py", '["backend_of"]', "python")
     await session.commit()
 
     out = await search_codebase("backend_of", mode="symbol")
@@ -505,9 +497,7 @@ async def test_a_small_reference_set_is_served_whole(tree, session, setup_mcp):
     (tree / "tests" / "test_widget.py").write_text(
         "from pkg.catalog import backend_of\n" + "mock(backend_of)\n" * 6, encoding="utf-8"
     )
-    _importer(
-        session, setup_mcp, "tests/test_widget.py", "pkg/catalog.py", '["backend_of"]', "python"
-    )
+    _importer(session, setup_mcp, "tests/test_widget.py", "pkg/catalog.py", '["backend_of"]', "python")
     await session.commit()
 
     out = await search_codebase("backend_of", mode="symbol")
@@ -522,8 +512,7 @@ async def test_a_small_reference_set_is_served_whole(tree, session, setup_mcp):
 async def test_mock_heavy_typescript_test_sorts_after_the_real_user(tree, session, setup_mcp):
     files = {
         "web/a.ts": "export function pick(x: number): number { return x }\n",
-        "web/a.test.ts": "import { pick } from './a'\n"
-        + "vi.mocked(pick).mockReturnValue(1)\n" * 30,
+        "web/a.test.ts": "import { pick } from './a'\n" + "vi.mocked(pick).mockReturnValue(1)\n" * 30,
         "web/b.ts": "import { pick } from './a'\nexport const run = () => [pick]\n",
     }
     for rel, text in files.items():
@@ -597,11 +586,7 @@ def test_literal_rows_are_not_collapsed():
 
 async def _mocking_tests(tree, session, rid, target, name, ext, language, n=8):
     """*n* test files that each import *name* and mock it six times."""
-    head = (
-        f"from pkg.catalog import {name}\n"
-        if ext == "py"
-        else f"import {{ {name} }} from '../web/a'\n"
-    )
+    head = f"from pkg.catalog import {name}\n" if ext == "py" else f"import {{ {name} }} from '../web/a'\n"
     for i in range(n):
         rel = f"tests/test_user{i}.{ext}" if ext == "py" else f"tests/user{i}.test.{ext}"
         (tree / "tests").mkdir(exist_ok=True)
@@ -639,9 +624,7 @@ def _assert_mixed_bound(out, hidden, n_files):
 
 
 @pytest.mark.asyncio
-async def test_mixed_python_query_bounds_lines_and_omitted_files(
-    tree, session, setup_mcp, monkeypatch
-):
+async def test_mixed_python_query_bounds_lines_and_omitted_files(tree, session, setup_mcp, monkeypatch):
     await _mocking_tests(tree, session, setup_mcp, "pkg/catalog.py", "backend_of", "py", "python")
     hidden = _recording_collector(monkeypatch)
 
@@ -877,7 +860,9 @@ def test_a_non_ascii_needle_in_a_longer_word_is_not_a_word_match(scan_repo):
 
 
 def test_non_ascii_needle_in_a_non_utf8_file_needs_the_python_scan(scan_repo):
-    (scan_repo / "docs" / "guide.md").write_bytes("Dernière mise à jour\n".encode("latin-1"))
+    (scan_repo / "docs" / "guide.md").write_bytes(
+        "Dernière mise à jour\n".encode("latin-1")
+    )
     needle = "Dernière mise à jour"
 
     # The latin-1 bytes are grepped too, so the file is narrowed onto, and the
@@ -964,7 +949,7 @@ async def test_flag_suffix_and_keyword_literals_return_their_lines(tree):
 @pytest.mark.asyncio
 async def test_a_quoted_token_is_the_string_in_any_quote_style(tree):
     (tree / "app" / "kinds.py").write_text(
-        "RECEIVERS = {\"cls\", 'self'}\n"
+        'RECEIVERS = {"cls", \'self\'}\n'
         "def make(cls):\n"
         "    return cls\n"
         "LABEL = 'cls'\n"
@@ -1072,12 +1057,7 @@ def test_oversized_text_is_streamed_for_its_lines(tmp_path, monkeypatch):
     assert (tmp_path / "Big.swift").stat().st_size > _edit_sites._MAX_FILE_BYTES
     rows, reasons = _line_hits.scan_literal(tmp_path, ["Big.swift"], "section1234", True)
     assert rows == [
-        {
-            "path": "Big.swift",
-            "line": 150_001,
-            "kind": "definition",
-            "text": 'let banner = "section1234"',
-        }
+        {"path": "Big.swift", "line": 150_001, "kind": "definition", "text": 'let banner = "section1234"'}
     ]
     assert reasons == []
 
@@ -1243,11 +1223,7 @@ def test_a_regex_scan_counts_lines_at_newlines_only(tmp_path):
         # C, Java and Kotlin heads: the declared name, never the type or a call.
         ("static int parse_args(int argc, char **argv) {", r"parse_args\(", "definition"),
         ("char *strdup_safe(const char *s);", r"strdup_safe", "definition"),
-        (
-            "    public static List<String> loadAll(Path p) throws IOException {",
-            r"loadAll\(",
-            "definition",
-        ),
+        ("    public static List<String> loadAll(Path p) throws IOException {", r"loadAll\(", "definition"),
         ("    public static List<String> loadAll(Path p) {", r"List<", "match"),
         ("    private final Map<String, Foo> cache = new HashMap<>();", r"\bcache\b", "definition"),
         ("    private final Map<String, Foo> cache = new HashMap<>();", r"HashMap", "match"),
@@ -1303,7 +1279,6 @@ def test_a_regex_hit_is_a_definition_only_where_its_line_declares_it(line, query
     hits = _line_hits._hit_kinds("src/a.rs", [(1, line)], _line_hits._declares(re.compile(query)))
 
     assert hits == [(1, line, kind)]
-
 
 def test_pages_beside_definition_lines_are_dropped():
     from repowise.server.mcp_server._query_shape import NOT_THE_NAMED_SYMBOL
@@ -1390,9 +1365,7 @@ async def test_a_cut_naming_where_the_rest_are_gets_no_hint(tree, session, setup
         + "".join(f"mock.patch('pkg.catalog.backend_of', side_effect={i})\n" for i in range(20)),
         encoding="utf-8",
     )
-    _importer(
-        session, setup_mcp, "tests/test_widget.py", "pkg/catalog.py", '["backend_of"]', "python"
-    )
+    _importer(session, setup_mcp, "tests/test_widget.py", "pkg/catalog.py", '["backend_of"]', "python")
     await session.commit()
 
     out = await search_codebase("backend_of", mode="symbol")
@@ -1414,14 +1387,7 @@ async def test_a_cut_to_the_line_cap_gets_no_hint(tree, monkeypatch):
 
 @pytest.mark.parametrize(
     ("name", "ok"),
-    [
-        ("backend_of", True),
-        ("$el", True),
-        ("été", True),
-        ("_x1", True),
-        ("1x", False),
-        ("a b", False),
-    ],
+    [("backend_of", True), ("$el", True), ("été", True), ("_x1", True), ("1x", False), ("a b", False)],
 )
 def test_the_hint_takes_a_name_any_letter_opens(name, ok):
     assert bool(_line_hits._IDENTIFIER.fullmatch(name)) is ok
@@ -1503,9 +1469,7 @@ def test_regex_alternation_narrows_per_branch_and_finishes_complete(tmp_path, mo
     (tmp_path / "pkg" / "version.py").write_text(
         'err = "server is at 0.63 but this CLI is 0.64"\n', encoding="utf-8"
     )
-    (tmp_path / "pkg" / "cleanup.py").write_text(
-        "def orphaned_rows():\n    return []\n", encoding="utf-8"
-    )
+    (tmp_path / "pkg" / "cleanup.py").write_text("def orphaned_rows():\n    return []\n", encoding="utf-8")
 
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "init", "-q"], check=True)

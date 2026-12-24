@@ -496,8 +496,8 @@ async def expand_via_flow_path(
     paths.sort(key=lambda p: (len(p), p))
     path_nodes: list[str] = []
     seen_nodes: set[str] = set()
-    for route in paths:
-        for node in (route[0], route[-1]):
+    for path in paths:
+        for node in (path[0], path[-1]):
             if node not in seen_nodes and not _is_plumbing(node, flags):
                 seen_nodes.add(node)
                 path_nodes.append(node)

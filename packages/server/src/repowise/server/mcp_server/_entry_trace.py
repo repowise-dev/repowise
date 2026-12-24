@@ -30,7 +30,9 @@ from repowise.core.analysis.execution_graph import (
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.models import GraphEdge, GraphNode, Page
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._answer_pipeline import is_subsystem_query
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import edge_is_excluded, is_excluded, node_is_excluded
 from repowise.server.mcp_server._page_paths import FILE_ROW_TYPES
 from repowise.server.mcp_server._query_terms import content_terms
@@ -153,6 +155,7 @@ async def _calls(
     """
     if not nodes:
         return {}
+    flags = await graph_file_tests(session, repo_id)
     keyed = GraphEdge.target_node_id if upstream else GraphEdge.source_node_id
     res = await session.execute(
         select(
@@ -174,7 +177,10 @@ async def _calls(
             continue
         if upstream:
             src, tgt = tgt, src
-        if not tgt or tgt == src or is_excluded_execution_path(file_of_symbol(tgt)):
+        if not tgt or tgt == src:
+            continue
+        path = file_of_symbol(tgt)
+        if is_excluded_execution_path(path, is_test=flags.get(path)):
             continue
         if not is_walkable_execution_edge(etype, origin, conf):
             continue
@@ -451,16 +457,23 @@ def _picked(
 
 
 def _shipped_steps(
-    calls: list[tuple[int, str]], starts: dict[str, int], seen: set[str], exclude_spec: Any
+    calls: list[tuple[int, str]],
+    starts: dict[str, int],
+    seen: set[str],
+    exclude_spec: Any,
+    flags: FileTestFlags,
 ) -> list[tuple[int, str]]:
     """The calls into indexed, shipped code (``code_origin``) not yet in the path."""
     from repowise.core.code_origin import path_origin
+
+    def ships(path: str) -> bool:
+        return path_origin(path, is_test=flags.get(path)) == "production"
 
     return [
         (line, t)
         for line, t in calls
         if t in starts and t not in seen
-        and path_origin(file_of_symbol(t)) == "production"
+        and ships(file_of_symbol(t))
         and not is_excluded(file_of_symbol(t), exclude_spec)
     ]
 
@@ -478,6 +491,7 @@ async def call_path(
     """
     if node_is_excluded(root, exclude_spec):
         return []
+    flags = await graph_file_tests(session, repo_id)
     words = _question_words(question) if question else {}
     rows: list[str] = []
     seen = {root}
@@ -489,7 +503,7 @@ async def call_path(
         fanout = await _fanout(session, repo_id, list(starts), exclude_spec)
         walked: list[str] = []
         for src in frontier:
-            steps = _shipped_steps(calls.get(src, []), starts, seen, exclude_spec)
+            steps = _shipped_steps(calls.get(src, []), starts, seen, exclude_spec, flags)
             line_of = {t: line for line, t in steps}
             for target in _picked(steps, fanout, words):
                 seen.add(target)
@@ -556,6 +570,7 @@ async def symbols_named(session: Any, repo_id: str, name: str) -> list[str]:
     from every homonym at once, so it is not told which one the question means."""
     from repowise.core.code_origin import path_origin
 
+    flags = await graph_file_tests(session, repo_id)
     leaf = name.rsplit(".", 1)[-1]
     res = await session.execute(
         select(GraphNode.node_id).where(
@@ -568,7 +583,11 @@ async def symbols_named(session: Any, repo_id: str, name: str) -> list[str]:
     if "." in name:
         owned = [n for n in found if n.endswith("::" + name.replace(".", "::"))]
         found = owned or found
-    shipped = [n for n in found if path_origin(file_of_symbol(n)) == "production"]
+    shipped = [
+        n
+        for n in found
+        if path_origin(path := file_of_symbol(n), is_test=flags.get(path)) == "production"
+    ]
     return shipped or found
 
 
@@ -606,8 +625,11 @@ async def _route_level(
         return None
     defined = await _symbol_starts(session, repo_id, list(found))
     seen = set(mine)
+    flags = await graph_file_tests(session, repo_id)
     walkable = {
-        t for src in front for _line, t in _shipped_steps(calls.get(src, []), defined, seen, exclude_spec)
+        t
+        for src in front
+        for _line, t in _shipped_steps(calls.get(src, []), defined, seen, exclude_spec, flags)
     }
     new: dict[str, None] = {}
     steps = [(src, line, t) for src in sorted(front) for line, t in calls.get(src, [])]

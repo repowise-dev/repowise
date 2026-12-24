@@ -283,53 +283,11 @@ async def indexed_names(contexts: list, query: str) -> set[str]:
 # Names so common, or so generic, that a definition of one says nothing about
 # the question.
 _COMMON_NAMES = frozenset(
-    {
-        "__init__",
-        "__call__",
-        "__main__",
-        "main",
-        "init",
-        "test",
-        "setup",
-        "close",
-        "start",
-        "stop",
-        "handle",
-        "call",
-        "name",
-        "value",
-        "data",
-        "self",
-        "index",
-        "create",
-        "update",
-        "delete",
-        "load",
-        "save",
-        "read",
-        "write",
-        "open",
-        "parse",
-        "build",
-        "execute",
-        "process",
-        "invoke",
-        "config",
-        "result",
-        "error",
-        "client",
-        "model",
-        "utils",
-        "types",
-        "base",
-        "manager",
-        "handler",
-        "options",
-        "settings",
-        "context",
-        "request",
-        "response",
-    }
+    {"__init__", "__call__", "__main__", "main", "init", "test", "setup", "close", "start", "stop",
+     "handle", "call", "name", "value", "data", "self", "index", "create", "update", "delete",
+     "load", "save", "read", "write", "open", "parse", "build", "execute", "process", "invoke",
+     "config", "result", "error", "client", "model", "utils", "types", "base", "manager",
+     "handler", "options", "settings", "context", "request", "response"}
 )
 _MAX_NAMED_LOOKUPS = 5
 # An identifier defined in more files than this names none of them.
@@ -420,9 +378,7 @@ async def issue_files(ctx: Any, text: str, names: set[str] | None = None) -> Iss
         if frames:
             traced = await _traced_files(session, repository.id, frames)
         if idents:
-            named = [
-                p for p in await _defining_files(session, repository.id, idents) if p not in traced
-            ]
+            named = [p for p in await _defining_files(session, repository.id, idents) if p not in traced]
     spec = _get_exclude_spec(ctx.path)
     return IssueFiles(
         [p for p in traced if searched(p) and not is_excluded(p, spec)],
@@ -703,7 +659,8 @@ async def _search_one_path(ctx: Any, query: str, limit: int) -> list[dict]:
         rows += [
             (None, None, path, None)
             for path in pageless
-            if path not in paged and (path in word_hits or any(q in path.lower() for q in qnorms))
+            if path not in paged
+            and (path in word_hits or any(q in path.lower() for q in qnorms))
         ]
 
     spec = _get_exclude_spec(ctx.path)

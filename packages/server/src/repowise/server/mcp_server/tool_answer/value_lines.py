@@ -37,23 +37,8 @@ from repowise.server.mcp_server.tool_answer.symbols import _anchor_chosen_symbol
 # Words a code name carries when it holds a tunable number.
 _VALUE_WORDS = frozenset(
     {
-        "timeout",
-        "limit",
-        "max",
-        "min",
-        "cap",
-        "threshold",
-        "ttl",
-        "retries",
-        "retry",
-        "concurrency",
-        "interval",
-        "delay",
-        "budget",
-        "floor",
-        "depth",
-        "port",
-        "workers",
+        "timeout", "limit", "max", "min", "cap", "threshold", "ttl", "retries", "retry",
+        "concurrency", "interval", "delay", "budget", "floor", "depth", "port", "workers",
     }
 )
 # Question words that say a value is wanted, never which one.
@@ -169,8 +154,7 @@ def _asked_value(question: str) -> tuple[list[str], list[str]]:
     if not words or not _is_value_question(question) or _salient_numbers(question):
         return [], []
     nouns = [
-        t
-        for t in content_terms(question, max_terms=32)
+        t for t in content_terms(question, max_terms=32)
         if t not in _VALUE_WORDS and t not in _SHAPE_WORDS and "_" not in t
     ]
     return (words, nouns) if nouns else ([], [])
