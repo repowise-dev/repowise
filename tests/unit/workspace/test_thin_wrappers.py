@@ -486,6 +486,7 @@ _NAMED = (
     "const apiPost = (url, config, options) => fetch(`/v1${url}`, withAuth(config, options));\n"
 )
 _MERGES = "const %s = (url, config, options) => fetch(`/v1${url}`, withAuth(config, options));\n"
+_NESTS = "const %s = (url, config, options) => fetch(`/v1${url}`, build({ ...config.init, ...options }));\n"
 _WAITS = (
     "const %s = (url, config, options) => {\n  wait(config.timeout);\n"
     "  return fetch(`/v1${url}`, withAuth(options));\n};\n"
@@ -522,6 +523,7 @@ _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\
         (_MERGES, "request", ", init, { method: 'PUT' }", ["PUT"]),
         ("const %s = (o) => request('/orders', defaults, { method: 'PUT', ...o });\n" + _MERGES % "request", "send", "", ["PUT"]),
         ("const %s = (config, o) => request('/orders', config, { method: 'PUT', ...o });\n" + _MERGES % "request", "send", "", ["PUT"]),
+        (_NESTS, "request", ", { init: { method: 'POST' } }", []),
         (_WAITS, "request", ", cfg", ["GET"]),
         (_WAITS, "request", ", cfg, { headers }", ["GET"]),
         (_WAITS, "request", ", cfg, init", ["POST"]),

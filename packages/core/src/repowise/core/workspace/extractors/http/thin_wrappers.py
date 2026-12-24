@@ -909,8 +909,8 @@ def _options_among(params: list[str], body: str) -> list[str]:
     """Those of *params* that may carry a method: an options name the *body* hands on whole."""
     named = [p for p in params if _OPTIONS_NAME_RE.match(p)]
     rest = _URL_TEXT_RE.sub("", body)  # `${qs(params)}` is the query
-    # `config.timeout` is a field of its own.
-    field = r"(?![\w$])(?!\??\.(?!method\b)\w)"
+    # `config.timeout` is a field of its own, `config.init` may hold the method.
+    field = r"(?![\w$])(?!\??\.(?!method\b|\w*(?i:options|init|config)\b)\w)"
     handed = [p for p in named if re.search(rf"(?<![\w$]){re.escape(p)}{field}", rest)] or named
     # `params` beside a real `options` is the query too.
     return [p for p in handed if p not in ("params", "o")] or handed

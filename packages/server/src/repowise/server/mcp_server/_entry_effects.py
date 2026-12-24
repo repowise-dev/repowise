@@ -17,6 +17,7 @@ from repowise.core.ingestion.external_systems.io_kind import classify_io_kind
 from repowise.core.persistence.crud.external_call_sites import external_call_sites_complete
 from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
 from repowise.core.workspace.config import in_repo_contracts_on
+from repowise.core.workspace.contract_places import rows_by_function
 from repowise.core.workspace.contracts import INDEXED_KEY, read_contract_store
 from repowise.core.workspace.effects import EntryEffects, ReachedEffect, entry_effects
 from repowise.core.workspace.repo_contracts import repo_contracts_path
@@ -79,7 +80,7 @@ async def _stored_contracts(ctx: Any) -> tuple[ContractsFor, str | None]:
     if not any(stamp.get(INDEXED_KEY) for stamp in provenance.values()):
         return _nothing, _UNBOUND
     by_symbol: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in rows:
+    for row in (row for stored in rows for row in rows_by_function(stored)):
         if row.get("symbol_id"):
             by_symbol[row["symbol_id"]].append(row)
     return (lambda symbol_id: by_symbol.get(symbol_id, [])), None

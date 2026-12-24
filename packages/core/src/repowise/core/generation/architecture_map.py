@@ -15,7 +15,9 @@ store. Structure alone picks them, so the same index always draws the same map:
   server; an entry point, an HTTP call to another box, or nothing depending on
   it makes it a way in; everything else is engine. A package only ways in
   import is a library of theirs: folded into its one consumer, or into one
-  shared box. A library larger than its one consumer keeps its own box, so a
+  shared box. Shared libraries that call the server get a box of their own,
+  so the others never look like the caller. A library larger than its one
+  consumer keeps its own box, so a
   small tool that imports the main app never draws the app under its name.
 * Actors come from the entry points: one person for every human way in (a
   terminal, an app, a web page the framework routes to), and one box per
@@ -190,13 +192,15 @@ def build_system_map(
     tiers = _tiers(units, kinds, graph, route_files)
     labels: dict[str, str] = {}
     if not opened:
-        units, shared = _fold_libraries(units, kinds, tiers, graph)
+        before = units
+        units, shared, clients = _fold_libraries(units, kinds, tiers, graph)
         if shared:
             labels[shared] = "Shared libraries"
+        if clients and len(units[clients]) > len(before[clients]):
+            labels[clients] = "Shared clients"
         graph = _graph(units, edges, store_of, links)
         tiers = _tiers(units, kinds, graph, route_files)
-        if shared:
-            tiers[shared] = "shared"
+        tiers.update({box: "shared" for box in (shared, clients) if box})
     anchored = set(kinds) | {u for pair in graph.runtime for u in pair}
     # The repository-root catch-all of a multi-package repo holds leftovers
     # (scripts, loose tooling), not a part of the system.
@@ -376,12 +380,15 @@ def _tiers(units, kinds, graph: _Graph, route_files: Collection[str]) -> dict[st
     return tiers
 
 
-def _fold_libraries(units, kinds, tiers, graph: _Graph) -> tuple[dict[str, list[str]], str]:
+def _fold_libraries(
+    units, kinds, tiers, graph: _Graph
+) -> tuple[dict[str, list[str]], str, str]:
     """Fold packages only the ways in import into them.
 
     A library with one consuming way in joins that box, unless it is the
-    larger of the two; libraries shared by several join one shared box.
-    Returns the new units and the shared box key.
+    larger of the two; libraries shared by several join one shared box, those
+    of them that make HTTP calls a second one. Returns the new units and the
+    keys of the two boxes, ``""`` for none.
     """
     surfaces = {u for u, t in tiers.items() if t == "surface" and u in kinds}
     surfaces |= {u for u, t in tiers.items() if t == "surface" and u not in graph.has_in}
@@ -437,7 +444,7 @@ def _fold_libraries(units, kinds, tiers, graph: _Graph) -> tuple[dict[str, list[
         settle()
     # Folding every part behind the ways in would leave a map with no engine.
     if not libs or not set(tiers) - libs - surfaces:
-        return units, ""
+        return units, "", ""
 
     merged = {u: list(members) for u, members in units.items()}
     shared = [u for u in sorted(libs) if len(roots(u)) != 1]
@@ -445,13 +452,20 @@ def _fold_libraries(units, kinds, tiers, graph: _Graph) -> tuple[dict[str, list[
         if u not in shared:
             (owner,) = roots(u)
             merged[owner] += merged.pop(u)
-    if not shared:
-        return merged, ""
-    key = max(shared, key=lambda u: (len(units[u]), u))
-    for u in shared:
-        if u != key:
-            merged[key] += merged.pop(u)
-    return merged, key
+    callers = {c for c, _ in graph.runtime}
+
+    def join(group: list[str]) -> str:
+        key = max(group, key=lambda u: (len(units[u]), u), default="")
+        for u in group:
+            if u != key:
+                merged[key] += merged.pop(u)
+        return key
+
+    return (
+        merged,
+        join([u for u in shared if u not in callers]),
+        join([u for u in shared if u in callers]),
+    )
 
 
 def _actors(kinds: Mapping[str, set[str]], unreached: set[str]):
