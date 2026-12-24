@@ -8,6 +8,8 @@ import base64
 import contextlib
 import json
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -110,6 +112,11 @@ def test_a_fenced_reply_is_read_and_an_unusable_one_refused():
         assert wb.read_reply(bad, built, wb.WorkspaceText()) is None
     half = wb.read_reply('{"overview": "A shop.", "changed": null}', built, wb.WorkspaceText())
     assert half == wb.WorkspaceText("A shop.", None)
+    # So is work that rests on nothing the material listed.
+    for work in (_item("web/pr-1", "api/pr-99"), {"title": "No changes"}, "words"):
+        got = wb.read_reply(_reply(work), built, wb.WorkspaceText())
+        assert got == wb.WorkspaceText("A shop.", None)
+    assert wb.read_reply(_reply(_item("web/pr-1")), built, wb.WorkspaceText()).changed == []
     # Nothing spanning repositories is an answer, not a failure.
     assert wb.read_reply(_reply(), built, wb.WorkspaceText()).changed == []
 
@@ -142,6 +149,14 @@ async def test_a_stored_build_writes_the_same_text():
 def test_the_overview_outlives_changes_and_not_a_new_link():
     first, later = _built(), _built(web=(1, 2))
     assert first.overview_key == later.overview_key and first.key != later.key
+    titled = [
+        wb.build_briefing(
+            [wb.RepoChanges(a, "", [_change(1, title=t)]) for a in ("web", "api")],
+            [LINK], WINDOW,
+        )
+        for t in ("Pay by card", "Pay by bank transfer")
+    ]  # fmt: skip
+    assert titled[0].key != titled[1].key  # a corrected title is another text
     linked = _built(links=(LINK, wb.RepoLink("api", "web", "event", 1)))
     assert linked.overview_key != first.overview_key
     # An update that only rewords a purpose or counts a link again pays for nothing.
@@ -211,7 +226,7 @@ def test_a_cursor_reads_back_and_anything_else_is_refused():
     assert wb.format_cursor({}) is None
     deep = base64.urlsafe_b64encode(b"[" * 5000).decode()
     early = wb.format_cursor({"web": f"0001-01-01T00:00:00+05:00~{'a' * 40}"})
-    for bad in ("x", "é", "bnVsbA", "WzFd", "eyJ3ZWIiOiJ4In0", "eyJ3ZWIiOjF9", deep, early):
+    for bad in ("x", "e30", "é", "bnVsbA", "WzFd", "eyJ3ZWIiOiJ4In0", "eyJ3ZWIiOjF9", deep, early):
         with pytest.raises(ValueError):
             wb.parse_cursor(bad)
 
@@ -575,6 +590,75 @@ async def test_text_the_file_does_not_take_is_served_and_written_later(ws, monke
     assert sum('"overview"' in s for s in provider.systems) == 1
 
 
+async def test_unwritten_text_is_written_after_the_wait_without_another_call(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
+    path.mkdir()
+    await ws.read()
+    path.rmdir()
+    await ws.read()
+    assert not path.exists()  # not tried on every poll
+    local._RUNS.failures.clear()  # as after the wait
+    await ws.read()
+    await asyncio.gather(*local._RUNS.tasks.values())
+    assert "A shop." in path.read_text(encoding="utf-8") and not local._UNWRITTEN
+    assert len(provider.systems) == 1
+
+
+async def test_a_file_that_never_reads_is_a_failure_and_not_tried_on_every_poll(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    calls = 0
+
+    def refused(*_args):
+        nonlocal calls
+        calls += 1
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(local, "_kept", refused)
+    assert (await ws.read(wait=0.0))["prose_status"] == "writing"
+    await asyncio.gather(*local._RUNS.tasks.values(), return_exceptions=True)
+    for _ in range(3):
+        assert (await ws.read(wait=0.0))["prose_status"] == "failed"
+    assert calls == 5 and provider.systems == []  # one a request, and the one task's
+
+
+async def test_a_cancelled_read_closes_every_index_it_opened(ws, monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from repowise.core.workspace import registry
+
+    opened, closed, slow = [], [], asyncio.Event()
+    real_open, real_dispose, real_window = (
+        registry.open_repo_db, AsyncEngine.dispose, local.resolve_window
+    )  # fmt: skip
+
+    async def opening(root, **kw):
+        engine, sessions = await real_open(root, **kw)
+        opened.append(engine)
+        return engine, sessions
+
+    async def window(*args):
+        if len(opened) == 2 and not slow.is_set():
+            slow.set()
+            await asyncio.Event().wait()  # one member never finishes opening
+        return await real_window(*args)
+
+    async def dispose(self, *args, **kw):
+        closed.append(self)
+        await real_dispose(self, *args, **kw)
+
+    monkeypatch.setattr(registry, "open_repo_db", opening)
+    monkeypatch.setattr(local, "resolve_window", window)
+    monkeypatch.setattr(AsyncEngine, "dispose", dispose)
+    reader = asyncio.create_task(ws.read(prose=False))
+    await slow.wait()
+    await asyncio.sleep(0.3)  # the other member has opened by now
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert len(opened) == 2 and {id(e) for e in closed} == {id(e) for e in opened}
+
+
 async def test_a_file_that_cannot_be_read_for_a_moment_loses_and_costs_nothing(ws, monkeypatch):
     provider = _use(monkeypatch, _reply())
     await ws.read()
@@ -627,6 +711,35 @@ async def test_many_since_windows_leave_the_standing_text_in_place(ws, monkeypat
             ws.root, replace(built, key=f"k{n}", facts=facts), wb.WorkspaceText("A shop.", [])
         )
     assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
+
+
+async def test_a_half_surrogate_in_the_file_is_served_clean(ws, monkeypatch):
+    _use(monkeypatch, _reply())
+    await ws.read()
+    path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
+    path.write_text(path.read_text("utf-8").replace("A shop.", "A \\ud800 shop."), "utf-8")
+    assert (await ws.read())["overview"] == "A ? shop."
+
+
+def test_two_event_loops_at_once_each_pay_at_most_once_and_the_text_stays(ws, monkeypatch):
+    """The turn is per loop: the documented limit is one repeated call, never a lost answer."""
+    provider = _use(monkeypatch, _reply(_item("web/pr-1", "api/pr-1")))
+    year = {"since": NOW - timedelta(days=500)}
+    together = threading.Barrier(2)
+
+    def reader() -> dict:
+        together.wait(timeout=30)
+        return asyncio.run(ws.read("since", **year))
+
+    with ThreadPoolExecutor(2) as pool:
+        got = [f.result(timeout=60) for f in [pool.submit(reader) for _ in range(2)]]
+    assert [g["prose_status"] for g in got] == ["ready"] * 2
+    paid = len(provider.systems)
+    assert 1 <= paid <= 2
+    assert asyncio.run(ws.read("since", **year))["prose_status"] == "ready"
+    texts = local._with(local._load(ws.root), local._UNWRITTEN.get(ws.root.resolve(), {}))
+    assert len(texts["overviews"]) == len(texts["since"]) == 1
+    assert len(provider.systems) == paid
 
 
 def test_two_windows_at_once_work_in_a_second_event_loop(ws, monkeypatch):

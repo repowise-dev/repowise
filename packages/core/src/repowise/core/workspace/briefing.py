@@ -243,7 +243,9 @@ def build_briefing(
     # Every change, since the material is capped, and the ones it lists, since
     # the kept text may cite only those.
     changes = sorted(
-        f"{r.alias}/{c.id}@{c.head_sha} {c.headline or ''}" for r in repos for c in r.changes
+        f"{r.alias}/{c.id}@{c.head_sha} {c.title} {c.headline or ''}"
+        for r in repos
+        for c in r.changes
     )
     return WorkspaceBriefing(
         facts={
@@ -263,7 +265,8 @@ def build_briefing(
         },
         material=_material(repos, links, listed),
         # Neither key holds the purposes' words or the links' counts: an update
-        # moves those without the work or the workspace changing.
+        # moves those without the work or the workspace changing. The limit: a
+        # repository repurposed with its links unchanged keeps the old overview.
         key=_digest("changed", *pairs, *changes, *sorted(refs)),
         overview_key=_digest(
             "overview", *sorted(f"{r.alias}:{bool(r.purpose)}" for r in repos), *pairs
@@ -354,7 +357,12 @@ def read_reply(
     if want_overview and _words(data.get("overview")):
         overview = plain_copy(data["overview"])
     if want_changed and isinstance(data.get("changed"), list):
-        changed = held_work(data["changed"], built.refs)
+        rows = data["changed"]
+        work = held_work(rows, built.refs)
+        # Work in one repository is "nothing spanned". Work that is malformed or
+        # cites changes the material did not list is no answer.
+        if work or all(_grounded(row, built.refs) for row in rows):
+            changed = work
     text = WorkspaceText(overview, changed)
     return text if text != kept else None
 
@@ -365,6 +373,17 @@ def held_work(rows: Iterable[Any], refs: Mapping[str, Mapping[str, Any]]) -> lis
     return [i for i in items if i][:MAX_ITEMS]
 
 
+def _grounded(row: Any, refs: Mapping[str, Any]) -> bool:
+    ids = _cited(row)
+    return bool(ids) and _words(row.get("title")) and all(i in refs for i in ids)
+
+
+def _cited(row: Any) -> list[str]:
+    cited = row.get("changes") if isinstance(row, dict) else None
+    ids = [c.strip("[] ") for c in cited if isinstance(c, str)] if isinstance(cited, list) else []
+    return list(dict.fromkeys(ids))
+
+
 def _words(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -372,9 +391,7 @@ def _words(value: Any) -> bool:
 def _item(row: Mapping[str, Any], refs: Mapping[str, Mapping[str, Any]]) -> dict[str, Any] | None:
     from repowise.core.changes.summary import plain_copy
 
-    cited = row.get("changes")
-    ids = [c.strip("[] ") for c in cited if isinstance(c, str)] if isinstance(cited, list) else []
-    ids = [c for c in dict.fromkeys(ids) if c in refs]
+    ids = [c for c in _cited(row) if c in refs]
     if not _words(row.get("title")) or len({refs[c]["repo"] for c in ids}) < 2:
         return None
     detail = plain_copy(row["detail"]) if _words(row.get("detail")) else ""
@@ -435,6 +452,8 @@ def parse_cursor(cursor: str) -> dict[str, str]:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         for value in data.values():
             parse_repo_cursor(value)
+        if not data:
+            raise ValueError("names no repository")
     except (ValueError, AttributeError, TypeError, RecursionError) as exc:
         raise ValueError(f"not a workspace briefing cursor: {cursor!r}") from exc
     return data

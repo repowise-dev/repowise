@@ -99,7 +99,6 @@ class _Member:
     """One readable member, its index open for the length of a build."""
 
     alias: str
-    engine: Any
     sessions: Any
     repo_id: str
     purpose: str
@@ -124,7 +123,10 @@ async def _or_none(alias: str, root: Path, kind: str, read: Awaitable[T]) -> T |
         return None
 
 
-async def _open(alias: str, root: Path, req: Request, after: str | None) -> _Member:
+async def _open(
+    alias: str, root: Path, req: Request, after: str | None, engines: list[Any]
+) -> _Member:
+    """The member at *root*; its engine joins *engines*, which the caller closes."""
     from repowise.core.generation.editor_files.fetcher import overview_lead
     from repowise.core.persistence.crud import list_pages
 
@@ -132,24 +134,18 @@ async def _open(alias: str, root: Path, req: Request, after: str | None) -> _Mem
     from .repo_index import checkout_repository
 
     engine, sessions = await open_repo_db(root, init=False)
-    member = None
-    try:
-        async with sessions() as session:
-            if (repo := await checkout_repository(session, root)) is None:
-                raise LookupError("no repository in the index")
-            pages = await list_pages(session, repo.id, page_type="repo_overview", limit=1)
-            member = _Member(
-                alias=alias,
-                engine=engine,
-                sessions=sessions,
-                repo_id=repo.id,
-                purpose=overview_lead(pages[0], PURPOSE_SENTENCES) if pages else "",
-                window=await resolve_window(session, repo.id, req.window, req.since, after),
-            )
-        return member
-    finally:
-        if member is None:
-            await engine.dispose()
+    engines.append(engine)
+    async with sessions() as session:
+        if (repo := await checkout_repository(session, root)) is None:
+            raise LookupError("no repository in the index")
+        pages = await list_pages(session, repo.id, page_type="repo_overview", limit=1)
+        return _Member(
+            alias=alias,
+            sessions=sessions,
+            repo_id=repo.id,
+            purpose=overview_lead(pages[0], PURPOSE_SENTENCES) if pages else "",
+            window=await resolve_window(session, repo.id, req.window, req.since, after),
+        )
 
 
 def _from_common_start(members: Sequence[_Member], req: Request) -> None:
@@ -243,17 +239,21 @@ def _indexed(roots: Mapping[str, Path]) -> dict[str, Path]:
 async def _read(root: Path, roots: Mapping[str, Path], req: Request) -> WorkspaceBriefing:
     seen = {a: c for a, c in parse_cursor(req.after).items() if a in roots} if req.after else {}
     indexed = _indexed(roots)
-    (links, linked), opened = await asyncio.gather(
-        asyncio.to_thread(_artifacts, root, roots),
-        asyncio.gather(
-            *(_or_none(a, p, req.window, _open(a, p, req, seen.get(a))) for a, p in indexed.items())
-        ),
-    )
-    members = [m for m in opened if m]
+    engines: list[Any] = []  # filled as they open, so a cancelled read closes them too
     try:
+        (links, linked), opened = await asyncio.gather(
+            asyncio.to_thread(_artifacts, root, roots),
+            asyncio.gather(
+                *(
+                    _or_none(a, p, req.window, _open(a, p, req, seen.get(a), engines))
+                    for a, p in indexed.items()
+                )
+            ),
+        )
+        members = [m for m in opened if m]
         repos = await _read_changes(members, roots, req, linked)
     finally:
-        await asyncio.gather(*(m.engine.dispose() for m in members))
+        await asyncio.gather(*(e.dispose() for e in engines))
     names = {r.alias for r in repos}
     windows = {m.alias: m.window for m in members if m.window and m.alias in names}
     return build_briefing(
@@ -355,23 +355,30 @@ def _with(texts: _Texts, newer: Mapping[str, Mapping[str, Any]]) -> _Texts:
 
 
 def _kept(root: Path, built: WorkspaceBriefing) -> WorkspaceText:
+    from repowise.core.changes.summary import plain_copy
+
     texts = _with(_load(root), _UNWRITTEN.get(root, {}))
     overview = texts["overviews"].get(built.overview_key)
     rows = next((texts[w][built.key] for w in _WINDOWS if built.key in texts[w]), None)
     changed = held_work(rows, built.refs) if isinstance(rows, list) else None
     if rows and not changed:  # nothing usable is left of it, which is not "nothing spanned"
         changed = None
-    return WorkspaceText(overview if isinstance(overview, str) else None, changed)
+    return WorkspaceText(plain_copy(overview) if isinstance(overview, str) else None, changed)
 
 
 def _keep(root: Path, built: WorkspaceBriefing, text: WorkspaceText) -> None:
-    from repowise.core.fsutils import atomic_write_text
-
     new: _Texts = {}
     if text.overview is not None:
         new["overviews"] = {built.overview_key: text.overview}
     if text.changed is not None:
         new[built.facts["window"]["kind"]] = {built.key: text.changed}
+    _save(root, new)
+
+
+def _save(root: Path, new: _Texts) -> None:
+    """Write *new* and what an earlier write left; what the file does not take waits."""
+    from repowise.core.fsutils import atomic_write_text
+
     new = _with(_UNWRITTEN.get(root, {}), new)
     try:
         texts = {"version": PROMPT_VERSION, **_with(_load(root), new)}
@@ -380,6 +387,7 @@ def _keep(root: Path, built: WorkspaceBriefing, text: WorkspaceText) -> None:
         _UNWRITTEN.pop(root, None)
     except OSError as exc:
         _UNWRITTEN[root] = new
+        _RUNS.failed(_save_key(root))
         logger.warning("workspace_briefing_not_written", error=f"{type(exc).__name__}: {exc}")
 
 
@@ -391,7 +399,10 @@ _WRITING: dict[tuple[Path, asyncio.AbstractEventLoop], asyncio.Lock] = {}
 
 def _turn(root: Path) -> asyncio.Lock:
     """One write per workspace at a time: a second window waits, and finds the
-    overview the first one paid for. A lock belongs to the loop it is used in."""
+    overview the first one paid for. A lock belongs to the loop it is used in.
+
+    The limit: another process or loop has its own turn. Two that write at once
+    may pay for the same text twice, or drop one text from the file."""
     for key in [k for k in _WRITING if k[1].is_closed()]:
         del _WRITING[key]
     return _WRITING.setdefault((root, asyncio.get_running_loop()), asyncio.Lock())
@@ -401,17 +412,26 @@ def _run_key(root: Path, built: WorkspaceBriefing) -> tuple[str, ...]:
     return (str(root), built.overview_key, built.key)
 
 
+def _save_key(root: Path) -> tuple[str, ...]:
+    return (str(root), "save")
+
+
+async def _save_again(root: Path) -> None:
+    async with _turn(root):
+        await asyncio.to_thread(_save, root, {})
+
+
 async def _write(
     root: Path, primary: Path, roots: Mapping[str, Path], built: WorkspaceBriefing
 ) -> WorkspaceText | None:
     """The kept text with what one model call adds, and kept."""
     async with _turn(root):
-        # Unreadable raises: what is missing is unknown, so nothing is paid for.
-        kept = await asyncio.to_thread(_kept, root, built)
-        # Asked again here: an update may have begun while this waited its turn.
-        if any(built.missing(kept)) and await asyncio.to_thread(_held, root, roots, built):
-            return kept
         try:
+            # Unreadable raises: what is missing is unknown, so nothing is paid for.
+            kept = await asyncio.to_thread(_kept, root, built)
+            # Asked again here: an update may have begun while this waited its turn.
+            if any(built.missing(kept)) and await asyncio.to_thread(_held, root, roots, built):
+                return kept
             text = await _ask(primary, built, kept)
             if text is not None and text != kept:
                 await asyncio.to_thread(_keep, root, built, text)
@@ -486,6 +506,8 @@ async def workspace_briefing(
     if prose:
         with contextlib.suppress(OSError):  # the write below reads it again, and pays for nothing
             text = await asyncio.to_thread(_kept, root, built)
+        if root in _UNWRITTEN and not _RUNS.cooling(_save_key(root)):
+            _RUNS.start(_save_key(root), lambda: _save_again(root))
     status = "none" if not built.linked else "ready" if prose else "off"
     if any(built.missing(text)) and prose:
         text, status = await _complete(root, ws_config, roots, built, text, wait)

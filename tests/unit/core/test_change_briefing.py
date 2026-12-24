@@ -812,7 +812,8 @@ async def test_an_agent_view_never_waits_on_a_readers_model_call(seeded, monkeyp
     monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
     await br.briefing(factory, repo_id, root, br.Request(), wait=None)  # structure kept
     never = asyncio.get_running_loop().create_future()
-    br._RUNS.tasks[(repo_id, "7d", "", "technical")] = asyncio.ensure_future(never)
+    task = asyncio.ensure_future(never)
+    br._RUNS.tasks[br._key(repo_id, br.Request(depth="technical"))] = task
     try:
         got = await br.briefing(
             factory, repo_id, root, br.Request(depth="technical"), wait=5, prose=False
