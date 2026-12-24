@@ -1879,6 +1879,8 @@
       "capSuffix": "{cap} 已显示在图上。",
       "language": "语言",
       "zoomIn": "放大查看",
+      "openWalkthrough": "阅读从 {path} 开始的流程讲解",
+      "moreEntryPoints": "另外 {count, number} 个",
       "openDocs": "阅读文档",
       "openFile": "打开文件",
       "ask": "询问此项",

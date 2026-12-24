@@ -16,7 +16,11 @@ from repowise.server.services.c4_builder.models import (
 from repowise.server.services.zoom_builder import assemble_zoom_map
 from repowise.server.services.zoom_builder.calls import keep_projected_edge
 from repowise.server.services.zoom_builder.containers import container_kind
-from repowise.server.services.zoom_builder.metrics import rollup_health, rollup_metrics
+from repowise.server.services.zoom_builder.metrics import (
+    name_entry_files,
+    rollup_health,
+    rollup_metrics,
+)
 from repowise.server.services.zoom_builder.models import ZoomNode
 from repowise.server.services.zoom_builder.relations import aggregate_relations
 from repowise.server.services.zoom_builder.scoring import (
@@ -340,6 +344,25 @@ def test_rollup_metrics_counts_subtree():
     assert root.metrics.dead_count == 1
     assert root.metrics.entry_point_count == 1
     assert root.metrics.on_flow_count == 1
+
+
+def test_entry_files_are_named_on_every_box_above_them():
+    files = [f"pkg/m{i}.py" for i in range(10)] + ["pkg/sub/run.py", "pkg/lib.py"]
+    layers = [LayerSpec(id="layer:service", name="Service", display_order=0, node_ids=files)]
+    leaf_info = {path: LeafInfo(is_entry_point=path != "pkg/lib.py") for path in files}
+    root_id, nodes = build_tree("proj", layers, leaf_info)
+    order = ["pkg/sub/run.py", "gone.py", *files]
+    walkthrough = "flow_page:pkg/sub/run.py::main"
+    nodes = name_entry_files(rollup_metrics(root_id, nodes), order, {"pkg/sub/run.py": walkthrough})
+
+    # The first eight of the given order; the count holds them all.
+    named = nodes[root_id].entry_files
+    assert [e.path for e in named] == ["pkg/sub/run.py", *files[:7]]
+    assert [e.walkthrough_page_id for e in named[:2]] == [walkthrough, None]
+    assert nodes[root_id].metrics.entry_point_count == 11
+    sub = next(n for n in nodes.values() if n.path == "pkg/sub/run.py")
+    assert sub.entry_files == named[:1]
+    assert next(n for n in nodes.values() if n.path == "pkg/lib.py").entry_files == ()
 
 
 def test_rollup_health_loc_weighted_mean():

@@ -121,6 +121,8 @@ All of it is computed from the parse and git history.
 
 A continuous-zoom canvas over the full graph, from the repo down through
 modules and files to symbols. `?focus=<node>` lands zoomed on one node.
+Click a box to open its panel. It names the entry point files inside the box, and
+each one opens the walkthrough that starts there, or its file page when there is none.
 
 A repository whose deploy files start several connected services opens on **Services**
 first: what the files start, the queues and stores between, and the outside systems, on
