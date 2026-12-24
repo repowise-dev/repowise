@@ -430,6 +430,7 @@ async def test_a_function_that_calls_one_target_and_queues_another_has_both_rows
     assert callers.caller_sentence(ev.rows).endswith("; 1 test that queues the job.")
 
 
+@pytest.mark.asyncio
 async def test_a_job_start_shows_its_line_and_who_imports_the_code_that_queues_it(
     session, populated_db, tmp_path
 ):
