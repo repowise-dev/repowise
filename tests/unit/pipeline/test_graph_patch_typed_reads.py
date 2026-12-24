@@ -268,6 +268,41 @@ def test_an_edit_reaches_what_a_text_names(tmp_path: Path, edits: dict[str, str]
     _check(tmp_path, _LOADED, edits)
 
 
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        pytest.param("def deepest():\n    return 1\n\nprint(deepest())\n", id="its own function"),
+        pytest.param("# deepest\nlabel = 'deepest'\n", id="in a text"),
+        pytest.param("def apart(row):\n    return row.deepest()\n", id="a member of an unknown type"),
+    ],
+)
+def test_a_file_that_only_spells_a_changed_name_is_not_reached(tmp_path: Path, spelled: str) -> None:
+    files = {**_CHAIN, "app/apart.py": spelled}
+    edited = {"app/deep.py": _CHAIN["app/deep.py"].replace("made = Foo()", "made = Bar()")}
+    assert "app/apart.py" not in _check(tmp_path, files, edited)
+
+
+@pytest.mark.parametrize(
+    ("language", "added", "uses"),
+    [
+        pytest.param("py", "class Shelf:\n    pass\n", "class Use(Shelf):\n    pass\n", id="python base"),
+        pytest.param("ts", "export class Shelf {}\n", "export class Use extends Shelf {}\n", id="base"),
+        pytest.param(
+            "ts",
+            "export class Shelf {}\n",
+            "export function use(shelf: Shelf) { return shelf; }\n",
+            id="type reference",
+        ),
+    ],
+)
+def test_a_second_type_of_a_name_reaches_who_writes_the_name(
+    tmp_path: Path, language: str, added: str, uses: str
+) -> None:
+    """A type nothing binds is looked up by name over the repository, outside the saved reads."""
+    files = {f"one/shelf.{language}": added, f"app/use.{language}": uses}
+    _check(tmp_path, files, {f"two/shelf.{language}": added}, moves=f"app/use.{language}")
+
+
 def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
     repo = PatchedRepo(tmp_path, _SWITCHED)
     text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]

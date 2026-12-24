@@ -10,7 +10,8 @@ changed by name. An unchanged file can only resolve differently when
   comparing with what the last build recorded;
 * it spells an identifier the edit touched, or one a re-export renames it to,
   or a file-name word of an added or removed file (type references look
-  files up by stem);
+  files up by stem). In a language whose typed reads are kept only its bases and
+  type references are looked up by name, so only those are read for it;
 * it imports a file whose default export changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
@@ -532,6 +533,8 @@ def _with_aliases(
     return out
 
 
+_NAME_WORD = re.compile(r"[\w$]+")
+
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -586,6 +589,19 @@ def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[s
         spelled = {c.target_name for c in parsed.calls} | {c.scope_name for c in parsed.calls}
         spelled |= {r.parent_name for r in parsed.heritage} | {t.type_name for t in parsed.type_refs}
         if any(word in wanted for value in spelled if value for word in re.findall(r"\w+", value)):
+            found.add(path)
+    return found
+
+
+def _files_typed_by_name(
+    parsed_files: dict[str, Any], names: Collection[str], stems: Collection[str]
+) -> set[str]:
+    """Files that write one of *names*, or of *stems* in any case, as a base or a type reference."""
+    found: set[str] = set()
+    for path, parsed in parsed_files.items():
+        written = (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs))
+        words = {word for name in written for word in _NAME_WORD.findall(name)}
+        if not words.isdisjoint(names) or any(word.lower() in stems for word in words):
             found.add(path)
     return found
 
@@ -763,11 +779,14 @@ def expand_scope(
     c_files = {p: pf for p, pf in parsed_files.items() if pf.file_info.language in _C_LANGUAGES}
     others = {p: pf for p, pf in parsed_files.items() if p not in c_files}
     source_map = graph_builder._source_map
-    scope |= _files_spelling(parsed_files, source_map, names - include_only, plan.stems, scope)
+    # The calls of a file whose reads are kept are reached through those reads.
+    unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
+    kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
+    scope |= _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    scope |= _files_typed_by_name(kept, names, plan.stems)
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
     scope |= _files_naming(parsed_files, plan.site_names)
-    unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
     scope |= _files_naming(unread, plan.value_members)
     changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
