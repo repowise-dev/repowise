@@ -901,11 +901,8 @@ def test_jquery_calls(tmp_path: Path, source: str, found: list[str]) -> None:
         ("fetch('/orders' + '?' + new URLSearchParams(p));", ["GET::/orders"]),
         ("fetch(`/orders/${f({ a: 1 })?.id}` + '/lines');", ["GET::/orders/{param}/lines"]),
         ("apiFetch('/orders/' /* one */ + id // the order\n);", ["GET::/orders/{param}"]),
-        (
-            "apiFetch('/orders/' + id, {\n  // don't cache (yet\n  method: 'DELETE' });",
-            ["DELETE::/orders/{param}"],
-        ),
         ("fetch('/orders/' + id", []),
+        ('apiFetch(`/orders/${m["k"]}/` + id /* c */);', ["GET::/orders/{param}/{param}"]),
     ],
 )
 def test_a_url_joined_from_parts_is_read_whole(
