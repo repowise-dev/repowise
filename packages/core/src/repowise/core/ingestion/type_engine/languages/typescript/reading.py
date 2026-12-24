@@ -9,8 +9,8 @@ from ...evaluate import OUTSIDE, Answer, LimitError, Receiver
 from ...facts import Body, Expr, Param
 from ...frontend import LIBRARY
 from ...index import MemberInfo
-from ...library_values import NO_IMPORT, Given
-from ...types import NULL, Type
+from ...library_values import Given
+from ...types import NO_IMPORT, NULL, Type
 from .operations import Argument, Operations, Shape
 from .program import Program, from_library, is_static, produced
 from .values import (

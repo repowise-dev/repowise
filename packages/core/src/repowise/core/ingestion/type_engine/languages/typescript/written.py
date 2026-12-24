@@ -7,8 +7,8 @@ from typing import Any
 
 from ...definitions import Frame, arms, join
 from ...facts import REST, Expr
-from ...library_values import NO_IMPORT, LibraryValues
-from ...types import NULL, Type
+from ...library_values import LibraryValues
+from ...types import NO_IMPORT, NULL, Type
 from .operations import Argument, Operations
 from .program import Program
 from .values import (

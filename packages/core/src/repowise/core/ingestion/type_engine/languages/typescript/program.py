@@ -13,8 +13,7 @@ from ...definitions import NEVER, join
 from ...facts import Expr
 from ...frontend import LIBRARY, Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
-from ...library_values import NO_IMPORT
-from ...types import NULL, Type, parameters_in, substitute
+from ...types import NO_IMPORT, NULL, Type, parameters_in, substitute
 from .modules import Modules
 from .values import A_MODULE, GLOBALS, MISSING, THIS, builtin, merged, promise
 

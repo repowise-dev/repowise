@@ -442,6 +442,45 @@ def test_what_an_import_binds_is_no_value_of_a_type(tmp_path: Path) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    "imported, body",
+    [
+        ("import tempfile", "    with tempfile.TemporaryDirectory() as d:\n        d.strip()\n"),
+        ("import threading", "    with threading.Lock() as held:\n        held.real(x)\n"),
+        ("from fastapi import Query", "    q = Query(None)\n    q.strip()\n"),
+        ("from sqlmodel import Field", "    q = Field(None)\n    q.strip()\n"),
+    ],
+)
+def test_a_library_name_that_gives_something_else_types_no_value(
+    tmp_path: Path, imported: str, body: str
+) -> None:
+    src = f"{imported}\n\ndef f(x):\n{body}"
+    assert _typed(_build(tmp_path, {"a.py": src})) == set()
+
+
+def test_a_constant_of_a_library_class_is_no_value_of_a_type(tmp_path: Path) -> None:
+    src = (
+        "import * as vscode from 'vscode';\nimport { Mode } from 'modes';\n"
+        "const MODE = vscode.ExtensionMode.Production;\n"
+        "export function f(kept: vscode.Uri) {\n"
+        "  const mode = vscode.ExtensionMode.Production;\n  mode.big();\n  MODE.big();\n"
+        "  Mode.On.big();\n  const all = Mode;\n  all.big();\n  kept.fsPath();\n}\n"
+    )
+    assert _typed(_build(tmp_path, {"a.ts": src})) == {
+        ("a.ts", 11, "kept", "vscode.Uri", "fsPath", "declared")
+    }
+
+
+def test_an_attribute_that_a_subclass_makes_again_has_no_certain_type(tmp_path: Path) -> None:
+    one = (
+        "import httpx\nimport requests\n\nclass A:\n    def __init__(self):\n"
+        "        self.c = httpx.Client()\n\n    def go(self, x):\n        self.c.get(x)\n"
+    )
+    other = "\nclass B(A):\n    def __init__(self):\n        self.c = requests.Session()\n"
+    assert [row[1] for row in _typed(_build(tmp_path / "alone", {"a.py": one}))] == [9]
+    assert _typed(_build(tmp_path / "both", {"a.py": one + other})) == set()
+
+
 def test_a_typed_call_in_a_test_file_gives_no_row(tmp_path: Path) -> None:
     src = "import httpx\n\ndef f(x):\n    c = httpx.Client()\n    c.get(x)\n"
     built = _build(tmp_path, {"a.py": src, "tests/test_a.py": src})

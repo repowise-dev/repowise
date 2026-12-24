@@ -108,7 +108,8 @@ class ExternalCallSite:
     #: import made no node (a standard library type).
     external_node: str
     #: The name as the caller's file writes it (``np``, ``thread``, ``Map.Entry``,
-    #: ``self.client``), ``make()`` for a call on what another call gave.
+    #: ``self.client``), ``make()`` for a call on what another call gave, empty where the
+    #: receiver is written another way (``pool[0]``).
     local_name: str
     #: The dotted path inside ``module`` that is called (``linalg.norm``); empty
     #: when the module object itself is called (CommonJS ``express()``) and for

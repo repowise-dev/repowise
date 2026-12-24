@@ -20,7 +20,7 @@ from .definitions import Definitions, Frame, arms
 from .evaluate import MAX_STEPS, Answer, LimitError, Receiver
 from .facts import Expr
 from .reads import Key
-from .types import NULL, Type
+from .types import NO_IMPORT, NULL, Type
 
 #: Forms that hand on the value of one part, to its place in the form.
 _SAME_VALUE = {"await": 1, "enter": 1, "nonnull": 1, "narrow": 1, "assigned": 2, "held": 2}
@@ -29,14 +29,14 @@ _ONE_OF = {"choice": 1, "bool": 2, "logic": 2}
 #: Forms that hold their values in one tuple.
 _LISTS = frozenset({"any", "first", "returned"})
 _NAMES = frozenset({"global", "import", "attr"})
-#: In front of a name that no import binds, so that it is not taken for a library's.
-NO_IMPORT = "(global)."
 #: How many parts of one expression a value is followed through.
 _MAX_HOPS = 30
 #: Steps one body may take here, apart from those of its own answers.
 _MAX_STEPS = 50_000
 #: ``None`` or ``null``: it has no members, so whatever else the name holds is meant.
 _EMPTY = Receiver("", "")
+#: A library's own name (``vscode.ExtensionMode.Production``), not a value of that type.
+_A_NAME = Receiver("", "name")
 
 
 class Given(NamedTuple):
@@ -74,6 +74,10 @@ class LibraryValues(Definitions):
         else."""
         return False
 
+    def enters_another(self, name: str) -> bool:
+        """Whether a ``with`` on a value of the library type *name* gives something else."""
+        return False
+
     def reader_of(self, path: str) -> LibraryValues:
         """The reader of what the header of the file *path* says."""
         raise NotImplementedError
@@ -94,7 +98,7 @@ class LibraryValues(Definitions):
                 on = self._receiver_type(expr, answer, env)
             except (LimitError, RecursionError):
                 break  # The answers stand, the rest of the body goes without.
-            if on is not None and on is not _EMPTY and not self.stands_for_another(on.type):
+            if on is not None and on.type and not self.stands_for_another(on.type):
                 answers[site] = answer.on(on)
         return answers
 
@@ -113,10 +117,10 @@ class LibraryValues(Definitions):
             return Receiver(name, "inherited") if only else None
         if held != {"x"} or not is_type(name):
             return None
-        if expr[1][0] in ("global", "import") and self.given_to(expr[1], env) is None:
-            return None  # What an import binds, no value of that type.
         made = self._library_type(expr[1], env)
-        return made if made is not None and made.type == name else Receiver(name, "declared")
+        if made is not None and (made == _A_NAME or made.type == name):
+            return made
+        return Receiver(name, "declared")
 
     def _derives_from_one(self, t: Any) -> bool:
         """Whether just one library type is above *t*: nobody read them, so of two either
@@ -134,7 +138,8 @@ class LibraryValues(Definitions):
         if form in ("none", "null"):
             return _EMPTY
         if form in _SAME_VALUE:
-            return self._library_type(expr[_SAME_VALUE[form]], env, hops)
+            made = self._library_type(expr[_SAME_VALUE[form]], env, hops)
+            return None if form == "enter" and made and self.enters_another(made.type) else made
         if form == "slice":
             return self._library_type(expr[2], Frame(env.at, expr[1], env.given), hops)
         if form == "use":
@@ -150,9 +155,20 @@ class LibraryValues(Definitions):
         if form == "new" or form == "call":
             target = self.read(expr[1], env)
             made = self.made_by(target, form == "new") if target is not None else None
-            return made or self._written_type(expr, env) or self._type_given(self.returned_by(target))
-        given = self._type_given(self.given_to(expr, env)) if form in _NAMES else None
-        return given or self._written_type(expr, env)
+            made = made or self._type_given(self.returned_by(target))
+            return made or self._written_type(expr, env)
+        given = self.given_to(expr, env) if form in _NAMES else None
+        made = self._type_given(given) or self._written_type(expr, env)
+        named = made is not None and given is None and self._names(expr, made.type, env)
+        return _A_NAME if named else made
+
+    def _names(self, expr: Any, name: str, env: Frame) -> bool:
+        """Whether *expr* is what the library calls *name*, not a value of that type."""
+        if expr[0] != "attr":
+            return expr[0] in _NAMES
+        on: Any = self.read(expr[1], env)
+        on = on[1] if on is not None and on[0] == "y" else on
+        return on is not None and on[0] == "x" and name == f"{on[1]}.{expr[2]}"
 
     def _written_type(self, expr: Any, env: Frame) -> Receiver | None:
         """The library type that is written for *expr*."""
@@ -166,7 +182,9 @@ class LibraryValues(Definitions):
         held = _EMPTY
         for expr in given:
             made = self._library_type(expr, env, hops)
-            if made is None or (made is not _EMPTY and held is not _EMPTY and made.type != held.type):
+            if made is None or made == _A_NAME:
+                return made
+            if made is not _EMPTY and held is not _EMPTY and made.type != held.type:
                 return None
             held = made if held is _EMPTY else held
         return held

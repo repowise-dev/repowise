@@ -13,7 +13,7 @@ from typing import Any
 from ...definitions import NEVER, Frame, arms, join, kept
 from ...evaluate import OUTSIDE, Answer, LimitError, Receiver
 from ...facts import Body, Expr
-from ...index import MemberInfo
+from ...index import MemberInfo, TypeInfo
 from ...library_values import Given, LibraryValues, is_type
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit, leaving
@@ -133,6 +133,9 @@ class PythonReader(LibraryValues):
     def stands_for_another(self, name: str) -> bool:
         return _DESCRIPTORS.fullmatch(name) is not None
 
+    def enters_another(self, name: str) -> bool:
+        return _ENTERS_ANOTHER.fullmatch(name) is not None
+
     def reader_of(self, path: str) -> PythonReader:
         module = self.index.member(f"{path}::<module>#0")
         assert module is not None
@@ -161,6 +164,8 @@ class PythonReader(LibraryValues):
             held = self.index.own(info, name)
             if not held:
                 continue
+            if self._given_again(whole, name, info):
+                return None
             decl = held[0].decl
             if decl.kind == "attribute":
                 return Given((info.key, name), info.home, (decl.value,))
@@ -171,6 +176,19 @@ class PythonReader(LibraryValues):
             cleared = decl.value is not None and decl.value[0] == "any" and _is_none(decl.value[1][0])
             return Given((info.key, name), info.home, (decl.value,)) if cleared else None
         return None
+
+    def _given_again(self, t: Any, name: str, owner: TypeInfo) -> bool:
+        """Whether a type of the repo below *t* declares the *name* that *t* has from
+        *owner*: the value may be of that type."""
+        info = self.index.types.get(t[1])
+        declaring = {one.key for one in self.index.declaring(name)}
+        if info is None or declaring <= {owner.key}:
+            return False
+        for below in self.index.below(t, self.index.lang.spelled(info)):
+            line = [at.info.key for at in self.index.ancestors(below).chain if at.info is not None]
+            if next((key for key in line if key in declaring), owner.key) != owner.key:
+                return True
+        return False
 
     def returned_by(self, function: Any) -> Given | None:
         if function is None or function[0] != "b":
@@ -587,8 +605,14 @@ _MAPPING = builtin("typing.Mapping")[1]
 
 #: Functions that are written like classes.
 _NO_CLASSES = re.compile(
-    r"pydantic\.Field|typing\.(TypeVar|NewType)|tempfile\.(Named)?TemporaryFile"
+    r"(pydantic|sqlmodel)\.(\w+\.)*Field|typing\.(TypeVar|NewType)|tempfile\.(Named)?TemporaryFile"
     r"|multiprocessing\.(?!Process$)\w+"
+    r"|fastapi\.(\w+\.)*(Depends|Security|Query|Path|Body|Header|Cookie|Form|File)"
+)
+#: Context managers that give something else than themselves.
+_ENTERS_ANOTHER = re.compile(
+    r"tempfile\.TemporaryDirectory|contextlib\.\w+"
+    r"|(threading|asyncio|anyio|multiprocessing)\.(\w+\.)*(R?Lock|Condition|(Bounded)?Semaphore)"
 )
 #: Descriptors: an attribute declared as one holds a column's value or another row.
 _DESCRIPTORS = re.compile(r"sqlalchemy\.orm\.(\w+\.)*\w*Mapped|django\.db\.models\.(\w+\.)*(\w+Field|ForeignKey)")
