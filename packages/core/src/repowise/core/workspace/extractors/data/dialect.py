@@ -82,6 +82,7 @@ _EMBEDDED_ENGINES: tuple[tuple[str, tuple[str, ...]], ...] = (
             'PDO("sqlite:',
             "Microsoft.Data.Sqlite",
             "UseSqlite",
+            "Sqlite:Autoincrement",
         ),
     ),
 )

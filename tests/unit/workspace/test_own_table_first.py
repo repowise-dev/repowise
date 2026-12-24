@@ -47,6 +47,13 @@ def test_a_table_only_a_test_creates_is_read_by_no_other_repo() -> None:
     }
 
 
+def test_a_model_in_a_file_named_like_a_test_still_serves_another_repo() -> None:
+    model = _row("shop", "provider", "src/app/test_run.py")
+    assert _links(model, _row("wiki", "consumer", "query.py")) == {
+        ("wiki/query.py", "shop/src/app/test_run.py")
+    }
+
+
 def test_it_still_links_to_the_service_of_its_own_repo_that_creates_it() -> None:
     own = _row("wiki", "provider", "db/1.sql", "db", schema="create")
     reader = _row("wiki", "consumer", "api/query.py", "api")

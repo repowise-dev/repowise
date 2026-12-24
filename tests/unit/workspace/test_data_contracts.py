@@ -360,15 +360,48 @@ class TestOrmProviders:
         assert {c.meta["schema"] for c in tables.values()} == {"create"}
         assert tables["data::sales.buyers"].file_path == "Data/Migrations/20240101_First.cs"
 
-    def test_efcore_replays_each_migrations_directory_apart(self, tmp_path: Path) -> None:
-        steps = {"A/1_Add": "CreateTable", "B/1_Add": "CreateTable", "B/2_Drop": "DropTable"}
-        for name, step in steps.items():
+    @staticmethod
+    def _efcore(tmp_path: Path, **files: str) -> list[tuple[str, str]]:
+        for name, steps in files.items():
+            path = f"{name.replace('__', '/')}.cs"
             _write(
                 tmp_path,
-                f"{name}.cs",
-                f'void Up() {{\n    b.{step}(\n        name: "Outbox");\n}}\n',
+                path,
+                f"// Irreversible: void Down() throws.\nvoid Up(MigrationBuilder b) {{\n{steps}\n}}\n",
             )
-        assert [c.file_path for c in DataExtractor().extract(tmp_path, "svc")] == ["A/1_Add.cs"]
+        found = DataExtractor().extract(tmp_path, "svc")
+        return sorted((c.file_path, c.contract_id) for c in found)
+
+    def test_efcore_replays_each_migrations_directory_apart(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            A__1='b.CreateTable(name: "Outbox");',
+            B__1='b.CreateTable(name: "Outbox");',
+            B__2='b.DropTable(name: "outbox", schema: "dbo");',
+        )
+        assert found == [("A/1.cs", "data::outbox")]
+
+    def test_efcore_rename_to_an_unread_name_declares_neither(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");',
+            M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
+            'b.RenameTable(name: "Plans", newSchema: "billing");',
+        )
+        assert found == [("M/2.cs", "data::billing.plans")]
+
+    def test_a_create_table_call_outside_a_migration_declares_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path, "Store.cs", 'class S { void Up() { cloud.CreateTable(name: "events"); } }\n'
+        )
+        assert DataExtractor().extract(tmp_path, "svc") == []
+
+    def test_efcore_migrations_for_sqlite_are_embedded(self, tmp_path: Path) -> None:
+        self._efcore(
+            tmp_path, M__1='b.CreateTable(name: "Tag"); // Annotation("Sqlite:Autoincrement", true)'
+        )
+        (tag,) = DataExtractor().extract(tmp_path, "svc")
+        assert tag.meta["embedded"] == "sqlite"
 
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
         _write(tmp_path, "app/models/blog_post.rb", "class BlogPost < ApplicationRecord\nend\n")

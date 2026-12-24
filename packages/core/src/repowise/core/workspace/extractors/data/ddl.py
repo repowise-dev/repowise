@@ -38,7 +38,7 @@ _CREATE_TABLE_HEADER = re.compile(
 )
 
 _SQL_TOKEN = re.compile(
-    r"(?m)/\*|--|#|'|\"|`|(?<![\w$])(?:\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$)|;|\\[a-zA-Z]+"
+    r"(?m)^[ \t]*(?i:GO)[ \t]*$|/\*|--|#|'|\"|`|(?<![\w$])(?:\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$)|;|\\[a-zA-Z]+"
 )
 _MYSQL_DUMP = re.compile(
     r"(?i)\b(?:CREATE\s+TABLE|LOCK\s+TABLES|INSERT\s+INTO)\s+(?:IF\s+NOT\s+EXISTS\s+)?`"
@@ -183,7 +183,7 @@ class _DdlFilter:
             return self._quoted_end(token, pos)
         if token.startswith("\\"):
             return self._meta_command(token, match)
-        if token == ";":
+        if token == ";" or token.strip().upper() == "GO":  # sqlcmd's batch separator
             return self._end_statement(match.start(), pos)
         return pos  # ``--`` or ``#`` that is not a comment in this dialect
 

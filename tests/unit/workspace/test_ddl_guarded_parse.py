@@ -268,6 +268,18 @@ def test_a_table_whose_options_do_not_parse_is_named_by_its_header() -> None:
     ]
 
 
+def test_go_on_its_own_line_ends_a_batch() -> None:
+    content = """
+SET ANSI_NULLS ON
+GO
+CREATE TABLE [dbo].[A]([id] [int] NOT NULL) ON [PRIMARY]
+GO
+CREATE TABLE [dbo].[B]([go] [int] NOT NULL) ON [PRIMARY]
+go
+"""
+    assert _tables(content) == ["data::a", "data::b"]
+
+
 def test_unknown_dialect_reads_block_comments_as_nesting() -> None:
     # Not at the top of the file, where leading comments are kept for engine detection. Read as
     # one nested comment, it stays in front of the statement it precedes.

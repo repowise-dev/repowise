@@ -5,8 +5,8 @@ context, its file name led by a timestamp. The ``Up`` methods are replayed in th
 order, so a table a later migration drops or renames is not declared under the old
 name. ``Down`` undoes ``Up`` and is not read.
 
-Ceiling: names written by hand as constants, and SQL in ``migrationBuilder.Sql``,
-are not read.
+Ceiling: a name written by hand as a constant, and SQL in ``migrationBuilder.Sql``,
+is not read.
 """
 
 from __future__ import annotations
@@ -22,43 +22,55 @@ from ..base import ScanContext, line_at
 from ..calls import code_matches
 from ..langs import CSHARP
 from .dialect import build_table_provider
+from .names import normalize_table_name
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
-# The leading named string arguments: `name: "Orders", schema: "sales"`.
+# A method's start, or a step with its leading named string arguments:
+# `CreateTable(name: "Orders", schema: "sales"`.
 _STEP_RE = re.compile(
-    r"\.\s*(?P<op>CreateTable|DropTable|RenameTable)\s*\("
+    r"\bvoid\s+(?P<method>Up|Down)\s*\("
+    r"|\.\s*(?P<op>CreateTable|DropTable|RenameTable)\s*\("
     r'(?P<args>(?:\s*\w+:\s*"[^"\n]*",?)+)'
 )
 _ARG_RE = re.compile(r'(\w+):\s*"([^"\n]*)"')
-_DOWN_RE = re.compile(r"\bvoid\s+Down\s*\(")
-
-#: ``(schema, table)``, the schema ``None`` for the database's default.
-_Table = tuple[str | None, str]
 
 
 @dataclass(frozen=True)
 class _Step:
-    op: str
-    table: _Table
-    renamed: _Table
+    """The table a step takes away and the one it leaves, by normalized name."""
+
+    removed: str | None
+    left: str | None
     line: int
+
+
+def _table(args: dict[str, str], name: str, schema: str) -> str | None:
+    table = args.get(name, args.get("name", ""))
+    qualifier = args.get(schema, args.get("schema"))
+    return normalize_table_name(f"{qualifier}.{table}" if qualifier else table)
+
+
+def _step(op: str, args: dict[str, str], line: int) -> _Step:
+    table = _table(args, "name", "schema")
+    if op == "CreateTable":
+        return _Step(None, table, line)
+    # A rename to a name this file does not write leaves no table it could declare.
+    known = op == "RenameTable" and ("newName" in args or "newSchema" in args)
+    return _Step(table, _table(args, "newName", "newSchema") if known else None, line)
 
 
 def _steps(ctx: ScanContext) -> list[_Step]:
     """What *ctx*'s ``Up`` does to whole tables, in order."""
-    down = _DOWN_RE.search(ctx.content)
     out: list[_Step] = []
+    undoing = False
     for m in code_matches(ctx, _STEP_RE):
-        if down is not None and m.start() > down.start():
-            break
-        args = dict(_ARG_RE.findall(m["args"]))
-        if "name" not in args:
-            continue
-        table = (args.get("schema"), args["name"])
-        renamed = (args.get("newSchema", table[0]), args.get("newName", table[1]))
-        out.append(_Step(m["op"], table, renamed, line_at(ctx.content, m.start("args"))))
+        if m["method"]:
+            undoing = m["method"] == "Down"
+        elif not undoing:
+            line = line_at(ctx.content, m.start("op"))
+            out.append(_step(m["op"], dict(_ARG_RE.findall(m["args"])), line))
     return out
 
 
@@ -74,33 +86,28 @@ class _MigrationPass:
             self._files.append((ctx, steps))
 
     def finish(self) -> list[Contract]:
-        live: dict[tuple[str, _Table], Contract | None] = {}
+        live: dict[tuple[str, str], Contract | None] = {}
         for ctx, steps in sorted(self._files, key=lambda f: posixpath.split(f[0].rel_path)):
             context = posixpath.dirname(ctx.rel_path)
             for step in steps:
-                if step.op != "CreateTable":
-                    live.pop((context, step.table), None)
-                if step.op != "DropTable":
-                    live[context, step.renamed] = _created(ctx, step)
+                if step.removed is not None:
+                    live.pop((context, step.removed), None)
+                if step.left is not None:
+                    live[context, step.left] = build_table_provider(
+                        ctx,
+                        table_raw=step.left,
+                        framework="efcore",
+                        line=step.line,
+                        origin=ContractOrigin.DDL,
+                        schema="create",
+                    )
         return [c for c in live.values() if c is not None]
-
-
-def _created(ctx: ScanContext, step: _Step) -> Contract | None:
-    schema, table = step.renamed
-    return build_table_provider(
-        ctx,
-        table_raw=f"{schema}.{table}" if schema else table,
-        framework="efcore",
-        line=step.line,
-        origin=ContractOrigin.DDL,
-        schema="create",
-    )
 
 
 class EfCoreMigrationDialect:
     name = "efcore-migrations"
     extensions = CSHARP
-    requires = ("CreateTable", "DropTable", "RenameTable")
+    requires = ("MigrationBuilder",)
 
     def repo_pass(self) -> _MigrationPass:
         return _MigrationPass()
