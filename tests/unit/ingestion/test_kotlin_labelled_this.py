@@ -81,4 +81,8 @@ class Sink : Base() {
         heritage_parents={"a/Sink.kt::Sink": {"a/Sink.kt::Base"}},
     )
     found = sorted(rc.callee_id for rc in resolver.resolve_file("a/Sink.kt", parsed["a/Sink.kt"].calls))
-    assert found == ["a/Sink.kt::Base::flush", "a/Sink.kt::Sink::close"]
+    assert found == [
+        "a/Sink.kt::Base",  # the header's call of its constructor
+        "a/Sink.kt::Base::flush",
+        "a/Sink.kt::Sink::close",
+    ]

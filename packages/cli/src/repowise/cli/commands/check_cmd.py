@@ -104,13 +104,16 @@ def check_command(
     except CannotEvaluateError as exc:
         cannot_evaluate(fmt, exc.code, str(exc))
 
-    from repowise.core.policy import evaluate, exit_code
+    from repowise.core.policy import component_matchers, evaluate, exit_code
 
     gate_runs = {r.name: _run_gate(root, r, resolved) for r in policy.rules if r.gate}
     evidence = _gather(root, change) if any(not r.gate for r in policy.rules) else None
     results = evaluate(policy, evidence, gate_runs)
     anchor = min([*change.files, *change.deleted], default=None)
-    _emit(fmt, policy, results, evidence, change.label, sarif_file, junit_file, anchor=anchor)
+    _emit(
+        fmt, policy, results, evidence, change.label, sarif_file, junit_file,
+        anchor=anchor, matchers=component_matchers(policy, evidence),
+    )
     code = exit_code(results)
     if code:
         raise click.exceptions.Exit(code)
@@ -269,7 +272,10 @@ def _emit(
     *,
     notice: str | None = None,
     anchor: str | None = None,
+    matchers: Any = None,
 ) -> None:
+    from rich.markup import escape
+
     from repowise.cli import __version__
     from repowise.core.policy.report import render_junit, render_sarif
 
@@ -288,6 +294,7 @@ def _emit(
                 "policy_file": policy.source if policy.rules else None,
                 "results": [r.to_dict() for r in results],
                 "evidence": evidence,
+                **(matchers.to_dict() if matchers else {}),
             }
         )
     elif fmt == "sarif":
@@ -298,6 +305,8 @@ def _emit(
         ci_notices(fmt).print(notice)
     elif fmt == "table":
         _print_table(results, revspec)
+    for line in matchers.lines() if matchers else ():
+        ci_notices(fmt).print(f"[yellow]Warning:[/yellow] {escape(line)}")
 
 
 _STYLE = {"triggered": "bold", "passed": "green", "not_applicable": "dim", "unknown": "yellow"}

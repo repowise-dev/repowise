@@ -354,7 +354,13 @@ def _part_rows(run: _GenerationRun, rollup: Any, heads: set[str]) -> list[dict]:
         row = {"title": g.display, "path": g.key, "files": len(files)}
         summary = _part_summary(run, g.key)
         names = _imported_names(run.graph, files)
-        rows.append({**row, **({"summary": summary} if summary else {}), **({"names": names} if names else {})})
+        rows.append(
+            {
+                **row,
+                **({"summary": summary} if summary else {}),
+                **({"names": names} if names else {}),
+            }
+        )
     return rows
 
 
@@ -432,7 +438,9 @@ def _repo_indexes(run: _GenerationRun) -> tuple[dict[str, Any], set[str], _Resol
     )
 
 
-def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> list[tuple[str, Any]]:
+def build_level4_coros(
+    run: _GenerationRun, groups: list[Any] | None = None
+) -> list[tuple[str, Any]]:
     """Level 4 (module_page) for *groups* (default: every selected group), allow-set filtered."""
     gen = run.gen
     coros: list[tuple[str, Any]] = []
@@ -458,7 +466,9 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
             continue
         is_rollup = bool(getattr(mg, "is_rollup", False))
         parts = _part_rows(run, mg, heads)
-        if _is_empty_module([bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)):
+        if _is_empty_module(
+            [bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)
+        ):
             log.info("module_page.skipped_empty", target_path=mg.key, members=len(material))
             continue
         coros.append(
@@ -601,7 +611,8 @@ def _doc_sources(run: _GenerationRun) -> dict[str, bytes]:
 
 def _surfaces(run: _GenerationRun) -> Any:
     """What a user types or calls, read once per run for levels 6 and 8."""
-    from ..flow_entries import line_reader
+    from repowise.core.entries.source import line_reader
+
     from ..onboarding.docs import doc_sections
     from ..onboarding.surface import surfaces
 
@@ -712,7 +723,9 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     return coros
 
 
-async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any]) -> tuple[Any, bool]:
+async def _material_or_unavailable(
+    run: _GenerationRun, capabilities: list[Any]
+) -> tuple[Any, bool]:
     """``(material, failed)``: none on a keyless run, and a failure said as one."""
     if getattr(getattr(run.gen, "_config", None), "deterministic", False):
         return None, False
@@ -721,7 +734,9 @@ async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any])
 
 
 def _has_written_overview(gen: Any, repo_name: str) -> bool:
-    prior = (getattr(gen, "_prior_pages", {}) or {}).get(compute_page_id("repo_overview", repo_name))
+    prior = (getattr(gen, "_prior_pages", {}) or {}).get(
+        compute_page_id("repo_overview", repo_name)
+    )
     return prior is not None and getattr(prior, "provider_name", "") != "template"
 
 

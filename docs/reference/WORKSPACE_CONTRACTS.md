@@ -48,7 +48,7 @@ A socket endpoint is identified by its path (`socket::/hubs/game`), and a messag
 
 A topic, queue or exchange name links when it is a literal or a constant the same file assigns once. A name built at runtime is skipped, not guessed. An SQS queue URL is named by its last path segment and an SNS topic ARN by its last field. A pattern subscription (NATS `orders.*` / `orders.>`, Redis `psubscribe`, Kafka `topicPattern`) links to every publisher whose name it matches.
 
-RabbitMQ publishers name an exchange and a routing key while consumers name a queue, so a queue binding anywhere in the workspace connects them (`*` and `#` follow topic-exchange rules). Such a link carries the exchange as its `contract_id` and the queue as `consumer_contract_id`. A publish to the default exchange (`publish('', 'jobs')`) is a publish to the queue `jobs`.
+RabbitMQ publishers name an exchange and a routing key while consumers name a queue, so a queue binding anywhere in the workspace connects them (`*` and `#` follow topic-exchange rules). Such a link carries the exchange as its `contract_id` and the queue as `consumer_contract_id`. A publish to the default exchange (`publish('', 'jobs')`, or Spring's two-argument `convertAndSend("jobs", message)`) is a publish to the queue `jobs`.
 
 A Laravel job dispatched without a queue runs on the queue its class declares. A job left on the connection's default queue is not recorded.
 
@@ -58,7 +58,7 @@ Two ends link only when they can be one broker's destination. The same broker al
 
 Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph). An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural.
 
-A service that only models a table (an ORM class, no migration) links to the one service whose migration or DDL defines it. Two services that each migrate a table of one name are read as separate databases and not linked. A table on an embedded database (SQLite) links only within its own repo.
+A service that only models a table (an ORM class, no migration) links to the one service whose migration or DDL defines it. Two services that each migrate a table of one name are read as separate databases and not linked. A repo that creates a table reads its own: its queries and models of that table link to no other repo that declares it. A `CREATE TABLE` in a `.sql` file or in an Alembic, Knex or Laravel migration counts, in any service of the repo. One in a test does not, and neither does an `ALTER TABLE`. If two repos share one database and both create the table, or one keeps a copy of the other's schema, add a [manual link](../scale/WORKSPACES.md#manual-links). When one repo keeps the schema scripts of two databases and both create a table, a service links to the script that also creates its other tables, and not to a model in a service on the other database. Its other tables have to say so: it uses two or more that only that script creates, and none that only the other one creates. Otherwise it links to both. Migrations are read as steps of one database. A table on an embedded database (SQLite) links only within its own repo.
 
 Workspace contract extraction reads `.sql` files up to 8 MiB, including schema dumps with data rows. It parses DDL without building data-statement syntax trees; larger files are skipped, with their path, size and reason in the traversal debug log. This limit is independent of the main index's file-size setting. A repository's `sql_dialect` is honored; absent a setting, backtick-quoted DDL is read as MySQL. If the SQL parser cannot parse a MySQL `CREATE TABLE` body, extraction can still name a table from its literal declaration header without validating the body.
 
@@ -66,7 +66,7 @@ Workspace contract extraction reads `.sql` files up to 8 MiB, including schema d
 
 HTTP routes match on their **full** path. Router mount prefixes (FastAPI `prefix`, Flask blueprints, Express `app.use`, Go route groups, Laravel route prefixes and `routes/api.php` under `/api`, Fastify, Koa and hapi prefixes, NestJS global prefix, versioning and `@Controller`) are added to each handler path first. A prefix that cannot be read leaves those routes out rather than at a guessed path.
 
-Client calls are read with the base URL their client instance or registration sets (axios/ky/got/ofetch instances, Angular `environment.apiUrl`, C# typed, named and Refit `HttpClient` registrations). When the base is an unknown placeholder (`fetch(\`${API_BASE}/users\`)`), the call matches on its path. It is **exact** when one service serves that path (`unique_path`) and a **candidate** when several services of one repo do (`ambiguous_path`). When two or more repos serve it and nothing names one, it links to none and is reported as `ambiguous_provider`. Map the base in `contracts.service_bases` to place it.
+Client calls are read with the base URL their client instance or registration sets (axios/ky/got/ofetch instances, Angular `environment.apiUrl`, C# typed, named and Refit `HttpClient` registrations). When the base is an unknown placeholder (`fetch(\`${API_BASE}/users\`)`), the call matches on its path. It is **exact** when one service serves that path (`unique_path`) and a **candidate** when several services of one repo do (`ambiguous_path`). When two or more repos serve it and nothing names one, the caller's own repo wins if another of its services serves the path. Otherwise the call links to none and is reported as `ambiguous_provider`. Map the base in `contracts.service_bases` to place it.
 
 A generic operational path (`/health`, `/healthz`, `/ready`, `/metrics`, `/status`, `/version`, `/actuator/info`, the root) links only to the repo its host or base names or, with neither, to the caller's own repo. It never links to another repo by path alone.
 
@@ -82,7 +82,7 @@ A class that another module of its repo also holds, or that two repos publish, g
 
 ## Service names
 
-A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order: a `contracts.service_bases` entry, a repo alias (also as the leading label of `<name>.svc.cluster.local`), then the service-name map the workspace reads from its own config. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
+A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order: a `contracts.service_bases` entry, a repo alias (also as the leading label of `<name>.svc.cluster.local`), then the service-name map the workspace reads from its own config. A host whose end is set at run time (`http://user${domain}/cards`) is resolved the same way when `user` is exactly such a name. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
 
 | Source | Files read | Name | Repo |
 |---|---|---|---|
@@ -107,9 +107,31 @@ Test, example, docs, vendored, generated and build-output files are skipped. Fil
 
 A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway's repo to the service. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
 
+## What the deploy files run
+
+The same reading says which programs the workspace runs, what code each is built from and which ports it declares. It is stored with the name map in `contracts.json` (`service_names.workloads` and `service_names.images`), and `repowise.core.workspace.deployed.deployed_units` joins it into one row per program.
+
+| Files read | A program is | Its code |
+|---|---|---|
+| Compose files | A service | The `build` folder and `dockerfile`, else its image |
+| `*.yaml` under `k8s/`, `deploy/`, `charts/`, `helm/`, `config/`, ... | A Deployment, StatefulSet, DaemonSet, CronJob or Job, by its first container | Its image |
+| `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder, or the nearest folder above with code of its own |
+| An Aspire app host | An `AddProject` | The project's directory |
+| `Procfile` | A line. `release` runs once | The file's folder |
+| `template.yaml` or `sam.yaml` with a SAM function, `fly.toml`, `wrangler.toml`, `wrangler.jsonc`, `vercel.json`, `cdk.json` | The folder | The folder |
+
+- An image is placed by the last part of its name: the `image` a Compose service gives its own `build`, else a repo alias, then a Dockerfile's folder or a service's folder, in any repo of the workspace. A name that fits two folders is not placed.
+- Programs of one file on one folder that start different commands or images are separate rows. Several deploy files describe one system, so the file that starts the most programs on a folder says how many there are. A workload of another file joins the program with its name, or with its command and image. Where the folder has one program, it is that program. Where it has several and none fits, it is listed apart (`unmatched`). A job that ends or has a schedule is always a row of its own.
+- Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart, as are images that are no code of the workspace.
+- A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
+- A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
+- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
+
+Not read: ECS and Terraform task definitions, Kubernetes manifests outside the folders above, a second container of a pod, a port set only in code or in `launchSettings.json`.
+
 ## Contracts over REST
 
-`GET /api/workspace/contracts` lists contracts and links, filterable by `contract_type`, `repo` and `role`. Each contract carries its line, symbol id and the extractor's `meta`. Each link carries both symbol ids and both service boundaries. The request/response `schema` is left off the list. Fetch it with `GET /api/workspace/contracts/detail?repo=<alias>&file=<path>&id=<contract-id>`, which returns one contract with its schema, links and unmatched reason. All three parameters are required, since a contract id alone is not unique across repos.
+`GET /api/workspace/contracts` lists contracts and links, filterable by `contract_type`, `repo` and `role`. Each contract carries its line, symbol id and the extractor's `meta`. Each link carries both symbol ids and the service of each end. The request/response `schema` is left off the list. Fetch it with `GET /api/workspace/contracts/detail?repo=<alias>&file=<path>&id=<contract-id>`, which returns one contract with its schema, links and unmatched reason. All three parameters are required, since a contract id alone is not unique across repos.
 
 ## Package matching
 

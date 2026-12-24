@@ -128,6 +128,22 @@ def extract_path_from_url(url: str) -> str:
     return after[slash_idx:] if slash_idx >= 0 else "/"
 
 
+# The hole of `127.0.0.1:${port}/x`, right after a literal host.
+_OPEN_PORT_RE = re.compile(r"(?<=[\w\]]):\$\{[^{}]*\}(?=/|$)")
+
+
+def _authority(url: str) -> str | None:
+    """The ``host:port`` of an absolute URL, a port the file does not settle left out; ``None``
+    when relative or not a literal host."""
+    after = _after_authority(url)
+    if after is None:
+        return None
+    authority = _OPEN_PORT_RE.sub("", after).split("/", 1)[0]
+    if "$" in authority or "{" in authority:
+        return None  # the host is itself an unresolved expression, not a literal
+    return authority
+
+
 def absolute_host(url: str) -> str | None:
     """Return the lower-cased host (sans port) of an absolute URL, else ``None``.
 
@@ -136,12 +152,9 @@ def absolute_host(url: str) -> str | None:
     A relative path (``/api/users``) or a base placeholder (``${API_BASE}/users``)
     has no host and returns ``None``.
     """
-    after = _after_authority(url)
-    if after is None:
+    authority = _authority(url)
+    if authority is None:
         return None
-    authority = after.split("/", 1)[0]
-    if "$" in authority or "{" in authority:
-        return None  # the host is itself an unresolved expression, not a literal
     if authority.startswith("["):
         host, closing, _ = authority[1:].partition("]")
         return host.lower() if closing and host else None
@@ -243,6 +256,20 @@ def base_token_identifier(base_token: str) -> str:
     return ids[-1] if ids else ""
 
 
+# A scheme with no authority: ``mailto:x``, ``data:image/png;base64,..``, and the key of
+# a cache whose client also has a ``fetch`` (``website:${id}``). A port after the colon
+# (``api:8080``, ``api:${PORT}``) makes the name a host.
+_NO_PORT = r":(?!\d|\$?\{[^}]*port)"
+_OPAQUE_URL_RE = re.compile(
+    rf"\s*(?:(?:data|blob){_NO_PORT}|[A-Za-z][\w+.-]*{_NO_PORT}[^/]*$)", re.IGNORECASE
+)
+
+
+def is_opaque_url(url: str) -> bool:
+    """Whether *url* names something other than a path on a server."""
+    return _OPAQUE_URL_RE.match(url) is not None
+
+
 def is_unusable_consumer_path(path: str) -> bool:
     """True when a normalized consumer path can never be a meaningful match key.
 
@@ -262,6 +289,26 @@ def is_unusable_consumer_path(path: str) -> bool:
 # Hosts that name the local machine, not a specific service. A consumer URL
 # pointing here carries no service identity (the matcher resolves it by path).
 LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
+
+
+# `user${domain}/x`: one literal label, one hole up to the port or the path.
+_HOST_PREFIX_RE = re.compile(r"([a-z0-9][\w-]*)\$?\{[^{}]*\}(?=[:/]|$)(?![^/]*@)", re.I)
+
+
+def host_prefix(url: str) -> str | None:
+    """The lower-cased start of a host whose end the code sets at run time, else ``None``.
+
+    ``http://user${domain}/cards`` -> ``user``, the service whatever the DNS
+    suffix is. ``None`` when :func:`absolute_host` reads the host, and when
+    literal text follows the hole (``api${env}.example.com``): that host may be
+    anyone's. Ceiling: a hole that ends the name itself (``order${kind}`` for
+    ``orders``) reads as ``order`` when a service has that name too.
+    """
+    after = _after_authority(url)
+    if after is None or absolute_host(url) is not None:
+        return None
+    m = _HOST_PREFIX_RE.match(after)
+    return m.group(1).lower() if m else None
 
 
 def names_a_target(host: str | None, base_token: str, bound_bases: Collection[str] = ()) -> bool:
@@ -286,12 +333,14 @@ def consumer_meta(
     client: str,
     base_token: str = "",
     host: str | None = None,
+    host_prefix: str | None = None,
 ) -> dict:
     """Build a consumer contract's ``meta`` dict.
 
     ``base_stripped`` / ``base_token`` record an unresolved base placeholder so
     the matcher resolves the call's target service from the suffix; ``host``
     records a literal absolute host so the matcher can exclude third-party APIs.
+    ``host_prefix`` stands in for a host whose end is a hole (:func:`host_prefix`).
     """
     meta: dict = {"method": method, "path": norm_path, "client": client}
     if base_token:
@@ -301,4 +350,6 @@ def consumer_meta(
             meta["base_token"] = ident
     if host:
         meta["host"] = host
+    if host_prefix:
+        meta["host_prefix"] = host_prefix
     return meta

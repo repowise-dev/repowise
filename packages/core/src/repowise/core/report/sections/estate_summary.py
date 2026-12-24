@@ -101,7 +101,7 @@ def _services(graph: Any) -> dict[str, Any]:
     consuming = sum(1 for n in graph.nodes if n.consumer_count)
     details = capped([f"{repo}: {', '.join(sorted(names))}" for repo, names in sorted(by_repo.items())])
     if isolated:
-        details.append(f"no detected dependency either way: {capped_names(isolated)}")
+        details.append(f"no dependency on another service either way: {capped_names(isolated)}")
     return check(
         "services",
         reason=(
@@ -110,8 +110,9 @@ def _services(graph: Any) -> dict[str, Any]:
         ),
         details=details,
         method=(
-            "service boundaries from build manifests (a repo without one is one service), "
-            "kept when a contract was read from them"
+            "services from build manifests and Dockerfile folders (a repo with none below its "
+            "root is one service), kept when a contract, package dependency or co-change "
+            "touches them"
         ),
         basis="inferred",
         data={"services": [n.to_dict() for n in graph.nodes]},

@@ -13,6 +13,8 @@ source}]}``, and only these detail fields:
 
 * ``components_touched``: rows ``{name, criticality, tags, owner, files,
   bus_factor}``, and an ``{outside: true, files}`` row that names no component;
+* ``components_known``: rows ``{name, criticality, tags}``, every component there
+  is, so a selector that covers none is told from one that was not touched;
 * ``provenance``: ``value`` is the change's label (``agent``,
   ``human_attested`` or ``unknown``), or a mapping holding it as ``label``;
   rows ``{sha, label, tier}``;
@@ -38,6 +40,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from repowise.core.empty_matchers import Matcher, MatcherCheck, check_matchers
 
 POLICIES_FILE = ".repowise/policies.yaml"
 MAX_POLICY_BYTES = 256_000
@@ -366,6 +370,48 @@ def evaluate(
     ]
 
 
+def component_matchers(policy: Policy, evidence: Mapping[str, Any] | None) -> MatcherCheck:
+    """The names, tags and criticalities of *policy* that no component has."""
+    items = {i.get("kind"): i for i in (evidence or {}).get("items") or () if isinstance(i, Mapping)}
+    item = items.get("components_known")
+    rows = [r for r in _rows(item) if r.get("name")]
+    missing = None
+    if not _known(item):
+        reasons = [str(r["reason"]) for r in _rows(item) if r.get("reason")]
+        missing = "; ".join(reasons) or "the components are not known"
+    matchers = [
+        one
+        for rule in policy.rules
+        for at, selector in (("match", rule.match), ("exclude", rule.exclude))
+        if selector
+        for one in _selector_matchers(f"Rule {rule.name}, {at}", selector, rows)
+    ]
+    return check_matchers(matchers, rows, noun="component", missing=missing)
+
+
+def _selector_matchers(
+    where: str, selector: Selector, rows: list[Mapping[str, Any]]
+) -> list[Matcher[Mapping[str, Any]]]:
+    """One matcher per value of *selector*, and one for the whole when it has more than one key."""
+    known = {
+        "names": {str(r["name"]) for r in rows},
+        "tags": {str(t) for r in rows for t in r.get("tags") or ()},
+        "criticality": {str(r["criticality"]) for r in rows if r.get("criticality")},
+    }
+    out = [
+        Matcher(f"{where}.{key}", value, Selector(**{key: (value,)}).matches, known[key])
+        for key in _SELECTOR_KEYS
+        for value in getattr(selector, key)
+    ]
+    used = [key for key in _SELECTOR_KEYS if getattr(selector, key)]
+    each_covers = all(
+        any(Selector(**{key: getattr(selector, key)}).matches(r) for r in rows) for key in used
+    )
+    if len(used) > 1 and each_covers:
+        out.append(Matcher(where, " and ".join(used), selector.matches))
+    return out
+
+
 def _gate_result(rule: Rule, run: GateRun | None) -> RuleResult:
     if run is None or run.exit_code not in (0, 1):
         why = run.summary if run else "the gate did not run"
@@ -406,7 +452,14 @@ def _rule_result(rule: Rule, items: Mapping[str, Mapping[str, Any]]) -> RuleResu
             and not (rule.exclude and rule.exclude.matches(c))
         ]
         if not matched:
-            return RuleResult(rule, NOT_APPLICABLE, "No touched component matches this rule.", evidence=used)
+            everything = items.get("components_known")
+            nothing_to_match = (
+                rule.match is not None
+                and _known(everything)
+                and not any(rule.match.matches(c) for c in _rows(everything))
+            )
+            which = "component" if nothing_to_match else "touched component"
+            return RuleResult(rule, NOT_APPLICABLE, f"No {which} matches this rule.", evidence=used)
         scope: set[str] | None = {str(f) for c in matched for f in c.get("files") or ()}
     else:
         matched = touched

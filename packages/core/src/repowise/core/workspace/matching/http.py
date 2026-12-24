@@ -40,7 +40,7 @@ from repowise.core.workspace.service_names import (
 )
 
 from .base_paths import DECLARED_PATH, put_base_path
-from .common import find_matching_keys, internal, prefer_target_repo, spans_repos
+from .common import find_matching_keys, internal, own_repo_first, prefer_target_repo, spans_repos
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -143,6 +143,15 @@ VIA_ROUTE_OVERLAP = "route_overlap"
 _HOST_ROUTE_EVIDENCE = 3
 
 
+def _place_label(label: str, repo_aliases: set[str], names: ServiceNameMap) -> ServiceName | None:
+    """The repo a host label names: a repo alias first, then the service-name map."""
+    mapped = names.lookup(label, HOST)
+    if label in repo_aliases and (mapped is None or mapped.repo != label):
+        # A map entry agreeing with the alias is the evidence; the alias alone is a name match.
+        return ServiceName(label, HOST, label, VIA_REPO_ALIAS, "")
+    return mapped
+
+
 def _resolve_consumer_target(
     consumer: Contract,
     repo_aliases: set[str],
@@ -161,6 +170,8 @@ def _resolve_consumer_target(
     - a host or internal-DNS label the service-name map places, and a base
       token it knows as an address key (``CATALOGUE_URL``), resolve to that repo;
     - a ``service_bases`` token entry carries the path of the map's entry for its repo;
+    - a host known only by its first label (``user${domain}``) is placed by the same
+      three when that exact name is known, and else by its base token;
     - localhost and bare unknown hostnames (a compose service nothing maps)
       return ``(None, False, None)`` so path matching still applies;
     - any other *public* dotted host is third-party (``is_external=True``).
@@ -175,17 +186,20 @@ def _resolve_consumer_target(
             return None, False, None
         internal_dns = host not in repo_aliases and host.endswith(_INTERNAL_HOST_SUFFIXES)
         label = host.split(".")[0] if internal_dns else host
-        mapped = names.lookup(label, HOST)
-        if label in repo_aliases:
-            # A map entry agreeing with the alias is the evidence; the alias alone is a name match.
-            if mapped is not None and mapped.repo == label:
-                return label, False, mapped
-            return label, False, ServiceName(label, HOST, label, VIA_REPO_ALIAS, "")
-        if mapped is not None:
-            return mapped.repo, False, mapped
+        placed = _place_label(label, repo_aliases, names)
+        if placed is not None:
+            return placed.repo, False, placed
         if label != host or "." not in host:
             return None, False, None  # unmapped internal or bare hostname, not third-party
         return None, True, None  # public dotted host, unmapped → third-party
+    prefix = meta.get("host_prefix")
+    if prefix:
+        if prefix in service_bases:
+            repo = service_bases[prefix]
+            return repo, False, ServiceName(prefix, HOST, repo, VIA_SERVICE_BASES, "")
+        placed = _place_label(prefix, repo_aliases, names)
+        if placed is not None:
+            return placed.repo, False, placed
     token = meta.get("base_token")
     if token:
         mapped = names.lookup(token, ENV)
@@ -240,6 +254,8 @@ def annotate_consumer_targets(
         for key in _TARGET_KEYS:
             c.meta.pop(key, None)
         target, external, via = _resolve_consumer_target(c, repo_aliases, sb, names)
+        if target and c.meta.get("host_prefix"):
+            c.meta[PREFIX_PLACED] = True
         base = _call_base_path(c, via, bases, tails)
         if base or DECLARED_PATH in c.meta:
             put_base_path(c, base)
@@ -428,7 +444,18 @@ def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
     return repo
 
 
-_TARGET_KEYS = ("target_repo", "external", "target_via", "target_evidence", "route_path")
+#: Stamped when the start of a host is a known name. An unknown one leaves the
+#: call matched by its path, as if it named no host.
+PREFIX_PLACED = "host_prefix_placed"
+
+_TARGET_KEYS = (
+    "target_repo",
+    "external",
+    "target_via",
+    "target_evidence",
+    "route_path",
+    PREFIX_PLACED,
+)
 
 
 def _through_gateway(
@@ -519,7 +546,7 @@ def _is_generic_path(path: str) -> bool:
 
 def is_relative(consumer: Contract) -> bool:
     """Whether *consumer* names neither a host nor a base, so it calls its own origin."""
-    return not consumer.meta.get("host") and not consumer.meta.get("base_token")
+    return not any(consumer.meta.get(k) for k in ("host", PREFIX_PLACED, "base_token"))
 
 
 def reaches_own_origin(consumer: Contract) -> bool:
@@ -608,9 +635,7 @@ def gateway_pass(state: MatchState) -> None:
         if upstream is None or split is None:
             continue
         if reaches_own_origin(consumer) and any(
-            internal(p, consumer)
-            for k in find_matching_keys(consumer.contract_id, state.provider_index)
-            for p in state.provider_index[k]
+            internal(p, consumer) for p in state.providers_of(consumer)
         ):
             state.mark_served(consumer)
             continue
@@ -671,11 +696,9 @@ def base_resolved_pass(state: MatchState) -> None:
     for consumer in state.unmatched("http"):
         if not consumer.meta.get("base_stripped") or "route_path" in consumer.meta:
             continue
-        matching_keys = find_matching_keys(consumer.contract_id, state.provider_index)
         providers = [
             p
-            for k in matching_keys
-            for p in state.provider_index[k]
+            for p in state.providers_of(consumer)
             if not internal(p, consumer) and accepts(p, consumer)
         ]
         if not providers:
@@ -683,6 +706,7 @@ def base_resolved_pass(state: MatchState) -> None:
         # A config target only resolves the link when it actually narrows to a
         # provider; a stale/typo'd target falls back to all providers and must
         # not be treated as resolved (else an ambiguous link emits as exact).
+        providers = own_repo_first(providers, consumer)
         target = consumer.meta.get("target_repo")
         narrowed = [p for p in providers if p.repo == target] if target else []
         if narrowed:
@@ -741,6 +765,7 @@ def candidate_pass(state: MatchState) -> None:
             for p in prefer_target_repo(candidate_index.get(core, []), consumer)
             if not internal(p, consumer) and accepts(p, consumer) and _method_fits(method, p)
         ]
+        servers = own_repo_first(servers, consumer)
         if spans_repos(servers):
             state.refuse(consumer)
             continue
@@ -805,16 +830,18 @@ def _link_param_candidates(
     fits: list[tuple[int, Contract]],
 ) -> None:
     """Link the most-literal candidates or refuse an ambiguous cross-repo match."""
-    if not fits:
-        return
-
-    fewest = min(hits for hits, _ in fits)
-    candidates = [p for hits, p in fits if hits == fewest]
-    servers = [
-        p
-        for p in prefer_target_repo(candidates, consumer)
-        if not internal(p, consumer) and accepts(p, consumer)
-    ]
+    servers: list[Contract] = []
+    own = [fit for fit in fits if fit[1].repo == consumer.repo]
+    for group in (fits,) if consumer.meta.get("target_repo") else (own, fits):
+        fewest = min((hits for hits, _ in group), default=0)
+        servers = [
+            p
+            for p in prefer_target_repo([p for hits, p in group if hits == fewest], consumer)
+            if not internal(p, consumer) and accepts(p, consumer)
+        ]
+        servers = own_repo_first(servers, consumer)
+        if servers:
+            break
 
     if spans_repos(servers):
         state.refuse(consumer)
@@ -889,7 +916,7 @@ def service_pass(state: MatchState) -> None:
         if key in seen:
             continue
         seen.add(key)
-        name = meta.get("host") or meta.get("base_token") or target
+        name = meta.get("host") or meta.get("host_prefix") or meta.get("base_token") or target
         state.service_links.append(
             ContractLink(
                 contract_id=consumer.contract_id,

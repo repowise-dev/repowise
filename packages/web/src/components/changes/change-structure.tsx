@@ -74,7 +74,11 @@ async function MayBreak({ rows }: { rows: Row[] }) {
               : t("structureSignature")}
           {typeof r.reason === "string" && r.reason ? `: ${r.reason}` : ""}
           {typeof r.callers === "number" && (
-            <span className="text-[var(--color-text-tertiary)]"> · {t("structureCallers", { count: r.callers })}</span>
+            <span className="text-[var(--color-text-tertiary)]">
+              {" · "}
+              {t("structureCallers", { count: r.callers })}
+              {typeof r.guessed_callers === "number" && ` (${t("structureCallersGuessed", { count: r.guessed_callers })})`}
+            </span>
           )}
         </li>
       ))}

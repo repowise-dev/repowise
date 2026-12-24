@@ -160,6 +160,14 @@ function a managed caller reaches has callers and is not reported as dead.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
 
+## Calls nothing decided
+
+A call that may run code of the repository, where the resolver could not say
+which, is kept with its name, calling function, first line and reason. The
+`open_calls` table holds these calls packed per file, for every language with
+calls. A code file without a record was not read, which is not the same as
+having no such call.
+
 ## References into packages
 
 References from repo code into packages and the standard library are kept in
@@ -350,6 +358,7 @@ vocabulary, and every origin has exactly one confidence:
 
 | Origin | Confidence | What it means |
 |--------|:---:|---|
+| `pascal_property_accessor` | 1.0 | Pascal: a property's `read` or `write` clause names this member |
 | `same_file` | 0.95 | Defined in the calling file. A certainty |
 | `self_scope` | 0.95 | `self` / `this`, a method on the caller's own class |
 | `enclosing_class` | 0.95 | A bare call bound to the caller's own class |
@@ -357,10 +366,10 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_typed_same_file` | 0.93 | The receiver's declared type is a class in this file |
 | `receiver_field_same_file` | 0.93 | The receiver is a field whose type is a class in this file |
 | `scoped_name` | 0.93 | C/C++ `Qualifier::name()`: the call names its class directly, and that class declares the method |
-| `receiver_extension_same_file` | 0.93 | Kotlin: an extension function in this file extends the receiver's type |
+| `receiver_extension_same_file` | 0.93 | Dart, Pascal: an extension in this file extends the receiver's type |
 | `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
 | `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
-| `type_engine` | 0.93 | C# and Rust: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge. A Rust module with a file per build gets one in each. Python: the value called on has a known type, or one of a few, and this is the function its class or module holds under that name. PHP: the same, from written types and PHPDoc. GDScript: the same, for a script and what it extends |
+| `type_engine` | 0.93 | C# and Rust: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge. A Rust module with a file per build gets one in each. Python, TypeScript and JavaScript: the value called on has a known type, or one of a few, and this is the function its class, object or module holds under that name. PHP: the same, from written types and PHPDoc. GDScript: the same, for a script and what it extends. Kotlin: the receiver, the lambdas around the call and the arguments leave this one function |
 | `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
 | `import_scoped` | 0.90 | The name was imported from the file that defines it |
 | `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
@@ -375,7 +384,7 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_import` | 0.88 | The receiver's class was found in an imported file |
 | `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file |
 | `receiver_field_import` | 0.88 | The receiver is a field whose type was found in an imported file |
-| `receiver_extension_import` | 0.88 | Kotlin: an extension function in an imported file extends the receiver's type |
+| `receiver_extension_import` | 0.88 | Dart, Pascal: an extension in an imported file extends the receiver's type |
 | `receiver_chain_import` | 0.88 | A chained field receiver resolves through an imported type at its weakest hop |
 | `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file |
 | `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
@@ -383,11 +392,11 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_global` | 0.75 | The `(class, method)` pair exists *somewhere* in the repo |
 | `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
 | `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
-| `receiver_extension_global` | 0.75 | Kotlin: one extension function in the repo extends this type with this name |
+| `receiver_extension_global` | 0.75 | Dart, Pascal: one extension in the repo extends this type with this name |
 | `return_type_global` | 0.75 | The returned type and method pair exists somewhere in the repo |
 | `global_unique` | 0.50 | The name is unique repo-wide. **A guess, and labelled as one** |
 
-That is the complete vocabulary of 36. You can filter a graph by confidence, and
+That is the complete vocabulary of 37. You can filter a graph by confidence, and
 both the MCP tools and the web UI surface which origin produced an edge, so an
 agent reading an execution flow can tell a fact from an inference. How an
 agent should read each confidence band, receiver typing, execution-flow

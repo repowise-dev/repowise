@@ -23,7 +23,10 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..flow_entries import CLI, DocSection, LineReader
+from repowise.core.entries.model import CLI
+from repowise.core.entries.source import LineReader
+
+from ..flow_entries import DocSection
 from ..flow_pages import FlowPlan
 from ..flow_trace import FlowStep
 

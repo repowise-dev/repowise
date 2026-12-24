@@ -172,11 +172,9 @@ async def contract_facts(
 
 
 async def _components(session: Any, repository_id: str, repo_root: Path) -> tuple[Any, dict]:
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
 
-    found = await load_repo_components(
-        session, repository_id, repo_root, services=workspace_services(repo_root)
-    )
+    found = await load_repo_components(session, repository_id, repo_root)
     return found, {name: paths for name, paths in found.resolved.files.items() if paths}
 
 

@@ -41,6 +41,7 @@ explicitly rather than reimplementing the walk.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
@@ -48,6 +49,7 @@ from typing import Any
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ..ingestion.models import EXTENSION_TO_LANGUAGE
+from ..ingestion.resolution_basis import link_level, supports_claim
 from ..test_paths import is_unambiguous_test_path
 from .signature_effect import (
     EFFECT_COMPATIBLE,
@@ -108,6 +110,8 @@ class SymbolContractChange:
     outside_test_callers: list[str] = field(default_factory=list)
     outside_production_callers: list[str] = field(default_factory=list)
     outside_production_callers_total: int = 0
+    #: How many of those were matched by name alone (a ``guess`` link); listed last.
+    outside_production_guessed_total: int = 0
     #: What the change does to a caller: ``compatible`` | ``breaking`` |
     #: ``unknown``. ``None`` unless ``change`` is a signature change. A change
     #: that reads ``none`` (same contract, different text) is not reported as a
@@ -232,6 +236,13 @@ def caller_index(graph: dict) -> dict[str, list[str]]:
     than to none.
     """
     index: dict[str, list[str]] = {}
+    for src, tgt, _origin in _call_links(graph):
+        index.setdefault(tgt, []).append(src)
+    return index
+
+
+def _call_links(graph: dict) -> Iterator[tuple[str, str, str | None]]:
+    """``(caller id, callee id, resolution origin)`` of the calls a claim may rest on."""
     for edge in graph.get("links") or graph.get("edges") or []:
         if not isinstance(edge, dict):
             continue
@@ -245,8 +256,9 @@ def caller_index(graph: dict) -> dict[str, list[str]]:
                 continue
         elif edge_type != "calls":
             continue
-        index.setdefault(tgt, []).append(src)
-    return index
+        origin = edge.get("resolution_origin")
+        if supports_claim(origin, src):
+            yield src, tgt, origin
 
 
 def _overlaps(start: int, end: int, ranges: list[tuple[int, int]]) -> bool:
@@ -278,6 +290,7 @@ def analyze_contract_impact(
     base = symbol_index(base_parsed, changed_set)
     head = symbol_index(head_parsed, changed_set)
     callers = caller_index(graph)
+    guessed = {(s, t) for s, t, origin in _call_links(graph) if link_level(origin) == "guess"}
 
     changes: list[SymbolContractChange] = []
     for path in sorted(changed_set):
@@ -316,14 +329,22 @@ def analyze_contract_impact(
             else:
                 continue
             changes.append(
-                _with_callers(path, facts, change, callers, changed_set, callers_per_symbol, effect)
+                _with_callers(
+                    path, facts, change, callers, guessed, changed_set, callers_per_symbol, effect
+                )
             )
 
         for symbol_id, facts in sorted(base_syms.items()):
             if symbol_id not in head_syms:
                 changes.append(
                     _with_callers(
-                        path, facts, CHANGE_REMOVED, callers, changed_set, callers_per_symbol
+                        path,
+                        facts,
+                        CHANGE_REMOVED,
+                        callers,
+                        guessed,
+                        changed_set,
+                        callers_per_symbol,
                     )
                 )
 
@@ -356,6 +377,7 @@ def _with_callers(
     facts: SymbolFacts,
     change: str,
     callers: dict[str, list[str]],
+    guessed: set[tuple[str, str]],
     changed_set: set[str],
     cap: int | None,
     effect: SignatureEffect | None = None,
@@ -371,8 +393,10 @@ def _with_callers(
             tests.append(caller)
         else:
             production.append(caller)
-    tests.sort()
-    production.sort()
+    name_only = {c for c in callers.get(facts.symbol_id, ()) if (c, facts.symbol_id) in guessed}
+    # A guess after every resolved caller, so a surface cap drops guesses first.
+    tests.sort(key=lambda c: (c in name_only, c))
+    production.sort(key=lambda c: (c in name_only, c))
     # Production first, so a surface cap can never keep only tests.
     outside = production + tests
     return SymbolContractChange(
@@ -390,6 +414,7 @@ def _with_callers(
         outside_test_callers=tests[:cap],
         outside_production_callers=production[:cap],
         outside_production_callers_total=len(production),
+        outside_production_guessed_total=sum(c in name_only for c in production),
         signature_effect=effect.effect if effect else None,
         signature_reason=effect.reason if effect else None,
     )

@@ -256,6 +256,7 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 | `kind` | string | none | `implementation`, `test`, `config` or `doc` (prose files and document sections). `code` is the first three together |
 | `symbol_kind` | string | none | Symbol filter, e.g. `function`, `class`, `method` |
 | `page_type` | string | none | One page type, usually `file_page` or `module_page`. Accepted, not advertised |
+| `scope` | string | none | Path prefix to search under, e.g. `"packages/ui"`; several, comma-separated. With `repo="all"` it is read in every repo |
 | `repo` | string | default repo | In a workspace, `"all"` searches every repo; a single-repo server does not advertise it and serves it as the one repo |
 
 **Returns** `results`, `candidates` (openable file paths), and `lines` with `complete` for identifier, literal, alternation and regex queries ([fields](../reference/MCP_RESPONSE_FIELDS.md#search_codebase)). Before a Read, read `candidates`: some `results` are pages, not files.
@@ -264,6 +265,7 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 search_codebase(query="GitIndexer index_repo")
 search_codebase(query="login", mode="symbol", symbol_kind="method")
 search_codebase(query="short_code|share_code|public_code")
+search_codebase(query="useSession", scope="packages/auth, apps/web")
 ```
 
 On an index with no embedder, `_meta.semantic_search: false` marks every reply, and rows are keyword matches.
@@ -419,7 +421,7 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
-| `kind` | string | all | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package` |
+| `kind` | string | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package` |
 | `min_confidence` | float or string | `0.4` | Floor; or `"high"` (0.7), `"medium"` (0.4), `"low"` (0.0) |
 | `tier` | string | all | `high` (0.7+), `medium` (0.4 to 0.7), `low` |
 | `safe_only` | bool | `false` | Deletion-ready only: drops runtime-load risk such as dynamic imports and framework-registered functions |
@@ -488,6 +490,8 @@ Opt-in. The top-scored entry points with a breadth-first call trace from each, m
 get_execution_flows(entry_point="src/cli/main.py::main", max_depth=4)
 ```
 
+Naming an `entry_point` adds `effects`: what running it does outside the process. Each row is one of `requests` (HTTP, gRPC, socket), `sends` (a message or event), `reads`, `writes` or `runs` (a database function, or a statement whose verb the code does not show), with the function and line, the calls it took to get there, and how sure the weakest call link is. The rows are a floor. `stopped` counts what the walk met and did not follow, and `not_read` names what it could not see, so an empty list never means the entry point does nothing. Requests and messages come from the stored contracts: the workspace's, or the repo's own unless `contracts.in_repo` is off.
+
 ---
 
 ## `generate_refactoring_code`
@@ -544,9 +548,9 @@ get_blast_radius(targets=["backend"])
 
 ## `get_architecture`
 
-*Workspace only, opt-in.* Whole-system structure from structural edges: propagation cost, the largest cyclic core, service roles, and a deterministic 1 to 10 score. No parameters.
+*Workspace only, opt-in.* Whole-system structure from structural edges: propagation cost, the largest cyclic core, service roles, and a deterministic 1 to 10 score with what it covers. No parameters.
 
-**Returns** `score`, `architecture_type`, `propagation_cost_pct`, `core_members`, `role_breakdown` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_architecture)).
+**Returns** `score`, `score_coverage`, `architecture_type`, `propagation_cost_pct`, `core_members`, `role_breakdown` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_architecture)).
 
 ```
 get_architecture()

@@ -30,6 +30,7 @@ from repowise.cli.commands._index_outcome import (
     refresh_stale_routes,
 )
 from repowise.cli.errors import failed_exit, reasoned_error
+from repowise.cli.exit_codes import EXIT_DEGRADED, IntendedExit
 from repowise.cli.helpers import (
     adopt_moved_repo_best_effort,
     clear_update_queued,
@@ -244,8 +245,8 @@ def _finish_outcome(
             refresh_read_snapshots(repo_path)
         with timed(timings, "routes"):
             refresh_stale_routes(repo_path)
-        # Opt-in; off, it reads one setting and writes nothing (no timing row).
-        refresh_repo_contracts(repo_path)
+        with timed(timings, "contracts"):
+            refresh_repo_contracts(repo_path)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 
@@ -556,6 +557,8 @@ def update_command(
     )
     if outcome == UpdateOutcome.PRUNE_REFUSED:
         raise failed_exit("prune_held")
+    if outcome == UpdateOutcome.MEMBERS_FAILED:
+        raise IntendedExit(EXIT_DEGRADED, "degraded")
 
 
 class UpdateOutcome(StrEnum):
@@ -572,6 +575,7 @@ class UpdateOutcome(StrEnum):
     NOOP = "noop"  # already current / no relevant changes to regenerate
     DRY_RUN = "dry_run"  # dry run, nothing written
     PRUNE_REFUSED = "prune_refused"  # writes ran, but the sync pointers did not advance
+    MEMBERS_FAILED = "members_failed"  # workspace: some repos failed, the others are done
 
 
 def _render_full_upgrade_dry_run(
@@ -757,7 +761,7 @@ def _emit_done(
         if "pending_render_pages" in run.state:
             extra["render_backlog"] = run.state["pending_render_pages"]
         run.emitter.done(
-            ok=outcome != UpdateOutcome.PRUNE_REFUSED,
+            ok=outcome not in (UpdateOutcome.PRUNE_REFUSED, UpdateOutcome.MEMBERS_FAILED),
             pages_generated=pages_generated,
             cost_usd=cost_usd,
             duration_s=time.monotonic() - run.start if duration_s is None else duration_s,
@@ -851,7 +855,7 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
             reason="full_needs_one_repo",
         )
     with _errors_reported(run):
-        prune_held = _workspace_update(
+        outcome = _workspace_update(
             target,
             dry_run=opts.dry_run,
             agents_md=opts.agents_md,
@@ -868,7 +872,6 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
             progress=opts.progress,
             include_working_tree=opts.include_working_tree,
         )
-    outcome = UpdateOutcome.PRUNE_REFUSED if prune_held else UpdateOutcome.REGENERATED
     return _emit_done(run, outcome)
 
 
@@ -901,6 +904,7 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             concurrency=opts.concurrency,
             yes=opts.yes,
         )
+        refresh_repo_contracts(run.repo_path)
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 
@@ -2190,6 +2194,9 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
         return False
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
     if not all(map(_is_prose, changed)):
+        return False
+    # A page can show a C# method being called, or embed its file.
+    if changed and any(path.endswith(".cs") for path in run.source_map):
         return False
     # Index-only renders template wikis only.
     if run.index_only and resolve_docs_mode(run.state) != "deterministic":

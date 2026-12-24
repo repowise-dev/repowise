@@ -311,6 +311,8 @@ def _declared(stmt: Any, exp: Any, mysql_commands: bool) -> tuple[str | None, st
     ``CREATE TABLE`` that sqlglot returned as a command.
     """
     if isinstance(stmt, exp.Create) and (stmt.kind or "").upper() in _CREATE_KINDS:
+        if stmt.find(exp.TemporaryProperty):  # seen by its own session only
+            return None, "create"
         target = stmt.this
         if isinstance(target, exp.Schema):
             target = target.this

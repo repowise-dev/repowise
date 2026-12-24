@@ -53,27 +53,18 @@ from repowise.core.analysis.execution_flows import (
     reach_set,
 )
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
+from repowise.core.entries.declared import declared_entries
+from repowise.core.entries.model import API, CLI, FUNCTION, ROUTE, TOOL, Entry
+from repowise.core.entries.programs import program_name, python_scripts
+from repowise.core.entries.source import LineReader, file_paths, line_reader
 from repowise.core.ids import file_path_of
-from repowise.core.support_paths import is_support_path
 
 from .concept_tree.grouping import package_root_of
 from .flow_entries import (
-    API,
-    CLI,
-    FUNCTION,
-    ROUTE,
-    TOOL,
     DocSection,
-    Entry,
-    LineReader,
-    declared_entries,
     doc_mentions,
     doc_sections,
-    file_paths,
     is_ui_path,
-    line_reader,
-    program_name,
-    python_scripts,
     quickstart_entries,
 )
 from .flow_trace import FlowStep, trace
@@ -128,7 +119,7 @@ class FlowPlan:
     steps: tuple[FlowStep, ...]
     reach: int
     score: float
-    # What a user runs or calls: entry kind (see :mod:`.flow_entries`) and name.
+    # What a user runs or calls: entry kind (:mod:`repowise.core.entries.model`) and name.
     kind: str = FUNCTION
     public: str = ""
     # Callees left out as presentation, logging or context setup.
@@ -212,9 +203,7 @@ def _is_candidate(index: _CallIndex, node: str, attrs: dict) -> bool:
         return False
     if index.out_deg.get(node, 0) < 2 or (attrs.get("name") or "") in _NOT_ROOTS:
         return False
-    return not (
-        is_excluded_node(index.graph, node) or is_support_path(attrs.get("file_path") or "")
-    )
+    return not is_excluded_node(index.graph, node)
 
 
 def _is_root(index: _CallIndex, node: str, attrs: dict) -> bool:

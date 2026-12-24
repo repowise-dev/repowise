@@ -250,7 +250,7 @@ list to edit. `REGISTRY.package_manifest_filenames()` is the single source of
 truth, and both consumers read it.
 
 The registry is the only place that knows manifest names. Every other reader
-asks it by role: `is_package_manifest(path)` (C4 containers, branch overlap),
+asks it by role: `is_package_manifest(path)` (services, branch overlap),
 `manifest_filenames()` for package manifests plus build config (the tour, the
 update path's config check, the tech stack memo), or `is_manifest(path)` for
 the same question asked of one path. A reader that needs extra non-manifest
@@ -486,9 +486,15 @@ Registered today:
 | Language | `free` | `member` | `member_fallback` |
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
-| Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
+| Java | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
 | Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
+
+Swift asks two questions before these tiers, in `call_swift.py`. A bare or `self`
+call goes to a function declared in a body around the caller, then to a member of
+the type around it, in whatever file an extension declares that. The argument
+labels of the call, trailing closures included, pick the overload. A call that only
+argument types or a `where` clause could settle gets no edge.
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
 language, and gating it per-language would drop crate-name receivers in mixed
@@ -503,12 +509,26 @@ views of the same data, and that is what makes the stamping checkable against th
 existing numbers. A `NULL` origin on an edge means the row predates the
 vocabulary, not "unknown".
 
+How far a link can be trusted is a second question with one owner:
+`link_level(origin, caller_language)` in `ingestion/resolution_basis.py` answers
+`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked
+by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
+level says how a link was found; what to do with it is each reader's own policy.
+
+A statement about the code (a changed function's callers, what a benchmark measures,
+which files are neighbours) follows `supports_claim(origin, caller)` beside it. A
+guess may stand there, and a change's callers count guesses apart. One kind may not, because
+most of its links were wrong when read: `global_unique` from TypeScript, JavaScript or a component file
+(`.svelte`, `.vue`), where the name usually belongs to a library the graph does not hold.
+Dead code keeps every guess as a use, and so does the choice of what to run again.
+
 The tiers, highest evidence first:
 
 | Confidence | Origins | Evidence |
 |:---:|---|---|
+| 1.0 | `pascal_property_accessor` | A Pascal property names the method in its `read` or `write` clause |
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, Rust) the types of the receiver and the arguments say what the call runs |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript, JavaScript) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
 | 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
@@ -530,7 +550,8 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript and Rust have one. The
+A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript, Rust,
+Kotlin, TypeScript and JavaScript have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -547,8 +568,12 @@ parser lowers each file to compact facts while the tree is open
 | `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
 | `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
+| `languages/kotlin/` | What only Kotlin does: the receivers of the lambdas around a call, extension functions, scope order, smart casts, operators, the generated members of data classes and enums, Java classes by their headers |
+| `stubs/kotlin/` | Signatures of the standard library and coroutine functions whose results or lambda receivers repo code calls on |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
+| `languages/typescript/` | What only TypeScript and JavaScript do: modules and re-exports, structural and computed types (`Pick`, mapped, conditional), generics solved from the arguments, type guards, declaration merging |
+| `stubs/typescript/` | Signatures of the built-in objects and of React's hooks |
 
 A call the engine cannot settle has no edge, and never falls back to a name
 match.
@@ -557,6 +582,12 @@ Python has no overloads to choose between, but a name can hold one of several
 things. The call then gets an edge to each function it may run, up to four. A value
 nobody can type (an argument without an annotation, an attribute set from outside,
 a class with an unread base) gives no edge.
+
+TypeScript and JavaScript are one program, as each imports the other's files. A
+JavaScript file's types are read from its JSDoc comments. An overloaded function has one
+body, so the call gets an edge to that body. A constant that holds the result of a
+package's function (`const run = promisify(exec)`) is the target of its own calls. A
+`.vue`, `.svelte`, `.astro` or `.ets` file still goes through the tiers.
 
 A class loaded by its name (`Cart = get_class("shop.cart", "Cart")`) is followed where
 the function hands back what `import_module`, Django's or Werkzeug's `import_string`,
@@ -578,7 +609,16 @@ known only where a `composer.json` of the repo names Laravel. A Laravel facade r
 class behind it only through the `@method` lines of its docblock, which name no symbol, so a
 facade call has no edge. It is left undecided where the repo declares a member of that name.
 For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
-patterns.
+patterns. The same holds for Kotlin.
+
+In Kotlin a bare name is looked for in every scope around the call, innermost first: the
+locals, the receiver of each lambda, the class and its companion, then the imports, the
+package and the default imports. A member hides an extension. Inside a lambda handed to a
+function nobody can read, the receiver may supply any name, so the call is left undecided
+unless a nearer scope answers. A Java class is read by the names and the number of
+parameters of its methods, not by what they return, so `java.make().run()` is undecided. An
+operator (`a + b`, `a[i]`) types a value but is not recorded as a call. Overloads that
+differ only in whether a type is nullable are left undecided.
 
 ### Open calls
 
@@ -634,7 +674,7 @@ Two further sets gate the harder half:
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{java, kotlin, typescript, swift, apex, pascal}`,
+- **`_INHERITED_LANGUAGES`** = `{java, swift, apex, pascal}`,
   see below.
 
 ### Inherited dispatch
@@ -695,7 +735,7 @@ per flow, first match wins in this order:
 | `callees_truncated` | Callee rows were cut before the walk saw them, so the three "every successor" values below are not available |
 | `cycle` | Every walkable successor was already on this trace: recursion or a mutual call |
 | `confidence_filtered` | Every successor sat below the confidence floor; `termination_detail` carries which origins were declined |
-| `excluded_target` | Every successor was a test/demo/fixture node |
+| `excluded_target` | Every successor was in a file a flow leaves out: a test, test double, example, tooling or build file |
 | `no_callees` | No outgoing call edges recorded. **Deliberately not called a leaf**: a symbol whose calls we failed to resolve looks exactly like this, and asserting the code has no callees is the claim we cannot make |
 
 `classify_termination` is shared by both walks (the in-process one and the

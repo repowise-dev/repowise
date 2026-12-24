@@ -165,6 +165,7 @@ class TestThePredicateStaysNarrow:
                 ),
                 "caller.ts": (
                     "typescript",
+                    "import { doThing } from './util';\n"
                     "export function run() {\n  return doThing();\n}\n",
                 ),
             },
@@ -211,7 +212,7 @@ class TestKotlinAndSwiftPropertiesAreNotCallable:
                     "kotlin",
                     "package a\n\nval isDark: Boolean = false\nfun isDark(): Boolean = true\n",
                 ),
-                "Use.kt": ("kotlin", "package b\n\nfun use() {\n    isDark()\n}\n"),
+                "Use.kt": ("kotlin", "package b\n\nimport a.isDark\n\nfun use() {\n    isDark()\n}\n"),
             },
         )
         assert [e for e in _edges(parsed, tmp_path) if e[1] == "Theme.kt::isDark"]
@@ -221,7 +222,7 @@ class TestKotlinAndSwiftPropertiesAreNotCallable:
             tmp_path,
             {
                 "Handlers.kt": ("kotlin", "package a\n\nval handler: () -> Unit = {}\n"),
-                "Use.kt": ("kotlin", "package b\n\nfun use() {\n    handler()\n}\n"),
+                "Use.kt": ("kotlin", "package b\n\nimport a.handler\n\nfun use() {\n    handler()\n}\n"),
             },
         )
         assert [e for e in _edges(parsed, tmp_path) if e[1] == "Handlers.kt::handler"]

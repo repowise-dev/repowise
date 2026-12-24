@@ -13,12 +13,11 @@ Measured on a hand-checked sample of this repository's index:
 * stored test links one hop out are right every time; two hops out are right
   when labelled with the function in between; three hops out reach code the
   test never runs, so they are never shown;
-* call edges from the origins in :data:`STRONG_CALL_ORIGINS` were all real
+* call edges from the ``resolution_basis.STRONG_CALL_ORIGINS`` were all real
   calls; ``import_merged`` and ``global_unique`` were often wrong, and
   ``global_unique`` was wrong for every TypeScript edge checked.
 
-Java callers also count through :data:`JAVA_SAME_PACKAGE_ORIGINS`, the
-same-package forms of the import-scoped origins, which need no import there.
+Which caller counts is ``resolution_basis.link_level``'s answer.
 """
 
 from __future__ import annotations
@@ -35,7 +34,12 @@ from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.models import (
     EXECUTION_EDGE_TYPES,
     EXTENSION_TO_LANGUAGE,
-    TS_JS_LANGUAGES,
+)
+from repowise.core.ingestion.resolution_basis import (
+    STRONG_CALL_ORIGINS,
+    STRONG_CALL_ORIGINS_BY_LANGUAGE,
+    link_level,
+    supports_claim,
 )
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
 from repowise.core.persistence.models import FunctionFact, GraphEdge, GraphNode, HealthFileMetric
@@ -44,35 +48,6 @@ from repowise.server.mcp_server._references import symbol_identity
 
 if TYPE_CHECKING:
     from repowise.core.analysis.function_test_map import MappedTest
-
-#: Resolution origins whose call edges measured clean in the hand-checked
-#: sample. Origins outside it may be right too; they are not counted.
-STRONG_CALL_ORIGINS = frozenset(
-    {
-        "same_file",
-        "import_scoped",
-        "self_scope",
-        "receiver_typed_same_file",
-        "receiver_typed_import",
-        "module_alias",
-        "return_type_import",
-        "type_engine",
-    }
-)
-
-#: Java's same-package forms of the import-scoped origins above. Inside a
-#: package no import is needed, so the binding is as exact as its import form.
-#: Counted for Java callers only: ``same_package`` is also written for Kotlin,
-#: Go, C# and Apex, which were not measured.
-JAVA_SAME_PACKAGE_ORIGINS = frozenset(
-    {
-        "same_package",
-        "receiver_same_package",
-        "receiver_typed_same_package",
-        "receiver_field_same_package",
-        "return_type_same_package",
-    }
-)
 
 #: Test links the card shows, nearest first.
 MAX_TEST_LINKS = 3
@@ -85,27 +60,15 @@ def _language(path: str) -> str | None:
 
 
 def shows_call_origin(origin: str | None, target_path: str) -> bool:
-    """Whether an edge of *origin* into a symbol in *target_path* may be shown.
-
-    A ``global_unique`` edge binds a call to the only symbol with that name; in
-    TypeScript and JavaScript that name is usually a library import the graph
-    does not hold (icons, hooks, ``dynamic``), so the edge is wrong.
-    """
-    return not (origin == "global_unique" and _language(target_path) in TS_JS_LANGUAGES)
-
-
-def _is_strong_caller(source: str, origin: str | None) -> bool:
-    """Whether a ``calls`` edge from *source* with *origin* counts as a resolved caller."""
-    if origin in STRONG_CALL_ORIGINS:
-        return True
-    return origin in JAVA_SAME_PACKAGE_ORIGINS and _language(file_of_symbol(source)) == "java"
+    """:func:`supports_claim`, for a reader that holds the target's file only."""
+    return supports_claim(origin, target_path)
 
 
 def _counts_as_caller(source: str, origin: str | None, symbol_id: str, exclude_spec: Any) -> bool:
-    """A strong caller other than the symbol itself, outside the excluded files."""
+    """A proven caller other than the symbol itself, outside the excluded files."""
     if source == symbol_id or node_is_excluded(source, exclude_spec):
         return False
-    return _is_strong_caller(source, origin)
+    return link_level(origin, _language(file_of_symbol(source))) == "proven"
 
 
 def _body_facts(fact: FunctionFact | None) -> list[str]:
@@ -168,7 +131,7 @@ async def _caller_fact(
             GraphEdge.target_node_id == symbol_id,
             GraphEdge.edge_type == "calls",
             GraphEdge.resolution_origin.in_(
-                sorted(STRONG_CALL_ORIGINS | JAVA_SAME_PACKAGE_ORIGINS)
+                sorted(STRONG_CALL_ORIGINS.union(*STRONG_CALL_ORIGINS_BY_LANGUAGE.values()))
             ),
         )
     )
@@ -308,9 +271,7 @@ async def symbol_card_facts(
 
 
 __all__ = [
-    "JAVA_SAME_PACKAGE_ORIGINS",
     "MAX_TEST_LINKS",
-    "STRONG_CALL_ORIGINS",
     "shows_call_origin",
     "symbol_card_facts",
 ]

@@ -17,7 +17,7 @@ from ...pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     PruneHoldError,
 )
-from .state import commit_exists, get_head_commit, read_repo_state
+from .state import commit_exists, get_head_commit, member_error, read_repo_state
 
 _log = logging.getLogger("repowise.workspace.update")
 
@@ -909,5 +909,5 @@ async def _full_index_update(
         return RepoUpdateResult(
             alias=alias,
             updated=False,
-            error=str(exc),
+            error=member_error(exc),
         )

@@ -423,6 +423,10 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
     assert mixed is not None
     assert "Not judged: methods, fields and constants (Python)." in mixed
     assert "private" not in mixed
+    # C# methods have a pass of their own.
+    csharp = coverage_line({"csharp": 9, "go": 4}, private_listed=True, private_opt_in=None)
+    assert csharp is not None
+    assert "zombie packages, C# methods (private ones too, no Unity code). Not judged: methods (Go)," in csharp
 
 
 def test_coverage_line_skips_languages_that_make_no_claim() -> None:

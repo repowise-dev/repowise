@@ -25,6 +25,9 @@ SAMPLES = Path(__file__).resolve().parents[3] / "fixtures" / "lang_samples"
 GOLDEN_DIR = Path(__file__).parent / "golden"
 LANGUAGES = sorted(p.name for p in SAMPLES.iterdir() if p.is_dir())
 
+#: Languages the type engine reads the facts of.
+_LOWERED = frozenset({"csharp", "kotlin", "php", "python", "rust", "typescript", "javascript"})
+
 # ``file_info`` fields that describe the machine, not the parse.
 _VOLATILE_INFO = ("abs_path", "last_modified", "git_hash")
 
@@ -55,13 +58,18 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
             for key in ("calls", "references"):
                 for site in row[key]:
                     assert site.pop("namespace") is None
+        if info.language != "swift":
+            # Keep Swift-only call metadata out of other languages' snapshots.
+            for key in ("calls", "references"):
+                for site in row[key]:
+                    assert site.pop("argument_labels") is None
         if info.language != "java":
             # Keep Java-only mention metadata out of other languages' snapshots.
             for mention in row["type_mentions"]:
                 assert mention.pop("header_of") is None
         # What the type engine reads has its own tests.
         packed = row.pop("flow")
-        assert (packed is not None) == (info.language in ("csharp", "php", "python", "rust"))
+        assert (packed is not None) == (info.language in _LOWERED)
         out[rel] = _plain(row)
     return out
 

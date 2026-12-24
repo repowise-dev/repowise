@@ -515,3 +515,44 @@ def test_a_wrapper_path_stays_the_wrappers_in_parentheses_or_named_pathname(
         f"export const request = ({url.split('+ ')[-1].strip(')')}) => axios.get({url});\n"
     )
     assert _paths(tmp_path, "api.js", text) == set()
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "  // the font's own endpoint\n",
+        "  /* don't cache */\n",
+        "  private open = '{';\n",
+        "  private quote = /['\"]/;\n",
+        # Read wrongly by the mask, which then does not pair up.
+        "  split(s) { return s.split(/[/*]/); }\n",
+        "  half() { return this.i++ / 2; }\n",
+        "  half() { return this.n! / 2; }\n",
+        "  help() { return <a>http://docs</a>; }\n",
+    ],
+)
+@pytest.mark.parametrize("call", ["fetch(`${this.base}/x`)", "axios.get(this.base + '/x')"])
+def test_a_member_the_scan_can_misread_keeps_the_class_base(
+    tmp_path: Path, member: str, call: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "export class Api {\n"
+        "  private base = '/api';\n"
+        f"{member}"
+        f"  get() {{ return {call}; }}\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "src/api.ts", text) == {("GET", "/api/x")}
+
+
+def test_a_quote_in_a_comment_keeps_the_static_members_apart(tmp_path: Path) -> None:
+    text = (
+        "export class Api {\n"
+        "  static BASE = '/v2'; // the api's base\n"
+        "  BASE = '/v1';\n"
+        "  static top() { return fetch(`${this.BASE}/top`); }\n"
+        "  item() { return fetch(`${this.BASE}/item`); }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "src/api.ts", text) == {("GET", "/v2/top"), ("GET", "/v1/item")}

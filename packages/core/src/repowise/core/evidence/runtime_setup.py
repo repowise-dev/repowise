@@ -4,7 +4,7 @@ A target is a real entry point, a benchmark or the unit-test suite, in that
 order: a claim may not exceed its workload class, and only an entry point may
 lead (a benchmark speaks through its own results, ``evidence.benchmarks``).
 Entry points come from their owners: console scripts from the unit's
-``pyproject.toml`` (:func:`~repowise.core.generation.flow_entries.console_scripts`),
+``pyproject.toml`` (:func:`~repowise.core.entries.programs.console_scripts`),
 the stored entry-point flag ranked by
 :func:`~repowise.core.generation.entry_points.rank_entry_point_paths`, Go
 ``package main`` packages (:func:`~repowise.core.analysis.published_packages.go_main_packages`)
@@ -656,7 +656,7 @@ def module_run(module: str) -> str:
 def _python_targets(
     stack: Stack, repo_root: Path, inputs: RuntimeInputs, commit: str | None, owners: _Owners
 ) -> list[dict[str, Any]]:
-    from ..generation.flow_entries import console_scripts
+    from ..entries.programs import console_scripts
 
     root = stack.root
     cwd = str(repo_root / root) if root else str(repo_root)

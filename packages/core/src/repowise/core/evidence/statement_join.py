@@ -1088,7 +1088,8 @@ class StatementSite:
     the site (None at module level, or for a schedule). ``via`` says how the
     name was read: ``literal``, ``constant``, ``wrapper`` (a helper's caller
     passed it), ``data`` (a loop over a constant table), ``model`` (an ORM
-    model), ``lazy`` (a relationship's own load, no function), ``open`` (a
+    model), ``passed`` (an ORM model a caller hands the function holding the
+    site), ``lazy`` (a relationship's own load, no function), ``open`` (a
     SQLAlchemy query built here whose send the index could not follow), ``sql``
     (literal SQL) or ``schedule``.
     """
@@ -1323,7 +1324,7 @@ def _one_named(matched: list[StatementSite]) -> tuple[str, tuple[StatementSite, 
 
 
 #: Sites whose text an ORM writes: a relationship's load, a query the code builds.
-_ORM_VIA = frozenset({"lazy", "model", "open"})
+_ORM_VIA = frozenset({"lazy", "model", "open", "passed"})
 
 
 def _spells_any(site: StatementSite, tables: tuple[str, ...]) -> bool:

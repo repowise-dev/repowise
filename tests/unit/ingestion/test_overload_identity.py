@@ -28,7 +28,6 @@ from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.graph.builder import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile, Symbol
 from repowise.core.ingestion.parser import ASTParser
-from repowise.core.ingestion.parser_helpers import _kotlin_number_type
 from repowise.core.ingestion.return_types import signature_parameter_range, signature_parameters
 from repowise.core.ingestion.symbol_identity import (
     base_symbol_id,
@@ -1280,25 +1279,26 @@ class TestKotlinOverloads:
             ('b.mark("x")', "mark#1(String?)"),
             ("b.mark(true)", "mark#1(Boolean)"),
             ("b.mark(maybe)", "mark#1(String?)"),
-            # Nothing decides, so the set's first member answers as before.
-            ("b.write(b = bytes)", "write#1(ByteString)"),
-            ("b.put(1, 2)", "put#2(Long,Int)"),
-            ("b.put(n, n)", "put#2(Long,Int)"),
-            # A named argument, a trailing lambda or a spread leaves positions unread.
+            # A name, a trailing lambda and a spread place their arguments too.
+            ("b.write(b = bytes)", "write#1(ByteArray)"),
             ("b.scan(bytes = text)", "scan#1(ByteString)"),
-            ("b.each(bytes) { }", "each#2(ByteString,Function0)"),
-            ("b.fill(bytes, *nums)", "fill#2(ByteString,Int[])"),
-            # A smart cast may have narrowed an Any argument, so its declared type decides nothing.
-            ("b.see(any)", "see#1(String)"),
+            ("b.each(bytes) { }", "each#2(ByteArray,Function0)"),
+            ("b.fill(bytes, *nums)", "fill#2(ByteArray,Int[])"),
+            ("b.see(any)", "see#1(Any)"),
+            ("if (any is String) b.see(any)", "see#1(String)"),
+            # kotlinc takes neither of the two.
+            ("b.put(1, 2)", None),
+            ("b.put(n, n)", None),
         ],
     )
     def test_a_typed_argument_picks_the_overload_of_exactly_its_type(
-        self, tmp_path: Path, call: str, member: str
+        self, tmp_path: Path, call: str, member: str | None
     ) -> None:
         """Kotlin converts no argument, so the member whose parameter is the argument's type is it."""
         text = f"{self._BUF}  {call}\n}}\n"
         edges = _edges(tmp_path, {"app/B.kt": ("kotlin", text)})
-        assert edges == {("app/B.kt::use", f"app/B.kt::Buf::{member}")}
+        found = {("app/B.kt::use", f"app/B.kt::Buf::{member}")} if member else set()
+        assert edges == found
 
     def test_a_trailing_comma_closes_no_parameter(self) -> None:
         """Compose style, ``modifier: Modifier = Modifier,`` before ``)``."""
@@ -2603,14 +2603,3 @@ class TestJavaNamedArguments:
         assert ("acme/Box.java::Box::call2", "acme/Box.java::Box::add#1(T)") in edges
 
 
-@pytest.mark.parametrize(
-    ("literal", "kotlin_type"),
-    [
-        ("1", "Int"), ("0xff", "Int"), ("1_000L", "Long"), ("0b1010L", "Long"), ("1.0", "Double"),
-        ("1e10", "Double"), ("1.0f", "Float"), ("3000000000", None), ("0xffffffff", None), ("1u", None),
-    ],
-)
-def test_a_kotlin_number_literal_types_only_what_no_expected_type_changes(
-    literal: str, kotlin_type: str | None
-) -> None:
-    assert _kotlin_number_type(literal.lower().replace("_", "")) == kotlin_type

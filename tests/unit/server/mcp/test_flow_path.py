@@ -300,9 +300,9 @@ def test_adjacency_neighbours_come_back_ordered():
     class _Res:
         def all(self):
             return [
-                ("a.py", "z.py", "imports", 1.0),
-                ("a.py", "b.py", "imports", 1.0),
-                ("a.py", "m.py", "imports", 1.0),
+                ("a.py", "z.py", "imports", 1.0, None),
+                ("a.py", "b.py", "imports", 1.0, None),
+                ("a.py", "m.py", "imports", 1.0, None),
             ]
 
     class _Session:

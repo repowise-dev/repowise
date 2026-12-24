@@ -1,8 +1,8 @@
 """The one ``composer.json`` reader.
 
 Import resolution (PSR-4), TYPO3 extension discovery, PHP framework detection,
-workspace service boundaries and cross-repo package edges all read the same few
-fields of a ``composer.json`` through :class:`ComposerManifest`, and
+build units and cross-repo package edges all read the same few fields of a
+``composer.json`` through :class:`ComposerManifest`, and
 :func:`find_composer_manifests` is the one answer to "which manifests does this
 repo hold".
 """

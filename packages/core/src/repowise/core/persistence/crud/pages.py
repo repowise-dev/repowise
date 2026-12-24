@@ -381,7 +381,7 @@ async def load_prior_pages(
             provider_name=row.provider_name,
             freshness_status=row.freshness_status or "",
             summary=(row.summary or "") if include_content else "",
-            title=row.title,
+            title=row.title or "",
         )
     return prior
 

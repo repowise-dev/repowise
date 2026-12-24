@@ -27,7 +27,8 @@ units instead of reading a manifest. See
 | `build_units/collect.py` | `collect_build_units(ctx)`, the one entry point, and the `_ADAPTERS` registry |
 | `build_units/adapters/<ecosystem>.py` | One `units(ctx) -> Found` function per ecosystem |
 | `build_units/adapters/manifest_roots.py` | The fallback for every package root no adapter claimed |
-| `persistence/crud/build_units.py` | `replace_build_units` and `load_build_units` |
+| `build_units/services.py` | `RepoServices`: which units are services, and which service a file is in |
+| `persistence/crud/build_units.py` | `replace_build_units`, `load_build_units` and the narrower reads `load_build_unit_rows` and `load_owned_files` |
 
 Paths are relative to `packages/core/src/repowise/core/`.
 
@@ -114,7 +115,7 @@ Which units exist is decided per manifest:
 |---|---|---|---|
 | .NET | `DotNetProjectIndex` (`ingestion/resolvers/dotnet`) | One unit per project, with its compiled files listed | `<ProjectReference>` |
 | Cargo | `CargoWorkspaceIndex` (`ingestion/resolvers/rust_workspace.py`), plus the package-root scan for crates outside the workspace | One unit per crate, in or out of the root workspace | `path` dependencies, `{ workspace = true }` resolved through the root's `[workspace.dependencies]` |
-| Gradle | `JvmGradleIndex` (`ingestion/resolvers/jvm_gradle.py`) | One unit per project, the root project included when it has a build script, also in a multi-project build; files listed from source sets | `project(":x")` arguments of configuration calls in the build script, string-named configurations included |
+| Gradle | `JvmGradleIndex` (`ingestion/resolvers/jvm_gradle.py`) | One unit per project, the root project included when it has a build script, also in a multi-project build; files listed from source sets | `project(":x")` arguments of configuration calls in the build script, string-named configurations included. A reference to a name the settings script gives a project (`it.name = "acme-${it.name}"`) is the project it renames |
 | npm, yarn, pnpm | The TypeScript resolver's workspace reader (`ingestion/resolvers/ts_workspace`) | One unit per workspace member; non-member `package.json` files are ruled out | Member names in `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies` |
 | Go | `GoPackageIndex` (`ingestion/resolvers/go_workspace.py`) and `scan_go_mod` | One unit per module (`go.mod`), not per package | `require` entries naming another module of the repo |
 | Maven | `load_maven_reactor` (`ingestion/external_systems/maven_model.py`) | One unit per module of the root `pom.xml` reactor, followed recursively, with coordinates inherited from local parents | `<dependencies>` naming another module's `groupId:artifactId`, inherited and at every scope |
@@ -139,6 +140,11 @@ answer:
   mode that declares it. Type-safe accessors (`projects.core`) and
   dependencies added by convention plugins are not read; reading Gradle's own
   model export is the upgrade path.
+- **Gradle renames are matched, not evaluated.** Every new name the settings
+  script declares from literals, the root project's name and the project's own
+  is tried on every project, and a reference counts only when one project
+  fits. A name built from any other variable is not read. Units keep the path
+  settings includes them under.
 - **Maven needs resolved coordinates.** A POM whose coordinates keep an
   unresolved `${...}`, a POM that does not parse, and any repo without a root
   `pom.xml` fall back to `manifest:` units.
@@ -222,6 +228,43 @@ local stores. Migration `0164_build_unit_facts` adds `build_units.facts_json`:
   from SQL carries its units without re-reading a manifest. It passes `None`
   for an empty index, so a store with no rows reads as "unknown", not as "no
   units".
+
+## Services
+
+The workspace reads (contracts, links, the system graph, the route table) place
+each file in a service. `load_repo_services` answers that from the stored
+units. A repo with no service below its root is one service. The containers of
+the C4 view, the overview's system map and the Knowledge Graph are the same
+services (`analysis/c4/containers.py`). A repo with no package shows its
+top-level directories beside the folders it deploys, and one whose index has no
+units yet the directories alone.
+
+- A **package unit** below the repo root is a service, named by its folder. The
+  deepest folder holding a file wins, which is how the unit owning the file is
+  decided too.
+- **Two package units on one root** (a Python server and its npm client) are
+  told apart by the file's language. Of those with shipped code in their
+  languages, the first by manifest name keeps the folder, and another with other
+  languages is named by its manifest path, `pyproject.toml`, and shown under the
+  last part of its package name, or the manifest path when another box has that
+  name. A unit with no such code adds nothing.
+- A folder with a **`Dockerfile` and shipped code** outside every package is a
+  service.
+- A folder whose code is a test, an example, vendored or tooling
+  (`code_origin.NON_SERVING_ORIGINS`) is not a service.
+- A target of a build file (CMake, Bazel) is not a service: it is part of a
+  program, not a package root.
+
+A service's path is enough to place a file, so a stored system graph gives the
+same answer from its nodes alone. Rows that carry a service are stamped with
+`RepoServices.fingerprint()`: a manifest change that moves a service has them
+read again even when no source file changed. An index that could not be read, or
+that an older release wrote without units, says nothing about services: the repo
+keeps the ones its contracts and routes were placed in, under the names the last
+system graph had, until it is indexed again.
+
+Ceiling: a `package.json` or other manifest read only by the fallback shares its
+root's one unit, so its files are not told apart from another package's there.
 
 ## Declared versions
 

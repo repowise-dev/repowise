@@ -122,6 +122,10 @@ class PipelineResult:
     traversal_stats: Any | None = None
     """``TraversalStats`` from the file traverser, or None."""
 
+    walk_excludes: list[str] | None = None
+    """Exclude patterns of a walk that left nothing else out and took in no
+    submodule or nested repo; None for any other walk (:mod:`.held_files`)."""
+
     # Detected tech stack (languages, frameworks, databases, infra).
     # Stored as plain dicts (``{"name", "version", "category"}``) so the
     # persistence layer can serialise without importing the editor_files
@@ -373,6 +377,14 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         knowledge_graph_result=run.knowledge_graph_result,
         generated_pages=run.generated_pages,
         traversal_stats=run.traversal_stats,
+        walk_excludes=(
+            None
+            if run.skip_tests
+            or run.skip_infra
+            or run.include_submodules
+            or run.include_nested_repos
+            else list(run.exclude_patterns or ())
+        ),
         repo_name=run.repo_path.name,
         file_count=len(parsed_files),
         symbol_count=symbol_count,

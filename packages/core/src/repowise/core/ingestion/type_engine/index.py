@@ -177,6 +177,7 @@ class Index:
         self._impls: dict[str, list[TypeInfo]] | None = None
         self._derived: dict[str, list[TypeInfo]] | None = None
         self._declaring: dict[str, list[TypeInfo]] | None = None
+        self._exporting: dict[str, list[str]] | None = None
         self._callable: frozenset[str] | None = None
         self._aliases: dict[tuple[str, str], set[TypeDecl]] = {}
         self._extensions: dict[str, list[MemberInfo]] = {}
@@ -322,6 +323,11 @@ class Index:
         self.log.ask(("member", info.key, name))
         return info.members.get(name, ())
 
+    def names(self, info: TypeInfo) -> Iterable[str]:
+        """The names of all members that *info* itself declares."""
+        self.log.ask(("names", info.key))
+        return info.members.keys()
+
     def declaring(self, name: str) -> Sequence[TypeInfo]:
         """The types of the repo that declare a member *name* themselves."""
         self.log.ask(("declaring", name))
@@ -384,6 +390,16 @@ class Index:
         lowering keeps ``import *`` as members too, under the name ``*``."""
         self.log.ask(("export", path, name))
         return self._modules.get((path, name), ())
+
+    def exporting(self, name: str) -> Sequence[str]:
+        """The files that declare something as *name* outside any type. One question for
+        what would be one per file."""
+        self.log.ask(("exporting", name))
+        if self._exporting is None:
+            self._exporting = {}
+            for path, held in self._modules:
+                self._exporting.setdefault(held, []).append(path)
+        return self._exporting.get(name, ())
 
     def member(self, id_: str) -> MemberInfo | None:
         """The member a function value (``("b", id, ...)``) names. Whoever holds the id

@@ -57,6 +57,7 @@ from .express_handed import (
 )
 from .express_route_lists import route_list_mounts
 from .fastify import fastify_module
+from .js_handlers import written_handler
 from .mounts import (
     add_mounts,
     compose_prefix,
@@ -431,6 +432,7 @@ class ExpressDialect:
                 framework = default
             else:
                 continue
+            handler = written_handler(ctx, route.paren_offset)
             c = build_provider_contract(
                 ctx,
                 method=route.verb,
@@ -439,6 +441,8 @@ class ExpressDialect:
                 ),
                 framework=framework,
                 line=line_at(ctx.content, route.offset),
+                handler=handler.name,
+                handler_lines=handler.lines,
             )
             if c is not None:
                 out.append(c)
