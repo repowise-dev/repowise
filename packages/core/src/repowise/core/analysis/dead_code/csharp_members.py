@@ -1,8 +1,8 @@
 """Which C# methods can stand in for each other: a type, its bases, and their members by name.
 
-Read from the heritage of the graph and of the parsed files. ``has_method`` and
-``dispatches_to`` edges are not enough: a member of a type in a braced namespace
-has an id its type's id does not start, so it gets neither.
+Read from the heritage of the graph and of the parsed files. ``dispatches_to`` edges
+are not enough: a base with many implementations has none, and neither has a base that
+the heritage reader could not link.
 """
 
 from __future__ import annotations
@@ -63,20 +63,18 @@ class CSharpMembers:
         }
 
     def owner(self, node: str) -> str | None:
-        """The type declaring the method *node*: the innermost of its name around it."""
+        """The type declaring the method *node*. A delegate in a namespace has none."""
         if node not in self._owners:
-            self._owners[node] = self._find_owner(self.methods[node])
+            self._owners[node] = next(
+                (
+                    owner
+                    for owner, _, edge in self._graph.in_edges(node, data=True)
+                    if edge.get("edge_type") == "has_method"
+                    and self._graph.nodes[owner].get("kind") in _TYPE_KINDS
+                ),
+                None,
+            )
         return self._owners[node]
-
-    def _find_owner(self, method: dict) -> str | None:
-        line = method.get("start_line") or 0
-        around = [
-            node
-            for node in self._types.get((method["file_path"], last_name(method.get("parent_name"))), ())
-            if (self._graph.nodes[node].get("start_line") or 0) <= line
-            and line <= (self._graph.nodes[node].get("end_line") or 0)
-        ]
-        return max(around, key=lambda n: self._graph.nodes[n]["start_line"]) if around else None
 
     def type_of(self, node: str) -> TypeGroup:
         owner = self.owner(node)
