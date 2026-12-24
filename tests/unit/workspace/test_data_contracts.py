@@ -140,6 +140,43 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert any(c.contract_id == "data::users" and c.role == "provider" for c in contracts)
 
+    def test_sqlalchemy_table_providers(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "models.py",
+            'from app import db\n'
+            'links = db.Table(\n    "order_items", db.Column("order_id"))\n'
+            'class Order(db.Model):\n    __tablename__ = "orders"\n',
+        )
+        _write(tmp_path, "core.py", 'Table("invoices", metadata, Column("id"), schema="billing")')
+        _write(tmp_path, "other.py", 'sa.Table("items", meta, sa.Column("id"))')
+        rows = DataExtractor().extract(tmp_path, "api")
+        assert {(c.contract_id, c.line) for c in rows} == {
+            ("data::order_items", 2),
+            ("data::orders", 5),
+            ("data::billing.invoices", 1),
+            ("data::items", 1),
+        }
+        for row in rows:
+            assert row.role == "provider"
+            assert row.origin == "explicit_table"
+            assert "schema" not in row.meta
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'Table("Title")',
+            'Table("x", metadata, autoload_with=engine)',
+            'Table("x", metadata, wrapper(Column("id")))',
+            'Table(name, metadata, Column("id"))',
+            'Table("x", metadata, Column("id"), schema=tenant)',
+            '# db.Table("x", db.Column("id"))',
+        ],
+    )
+    def test_skip_non_declaring_tables(self, tmp_path: Path, source: str) -> None:
+        _write(tmp_path, "models.py", source)
+        assert DataExtractor().extract(tmp_path, "api") == []
+
     def test_alembic_create_table(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

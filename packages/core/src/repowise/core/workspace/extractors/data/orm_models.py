@@ -14,6 +14,7 @@ property) are emitted at lower confidence: a wrong guess costs a missed link
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import TYPE_CHECKING
 
@@ -38,7 +39,7 @@ class SqlAlchemyDjangoDialect:
     name = "python-orm"
     extensions = PYTHON
     # `__tablename__`, `db_table`, `op.create_table`, `op.execute` and `table=True` hold it.
-    requires = ("table", "op.execute")
+    requires = ("table", "Table", "op.execute")
 
     _TABLENAME_RE = re.compile(r"^\s*__tablename__\s*[:=]\s*.*?['\"](\S+?)['\"]", re.MULTILINE)
     _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"]", re.MULTILINE)
@@ -56,6 +57,42 @@ class SqlAlchemyDjangoDialect:
     _SQLMODEL_RE = re.compile(r"\bclass\s+(\w+)\([^)]*\btable\s*=\s*True[^)]*\)")
     _BARE_STRING_RE = re.compile(r"['\"](\w+)['\"]")
     _SCHEMA_KWARG_RE = re.compile(r"schema\s*=\s*['\"](\w+)['\"]")
+
+    @staticmethod
+    def _declared_tables(content: str) -> list[_Found]:
+        """Only direct Column arguments establish ownership of a Table."""
+        try:
+            tree = ast.parse(content)
+        except (SyntaxError, ValueError, RecursionError):
+            return []
+
+        def is_call(node: ast.expr, name: str) -> bool:
+            return isinstance(node, ast.Call) and (
+                (isinstance(node.func, ast.Name) and node.func.id == name)
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == name)
+            )
+
+        found: list[_Found] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not is_call(node, "Table") or not node.args:
+                continue
+            name = node.args[0]
+            if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
+                continue
+            if not any(is_call(arg, "Column") for arg in node.args[1:]):
+                continue
+            table = name.value
+            for keyword in node.keywords:
+                if keyword.arg == "schema":
+                    schema = keyword.value
+                    if not isinstance(schema, ast.Constant) or not isinstance(schema.value, str):
+                        break
+                    table = f"{schema.value}.{table}"
+            else:
+                raw = normalize_table_name(table)
+                if raw is not None:
+                    found.append((raw, ContractOrigin.EXPLICIT_TABLE, node.lineno))
+        return found
 
     def _created_tables(self, content: str) -> list[_Found]:
         r"""The tables each ``op.create_table`` call declares, schema-qualified.
@@ -134,6 +171,8 @@ class SqlAlchemyDjangoDialect:
             ]
             out += dedup_emit(ctx, self.name, rows, schema=schema_kind, seen=seen)
         found: list[tuple[str, ContractOrigin, int]] = []
+        if "Table" in content and "Column" in content:
+            found += self._declared_tables(content)
         if ctx.has_any(("__tablename__",)):
             found += found_names(self._TABLENAME_RE, content, ContractOrigin.EXPLICIT_TABLE)
         if ctx.has_any(("db_table",)):
