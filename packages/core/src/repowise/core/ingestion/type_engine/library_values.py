@@ -65,6 +65,11 @@ class LibraryValues(Definitions):
         """What the repo's *function* hands back, None where that is not all known."""
         raise NotImplementedError
 
+    def stands_for_another(self, name: str) -> bool:
+        """Whether reading an attribute declared as the library type *name* gives something
+        else."""
+        return False
+
     def reader_of(self, path: str) -> LibraryValues:
         """The reader of what the header of the file *path* says."""
         raise NotImplementedError
@@ -85,7 +90,7 @@ class LibraryValues(Definitions):
                 on = self._receiver_type(expr, answer, env)
             except (LimitError, RecursionError):
                 break  # The answers stand, the rest of the body goes without.
-            if on is not None and on is not _EMPTY:
+            if on is not None and on is not _EMPTY and not self.stands_for_another(on.type):
                 answers[site] = answer.on(on)
         return answers
 
@@ -104,6 +109,8 @@ class LibraryValues(Definitions):
             return Receiver(name, "inherited") if only else None
         if held != {"x"} or not is_type(name):
             return None
+        if expr[1][0] in ("global", "import") and self.given_to(expr[1], env) is None:
+            return None  # What an import binds, no value of that type.
         made = self._library_type(expr[1], env)
         return made if made is not None and made.type == name else Receiver(name, "declared")
 

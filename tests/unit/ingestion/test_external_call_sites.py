@@ -403,11 +403,19 @@ def test_a_typescript_call_on_a_library_value_names_its_type(tmp_path: Path) -> 
         # What a function of the library gives is not known.
         "    c = httpx.build(x)\n    c.get(x)\n",
         "    x.get(x)\n",
+        # A function, though it is written like a class.
+        "    from multiprocessing import Event\n    Event().wait()\n",
+        # The attribute of an object holds the column's value.
+        "    from models import Row\n    Row().name.lower()\n    Row().other.save()\n",
     ],
 )
 def test_a_value_of_no_certain_library_type_gives_no_row(tmp_path: Path, body: str) -> None:
     src = f"import httpx\nimport requests\nfrom unknown import other\n\ndef f(x):\n{body}"
-    assert _typed(_build(tmp_path, {"a.py": src})) == set()
+    row = (
+        "from django.db import models\nfrom sqlalchemy.orm import Mapped\n\n"
+        "class Row:\n    name: Mapped[str]\n    other: models.ForeignKey[int] = make()\n"
+    )
+    assert _typed(_build(tmp_path, {"a.py": src, "models.py": row})) == set()
 
 
 def test_a_method_that_two_library_classes_may_have_gives_no_row(tmp_path: Path) -> None:
@@ -418,6 +426,16 @@ def test_a_method_that_two_library_classes_may_have_gives_no_row(tmp_path: Path)
     )
     assert _typed(_build(tmp_path, {"a.py": src})) == {
         ("a.py", 8, "One()", "httpx.Client", "get", "inherited")
+    }
+
+
+def test_what_an_import_binds_is_no_value_of_a_type(tmp_path: Path) -> None:
+    src = (
+        "import axios from 'axios';\nimport Redis from 'ioredis';\n"
+        "export function f(r: Redis) {\n  axios.get<string>('x');\n  r.get('x');\n}\n"
+    )
+    assert _typed(_build(tmp_path, {"a.ts": src})) == {
+        ("a.ts", 5, "r", "ioredis.default", "get", "declared")
     }
 
 

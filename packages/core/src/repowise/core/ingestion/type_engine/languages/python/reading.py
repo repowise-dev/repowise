@@ -121,11 +121,14 @@ class PythonReader(LibraryValues):
     def made_by(self, target: Any, new: bool) -> Receiver | None:
         if target[0] == "y" and target[1] is not None and target[1][0] == "x":
             return Receiver(target[1][1], "constructed")
-        if target[0] != "x" or target[2] != BY_NAME or target[1] in _NO_CLASSES:
+        if target[0] != "x" or target[2] != BY_NAME or _NO_CLASSES.fullmatch(target[1]):
             return None
         if target[1] in FACTORIES:
             return Receiver(FACTORIES[target[1]], "returned")
         return Receiver(target[1], "constructed") if is_type(target[1]) else None
+
+    def stands_for_another(self, name: str) -> bool:
+        return _DESCRIPTORS.fullmatch(name) is not None
 
     def reader_of(self, path: str) -> PythonReader:
         module = self.index.member(f"{path}::<module>#0")
@@ -580,7 +583,12 @@ _MAPPING = builtin("typing.Mapping")[1]
 
 
 #: Functions that are written like classes.
-_NO_CLASSES = frozenset({"pydantic.Field", "typing.TypeVar", "typing.NewType"})
+_NO_CLASSES = re.compile(
+    r"pydantic\.Field|typing\.(TypeVar|NewType)|tempfile\.(Named)?TemporaryFile"
+    r"|multiprocessing\.(?!Process$)\w+"
+)
+#: Descriptors: an attribute declared as one holds a column's value or another row.
+_DESCRIPTORS = re.compile(r"sqlalchemy\.orm\.(\w+\.)*\w*Mapped|django\.db\.models\.(\w+\.)*(\w+Field|ForeignKey)")
 
 
 def _is_none(expr: Any) -> bool:
