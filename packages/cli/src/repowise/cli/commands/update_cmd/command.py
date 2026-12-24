@@ -58,6 +58,7 @@ from repowise.cli.helpers import (
 )
 from repowise.cli.ui.mode_names import scope_line
 from repowise.core.cache_seal import sweep_orphan_temps
+from repowise.core.damaged_index import damaged_index
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.ingestion.extractor_claims import (
     EXTRACTOR_CLAIMS_KEY,
@@ -770,7 +771,7 @@ def _errors_reported(run: UpdateRun):
         raise  # The owning update reports this only after saving the hold.
     except Exception as exc:
         if run.emitter is not None:
-            run.emitter.error(str(exc))
+            run.emitter.error(" ".join(damaged_index(exc) or (str(exc),)))
         raise
 
 
@@ -1922,9 +1923,11 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     # Pages an older renderer wrote: the cascade only reaches changed files.
     stale_renderer_paths = _stale_renderer_paths(run.repo_path, run.parsed_files)
     run.timings.stop("plan_pages")
-    from .stale_targets import stale_flow_pages
+    from .stale_targets import stale_flow_pages, stale_front_pages
 
-    stale_flow_pages(run)
+    stale_flow_pages(run, dry_run=opts.dry_run)
+    if not opts.dry_run:
+        stale_front_pages(run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _widen_for_full_render(run)
     _report_page_plan(run)

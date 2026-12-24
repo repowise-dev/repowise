@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -74,6 +74,8 @@ if TYPE_CHECKING:
 _FETCH_RE = re.compile(
     r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""",
 )
+# What follows a literal joined to something, a comment between them or not.
+_JOINED_RE = re.compile(r"\s*(?:\+|/[/*])")
 _HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
 _URL_PROP_RE = re.compile(r"""(?<![\w$.])url\s*(?::\s*|(?=[,}\n]|$))""")
 _METHOD_PROP_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
@@ -254,6 +256,43 @@ def _enclosing_paren(content: str, before: int) -> int:
     return -1
 
 
+def _url_argument(
+    content: str, m: re.Match[str], uncommented: Callable[[], str] | None = None
+) -> str:
+    """The URL whose first literal *m* captured, one joined from parts as the template it
+    equals (``"/orders/" + id`` is `` `/orders/${id}` ``), ``""`` when a part is not settled.
+
+    *uncommented* gives *content* with its comments blanked, when they are not yet.
+    """
+    literal = literal_span(content, m, 1)
+    if _JOINED_RE.match(content, m.start(1) - 1 + len(literal)) is None:
+        return literal
+    source = uncommented() if uncommented else content
+    args = call_arguments(source, content.index("(", m.start()))
+    if not args:
+        return ""
+    parts = split_top_level(args[0], "+")
+    if len(parts) == 1:
+        return literal
+    url: list[str] = []
+    for part in parts:
+        # Read as a later part of a join, where a name is a value and not a base.
+        text = resolve_string(f"'' + {part}", JS_SYNTAX)
+        if text is None:
+            return ""
+        url.append(text)
+        if "?" in _outside_holes(text):
+            break  # the path is complete
+    return f"`{''.join(url)}`"
+
+
+def _outside_holes(text: str) -> str:
+    """Template *text* without its ``${...}``, braces nested in them included."""
+    while (shorter := re.sub(r"\$?\{[^{}]*\}", "", text)) != text:
+        text = shorter
+    return text
+
+
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
     """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET.
 
@@ -261,10 +300,11 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
     gives ``""``, which is not a GET.
     """
     for m in _FETCH_RE.finditer(content):
+        url = _url_argument(content, m)
         for method in fetch_methods(content, m.start()):
             yield ClientCallMatch(
                 client="fetch",
-                url=literal_span(content, m, 1),
+                url=url,
                 offset=m.start(),
                 callee="fetch",
                 method=method,
@@ -455,7 +495,9 @@ def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozense
     return not (clients and _receiver(content, head.start(1)) in clients)
 
 
-def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallMatch]:
+def wrapper_calls(
+    content: str, clients: frozenset[str], uncommented: Callable[[], str] | None = None
+) -> Iterator[ClientCallMatch]:
     """``fetchJSON(`${BASE}/path`, { method: "POST" })`` and its relatives.
 
     *clients* are the client names the file calls, read with their base elsewhere.
@@ -494,7 +536,7 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
         # is, and `apiPost`/`apiDelete` carry it.
         yield ClientCallMatch(
             client="wrapper",
-            url=literal_span(content, m, 1),
+            url=_url_argument(content, m, uncommented),
             offset=head.start(),
             callee=callee,
             method=method,
@@ -839,7 +881,11 @@ class JsClientsDialect:
             if m.method == "":
                 ctx.note_unresolved(m.offset)
         fetches = [m for m in fetches if m.method != ""]
-        wrapped = [m for m in wrapper_calls(content, clients) if m.offset not in thin.answered]
+        wrapped = [
+            m
+            for m in wrapper_calls(content, clients, lambda: ctx.uncommented)
+            if m.offset not in thin.answered
+        ]
         matches = factory_bases(
             ctx,
             with_bases(
