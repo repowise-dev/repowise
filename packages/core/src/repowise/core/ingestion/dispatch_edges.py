@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import posixpath
 from collections import defaultdict
+from collections.abc import Callable, Iterable
+from functools import partial
 
 import structlog
 
@@ -199,21 +201,17 @@ def _same_labels(base: dict, impl: dict) -> bool:
     return first is None or second is None or first == second
 
 
-def _lists_interface(graph, type_id: str, interface: str) -> bool:
-    """Whether *type_id* is declared with *interface*, or with one that extends it."""
-    seen, pending = {type_id}, [type_id]
-    while pending:
-        for parent in _parents_of(graph, pending.pop()):
-            if parent == interface:
-                return True
-            if parent not in seen and graph.nodes[parent].get("kind") == "interface":
-                seen.add(parent)
-                pending.append(parent)
-    return False
+def _listed_interfaces(graph, type_id: str, parents_of: Callable[[str], Iterable[str]]) -> set[str]:
+    """The interfaces *type_id* is declared with, and those they extend."""
+
+    def interfaces(of: str) -> list[str]:
+        return [p for p in parents_of(of) if graph.nodes[p].get("kind") == "interface"]
+
+    return heritage_ancestors(type_id, interfaces, max_expand_depth=_MAX_EXPAND_DEPTH)
 
 
-def _is_override(graph, base: dict, impl: dict, ancestor: str, child: str) -> bool:
-    """Whether the language lets *impl*, of *child*, answer a call of *base*, of *ancestor*.
+def _is_override(base: dict, impl: dict, owner: dict, lists_owner: bool) -> bool:
+    """Whether the language lets *impl* answer a call of *base*, a member of *owner*.
 
     A C# class says it on both methods. A C# interface member is answered by the
     type that lists the interface and by an ``override`` below it, unless the
@@ -231,19 +229,22 @@ def _is_override(graph, base: dict, impl: dict, ancestor: str, child: str) -> bo
         return True
     says_so = not modifiers.isdisjoint(_CSHARP_OVERRIDABLE)
     overrides = "override" in (impl.get("modifiers") or ())
-    if graph.nodes[ancestor].get("kind") != "interface":
+    if owner.get("kind") != "interface":
         return says_so and overrides
     if "sealed" in modifiers or ("static" in modifiers and not says_so):
         return False
-    return overrides or _lists_interface(graph, child, ancestor)
+    return overrides or lists_owner
 
 
-def _may_run(graph, base: str, impl: str, ancestor: str, child: str) -> bool:
-    """Whether a call of *base*, of *ancestor*, may run its namesake *impl*, of *child*."""
+def _may_run(graph, base: str, impl: str, ancestor: str, listed: set[str]) -> bool:
+    """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*.
+
+    *listed* are the :func:`_listed_interfaces` of the type of *impl*.
+    """
     node = graph.nodes[impl]
     return (
         impl != base
-        and _is_override(graph, graph.nodes[base], node, ancestor, child)
+        and _is_override(graph.nodes[base], node, graph.nodes[ancestor], ancestor in listed)
         and not is_constructor(node["name"], ancestor, node.get("language"))
         and _same_overload(base, impl)
         and _same_labels(graph.nodes[base], node)
@@ -269,12 +270,12 @@ def overridden_members(graph, member: str) -> list[str]:
             continue
         if member not in _methods_by_name(graph, owner).get(name, ()):
             continue
-        ancestors = heritage_ancestors(
-            owner, lambda t: _parents_of(graph, t), max_expand_depth=_MAX_EXPAND_DEPTH
-        )
+        parents_of = partial(_parents_of, graph)
+        ancestors = heritage_ancestors(owner, parents_of, max_expand_depth=_MAX_EXPAND_DEPTH)
+        listed = _listed_interfaces(graph, owner, parents_of)
         for ancestor in sorted(ancestors - {owner}):
             bases = _methods_by_name(graph, ancestor).get(name, ())
-            found += [base for base in bases if _may_run(graph, base, member, ancestor, owner)]
+            found += [base for base in bases if _may_run(graph, base, member, ancestor, listed)]
     return found
 
 
@@ -341,6 +342,7 @@ def resolve_override_dispatch(
         child_methods = methods_of(child)
         if not child_methods:
             continue
+        listed = _listed_interfaces(graph, child, lambda t: sorted(parents.get(t, ())))
         # Sorted, because the walk stops expanding an anchor after its first
         # visit: which branch reaches it first decides how much of its own
         # chain is expanded, and a set's order is not stable across processes.
@@ -355,7 +357,7 @@ def resolve_override_dispatch(
                     continue
                 for base in bases:
                     candidates[base].update(
-                        impl for impl in impls if _may_run(graph, base, impl, ancestor, child)
+                        impl for impl in impls if _may_run(graph, base, impl, ancestor, listed)
                     )
 
     added = 0
