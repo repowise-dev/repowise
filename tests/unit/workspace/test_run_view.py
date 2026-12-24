@@ -749,6 +749,24 @@ def test_a_base_path_is_told_when_a_visible_repo_gives_it(hidden: bool) -> None:
         assert edge["evidence"] == whole["evidence"]
 
 
+def test_the_base_path_of_a_call_placed_by_its_host_is_not_told(tmp_path: Path) -> None:
+    code = {"a/main.go": "package main\n", "b/main.go": "package main\n"}
+    cid = "http::GET::/ledger/x"
+    contracts = [
+        _contract("a", None, cid, "consumer", method="GET", declared_path="/x"),
+        _contract("b", None, "http::GET::/other", "provider", method="GET"),
+    ]
+    link = _link(cid, ("a", None), ("b", None), provider_file="", strategy="host_only")
+    services = {"a": RepoServices(), "b": RepoServices(), "cfg": RepoServices()}
+    view = _view(tmp_path, code, services, contracts, [link])
+    (whole,) = view["edges"]
+    assert [e["says"] for e in whole["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a", "b"])
+    (edge,) = seen["edges"]
+    assert [e["says"] for e in edge["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
+
+
 def test_a_hidden_caller_is_not_told_by_the_code_it_calls(tmp_path: Path) -> None:
     code = {"a/main.go": "package main\n", "b/main.go": "package main\n"}
     contracts = [

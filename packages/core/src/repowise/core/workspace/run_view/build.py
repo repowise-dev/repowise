@@ -489,7 +489,10 @@ class _Builder:
         self, end: Contract | None, served: Contract | None
     ) -> tuple[str | None, str | None]:
         """The rows of a call's two ends for a reader who may not see where its path came from."""
-        given = self._says_own(served) if served else None
+        if served is None:
+            # Placed by its host alone: no code at the other end writes the path.
+            return (self._says_own(end) if end else None), None
+        given = self._says_own(served)
         if given is None:
             return None, None
         used = self._says_own(end) or _says(end) if end else f"calls {given.partition(' ')[2]}"
