@@ -10,10 +10,13 @@ builders must not mutate them.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.models import ParsedFile, RepoStructure
+from repowise.core.support_paths import is_doc_or_config_path
 
 
 @dataclass(frozen=True)
@@ -56,9 +59,18 @@ class OnboardingSignals:
     # Top-level parts with their own page's description. Empty unless an
     # emitted subkind declared it needs them (a store read on a scoped run).
     parts: tuple[Any, ...] = ()
+    # ``code_origin`` of each parsed file as the health pass stores it. Empty
+    # when the run has no checkout; a file without one falls back on its path.
+    origins: Mapping[str, str] = field(default_factory=dict)
     # What a user types or calls (``surface.Surfaces``), read once per run.
     # ``None`` when the run did not build it; subkinds treat that as empty.
     surfaces: Any = None
+
+    def ships(self, path: str) -> bool:
+        """Whether *path* is code this repository ships, by its origin."""
+        return not is_doc_or_config_path(path) and (
+            (self.origins.get(path) or path_origin(path)) == "production"
+        )
 
 
 def file_layer_map(signals: OnboardingSignals) -> dict[str, str]:

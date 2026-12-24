@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...utc import as_utc
 from ..batches import scalars_in
 from ..models import (
     Page,
@@ -378,6 +379,7 @@ async def load_prior_pages(
             freshness_status=row.freshness_status or "",
             summary=row.summary or "",
             title=row.title or "",
+            updated_at=written.isoformat() if (written := as_utc(row.updated_at)) else "",
         )
     return prior
 

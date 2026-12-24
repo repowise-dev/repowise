@@ -153,6 +153,25 @@ class _CallIndex:
             self._succ[node] = call_successors(node, self.graph, self.out_deg).walkable
         return self._succ[node]
 
+    def _targets(self, node: str, edge_type: str) -> list[str]:
+        if node not in self.graph:
+            return []
+        return [
+            callee
+            for _, callee, data in self.graph.out_edges(node, data=True)
+            if data.get("edge_type") == edge_type
+            and self.attrs(callee).get("kind") in ("function", "method")
+            and not is_excluded_node(self.graph, callee)
+        ]
+
+    def references(self, node: str) -> list[str]:
+        """Functions *node* names without calling them."""
+        return self._targets(node, "references")
+
+    def methods(self, node: str) -> list[str]:
+        """Methods the class *node* declares."""
+        return self._targets(node, "has_method")
+
     def attrs(self, node: str) -> dict:
         return self.graph.nodes.get(node, {}) if node in self.graph else {}
 
@@ -444,7 +463,8 @@ def _step_maker(index: _CallIndex) -> Any:
     def method(node: str) -> Implementation:
         attrs = index.attrs(node)
         path = attrs.get("file_path") or _file_of(node)
-        return Implementation(node, _display_name(attrs, node), path, attrs.get("start_line"))
+        name = _display_name(attrs, node)
+        return Implementation(node, name, path, attrs.get("start_line"), attrs.get("end_line"))
 
     def make(
         node: str,

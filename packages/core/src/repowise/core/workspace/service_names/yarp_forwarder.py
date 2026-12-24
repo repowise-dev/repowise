@@ -26,7 +26,7 @@ from .base import (
     ServiceNameSource,
     SourceFile,
     address_path,
-    host_of,
+    address_target,
     literal_prefix,
     template_upstream,
 )
@@ -51,7 +51,7 @@ def read(file: SourceFile) -> Iterable[Claim]:
         if end == ")" and kind == PREFIX and catch_all(pattern) and base is not None:
             upstream = prefix if template is None else template_upstream(pattern, template)
         yield Claim(
-            name=host_of("destination", destination) or "",
+            *address_target(destination),
             route=Route(prefix, None if upstream is None or base is None else base + upstream),
         )
 

@@ -281,3 +281,29 @@ def test_the_stored_connections_agree() -> None:
         for c in connections.grade_connections(services, pairs, [], [], spec["repos"]).real
     }
     assert real == {key for key, verdict in baseline.items() if verdict in ("found", "missed")}
+
+
+def test_a_real_index_adds_the_calls_the_symbols_alone_do_not_show(tmp_path: Path) -> None:
+    score = _load("score")
+    (tmp_path / "client.py").write_text(
+        "import os\n\nimport requests\n\n\n"
+        "class Client:\n"
+        "    def __init__(self):\n"
+        '        self.base = os.environ["ORDERS_URL"]\n\n'
+        "    def order(self, order_id):\n"
+        '        url = f"{self.base}/orders/{order_id}"\n'
+        "        return requests.get(url)\n"
+    )
+
+    def calls(indexed: bool) -> list[str]:
+        rows, _services = score.read_contracts("r", tmp_path, indexed)
+        return [c.contract_id for c in rows if c.role == "consumer"]
+
+    assert calls(indexed=False) == []
+    assert calls(indexed=True) == ["http::GET::/orders/{param}"]
+    assert calls(indexed=False) == []  # the stored index changes nothing here
+
+
+def test_the_baselines_are_not_updated_from_a_real_index() -> None:
+    with pytest.raises(SystemExit):
+        _load("score").parse_args(["--index", "--update-baseline"])

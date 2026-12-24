@@ -12,7 +12,7 @@ import re
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
-from repowise.core.workspace.origins import ContractOrigin
+from repowise.core.workspace.origins import HANDLER_WRAPS_KEY, ContractOrigin
 
 from ..dialect import build_contract
 from ..langs import JS_TS
@@ -92,6 +92,7 @@ def build_provider_contract(
     origin: ContractOrigin = ContractOrigin.ROUTE_REGISTRATION,
     handler: str | None = None,
     handler_lines: tuple[int, int] | None = None,
+    handler_wraps: tuple[str, ...] = (),
 ) -> Contract | None:
     """Build a provider contract, or ``None`` if the path is unusable.
 
@@ -107,6 +108,9 @@ def build_provider_contract(
 
     *handler_lines* are the first and last line of a handler written inside the
     registration. It has no symbol, so its lines are what a reader joins calls on.
+
+    *handler_wraps* are the names handed to a handler that is a call
+    (``adminOnly(users.list)``), see :mod:`.wrapped`.
     """
     if not path_raw.strip():
         return None
@@ -126,6 +130,7 @@ def build_provider_contract(
             "framework": framework,
             **({"handler": handler} if handler else {}),
             **({"handler_lines": list(handler_lines)} if handler_lines else {}),
+            **({HANDLER_WRAPS_KEY: list(handler_wraps)} if handler_wraps else {}),
         },
     )
 

@@ -419,7 +419,7 @@ def test_android_launcher_activity_is_an_application_main(tmp_path: Path) -> Non
     launch = "app/src/main/java/com/acme/flash/ui/Launch.kt"
     assert structure.application_mains == [launch]
     assert launch in structure.entry_points
-    assert _archetype(structure) == "service"
+    assert _archetype(structure) == "application"
 
 
 def test_flutter_host_activity_is_not_an_application_main(tmp_path: Path) -> None:
@@ -445,7 +445,7 @@ def test_android_launcher_is_stamped_on_the_file(tmp_path: Path) -> None:
 def test_android_library_only_has_no_application_main(tmp_path: Path) -> None:
     structure = _structure(_android_repo(tmp_path, None))
     assert structure.application_mains == []
-    assert _archetype(structure) != "service"
+    assert _archetype(structure) not in ("application", "service")
 
 
 def test_commented_out_launcher_is_not_an_application_main(tmp_path: Path) -> None:

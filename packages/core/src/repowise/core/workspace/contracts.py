@@ -28,6 +28,7 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
     ensure_workspace_data_dir,
 )
+from repowise.core.workspace.contract_places import bind_places
 from repowise.core.workspace.contract_schema import ContractSchema
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
@@ -147,7 +148,8 @@ SERVICES_FP_KEY = "services_fp"
 # (:mod:`.route_handlers`), not to the one registering it. A ``CREATE TABLE`` sqlglot
 # cannot parse (ClickHouse, T-SQL) is named by its header, and the tables EF Core
 # migrations leave are read.
-# A string is a SQL consumer only when it has a statement's form.
+# A string is a SQL consumer only when it has a statement's form. A table's row also
+# lists the other functions of its file that use the table (:mod:`.contract_places`).
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
@@ -502,6 +504,7 @@ def bind_symbol_ids(
         _bind_routes(routes, index, RouteHandlers(index, root, texts))
         _bind_by_line(unbound, index)
     for contract in contracts:
+        bind_places(contract, index)
         if contract.symbol_id is None and (
             index is None or not index.symbols_for_file(contract.file_path)
         ):
@@ -830,11 +833,13 @@ async def run_contract_extraction(
     # Resolve each consumer's target service / third-party host, then match.
     # The name map is read from repo files, so a run that re-reads no repo (a
     # settings-only change) reuses the stored map when its fingerprint holds.
-    names_fp = service_names_fingerprint(heads, workspace_root)
+    names_fp = service_names_fingerprint(heads, workspace_root, services_by_repo)
     if not to_extract and prior.service_names.get("fingerprint") == names_fp:
         names = ServiceNameMap.from_dict(prior.service_names)
     else:
-        names = await asyncio.to_thread(build_service_name_map, repo_paths, workspace_root)
+        names = await asyncio.to_thread(
+            build_service_name_map, repo_paths, workspace_root, services_by_repo
+        )
     matched = link_contracts(
         all_contracts, contract_config.service_bases, names, services_by_repo
     )
