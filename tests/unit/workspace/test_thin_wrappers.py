@@ -503,6 +503,7 @@ _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\
         (_LAYERED % ("request", "request"), "apiGet", ", {}, opts", ["GET"]),
         (_LAYERED % ("apiPost", "apiPost"), "send", ", form", ["POST"]),
         ("const %s = (o) => request('/orders', o, { method: 'PUT' });\n" + _TWO % "request", "send", "", ["PUT"]),
+        ("const %s = (o, b) => request('/orders', o, json(b));\n" + _TWO % "request", "send", "", []),
         ("const %s = (url, options) => request(url, options);\n" + _HANDS_ON % "request", "send", ", init", ["POST"]),
         ("const %s = (url, options) => apiPost(url, options);\n" + _HANDS_ON % "apiPost", "send", ", { cache }", ["POST"]),
         (_BUILDS, "request", ", { method: 'PUT' }", ["PUT"]),

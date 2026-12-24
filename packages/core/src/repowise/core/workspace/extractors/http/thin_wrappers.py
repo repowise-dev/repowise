@@ -602,14 +602,14 @@ def _assumed_for(
     read = [_method(arg, scope, strings, local) for arg in passed]
     if written := next((m for m in read if m and "${" not in m), None):
         return written
-    if holes := [m for m in read if m and verb]:
+    # `{ init: { method: 'POST' } }` may still reach the request
+    settled = None not in read and not any(METHOD_ENTRY_RE.search(arg) for arg in passed)
+    if settled and (holes := [m for m in read if m and verb]):
         # The enclosing function's own options, for its callers to say: any of several.
         own = [_METHOD_HOLE_RE.fullmatch(m) for m in holes]
         if all(m is not None and m.group("whole") for m in own):
             return f"?{','.join(m.group('param') for m in own if m)}{assumed.group('how')}{verb}"
         return holes[0] if len(holes) == 1 else None
-    # `{ init: { method: 'POST' } }` may still reach the request
-    settled = None not in read and not any(METHOD_ENTRY_RE.search(arg) for arg in passed)
     return verb or None if settled or assumed.group("how") == "||" else None
 
 
