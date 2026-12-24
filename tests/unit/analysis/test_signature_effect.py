@@ -18,6 +18,24 @@ from repowise.core.analysis.signature_effect import (
     parameter_names,
 )
 
+
+@pytest.mark.parametrize(
+    ("before", "after", "language", "effect"),
+    [
+        ("f(String s) -> void", "f(@Nonnull final String s) -> void", "java", EFFECT_NONE),
+        ("f(@Size(min = max(1, 2)) int n) -> int", "f(int n) -> int", "java", EFFECT_NONE),
+        ("F(string s) -> Foo", "F(string? s) -> Foo?", "csharp", EFFECT_NONE),
+        ("F(List<string> s) -> T", "F([NotNull] List<string?>? s) -> T", "csharp", EFFECT_NONE),
+        ("F(Int32 n) -> String", "F(int n) -> string", "csharp", EFFECT_NONE),
+        # On a value type the mark is another type.
+        ("F(int n) -> void", "F(int? n) -> void", "csharp", EFFECT_BREAKING),
+        ("F() -> DateTime", "F() -> DateTime?", "csharp", EFFECT_BREAKING),
+        ("f(@A String s) -> void", "f(@A String s, int n) -> void", "java", EFFECT_BREAKING),
+    ],
+)
+def test_annotations_and_nullable_hints_are_no_change(before, after, language, effect):
+    assert classify_signature_change(before, after, language, "method").effect == effect
+
 BREAKS = {EFFECT_BREAKING, EFFECT_UNKNOWN}
 
 

@@ -180,9 +180,35 @@ _CS_ATTRIBUTE = re.compile(r"(?:(?<=[(,])\s*|^\s*)(?:\[[A-Za-z][\w.]*(?:\([^\]]*
 #: ``string?``: on a reference type the mark is a compiler hint, on a value type another type.
 _CS_NULLABLE = re.compile(r"(?P<type>[\w>\]]+)\?(?=[\s,>)\[\]]|$)")
 _CS_VALUE_TYPES = frozenset(
-    "bool byte sbyte short ushort int uint long ulong nint nuint char float double decimal "
-    "DateTime DateTimeOffset DateOnly TimeOnly TimeSpan Guid Half Int128 UInt128 BigInteger "
-    "CancellationToken KeyValuePair".split()
+    [
+        "bool",
+        "byte",
+        "sbyte",
+        "short",
+        "ushort",
+        "int",
+        "uint",
+        "long",
+        "ulong",
+        "nint",
+        "nuint",
+        "char",
+        "float",
+        "double",
+        "decimal",
+        "DateTime",
+        "DateTimeOffset",
+        "DateOnly",
+        "TimeOnly",
+        "TimeSpan",
+        "Guid",
+        "Half",
+        "Int128",
+        "UInt128",
+        "BigInteger",
+        "CancellationToken",
+        "KeyValuePair",
+    ]
 )
 
 #: The framework's names for the C# keywords: ``Write(Int32 n)`` is ``Write(int n)``.
@@ -192,7 +218,7 @@ _CS_ALIASES = {
     "Single": "float", "Double": "double", "Decimal": "decimal", "String": "string",
     "Object": "object",
 }  # fmt: skip
-_CS_ALIAS = re.compile(rf"(?<![\w.])(?:System\.)?({'|'.join(_CS_ALIASES)})(?=[\[\]?,>\s])")
+_CS_ALIAS = re.compile(rf"(?<![\w.])(?:System\.)?({'|'.join(_CS_ALIASES)})(?=[\[\]?,>)\s]|$)")
 
 #: Go's ``any`` is an alias of ``interface{}`` (Go 1.18), so a rewrite between them is no change.
 _GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")

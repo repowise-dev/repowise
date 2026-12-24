@@ -450,18 +450,16 @@ def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> fro
     def manifest(d: str) -> str:
         return posixpath.join(d, "package.json") if d else "package.json"
 
-    js = [
-        p
-        for p in paths
-        if p.endswith(JS_SUFFIXES)
-    ]
+    js = [p for p in paths if p.endswith(JS_SUFFIXES)]
     wanted = sorted({manifest(d) for p in js for d in dirs(p)})
     private: dict[str, bool] = {}
     for rel, raw in (source.read(base_sha, wanted) if wanted and base_sha else {}).items():
         try:
             data = json.loads(raw)
-            released = rel == "package.json" and data.get("files") and (
-                data.get("main") or data.get("exports")
+            released = (
+                rel == "package.json"
+                and data.get("files")
+                and (data.get("main") or data.get("exports"))
             )
             private[rel] = data.get("private") is True and not released
         except (ValueError, AttributeError):

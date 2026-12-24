@@ -113,7 +113,18 @@ def read_published(source: Any, sha: str, paths: Sequence[str]) -> dict[str, fro
     from repowise.core.analysis.git_cli import run_git
     from repowise.core.code_origin import origins_of
 
-    args = ["-C", source.repo_path, "grep", "-l", "-z", "-E", _PRIVATE_IMPORT_LINE, sha, "--", "*.py"]
+    args = [
+        "-C",
+        source.repo_path,
+        "grep",
+        "-l",
+        "-z",
+        "-E",
+        _PRIVATE_IMPORT_LINE,
+        sha,
+        "--",
+        "*.py",
+    ]
     proc = run_git(args)
     if proc.returncode not in (0, 1):  # 1: no file matches
         return {}

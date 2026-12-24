@@ -529,6 +529,118 @@ def test_code_no_outside_consumer_can_import_has_no_public_api():
     assert [c for _, _, c, _ in _api(base, head)] == ["measured"]
 
 
+def _rows(base: dict[str, str], head: dict[str, str]) -> dict[str, str]:
+    return {q: certainty for q, _change, certainty, _reason in _api(base, head)}
+
+
+def test_members_of_a_hidden_class_or_inside_a_function_body_are_no_public_api():
+    cs = "namespace N {\n public class A {\n  private class In { public In() {} public void Q() {} }\n  %s\n }\n}\n"
+    assert _rows({"A.cs": cs % "public void P() {}"}, {"A.cs": cs.replace("public void Q() {}", "") % ""}) == {
+        "A.P": "measured"
+    }
+    java = "public class B {\n public Object f() { return new Object() { %s }; }\n}\n"
+    assert _rows({"B.java": java % "public void run() {}"}, {"B.java": java % ""}) == {}
+
+
+def test_a_public_class_in_a_csharp_namespace_block_is_public():
+    base = {"A.cs": "namespace N {\n public class A { public void F() {} }\n public class B {}\n}\n"}
+    head = {"A.cs": "namespace N {\n public class B {}\n}\n"}
+    assert _rows(base, head) == {"N.A": "measured"}
+
+
+def test_nullable_marks_and_an_added_overload_remove_nothing():
+    base = {"A.cs": "public class A {\n public void F(string s, int n) {}\n public void F(Foo s, int n) {}\n}\n"}
+    head = {"A.cs": "public class A {\n public void F(string? s, int n) {}\n public void F(Foo? s, int n) {}\n}\n"}
+    assert _rows(base, head) == {}
+    assert _rows(head, base) == {}
+    one = {"P.java": "public class P {\n public int parse(String s) { return 1; }\n}\n"}
+    two = {
+        "P.java": "public class P {\n public int parse(String s) { return 1; }\n public int parse(int n) { return n; }\n}\n"
+    }
+    assert _rows(one, two) == {}
+    assert len(_rows(two, one)) == 1  # parse(int) is gone
+
+
+def test_a_csharp_or_go_name_moved_to_another_file_of_its_namespace_is_no_removal():
+    part = "namespace N {\n public partial class A { public void F() {} }\n}\n"
+    rest = "namespace N {\n public partial class A { public void G() {} }\n}\n"
+    assert _rows({"A.One.cs": part, "A.cs": rest}, {"A.cs": rest}) == {"A.F": "measured"}
+    moved = rest.replace("}\n}", "public void F() {} }\n}")
+    assert _rows({"A.One.cs": part, "A.cs": rest}, {"A.cs": moved}) == {}
+    go = "package p\n\nfunc Open(name string) error {\n\treturn nil\n}\n"
+    assert _rows({"p/a.go": go, "p/b.go": "package p\n"}, {"p/a.go": "package p\n", "p/b.go": go}) == {}
+    # Another folder is another package: its callers name it.
+    assert _rows({"p/a.go": go}, {"p/a.go": "package p\n", "q/b.go": go}) == {"Open": "uncertain"}
+
+
+def test_a_constructor_the_compiler_writes_is_no_removal():
+    base = {"A.java": "public class A {\n public A() {}\n public void f() {}\n}\n"}
+    assert _rows(base, {"A.java": "public class A {\n public void f() {}\n}\n"}) == {}
+    # With another constructor left the compiler writes none.
+    head = {"A.java": "public class A {\n public A(int n) {}\n public void f() {}\n}\n"}
+    assert list(_rows(base, head).values()) == ["measured"]
+
+
+def test_a_removed_constant_or_alias_is_a_row_and_an_edited_one_is_not():
+    base = {
+        "a.py": "LIMIT = 1\nOLD = 2\n_HIDDEN = 3\n",
+        "b.ts": "export type Id = string;\nexport type Gone = string;\n",
+    }
+    head = {"a.py": "LIMIT = 5\n", "b.ts": "export type Id = number;\n"}
+    assert _rows(base, head) == {"OLD": "measured", "Gone": "measured"}
+
+
+def test_a_private_python_module_counts_only_the_names_a_public_one_imports(tmp_path):
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    body = "".join(f"def {n}():\n    return 1\n\n\n" for n in ("shown", "passed_on", "inner", "tested"))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    files = {
+        "pkg/__init__.py": "from ._impl import (\n    shown,  # the public one\n)\nfrom ._face import renamed\n",
+        "pkg/_impl.py": body,
+        "pkg/_face.py": "from ._impl import inner, passed_on as renamed\n",
+        "tests/test_impl.py": "from pkg._impl import tested\n",
+    }
+    _write(tmp_path, files)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "feat: seed")
+    base = st._parse({p: t.encode() for p, t in files.items()})
+    source, public = GitRevisionSource(str(tmp_path), hunks=False), st.public_ids(base)
+    hidden = st._unpublished(source, _git(tmp_path, "rev-parse", "HEAD"), base, [], public)
+    assert hidden == {"pkg/_impl.py::inner", "pkg/_impl.py::tested"}
+    # Nothing in a private module moved: no history is read at all.
+    assert st._unpublished(None, "", base, base, public) == frozenset()
+
+
+def test_a_star_import_publishes_what_the_private_module_lists():
+    from repowise.core.changes.private_modules import published_names
+
+    star = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": '__all__ = ["one"]\n'}
+    assert published_names(star, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset({"one"})}
+    star["pkg/_a.py"] += '__all__ += extra\n'
+    assert published_names(star, ["pkg/_a.py"]) == {"pkg/_a.py": None}
+    module = {"pkg/__init__.py": "from ._in import models\n"}
+    assert published_names(module, ["pkg/_in/models.py"]) == {"pkg/_in/models.py": None}
+    assert published_names({}, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset()}
+
+
+def test_a_private_root_package_that_lists_its_files_and_entry_is_published():
+    member = b'{"private": true, "files": ["dist"], "main": "dist/index.js"}'
+
+    class _Source:
+        def __init__(self, root):
+            self.manifests = {"package.json": root, "worker/package.json": member}
+
+        def read(self, sha, paths):
+            return {p: self.manifests[p] for p in paths if p in self.manifests}
+
+    paths = ["src/a.ts", "worker/src/b.ts"]
+    # A script publishes the root one; a workspace member's list is what it deploys.
+    assert st.closed_paths(_Source(member), "base", paths) == {"worker/src/b.ts"}
+    assert st.closed_paths(_Source(b'{"private": true, "files": ["x"]}'), "base", paths) == set(paths)
+
+
 def test_closed_paths_read_private_packages_go_internal_and_underscore_modules():
     manifests = {
         "package.json": b'{"private": true}',
@@ -613,10 +725,11 @@ def test_a_private_symbol_named_like_a_public_class_hides_none_of_its_members():
 
     def sym(sid, vis, parent=None):
         return SimpleNamespace(
-            id=sid, name=sid.rsplit("::", 1)[-1], visibility=vis, parent_name=parent
+            id=sid, name=sid.rsplit("::", 1)[-1], visibility=vis, parent_name=parent, kind="class"
         )
 
     pf = SimpleNamespace(
+        file_info=SimpleNamespace(path="a.py"),
         symbols=[
             sym("a.py::Client", "public"),
             sym("a.py::Client::send", "public", "Client"),
