@@ -29,6 +29,9 @@ _BLOCK_OF = {
     **dict.fromkeys(("except", "catch", "rescue"), "handler"),
     **dict.fromkeys(("finally", "ensure", "defer"), "cleanup"),
 }
+# ``select(User)`` and ``default = {`` only look like the head of a block.
+_NOT_A_HEAD = re.compile(r"\s*(?:=(?![=>])|[.,)])")
+_CONDITION_GOES_ON = re.compile(r"\W|(?:and|or|is|in|not|instanceof|as)\b")
 _WITH = re.compile(r"\s*(async\s+)?with\b")
 _HEAD = re.compile(r"(?:(?:async|await)\s+|'?\w+:\s+(?=for\b|while\b|loop\b))?([A-Za-z_]+)")
 _SCOPE = re.compile(
@@ -47,7 +50,7 @@ _ERR_ARM = re.compile(r"Err\(.*?=>")
 _IF_ERR = re.compile(r"if\s+let\s+Err\(")
 _EACH = (".forEach(", ".ForEach(", ".for_each(", ".each(", "->each(")
 _EACH_BLOCK = re.compile(r"\.each(?:_\w+)?\s*(?:\([^()]*\)\s*)?(?:do\b|\{)")
-_BLOCK_END = re.compile(r"\}|(?<!\.)\bend\b(?!\s*[,)|=])")
+_BLOCK_END = re.compile(r"\}|(?<![.:])\bend\b(?!\s*[,)|=])")
 _ELSE_IF = re.compile(r"(?:else\s+if|elif|elsif|elseif)\b")
 _ELSE_ON_LINE = re.compile(r"[;}]\s*else\b")
 _RETURN = re.compile(r"return\s")
@@ -64,7 +67,7 @@ _CALLED = re.compile(r"\w+\s*(?:<[^()]*>)?\s*\(")
 _MAX_CALL_LINES = 60
 # A quoted string on one line; not a Rust lifetime (``&'a str``).
 _STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|(?<![&<\w])'(?:\\.|[^'\\])*'")
-_TEMPLATE = re.compile(r"`(?:\\.|[^`\\])*`")
+_TEMPLATE = re.compile(r"(?<!\\)`(?:\\.|[^`\\])*`")
 _INTERPOLATION = re.compile(r"(\$\{[^{}]*\})")
 _LINE_COMMENT = re.compile(r"//.*|(?:^|(?<=\s))#\s.*")
 _MULTILINE_QUOTES = ('"""', "'''", "`")
@@ -140,14 +143,23 @@ def _taken_by(text: str, called: bool = False) -> str | None:
     return "loop" if blocks and not _BLOCK_END.search(text, blocks[-1].end()) else None
 
 
+def _keyword(text: str) -> tuple[re.Match[str], str] | None:
+    """The block keyword *text* starts with, and the kind of block it opens."""
+    head = _HEAD.match(text)
+    kind = _BLOCK_OF.get(head.group(1)) if head else None
+    if head is None or kind is None or _NOT_A_HEAD.match(text, head.end()):
+        return None
+    if head.group(1) == "select" and text[head.end() :].lstrip()[:1] == "(":
+        return None
+    return head, kind
+
+
 def _block_of(text: str) -> str | None:
     """The kind of block a line opens, when its call sits deeper than the line."""
     if taken := _taken_by(_code_only(text)):
         return taken
-    head = _HEAD.match(text)
-    kind = _BLOCK_OF.get(head.group(1)) if head else None
-    if kind:
-        return kind
+    if found := _keyword(text):
+        return found[1]
     if _EXPRESSION_ARMS.search(text):
         return "arm"
     return "branch" if _EXPRESSION_IF.search(text) else None
@@ -156,7 +168,12 @@ def _block_of(text: str) -> str | None:
 def _in_condition(head: str, until: list[str]) -> bool:
     """Whether the condition *head* opens is still open after the lines *until* the call."""
     keyword = _ELSE_IF.match(head) or _HEAD.match(head)
-    depth = _open_brackets(_code_only(head)[keyword.end() :]) if keyword else 0
+    rest = _code_only(head)[keyword.end() :].lstrip() if keyword else ""
+    if rest.startswith("(") and (close := _signature_end(rest)):
+        after = rest[close + 1 :].lstrip()
+        if after and not _CONDITION_GOES_ON.match(after):
+            return False  # ``if (!ok) return report(``: the open bracket is the body's
+    depth = _open_brackets(rest)
     for text in until:
         if depth <= 0:
             return False
@@ -200,9 +217,11 @@ def _past_condition(rest: str) -> bool:
 
     *rest* is blanked by :func:`_code_only`.
     """
+    if _open_block(rest):
+        return True
     if other := _ELSE_ON_LINE.search(rest):
         body = rest[other.end() :]
-        return _open_block(body) or not re.search(r"[{;]", body)
+        return not re.search(r"[{;]", body)
     rest = rest.lstrip()
     if re.match(r"[^{]*:\s", rest) and not rest.startswith("("):
         return True  # ``if ok: call()``
@@ -210,9 +229,8 @@ def _past_condition(rest: str) -> bool:
         close = _signature_end(rest)
         after = rest[close + 1 :].lstrip()
         if not close or not after.startswith("{"):
-            return bool(close) and (_open_block(after) or ";" not in after)
-        rest = after
-    return _open_block(rest)
+            return bool(close) and ";" not in after
+    return False
 
 
 def _same_line(text: str, col: int) -> str | None:
@@ -222,9 +240,11 @@ def _same_line(text: str, col: int) -> str | None:
         return taken
     if _INLINE_ARM.search(before):
         return "arm"
-    head = _HEAD.match(before)
-    kind = _BLOCK_OF.get(head.group(1)) if head else None
-    if kind is None or kind == "cleanup":
+    found = _keyword(before)
+    if found is None:
+        return None
+    head, kind = found
+    if kind == "cleanup":
         return kind
     if other := _ELSE_IF.match(before):
         # Its condition is itself reached only sometimes.
@@ -237,6 +257,11 @@ def _same_line(text: str, col: int) -> str | None:
     return kind if _past_condition(rest) else None
 
 
+def source_lines(path: str, lines: list[str]) -> list[str]:
+    """*lines* as the readers here take them: ``//`` is a comment, never Python's division."""
+    return [t.replace("//", "/ ") for t in lines] if path.endswith((".py", ".pyi")) else lines
+
+
 def _code_only(text: str) -> str:
     """*text* with its quoted strings and comments blanked, every column kept."""
 
@@ -247,12 +272,7 @@ def _code_only(text: str) -> str:
         parts = _INTERPOLATION.split(found.group())
         return "".join(p if i % 2 else " " * len(p) for i, p in enumerate(parts))
 
-    def comment(found: re.Match[str]) -> str:
-        # Python's division ``save(n // 2, x)`` closes a bracket opened before it.
-        division = found.group().startswith("//") and _open_brackets(found.group()) < 0
-        return found.group() if division else blank(found)
-
-    return _LINE_COMMENT.sub(comment, _TEMPLATE.sub(template, _STRING.sub(blank, text)))
+    return _LINE_COMMENT.sub(blank, _TEMPLATE.sub(template, _STRING.sub(blank, text)))
 
 
 def _find_call(text: str, names: Collection[str]) -> re.Match[str] | None:

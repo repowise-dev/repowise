@@ -10,6 +10,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import networkx as nx
 import pytest
 
 from repowise.cli.commands.update_cmd import stale_targets
@@ -87,7 +88,7 @@ def run(tmp_path: Path, monkeypatch):
         stale_deterministic_ids=set(),
         degraded=[],
         parsed_files=[],
-        graph_builder=None,
+        graph_builder=SimpleNamespace(graph=nx.DiGraph),
     )
 
 
@@ -117,8 +118,11 @@ def test_a_rename_matches_on_the_old_path(run):
 def test_a_new_file_the_flow_now_reaches_decays_its_page(run, monkeypatch):
     # The page was written before new.py held a second implementation.
     monkeypatch.setattr(
-        "repowise.core.generation.scope.flow_dependencies",
-        lambda parsed, graph: {"new.py": ("flow_page:d.py::serve", "flow_page:x.py::unstored")},
+        "repowise.core.generation.flow_pages.plans_for_index",
+        lambda graph, parsed: [
+            SimpleNamespace(page_id="flow_page:d.py::serve", files=("d.py", "new.py")),
+            SimpleNamespace(page_id="flow_page:x.py::unstored", files=("new.py",)),
+        ],
     )
     run.file_diffs = [SimpleNamespace(path="new.py", old_path=None)]
     assert stale_targets.stale_flow_pages(run) == 1
@@ -126,12 +130,12 @@ def test_a_new_file_the_flow_now_reaches_decays_its_page(run, monkeypatch):
 
 
 def test_a_failed_selection_still_decays_the_stored_pages(run, monkeypatch):
-    def broken(parsed, graph):
-        raise RuntimeError("no graph")
+    def broken(graph, parsed):
+        raise KeyError("no graph")
 
-    monkeypatch.setattr("repowise.core.generation.scope.flow_dependencies", broken)
+    monkeypatch.setattr("repowise.core.generation.flow_pages.plans_for_index", broken)
     assert stale_targets.stale_flow_pages(run) == 2
-    assert run.degraded == ["Flow pages reaching a changed file: no graph"]
+    assert run.degraded == ["Flow pages reaching a changed file: 'no graph'"]
 
 
 def test_a_change_no_flow_walks_through_touches_nothing(run):

@@ -36,7 +36,7 @@ from typing import Any
 
 from repowise.core.analysis.execution_graph import call_line_values
 
-from .flow_call_sites import CONTEXTS, UNPLACED, CallSite, body_of, call_site
+from .flow_call_sites import CONTEXTS, UNPLACED, CallSite, body_of, call_site, source_lines
 
 #: ``path -> lines``; empty when the file cannot be read.
 LineReader = Callable[[str], list[str]]
@@ -142,9 +142,13 @@ class _Walk:
     factor: dict[str, float] = field(default_factory=dict)
     other_calls: dict[str, list[int]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
+    source: dict[str, list[str]] = field(default_factory=dict)
 
     def _lines(self, node: str) -> list[str]:
-        return self.read(self.index.attrs(node).get("file_path") or "") if self.read else []
+        path = self.index.attrs(node).get("file_path") or ""
+        if path not in self.source:
+            self.source[path] = source_lines(path, self.read(path)) if self.read else []
+        return self.source[path]
 
     def _site(self, caller: str, callee: str) -> CallSite:
         """How and when *caller* runs *callee*."""

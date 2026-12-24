@@ -181,10 +181,10 @@ def _pages_walking_into(run: UpdateRun, changed: set[str]) -> set[str]:
 
     Its own guard: a selection that fails must not cost the stored pages theirs.
     """
-    from repowise.core.generation.scope import flow_dependencies
+    from repowise.core.generation.flow_pages import flow_pages_of_files, plans_for_index
 
     try:
-        pages_of = flow_dependencies(run.parsed_files or [], run.graph_builder)
+        pages_of = flow_pages_of_files(plans_for_index(run.graph_builder, run.parsed_files or []))
     except Exception as exc:
         run.degraded.append(f"Flow pages reaching a changed file: {exc}")
         return set()

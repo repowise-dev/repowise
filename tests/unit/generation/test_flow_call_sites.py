@@ -4,11 +4,22 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.generation.flow_call_sites import UNPLACED, body_of, call_context, call_site
+from repowise.core.generation.flow_call_sites import (
+    UNPLACED,
+    body_of,
+    call_context,
+    call_site,
+    source_lines,
+)
+
+
+def _lines(source: str) -> list[str]:
+    path = "a.py" if source.startswith("def") else "a.ts"
+    return source_lines(path, source.strip("\n").split("\n"))
 
 
 def _context(source: str, call: str = "work(") -> str:
-    lines = source.strip("\n").split("\n")
+    lines = _lines(source)
     line = next(n for n, text in enumerate(lines, 1) if call in text)
     return call_context(lines, line, 1, lines[line - 1].index(call))
 
@@ -71,6 +82,13 @@ def _context(source: str, call: str = "work(") -> str:
         ("def run\n  if valid?(a,\n            b)\n    work()\n  end\nend", "conditional"),
         ("function run() {\n  if (a) && f(b) { x(); work(); }\n}", "conditional"),
         ("def run():\n    if a:\n        b()\n    elif work(): return 1", "conditional"),
+        ("def run(n):\n    if n // 2: work()", "conditional"),
+        ("function run() {\n  if (!ok) return report(\n    work(),\n  );\n}", "conditional"),
+        ("function run() {\n  if (a) { if (b) c(); else d(); work(); }\n}", "conditional"),
+        # A name that is a keyword elsewhere opens no block.
+        ("def run():\n    select(User).where(\n        work())", "always"),
+        ("def run():\n    default = {\n        1: work()}", "always"),
+        ("func run() {\n\tselect {\n\tcase <-done:\n\t\twork()\n\t}\n}", "conditional"),
         ("fn run() {\n    match go() {\n        Err(e) if e.kind() == Gone => work(e),\n    }\n}", "handler"),
         ("fn run() {\n    if let Err(e) = go(Config {\n        value: work(),\n    }) {\n        log(e);\n    }\n}", "always"),
         ("fn run() {\n    if let Err(e) = send(Msg { id }, format!(\"{x}\")) {\n        work(e);\n    }\n}", "handler"),
@@ -78,6 +96,7 @@ def _context(source: str, call: str = "work(") -> str:
         ("void run() {\n  items.forEach(x->work(x));\n}", "loop"),
         ("function run() {\n  p.catch( // recover (once\n    e => work(e)\n  );\n}", "handler"),
         ("def run\n  rows.each { |r| r.end; work(r) }\nend", "loop"),
+        ("def run\n  rows.each { |r| next if r == :end; work(r) }\nend", "loop"),
         ("def run\n  rows.each do |(start, end)| work(start) end\nend", "loop"),
         ("function run() {\n  p.catch(work());\n}", "always"),
         ("function run() {\n  items.forEach(work());\n}", "always"),
@@ -100,7 +119,7 @@ def test_a_method_given_by_name_runs_as_the_callback():
 
 
 def _order(source: str, calls: dict[str, int]) -> list[str]:
-    lines = source.strip("\n").split("\n")
+    lines = _lines(source)
     return sorted(calls, key=lambda name: call_site(lines, [calls[name]], 1, [name]).order)
 
 
@@ -128,7 +147,7 @@ def test_a_comment_does_not_end_a_call():
     assert _order("def run():\n    save(n // 2, build())", {"save": 2, "build": 2}) == ["build", "save"]
     halved = "def run():\n    save(size() // 2, build())"
     assert _order(halved, {"save": 2, "size": 2, "build": 2}) == ["size", "build", "save"]
-    noted = "function run() {\n  publish(\n    base() // => first\n      + delta()\n  );\n}"
+    noted = "function run() {\n  publish(\n    base() // 1) => first\n      + delta()\n  );\n}"
     assert _order(noted, {"publish": 2, "base": 3, "delta": 4}) == ["base", "delta", "publish"]
     noted = "function run() {\n  log(`item # ${n}`, build());\n}"
     assert _order(noted, {"log": 2, "build": 2}) == ["build", "log"]
