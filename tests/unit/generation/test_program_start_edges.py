@@ -38,7 +38,7 @@ def test_type_variables_do_not_make_a_librarys_app_module_a_start():
         "class Flask:\n    def run(self):\n        pass\n"
     )
     assert declared_program_start("python", "app.py", library, whole=True, named=True) is False
-    served = library + "\n\napp = Flask()\n"
+    served = "from fastapi import FastAPI\n\napp = FastAPI()\n"
     assert declared_program_start("python", "app.py", served, whole=True, named=True) is None
 
 

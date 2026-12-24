@@ -478,7 +478,8 @@ def _flagged_entry_paths(
 
     A flagged re-export barrel is retagged ``barrel`` in the presentation view
     (the AST graph's flag is untouched) and dropped, unless a manifest declares
-    it or it is one of *programs* (an ``index`` file that is run). Test and example paths are dropped either way.
+    it or it is one of *programs* (an ``index`` file that is run). Test and example
+    paths are dropped either way.
     """
     paths: list[str] = []
     for node in kg.nodes:
