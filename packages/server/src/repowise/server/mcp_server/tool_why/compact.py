@@ -27,6 +27,7 @@ from repowise.server.mcp_server._why_relevance import (
 )
 from repowise.server.mcp_server.tool_why.basis import _stamp_answer_basis
 from repowise.server.mcp_server.tool_why.commit_bodies import keep_one_excerpt
+from repowise.server.mcp_server.tool_why.reference import _reference_coordinates
 
 #: Rationale comments kept, in the order the tool ranked them.
 RATIONALE_KEPT = 3
@@ -135,8 +136,9 @@ def _rationale_paths(rationale: list[Any]) -> list[str]:
 
 def _more(paths: list[str], call: Mapping[str, Any]) -> str:
     args: dict[str, Any] = {"targets": paths, "include": ["history"]}
+    _, repo = _reference_coordinates(call.get("reference") or {}, None, call.get("repo"))
     # A file's history is read from one repository, never from "all".
-    if (repo := call.get("repo")) and repo != "all":
+    if repo and repo != "all":
         args["repo"] = repo
     return f"{render_call('get_why', args)} for the full file history"
 

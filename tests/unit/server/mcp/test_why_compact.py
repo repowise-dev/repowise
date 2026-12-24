@@ -119,9 +119,16 @@ def test_a_governing_rule_keeps_its_card_without_the_file_history() -> None:
     assert 'include=["history"]' in result["more"]
 
 
-def test_the_history_call_names_the_repo_that_was_asked() -> None:
+def test_the_history_call_names_the_repo_that_was_asked(monkeypatch) -> None:
     result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
     compact_unanswered(result, {**_call(), "repo": "worker"})
+    assert 'repo="worker"' in result["more"]
+    # In a workspace a call can name its repository through a reference.
+    monkeypatch.setattr(
+        "repowise.server.mcp_server.tool_why.reference._is_workspace_mode", lambda: True
+    )
+    result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
+    compact_unanswered(result, {**_call(), "repo": None, "reference": {"repository": "worker"}})
     assert 'repo="worker"' in result["more"]
     # The path form cannot read "all".
     result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
