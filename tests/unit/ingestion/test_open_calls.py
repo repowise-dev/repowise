@@ -139,7 +139,7 @@ def test_a_call_into_a_kotlin_framework_reaches_it_and_never_the_reverse(caller:
         graph.add_node(f"{path}::tick", language=language, name="tick")
         stamp_open_calls(graph, path, [OpenCall("tick", f"{path}::run", 3, "receiver")])
     calls = OpenCalls(graph)
-    assert [call.caller for call in calls.reaching("Clock::tick")] == ["App::run", "Clock::run"]
+    assert [call.caller for call in calls.reaching("Clock::tick")] == ["Clock::run", "App::run"]
     assert [call.caller for call in calls.reaching("App::tick")] == ["App::run"]
 
 

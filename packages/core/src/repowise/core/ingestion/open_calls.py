@@ -20,7 +20,7 @@ import zlib
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
-from .languages.families import can_call
+from .languages.families import called_groups, groups_of
 
 #: Bump when what is recorded changes: a file with another version counts as unread.
 OPEN_CALLS_VERSION = 1
@@ -122,9 +122,9 @@ class OpenCalls:
 
     def __init__(self, graph: Any) -> None:
         self._graph = graph
-        self._named: dict[str, list[tuple[str, OpenCall]]] = {}
+        self._named: dict[tuple[str, str], list[OpenCall]] = {}
         #: Those written in a language that ignores case, whatever the callee's own does.
-        self._named_any_case: dict[str, list[tuple[str, OpenCall]]] = {}
+        self._named_any_case: dict[tuple[str, str], list[OpenCall]] = {}
         self._naming: dict[str, list[OpenCall]] = {}
         unread: set[str] = set()
         for path, node in graph.nodes(data=True):
@@ -147,7 +147,8 @@ class OpenCalls:
             named, name = self._named, call.name
             if language in _IGNORES_CASE:
                 named, name = self._named_any_case, name.lower()
-            named.setdefault(name, []).append((language, call))
+            for group in called_groups(language):
+                named.setdefault((group, name), []).append(call)
 
     def naming(self, symbol_id: str) -> tuple[OpenCall, ...]:
         """The open calls with *symbol_id* among their candidates."""
@@ -163,12 +164,9 @@ class OpenCalls:
         if name in _CONSTRUCTORS and node.get("parent_name"):
             names.add(node["parent_name"].rpartition("::")[2])
         for written in sorted(names):
-            for caller, call in (
-                *self._named.get(written, ()),
-                *self._named_any_case.get(written.lower(), ()),
-            ):
-                if can_call(caller, language):
-                    found.append(call)
+            for group in groups_of(language):
+                found += self._named.get((group, written), ())
+                found += self._named_any_case.get((group, written.lower()), ())
         return tuple(dict.fromkeys(found))
 
     def _overridden(self, symbol_id: str) -> list[str]:
