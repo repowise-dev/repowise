@@ -19,6 +19,7 @@ from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._page_paths import (
     file_candidates,
     hit_file_path,
+    scope_label,
 )
 from repowise.server.mcp_server._query_shape import (
     NOT_THE_NAMED_SYMBOL,
@@ -32,6 +33,7 @@ from repowise.server.mcp_server._query_shape import (
     _names_a_path,
 )
 from repowise.server.mcp_server._query_terms import content_terms
+from repowise.server.mcp_server._search_scope import search_scope, searched
 from repowise.server.mcp_server.tool_search_symbols import (
     _MAX_CANDIDATES,
     ALTERNATIVE,
@@ -171,7 +173,8 @@ async def _search_one_repo(
     if plan.mode == "path":
         f = await search_paths_single(ctx, plan.query, plan.limit)
         async with get_session(ctx.session_factory) as session:
-            paths = (await file_path_index(session, (await _get_repo(session)).id)).paths
+            index = await file_path_index(session, (await _get_repo(session)).id)
+        paths = [p for p in index.paths if searched(p)]
     if plan.mode == "hybrid":
         # With an exact name hit in hand, a vector store still loading is not
         # waited for (up to 30 s): its pages only add context to that answer.
@@ -352,7 +355,7 @@ async def attach_directory_hit(response: dict, query: str, repo: str | None, lim
     ctx = await _pkg._resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         paths = (await file_path_index(session, (await _get_repo(session)).id)).paths
-    if folder := _named_directory(q, list(paths)):
+    if folder := _named_directory(q, [p for p in paths if searched(p)]):
         _add_directory_hit(response, folder, limit)
 
 
@@ -440,11 +443,16 @@ def _match_named(
 def _filtered_names(
     plan: _SearchPlan, pools: _Pools, candidates: list[str]
 ) -> tuple[str, list[str]] | None:
-    """The call's kind filter and the named symbols it removed: indexed names
+    """The call's kind and scope filters and the named symbols they removed: indexed names
     no returned symbol matches. None without a filter or such a name."""
+    scope = search_scope()
     label = ", ".join(
         f"{arg}={value}"
-        for arg, value in (("kind", plan.kind), ("symbol_kind", plan.symbol_kind))
+        for arg, value in (
+            ("kind", plan.kind),
+            ("symbol_kind", plan.symbol_kind),
+            ("scope", scope_label(scope) if scope else None),
+        )
         if value
     )
     if not label or plan.names is None:

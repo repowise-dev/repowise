@@ -77,6 +77,7 @@ from repowise.server.mcp_server._query_shape import (
     query_pattern,
     required_literal,
 )
+from repowise.server.mcp_server._search_scope import search_scope, searched
 from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
 from repowise.server.mcp_server._verify import name_at_line
 
@@ -507,7 +508,9 @@ def _scan_quoted(root: Path, inner: str) -> tuple[list[dict[str, Any]], list[str
 
 
 def _order_and_filter_files(root: Path, files: list[str]) -> tuple[list[str], list[str]]:
-    """Order *files* source-first and drop paths matching repo ``exclude_patterns``."""
+    """Order *files* source-first and drop paths matching repo ``exclude_patterns``
+    or outside the running search's scope."""
+    files = [f for f in files if searched(f)]
     # Ordered so a scan that stops on a budget has read source before docs.
     ordered = sorted(files, key=lambda f: (_scan_rank(f), f))
     patterns = load_repo_config(root).get("exclude_patterns") or []
@@ -1438,7 +1441,32 @@ async def _repo_line_rows(
     served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
     if served is not None and unindexed:
         served = await _with_unindexed_definitions(served, root, names, unindexed)
+    if served is not None and search_scope():
+        served = await _in_scope_lines(served, root, names)
     return None if served is None else (*served, not sets)
+
+
+async def _in_scope_lines(
+    served: tuple[list[dict[str, Any]], list[str]], root: Path, names: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """*served* cut to the running search's scope.
+
+    An edit set spans the repo, so a symbol's uses in the scope are kept
+    wherever it is defined. Its reasons span the repo too: where it may miss a
+    line, the scope's own files are read for *names*, and the reasons are
+    then what that read left out.
+    """
+    rows, reasons = [r for r in served[0] if searched(r["path"])], served[1]
+    if not (reasons and names):
+        return rows, reasons
+    reasons = []
+    seen = {(r["path"], r["line"]) for r in rows}
+    for name in names:
+        found, why = await asyncio.to_thread(_scan_listed, root, name, True)
+        rows += [r for r in found if (r["path"], r["line"]) not in seen]
+        seen.update((r["path"], r["line"]) for r in found)
+        reasons += [r for r in why if r not in reasons]
+    return rows, reasons
 
 
 async def _symbol_sources(
@@ -1544,7 +1572,7 @@ async def _line_rows(
 ) -> tuple[list[dict[str, Any]], list[str]] | None:
     """``(rows, reasons)`` from the edit sets, a shared name's definitions, or a
     literal scan; ``None`` when there is nothing to read."""
-    if sets is None:
+    if sets is None and (nodes := [n for n in nodes if searched(n.file_path)]):
         return await asyncio.to_thread(_ambiguous_rows, root, nodes, response, alias)
     if sets:
         return _merge(sets)
