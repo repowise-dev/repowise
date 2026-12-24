@@ -326,27 +326,34 @@ def public_ids(parsed: Iterable[Any]) -> frozenset[str]:
     one is public too, and no function body holds it."""
     out: set[str] = set()
     for pf in parsed:
+        path = pf.file_info.path
         symbols = list(getattr(pf, "symbols", None) or [])
         # A C# namespace has no visibility of its own (the parser says internal).
         hidden = _hidden_names(
-            [s for s in symbols if s.kind != "module" or not pf.file_info.path.endswith(".cs")]
+            [s for s in symbols if s.kind != "module" or not path.endswith(".cs")]
         )
         # An old-style JavaScript class is a function whose members are public.
-        script = pf.file_info.path.endswith(JS_SUFFIXES)
+        script = path.endswith(JS_SUFFIXES)
         bodies = {_local(s.id) for s in symbols if s.kind in _CALLABLES and not script}
-        if pf.file_info.path.endswith((".java", ".cs")):
-            # A member of what the file never declares is an anonymous class's.
-            declared = {_bare(s.name) for s in symbols}
-            symbols = [s for s in symbols if _bare(s.parent_name or "") in declared | {""}]
         out.update(
             s.id
-            for s in symbols
+            for s in _declared_members(path, symbols)
             if s.visibility == "public"
             and _bare(s.parent_name or "") not in hidden
             and bodies.isdisjoint(_enclosing(s.id))
-            and not (pf.file_info.path.endswith(".py") and _MODULE_DUNDER.match(_local(s.id)))
         )
     return frozenset(out)
+
+
+def _declared_members(path: str, symbols: Sequence[Any]) -> Sequence[Any]:
+    """*symbols* without what no caller can name: a member of what a Java or C#
+    file never declares (an anonymous class's), and a Python module's dunders."""
+    if path.endswith((".java", ".cs")):
+        declared = {_bare(s.name) for s in symbols} | {""}
+        return [s for s in symbols if _bare(s.parent_name or "") in declared]
+    if path.endswith(".py"):
+        return [s for s in symbols if not _MODULE_DUNDER.match(_local(s.id))]
+    return symbols
 
 
 #: ``__author__``, a module's ``__getattr__``: what a module says of itself, no API.
@@ -508,7 +515,7 @@ def _unpublished(
     Ceiling: a name now exported from another file is not compared with the old
     one, so a break in how it is called is missed.
     """
-    from repowise.core.changes import published_names as names
+    from repowise.core.changes import published_python as python
 
     kept = {(s.id, s.signature) for pf in head for s in pf.symbols or ()}
     moved: dict[str, list[Any]] = {}
@@ -517,45 +524,59 @@ def _unpublished(
         if any((s.id, s.signature) not in kept for s in mine):
             moved[pf.file_info.path] = mine
     # A renamed file is parsed under its new name, and stood at its old one.
-    was = _base_names(pair)
-    private = {p: was.get(p, p) for p in moved if names.is_private_python(was.get(p, p))}
-    scripts = {p: was.get(p, p) for p in moved if p.endswith(JS_SUFFIXES)}
+    renamed = _base_names(pair)
+    was = {p: renamed.get(p, p) for p in moved}
+    private = sorted(old for old in was.values() if python.is_private_python(old))
+    scripts = {p: old for p, old in was.items() if p.endswith(JS_SUFFIXES)}
     if not (private or scripts) or not getattr(source, "repo_path", None):
         return frozenset()
-    shown = (
-        names.read_python_published(source, pair.base_sha, sorted(private.values()))
-        if private
-        else {}
-    )
-    kept_names: set[tuple[str, str]] = set()
+    shown = python.read_python_published(source, pair.base_sha, private) if private else {}
+    still: set[tuple[str, str]] = set()
     if scripts:
-        manifests, package_of = _npm_packages(source, pair.base_sha, list(scripts.values()))
-        shown |= names.read_npm_published(source, pair.base_sha, package_of, manifests)
         there = {sid for sid, _signature in kept}
-        gone: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-        for path, old in scripts.items():
-            # A member removed from a class that stayed is a removal, wherever it is exported.
-            lost = {_top(s) for s in moved[path] if f"{path}::{_top(s)}" not in there}
-            if lost and old in shown:
-                gone[package_of[old]][old] = lost
-        if gone and pair.head_sha:
-            now, _ = _npm_packages(source, pair.head_sha, [f"{d}/package.json" for d in gone])
-            for d, lost_names in gone.items():
-                shas, both = (pair.base_sha, pair.head_sha), (manifests[d], now.get(d, {}))
-                kept_names |= names.npm_still_offered(source, shas, lost_names, d, both)
-    out: set[str] = set()
-    for path, symbols in moved.items():
-        old = was.get(path, path)
-        if old not in shown:
-            continue
-        public_here = shown[old]
-        out |= {
-            s.id
-            for s in symbols
-            if (public_here is not None and _top(s) not in public_here)
-            or (old, _top(s)) in kept_names
+        # A member removed from a class that stayed is a removal, wherever it is exported.
+        gone = {
+            old: {top for s in moved[path] if f"{path}::{(top := _top(s))}" not in there}
+            for path, old in scripts.items()
         }
-    return frozenset(out)
+        exported, still = _npm_offers(source, pair, gone)
+        shown |= exported
+
+    def hidden(old: str, top: str) -> bool:
+        names = shown[old]
+        return (names is not None and top not in names) or (old, top) in still
+
+    return frozenset(
+        s.id
+        for path, symbols in moved.items()
+        if was[path] in shown
+        for s in symbols
+        if hidden(was[path], _top(s))
+    )
+
+
+def _npm_offers(
+    source: Any, pair: Any, gone: Mapping[str, set[str]]
+) -> tuple[dict[str, frozenset[str] | None], set[tuple[str, str]]]:
+    """For the script files in *gone* (``{path at the base: the names it lost}``):
+    the names their packages export at the base, and the lost ones, as ``(path,
+    name)``, the packages export still. Blocking."""
+    from repowise.core.changes import published_npm as npm
+
+    manifests, package_of = _npm_packages(source, pair.base_sha, list(gone))
+    shown = npm.read_npm_published(source, pair.base_sha, package_of, manifests)
+    lost: dict[str, dict[str, set[str]]] = defaultdict(dict)
+    for path, names in gone.items():
+        if names and path in shown:
+            lost[package_of[path]][path] = names
+    still: set[tuple[str, str]] = set()
+    if lost and pair.head_sha:
+        now, _ = _npm_packages(source, pair.head_sha, [f"{d}/package.json" for d in lost])
+        shas = (pair.base_sha, pair.head_sha)
+        for folder, names_of in lost.items():
+            both = (manifests[folder], now.get(folder, {}))
+            still |= npm.npm_still_offered(source, shas, names_of, folder, both)
+    return shown, still
 
 
 def _top(sym: Any) -> str:
@@ -591,7 +612,9 @@ def _partial_left(
     if not lost or not head_sha or not getattr(source, "repo_path", None):
         return frozenset()
     names = "|".join(sorted(lost))
-    declares = rf"partial +(class|struct|interface|record|record +struct) +({names})([^A-Za-z0-9_]|$)"
+    declares = (
+        rf"partial +(class|struct|interface|record|record +struct) +({names})([^A-Za-z0-9_]|$)"
+    )
     proc = run_git(["-C", source.repo_path, "grep", "-l", "-E", declares, head_sha, "--", "*.cs"])
     files = [line.split(":", 1)[1] for line in proc.stdout.splitlines() if ":" in line]
     if len(files) > MAX_PARSED_FILES:
@@ -986,17 +1009,21 @@ def _still_offered(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
         )
     if any(s.visibility == "public" and _same_contract(c, base, s) for s in same):
         return True
-    return (
-        c.file.endswith((".cs", ".java"))
-        and c.name == _bare(base.parent_name or "")
-        and re.search(r"\(\s*\)", base.signature or "") is not None
-        and not same
-        and any(cls == base.parent_name for _path, cls in head.classes)
-        and not any(
-            _takes_values(inputs.head_text.get(path, ""), c.name)
-            for path, cls in head.classes
-            if cls == base.parent_name
-        )
+    return not same and _compiler_writes(c, base, head, inputs)
+
+
+def _compiler_writes(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
+    """Whether *base* is a C# or Java constructor that took nothing, of a class
+    still there without one that takes values in its header."""
+    if (
+        not c.file.endswith((".cs", ".java"))
+        or c.name != _bare(base.parent_name or "")
+        or re.search(r"\(\s*\)", base.signature or "") is None
+    ):
+        return False
+    held = [path for path, cls in head.classes if cls == base.parent_name]
+    return bool(held) and not any(
+        _takes_values(inputs.head_text.get(path, ""), c.name) for path in held
     )
 
 

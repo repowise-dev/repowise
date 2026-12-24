@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.changes import published_names as names
+from repowise.core.changes import published_npm
+from repowise.core.changes import published_python as python
 
 _MAIN = {"name": "p", "main": "dist/index.js"}
 
@@ -25,13 +26,13 @@ class _Source:
 @pytest.fixture
 def npm(monkeypatch):
     """The names published from *path*: ``None`` is every one, ``"open"`` a package not read."""
-    monkeypatch.setattr(names, "_tree", lambda source, _sha: set(source.files))
+    monkeypatch.setattr(published_npm, "_tree", lambda source, _sha: set(source.files))
 
     def published(files, path="src/a.ts", manifest=None):
         manifest = manifest or _MAIN
         text = "export function foo() {}\nexport function keep() {}\n"
         source = _Source({path: text, **files})
-        got = names.read_npm_published(source, "sha", {path: ""}, {"": manifest})
+        got = published_npm.read_npm_published(source, "sha", {path: ""}, {"": manifest})
         return got.get(path, "open")
 
     return published
@@ -152,7 +153,7 @@ def test_a_published_class_publishes_its_bases_and_the_types_it_names(npm):
     assert npm(files) == frozenset()
     source = _Source({"src/a.ts": "export const clean = 1;\n", **files})
     paths = {"src/base.ts": "", "src/reply.ts": ""}
-    assert names.read_npm_published(source, "sha", paths, {"": _MAIN}) == {
+    assert published_npm.read_npm_published(source, "sha", paths, {"": _MAIN}) == {
         "src/base.ts": {"Base"},
         "src/reply.ts": {"Reply"},
     }
@@ -162,9 +163,9 @@ def test_a_tree_or_a_barrel_that_cannot_be_read_leaves_the_package_open(npm, mon
     # A file that parses only in part publishes all of each module it names.
     broken = 'export const = {{{\nexport { keep } from "./a";\n'
     assert npm({"src/index.ts": 'export * from "./b";\n', "src/b.ts": broken}) is None
-    monkeypatch.setattr(names, "MAX_READ", 1)
+    monkeypatch.setattr(published_npm, "MAX_READ", 1)
     assert npm({"src/index.ts": 'export * from "./b";\n', "src/b.ts": ""}) == "open"
-    monkeypatch.setattr(names, "_tree", lambda *_args: None)
+    monkeypatch.setattr(published_npm, "_tree", lambda *_args: None)
     assert npm({"src/index.ts": ""}) == "open"
 
 
@@ -182,14 +183,14 @@ def test_a_long_barrel_is_read_a_round_at_a_time(npm, monkeypatch):
 def offered(monkeypatch):
     """Which of ``foo`` in ``src/a.ts`` every entry that had it still exports."""
     trees = {}
-    monkeypatch.setattr(names, "_tree", lambda _source, sha: set(trees[sha]))
+    monkeypatch.setattr(published_npm, "_tree", lambda _source, sha: set(trees[sha]))
 
     def still(before, after, manifest):
         trees.update(before=before, after=after)
         source = SimpleNamespace(read=lambda sha, paths: _Source(trees[sha]).read(sha, paths))
         gone = {"src/a.ts": {"foo"}}
         both = (manifest, manifest)
-        return names.npm_still_offered(source, ("before", "after"), gone, "", both)
+        return published_npm.npm_still_offered(source, ("before", "after"), gone, "", both)
 
     return still
 
@@ -224,7 +225,7 @@ _FOO = "def foo():\n    return 1\n\n\ndef keep():\n    return 2\n"
 )
 def test_a_private_module_handed_on_whole_publishes_every_name(face):
     sources = {"pkg/__init__.py": face, "pkg/_a.py": _FOO}
-    assert names.python_published(sources, ["pkg/_a.py"]) == {"pkg/_a.py": None}
+    assert python.python_published(sources, ["pkg/_a.py"]) == {"pkg/_a.py": None}
 
 
 @pytest.mark.parametrize(
@@ -237,7 +238,7 @@ def test_a_private_module_handed_on_whole_publishes_every_name(face):
     ],
 )
 def test_a_name_a_public_module_imports_or_lists_is_published(path, face):
-    published = names.python_published({path: face, "pkg/_a.py": _FOO}, ["pkg/_a.py"])
+    published = python.python_published({path: face, "pkg/_a.py": _FOO}, ["pkg/_a.py"])
     assert "foo" in published["pkg/_a.py"]
 
 
@@ -246,7 +247,7 @@ def test_a_name_a_public_module_imports_or_lists_is_published(path, face):
 )
 def test_a_list_that_is_not_plain_publishes_every_name(listed):
     sources = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": listed + _FOO}
-    assert names.python_published(sources, ["pkg/_a.py"])["pkg/_a.py"] in (None, {"*"})
+    assert python.python_published(sources, ["pkg/_a.py"])["pkg/_a.py"] in (None, {"*"})
 
 
 def test_a_public_class_publishes_the_private_ones_it_builds_on():
@@ -258,5 +259,5 @@ def test_a_public_class_publishes_the_private_ones_it_builds_on():
         ),
         "pkg/_base.py": "class Base:\n    pass\n\n\ndef helper(n):\n    return n\n",
     }
-    got = names.python_published(sources, ["pkg/_client.py", "pkg/_base.py"])
+    got = python.python_published(sources, ["pkg/_client.py", "pkg/_base.py"])
     assert got == {"pkg/_client.py": {"Client", "Local"}, "pkg/_base.py": {"Base"}}

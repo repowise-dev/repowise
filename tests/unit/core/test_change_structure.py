@@ -707,7 +707,7 @@ def test_a_private_python_module_counts_only_the_names_a_public_one_imports(tmp_
 
 
 def test_a_star_import_publishes_what_the_private_module_lists():
-    from repowise.core.changes.published_names import python_published
+    from repowise.core.changes.published_python import python_published
 
     star = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": '__all__ = ["one"]\n'}
     assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset({"one", "__all__"})}
@@ -758,7 +758,7 @@ def test_a_script_file_counts_only_the_names_its_package_entry_exports(tmp_path)
 
 
 def test_a_package_whose_entries_are_not_plain_leaves_its_files_open():
-    from repowise.core.changes.published_names import npm_entry_files
+    from repowise.core.changes.published_npm import npm_entry_files
 
     files = {"src/index.ts", "src/a.ts"}
     assert npm_entry_files("", {"main": "./dist/index.js"}, files) == {".": {"src/index.ts"}}
