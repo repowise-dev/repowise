@@ -39,6 +39,9 @@ _RELEVANCE_DOC_CHARS = 400
 # The top few relevance-scored symbols get a body excerpt even without an
 # identifier match, so prose questions see code. Bounded: this adds prompt text.
 _RELEVANT_EXCERPT_MAX_SYMBOLS = 2
+# A listed constant spanning up to this many lines is shown whole: its stored
+# signature is the first line only, which for a table or tuple holds no value.
+_WHOLE_CONSTANT_MAX_LINES = 20
 
 # Question-named symbol bodies inlined in `symbol_bodies`, which saves the
 # get_symbol follow-up. Bounded so the body block can't dominate the cached prefix.
