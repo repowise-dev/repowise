@@ -325,6 +325,8 @@ def _print_rows(rows: list[UnmatchedConsumer] | list[OrphanProvider], indent: st
     for r in ordered[:_ROW_CAP]:
         others = getattr(r, "other_files", None)
         extra = f" +{len(others)} more file(s)" if others else ""
+        if (sites := getattr(r, "sites", 1)) > 1:
+            extra += f", {sites} places"
         console.print(
             f"{indent}[dim]{r.repo}[/dim] {r.contract_id} ([dim]{r.file_path}{extra}[/dim])"
         )

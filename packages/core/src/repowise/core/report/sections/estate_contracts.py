@@ -34,14 +34,16 @@ def dangling_calls(graph: Any, store: Any) -> list[dict[str, Any]]:
     host resolved to, else the host or base it names. A call to a public host
     outside the workspace is marked ``external``.
     """
-    contracts: dict[tuple[str, str, str], Any] = {}
+    contracts: dict[tuple[str, str, str, bool], Any] = {}
     for c in store.contracts if store is not None else ():
         if c.role == "consumer":  # the first one read gives the row its line
-            contracts.setdefault((c.repo, c.file_path, c.contract_id), c)
+            # One file may send the same path to an outside host and to a service.
+            key = (c.repo, c.file_path, c.contract_id, bool(c.meta.get("external")))
+            contracts.setdefault(key, c)
     rows = []
     for u in graph.diagnostics.unmatched_consumers:
-        key = (u.repo, u.file_path, u.contract_id)
-        contract = contracts.get(key)
+        external = u.reason == UnmatchedReason.EXTERNAL_HOST
+        contract = contracts.get((u.repo, u.file_path, u.contract_id, external))
         meta = contract.meta if contract is not None else {}
         rows.append(
             {
@@ -55,7 +57,7 @@ def dangling_calls(graph: Any, store: Any) -> list[dict[str, Any]]:
                     (meta[k] for k in ("target_repo", "host", "host_prefix", "base_token") if meta.get(k)),
                     None,
                 ),
-                "external": u.reason == UnmatchedReason.EXTERNAL_HOST,
+                "external": external,
             }
         )
     return sorted(

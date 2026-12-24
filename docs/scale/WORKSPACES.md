@@ -280,7 +280,7 @@ repowise workspace diagnostics --repo api     # limit to one repo
 The report covers:
 
 - **Provider / consumer counts** per repo, by contract type.
-- **Unmatched consumers**, one row per file and contract id (`sites` says how many places in the file make the call). `unmatched_counts` holds the figure the CLI, the Contracts page and the estate report all show: `total`, split `by_type` (`http` calls, `data` table reads), with calls to `outside_hosts` counted apart. By reason:
+- **Unmatched consumers**, one row per file, contract id and reason (`sites` says how many places in the file make the call). `unmatched_counts` holds the figure the CLI, the Contracts page and the estate report all show: `total`, split `by_type` (`http` calls, `data` table reads), with calls to `outside_hosts` counted apart. By reason:
   - `no_provider`: no provider anywhere declares a matching route, service, topic or table.
   - `unlinked`: a provider with a matching id exists in another service, but no link formed. Worth inspecting.
   - `external_host`: the call targets a third-party host that is not a workspace service.

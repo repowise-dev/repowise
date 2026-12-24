@@ -266,6 +266,28 @@ def test_dangling_calls_mark_the_outside_hosts():
     ]
 
 
+def test_the_same_path_to_an_outside_host_does_not_lend_its_line():
+    from repowise.core.report.sections.estate_contracts import dangling_calls
+
+    cid = "http::GET::/v1/x"
+    store = ContractStore(
+        contracts=[
+            _consumer("a", cid, line=3, external=True, host="api.example.com"),
+            _consumer("a", cid, line=9),
+        ]
+    )
+    graph = SystemGraph(
+        diagnostics=ExtractionDiagnostics(
+            unmatched_consumers=[_unmatched("a", cid, "external_host"), _unmatched("a", cid)]
+        )
+    )
+    rows = dangling_calls(graph, store)
+    assert [(r["line"], r["target"], r["external"]) for r in rows] == [
+        (3, "api.example.com", True),
+        (9, None, False),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
