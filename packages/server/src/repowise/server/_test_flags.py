@@ -4,6 +4,8 @@ A file's path is its node_id. Only symbols have file_path, and their own
 is_test defaults to False even in test files. Use the owning file's flag.
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterable
 
 from sqlalchemy import select
@@ -16,6 +18,18 @@ from repowise.core.test_paths import is_test_path, is_test_related_path, is_test
 
 class FileTestFlags(dict[str, bool]):
     """Stored test material by path, with path rules for unindexed files."""
+
+    @classmethod
+    def from_nodes(cls, rows: Iterable[tuple[str, bool, str | None]]) -> FileTestFlags:
+        """From each file node's path, stored flag and language.
+
+        A file only an edge names was never classified (language ``unknown``):
+        its stored False is a default, so the path rule answers for it.
+        """
+        return cls(
+            (path, flag or (language == "unknown" and is_test_related_path(path)))
+            for path, flag, language in rows
+        )
 
     def is_test_material(self, path: str, language: str | None = None) -> bool:
         """Include test support, as ingestion does."""
@@ -41,8 +55,4 @@ async def file_test_flags(
         stmt = stmt.where(~GraphNode.node_id.startswith("external:"))
     wanted = None if paths is None else (p for p in paths if p)
     rows = await rows_in(session, stmt, GraphNode.node_id, wanted)
-    # A file only an edge names was never classified: its stored False is a default.
-    return FileTestFlags(
-        (path, flag or (language == "unknown" and is_test_related_path(path)))
-        for path, flag, language in rows
-    )
+    return FileTestFlags.from_nodes(rows)

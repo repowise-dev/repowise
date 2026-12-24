@@ -394,7 +394,9 @@ async def _symbol_graph(
     node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
     stmt = select(GraphNode).where(GraphNode.repository_id == repo_id)
     nodes = {g.node_id: g for g in await scalars_in(session, stmt, GraphNode.node_id, node_ids)}
-    flags = FileTestFlags((p, g.is_test) for p, g in nodes.items() if g.node_type == "file")
+    flags = FileTestFlags.from_nodes(
+        (p, g.is_test, g.language) for p, g in nodes.items() if g.node_type == "file"
+    )
     return nodes, flags
 
 
