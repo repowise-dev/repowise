@@ -165,8 +165,9 @@ class Wrapper:
 
     ``method`` is a verb, ``${param}`` or ``${param.key}`` when a caller passes
     it (``${param.key||POST}`` when the wrapper has one of its own), or ``""``
-    for the GET a request with no method makes. ``?`` is a method this reader
-    cannot tell, so that no reader guesses at the calls.
+    for the GET a request with no method makes. ``?a,b`` is a method this
+    reader cannot tell: a call that writes one in its argument ``a`` or ``b`` says it, and no
+    reader guesses at the others.
     """
 
     params: tuple[str, ...]
@@ -573,8 +574,11 @@ def _passed_method(
     wrapper: Wrapper, args: list[str], scope: tuple[str, ...], strings: FileStrings, local: Local
 ) -> str | None:
     """The method *wrapper* requests with when called with *args*, ``None`` when unread."""
-    if wrapper.method == _UNREAD:
-        return None
+    if wrapper.method.startswith(_UNREAD):
+        read = wrapper.method.removeprefix(_UNREAD).split(",")
+        passes = [arg for param, arg in zip(wrapper.params, args, strict=False) if param in read]
+        written = (_method(arg, scope, strings, local) for arg in passes)
+        return next((m for m in written if m and "${" not in m), None)
     hole = _METHOD_HOLE_RE.fullmatch(wrapper.method)
     if hole is None or hole.group("param") not in wrapper.params:
         return wrapper.method
@@ -781,40 +785,99 @@ def _derive_wrappers(ctx: ScanContext, file: _File) -> None:
             found = {(m, url, lead) for m, url, lead in _requests(file, fn) if lead is not None}
             method, url, lead = found.pop() if len(found) == 1 else (None, "", None)
             if lead is not None:
-                method = _assumed_method(ctx.uncommented, fn) if method is None else method
+                method = _assumed_method(file, fn) if method is None else method
                 file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
         if not added:
             return
 
 
-_OPTIONS_NAME_RE = re.compile(r"(?:\w*(?:options|init|config)|opts)$", re.IGNORECASE)
+_OPTIONS_NAME_RE = re.compile(r"(?:\w*(?:options|init|config)|opts|params|o)$", re.IGNORECASE)
 METHOD_ENTRY_RE = re.compile(
     r"""\bmethod['"]?\s*:\s*['"`](?:get|post|put|patch|delete|head)\b""", re.IGNORECASE
 )
 # `{ method: x }`, `{ method }`, `init.method = x`, `init['method'] = x`.
 _METHOD_SET_RE = re.compile(
-    r"""(?<![\w$.])(['"]?)method\1\s*:|[{,]\s*method\s*[,}]|(?:\.\s*method|\[\s*(['"])method\2\s*\])\s*=(?!=)"""
+    r"""(?<![\w$.])(['"]?)method\1\s*:|[{,]\s*(?P<short>method)\s*(?=[,}])"""
+    r"""|(?P<into>[\w$]+)\s*(?:\.\s*method|\[\s*(['"])method\4\s*\])\s*=(?!=)"""
 )
-# `init.method = init.method || 'GET'`: what an absent method means anyway.
-_DEFAULT_GET_RE = re.compile(r"""\b([\w$]+)\.method\s*=\s*\1\.method\s*(?:\|\||\?\?)\s*(['"])GET\2""")
+# `const method = options.method ?? 'GET'`, `const { method = 'GET', body } = options`.
+_LOCAL_METHOD_RE = re.compile(
+    r"\b(?:const|let|var)\s+(?:method\s*(?::[^=;\n]{1,200})?=(?P<value>[^;\n]+)"
+    r"|\{(?:[^{}]*,)?\s*method\s*(?:=(?P<default>[^,{}]+))?(?:,[^{}]*)?\}\s*(?::[^=;\n]{1,200})?=\s*(?P<source>[\w$]+))"
+)
+_SET_AGAIN_RE = re.compile(r"(?<![\w$.])method\s*=(?![=>])")
+_VERB_LITERAL_RE = re.compile(r"""(['"`])(get|post|put|patch|delete|head)\1""", re.IGNORECASE)
+_METHOD_NOISE_RE = re.compile(r"\.\s*to(?:Upper|Lower)Case\s*\(\s*\)|\|\||\?\?|[()\s!]")
 
 
-def _assumed_method(code: str, fn: _Function) -> str:
-    """The method of a wrapper whose request does not show it: the verb its name holds
-    (``apiPost``), or its caller's where its body sets none itself (``fetch(path, withAuth(options))``)."""
+def _named_method(text: str, body: str, into: str = "") -> tuple[str, set[str]] | None:
+    """``(source, verbs)`` of the method expression *text*: the name it takes a ``.method`` of,
+    ``""`` for none, and the verbs written beside it. ``None`` for any other expression, a
+    condition included. *into* is the object it is set on, whose own method is no source."""
+    verbs = {m.group(2).upper() for m in _VERB_LITERAL_RE.finditer(text)}
+    rest = _VERB_LITERAL_RE.sub("", TS_CAST_RE.sub("", text)).replace("?.", ".")
+    rest = _METHOD_NOISE_RE.sub("", rest).rstrip(",;")
+    if rest == "method":
+        found = list(_LOCAL_METHOD_RE.finditer(body))
+        local = found[0] if len(found) == 1 else None
+        if local is None or _SET_AGAIN_RE.search(body.replace(local.group(), "")):
+            return None
+        if local.group("source"):
+            text, rest = local.group("default") or "", f"{local.group('source')}.method"
+            verbs |= {m.group(2).upper() for m in _VERB_LITERAL_RE.finditer(text)}
+        else:
+            deeper = _named_method(local.group("value"), body.replace(local.group(), ""))
+            return (deeper[0], deeper[1] | verbs) if deeper is not None else None
+    source, _, key = rest.partition(".")
+    if rest and (key != "method" or not _WORD_RE.fullmatch(source)):
+        return None
+    return ("" if source == into else source), verbs
+
+
+def _is_outright(code: str, fn: _Function, at: int) -> bool:
+    """Whether the statement at *at* runs whenever *fn* does: in no block, after no ``if (..)``."""
+    before = code[fn.body_start : at]
+    return before.count("{") == before.count("}") and not re.split(r"[;{}\n]", before)[-1].strip()
+
+
+def _assumed_method(file: _File, fn: _Function) -> str:
+    """The method of a wrapper whose request does not show it, read from the rest of its body.
+
+    The caller's, where the body takes it from the options (``const { method = 'GET' } = options``)
+    or only hands them on (``withAuth(options)``), over the verb the wrapper's name holds
+    (``apiPost``). :data:`_UNREAD` where the body sets one of its own that does not agree, with the
+    parameters the body reads, or none where it sets a verb whatever the caller passes.
+    """
     named = method_from_callee(fn.name, default="")
-    if named not in ("", "GET"):
-        return named
-    kept = [m.span() for m in _DEFAULT_GET_RE.finditer(code, fn.body_start, fn.body_end)]
-    sets = any(
-        not any(start <= m.start() < end for start, end in kept)
-        for m in _METHOD_SET_RE.finditer(code, fn.body_start, fn.body_end)
-    )
-    options = next((p for p in fn.params if _OPTIONS_NAME_RE.match(p)), None)
-    if options and not sets and re.search(rf"\b{options}\b", code[fn.body_start : fn.body_end]):
-        return f"${{{options}.method?}}"
-    return named or _UNREAD
+    body = file.content[fn.body_start : fn.body_end]
+    used = [p for p in fn.params if re.search(rf"(?:(?<![\w$.])|(?<=\.{{3}})){re.escape(p)}(?![\w$])", body)]
+    unread = _UNREAD + ",".join(used)
+    options = next((p for p in used if _OPTIONS_NAME_RE.match(p)), None)
+    defaults: set[str] = set()
+    for m in _METHOD_SET_RE.finditer(file.content, fn.body_start, fn.body_end):
+        if not m.group(1) and m.group(4) is None and "method" not in file.code[m.start() : m.end()]:
+            continue  # the text of a log line
+        if m.group("short"):
+            value = "method"
+        else:
+            value = file.content[m.end() : _expression_end(file.code, m.end())].strip()
+            value = value.split("\n")[0] if m.group("into") else value
+        read = _named_method(value, body, m.group("into") or "")
+        if read is None:
+            return unread
+        source, verbs = read
+        if source in fn.params:
+            options = source
+            defaults |= verbs
+        elif source or not verbs <= {"GET", named}:
+            return _UNREAD if m.group("into") and _is_outright(file.code, fn, m.start()) else unread
+    if len(defaults) > 1:
+        return unread
+    default = next(iter(defaults), named)
+    if options is None:
+        return default or unread
+    return f"${{{options}.method?}}" if default in ("", "GET") else f"${{{options}.method||{default}}}"
 
 
 def _module_path(rel_path: str) -> str:
