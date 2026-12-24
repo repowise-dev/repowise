@@ -16,9 +16,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from repowise.core.rust_test_code import TEST_ITEM_KINDS, attr_is_test
+
 from ..perf.io_boundaries import _finish_io_names, _io_visit
 from .ast_utils import _UNIT_LAMBDA_KINDS, is_extra_function_unit
-from .error_handling import _eh_node_kinds, _eh_rust_attr_is_test, _eh_visit
+from .error_handling import _eh_node_kinds, _eh_visit
 from .languages import LanguageNodeMap
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
 from .models import ErrorHandlingHit
@@ -27,13 +29,6 @@ from .nloc import CodeLineIndex, _source_lines, is_comment_kind, is_docstring_st
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-# ``function_item`` / ``mod_item`` / ``impl_item`` are the Rust item kinds a
-# ``#[cfg(test)]`` (or ``#[test]`` / ``#[tokio::test]`` / ``#[rstest]``, for a
-# bare fn) attribute can gate. ``mod``/``impl`` are containers: their whole
-# span is test-only once gated, including any nested fn that carries no
-# attribute of its own, the same reason ``#[cfg(test)] mod tests { .. }``
-# hides ordinary-looking helper fns from the file-level heuristic.
-_RUST_TEST_ITEM_KINDS = frozenset({"function_item", "mod_item", "impl_item"})
 _RUST_ATTR_SIBLING_KINDS = frozenset({"attribute_item", "line_comment", "block_comment"})
 
 
@@ -68,13 +63,12 @@ class FileScan:
 def _rust_item_is_test(node: Node) -> bool:
     """True when a Rust item's preceding attributes mark it test-only.
 
-    Uses :func:`repowise.core.analysis.health.complexity.error_handling._eh_rust_attr_is_test`,
-    shared with the error-handling pass so both recognize the identical
-    attribute grammar.
+    Uses :func:`repowise.core.rust_test_code.attr_is_test`, shared with the
+    error-handling pass so both recognize the identical attribute grammar.
     """
     sib = node.prev_sibling
     while sib is not None and sib.type in _RUST_ATTR_SIBLING_KINDS:
-        if sib.type == "attribute_item" and _eh_rust_attr_is_test(
+        if sib.type == "attribute_item" and attr_is_test(
             (sib.text or b"").decode("utf-8", errors="replace")
         ):
             return True
@@ -144,7 +138,7 @@ def scan_file(
         if (
             is_rust
             and not ctx & _IN_RUST_TEST
-            and t in _RUST_TEST_ITEM_KINDS
+            and t in TEST_ITEM_KINDS
             and _rust_item_is_test(node)
         ):
             rust_ranges.append((node.start_point[0] + 1, node.end_point[0] + 1))

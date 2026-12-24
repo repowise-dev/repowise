@@ -289,6 +289,7 @@ async def refresh_route_table(ctx: FullUpdatePersist) -> None:
             ctx.repo_path,
             ctx.file_diffs,
             graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
 
 
@@ -296,7 +297,14 @@ async def refresh_statement_site_index(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.incremental import refresh_sites
 
     with timed(ctx.timings, "persist.statement_sites"):
-        await refresh_sites(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
+        await refresh_sites(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
+        )
 
 
 async def record_generation_job(ctx: FullUpdatePersist) -> None:

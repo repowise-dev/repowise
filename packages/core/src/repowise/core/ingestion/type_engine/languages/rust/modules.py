@@ -112,6 +112,16 @@ class Modules:
             self._parents[path] = self._declaring(path) if path != LIBRARY else None
         return self._parents[path]
 
+    def _outward(self, scope: Scope) -> Iterator[Scope]:
+        """*scope* and every block and module around it, the nearest first. The one walk up:
+        it ends where files that ``include!`` each other are each other's parent."""
+        seen: set[Scope] = set()
+        at: Scope | None = scope
+        while at is not None and at not in seen:
+            seen.add(at)
+            yield at
+            at = self._around(at) or self._parent(at)
+
     def _declaring(self, path: str) -> Scope | None:
         """The module that declares the one *path* is."""
         *_, folder, file = ("", *path.split("/"))
@@ -170,11 +180,8 @@ class Modules:
 
     def _root(self, path: str) -> Scope:
         """The root module of the crate *path* belongs to."""
-        seen = {path}
-        while (above := self._parent((path, None))) is not None and above[0] not in seen:
-            path = above[0]
-            seen.add(path)
-        return path, None
+        *_, (root, _) = self._outward((path, None))
+        return root, None
 
     # -- Names -------------------------------------------------------------
 
@@ -333,12 +340,7 @@ class Modules:
 
     def _ancestors(self, scope: Scope) -> Iterator[Scope]:
         """The modules around *scope*, whose private names it sees."""
-        seen: set[Scope] = set()
-        at: Scope | None = self._module(scope)
-        while at is not None and at not in seen:
-            seen.add(at)
-            yield at
-            at = self._parent(at)
+        return (at for at in self._outward(scope) if not self._is_block(at))
 
     def _variant(self, key: str, name: str) -> Item:
         info = self._index.types.get(key)
@@ -473,12 +475,10 @@ class Modules:
             if held is None:
                 return self.path(path, scope, MACROS)
             return self._exported_macro(held[1:], name)  # type: ignore[arg-type]
-        at: Scope | None = scope
-        while at is not None:
+        for at in self._outward(scope):
             found = self._declared(at, name, MACROS)
             if found is not None:
                 return found
-            at = self._around(at) or self._parent(at)
         return self._exported_macro(self._root(scope[0]), name)
 
     def _exported_macro(self, root: Scope, name: str) -> Item:

@@ -25,18 +25,24 @@ from ..langs import JS_EXTENSION_RE, JS_TS
 from ..strings import (
     ENV_READ_RE,
     JS_SYNTAX,
+    Arg,
     call_arguments,
     inline_names,
+    js_local_value,
     literal_span,
     match_paren,
+    select_argument,
+    split_top_level,
     string_constants,
 )
 from .angular import environment_mounts
 from .client_calls import (
+    TS_CAST_RE,
     ClientCallMatch,
     consumer_contracts,
     is_rooted_url,
     join_base,
+    method_from_argument,
     method_from_options,
 )
 from .commonjs import exports_mounts
@@ -49,7 +55,12 @@ from .node_clients import (
     client_calls,
     client_mounts,
 )
-from .thin_wrappers import thin_wrapper_calls, thin_wrapper_mounts
+from .thin_wrappers import (
+    METHOD_ENTRY_RE,
+    imported_constants,
+    thin_wrapper_calls,
+    thin_wrapper_mounts,
+)
 from .url_builders import settle_url_builders, url_builder_mounts
 from .wrappers import GENERIC_ARGS
 
@@ -243,15 +254,61 @@ def _enclosing_paren(content: str, before: int) -> int:
 
 
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
-    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET."""
+    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET.
+
+    A choice of two verbs is two calls, and a method the file does not settle
+    gives ``""``, which is not a GET.
+    """
     for m in _FETCH_RE.finditer(content):
-        yield ClientCallMatch(
-            client="fetch",
-            url=literal_span(content, m, 1),
-            offset=m.start(),
-            callee="fetch",
-            method=_options_method(content, content.index("(", m.start())),
-        )
+        for method in fetch_methods(content, m.start()):
+            yield ClientCallMatch(
+                client="fetch",
+                url=literal_span(content, m, 1),
+                offset=m.start(),
+                callee="fetch",
+                method=method,
+            )
+
+
+_BLOCK_COMMENT_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
+_TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
+
+
+def fetch_methods(content: str, start: int) -> list[str | None]:
+    """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
+    and ``[""]`` when the file does not settle the one they name.
+
+    Options handed on whole (``(init) => fetch("/api/orders", init)``) name none: a GET unless
+    a caller says otherwise, as for a wrapper with a route of its own.
+    """
+    args = call_arguments(content, content.index("(", start)) or []
+    options = [TS_CAST_RE.sub("", a).strip() for a in args[1:2]]
+    if options and options[0].isidentifier():  # `const init = { method: 'POST' }`
+        options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
+    value = next(iter(select_argument(options, Arg(keys=("method",)))), None)
+    if value is None and not _has_shorthand_method(options):
+        written = not options or options[0].startswith("{")
+        # `on ? { method: 'POST' } : undefined`
+        return [None] if written or METHOD_ENTRY_RE.search(options[0]) is None else [""]
+    return _verbs_of(content, value or "method", start)
+
+
+def _has_shorthand_method(options: list[str]) -> bool:
+    """Whether the options object holds ``method`` with no value (``{ method, body }``)."""
+    entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
+    return any(e.strip() == "method" for e in entries)
+
+
+def _verbs_of(content: str, value: str, start: int) -> list[str | None]:
+    """The verbs a ``method`` entry's *value* gives the call at *start*, ``[""]`` when unsettled."""
+    value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
+    if value.isidentifier():
+        value = js_local_value(content, value, start) or value
+    if "${" not in value:
+        value = value.replace("`", "'")
+    both = _TWO_WAY_RE.fullmatch(value)
+    verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
+    return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
 
 def _options_method(content: str, paren: int) -> str | None:
@@ -436,25 +493,27 @@ def _mounted_wrapper_prefixes(
 def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientCallMatch]:
     """*matches* with the bases their URLs leave out composed back on.
 
-    Two places hold a base a call does not spell: a class field the URL reads
-    (`` `${this.baseUrl}/x` ``, set once to a constant), and a wrapper this
-    file defines that puts a prefix before its path argument (``apiRequest(path)``
+    Three places hold a base a call does not spell: a constant the file imports
+    (`` `${API}/x` ``), a class field the URL reads (`` `${this.baseUrl}/x` ``,
+    set once to a constant), and a wrapper this file defines that puts a prefix before
+    its path argument (``apiRequest(path)``
     building `` `/api/resume${path}` ``). A call whose base is one of those but
     does not resolve is dropped and counted as unresolved, never matched on its
     path alone. A field read from the environment stays the host placeholder.
     """
     content = ctx.content
     callees = {m.callee for m in matches if m.client == "wrapper"}
-    if not callees and not any("this." in m.url for m in matches):
+    imported = imported_constants(ctx) if callees or any("${" in m.url for m in matches) else {}
+    if not callees and not imported and not any("this." in m.url for m in matches):
         return matches
-    strings = FileStrings(content, JS_SYNTAX)
+    strings = FileStrings(content, JS_SYNTAX, settled=dict(imported))
     settle_url_builders(ctx, _imports(content), strings)
     fields = FieldScope(strings)
     prefixes = wrapper_prefixes(content, callees, strings, fields)
     _mounted_wrapper_prefixes(ctx, callees, prefixes)
     out: list[ClientCallMatch] = []
     for m in matches:
-        settled: dict[str, str] = {}
+        settled = imported
         if "this." in m.url:
             fields.enter(m.offset)
             text = strings.text(m.url)
@@ -470,7 +529,8 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
             ctx.note_unresolved(m.offset)
             continue
         unquoted = m.url[1:-1] if len(m.url) >= 2 and m.url[0] in "'\"`" else m.url
-        if not is_rooted_url(unquoted) and not prefix:
+        reads_base = m.client == "wrapper" or "this." in m.url
+        if reads_base and not prefix and not is_rooted_url(unquoted):
             continue
         if settled or prefix:
             m = replace(m, compose=partial(_compose, settled, prefix))
@@ -684,18 +744,25 @@ class JsClientsDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
-        from_clients, clients = client_calls(ctx)
+        thin = ctx.once(thin_wrapper_calls)
+        from_clients, clients = client_calls(ctx, thin.answered)
         # A client named like `apifetch` is read with its base above, not as `fetch`.
         fetches = [
             m
-            for m in fetch_calls(content)
-            if _callee(content, m.offset, m.offset + 5) not in clients
+            for m in fetch_calls(ctx.uncommented if ctx.has_any(("fetch",)) else "")
+            if m.offset not in thin.answered
+            and _callee(content, m.offset, m.offset + 5) not in clients
         ]
+        for m in fetches:
+            if m.method == "":
+                ctx.note_unresolved(m.offset)
+        fetches = [m for m in fetches if m.method != ""]
+        wrapped = [m for m in wrapper_calls(content, clients) if m.offset not in thin.answered]
         matches = factory_bases(
             ctx,
             with_bases(
                 ctx,
-                [*fetches, *http_resource_calls(content), *wrapper_calls(content, clients)],
+                [*fetches, *http_resource_calls(content), *wrapped],
             ),
         )
         # A `${BASE}` interpolation folds when the file binds BASE to a constant.
@@ -704,4 +771,4 @@ class JsClientsDialect:
         )
         found = from_clients + consumer_contracts(ctx, matches, JS_SYNTAX, constants=constants)
         seen = {(c.line, c.contract_id) for c in found}
-        return found + [c for c in thin_wrapper_calls(ctx) if (c.line, c.contract_id) not in seen]
+        return found + [c for c in thin.contracts if (c.line, c.contract_id) not in seen]
