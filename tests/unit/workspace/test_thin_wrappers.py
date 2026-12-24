@@ -485,6 +485,11 @@ _NAMED = (
     "const %s = (url, options) => apiPost(url, defaults, options);\n"
     "const apiPost = (url, config, options) => fetch(`/v1${url}`, withAuth(config, options));\n"
 )
+_MERGES = "const %s = (url, config, options) => fetch(`/v1${url}`, withAuth(config, options));\n"
+_WAITS = (
+    "const %s = (url, config, options) => {\n  wait(config.timeout);\n"
+    "  return fetch(`/v1${url}`, withAuth(options));\n};\n"
+)
 _LAYERED = "const %%s = (url, params, options) => %s(url, params, options);\n" + _TWO
 _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\n"
 
@@ -514,6 +519,12 @@ _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\
         ("const %s = (options) => request('/orders', filters, options);\n" + _TWO % "request", "send", "", ["GET"]),
         (_NAMED, "send", ", { method: 'PUT' }", ["PUT"]),
         (_NAMED, "send", "", ["POST"]),
+        (_MERGES, "request", ", init, { method: 'PUT' }", ["PUT"]),
+        ("const %s = (o) => request('/orders', defaults, { method: 'PUT', ...o });\n" + _MERGES % "request", "send", "", ["PUT"]),
+        ("const %s = (config, o) => request('/orders', config, { method: 'PUT', ...o });\n" + _MERGES % "request", "send", "", ["PUT"]),
+        (_WAITS, "request", ", cfg", ["GET"]),
+        (_WAITS, "request", ", cfg, { headers }", ["GET"]),
+        (_WAITS, "request", ", cfg, init", ["POST"]),
         (_WRITES, "send", "", ["POST"]),
         (_WRITES, "send", ", { headers }", ["POST"]),
         (_WRITES, "send", ", { method: 'PUT' }", ["PUT"]),
