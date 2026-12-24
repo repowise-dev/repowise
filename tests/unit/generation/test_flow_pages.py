@@ -176,9 +176,9 @@ def _stub_page_text(calls: dict[str, list[str]]) -> tuple[str, int]:
     return page.content, len(plan.steps)
 
 
-def test_the_page_says_when_its_step_list_stops_at_the_limit():
+def test_the_page_says_when_its_step_list_is_at_the_limit():
     text, _ = _stub_page_text(_CALLS)
-    assert "The list stops at" not in text
+    assert "The list holds at most" not in text
 
     # One stage with more to call than a page lists.
     many = [f"extra/m{n}.py::work_{n}" for n in range(30)]
@@ -187,4 +187,4 @@ def test_the_page_says_when_its_step_list_stops_at_the_limit():
         calls[stage] = many[i * 10 : i * 10 + 8]
     text, steps = _stub_page_text(calls)
     assert steps == MAX_STEPS
-    assert f"The list stops at {MAX_STEPS} steps, so smaller calls are left out." in text
+    assert f"The list holds at most {MAX_STEPS} steps, so smaller calls can be missing." in text

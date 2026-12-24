@@ -136,11 +136,12 @@ class LinkIndex:
             self.pages_by_title.setdefault(title, set()).add(page_id)
 
     def add_prior_titles(self, titles: Mapping[str, str]) -> None:
-        """Add the titles of stored pages. A name this run gave to a page is that page's:
-        the stored one is its older version, or is about to be removed."""
+        """Add the titles of stored pages. What this run wrote wins, by page and by name:
+        the stored one is an older version, or is about to be removed."""
         taken = set(self.pages_by_title)
+        written = set().union(*self.pages_by_title.values())
         for page_id, title in titles.items():
-            if title not in taken:
+            if title not in taken and page_id not in written:
                 self._add_title(page_id, title)
 
     def resolve_title(self, title: str) -> str | None:

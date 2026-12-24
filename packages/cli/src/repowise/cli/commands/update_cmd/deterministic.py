@@ -57,7 +57,7 @@ def load_prior_page_ids(
     *,
     content_paths: Iterable[str] = (),
 ) -> dict:
-    """Every page id already in the wiki (of *page_types*, when given), mapped to a placeholder.
+    """Every page already in the wiki (of *page_types*, when given), without its body.
 
     Interlinking and related-pages resolve references against this, so a
     re-rendered page can still link to the pages this run did not touch.
@@ -78,6 +78,7 @@ async def _load_prior_page_ids(
     try:
         from sqlalchemy import select as sa_select
 
+        from repowise.core.generation.page_generator import PriorPage
         from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
@@ -85,12 +86,17 @@ async def _load_prior_page_ids(
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return {}
-            query = sa_select(Page.id, Page.target_path).where(Page.repository_id == repo.id)
+            query = sa_select(
+                Page.id, Page.target_path, Page.title, Page.freshness_status
+            ).where(Page.repository_id == repo.id)
             if page_types is not None:
                 query = query.where(Page.page_type.in_(tuple(page_types)))
             rows = (await session.execute(query)).all()
-            prior: dict = dict.fromkeys((r[0] for r in rows), None)
-            wanted = [pid for pid, tp in rows if (tp or "").split("::", 1)[0] in content_paths]
+            prior: dict = {
+                pid: PriorPage("", "", "", title=title or "", freshness_status=status or "")
+                for pid, _tp, title, status in rows
+            }
+            wanted = [pid for pid, tp, *_ in rows if (tp or "").split("::", 1)[0] in content_paths]
             prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
     except Exception:

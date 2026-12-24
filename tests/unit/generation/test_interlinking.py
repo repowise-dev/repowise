@@ -366,12 +366,13 @@ def test_bold_words_that_are_not_names_of_wiki_pages_get_no_link():
 
 
 def test_an_update_links_the_names_of_pages_it_did_not_write():
-    home = _make_page("onboarding", "onboarding/how_it_works", "**How app init works**, **Core**")
+    home = _make_page("onboarding", "onboarding/how_it_works", "**How app init works**, **Core**, **Kernel**")
     core = _make_page("module_page", "src/core", title="Core")
     stored = {
         "flow_page:cli.py::init": "How app init works",
-        # The page whose name this run gave to another one.
+        # The page whose name this run gave to another one, and that one's old name.
         "module_page:core": "Core",
+        "module_page:src/core": "Kernel",
     }
     attach_wiki_links_and_backlinks([home, core], prior_titles=stored)
     assert _links(home) == [
