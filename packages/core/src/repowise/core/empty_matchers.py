@@ -16,6 +16,11 @@ T = TypeVar("T")
 _GLOB = re.compile(r"[*?\[]")
 
 
+def is_pattern(text: str) -> bool:
+    """Whether a matcher is a glob, which can cover several things."""
+    return bool(_GLOB.search(text))
+
+
 @dataclass(frozen=True)
 class Renaming:
     """A name in a rule, and what had it before the names changed."""
@@ -35,14 +40,14 @@ class Renaming:
         return cls(tuple((n, at) for n, at in data["was"]), tuple(data["now"]), data["kept"])
 
     def sentence(self, where: str, text: str) -> str:
-        names = _listed([f"'{name}'" for name, _ in self.was])
-        was = _listed([f"'{name}'" + (f" ({at})" if at else "") for name, at in self.was])
+        names = listed([f"'{name}'" for name, _ in self.was])
+        was = listed([f"'{name}'" + (f" ({at})" if at else "") for name, at in self.was])
         if not self.now:
             return (
                 f"{where}: '{text}' is now called {was}. "
                 "It still covers that. Write the new name."
             )
-        now = _listed([f"'{one}'" for one in self.now])
+        now = listed([f"'{one}'" for one in self.now])
         write = f"Write {names} for the first, or {now} for the other."
         if self.kept:
             return (
@@ -55,7 +60,7 @@ class Renaming:
         )
 
 
-def _listed(names: list[str]) -> str:
+def listed(names: list[str]) -> str:
     more = f" and {len(names) - 3} more" if len(names) > 3 else ""
     return ", ".join(names[:3]) + more
 

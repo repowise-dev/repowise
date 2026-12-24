@@ -459,7 +459,7 @@ conformance:
 
 Up to 0.65 a service was named by its folder. A rule written with that name still works, and `workspace check` prints the name to write now.
 
-A name can also move. When the package in `apps/api` is `api-service` and an SDK's package is `api`, a rule for `api` no longer says which one it means. The first update after the upgrade notes what every service was called, so the rule keeps covering `apps/api`. In a workspace with no earlier graph the rule covers the service that has the name now, and the warning says that it could be either. To end the warning, write the new name, or the id (`shop::libs/internal-sdk`) for the other service. A pattern (`api*`) covers whatever matches it today.
+A name can also move. When the package in `apps/api` is `api-service` and an SDK's package is `api`, a rule for `api` no longer says which one it means. The first update after the upgrade notes what every service was called, so the rule keeps covering `apps/api`. In a workspace with no earlier graph the rule covers the service that has the name now, and the warning says that it could be either. To end the warning, write the new name, or the id (`shop::libs/internal-sdk`) for the other service. A pattern (`api*`) covers whatever matches it today. The update that changes the names says once which services came in or dropped out of each pattern, and `workspace check` repeats it until the next update.
 
 A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
 

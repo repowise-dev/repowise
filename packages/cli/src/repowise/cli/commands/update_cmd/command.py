@@ -2831,6 +2831,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
     try:
         ws_root = find_workspace_root(run.repo_path)
         if ws_root is not None:
+            from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
             from repowise.core.workspace import WorkspaceConfig
             from repowise.core.workspace.update import run_cross_repo_hooks
 
@@ -2840,6 +2841,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
                 console.print("Running cross-repo analysis...")
                 run_async(run_cross_repo_hooks(ws_config, ws_root, [alias]))
                 console.print("[green]Cross-repo analysis updated.[/green]")
+                print_pattern_changes(ws_root)
     except Exception as exc:
         # Never fails the update, but is not reported as clean either.
         run.degraded.append(f"Cross-repo analysis: {exc}")

@@ -41,7 +41,14 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from repowise.core.empty_matchers import Matcher, MatcherCheck, Renaming, check_matchers
+from repowise.core.empty_matchers import (
+    Matcher,
+    MatcherCheck,
+    Renaming,
+    check_matchers,
+    is_pattern,
+    listed,
+)
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
@@ -277,7 +284,10 @@ class ConformanceReport:
             evidence=data.get("evidence"),
             matchers=None
             if data.get("empty_matchers") is None
-            else {k: data.get(k) for k in _MATCHER_KEYS},
+            else {
+                **{k: data.get(k) for k in _MATCHER_KEYS},
+                **({"pattern_changes": data["pattern_changes"]} if "pattern_changes" in data else {}),
+            },
         )
 
 
@@ -442,6 +452,41 @@ def rule_matchers(
     return check_matchers(matchers, nodes, noun="service in the system graph", missing=missing)
 
 
+def pattern_changes(
+    last: SystemGraph,
+    graph: SystemGraph,
+    rules: list[ConformanceRule],
+    tags_by_repo: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """What each pattern of *rules* covers now and did not in *last*, or no longer
+    covers, because a service's name changed in between.
+
+    Only the update that changes the names can tell. After it, an old pattern
+    reads the same as one written with the new names.
+    """
+    tags = tags_by_repo or {}
+    before = {n.id: n for n in [*last.nodes, *last.unlinked]}
+    changed = [
+        (was, now)
+        for now in [*graph.nodes, *graph.unlinked]
+        if (was := before.get(now.id)) and was.name != now.name
+    ]
+    out: dict[str, None] = {}
+    for text in (side.strip() for rule in rules for side in (rule.source, rule.target)):
+        if not is_pattern(text):
+            continue
+        covers = compile_matcher(text)
+        moves = [(w, n) for w, n in changed if covers(w, tags) != covers(n, tags)]
+        came = [f"{n.id} ('{w.name}' to '{n.name}')" for w, n in moves if covers(n, tags)]
+        left = [f"{n.id} ('{w.name}' to '{n.name}')" for w, n in moves if covers(w, tags)]
+        parts = [f"now also covers {listed(came)}"] if came else []
+        parts += [f"no longer covers {listed(left)}"] if left else []
+        if parts:
+            said = f"The pattern '{text}' in a rule {' and '.join(parts)}, as service names changed."
+            out[f"{said} Write an id to name one service."] = None
+    return list(out)
+
+
 def build_conformance_report(
     graph: SystemGraph,
     rules: list[ConformanceRule],
@@ -514,8 +559,11 @@ def run_conformance_check(
     graph: SystemGraph,
     *,
     generated_at: str | None = None,
+    last: SystemGraph | None = None,
 ) -> ConformanceReport:
     """Build and persist the conformance report from the latest system graph.
+
+    *last* is the graph before it, for :func:`pattern_changes`.
 
     Called from ``run_cross_repo_hooks`` after the system graph is built. Cycle
     detection runs even with no rules declared, so a workspace gets the cycle
@@ -527,6 +575,9 @@ def run_conformance_check(
         tags_by_repo_from_config(ws_config),
         generated_at=generated_at,
     )
+    tags = tags_by_repo_from_config(ws_config)
+    if last and (changes := pattern_changes(last, graph, ws_config.conformance.rules, tags)):
+        report.matchers = {**(report.matchers or {}), "pattern_changes": changes}
     out_path = save_conformance_report(report, workspace_root)
     _log.info(
         "Conformance check complete: %d violation(s), %d cycle(s) from %d rule(s) → %s",

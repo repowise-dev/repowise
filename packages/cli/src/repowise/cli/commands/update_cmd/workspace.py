@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import click
 from rich.markup import escape
 
+from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
 from repowise.cli.helpers import CommandTarget, console, run_async
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT
 
@@ -219,6 +220,7 @@ def _rerun_analysis_if_config_changed(ws_root: Path, ws_config: Any, started_at:
         console.print(f"[yellow]Cross-repo analysis failed: {exc}[/yellow]")
         return
     console.print("[green]Cross-repo analysis updated.[/green]")
+    print_pattern_changes(ws_root)
     _print_breaking_changes(ws_root, started_at)
 
 
@@ -641,6 +643,7 @@ def _workspace_docs_update(
         with suppress(Exception):
             run_async(run_cross_repo_hooks(ws_config, ws_root, changed_aliases))
         console.print("[green]Cross-repo analysis updated.[/green]")
+        print_pattern_changes(ws_root)
 
     # Every member, idempotently: docs repos were stamped by their own run.
     _refresh_workspace_editor_project_files(

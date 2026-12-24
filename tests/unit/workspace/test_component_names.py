@@ -152,6 +152,19 @@ def test_entries_for_both_names_that_moved_keep_their_files(flip: bool) -> None:
         entries[::-1] if flip else entries, _MOVED, [_API, _SDK], {"api": "api-service"}
     )
     assert found.files == {"api": [_API], "internal-sdk": [_SDK]}
+    assert found.get("api").renaming.kept
+    assert found.get("internal-sdk").renaming is None
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_entries_for_the_old_and_the_new_name_say_what_the_old_one_covers(flip: bool) -> None:
+    """The one for the new name has the files, so the old name goes to who has it now."""
+    entries = [Component(name="api"), Component(name="api-service")]
+    found = resolve_components(
+        entries[::-1] if flip else entries, _MOVED, [_API, _SDK], {"api": "api-service"}
+    )
+    assert found.files == {"api": [_SDK], "api-service": [_API]}
+    assert not found.get("api").renaming.kept
 
 
 def test_the_repo_wide_component_has_always_had_the_name_of_the_repo() -> None:

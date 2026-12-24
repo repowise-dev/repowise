@@ -409,14 +409,14 @@ def _merge(
     moved = {
         c.name.lower(): was
         for c in declared
-        if (was := _written_for(c, derived, meant)) and was[0].name.lower() not in names
+        if (was := _written_for(c, derived, meant, names))
     }
     # Entries that share a derived component's name and stand for another.
-    elsewhere = {n for c in declared if (n := c.name.lower()) in moved and (moved[n][1] or c.paths)}
+    elsewhere = {n for c in declared if (n := c.name.lower()) in moved and (moved[n][2] or c.paths)}
     merged: list[Component] = []
     for comp in declared:
         twin = left.pop(comp.name.lower(), None)
-        if twin and (was := moved.get(comp.name.lower())):
+        if was := moved.get(comp.name.lower()):
             comp, twin = _after_move(comp, twin, *was, left, names)
         merged.append(comp if comp.paths else _rooted(comp, twin, derived, left, names - elsewhere))
     return merged, sorted(left.values(), key=lambda c: c.name.lower())
@@ -424,18 +424,21 @@ def _merge(
 
 def _after_move(
     comp: Component,
-    twin: Component,
+    twin: Component | None,
     was: Component,
+    holder: Component,
     recorded: bool,
     left: dict[str, Component],
     names: Collection[str],
 ) -> tuple[Component, Component | None]:
-    """*comp* and its twin, when *twin* only took the name and *was* had it before."""
+    """*comp* and its twin, when *holder* only took the name and *was* had it before.
+
+    *twin* is the holder, None when an entry before this one stands for it."""
     if not comp.paths:
-        had, folder = ((was.name, was.root or ""),), folder_names(twin.root or "")[0]
-        comp = replace(comp, renaming=Renaming(had, (folder,), kept=recorded))
-        if not recorded:
-            return comp, twin
+        had, folder = ((was.name, was.root or ""),), folder_names(holder.root or "")[0]
+        comp = replace(comp, renaming=Renaming(had, (folder,), kept=recorded or twin is None))
+    if twin is None or not (recorded or comp.paths):
+        return comp, twin
     aside = _folder_name(twin, {*left, *names})
     left[aside.lower()] = replace(twin, name=aside)
     return comp, None if comp.paths else left.pop(was.name.lower(), None)
@@ -456,17 +459,18 @@ def _rooted(
 
 
 def _written_for(
-    comp: Component, derived: list[Component], meant: Mapping[str, str]
-) -> tuple[Component, bool] | None:
-    """The derived component that had the name of *comp* when another has it now, and
-    whether that is recorded."""
+    comp: Component, derived: list[Component], meant: Mapping[str, str], names: Collection[str]
+) -> tuple[Component, Component, bool] | None:
+    """The derived component that had the name of *comp*, the one that has it now, and
+    whether the entry stands for the first: that is recorded, and no entry of *names* does."""
     name = comp.name.lower()
     others = [c for c in derived if c.name.lower() != name]
-    if not any(c.name.lower() == name and c.root != REPO_ROOT for c in derived):
+    holder = next((c for c in derived if c.name.lower() == name), None)
+    if holder is None or holder.root == REPO_ROOT:
         return None  # nobody has it now, or the repo-wide one, which always had
     recorded = next((c for c in others if c.name.lower() == meant.get(name, "").lower()), None)
     was = recorded or formerly(others, name)
-    return (was, recorded is not None) if was else None
+    return (was, holder, bool(recorded) and was.name.lower() not in names) if was else None
 
 
 def _folder_name(comp: Component, taken: Collection[str]) -> str:

@@ -240,6 +240,7 @@ async def _run_phases(
     or their cross-repo consumer links differ from the previous extraction.
     """
     from ..contracts import ContractStore, load_contract_store
+    from ..system_graph import load_system_graph
 
     services_by_repo = await _services_phase(ws_config, workspace_root, timings)
 
@@ -259,6 +260,8 @@ async def _run_phases(
         services_by_repo,
         previous_store,
     )
+    # Read before the build writes over it.
+    last_graph = load_system_graph(workspace_root) if ws_config.conformance.rules else None
     system_graph = await _system_graph_phase(
         ws_config, workspace_root, timings, store, overlay, services_by_repo
     )
@@ -272,7 +275,7 @@ async def _run_phases(
     # Conformance + cycles — check declared dependency rules and detect circular
     # service dependencies over the freshly-built system graph.
     conformance_ok = system_graph is not None and _conformance_phase(
-        ws_config, workspace_root, timings, system_graph
+        ws_config, workspace_root, timings, system_graph, last_graph
     )
 
     _log.info("Cross-repo phase timings (seconds): %s", timings.timings)
@@ -524,6 +527,7 @@ def _conformance_phase(
     workspace_root: Path,
     timings: PhaseTimingRecorder,
     system_graph: SystemGraph,
+    last_graph: SystemGraph | None,
 ) -> bool:
     """Check declared rules and service cycles over the system graph; False when that failed."""
     from ..conformance import run_conformance_check
@@ -531,7 +535,9 @@ def _conformance_phase(
     conformance = None
     timings.on_phase_start("conformance", None)
     try:
-        conformance = run_conformance_check(ws_config, workspace_root, system_graph)
+        conformance = run_conformance_check(
+            ws_config, workspace_root, system_graph, last=last_graph
+        )
     except Exception:
         _log.warning("Conformance check failed", exc_info=True)
     timings.on_phase_done("conformance")

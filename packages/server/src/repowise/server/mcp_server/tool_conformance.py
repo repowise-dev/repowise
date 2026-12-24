@@ -108,6 +108,8 @@ def _matcher_notes(report: dict[str, Any]) -> str:
     renamed = report.get("renamed_matchers") or []
     if renamed:
         said += " " + " ".join(sorted({one["message"] for one in renamed})[:3])
+    for line in (report.get("pattern_changes") or [])[:3]:
+        said += f" {line}"
     return said
 
 
