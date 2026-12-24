@@ -250,7 +250,7 @@ def test_the_methods_of_a_class_are_not_told_as_an_order():
     assert first == ""
 
 
-@pytest.mark.parametrize(("count", "calls", "given"), [(7, 7, True), (8, 8, False), (9, 6, False)])
+@pytest.mark.parametrize(("count", "calls", "given"), [(7, 7, True), (8, 8, False), (17, 16, False)])
 def test_what_is_handed_over_never_takes_the_place_of_a_call(count, calls, given):
     lines = ["def run():", *(f"    call{i}()" for i in range(count)), "    submit(work)"]
     g = _graph()
