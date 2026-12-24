@@ -4,7 +4,7 @@
 
 <p><a href="https://www.repowise.dev/?src=oss_readme_hero"><picture>
   <source media="(max-width: 640px)" srcset="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/hero-phone.webp" />
-  <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/hero-wide.webp" alt="Repowise. Keep up with the code your agents write. A code graph knows what calls what. Repowise also knows what broke last time. Example: you ask an agent to add a 20% discount at checkout. A code graph shows the website, the mobile app, the emails and the tests that use checkoutTotal. Repowise adds that a discount once came off twice, that it is edited with the receipt code in 9 of 10 commits, that the team agreed discounts come off before tax, and that expired coupons crash it in production. In the edit, your agent applies the discount before tax and updates the receipt. Before the merge, the PR bot flags a discount taken after tax." width="100%" />
+  <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/hero-wide.webp" alt="Repowise. Keep up with the code your agents write. A code graph knows what calls what. Repowise also knows what broke last time. 53% fewer input tokens, 33% lower agent cost, 99% of call links correct, checked against compilers. Example: you ask an agent to add a 20% discount at checkout. A code graph shows the website, the mobile app, the emails and the tests that use checkoutTotal. Repowise adds that a discount once came off twice, that it is edited with the receipt code in 9 of 10 commits, that the team agreed discounts come off before tax, and that expired coupons crash it in production. In the edit, your agent applies the discount before tax and updates the receipt. Before the merge, the PR bot flags a discount taken after tax." width="100%" />
 </picture></a></p>
 
 <p><strong>Repowise is an open source index that joins your code to its past bugs, related changes, team decisions and production errors.</strong><br />
@@ -18,6 +18,7 @@ Your agent asks it before it edits. The PR bot checks every pull request against
 <p>
   <a href="https://repowise.dev/repo/repowise-dev/repowise">Explore a live repo</a> ·
   <a href="https://www.repowise.dev/bot?src=oss_readme_bot">Install the PR bot</a> ·
+  <a href="https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md">Benchmarks</a> ·
   <a href="https://docs.repowise.dev">Docs</a> ·
   <a href="https://discord.gg/cQVpuDB6rh">Discord</a> ·
   <a href="https://github.com/repowise-dev/repowise/blob/main/README.zh-CN.md">简体中文</a>
@@ -136,9 +137,10 @@ Errors from Sentry or OpenTelemetry on the function that raised them, and <a hre
 
 ## Measured
 
-| 33% lower cost | 53% fewer input tokens | Up to 99% fewer files opened |
+| 53% fewer input tokens | 33% lower agent cost | 99% of call links correct, checked against compilers |
 |:---:|:---:|:---:|
-| Same accuracy. Large repositories, Haiku 4.5 | Same accuracy. Large repositories, Haiku 4.5 | Up to 47% faster too. Sonnet 4.6 |
+
+[How we measured](https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md)
 
 Side by side with other context tools, across 43 questions about Django, Codex wrote the
 fewest tokens with Repowise:
@@ -148,8 +150,9 @@ fewest tokens with Repowise:
   <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/bench/agent-output-tokens.svg" alt="Output tokens an agent writes to reach an answer across 43 django questions on Codex: repowise 1,250, CodeGraph 1,383, Serena 1,550, Graphify 1,658, code-review-graph 1,710, bare agent 1,828" width="100%" />
 </picture>
 
-The health score also finds **2.3x as many files that later needed a bug fix** as CodeScene, in
-the same review budget. [Every benchmark, with the method](https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md)
+On Go and TypeScript, **no tool that finds as much of the call graph gets more of it right**.
+The health score finds **2.3x as many files that later needed a bug fix** as CodeScene, in
+the same review budget. [Every benchmark](https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md)
 
 <a id="hosted"></a>
 <a id="for-teams-and-enterprises"></a>

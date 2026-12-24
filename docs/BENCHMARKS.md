@@ -16,8 +16,9 @@ code, against answer keys we did not write, with every sample published in
 | **Up to 99.5% less noise** | Test, install and git output trimmed before the agent reads it, with every error line kept. [Details](#4-command-output-compression) |
 | **15 million lines on a laptop** | dotnet/runtime indexed on one laptop with no API key, building the map with 10x less memory than the next tool. [Details](#scale) |
 
-Also measured: **94.2% to 100%** of the calls it draws are confirmed by the
-language's own compiler ([by language](#accuracy-by-language)), and **97.5%**
+Also measured: **99%** of the call links it draws are correct, the median across
+ten languages checked against compilers and language analyzers
+([by language](#accuracy-by-language)), and **97.5%**
 correct on which tests to run for a change ([tests](#test-intelligence)).
 
 Compare it with other tools: [CodeGraph, Graphify, Serena and code-review-graph in an
@@ -240,8 +241,37 @@ Guide: [docs/agent/DISTILL.md](agent/DISTILL.md).
 
 ## Call graph accuracy by language
 
-When repowise says "function A calls function B", the language's own compiler
-checks it. Median precision is **0.963** at **0.844** recall, across the 39
+When repowise says "function A calls function B", the language's own compiler or
+analyzer checks it. **Precision** is the share of our links that are right.
+**Recall** is the share of real calls we link.
+
+**99% of the links are correct**, the median across these ten languages. Measured
+on 23 December 2026 on the main branch, which ships as 0.66. It resolves calls by
+type in C#, TypeScript, JavaScript, Python, Rust, Kotlin and PHP.
+
+| Language | Checked against | Precision / recall | On held-out repositories |
+|---|---|---:|---|
+| Go | Go compiler | 1.000 / 0.973 | included |
+| PHP | PHPStan | 1.000 / 0.999 | monica 1.000 / 0.997, wallabag 1.000 / 0.980 |
+| C# | Roslyn | 0.999 / 0.985 | 0.999 / 0.991 and 0.998 / 0.958 |
+| TypeScript, JavaScript | `tsc` | 0.997 / 0.948 | not run on the final version |
+| Python | jedi | 0.996 / 0.983 | 1.000 / 0.971, 4 repositories |
+| Kotlin | Kotlin K2 compiler | 0.993 / 0.963 | ktlint 0.957 / 0.939 \* |
+| C | clang | 0.989 / 0.963 | tmux 0.959 / 0.959. git is in the pooled number |
+| Rust | rust-analyzer | 0.988 / 0.976 | starship 0.973 / 0.979, lldap 0.994 / 0.947 |
+| Java | javac | 0.979 / 0.924 | not run on this answer key |
+| C++ | clang | 0.956 / 0.790 | not run on this answer key |
+
+Medians over the repositories the rules were developed on. PHP is one repository,
+and C and C++ are pooled over all links. Held-out repositories were never used to
+pick a rule. The keys judge calls written in the code, not reflection or calls by
+string name.
+
+\* ktlint's key leaves out safe calls (`x?.f()`), which count as wrong links here.
+
+### Release 0.65, repository by repository
+
+On 0.65, median precision is **0.963** at **0.844** recall, across the 39
 compiler-checked repositories in 10 languages.
 
 - Go, TypeScript, Dart, C and Python: **0.942 to 1.000** precision.
