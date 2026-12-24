@@ -529,7 +529,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | `seed` | Once per MCP session, while no decision is in force in the repository: an agent note to offer the user `repowise decision discover`. Not under `decisions.mode: read_only`, not while setup is unfinished, not with `repo="all"` |
 
 - **A search row whose title and tags share no word with the question** is served by title alone: it names the question's words only in passing, so it is not the answer and does not make `answer_basis` `decision`.
-- **A question no decision answers** gets a compact verdict: `reason`, up to 3 `code_rationale` rows, up to 2 `key_commits` (`sha`, `date`, `message`, `pr_number`, `body_excerpt`), and `more`, the `get_why(targets=[...])` call for the full history.
+- **A question no decision answers** gets a compact verdict: `reason`, up to 3 `code_rationale` rows, up to 2 `key_commits` (`sha`, `date`, `message`, `pr_number`, `body_excerpt`), and `more`, the `get_why(targets=[...], include=["history"])` call for the full history. When a decision does answer, a question's file cards leave out `origin` and keep up to 2 `key_commits` and `more`.
 - Read the lane, not `status`. Only `repowise decision confirm` or a committed ADR marked accepted accepts a decision.
 - `candidates` and `history` shed first under budget, so an absent lane may mean a tight budget.
 - The dashboard (no arguments): stale decisions, conflicts, ungoverned hotspots, `retired_decisions`, `unscoped_decisions`, five rows each, sizes in `counts`. A stale row adds `commits_since` and `moved_files`.

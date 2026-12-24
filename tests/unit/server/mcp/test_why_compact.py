@@ -83,7 +83,9 @@ def test_no_decision_keeps_the_top_rationale_and_the_question_commits() -> None:
         "message": "Set the request timeout in send",
         "pr_number": 31,
     }
-    assert result["more"] == f'get_why(targets=["{_TARGET}"]) for the full file history'
+    assert result["more"] == (
+        f'get_why(targets=["{_TARGET}"], include=["history"]) for the full file history'
+    )
     assert result["answer_basis"] == "rationale"
     assert list(result)[-1] == "_meta"
     assert len(json.dumps(result)) < 3000
@@ -100,16 +102,35 @@ def test_origin_commits_never_turn_a_refusal_into_an_answer() -> None:
     assert result["more"].startswith("get_why(targets=")
 
 
-def test_a_governing_rule_keeps_the_full_card() -> None:
-    result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
-    before = copy.deepcopy(result)
+def test_a_governing_rule_keeps_its_card_without_the_file_history() -> None:
+    rule = {"id": "d1", "title": "Rule"}
+    result = _unanswered(governing_decisions=[rule])
     compact_unanswered(result, _call())
 
-    assert result["target_context"][_TARGET]["origin"] == before["target_context"][_TARGET]["origin"]
+    card = result["target_context"][_TARGET]
+    assert card["governing_decisions"] == [rule]
+    assert "origin" not in card
+    assert card["git_archaeology"]["file_commits"][0]["sha"] == "cccccccc"
+    # The history's one commit about the question stays, the typo fix goes.
+    assert [c["sha"] for c in result["key_commits"]] == ["bbbbbbbb"]
     assert len(result["code_rationale"]) == 4
     # Several recalls fold into one line; a single one would cost more than it saves.
     assert "recover_with" not in json.dumps(result)
-    assert result["more"].startswith("get_why(targets=")
+    assert 'include=["history"]' in result["more"]
+
+
+def test_the_history_call_names_the_repo_that_was_asked() -> None:
+    result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
+    compact_unanswered(result, {**_call(), "repo": "worker"})
+    assert 'repo="worker"' in result["more"]
+
+
+def test_history_asked_for_is_served_whole() -> None:
+    for card in ({}, {"governing_decisions": [{"id": "d1", "title": "Rule"}]}):
+        result = _unanswered(**card)
+        before = copy.deepcopy(result["target_context"])
+        compact_unanswered(result, {**_call(), "include": ["history"]})
+        assert result["target_context"] == before
 
 
 def test_other_modes_are_untouched() -> None:
@@ -127,10 +148,12 @@ def test_other_modes_are_untouched() -> None:
 
 def test_compacting_twice_changes_nothing() -> None:
     result = _unanswered()
-    compact_unanswered(result, _call())
-    once = copy.deepcopy(result)
-    compact_unanswered(result, _call())
-    assert result == once
+    ruled = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
+    for served in (result, ruled):
+        compact_unanswered(served, _call())
+        once = copy.deepcopy(served)
+        compact_unanswered(served, _call())
+        assert served == once
 
 
 async def get_why(query: str | None = None, targets: list[str] | None = None) -> dict:
