@@ -24,6 +24,7 @@ import {
   useWorkspaceArchitecture,
   useWorkspaceDiagnostics,
   useWorkspaceGraph,
+  useWorkspaceRunView,
   useWorkspaceSystemGraph,
 } from "@/lib/hooks/use-workspace";
 import { useUrlParams } from "@/lib/hooks/use-url-params";
@@ -56,6 +57,9 @@ export default function SystemMapPage() {
   const { data: diagnostics } = useWorkspaceDiagnostics(Boolean(graph && !graph.diagnostics));
   const { data: architecture } = useWorkspaceArchitecture();
   const { data: repoGraph } = useWorkspaceGraph();
+  const { data: run, isLoading: runLoading } = useWorkspaceRunView();
+  // The services open first only when the server says so; else the graph's page stays.
+  const runView = run?.available && run.services_first.show ? run : null;
   const loadLinksBetween = useServiceLinks();
 
   const state = useMemo(() => parseSystemPage((key) => searchParams.get(key)), [searchParams]);
@@ -68,37 +72,40 @@ export default function SystemMapPage() {
     return (repo: string) => (ids.has(repo) ? `/repos/${ids.get(repo)}/overview` : null);
   }, [repoGraph]);
   const counts = useMemo(() => {
-    if (!graph?.nodes.length) return null;
+    if (runView) return t("deployedUnits", { units: runView.services_first.running, connections: runView.services_first.connections });
+    if (!graph?.nodes.length || runLoading) return null;
     const repos = new Set(graph.nodes.map((n) => n.repo)).size;
     // A repository nothing was found in has no part, and is named under the map.
     const all = Math.max(repoGraph?.nodes.length ?? 0, repos);
     const estate = t(all > repos ? "estateOf" : "estate", { parts: graph.nodes.length, repos, all });
     return t("count", { estate, links: buildSystemView(graph).links.length });
-  }, [graph, repoGraph, t]);
+  }, [graph, repoGraph, runView, runLoading, t]);
 
   return (
     <PageShell title={t("title")} icon={<Waypoints />} description={counts ?? t("description")} maxWidth="wide">
-      {isLoading ? (
+      {isLoading || runLoading ? (
         <div className="flex flex-col gap-6" aria-hidden>
           <Skeleton className="h-10 w-[480px] max-w-full" />
           <Skeleton className="h-[420px] w-full rounded-lg" />
         </div>
-      ) : error ? (
+      ) : error && !runView ? (
         <ApiError title={t("failed")} message={error instanceof Error ? error.message : undefined} />
-      ) : !graph?.nodes.length ? (
+      ) : !runView && !graph?.nodes.length ? (
         <EmptyState icon={<Waypoints />} title={t("empty")} description={t("emptyHint")}>
           <CommandLine command="repowise update --workspace" />
         </EmptyState>
       ) : (
         <SystemPage
-          graph={graph}
+          graph={graph ?? undefined}
+          runView={runView}
           state={state}
           onStateChange={onStateChange}
           loadRoutes={loadRoutes}
           loadLinksBetween={loadLinksBetween}
           loadImpact={loadImpact}
-          diagnostics={graph.diagnostics ?? diagnostics}
-          evidence={architecture?.evidence}
+          diagnostics={graph?.diagnostics ?? diagnostics}
+          // The evidence is about the graph's services, which the run view does not list.
+          evidence={runView ? undefined : architecture?.evidence}
           contractHref={contractHref}
           repoHref={repoHref}
           LinkComponent={Link}

@@ -5391,6 +5391,7 @@ export interface RunViewEdge {
   protocol: string | null;
   basis: "contract" | "config";
   count: number;
+  whole_services?: boolean;
   level: "guess" | "unmeasured" | "proven" | null;
   repos: string[];
   evidence: RunViewEvidence[];
@@ -5417,6 +5418,7 @@ export interface RunViewNode {
   basis: "deploy_file" | "runnable_code" | "contract" | "config";
   detail: Record<string, unknown>;
   libraries: string[];
+  provides?: Record<string, number>;
   evidence: RunViewEvidence[];
   evidence_total: number;
   evidence_more?: Record<string, number> | null;

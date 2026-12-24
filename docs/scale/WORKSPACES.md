@@ -335,9 +335,11 @@ The System Map answers what a service is connected to and what a change to it ca
 - **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
 - **A table** of every service, with or without links.
 
+When the workspace has a run view that finds at least two connected services, the page shows what your deploy files start instead: services, workers and jobs, the topics and data stores between them, and the outside systems they call. A line without an arrow head means the configuration names a store but not which way the data goes. It is read from files, not from a live system, and each service names the file it was read from. A call opens to the file and line it was read from, on both sides when the code that serves it was found. A link is worded as likely when another service on the same folder could be the one that makes it. A service no deploy file starts says "Can run, no deploy file found", and an image no code here was matched to is named as "Not placed" under the map.
+
 A service with no connection says "No connection found yet". That is a gap in what was read, not proof that nothing calls it. When nothing was found to or from a service, **If it changes** says it cannot tell instead of counting zero.
 
-The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system.
+The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system when it is on this one, and the page says so when it is not.
 
 ---
 

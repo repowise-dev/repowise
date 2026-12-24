@@ -19,6 +19,8 @@ import type {
   ExtractionDiagnostics,
 } from "./types";
 import type {
+  RunViewResponse,
+  RunViewUnavailable,
   WorkspaceFirstCallsResponse,
   WorkspaceSetupRepo,
   WorkspaceSetupResponse,
@@ -169,6 +171,16 @@ export async function getWorkspaceLinksBetween(
     params,
     fetchOptions,
   );
+}
+
+/** What the deploy files start and what it talks to, or why there is no such view. */
+export async function getWorkspaceRunView(): Promise<RunViewResponse | RunViewUnavailable> {
+  return apiGet<RunViewResponse | RunViewUnavailable>("/api/workspace/run-view");
+}
+
+/** The run view of one repository, also of one in a workspace. There is none when `contracts.in_repo` is off. */
+export async function getRepoRunView(repoId: string): Promise<RunViewResponse | RunViewUnavailable> {
+  return apiGet<RunViewResponse | RunViewUnavailable>(`/api/repos/${repoId}/run-view`);
 }
 
 /**

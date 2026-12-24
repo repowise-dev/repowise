@@ -168,7 +168,10 @@ def test_a_matched_contract_says_more_than_the_configuration(tmp_path: Path) -> 
         tmp_path,
         {**CODE, "shop/compose.yml": COMPOSE},
         SHOP,
-        [_contract("shop", "web", route, "consumer")],
+        [
+            _contract("shop", "web", route, "consumer"),
+            _contract("shop", "orders", route, "provider"),
+        ],
         [
             _link(route, ("shop", "web"), ("shop", "orders"), strategy="prefix_stripped"),
             _link(route, ("shop", "web"), ("shop", "orders")),
@@ -178,8 +181,40 @@ def test_a_matched_contract_says_more_than_the_configuration(tmp_path: Path) -> 
     assert (call["basis"], call["protocol"], call["count"]) == ("contract", "http", 1)
     assert call["level"] == "unmeasured"  # the best of its links
     assert call["evidence"] == [
-        {"repo": "shop", "file": "web/main.go", "line": 7, "says": "calls GET /orders"}
+        {"repo": "shop", "file": "web/main.go", "line": 7, "says": "calls GET /orders"},
+        {"repo": "shop", "file": "orders/main.go", "line": 7, "says": "serves GET /orders"},
     ]
+
+
+def test_a_program_says_what_its_service_provides_when_it_alone_runs_it(tmp_path: Path) -> None:
+    contracts = [
+        _contract("shop", "web", "grpc::shop.Web/*", "provider"),
+        # A copy of the .proto: not what the program serves.
+        _contract("shop", "web", "grpc::shop.Web/Get", "provider"),
+        _contract("shop", "web", "http::GET::/orders", "consumer"),
+        _contract("shop", "orders", "http::GET::/orders", "provider"),
+    ]
+    compose = {**CODE, "shop/compose.yml": COMPOSE}
+    nodes = _nodes(_view(tmp_path, compose, SHOP, contracts))
+    assert nodes["web"]["provides"] == {"grpc": 1}
+    # The mailer runs the same code, and which of the two serves it is not known.
+    assert nodes["orders"]["provides"] == nodes["mailer"]["provides"] == {}
+
+
+def test_a_link_from_the_host_alone_does_not_say_the_route_is_served(tmp_path: Path) -> None:
+    link = _link("http::GET::/x", ("shop", "web"), ("shop", "orders"), provider_file="")
+    view = _view(tmp_path, {**CODE, "shop/compose.yml": COMPOSE}, SHOP, [], [link])
+    call = _edges(view)[("web", "calls", "orders")]
+    assert [e["says"] for e in call["evidence"]] == ["calls GET /x"]
+
+
+def test_a_whole_grpc_service_is_named_without_its_wildcard(tmp_path: Path) -> None:
+    link = _link("grpc::shop.Orders/*", ("shop", "web"), ("shop", "orders"))
+    view = _view(tmp_path, {**CODE, "shop/compose.yml": COMPOSE}, SHOP, [], [link])
+    call = _edges(view)[("web", "calls", "orders")]
+    says = [e["says"] for e in call["evidence"]]
+    assert says == ["calls shop.Orders", "serves shop.Orders"]
+    assert call["whole_services"]
 
 
 def test_topics_join_the_programs_of_their_code(tmp_path: Path) -> None:
@@ -248,6 +283,13 @@ def test_code_nothing_deploys_can_run_when_it_serves(tmp_path: Path) -> None:
     assert all(n["evidence"] for n in view["nodes"])
     assert view["services_first"]["show"] is False
     assert [n["code"] for n in view["notes"]] == ["no_deploy_files", "no_deploy_files"]
+
+
+def test_a_repo_with_nothing_in_the_view_is_named(tmp_path: Path) -> None:
+    files = {"shop/compose.yml": "services:\n  db: {image: 'postgres:16'}\n", "docs/a.md": ""}
+    view = _view(tmp_path, files, {"shop": RepoServices(), "docs": RepoServices()})
+    assert [(n["repo"], n["code"]) for n in view["notes"]] == [("docs", "nothing_found")]
+    assert visible_run_view(view, ["shop"])["notes"] == []
 
 
 def test_workloads_with_an_unreadable_image_are_counted_and_not_listed(tmp_path: Path) -> None:
@@ -805,10 +847,18 @@ const updates = new WebSocket(`wss://${host}/ws/updates`);
     assert set(edges) == {("api", "calls", "web"), ("web", "calls", "live")}
     message = edges["api", "calls", "web"]
     sent_by, sent_to = message["source"], message["target"]
-    [sent] = message["evidence"]
-    assert (sent["repo"], sent["file"], sent["says"]) == ("api", "s.ts", "sends /orders#shipped")
-    [opened] = edges["web", "calls", "live"]["evidence"]
-    assert (opened["repo"], opened["says"]) == ("web", "calls /ws/updates")
+
+    def said(edge: dict[str, Any]) -> list[tuple[str, str, int, str]]:
+        return [(r["repo"], r["file"], r["line"], r["says"]) for r in edge["evidence"]]
+
+    assert said(message) == [
+        ("api", "s.ts", 3, "sends /orders#shipped"),
+        ("web", "c.ts", 3, "receives /orders#shipped"),
+    ]
+    assert said(edges["web", "calls", "live"]) == [
+        ("web", "c.ts", 4, "calls /ws/updates"),
+        ("live", "ws.py", 1, "serves /ws/updates"),
+    ]
     assert view["services_first"]["connections"] == 2
 
     # A request between the same two programs is an edge of its own.
@@ -818,9 +868,9 @@ const updates = new WebSocket(`wss://${host}/ws/updates`);
     view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
     assert view is not None
     both = [e for e in view["edges"] if (e["source"], e["target"]) == (sent_by, sent_to)]
-    assert {e["protocol"]: e["evidence"][0]["says"] for e in both} == {
-        "http": "calls GET /ping",
-        "socket": "sends /orders#shipped",
+    assert {e["protocol"]: [(r["repo"], r["says"]) for r in e["evidence"]] for e in both} == {
+        "http": [("api", "calls GET /ping"), ("web", "serves GET /ping")],
+        "socket": [("api", "sends /orders#shipped"), ("web", "receives /orders#shipped")],
     }
     assert len({e["id"] for e in both}) == 2
     assert view["services_first"]["connections"] == 2

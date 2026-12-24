@@ -51,7 +51,8 @@ export function useZoomMap(
   const { data, error, isLoading, mutate } = useSWR<ZoomMap>(
     key,
     () => getZoomMap(repoId!, params),
-    SWR_OPTS,
+    // The Knowledge Graph may ask before the view that draws it is there; megabytes are not loaded twice for that.
+    { ...SWR_OPTS, dedupingInterval: 15_000 },
   );
   return { zoomMap: data, error, isLoading, retry: mutate };
 }
