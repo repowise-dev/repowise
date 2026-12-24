@@ -272,7 +272,7 @@ _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 def fetch_methods(content: str, start: int) -> list[str | None]:
     """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
     and ``[""]`` when the file does not settle the one they name."""
-    args = call_arguments(content, content.index("(", start))
+    args = call_arguments(content, content.index("(", start)) or []
     options = [TS_CAST_RE.sub("", a) for a in args[1:2]]
     value = next(iter(select_argument(options, Arg(keys=("method",)))), None)
     if value is None:
@@ -728,7 +728,7 @@ class JsClientsDialect:
         # A client named like `apifetch` is read with its base above, not as `fetch`.
         fetches = [
             m
-            for m in fetch_calls(content)
+            for m in fetch_calls(ctx.uncommented)
             if m.offset not in thin.answered
             and _callee(content, m.offset, m.offset + 5) not in clients
         ]
