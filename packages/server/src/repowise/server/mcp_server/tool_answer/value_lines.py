@@ -51,7 +51,7 @@ _MAX_LINES = 4000
 _MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
 _NEAR_CHARS = 200
 # Shown after the number, never counted: the next text can be another statement.
-_AFTER_CHARS = 100
+_AFTER_CHARS = 200
 # Statements of one minified line that tie are shown together, up to this many.
 _MAX_SHOWN = 3
 # A line must carry this many of the question's other words, counting its

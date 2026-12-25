@@ -137,7 +137,7 @@ async def test_a_minified_line_counts_the_words_beside_its_number(
         "return {maxFacetSize: 9000}",
         "maxFacetSize: number = 9000",
         '"maxFacetSize": {"type": "integer", "default": 9000}',
-        '"maxFacetSize": {"minimum": 1, "default": 9000}',
+        '"maxFacetSize": {"minimum": 1, "description": "' + "x" * 95 + '", "default": 9000}',
         "return {maxDepth: 9, maxFacetSize: 9000}",
         f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
         f"maxFacetSize = {' ' * 200}9000",
@@ -155,7 +155,7 @@ async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
     for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
         assert "9000" in shown
         assert "acet" in shown
-        assert len(shown) < 1300
+        assert len(shown) < 1500
     assert bodies[0]["truncated"] is True
     assert bodies[0]["continuation"] == f"{_GENERATED}:1-1"
     assert "verified" not in bodies[0]
