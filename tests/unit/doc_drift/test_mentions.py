@@ -121,7 +121,7 @@ def test_the_working_tree_reads_as_git_grep_reads_it(
     for path, data in held.items():
         for name in _NAMES:
             in_file = path in _grepped(repo, name, "--untracked", "--", ".")
-            found = mentions._held_mentions(repo, [name], _anything, {path: data})
+            found = mentions._held_mentions(repo, [name], [path], {path: data})
             assert (found == {name}) == in_file, (path, name)
     monkeypatch.setattr(mentions, "_SLICE_BYTES", 3)
     assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == expected

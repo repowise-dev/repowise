@@ -23,7 +23,7 @@ _GIT_TIMEOUT_SECONDS = 60
 #: Git alone is quicker for fewer names than this.
 _MIN_HELD_NAMES = 400
 #: At fewer commits than this, reading a shared file again is quicker than listing changes.
-_MIN_SHARED_COMMITS = 8
+_MIN_SHARED_COMMITS = 10
 #: Bytes split into words at once.
 _SLICE_BYTES = 4 << 20
 #: Where git looks for the NUL byte of a binary file.
@@ -50,11 +50,10 @@ def tree_mentions(
     out. ``None`` when git failed, so a failure never reads as "absent".
     """
     found: set[str] = set()
-    if contents and len(names) >= _MIN_HELD_NAMES:
-        held = _held_mentions(root, names, wanted, contents)
-        if held is None:
-            return None
-        found = held
+    if len(names) >= _MIN_HELD_NAMES:
+        own = f"{exclude}/"
+        held = [path for path in contents if wanted(path) and not path.startswith(own)]
+        found = _held_mentions(root, names, held, contents)
     left = sorted(set(names) - found)
     if not left:
         return found
@@ -121,19 +120,22 @@ def _shared_mentions(
 def _held_mentions(
     root: Path,
     names: Collection[str],
-    wanted: Callable[[str], bool],
+    paths: Iterable[str],
     contents: Mapping[str, bytes],
-) -> set[str] | None:
-    """Which of *names* the files in *contents* mention, where ``git grep`` would see it."""
+) -> set[str]:
+    """Which of *names* the files at *paths* mention, where ``git grep`` would see it.
+
+    Reads their bytes from *contents*. Nothing when git failed: it is asked again.
+    """
     listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     ignored = _git(root, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
     if listed is None or ignored is None:
-        return None
+        return set()
     seen = set(os.fsdecode(listed).split("\0")).difference(os.fsdecode(ignored).split("\0"))
-    files = [path for path in contents if path in seen and wanted(path)]
+    files = [path for path in paths if path in seen]
     binary = _binary_by_attribute(root, files)
     if binary is None:
-        return None
+        return set()
     left = {name.encode() for name in names}
     for path in files:
         if not left:
