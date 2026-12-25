@@ -1,2 +1,52 @@
-# Default owners for everything in the repo
-* @RaghavChamadiya @swati510
+# The last matching pattern wins, so the co-founder paths come after the default.
+
+# Maintainers review and merge everything not listed below.
+*                                                            @RaghavChamadiya @swati510 @Aman-goel-04
+
+# CI, workflows and repository settings.
+/.github/                                                    @RaghavChamadiya @swati510
+/action.yml                                                  @RaghavChamadiya @swati510
+/ci/                                                         @RaghavChamadiya @swati510
+/docker/                                                     @RaghavChamadiya @swati510
+
+# Dependencies.
+/pyproject.toml                                              @RaghavChamadiya @swati510
+/uv.lock                                                     @RaghavChamadiya @swati510
+/package.json                                                @RaghavChamadiya @swati510
+/package-lock.json                                           @RaghavChamadiya @swati510
+/packages/*/package.json                                     @RaghavChamadiya @swati510
+/packages/*/pyproject.toml                                   @RaghavChamadiya @swati510
+/plugins/*/pyproject.toml                                    @RaghavChamadiya @swati510
+
+# Releases and version stamps.
+/scripts/release_stats.py                                    @RaghavChamadiya @swati510
+/scripts/build_grammar_wheels.py                             @RaghavChamadiya @swati510
+/docs/architecture/version-stamps.md                         @RaghavChamadiya @swati510
+/docs/CHANGELOG.md                                           @RaghavChamadiya @swati510
+/packages/core/src/repowise/core/upgrade/_data/CHANGELOG.md  @RaghavChamadiya @swati510
+
+# Database migrations.
+/packages/core/alembic/                                      @RaghavChamadiya @swati510
+
+# The editor plugins, which run hooks on users' machines.
+/plugins/claude-code/                                        @RaghavChamadiya @swati510
+/.claude-plugin/                                             @RaghavChamadiya @swati510
+/plugins/codex/                                              @RaghavChamadiya @swati510
+/.agents/                                                    @RaghavChamadiya @swati510
+/.cursor-plugin/                                             @RaghavChamadiya @swati510
+
+# Security scanning, authentication, network guards and plugin loading.
+/packages/core/src/repowise/core/analysis/security/          @RaghavChamadiya @swati510
+/packages/core/src/repowise/core/analysis/secret_allowlist.py @RaghavChamadiya @swati510
+/packages/core/src/repowise/core/platform/                   @RaghavChamadiya @swati510
+/packages/core/src/repowise/core/registry/plugins.py         @RaghavChamadiya @swati510
+/packages/cli/src/repowise/cli/platform/                     @RaghavChamadiya @swati510
+/packages/server/src/repowise/server/auth.py                 @RaghavChamadiya @swati510
+/packages/server/src/repowise/server/stream_auth.py          @RaghavChamadiya @swati510
+/packages/server/src/repowise/server/provider_security.py    @RaghavChamadiya @swati510
+/packages/server/src/repowise/server/deps.py                 @RaghavChamadiya @swati510
+/packages/server/src/repowise/server/mcp_server/_http_auth.py @RaghavChamadiya @swati510
+
+# Licence and governance.
+/LICENSE                                                     @RaghavChamadiya @swati510
+/MAINTAINERS.md                                              @RaghavChamadiya @swati510

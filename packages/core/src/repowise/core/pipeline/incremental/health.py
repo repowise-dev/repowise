@@ -44,7 +44,7 @@ async def refresh_unchanged_history(
     stored = {
         m.file_path: m
         for m in await get_health_metrics(session, repo_id)
-        if m.file_path not in skip_paths
+        if m.file_path not in skip_paths and m.code_origin != "generated"
     }
     if not stored:
         return 0
@@ -95,6 +95,9 @@ async def refresh_unchanged_history(
                 repo_id,
                 [f for r in finding_writes for f in r.findings],
                 file_paths=[r.file_path for r in finding_writes],
+                # History moves no performance finding, and the queue finalizer
+                # has stamped its verdict on those rows.
+                keep_dimension="performance",
             )
         if metric_writes:
             await upsert_health_metrics(session, repo_id, metric_writes)
@@ -133,8 +136,15 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
 
     Compared on what a reader sees — which markers fired, where, and how
     severely — so a file keeps its finding ids and their ages across an update
-    that re-derived the same history.
+    that re-derived the same history. Performance findings are left out: the
+    rewrite skips them, so a difference in one would never settle.
     """
+    # By type too: a row from before the column names no dimension.
+    performance = {
+        f.biomarker_type
+        for f in (*refreshed.findings, *stored_findings)
+        if getattr(f, "dimension", None) == "performance"
+    }
 
     def key(findings: Any) -> set:
         return {
@@ -145,6 +155,7 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
                 round(float(getattr(f, "health_impact", 0.0) or 0.0), 3),
             )
             for f in findings
+            if getattr(f, "biomarker_type", "") not in performance
         }
 
     return key(refreshed.findings) != key(stored_findings)
@@ -218,7 +229,18 @@ async def persist_partial_health(
         upsert_refactoring_suggestions,
         write_function_facts,
     )
-    from repowise.core.pipeline.persist import _analyzed_commit, path_liveness
+    from repowise.core.pipeline.persist import (
+        _analyzed_commit,
+        path_liveness,
+        persist_skipped_generated_placeholders,
+    )
+
+    await persist_skipped_generated_placeholders(
+        session,
+        repo_id,
+        repo_path=repo_path,
+        analyzed_commit=await _analyzed_commit(session, repo_id),
+    )
 
     changed_paths = sorted(
         set(getattr(report, "authoritative_paths", None) or ())

@@ -96,7 +96,7 @@ async def test_persist_postgres_sql_places_on_conflict_after_values() -> None:
     """Postgres branch must emit valid INSERT ... VALUES ... ON CONFLICT SQL."""
     captured: list[str] = []
 
-    async def _capture(stmt, params=None):
+    async def _capture(stmt, params=None, **_options):
         captured.append(str(stmt))
         result = MagicMock()
         result.rowcount = 1

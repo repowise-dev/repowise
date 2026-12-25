@@ -29,6 +29,7 @@ from repowise.core.generation.page_generator import PageGenerator, PriorPage
 from repowise.core.generation.page_generator.pertype import SYSTEM_MAP, SYSTEM_MAP_NAMES
 from repowise.core.providers.llm.base import GeneratedResponse
 from repowise.core.providers.llm.mock import MockProvider
+from tests.unit._build_units import services_at
 
 
 def _map() -> SystemMap:
@@ -39,7 +40,7 @@ def _map() -> SystemMap:
             ("core/engine.py", "core/store.py", "calls"),
         ],
         repo_name="demo",
-        manifests=["cli/pyproject.toml", "core/pyproject.toml"],
+        services=services_at(["cli/pyproject.toml", "core/pyproject.toml"]),
         entry_points=["cli/main.py"],
     )
 

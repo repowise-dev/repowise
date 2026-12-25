@@ -134,7 +134,7 @@ def test_another_repositorys_history_never_sets_off_a_trim(tmp_path, monkeypatch
     real = crud.prune_page_versions
 
     async def counting(*args, **kwargs):
-        calls.append(kwargs.get("repository_id"))
+        calls.append(args)
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(crud, "prune_page_versions", counting)

@@ -60,7 +60,7 @@ async def test_one_invocation_produces_exactly_one_event(repo: Path) -> None:
     assert event["operation"] == "get_context"
     assert event["result_state"] == "success"
     assert event["is_usable"] == 1
-    assert event["estimator"] == "chars_per_token_floor_v3"
+    assert event["estimator"] == "chars_per_token_floor_v4"
     assert event["token_unit"] == "estimated_tokens"
     assert event["schema_version"] == 1
 
@@ -523,7 +523,7 @@ def test_the_public_event_names_are_the_engine_s_own() -> None:
     from repowise.server.mcp_server._savings.interaction import Interaction
 
     assert savings_event._outcome is savings_event.result_state
-    assert savings_event._ESTIMATOR == savings_event.ESTIMATOR == "chars_per_token_floor_v3"
+    assert savings_event._ESTIMATOR == savings_event.ESTIMATOR == "chars_per_token_floor_v4"
     assert savings_event._TOKEN_UNIT == savings_event.TOKEN_UNIT == "estimated_tokens"
     assert savings_event.result_state({"error": "x"}) == ("error", False)
     assert savings_event.result_state({"_meta": {"omitted": {"refs": []}, "truncated": 1}}) == (

@@ -28,7 +28,7 @@ _WORKSPACE_VIEWS = (
     "conformance",
     "contracts",
     "coChanges",
-    "estateReport",
+    "workspaceReport",
     "setup",
 )
 _REPO_VIEWS = (

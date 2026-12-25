@@ -573,6 +573,7 @@ def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
         "freshness": "current",
         "lines": [1, 9],
         "callers_total": 1,
+        "guessed_callers": 1,
         "callers": ["src/cli.py::main"],
         "caller_shares": {"src/cli.py::main": 1.0},
         "driven_through": {"src/cli.py::main": {"drivers": {"src/cli.py::run": 1.0}}},

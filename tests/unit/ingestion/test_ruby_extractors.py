@@ -56,6 +56,42 @@ class TestRubyConstants:
         assert "DEFAULT" in names
 
 
+class TestRubyCompactNamespaces:
+    """``class Api::UsersController`` and ``module A::B`` are symbols of their own."""
+
+    def test_compact_class_has_a_symbol_its_members_belong_to(self, parser: ASTParser) -> None:
+        src = (
+            b"class Api::UsersController < ApplicationController\n"
+            b"  MAX = 5\n"
+            b"  def index; end\n"
+            b"end\n"
+        )
+        result = parser.parse_file(_file(), src)
+        by_id = {s.id: s for s in result.symbols}
+        cls = by_id["foo.rb::Api::UsersController"]
+        assert (cls.kind, cls.name, cls.parent_name) == ("class", "UsersController", "Api")
+        # The id its methods and constants already name as their parent.
+        assert by_id["foo.rb::Api::UsersController::index"].parent_name == "Api::UsersController"
+        assert by_id["foo.rb::Api::UsersController::MAX"].parent_name == "Api::UsersController"
+        assert [(h.child_name, h.parent_name, h.kind) for h in result.heritage] == [
+            ("UsersController", "ApplicationController", "extends")
+        ]
+
+    def test_compact_module_and_deeper_paths(self, parser: ASTParser) -> None:
+        src = b"module A::B\n  def self.x; end\nend\nclass A::B::C\n  def y; end\nend\n"
+        result = parser.parse_file(_file(), src)
+        kinds = {s.id: (s.kind, s.parent_name) for s in result.symbols}
+        assert kinds["foo.rb::A::B"] == ("module", "A")
+        assert kinds["foo.rb::A::B::C"] == ("class", "A::B")
+        assert kinds["foo.rb::A::B::C::y"] == ("method", "A::B::C")
+
+    def test_plain_and_nested_ids_are_unchanged(self, parser: ASTParser) -> None:
+        src = b"module Api\n  class Foo < Bar\n    class Inner; end\n  end\nend\nclass Top; end\n"
+        result = parser.parse_file(_file(), src)
+        ids = {s.id for s in result.symbols}
+        assert ids == {"foo.rb::Api", "foo.rb::Api::Foo", "foo.rb::Foo::Inner", "foo.rb::Top"}
+
+
 class TestRubyImports:
     def test_require_statements(self, parser: ASTParser) -> None:
         src = b"require 'json'\nrequire_relative './helper'\n"

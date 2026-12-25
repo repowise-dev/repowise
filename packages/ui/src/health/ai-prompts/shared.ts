@@ -89,7 +89,7 @@ export const FLAVOR_PREAMBLE = Object.fromEntries(
       source: "The findings below were detected by repowise's static analyzer.",
       open: "the file, its callers, its tests and its neighbors",
       mcpTail:
-        "Before re-reading files by hand, pull the context repowise already computed: call `get_context([...])` for the file skeleton (every signature + the bodies of the most central symbols, ~37% of a full Read), `get_symbol(\"file::Name\")` for the exact bytes of one function, `get_risk([...])` before editing to see blast radius, co-change partners, and test gaps, and `get_why(...)` for the decision behind the current shape.",
+        "Before re-reading files by hand, pull the context repowise already computed: call `get_context([...], include=[\"skeleton\"])` for the file skeleton (the most central signatures with their line ranges), a ranged read of the path:start-end it lists for the exact bytes of one function, `get_risk([...])` before editing to see blast radius, co-change partners, and test gaps, and `get_why(...)` for the decision behind the current shape.",
     }),
   ]),
 ) as Record<AiPromptFlavor, string>;
@@ -153,7 +153,7 @@ export function explorationCloser(
   if (flavor === "claude-code-mcp") {
     return `Start with \`get_context(['${filePath}'])\` for the skeleton and ${cfg.mcpSecond(
       filePath,
-    )}, then \`get_symbol\` into the specific ${cfg.mcpInto}. repowise already indexed this repo — lean on it before falling back to Read/Grep. Don't ${cfg.verb} until you've grounded each finding in the actual code.`;
+    )}, then read the line ranges it lists for the specific ${cfg.mcpInto}. repowise already indexed this repo — lean on it before falling back to Read/Grep. Don't ${cfg.verb} until you've grounded each finding in the actual code.`;
   }
   return cfg.readFirst;
 }
@@ -215,12 +215,14 @@ function codeList(subjects: string[]): string {
 }
 
 /** The tests to run after the change, most direct first, each with why it is
- *  listed, then the command. With no guarding test, the instruction to add one. */
+ *  listed, then the command. With no guarding test, the instruction to look for one or add it. */
 export function verifyLines(validation: VerifyValidation, subjects: string[]): string[] {
   if (validation.tests.length === 0) {
     return validation.total > 0
       ? [`Guarding tests: ${validation.total}, but none were included in this payload.`]
-      : [`No guarding tests found: add a test for ${codeList(subjects)} before changing it.`];
+      : [
+          `No guarding tests found: check that a test runs ${codeList(subjects)}, and add one where none does, before any change.`,
+        ];
   }
   const rows = validation.tests.map((test) => {
     const reason = validation.reasons?.[test];

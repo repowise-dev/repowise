@@ -445,15 +445,20 @@ def input_format(given: str | None, data: bytes) -> str:
     A file no profile format claims is read as v1, whose parser says what is
     wrong with it.
     """
-    from .profile_formats import SNIFF_BYTES, detect_profile_format, profile_formats
+    from .profile_formats import (
+        MAX_SNIFF_BYTES,
+        SNIFF_BYTES,
+        detect_profile_format,
+        profile_formats,
+    )
 
     names = [EVIDENCE_FORMAT, *(name for name, _ in profile_formats.all())]
     if given is not None:
         if given not in names:
             raise _bad_option("--input-format", f"{given!r} is not one of {', '.join(names)}.")
         return given
-    head = data[:SNIFF_BYTES]
-    if _is_v1_head(head):
+    head = data[:MAX_SNIFF_BYTES]
+    if _is_v1_head(head[:SNIFF_BYTES]):
         return EVIDENCE_FORMAT
     return detect_profile_format(head) or EVIDENCE_FORMAT
 
@@ -1075,6 +1080,8 @@ async def store_evidence(
         )
     await _refresh_ran_dead_code(session, repo.id, doc.kind)
     await _refresh_causes(session, repo.id, doc.kind, index_commit, repo_path)
+    if not write.restamped:  # a re-added run was judged when first stored
+        await _record_new_error_groups(session, repo.id, write.run_id, doc.kind, stored_class)
     payload = {
         **summary,
         "stored": True,
@@ -1105,6 +1112,23 @@ async def _refresh_ran_dead_code(session: Any, repo_id: str, kind: str) -> None:
     from repowise.core.persistence.crud import refresh_ran_findings
 
     await refresh_ran_findings(session, repo_id)
+
+
+async def _record_new_error_groups(
+    session: Any, repo_id: str, run_id: str, kind: str, run_class: str
+) -> None:
+    """Record a production error run's new groups on the event bus
+    (``events.store.record_error_groups``). Best effort: a failure leaves the
+    run stored and records no event."""
+    if kind != "error_event" or run_class != "production":
+        return
+    from repowise.core.events.store import record_error_groups
+
+    try:
+        async with session.begin_nested():
+            await record_error_groups(session, repo_id, run_id)
+    except Exception as exc:  # best effort: the run is what was asked for
+        _log.warning("new error group events not recorded: %s", exc)
 
 
 async def _refresh_causes(

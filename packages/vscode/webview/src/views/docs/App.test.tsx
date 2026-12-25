@@ -130,6 +130,11 @@ describe("docs App", () => {
     // The web explorer's header bar: one tab and the search button.
     expect(screen.getByText("Explorer")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Search" })).toBeTruthy();
+    // One h1, the page's own title; the bar stays a named region.
+    expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual([
+      "Project Overview",
+    ]);
+    expect(screen.getByRole("region", { name: "Documentation" })).toBeTruthy();
   });
 
   it("opens the page for a file path and links the file into the editor", async () => {

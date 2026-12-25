@@ -2,7 +2,9 @@
 
 Each top-level test's ``pass``, ``fail`` or ``skip`` event carries its
 ``Elapsed`` seconds; it becomes one ``test_timing`` entry with that duration
-and its outcome. Subtests (``TestX/case``) are left out: their time is inside
+and its outcome. A test run more than once (``-count=N``, a retry) is one entry:
+failed when any attempt failed, with the median duration of the attempts that
+ran. Subtests (``TestX/case``) are left out: their time is inside
 their parent's, and a parent with many cases would count them twice. Events
 without a test (a package's own pass or fail, build output) are not read.
 
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 from pathlib import Path
 from typing import Any
 
@@ -58,17 +61,47 @@ def to_v1(data: bytes, root: Path | None = None) -> dict[str, Any]:
         return benchmarks
     locate = go_bench._Locator(root, _DECLARED, lambda _path, _name: True)
     seen: set[str | None] = set()
-    tests: list[dict[str, Any]] = []
+    grouped: dict[tuple[str | None, str], dict[str, Any]] = {}
+
     for event in _events(go_bench._text(data)):
         outcome = _OUTCOMES.get(str(event.get("Action")))
         name = event.get("Test")
         if outcome is None or not isinstance(name, str) or not name or "/" in name:
             continue
+
         package = event.get("Package") if isinstance(event.get("Package"), str) else None
-        tests.append(
-            _entry(package, name, outcome, event.get("Elapsed"), locate, package not in seen)
+        key = (package, name)
+
+        if key not in grouped:
+            grouped[key] = {
+                "outcomes": [],
+                "durations": [],
+                "first": package not in seen,
+            }
+            seen.add(package)
+
+        grouped[key]["outcomes"].append(outcome)
+
+        elapsed = event.get("Elapsed")
+        if isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool) and elapsed >= 0:
+            grouped[key]["durations"].append((outcome, elapsed))
+
+    tests: list[dict[str, Any]] = []
+    for (package, name), runs in grouped.items():
+        outcomes = runs["outcomes"]
+        outcome = (
+            "failed" if "failed" in outcomes
+            else "passed" if "passed" in outcomes
+            else "skipped"
         )
-        seen.add(package)
+        # A skipped attempt ran nothing, so its 0 s counts only when none ran.
+        ran = [seconds for attempt, seconds in runs["durations"] if attempt != "skipped"]
+        durations = ran or [seconds for _, seconds in runs["durations"]]
+        elapsed = statistics.median(durations) if durations else None
+
+        tests.append(
+            _entry(package, name, outcome, elapsed, locate, runs["first"])
+        )
     if not tests:
         raise EvidenceFormatError(
             "the file holds no go test results",

@@ -219,7 +219,7 @@ def security_dismiss(
 
         repowise security dismiss c4e2a810 --reason false_positive --note "Constant input."
         repowise security dismiss 3f9c0b1e --reason revoked --note "Rotated 2026-12-10."
-        repowise security dismiss --paths "examples/**" --kinds sql_fstring \\
+        repowise security dismiss --paths "examples/**" --kinds fstring_sql \\
             --reason accepted_risk --note "Sample apps." --expires 180d
     """
     from repowise.core.analysis.security.dismissals import dismissals_path

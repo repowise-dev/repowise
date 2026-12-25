@@ -20,8 +20,9 @@ ask this package and never match hosts themselves. The user-facing summary is
 | `github.py`, `gitlab.py`, `azure.py`, `bitbucket.py` | One forge each: host claims, path parsing, URL builders, `CiSystem`, merge forms, identity rules |
 | `generic.py` | The fallback: parses any `host/path`, builds no URLs, reads GitHub-style messages |
 
-Calls to a forge's API stay out of the parsers. `gitlab_api.py` posts CI
-notes, and `core/issues/forge/`, outside this package, reads GitHub and GitLab
+Calls to a forge's API stay out of the parsers. `gitlab_api.py`, `azure_api.py`
+and `bitbucket_api.py` post the `repowise ci-summary` comment through `rest.py`
+(requests, retries, edit the earlier comment or post one), and `core/issues/forge/`, outside this package, reads GitHub and GitLab
 issues for the built-in `forge` issue source from the `RemoteRef` parsed here.
 
 Users: the webhook lookup (`server/routers/webhooks.py`), `git_refs.remote_name`,
@@ -91,6 +92,16 @@ the overview remote and repository responses (`strip_credentials`),
     detection).
 12. If a merge form or identity rule changes stored history, bump
     `GIT_HISTORY_VERSION`.
+
+## Adding a host to `ci-summary`
+
+1. Write `forges/<name>_api.py`: a `ForgeApi` subclass, plus the calls that
+   list, edit and post a comment. Edit through `rest.edit_own_or_post`. If the
+   host lets a privileged token edit other people's comments, as GitLab does,
+   pass only the token's own comments as candidates.
+2. Write `post_<name>_...` in `cli/commands/ci_summary_cmd.py`. It finds the
+   pull request in the CI variables, and it never raises.
+3. Add one `CI_POSTERS` entry there: the flag, its help text and that function.
 
 ## Adding a CI system that is not a forge
 

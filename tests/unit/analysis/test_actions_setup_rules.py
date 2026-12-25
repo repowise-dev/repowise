@@ -19,11 +19,14 @@ from repowise.core.analysis.actions.model import RULE_PAYOFF, RULE_RUNG, RULE_VI
 from repowise.core.analysis.actions.rules import setup as rules
 from repowise.core.analysis.actions.setup import (
     AGENT_CALLS_UNLOCK,
+    LADDER_RUNGS,
     NAMED_FILES,
     SETUP_STATE_ID,
+    STAGE_RUNG,
     SYNCED_COMMITS_UNLOCK,
     FoundFile,
     SetupFacts,
+    ladder_left,
 )
 from repowise.core.plugins.catalog import CatalogRow, Signal
 from repowise.core.plugins.catalog import entry as catalog_entry
@@ -182,7 +185,10 @@ def test_provider_none_offers_answers_when_nothing_can_write_them() -> None:
     assert [(w.label, w.value) for w in action.why] == [
         ("model found", "none (no key, local model or signed-in agent CLI)")
     ]
-    assert RULE_RUNG["provider_none"] == RUNGS["answers"]
+    # Keyless is a complete setup: the offer stands on the tuning rung, which
+    # the setup count does not read, so it never holds the ladder open.
+    assert RULE_RUNG["provider_none"] == RUNGS["depth"]
+    assert RUNGS["depth"] not in LADDER_RUNGS
     assert RULE_VIEW["provider_none"] == "repo.chat"
 
     assert "provider_none" not in _fired(FRESH)
@@ -370,6 +376,37 @@ def test_zero_steps_with_an_unread_fact_is_not_completed(unread: dict) -> None:
     assert partial["open"] == 0 and partial["completed"] is False
 
 
+@pytest.mark.parametrize(
+    ("model", "rule"),
+    [
+        ({"provider_none": True}, "provider_none"),
+        ({"free_route": ("claude-code", "Claude Code", "uses your plan")}, "provider_missing"),
+        (
+            {"model_source": ("anthropic", "ANTHROPIC_API_KEY", "repowise generate")},
+            "docs_model_ready",
+        ),
+    ],
+)
+def test_a_keyless_index_completes_setup_with_the_model_offer_still_listed(
+    model: dict, rule: str
+) -> None:
+    """No model writing the docs: the offer stays a listed row, and setup is complete without it."""
+    done = replace(
+        FRESH,
+        sync_hook=True,
+        coverage_ingested=True,
+        runtime_stored=True,
+        background_records=0,
+        **model,
+    )
+    view = rank_actions(rule_actions(RepoFacts(anchor=None)), {}, now=NOW, setup=done)
+    setup = view["setup"]
+    assert setup["open"] == 0 and setup["completed"] is True and setup["offer"] is None
+    assert {1, 2, 3, 4, 5} <= set(setup["rungs_done"])
+    listed = {a["rule"] for h in view["horizons"].values() for a in h["actions"]}
+    assert rule in listed
+
+
 def test_a_snoozed_step_keeps_setup_from_completing() -> None:
     ruled = rule_actions(RepoFacts(anchor=None))
     one_left = replace(
@@ -480,6 +517,20 @@ def test_onboarding_step_at_reads_the_call_ledger(monkeypatch, tmp_path):
     (tmp_path / ".repowise").mkdir()
     record_docs_priced(tmp_path)
     assert onboarding_step_at(tmp_path).stage == "explore"
+
+
+def test_writing_the_docs_is_not_a_setup_step_to_lead_with(tmp_path, monkeypatch):
+    """A keyless index with an agent connected has no onboarding step left: docs are optional."""
+    import repowise.core.index_scope as index_scope
+    from repowise.core.analysis.actions.setup import counted_stage, view_onboarding
+
+    monkeypatch.setattr(
+        index_scope, "load_index_scope", lambda root: {"content_provenance": "template"}
+    )
+    view = {"setup": {"agent_calls": 3}, "horizons": {}}
+    assert view_onboarding(view, tmp_path) is None
+    assert not counted_stage("write_docs") and not counted_stage("explore")
+    assert counted_stage("connect_agent") and counted_stage("build_docs")
 
 
 def test_a_missing_sync_hook_leads_before_the_docs_step():
@@ -830,7 +881,10 @@ def test_the_agent_rung_is_done_only_after_the_first_call() -> None:
             "It still needs REPOWISE_PLUGIN_FORGE_TOKEN, a secret only the person has",
         ),
         (
-            [{"key": "plugins.postgres.schema", "fix": "x"}, {"key": "REPOWISE_PLUGIN_POSTGRES_URL", "fix": "y"}],
+            [
+                {"key": "plugins.postgres.schema", "fix": "x"},
+                {"key": "REPOWISE_PLUGIN_POSTGRES_URL", "fix": "y"},
+            ],
             "It still needs plugins.postgres.schema. It also needs REPOWISE_PLUGIN_POSTGRES_URL, a secret",
         ),
     ],
@@ -850,6 +904,15 @@ def test_the_setup_count_is_rungs_with_a_row_and_the_agent_until_it_calls() -> N
     assert ladder_left({1, 5, 7}, agent_called=False) == [1, 2, 5]
     assert ladder_left({1, 5, 7}, agent_called=True) == [1, 5]
     assert ladder_left(set(), agent_called=True) == []
+
+
+def test_a_keyless_setup_leaves_no_step_on_the_ladder() -> None:
+    """No model at all, and the docs offer unpriced: both optional, so nothing is left."""
+    shown = {RULE_RUNG["provider_none"], STAGE_RUNG["write_docs"]}
+    assert ladder_left(shown, agent_called=True) == []
+    # None of the model rows is a step: a keyless index has nothing left.
+    model_rows = {RULE_RUNG[r] for r in ("docs_model_ready", "provider_missing", "provider_none")}
+    assert ladder_left(model_rows, agent_called=True) == []
 
 
 def _ranked_rung5(facts: SetupFacts, *stored: str) -> list[tuple[str, str | None]]:

@@ -57,7 +57,7 @@ MULTIPLATFORM = {
         "package s\n\nimport kotlinx.coroutines.Job\nimport r.Marker\n\nfun coroutines() = Job()\n"
     ),
     _SRC.format("jvmMain") + "s/Aliased.kt": (
-        "package s\n\nimport java.io.File as JFile\nimport r.Marker\n\nfun aliased() = File()\n"
+        "package s\n\nimport java.io.File as JFile\nimport r.File\n\nfun aliased() = File()\n"
     ),
     # Several actuals and no expect.
     _SRC.format("appleMain") + "n/Plat.kt": _PLATFORM,

@@ -21,7 +21,7 @@ from repowise.cli.platform.links import site_link
 SRC = "cli_publish"
 
 #: The GitHub App that gives repowise.dev read access to private repos.
-GITHUB_APP_INSTALL_URL = "https://github.com/apps/repowise-app/installations/new"
+GITHUB_APP_INSTALL_URL = "https://github.com/apps/repowise-dev/installations/new"
 
 #: The hosted MCP endpoint for one repo.
 MCP_URL = "https://api.repowise.dev/mcp/{owner}/{name}"

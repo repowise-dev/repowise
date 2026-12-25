@@ -46,10 +46,11 @@ every switch, with where each value came from.
   file and is not checked against the code. Bare `repowise decision add` is a
   guided interactive capture (~90s) for a person at a terminal.
 - **discover** — `repowise decision discover` prints a prompt: the background
-  records on the busiest production files (at most 20) to check against the
-  code, put in force signed as you with evidence, or dismiss. Follow it as
-  printed. With no background records it has you record the decisions behind
-  the busiest files instead. `--agreements` prints the prompt that moves stored
+  records with the best evidence (at most 10) to check against the code, put
+  in force signed as you with evidence, or dismiss. Follow it as printed, and
+  edit no code in that run. While few decisions are in force, or with no
+  background records, it also has you record up to 5 rules the busiest files
+  clearly follow. `--agreements` prints the prompt that moves stored
   working agreements into CLAUDE.md, for a team that wants them there.
 - **candidates** — `repowise decision candidates --format json` — background
   records not in force, each with its id and the `blockers` that stop it being accepted.

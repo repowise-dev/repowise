@@ -8,6 +8,7 @@ import type {
 } from "@/lib/api/types";
 import type {
   ContractSchema,
+  MissingRoute,
   SchemaField,
   WorkspaceTestImpactResponse,
 } from "@repowise-dev/types/workspace";
@@ -25,6 +26,7 @@ import {
   schemaFieldConstraints,
 } from "@repowise-dev/ui/workspace/contract-facts";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { ContractPromptButton } from "@repowise-dev/ui/workspace/contract-prompt-button";
 
 /**
@@ -54,6 +56,7 @@ interface Props {
 export async function ContractBody({ detail, repoIds, testImpact, testImpactError }: Props) {
   const t = await getTranslations("contracts");
   const { contract, links, unmatched_reason: unmatchedReason } = detail;
+  const missingRoute = detail.missing_route ?? null;
   const isProvider = contract.role === "provider";
   const schema = asContractSchema(detail.contract_schema);
 
@@ -83,6 +86,7 @@ export async function ContractBody({ detail, repoIds, testImpact, testImpactErro
             contract={contract}
             links={links}
             unmatchedReason={unmatchedReason}
+            missingRoute={missingRoute}
           />
         </div>
       </header>
@@ -131,6 +135,7 @@ export async function ContractBody({ detail, repoIds, testImpact, testImpactErro
         contract={contract}
         links={links}
         unmatchedReason={unmatchedReason}
+        missingRoute={missingRoute}
         repoIds={repoIds}
       />
 
@@ -232,6 +237,29 @@ function unmatchedConsumerDescription(
   }
 }
 
+/** What is known of a call with no route. Its use is named only when it was proven. */
+function missingRouteDescription(t: Translator, missing: MissingRoute): string {
+  const found = missing.commit
+    ? t("detail.prose.missingRouteAt", { repo: missing.repo, commit: missing.commit.slice(0, 7) })
+    : t("detail.prose.missingRoute", { repo: missing.repo });
+  const name = missing.function ?? "";
+  switch (missing.usage) {
+    case "unused":
+      return t("detail.prose.missingRouteUnused", { found, name });
+    case "used":
+      return t("detail.prose.missingRouteUsed", {
+        found,
+        name,
+        file: missing.used_in[0] ?? "",
+        more: missing.used_in.length - 1,
+      });
+    case "tests_only":
+      return t("detail.prose.missingRouteTestsOnly", { found, name });
+    default:
+      return found;
+  }
+}
+
 /** How many call sites resolve to a provider, and from where. */
 function linkedProviderDescription(
   t: Translator,
@@ -254,11 +282,13 @@ async function LinkSection({
   contract,
   links,
   unmatchedReason,
+  missingRoute,
   repoIds,
 }: {
   contract: WorkspaceContractEntry;
   links: WorkspaceContractLinkEntry[];
   unmatchedReason: string | null;
+  missingRoute: MissingRoute | null;
   repoIds: Record<string, string>;
 }) {
   const t = await getTranslations("contracts");
@@ -270,12 +300,16 @@ async function LinkSection({
         title={
           isProvider
             ? t("detail.noCallerFound")
-            : t(REASON_TITLE_KEYS[unmatchedReason ?? ""] ?? "detail.reasonTitle.unknown")
+            : missingRoute
+              ? t("detail.reasonTitle.missing_route")
+              : t(REASON_TITLE_KEYS[unmatchedReason ?? ""] ?? "detail.reasonTitle.unknown")
         }
         description={
           isProvider
             ? unmatchedProviderDescription(t, contract)
-            : unmatchedConsumerDescription(t, unmatchedReason, contract)
+            : missingRoute
+              ? missingRouteDescription(t, missingRoute)
+              : unmatchedConsumerDescription(t, unmatchedReason, contract)
         }
       />
     );
@@ -514,7 +548,7 @@ function Section({
       </h2>
       {description && (
         <p className="max-w-[68ch] text-base leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-          {description}
+          {withInlineCode(description)}
         </p>
       )}
       {children}

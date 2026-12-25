@@ -9,6 +9,7 @@ from repowise.core.support_paths import (
     file_population,
     is_doc_or_config_path,
     is_example_path,
+    is_example_project_path,
     is_support_path,
 )
 
@@ -78,6 +79,49 @@ def test_doc_dirs_are_support_but_not_examples(path: str):
     assert not is_example_path(path)
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/main/java/com/example/demo/OrderService.java",
+        "app/src/main/java/com/example/myapp/MainActivity.kt",
+        "src/main/java/org/springframework/samples/petclinic/owner/Owner.java",
+        "lib/src/commonMain/kotlin/org/example/Shared.kt",
+    ],
+)
+def test_a_jvm_package_named_after_examples_is_not_an_example_project(path: str):
+    assert not is_example_project_path(path)
+    assert not is_support_path(path)
+    # Grouping and findings keep the folder-name answer.
+    assert is_example_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "examples/quickstart/main.go",
+        "examples/shop/src/main/java/com/shop/Cart.java",
+        "aeron-samples/src/main/java/io/aeron/samples/Ping.java",
+        "src/examples/java/com/acme/Demo.java",
+        "benchmark/run.py",
+        # A plain ``src/`` is no proof: these repos keep their samples in it.
+        "src/examples/WpfApp/MainWindow.xaml.cs",
+        "src/Security/samples/Identity/Program.cs",
+        # Next to the language folder, not below it.
+        "src/main/resources/examples/Demo.java",
+        # A benchmark package holds benchmarks.
+        "src/jmh/java/io/acme/benchmarks/ParseBenchmark.java",
+    ],
+)
+def test_example_projects(path: str):
+    assert is_example_project_path(path)
+    assert is_example_path(path)
+
+
+@pytest.mark.parametrize("path", ["src/main/java/com/acme/App.java", "src/examples.py", "main.go"])
+def test_other_paths_are_not_example_projects(path: str):
+    assert not is_example_project_path(path)
+
+
 def test_matching_is_case_insensitive():
     assert is_example_path("Examples/Demo.cs")
     assert is_support_path("Docs/Guide.md")
@@ -141,3 +185,14 @@ def test_dotenv_dotfile_is_not_production():
     # The fallback matches the dotfile name against the sets; it does not
     # promote every dotfile, so an unnamed one stays production.
     assert file_population(".gitignore", is_test=False) == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/main/java/org/acme/benchmarks/MapBench.java",
+        "documentation/spring-boot-docs/src/main/java/org/springframework/boot/docs/MyApp.java",
+    ],
+)
+def test_a_jvm_package_of_benchmarks_or_manual_snippets_is_support(path: str):
+    assert is_support_path(path)

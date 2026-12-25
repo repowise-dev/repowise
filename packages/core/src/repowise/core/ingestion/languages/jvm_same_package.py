@@ -15,7 +15,7 @@ one-declaring-file rule and the edge emission; this one supplies the package
 index, the default-import skip list and the JVM shadowing rule.
 
 For each JVM file A in a multi-file package, every capitalized
-identifier in A's source is checked against the package's declared
+identifier in A's source, comments left out, is checked against the package's declared
 top-level types (from :class:`~..resolvers.jvm_workspace.JvmWorkspaceIndex`).
 An edge A → B is emitted only when ALL of:
 
@@ -45,6 +45,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ..cohesion import SAME_PACKAGE_HINT
+from ..source_mask import drop_jvm_comments
 from .scope_scan import FileScope, ScopeTier, collect_source_texts, emit_scope_edges
 
 if TYPE_CHECKING:
@@ -179,7 +180,9 @@ def resolve_jvm_same_package_refs(
             tiers=(
                 ScopeTier(
                     hint=SAME_PACKAGE_HINT,
-                    lookup=lambda ident: pkg.exported_top_level.get(ident, ()),
+                    lookup=lambda ident: _in_own_sources(
+                        pkg.exported_top_level.get(ident, ()), path
+                    ),
                 ),
             ),
             shadowed=_shadowed_names(text),
@@ -187,11 +190,37 @@ def resolve_jvm_same_package_refs(
 
     return emit_scope_edges(
         graph,
-        texts.items(),
+        ((path, drop_jvm_comments(text)) for path, text in texts.items()),
         plan,
         skip_names=_JAVA_LANG_TYPES | _KOTLIN_DEFAULT_TYPES | _SCALA_DEFAULT_TYPES,
         may_link=may_link,
     )
+
+
+def _in_own_sources(declaring: tuple[str, ...], path: str) -> tuple[str, ...]:
+    """*declaring* narrowed to the one file *path* is compiled with, when that settles it.
+
+    One compilation holds one type of a name, so two files declaring it sit in
+    different source roots (a Java and a Kotlin version of a sample, the same
+    class in two modules), and a file means the one in its own root, else the
+    one in its own module.
+    """
+    files = set(declaring)
+    if len(files) < 2:
+        return declaring
+    for scope in (path.rpartition("/")[0] + "/", _module_sources(path)):
+        own = [f for f in files if scope is not None and f.startswith(scope)]
+        if own:
+            return (own[0],) if len(own) == 1 else declaring
+    return declaring
+
+
+def _module_sources(path: str) -> str | None:
+    """The ``src/`` folder of *path*'s module (``app/src/``, or ``src/`` at the root)."""
+    if path.startswith("src/"):
+        return "src/"
+    at = path.find("/src/")
+    return path[: at + len("/src/")] if at >= 0 else None
 
 
 def _transitive_deps_fn(

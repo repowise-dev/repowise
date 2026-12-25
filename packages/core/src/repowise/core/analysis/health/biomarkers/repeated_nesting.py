@@ -45,6 +45,7 @@ class RepeatedNestingDetector:
                         "bumps": fn.bumps,
                         "ccn": fn.ccn,
                         "max_nesting": fn.max_nesting,
+                        "cognitive": fn.cognitive,
                     },
                     reason=(
                         f"{fn.name} has {fn.bumps} nested blocks at the same level"

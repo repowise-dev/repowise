@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sqlalchemy import or_, select
@@ -22,6 +22,7 @@ from repowise.core.analysis.decisions.lifecycle import (
     AGREEMENT_KIND,
     AGREEMENT_SCOPE,
     ARCHITECTURAL_KIND,
+    DECISION_CURRENCIES,
     STORED_CURRENCIES,
 )
 from repowise.core.analysis.decisions.manifest import (
@@ -58,9 +59,14 @@ def _stored_currency(value: str) -> str:
     """Map a manifest currency onto one an acceptance row may hold.
 
     ``uncheckable`` is derived from the code rather than declared, so a file
-    carrying it is read as the ``active`` it was derived from.
+    carrying it is read as the ``active`` it was derived from. A value outside
+    the vocabulary is returned as written, matching no stored row: import skips
+    the entry (see :func:`_missing_field`) rather than read a typo of
+    ``dismissed`` as ``active``.
     """
-    return value if value in STORED_CURRENCIES else "active"
+    if value in STORED_CURRENCIES:
+        return value
+    return "active" if value in DECISION_CURRENCIES else value
 
 
 def _scope_files(scope: list[str]) -> list[str]:
@@ -435,13 +441,15 @@ async def _superseded_wording(
 
 
 def _missing_field(entry: ManifestDecision) -> str | None:
-    """Why the file's entry is too incomplete to import, ``None`` when it is not."""
+    """Why the file's entry is too incomplete or malformed to import, ``None`` when it is not."""
     if not entry.id or not entry.title:
         return "missing id or title"
     if not entry.reason.strip():
         return "no reason recorded"
     if not [s for s in _entry_scope(entry) if s.strip()]:
         return "no scope recorded"
+    if entry.currency not in DECISION_CURRENCIES:
+        return f"unknown currency {entry.currency!r}: one of {', '.join(STORED_CURRENCIES)}"
     return None
 
 
@@ -585,6 +593,12 @@ async def import_manifest(
             outcome.accepted.append(entry.id)
             if dry_run:
                 continue
+            # A candidate the store found on its own: the file's wording is what
+            # is accepted, not the candidate's, so it is applied first. A file
+            # entry with no decision text keeps the candidate's, never a blank.
+            await _apply_entry(
+                session, replace(entry, decision=entry.decision or record.decision), record
+            )
 
         await _accept_from_file(session, record, entry, artifact)
     return outcome

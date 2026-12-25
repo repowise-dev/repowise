@@ -19,9 +19,6 @@ class StoreDrift:
     # An index on disk holding no vectors at all. Repairing that is a whole
     # reindex, which doctor does not start on a hosted embedder unasked.
     vector_store_empty: bool = False
-    # Vectors whose page id another repository's row holds in a shared store.
-    # Reported, never repaired: they are that collision, not orphans.
-    shared_vector: set[str] = field(default_factory=set)
     decision_rekey_pending: bool = False
 
     def has_mismatches(self) -> bool:

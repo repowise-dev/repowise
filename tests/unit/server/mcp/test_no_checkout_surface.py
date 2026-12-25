@@ -109,6 +109,16 @@ def test_the_no_checkout_list_stays_under_its_byte_ceiling():
     assert _size(listed) <= NO_CHECKOUT_LIST_CEILING, _size(listed)
 
 
+@pytest.mark.parametrize(
+    ("tool", "argument"), [("get_answer", "identifiers"), ("search_codebase", "scope")]
+)
+def test_an_argument_waits_for_the_hosted_port(tool, argument):
+    (full,) = tool_definitions([tool], workspace=False)
+    (lean,) = tool_definitions([tool], workspace=False, no_checkout=True)
+    assert argument in full["inputSchema"]["properties"]
+    assert argument not in lean["inputSchema"]["properties"]
+
+
 def _named(description: str, arg: str) -> bool:
     """*arg* named before the colon of an ``Args:`` line, alone or under a ``prefix_*``."""
     _head, _heading, args = description.partition("\nArgs:\n")

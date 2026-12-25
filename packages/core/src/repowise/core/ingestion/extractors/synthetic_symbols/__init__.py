@@ -33,6 +33,7 @@ from .java_records import java_record_synthetic_symbols
 from .jvm_codegen import jvm_codegen_synthetic_symbols
 from .kotlin_jvm import kotlin_synthetic_symbols
 from .lombok import lombok_synthetic_symbols
+from .rust_macro_items import rust_macro_item_symbols
 from .sfc_component import sfc_component_symbols
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ _SYNTHETIC_PROVIDERS: dict[str, list[_Provider]] = {
     "kotlin": [kotlin_synthetic_symbols],
     "cpp": [cpp_macro_synthetic_symbols],
     "c": [cpp_macro_synthetic_symbols],
+    "rust": [rust_macro_item_symbols],
     "svelte": [sfc_component_symbols],
     "vue": [sfc_component_symbols],
     "astro": [sfc_component_symbols],
@@ -64,6 +66,20 @@ _SYNTHETIC_PROVIDERS: dict[str, list[_Provider]] = {
     # aura/<b>/<b>{Controller,Helper,Renderer}.js inside the provider.
     "javascript": [aura_bundle_js_symbols],
 }
+
+# Providers whose symbols the source does declare, in a shape the grammar
+# misreads: the file that is a component, an Aura handler key, a registration
+# macro's argument, a C# 14 extension block member. Every other provider's
+# symbols come from an annotation processor, the compiler or a source
+# generator, and are marked ``is_synthesized``.
+_SOURCE_DECLARED: frozenset[_Provider] = frozenset(
+    {
+        sfc_component_symbols,
+        aura_bundle_js_symbols,
+        cpp_macro_synthetic_symbols,
+        csharp_extension_block_symbols,
+    }
+)
 
 
 def extract_synthetic_symbols(root: Node, src: str, file_info: FileInfo) -> list[Symbol]:
@@ -76,5 +92,9 @@ def extract_synthetic_symbols(root: Node, src: str, file_info: FileInfo) -> list
         return []
     out: list[Symbol] = []
     for provider in providers:
-        out.extend(provider(root, src, file_info))
+        symbols = provider(root, src, file_info)
+        if provider not in _SOURCE_DECLARED:
+            for symbol in symbols:
+                symbol.is_synthesized = True
+        out.extend(symbols)
     return out

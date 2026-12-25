@@ -89,6 +89,8 @@ export interface SymbolCallEntry {
   confidence: number;
   /** Absent on an index built before origins were stamped. */
   resolution_origin?: ResolutionOriginWire | null;
+  /** Matched by name alone, so the row says so. Absent from an older server. */
+  guess?: boolean;
 }
 
 /**
@@ -102,14 +104,14 @@ export type SymbolRelationDirection = "in" | "out";
  *
  * `total` is counted unbounded while `rows` is capped, so a surface reports
  * "10 of 1,516" rather than rendering the cap as if it were the answer.
- * `group` partitions `edge_type` into the four families the engine's
+ * `group` partitions `edge_type` into the five families the engine's
  * `SYMBOL_USE_EDGE_TYPES` covers; `symbol-relations.ts` in `@repowise-dev/ui`
  * is the only place either becomes English.
  */
 export interface SymbolRelationGroup<Row = SymbolCallEntry> {
   direction: SymbolRelationDirection;
   edge_type: string;
-  group: "heritage" | "wiring" | "reference";
+  group: "heritage" | "wiring" | "reference" | "job";
   total: number;
   rows: Row[];
 }
@@ -167,6 +169,8 @@ export interface SymbolBodyCall {
   edge_type: string;
   confidence?: number | null;
   resolution_origin?: ResolutionOriginWire | null;
+  /** Matched by name alone, so the row says so. Absent from an older server. */
+  guess?: boolean;
 }
 
 /** Graph-intelligence block for the unified body (optional — degrades when absent). */

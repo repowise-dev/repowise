@@ -14,6 +14,7 @@ from pathlib import Path
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import ParsedFile
 from tests.unit.ingestion.test_bare_name_index_kinds import _edges_with_imports, _kinds, _parse_all
+from tests.unit.ingestion.test_rust_path_calls import _rust_calls
 
 
 def _resolved(
@@ -51,33 +52,23 @@ class TestRustModuleIsNotCallable:
     def test_control_ordinary_calls_and_module_path_calls_still_resolve(
         self, tmp_path: Path
     ) -> None:
-        """Control: ``warn::helper()`` and ``helper()`` still resolve normally."""
-        (tmp_path / "Cargo.toml").write_text('[package]\nname = "demo"\n')
-        parsed = _parse_all(
+        """Control: ``warn::helper()`` and an imported ``helper()`` still resolve."""
+        edges = _rust_calls(
             tmp_path,
             {
-                "src/lib.rs": ("rust", "pub mod warn;\n"),
-                "src/warn/mod.rs": ("rust", "pub fn helper() {}\n"),
+                "src/lib.rs": "pub mod warn;\npub mod user;\n",
+                "src/warn/mod.rs": "pub fn helper() {}\n",
                 "src/user.rs": (
-                    "rust",
-                    "use crate::warn;\n\n"
-                    "fn run() {\n"
-                    '    warn!("something happened");\n'
-                    "    warn::helper();\n"
-                    "    helper();\n"
-                    "}\n",
+                    "use crate::warn;\nuse crate::warn::helper;\n\n"
+                    'fn path() {\n    warn!("something happened");\n    warn::helper();\n}\n'
+                    "fn bare() {\n    helper();\n}\n"
                 ),
             },
         )
-        parsed["src/user.rs"].imports[0].resolved_file = "src/warn/mod.rs"
-        edges = _resolved(
-            parsed,
-            tmp_path,
-            {"src/lib.rs": set(), "src/warn/mod.rs": set(), "src/user.rs": {"src/warn/mod.rs"}},
-        )
-        assert ("src/user.rs::run", "src/warn/mod.rs::helper", "module_alias") in edges
-        assert ("src/user.rs::run", "src/warn/mod.rs::helper", "global_unique") in edges
-        assert not [e for e in edges if e[1] == "src/lib.rs::warn"]
+        assert edges == {
+            ("src/user.rs::path", "src/warn/mod.rs::helper"),
+            ("src/user.rs::bare", "src/warn/mod.rs::helper"),
+        }
 
     def test_import_merged_refuses_module_target(self, tmp_path: Path) -> None:
         """Wildcard ``import_merged`` must not resolve ``warn!(...)`` to ``pub mod warn;``."""
@@ -154,42 +145,27 @@ class TestRustModuleIsNotCallable:
         assert not [e for e in edges if e[0] == "src/user.rs::run"]
 
     def test_same_file_and_module_path_calls_refuse_module_targets(self, tmp_path: Path) -> None:
-        """``same_file``, ``crate::mod!()``, and inline ``outer::inner!()`` refuse modules."""
-        (tmp_path / "Cargo.toml").write_text('[package]\nname = "demo"\n')
-        parsed = _parse_all(
+        """A bare macro, ``crate::mod!()`` and inline ``outer::inner!()`` refuse modules."""
+        edges = _rust_calls(
             tmp_path,
             {
                 "src/lib.rs": (
-                    "rust",
-                    "pub mod warn;\n"
-                    "pub mod outer {\n"
-                    "    pub mod inner {}\n"
-                    "    pub fn inner_fn() {}\n"
-                    "}\n"
-                    "fn local() {\n"
-                    '    warn!("a");\n'
-                    '    outer::inner!("b");\n'
-                    "    outer::inner_fn();\n"
-                    "}\n",
+                    "pub mod user;\npub mod warn;\n"
+                    "pub mod outer {\n    pub mod inner {}\n    pub fn inner_fn() {}\n}\n"
+                    'fn local() {\n    warn!("a");\n    outer::inner!("b");\n'
+                    "    outer::inner_fn();\n}\n"
                 ),
+                "src/warn.rs": "",
                 "src/user.rs": (
-                    "rust",
-                    "fn remote() {\n"
-                    '    crate::warn!("c");\n'
-                    '    crate::outer::inner!("d");\n'
-                    "    crate::outer::inner_fn();\n"
-                    "}\n",
+                    'fn remote() {\n    crate::warn!("c");\n    crate::outer::inner!("d");\n'
+                    "    crate::outer::inner_fn();\n}\n"
                 ),
             },
         )
-        edges = _resolved(parsed, tmp_path, {"src/lib.rs": set(), "src/user.rs": set()})
-        assert not [
-            e
-            for e in edges
-            if e[1] in {"src/lib.rs::warn", "src/lib.rs::outer", "src/lib.rs::outer::inner"}
-        ]
-        assert ("src/lib.rs::local", "src/lib.rs::outer::inner_fn", "receiver_same_file") in edges
-        assert ("src/user.rs::remote", "src/lib.rs::outer::inner_fn", "module_alias") in edges
+        assert edges == {
+            ("src/lib.rs::local", "src/lib.rs::outer::inner_fn"),
+            ("src/user.rs::remote", "src/lib.rs::outer::inner_fn"),
+        }
 
 
 class TestPropertyNotReturnedByImportTiers:

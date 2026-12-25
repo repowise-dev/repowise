@@ -71,8 +71,11 @@ def _convert(run, symbols=None, root=ROOT, reader=None):
     )
 
 
-def _profile(nodes: list[tuple[int, str, str, int, int, list[int]]], samples: list[int]) -> bytes:
-    """A cpuprofile; each node is (id, functionName, url, 0-based line, 0-based column, children)."""
+def _profile(
+    nodes: list[tuple[int, str, str, int, int, list[int]]], samples: list[int], start: int = 0
+) -> bytes:
+    """A cpuprofile; each node is (id, functionName, url, 0-based line, 0-based column, children).
+    Samples are 1 ms apart from *start* (microseconds on the monotonic clock)."""
     doc = {
         "nodes": [
             {"id": i, "callFrame": {"functionName": name, "scriptId": "1", "url": url,
@@ -80,8 +83,8 @@ def _profile(nodes: list[tuple[int, str, str, int, int, list[int]]], samples: li
              "hitCount": 0, "children": kids}
             for i, name, url, line, col, kids in nodes
         ],
-        "startTime": 0,
-        "endTime": 1000 * (len(samples) + 1),
+        "startTime": start,
+        "endTime": start + 1000 * (len(samples) + 1),
         "samples": samples,
         "timeDeltas": [1000] * len(samples),
     }
@@ -464,3 +467,63 @@ def test_the_profiles_of_one_runs_processes_merge_into_one_run() -> None:
     assert got["app.makeText"]["self_samples"] == 2
     assert got["app.main"]["total_samples"] == 3
     assert got["lib.text.tokenize"]["self_samples"] == 2
+
+
+# The main thread of `node main.js` waiting on its worker is a bare (idle);
+# blocked on a child from execFileSync it sits in spawnSync (Node 22).
+_IDLE_MAIN = [(1, "(root)", "", -1, -1, [2]), (2, "(idle)", "", -1, -1, [])]
+_SPAWNING_MAIN = [
+    (1, "(root)", "", -1, -1, [2]), (2, "main", f"{URL}app.js", 31, 13, [3]),
+    (3, "execFileSync", "node:child_process", 900, 23, [4]),
+    (4, "spawnSync", "node:internal/child_process", 1100, 18, []),
+]
+_BUSY_WORKER = [(1, "(root)", "", -1, -1, [2]), (2, "tokenize", f"{URL}lib/text.js", 2, 17, [])]
+
+
+def _merged(*profiles: bytes):
+    from repowise.core.evidence.add import prepare_evidence_files
+
+    files = [(f"CPU.{n}.cpuprofile", data) for n, data in enumerate(profiles)]
+    return prepare_evidence_files(files, checkout_root=FIXTURE, commit="a" * 40).run
+
+
+def test_a_wait_while_another_profile_of_the_run_was_busy_counts_in_no_bucket() -> None:
+    # Main idles from 1 ms to 5 ms; its worker is busy from 3 ms to 7 ms.
+    main = _profile(_IDLE_MAIN, [2, 2, 2, 2])
+    worker = _profile(_BUSY_WORKER, [2, 2, 2, 2], start=2000)
+
+    alone = _convert(read(main))
+    merged = _convert(_merged(main, worker))
+
+    assert alone.waits == 4000
+    # The 2 ms main waited while the worker ran are that work, which the run
+    # holds on the worker's stacks; the wait before it started stays a wait.
+    assert merged.waits == 2000
+    assert merged.repo_self == 4000
+    # Any order of the files reads the same.
+    assert _convert(_merged(worker, main)).waits == 2000
+
+
+def test_a_wait_while_the_other_profiles_only_waited_stays_a_wait() -> None:
+    main = _profile(_IDLE_MAIN, [2, 2, 2, 2])
+    idle_worker = _profile(_IDLE_MAIN, [2, 2, 2, 2], start=2000)
+
+    assert _convert(_merged(main, idle_worker)).waits == 8000
+
+
+def test_a_child_started_synchronously_that_wrote_its_profile_is_not_a_library_wait() -> None:
+    parent = _profile(_SPAWNING_MAIN, [4, 4, 4, 4])
+    child = _profile(_BUSY_WORKER, [2, 2, 2, 2], start=500)
+
+    alone = _convert(read(parent))
+    merged = _convert(_merged(parent, child))
+
+    # Alone, the child's work is not in the profile: the spawn is library time
+    # under main and the share of the run spent on another process.
+    assert (alone.libraries, alone.child_processes) == (4000, 4000)
+    # With the child's profile, the 3 ms the child ran are its own rows; the
+    # 1 ms before its first sample stays with main.
+    assert (merged.libraries, merged.child_processes) == (1000, 1000)
+    got = {e["function"]: e for e in merged.document["symbols"]}
+    assert got["lib.text.tokenize"]["self_samples"] == 4
+    assert got["app.main"]["self_samples"] == 1

@@ -42,7 +42,7 @@ real files, symbols and line ranges.
 | Which repositories can I query? | `list_repos` |
 | What is this repository and how is it laid out? | `get_overview` |
 | How does a feature work end to end? | `get_answer` |
-| Where is a symbol defined and what calls it? | `search_codebase`, `get_symbol`, `get_context` |
+| Where is a symbol defined and what calls it? | `search_codebase`, `get_context` |
 | How risky is it to change this file or commit? | `get_risk`, `get_change_risk` |
 | Why is this code shaped this way? | `get_why` |
 | Code health, unused code, dependency and secret findings | `get_health`, `get_dead_code`, `get_security` |

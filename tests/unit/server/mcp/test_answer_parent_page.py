@@ -143,7 +143,7 @@ async def test_noop_on_non_subsystem_question(factory):
         await s.commit()
     ctx = _Ctx(factory, _FakeVectorStore(["pkg/ingestion"]))
     hits = [_hit("file_page", "pkg/ingestion/parser.py", 5.0)]
-    out = await expand_via_parent_page(list(hits), "how does the parser work", ctx)
+    out = await expand_via_parent_page(list(hits), "how does the parser work", ctx, "r1")
     assert [h["target_path"] for h in out] == ["pkg/ingestion/parser.py"]
 
 
@@ -157,7 +157,7 @@ async def test_tight_cluster_injects_parent(factory):
         _hit("file_page", "pkg/ingestion/parser.py", 5.0),
         _hit("file_page", "pkg/ingestion/walker.py", 4.9),
     ]
-    out = await expand_via_parent_page(list(hits), "overview of the ingestion subsystem", ctx)
+    out = await expand_via_parent_page(list(hits), "overview of the ingestion subsystem", ctx, "r1")
     assert out[0]["target_path"] == "pkg/ingestion"  # parent leads
     assert out[0]["score"] >= 5.0
 
@@ -174,7 +174,7 @@ async def test_dispersed_hits_use_semantic_concept_page(factory):
         _hit("file_page", "pkg/types/overview.ts", 3.8),
         _hit("file_page", "pkg/api/overview.ts", 3.7),
     ]
-    out = await expand_via_parent_page(list(hits), "overview of the wiki generation subsystem", ctx)
+    out = await expand_via_parent_page(list(hits), "overview of the wiki generation subsystem", ctx, "r1")
     assert out[0]["target_path"] == "pkg/core/generation"
 
 
@@ -191,7 +191,7 @@ async def test_sibling_clusters_roll_up_to_common_ancestor(factory):
         _hit("file_page", "pkg/health/complexity/walker.py", 4.8),
         _hit("file_page", "pkg/health/complexity/engine.py", 4.7),
     ]
-    out = await expand_via_parent_page(list(hits), "where would I add a health metric", ctx)
+    out = await expand_via_parent_page(list(hits), "where would I add a health metric", ctx, "r1")
     assert out[0]["target_path"] == "pkg/health"
 
 
@@ -206,6 +206,6 @@ async def test_present_parent_is_promoted_not_duplicated(factory):
         _hit("module_page", "pkg/ingestion/walker", 4.9),
         _hit("module_page", "pkg/ingestion", 2.0),
     ]
-    out = await expand_via_parent_page(list(hits), "overview of the ingestion subsystem", ctx)
+    out = await expand_via_parent_page(list(hits), "overview of the ingestion subsystem", ctx, "r1")
     assert out[0]["target_path"] == "pkg/ingestion"  # promoted to lead
     assert [h["target_path"] for h in out].count("pkg/ingestion") == 1  # no duplicate

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from repowise.core.build_units.adapters import Found
-from repowise.core.build_units.model import BuildUnit
+from repowise.core.build_units.adapters.manifest_roots import manifest_facts
+from repowise.core.build_units.model import BuildUnit, UnitFacts
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.ts_workspace import (
     _parsed_package_jsons,
@@ -31,14 +32,16 @@ def units(ctx: ResolverContext) -> Found:
             for dep in data[key]
             if dep in members
         }
+        manifest = f"{root}/package.json" if root else "package.json"
         unit = BuildUnit(
             id=f"npm:{name}",
             ecosystem="npm",
             name=name,
             root=root,
-            manifest=f"{root}/package.json" if root else "package.json",
+            manifest=manifest,
             source="npm-workspace",
             deps=tuple(deps),
+            facts=manifest_facts(ctx.repo_path, [manifest]) if ctx.repo_path else UnitFacts(),
         )
         out.append((unit, ()))
     # The workspace declaration rules on every package.json it could read: a

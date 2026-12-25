@@ -29,3 +29,7 @@ async def test_inventory_report_section(session, tmp_path):  # noqa: F811
     src = checks[f"inventory:{repo_wide_when_flat([], ['x.py'], tmp_path.name)[0].name}"]
     assert "no declared owner team" in src["reason"]
     assert "package: pypi:requests (1 file(s))" in src["details"]
+    # Its basis says it was derived, as the component map counts it; the
+    # catalog's components keep the summary row declared.
+    assert src["basis"] == "inferred"
+    assert summary["basis"] == "declared"

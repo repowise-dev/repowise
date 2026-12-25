@@ -9,14 +9,15 @@ write through the area's own writer.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import click
 from rich.markup import escape
 from rich.table import Table
 
-from repowise.cli.helpers import console
+from repowise.cli.helpers import console, warn
 from repowise.cli.output import emit_json, emit_refusal, format_option, notice_console
 from repowise.core.settings import AREAS, Resolved, Setting, Source
 from repowise.core.settings.plugins import is_plugin_secret, set_secret_command
@@ -339,7 +340,9 @@ def config_explain(key: str, path: str | None, fmt: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _write(action: str, key: str, value: str | None, path: str | None, fmt: str) -> None:
+def _write(
+    action: str, key: str, value: str | None, path: str | None, fmt: str, warning: str | None = None
+) -> None:
     from repowise.core.repo_config import RepoConfigError
     from repowise.core.settings.writers import EnvOnlyError, parse_text, reset_value, set_value
 
@@ -365,7 +368,33 @@ def _write(action: str, key: str, value: str | None, path: str | None, fmt: str)
         from repowise.cli.platform.telemetry import record_provider_configured
 
         record_provider_configured(str(change.after.value), "config")
-    _report(action, change, root, path, fmt)
+    confirmed = _confirm_endpoint(key, change, root) if action == "set" else None
+    _report(action, change, root, path, fmt, confirmed, warning)
+
+
+def _confirm_endpoint(key: str, change: Any, root: Path) -> bool | None:
+    """Confirm a ``<provider>.base_url`` typed here for this repo on this machine.
+
+    A committed ``config.yaml`` endpoint is refused until someone here
+    confirms it. Setting it from a terminal a person types into is that
+    confirmation, as saving it in Settings or running ``repowise init`` is.
+    A run with no console (an agent, a script) only writes the value, so a
+    repo's own instructions cannot get an agent to confirm its host. The
+    settings API writes the same key without confirming it. ``None`` when
+    *key* is not an endpoint.
+    """
+    from repowise.cli._stdio import stdin_is_console
+    from repowise.core.providers.llm.resolve import trust_base_url
+    from repowise.core.settings.areas.providers import base_url_providers
+
+    provider, _, field = key.partition(".")
+    url = change.main.written_after
+    if field != "base_url" or provider not in base_url_providers() or not isinstance(url, str):
+        return None
+    if not stdin_is_console():
+        return False
+    trust_base_url(root, url)
+    return True
 
 
 def _missing_provider_extra(change: Any) -> str | None:
@@ -377,18 +406,40 @@ def _missing_provider_extra(change: Any) -> str | None:
     return provider_missing_extra(change.after.value)
 
 
-def _report(action: str, change: Any, root: Path, path: str | None, fmt: str) -> None:
+def _report(
+    action: str,
+    change: Any,
+    root: Path,
+    path: str | None,
+    fmt: str,
+    confirmed: bool | None = None,
+    warning: str | None = None,
+) -> None:
     report = change_report(action, change, path)
+    if confirmed is not None:
+        report["endpoint_confirmed"] = confirmed
     extra = _missing_provider_extra(change) if action == "set" else None
     if fmt == "json":
         if extra:
             from repowise.core.extras import plan_install
 
             report["install_command"] = plan_install(extra).command
+        if warning:
+            report["warning"] = warning
         emit_json({"repo": str(root), **report})
         return
     moved = [m for m in (change.main, *change.also) if m.moved]
     _print_report(change, moved, report["effect"], report["env_override"], report["undo"])
+    if confirmed is not None:
+        url = escape(str(change.main.written_after))
+        console.print(
+            f"  [dim]Confirmed {url} for this repo on this machine.[/dim]"
+            if confirmed
+            else f"  [dim]{url} is not confirmed: run this in a terminal to confirm it.[/dim]"
+        )
+    if warning:
+        # stderr via the shared helper, so --format json stdout stays pure JSON.
+        warn(escape(warning))
     if extra:
         import contextlib
 
@@ -437,6 +488,50 @@ def _print_report(
         console.print(f"  Undo: [bold]{escape(line)}[/bold]")
 
 
+def _git_bash_root() -> PureWindowsPath | None:
+    """The Git install dir when a Git Bash started this process, else None.
+
+    ``git-bash.exe`` sets ``EXEPATH`` to the install dir, ``bin/bash.exe`` (an
+    editor's terminal) sets it to ``bin``, and ``usr/bin/bash.exe`` leaves it
+    out, so then ``SHELL`` names the folder.
+    """
+    if not os.environ.get("MSYSTEM"):
+        return None
+    shell = os.environ.get("SHELL")
+    found = os.environ.get("EXEPATH") or (shell and str(PureWindowsPath(shell).parent))
+    if not found:
+        return None
+    root = PureWindowsPath(found)
+    while root.name.lower() in {"bin", "cmd", "usr"}:
+        root = root.parent
+    # A root with no folder of its own would claim every path on the drive.
+    return root if root.drive and root.name else None
+
+
+def _msys_rewrite_warning(value: str) -> str | None:
+    """One line naming ``MSYS_NO_PATHCONV=1`` when Git Bash rewrote ``value``.
+
+    Git Bash rewrites a POSIX-looking argument such as ``/app`` into a path
+    under the Git install (``C:/Program Files/Git/app``) before repowise
+    starts, so the file keeps a path nobody typed. MSYS sets ``MSYSTEM`` for
+    its children, so under it a value in the Git install is the rewrite until
+    proven otherwise. A plain Windows path that happens to live under the
+    install dir reads the same and the warning still helps. When
+    ``MSYS_NO_PATHCONV=1`` is already set, MSYS rewrote nothing, so a value
+    under the install was typed on purpose and stays unwarned.
+    """
+    if os.environ.get("MSYS_NO_PATHCONV") == "1":
+        return None
+    install = _git_bash_root()
+    if install is None or not PureWindowsPath(value).is_relative_to(install):
+        return None
+    return (
+        f"{value} looks like Git Bash's rewrite of a POSIX path under the Git "
+        "install. Run MSYS_NO_PATHCONV=1 repowise config set ... to store the "
+        "path as typed."
+    )
+
+
 @config_group.command(name="set")
 @click.argument("key")
 @click.argument("value")
@@ -448,7 +543,8 @@ def config_set(key: str, value: str, path: str | None, fmt: str) -> None:
     VALUE is read as the setting's type: true or false for a switch, a
     number, a,b or [a, b] for a list (use [a, b] when an item holds a comma).
     """
-    _write("set", key, value, path, fmt)
+    warning = _msys_rewrite_warning(value)
+    _write("set", key, value, path, fmt, warning)
 
 
 @config_group.command(name="reset")

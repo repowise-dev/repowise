@@ -386,7 +386,7 @@ export function RefactoringBoard({
             tone="filtered"
             title={
               worthOnly && hiddenTotal > 0
-                ? `None of these is worth doing first. ${formatNumber(hiddenTotal)} more are in the full inventory.`
+                ? `None of these is worth doing first. ${formatNumber(hiddenTotal)} more ${hiddenTotal === 1 ? "is" : "are"} in the full inventory.`
                 : serverState.status === "open"
                   ? "No opportunities match these filters"
                   : `Nothing has been marked ${STATUS_LABEL[serverState.status].toLowerCase()} yet`

@@ -130,9 +130,12 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
         # generation writes the new id, and a page left under the old one is
         # never regenerated and never found by ``generate --page``. The shared
         # helper carries the pages with their versions, parents and FTS rows.
-        from repowise.core.persistence.crud import repo_level_page_rekey_statements
+        from repowise.core.persistence.crud import (
+            PAGE_FTS_HAS_REPOSITORY_SQL,
+            repo_level_page_rekey_statements,
+        )
 
-        has_fts = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_fts'").fetchone()
+        has_fts = conn.execute(PAGE_FTS_HAS_REPOSITORY_SQL).fetchone()
         for sql, params in repo_level_page_rekey_statements(
             repo_id, old_name, dest_repo.name, has_page_fts=has_fts is not None
         ):
@@ -167,7 +170,9 @@ def seed_index_from_base(
     moved past the worktree's fork point is still a valid start, and update
     has no full init to fall back to.
     """
-    sweep_stale_seed_backups([root, *repo_paths])
+    # A dry run only validates: it must leave the old backups and seed dirs alone.
+    if not dry_run:
+        sweep_stale_seed_backups([root, *repo_paths])
 
     temp_dirs: list[tuple[Path, Path]] = []
     success = True

@@ -115,10 +115,31 @@ describe("buildUnmatchedConsumersAiPrompt", () => {
 
   it("states the count, the reason and every listed call", () => {
     const prompt = buildUnmatchedConsumersAiPrompt({ reason: "no_provider", rows: [row(1), row(2)] });
-    expect(prompt).toContain("## 2 client calls that resolve to no provider: no provider found");
+    expect(prompt).toContain("## 2 client calls that resolve to no provider: could not be matched");
     expect(prompt).toContain("`no_provider`");
     expect(prompt).toContain("1. `http::GET::/r/1` in `web` `src/api/r1.ts` (HTTP)");
     expect(prompt).toContain("renamed (fix the call)");
+  });
+
+  it("says what is known of a call with no route, and asks for that work", () => {
+    const missing_route = {
+      repo: "api", commit: "0123456789", line: 4, function: "loadTeams", usage: "unused" as const, used_in: [],
+    };
+    const group = buildUnmatchedConsumersAiPrompt({
+      reason: "missing_route",
+      rows: [{ ...row(1), missing_route, path: "/R/1" }],
+    });
+    const one = buildContractAiPrompt({
+      contract: contract({ role: "consumer" }),
+      links: [],
+      unmatchedReason: "no_provider",
+      missingRoute: missing_route,
+    });
+    expect(group).toContain("`http::GET::/r/1` (written `/R/1`) in `web`");
+    for (const prompt of [group, one]) {
+      expect(prompt).toContain("Nothing in this workspace uses `loadTeams`");
+      expect(prompt).toContain("remove it with the call");
+    }
   });
 
   it("caps the list and says how many it left out", () => {

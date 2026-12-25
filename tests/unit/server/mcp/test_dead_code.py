@@ -361,13 +361,35 @@ async def test_a_complete_list_says_what_was_not_judged(setup_mcp):
 
     result = await get_dead_code()
     assert list(result)[:2] == ["headline", "coverage"]
-    assert result["coverage"].startswith("Judged for python:")
+    assert result["coverage"].startswith("Judged for Python:")
     assert "Not judged: methods, fields and constants" in result["coverage"]
     # The registry withholds unused_internal even when asked for, so no
     # switch is offered for private symbols.
     assert result["coverage"].endswith("; other private symbols are withheld.")
     assert (await get_dead_code(include_internals=True))["coverage"] == result["coverage"]
     assert "coverage" not in await get_dead_code(limit=1)
+
+
+@pytest.mark.asyncio
+async def test_production_code_no_pass_judges_is_named_beside_the_count(setup_mcp, session):
+    """A COBOL file adds no finding and no zero: the headline, the summary and
+    the coverage line name it as not judged, with its file count."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphNode, Repository
+    from repowise.server.mcp_server import get_dead_code
+
+    before = await get_dead_code()
+    assert "not_judged" not in before["summary"]
+    rid = (await session.execute(select(Repository.id))).scalars().first()
+    session.add(GraphNode(repository_id=rid, node_id="batch/PAY.cbl", node_type="file", language="cobol"))
+    await session.commit()
+
+    result = await get_dead_code()
+    assert result["summary"]["not_judged"] == {"cobol": 1}
+    assert result["headline"].endswith("; not judged for COBOL (1 file).")
+    assert "Not judged for COBOL (1 file" in result["coverage"]
+    assert result["summary"]["total_findings"] == before["summary"]["total_findings"]
 
 
 @pytest.mark.asyncio

@@ -565,6 +565,12 @@ def test_a_nested_data_manifest_stays_build_config(path) -> None:
     assert full_run_reason(path, project_dirs=_PROJECT) is not None
 
 
+@pytest.mark.parametrize("path", ["pytest.toml", ".pytest.toml", "libs/new/pytest.toml"])
+def test_a_pytest_toml_config_is_build_config(path) -> None:
+    # pytest 9 reads its test roots from these, as from pytest.ini.
+    assert full_run_reason(path, project_dirs=_PROJECT) == BUILD_CONFIG_REASON
+
+
 def test_a_setup_module_is_selected_by_the_tests_reaching_it() -> None:
     path = "src/pkg/core/evidence/setup.py"
     tiers = _tiers(inferred=[_inferred(path, "tests/test_setup.py", "import-graph")])
@@ -1466,7 +1472,6 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
 
     from repowise.core.analysis.test_collection import (
         Checkout,
-        _checkout_tests,
         empty_result,
         select,
     )
@@ -1484,7 +1489,7 @@ def test_checkout_tcl_tests_are_detected_from_contents() -> None:
         read=texts.get,
         exists=lambda path: path in texts,
     )
-    tests, unreadable = _checkout_tests(checkout)
+    tests, unreadable = checkout.tests
     assert tests == ["generic/parser.test", "tests/test_py.py"]
     assert unreadable == ["tests/missing.test"]
 
@@ -1503,3 +1508,9 @@ def test_conftest_import_check_recognizes_indexed_tcl_tests() -> None:
     assert _add_import_check("tests/conftest.py", chosen, scope) == "tests/a.test"
     assert _add_import_check("tests/conftest.py", chosen, scope) is None
     assert chosen == {"tests/a.test": "conftest-import-check"}
+
+
+@pytest.mark.parametrize("path", ["src/Button.stories.tsx", "packages/ui/.storybook/preview.ts"])
+def test_storybook_material_does_not_force_a_full_run(path: str) -> None:
+    assert full_run_reason(path) is None
+    assert full_run_reason(path, extra=[path]) == "it matches tests.full_run_on"

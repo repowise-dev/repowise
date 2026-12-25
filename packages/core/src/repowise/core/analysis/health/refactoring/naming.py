@@ -48,9 +48,12 @@ def split_words(label: str | None) -> list[str]:
 
 
 def join_identifier(words: list[str], convention: str) -> str:
-    """*words* rendered in ``"snake_case"``, ``"camelCase"`` or ``"PascalCase"``."""
+    """*words* rendered in ``"snake_case"``, ``"camelCase"``, ``"PascalCase"``
+    or ``"UPPER-KEBAB"`` (a COBOL paragraph name)."""
     if not words:
         return ""
+    if convention == "UPPER-KEBAB":
+        return "-".join(w.upper() for w in words)
     if convention == "camelCase":
         head, *rest = words
         return head + "".join(w.capitalize() for w in rest)

@@ -116,7 +116,8 @@ async def test_an_id_that_only_live_greps_is_still_advertised(
     note = result.get("note") or ""
     hint = result.get("next_action_hint") or ""
     assert "ghost_helper" in note, note
-    assert "handler.py::ghost_helper" in hint, hint
+    # Advertised as the range of the cut that holds it.
+    assert hint.startswith("read handler.py:") and "withheld body" in hint, hint
 
 
 @pytest.mark.asyncio

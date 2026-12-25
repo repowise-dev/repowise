@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ...code_origin import CodeOrigin, code_origin
-from ...git_refs import remote_name
+from ...git_refs import project_name
 from ...ingestion.git_indexer.enrich import count_active_contributors
 from ...ingestion.git_indexer.function_blame import (
     BlameIndex,
@@ -123,9 +123,18 @@ log = structlog.get_logger(__name__)
 # copied libraries as vendored (#7180). Perf ids name the same causes, so
 # ``PERFORMANCE_MODEL_VERSION`` stays.
 #
+# v49 (0.65): code origin reads a copied library from its folder's README and
+# from notices checked against the repository's own, WSDL-generated Apex and
+# unminified bundles as generated, a build included for its Gradle plugins as
+# tooling, and shared JVM and Robot Framework test helpers as test.
+#
+# v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
+# at any depth, and a component's ``demo`` folder, as examples, and a Rust
+# ``*_tests.rs`` file as test.
+#
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 48
+HEALTH_ANALYZER_VERSION = 50
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:
@@ -1022,17 +1031,19 @@ class HealthAnalyzer:
 
     def _refactoring_centrality(self, suggestions: list[RefactoringSuggestion]) -> dict[str, float]:
         """File-dependency centrality (importer in-degree) for each file a
-        suggestion targets — the cheap, deterministic proxy ``rank`` blends
-        with impact + blast radius. Empty when the health pass ran without a
-        graph (the ranking then degrades to impact + blast only)."""
+        suggestion targets or lists in its blast radius — the cheap,
+        deterministic proxy ``rank`` blends with impact + blast radius, and sums
+        into ``callers``. Read from the graph for every one of them, so a pass
+        over a few files gives a plan the same numbers as a full one. Empty when
+        the health pass ran without a graph (the ranking then degrades to
+        impact + blast only)."""
         if self.graph is None:
             return {}
         out: dict[str, float] = {}
         for s in suggestions:
-            path = s.file_path
-            if path in out or path not in self.graph:
-                continue
-            out[path] = float(self._dependents(path))
+            for path in (s.file_path, *(s.blast_radius.get("files") or ())):
+                if path not in out and path in self.graph:
+                    out[path] = float(self._dependents(path))
         return out
 
     def _apply_cross_file_oracles(self, walked: list[tuple[Any, FileComplexity]]) -> None:
@@ -1141,13 +1152,9 @@ class HealthAnalyzer:
         return _cache_walk(self._walk_cache, key, run_walk_job(job))
 
     def _project(self) -> str | None:
-        """The repository's name, so its own release banner is never read as a
-        vendored library's. The ``origin`` remote names it even in a worktree;
-        the checkout folder is the fallback. One git call per pass, on first use.
-        """
+        """The repository's name (:func:`project_name`): one git call per pass, on first use."""
         if self._project_name is None and self.repo_root is not None:
-            root = str(self.repo_root)
-            self._project_name = remote_name(root) or Path(root).name
+            self._project_name = project_name(self.repo_root)
         return self._project_name
 
     def _origin(self, pf: Any, source: bytes | None = None) -> CodeOrigin:

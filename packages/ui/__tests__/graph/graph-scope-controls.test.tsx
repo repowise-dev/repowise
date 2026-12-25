@@ -163,8 +163,9 @@ describe("GraphNarrowingSelect", () => {
     expect(onChange).toHaveBeenCalledWith({ module: null, community: 2 });
   });
 
-  it("returns null when there are fewer than 2 modules and no communities and no active filters", () => {
-    const { container } = render(
+  it("stays in place, disabled, with one module and nothing else to narrow", () => {
+    // Vanishing when a one-module graph landed would move the map after it painted.
+    render(
       <GraphNarrowingSelect
         modules={[{ id: "single", fileCount: 10 }]}
         communities={[]}
@@ -173,7 +174,22 @@ describe("GraphNarrowingSelect", () => {
         onChange={vi.fn()}
       />,
     );
-    expect(container.firstChild).toBeNull();
+    expect((screen.getByRole("combobox") as HTMLSelectElement).disabled).toBe(true);
+  });
+
+  it("holds its place, disabled, while no modules have arrived yet", () => {
+    render(
+      <GraphNarrowingSelect
+        modules={[]}
+        communities={[]}
+        activeModule={null}
+        activeCommunity={null}
+        onChange={vi.fn()}
+      />,
+    );
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("");
   });
 
   it("still renders when activeCommunity is set even if modules < 2 and communities is empty", () => {

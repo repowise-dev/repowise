@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import structlog
-from sqlalchemy import delete, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.decisions.provenance import SOURCE_RANK, rank_for_source
@@ -18,6 +18,7 @@ from ..models import (
     DecisionRecord,
     _now_utc,
 )
+from ._shared import _batch_delete_in
 from .authority import accepted_predicate
 from .decision_evidence import _rederive_headline, list_decision_evidence
 
@@ -334,16 +335,11 @@ async def _delete_decisions(session: AsyncSession, ids: list[str]) -> None:
     Child rows are deleted explicitly rather than trusting the FK cascade,
     which on SQLite depends on the ``foreign_keys`` pragma.
     """
-    await session.execute(delete(DecisionEvidence).where(DecisionEvidence.decision_id.in_(ids)))
-    await session.execute(
-        delete(DecisionEdge).where(
-            or_(
-                DecisionEdge.src_decision_id.in_(ids),
-                DecisionEdge.dst_decision_id.in_(ids),
-            )
-        )
-    )
-    await session.execute(delete(DecisionNodeLink).where(DecisionNodeLink.decision_id.in_(ids)))
-    await session.execute(delete(DecisionRecord).where(DecisionRecord.id.in_(ids)))
-    await session.flush()
+    await _batch_delete_in(session, DecisionEvidence, DecisionEvidence.decision_id, ids)
+    # An edge goes when either end is deleted. Two passes keep one bound list
+    # per statement.
+    await _batch_delete_in(session, DecisionEdge, DecisionEdge.src_decision_id, ids)
+    await _batch_delete_in(session, DecisionEdge, DecisionEdge.dst_decision_id, ids)
+    await _batch_delete_in(session, DecisionNodeLink, DecisionNodeLink.decision_id, ids)
+    await _batch_delete_in(session, DecisionRecord, DecisionRecord.id, ids)
     note_deleted_decisions(session, ids)

@@ -36,6 +36,7 @@ from ._base import (
     consume_truncated_embed_count,
     cosine_similarity,
     embed_item,
+    embed_text_max_chars,
     reset_truncated_embed_count,
     truncated_embed_count,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "consume_truncated_embed_count",
     "cosine_similarity",
     "embed_item",
+    "embed_text_max_chars",
     "reset_truncated_embed_count",
     "truncated_embed_count",
 ]

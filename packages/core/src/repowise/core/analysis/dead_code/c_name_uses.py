@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from pathlib import PurePosixPath
 
 from ...ingestion.languages.registry import REGISTRY
@@ -221,7 +222,7 @@ def drop_preprocessed_named_elsewhere(
     findings: list[DeadCodeFindingData],
     source_map: Mapping[str, bytes],
     declarations: DeclarationSites,
-    unread_tokens: frozenset[str] = frozenset(),
+    unread_tokens: AbstractSet[str] = frozenset(),
 ) -> list[DeadCodeFindingData]:
     """Drop C/C++ symbol findings whose names are written outside a declaration.
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import click
 
 from repowise.cli.helpers import console, repo_index_session, resolve_command_target, run_async
-from repowise.cli.output import emit_json, format_option
+from repowise.cli.output import emit_json, emit_no_index, format_option
 
 
 async def _suspects(root: Path, symptom, since, until, limit: int) -> dict | None:
@@ -78,8 +78,7 @@ def suspects_command(
         _suspects(root, Symptom(text=symptom, files=files, trace=trace_text, at=until), since, until, limit)
     )
     if got is None:
-        console.print("No index found. Run `repowise init` first.")
-        raise SystemExit(1)
+        emit_no_index(fmt)
     if fmt == "json":
         emit_json(got)
         return

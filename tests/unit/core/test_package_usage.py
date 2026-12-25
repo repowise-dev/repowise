@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.components.resolve import repo_wide_when_flat
 from repowise.core.inventory.components import component_inventory
 from repowise.core.inventory.cyclonedx import cyclonedx_bom, purl
@@ -96,6 +98,64 @@ def test_a_maven_coordinate_answers_to_its_artifact_id():
     assert index.match("org.springframework.boot:spring-boot-starter-web")[0] == [web]
     assert index.match("spring-boot")[0] == []
     assert index.match("spring-boot-starter-web", "npm")[0] == []
+
+
+async def _add_aliases(db) -> None:
+    from repowise.core.persistence.models import ExternalSystem
+
+    db.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@^8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="pg", package="tokio-postgres",
+                       ecosystem="cargo", version="0.7", declared_in="api/Cargo.toml"),
+    ])  # fmt: skip
+    await db.commit()
+
+
+async def test_an_alias_answers_to_its_registry_package(session, tmp_path):  # noqa: F811
+    await _add_aliases(session)
+    pg, tokio_postgres, db = await package_usages(
+        session, REPO, tmp_path, [("pg", "npm"), ("tokio-postgres", "cargo"), ("db", "npm")]
+    )
+    assert [d["declared_in"] for d in pg["declared"]] == ["web/package.json"]
+    assert [d["declared_in"] for d in tokio_postgres["declared"]] == ["api/Cargo.toml"]
+    assert [d["declared_in"] for d in db["declared"]] == ["web/package.json"]
+
+
+async def test_an_alias_exports_its_registry_package_purl(session, tmp_path):  # noqa: F811
+    await _add_aliases(session)
+    bom = await cyclonedx_bom(session, REPO, tmp_path, "demo")
+    by_ref = {c["bom-ref"]: c for c in bom["components"]}
+    assert "npm:db" not in by_ref and "cargo:pg" not in by_ref
+    assert by_ref["npm:pg"]["purl"] == "pkg:npm/pg"
+    assert by_ref["cargo:tokio-postgres"]["purl"] == "pkg:cargo/tokio-postgres"
+
+
+async def test_an_alias_stays_off_the_component_its_manifest_key_names(session, tmp_path):  # noqa: F811
+    from repowise.core.persistence.models import ExternalSystem, GraphEdge, GraphNode
+
+    session.add_all([
+        ExternalSystem(id=10, repository_id=REPO, name="db", package="pg", ecosystem="npm",
+                       version="npm:pg@8.11.0", declared_in="web/package.json"),
+        ExternalSystem(id=11, repository_id=REPO, name="db", ecosystem="npm",
+                       version="1.0.0", declared_in="tools/package.json"),
+        GraphNode(repository_id=REPO, node_id="external:db", node_type="external",
+                  external_system_id=10),
+        GraphEdge(repository_id=REPO, source_node_id="src/app/util.py",
+                  target_node_id="external:db", imported_names_json="[]", edge_type="imports"),
+    ])  # fmt: skip
+    await session.commit()
+    bom = await cyclonedx_bom(session, REPO, tmp_path, "demo")
+    by_ref = {c["bom-ref"]: c for c in bom["components"]}
+    declared = {
+        ref: [p["value"] for p in c["properties"] if p["name"].startswith("repowise:declared")]
+        for ref, c in by_ref.items()
+    }
+    assert declared["npm:db"] == ["tools/package.json", "1.0.0"]
+    assert declared["npm:pg"] == ["web/package.json", "npm:pg@8.11.0"]
+    assert "evidence" not in by_ref["npm:db"]
+    (site,) = by_ref["npm:pg"]["evidence"]["occurrences"]
+    assert site["location"] == "src/app/util.py"
 
 
 async def test_component_inventory(session, tmp_path):  # noqa: F811
@@ -255,3 +315,28 @@ def test_an_unscoped_query_takes_only_curated_import_names():
     index = UsageIndex(nodes={"external:date_fns": None, "external:typing_extensions": None})
     assert index.match("date-fns")[1] == {}
     assert index.match("typing-extensions", "pypi")[1] == {"external:typing_extensions": "inferred"}
+
+
+@pytest.mark.parametrize(
+    ("language", "module", "line"),
+    [
+        ("java", "org.springframework.web.client.RestTemplate", 4),
+        ("java", "org.apache.logging.log4j.Logger", 5),  # imported by wildcard
+        ("java", "org.junit.Test", None),  # ``org`` alone names no package
+        ("python", "google.cloud.storage", 6),
+        ("rust", "serde::Serialize", 7),  # the first import of the crate
+    ],
+)
+def test_an_import_line_names_its_own_package(tmp_path, language, module, line):
+    from repowise.core.inventory.usage import FileFacts, _enrich
+
+    (tmp_path / "A").write_text(
+        "package app;\n\nimport org.apache.commons.text.StringSubstitutor;\n"
+        "import org.springframework.web.client.RestTemplate;\n"
+        "import org.apache.logging.log4j.*;\nfrom google import cloud\n"
+        "use serde::{Deserialize};\nuse serde::Serialize;\n",
+        encoding="utf-8",
+    )
+    facts = FileFacts(repo_root=tmp_path, language={"A": language})
+    site = {"path": "A", "modules": [{"name": module, "mapping": "declared"}], "mapping": "declared"}
+    assert _enrich(site, "some-artifact", facts).get("line") == line

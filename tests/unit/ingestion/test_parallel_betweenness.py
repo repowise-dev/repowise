@@ -6,6 +6,7 @@ The parallel path must reproduce ``nx.betweenness_centrality`` exactly
 
 from __future__ import annotations
 
+import random
 import threading
 
 import networkx as nx
@@ -96,19 +97,19 @@ class TestExactSymbolBetweenness:
         ordered.add_nodes_from(sorted(g))
         ordered.add_edges_from(g.edges())
         expected = nx.betweenness_centrality(ordered, k=500, normalized=True, seed=42)
-        real_sample = nx.betweenness_centrality
+        real_sample = random.Random.sample
         sampled_nodes = []
 
-        def recording_sample(graph, **kwargs):
-            sampled_nodes.append(list(graph))
-            assert kwargs["k"] == 500
-            assert kwargs["seed"] == 42
-            return real_sample(graph, **kwargs)
+        def recording_sample(rng, population, k, **kwargs):
+            sampled_nodes.append(list(population))
+            assert k == 500
+            assert rng.getstate() == random.Random(42).getstate()
+            return real_sample(rng, population, k, **kwargs)
 
         def unexpected_kernel(*args, **kwargs):
             pytest.fail("the full node count must still select the sampling branch")
 
-        monkeypatch.setattr(nx, "betweenness_centrality", recording_sample)
+        monkeypatch.setattr(random.Random, "sample", recording_sample)
         monkeypatch.setattr(bw, "betweenness_centrality_fast", unexpected_kernel)
         assert _symbol_builder(g).symbol_betweenness_centrality() == expected
         assert sampled_nodes == [sorted(g)]
@@ -143,7 +144,7 @@ class TestExactSymbolBetweenness:
 
 
 class TestSequentialFallback:
-    """Below the cost threshold the call must route to NetworkX directly."""
+    """Below the cost threshold the call must stay sequential."""
 
     def test_small_graph_equals_networkx(self):
         g = _random_digraph(60, 0.08, seed=1)

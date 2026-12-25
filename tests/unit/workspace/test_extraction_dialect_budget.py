@@ -13,22 +13,29 @@ process (the shape of an ungated dialect), and may cost at most 60% of it.
 The text is this repository's own source, given each dialect's extension, so
 a Java or Go dialect is timed on code-shaped text too.
 
-The ratio itself moves with the platform: the costliest gated dialect
-(``sql-strings``, which reads every string literal) measures about 0.27 on
-one machine and up to 0.48 on a CI runner, while a heavy dialect with its
-gate removed measures 1.8 to 3.0. The budget sits between the two bands, so
-a dropped gate still fails and a busy runner does not.
+Line tracing is off while timing. Coverage's C tracer slows Python lines and
+leaves a compiled regex alone, so it charges the dialect and not the
+reference: the costliest gated dialect (``sql-strings``, which reads every
+string literal) measures 0.50 to 0.54 of the reference traced and 0.32 to 0.37
+untraced, on two Linux cores, idle or with one busy process beside it. Every
+other gated dialect stays under 0.25 there.
+
+With their gates removed the dialects spread from almost nothing to above 4. The
+budget catches the heavy ones (the lightest it catches measure 0.6 to 0.8), so
+raising it lets dropped gates through. A dialect that is cheap without its
+gate passes either way.
 
 A shared runner can still stall one side for a whole measurement, so each
 side is warmed up first, garbage collection is held off while timing, and a
 dialect fails only when it is over budget in every one of a few independent
-measurements. A dropped gate is over budget in all of them.
+measurements.
 """
 
 from __future__ import annotations
 
 import gc
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -86,18 +93,23 @@ def _best_rounds(run, reference) -> tuple[float, float]:
     """The best round of *run* and of *reference*, warmed up and interleaved.
 
     Interleaved, so a stall on a busy worker hits both sides of one round.
-    Collection is held off so a pause lands on neither side.
+    Collection is held off so a pause lands on neither side, and so is a trace
+    function, which slows only Python lines. The warm-up stays traced, so
+    coverage still sees every line a dialect runs.
     """
     run()
     reference()
     spent = ref = float("inf")
     enabled = gc.isenabled()
+    tracer = sys.gettrace()
     gc.disable()
+    sys.settrace(None)
     try:
         for _ in range(_ROUNDS):
             ref = min(ref, _timed(reference))
             spent = min(spent, _timed(run))
     finally:
+        sys.settrace(tracer)
         if enabled:
             gc.enable()
     return spent, ref

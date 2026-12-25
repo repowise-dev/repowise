@@ -130,7 +130,6 @@ def fresh_test_map_cache():
     from repowise.server.routers.code_health.refactoring_routes import (
         clear_queue_target_cache,
     )
-    from repowise.server.routers.graph.full_graph import clear_flow_cache
     from repowise.server.services.areas import clear_area_cache
     from repowise.server.services.coupling import clear_coupling_cache
     from repowise.server.services.file_edges import clear_file_edge_cache
@@ -144,7 +143,6 @@ def fresh_test_map_cache():
     clear_queue_target_cache()
     clear_file_edge_cache()
     clear_projected_calls_cache()
-    clear_flow_cache()
     yield
     clear_test_map_cache()
     clear_area_cache()
@@ -153,7 +151,6 @@ def fresh_test_map_cache():
     clear_queue_target_cache()
     clear_file_edge_cache()
     clear_projected_calls_cache()
-    clear_flow_cache()
 
 
 @pytest.fixture

@@ -9,9 +9,10 @@ the running server version so OSS feedback is distinguishable from hosted, and
 triageable by version.
 
 This is an explicit, user-initiated action (they typed a message and clicked
-send), so it is not gated on the telemetry opt-out. Forwarding server-side
-(rather than a direct browser call) keeps the web app talking only to its local
-origin and sidesteps cross-origin restrictions on the hosted API.
+send), so it is not gated on the telemetry opt-out. ``REPOWISE_OFFLINE`` turns
+it off. Forwarding server-side (rather than a direct browser call) keeps the
+web app talking only to its local origin and sidesteps cross-origin
+restrictions on the hosted API.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from repowise.core.platform.offline import is_offline
 from repowise.server import __version__
 from repowise.server.deps import verify_api_key
 
@@ -50,6 +52,11 @@ class FeedbackResponse(BaseModel):
 @router.post("", response_model=FeedbackResponse)
 async def submit_feedback(body: FeedbackRequest) -> FeedbackResponse:
     """Relay one feedback message to the hosted backend, tagged as OSS."""
+    if is_offline():
+        raise HTTPException(
+            status_code=503,
+            detail="REPOWISE_OFFLINE is set, so feedback is not sent from this server.",
+        )
     category = body.category if body.category in _CATEGORIES else "other"
     payload = {
         "category": category,

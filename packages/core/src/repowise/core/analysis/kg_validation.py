@@ -14,9 +14,10 @@ from repowise.core.generation.tour import DEFAULT_MAX_STOPS
 # by construction; past it curation keeps the uncurated layers.
 _MAX_LAYERS = 15
 
-# Entry points surfaced in ``project.entry_points``; the full ranked list is
-# kept as ``entry_candidates``.
-_MAX_ENTRY_POINTS = 8
+# Entry points surfaced in ``project.entry_points``: up to the first, and one per
+# service up to the second. The whole list is the stored known entries.
+_FEWEST_ENTRY_POINTS = 8
+_MAX_ENTRY_POINTS = 15
 
 # Quality thresholds. The lower layer bound and coverage targets are *soft*
 # (warnings) because they depend on repo size/shape; the partition, hard count

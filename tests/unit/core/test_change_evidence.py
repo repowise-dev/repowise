@@ -232,7 +232,7 @@ def test_a_kept_checklist_reads_reaching_tests_under_the_current_rule():
     from repowise.core.changes.collect import evidence_summary
     from repowise.core.persistence.crud.changes import dump_evidence
 
-    kept = {"schema_version": 1, "generated_at": "2026-10-14T00:00:00+00:00", "items": [item]}
+    kept = {"schema_version": EVIDENCE_SCHEMA_VERSION, "generated_at": "2026-10-14T00:00:00+00:00", "items": [item]}
     row = SimpleNamespace(evidence_json=dump_evidence(kept))
     assert evidence_summary(row)["attention"] == 0
 

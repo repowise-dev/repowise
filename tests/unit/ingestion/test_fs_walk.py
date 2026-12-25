@@ -24,6 +24,8 @@ from repowise.core.fs_walk import (
     POLICY_BLOCKED_DIRS,
     PRUNED_DIRS,
     PRUNED_DIRS_DERIVED,
+    WalkSnapshot,
+    iter_files,
     iter_glob,
     walk_repo,
 )
@@ -226,6 +228,86 @@ class TestWalkRepo:
         _write(tmp_path, "other/theirs.txt")
         yielded_dirs = [d for d, _, _ in walk_repo(tmp_path)]
         assert tmp_path / "other" not in yielded_dirs
+
+
+class TestIterFiles:
+    def _seed(self, root: Path) -> None:
+        _write(root, "top.txt")
+        _write(root, "pkg/a.py")
+        _write(root, "pkg/sub/b.py")
+        (root / "empty_dir").mkdir()
+        (root / "pkg" / "empty_sub").mkdir()
+        _write(root, "node_modules/dep/index.js")
+        _write(root, "other/.git/HEAD")
+        _write(root, "other/theirs.txt")
+
+    def _rels(self, root: Path, paths) -> list[str]:
+        return sorted(p.relative_to(root).as_posix() for p in paths)
+
+    def test_module_level_excludes_directories(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        found = list(iter_files(tmp_path))
+        assert found
+        assert all(p.is_file() for p in found)
+        assert not any(p.name in {"empty_dir", "empty_sub", "pkg", "sub"} for p in found)
+
+    def test_module_level_prunes_like_walk_repo(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        expected = sorted(
+            (dirpath / name).relative_to(tmp_path).as_posix()
+            for dirpath, _dirs, names in walk_repo(tmp_path)
+            for name in names
+        )
+        assert self._rels(tmp_path, iter_files(tmp_path)) == expected
+        assert not any(r.startswith("node_modules/") for r in expected)
+        assert not any(r.startswith("other/") for r in expected)
+        assert "pkg/sub/b.py" in expected
+
+    def test_module_level_honors_custom_prune(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        rels = self._rels(tmp_path, iter_files(tmp_path, prune=lambda d: d.name == "sub"))
+        assert "pkg/a.py" in rels
+        assert "pkg/sub/b.py" not in rels
+
+    def test_module_level_can_keep_default_pruned_dirs(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        rels = self._rels(tmp_path, iter_files(tmp_path, prune_dirs=frozenset()))
+        assert "node_modules/dep/index.js" in rels
+
+    def test_snapshot_excludes_directories(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        snap = WalkSnapshot(tmp_path)
+        found = list(snap.iter_files(tmp_path))
+        assert found
+        assert all(p.is_file() for p in found)
+        assert self._rels(tmp_path, found) == self._rels(tmp_path, iter_files(tmp_path))
+
+    def test_snapshot_subtree_query(self, tmp_path: Path) -> None:
+        self._seed(tmp_path)
+        snap = WalkSnapshot(tmp_path)
+        assert self._rels(tmp_path, snap.iter_files(tmp_path / "pkg")) == [
+            "pkg/a.py",
+            "pkg/sub/b.py",
+        ]
+        assert self._rels(tmp_path, snap.iter_files(tmp_path / "pkg" / "sub")) == ["pkg/sub/b.py"]
+
+    def test_snapshot_subtree_does_not_match_name_prefix_siblings(self, tmp_path: Path) -> None:
+        _write(tmp_path, "pkg/a.py")
+        _write(tmp_path, "pkg2/c.py")
+        snap = WalkSnapshot(tmp_path)
+        assert self._rels(tmp_path, snap.iter_files(tmp_path / "pkg")) == ["pkg/a.py"]
+
+    def test_snapshot_root_outside_falls_back_to_live_walk(self, tmp_path: Path) -> None:
+        inside = tmp_path / "inside"
+        outside = tmp_path / "outside"
+        _write(inside, "x.py")
+        _write(outside, "y/z.py")
+        (outside / "empty").mkdir()
+        _write(outside, "node_modules/dep.js")
+        snap = WalkSnapshot(inside)
+        found = list(snap.iter_files(outside))
+        assert self._rels(outside, found) == ["y/z.py"]
+        assert all(p.is_file() for p in found)
 
 
 # ---------------------------------------------------------------------------

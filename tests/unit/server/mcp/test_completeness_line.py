@@ -59,7 +59,7 @@ def test_nothing_whole_says_nothing():
 def _projected(raw: dict):
     from repowise.server.mcp_server.tool_answer.projection import projected_answer
 
-    async def _fn(*, question, scope, repo, include):
+    async def _fn(*, question, scope, repo, include, identifiers=()):
         return raw
 
     return projected_answer(_fn)

@@ -28,8 +28,8 @@ bug-magnet files have no test named for them, while the graph finds the tests:
 ## Two graphs, two directions
 
 The **call graph** leads: seed a test file's symbols and walk `EXECUTION_EDGE_TYPES`
-(`ingestion/models.py`: `SYMBOL_USE_EDGE_TYPES` minus `references`, since a name in a
-dispatch table is a mention, not a transfer of control; dead code asks "is this used",
+(`ingestion/models.py`: `SYMBOL_USE_EDGE_TYPES` minus `references` and `starts_job`, since a name in a
+dispatch table is a mention and a queued job runs in a worker, neither a transfer of control; dead code asks "is this used",
 this asks "is this run"). The **import graph** is weaker: an import pulls in every
 symbol while the test may touch one. Measured against real per-test coverage on this
 repository, over the slice with complete attribution (37 test files, 159 provably
@@ -109,9 +109,11 @@ The reverse walks are written once and run over the stored graph or an in-memory
 
 ### Reach states
 
-`reach_states` types each file ([the six states](../layers/TEST_INTELLIGENCE.md#reach-states)).
-A file is `unreached` only when the call walk, the helper and barrel hop and the whole
-import closure all miss it. A test the change adds or edits that is named for the file or
+`reach_states` types each file ([the states](../layers/TEST_INTELLIGENCE.md#reach-states)).
+A file is `unreached` only when the call walk, the helper and barrel hop, the test names
+and the whole import closure all miss it. The closure alone makes it `cannot_tell`:
+importing a module runs its body, not its functions. In Java a class loads when it
+is used, so there the closure counts for nothing and the file is `unreached`. A test the change adds or edits that is named for the file or
 imports it counts as reaching it, as do the file's inline tests (Rust `#[cfg(test)]`, a
 Go `_test.go` beside it).
 
@@ -188,10 +190,12 @@ selects the tests whose fixtures use it, plus one import check.
 Each index keeps the few test functions nearest every function in the call graph, which
 refactoring plans quote as runnable selectors; they are inferred like the rest. A
 function with no resolved caller, or in a language whose tests cannot be told apart by
-name (Java's `@Test`, Rust's `#[test]`), is unknown, not untested. C++ `TEST(...)` /
+name (Rust's `#[test]`), is unknown, not untested. Java and C# tests are known by their
+marker (`@Test`, `[Fact]`), and a method declared without a body gets no test, since the
+test runs an implementation. C++ `TEST(...)` /
 `TEST_CASE(...)` bodies have no function of their own, so the test file is the selector, as
-for a JavaScript `it` callback. A C++ function only gets a positive answer: one no test
-reaches stays unknown, since C++ calls resolve less often than the tests run them.
+for a JavaScript `it` callback. A C++, Java or C# function only gets a positive answer: one
+no test reaches stays unknown, since those calls resolve less often than the tests run them.
 
 ## The `impacted_tests` payload
 
@@ -212,17 +216,17 @@ reaches stays unknown, since C++ calls resolve less often than the tests run the
     "untested_changes": [{"source_file": "...", "uncovered_lines": [...]}],
     "stale_test_candidates": [...],
     "covered": [...],
-    "no_coverage_data": [...]
+    "no_coverage_data_total": 3
   },
-  "summary": "23 test(s) to run for this change (9 of 412 test files); showing first 10; the rest can be skipped."
+  "summary": "23 test(s) to run for this change (9 of 412 test files); showing 10, edited and direct tests first; the rest can be skipped."
 }
 ```
 
 Statuses other than `selected` carry `run_all: true`: `run_all` (`reasons` says why;
 `tests_to_run` is what to run first), `no_index`, `unknown` (git or index read failed),
 `config_invalid` (`tests.*` does not parse), `timeout` (over 30 seconds;
-`repowise impacted-tests` gives the same answer), `busy` (a selection is still running),
-`no_source_line_changes`.
+`repowise impacted-tests` gives the same answer), `busy` (a selection is still running).
+A change that only deletes lines, or edits only docs, is `selected` like any other.
 
 ## Matching changed lines
 
@@ -243,6 +247,25 @@ Matching by file never selects fewer tests than matching by line. A changed file
 covering tests were matched by file is listed in `matched_by_file`, and the selection
 and the CLI name it. Function-scoped matching (a change wholly inside function bodies)
 and module-level matching (below) still need a map at the base or head.
+
+## Which files are tests
+
+Selection names a file as a test when its name says so (`test_a.py`, `a.spec.ts`,
+`CartTests.cs`). In a test tree the text decides for the rest
+(`analysis/test_case_text.py`): `test/app.js` with an `it('...')`, a Cargo integration test with a
+`#[test]` or `CartTester.cs` with a `[Fact]` is a test, and a file with no case is a helper,
+whose importers run instead. A test found by its text runs and is treated as a helper too,
+since other tests may build on it: when no test is known to use it, a change reaching it
+still runs everything. This covers Python (outside a pytest config, or with a name its
+`python_files` takes), JavaScript and TypeScript, Java and Kotlin, C# and F#, C++ and Rust.
+Go, Ruby, PHP and Perl runners go by the file name, and so does selection.
+
+A JavaScript or TypeScript file elsewhere is a test when a Vitest or Jest config above it
+collects it (`test.include`, `testMatch`, `testRegex`) and it declares a case, whatever its
+name (`stream.vitest.ts`): `core/js_test_roots.py`. A config that is computed, or narrows its
+tests with a setting that is not read (`dir`, `roots`, `projects` of Jest,
+`testPathIgnorePatterns`), changes nothing. The index applies the same rule, so such a file
+leaves the production health numbers, dead code and entry points.
 
 ## Module-level changes
 

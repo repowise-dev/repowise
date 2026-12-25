@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from repowise.core.ingestion.languages.js_config_values import (
     TEST_SETUP_KEYS,
+    plugin_path_arguments,
     strip_comments,
     value_spans,
 )
@@ -32,3 +33,8 @@ class TestStripComments:
         assert strip_comments(text) == b"const re = /it's/;\n\nexport default {}\n"
         assert value_spans(text, TEST_SETUP_KEYS) == []
         assert strip_comments(b"`a\nb` // c") == b"`a\nb` "
+
+
+def test_a_plugin_call_with_no_argument_names_no_path():
+    config = b'plugins: [firstPlugin(), secondPlugin( ), thirdPlugin("./src/i18n/request.ts")]'
+    assert plugin_path_arguments(config) == ["./src/i18n/request.ts"]

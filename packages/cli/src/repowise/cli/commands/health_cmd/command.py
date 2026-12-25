@@ -559,8 +559,9 @@ def _render_json(
     # Repository-wide, so a narrowed run leaves it out, as the table does.
     narrowed = bool(opts.file_filter or opts.module_filter)
     measured = None if narrowed else _load_measured_costs(repo_path)
-    finding_rows = [
-        {
+
+    def row(f: Any) -> dict[str, Any]:
+        return {
             "biomarker_type": f.biomarker_type,
             "severity": str(f.severity),
             "file_path": f.file_path,
@@ -570,9 +571,14 @@ def _render_json(
             "reason": f.reason,
             **({"withheld": True} if _withheld(f, excluded) else {}),
         }
-        for f in findings
-    ]
-    _cite_linked_issues(repo_path, finding_rows)
+
+    # Every finding the score counted, in two lists: the code-shape findings,
+    # and the history markers, read from git, which no edit clears. They still
+    # explain the score, as context beside the findings, never ranked among them.
+    ranked, history = split_by_origin(findings)
+    finding_rows = [row(f) for f in ranked]
+    history_rows = [row(f) for f in history]
+    _cite_linked_issues(repo_path, [*finding_rows, *history_rows])
     click.echo(
         json.dumps(
             {
@@ -594,6 +600,7 @@ def _render_json(
                 **({"measured_costs": measured} if measured else {}),
                 "metrics": [_json_metric(m, short_history) for m in metrics_sorted],
                 "findings": finding_rows,
+                "history_context": history_rows,
             },
             indent=2,
         )
@@ -619,12 +626,18 @@ def _render_md(report: Any, findings: list[Any]) -> None:
     click.echo("# Code Health Report\n")
     for k, v in report.kpis.items():
         click.echo(f"- **{k}**: {v}")
+    ranked, history = split_by_origin(findings)
     click.echo("\n## Findings\n")
-    for f in findings:
+    for f in ranked:
         click.echo(
             f"- [{f.severity}] `{f.file_path}` {f.function_name or ''} "
             f"- {f.reason} (impact -{f.health_impact:.2f})"
         )
+    if history:
+        # Read from git, not the code: context beside the findings, unranked.
+        click.echo("\n## History context\n")
+        for f in history:
+            click.echo(f"- `{f.file_path}` {f.function_name or ''} - {f.reason}")
 
 
 def _render_table(
@@ -661,7 +674,7 @@ def _render_table(
     _render_measured_costs(measured)
     listed, left_out = _ranked_rows(metrics_sorted, narrowed)
     _render_files_table(listed, _load_short_history(repo_path), left_out)
-    _render_findings_table(findings)
+    _render_findings_table(findings, narrowed=narrowed)
     # Last, so it is the line a reader leaves with. A view (ranked, or why not) means runs
     # are stored; only without one is the store asked.
     if not narrowed and measured is None:
@@ -788,18 +801,61 @@ def _is_advisory(finding: Any) -> bool:
     return getattr(finding, "dimension", None) == ADVISORY_DIMENSION
 
 
-def _render_findings_table(findings: list[Any]) -> None:
+def _render_findings_table(findings: list[Any], *, narrowed: bool = False) -> None:
     if not findings:
         return
     # The total get_overview prints. Advisory rows deduct nothing, so they are
     # listed after the counted ones and marked, never counted.
     counted = open_finding_count(findings)
     advisory = len(findings) - counted
+    # History markers are read from git: no edit clears one, so they are
+    # context beside the ranked list, never rows in it (MCP and the web hold
+    # them the same way, ``finding_registry.FILE_HOLDS["history"]``).
+    ranked, history = split_by_origin(findings)
+    notes = [f"+{advisory} advisory, not scored"] if advisory else []
+    if history:
+        notes.append(f"{len(history)} from git history, kept as context below")
     header = f"\n[bold]{counted}[/bold] open findings"
-    if advisory:
-        header += f" [dim](+{advisory} advisory, not scored)[/dim]"
+    if notes:
+        header += f" [dim]({'; '.join(notes)})[/dim]"
     console.print(header + ":")
-    listed = sorted(findings, key=_is_advisory)[:30]
+    listed = sorted(ranked, key=_is_advisory)[:30]
+    if listed:
+        _render_finding_rows(listed)
+    _render_history_context(history, narrowed=narrowed)
+
+
+#: History markers a narrowed run (``--file``/``--module``) lists by name.
+HISTORY_CONTEXT_ROWS = 15
+
+
+def _render_history_context(history: list[Any], *, narrowed: bool) -> None:
+    """The history markers as one context line: how many, on how many files,
+    of which kinds. A narrowed run, an inspection, also names the rows."""
+    if not history:
+        return
+    from repowise.core.analysis.health.biomarker_labels import biomarker_label
+
+    kinds = Counter(biomarker_label(f.biomarker_type) for f in history)
+    files = len({f.file_path for f in history})
+    by_kind = ", ".join(f"{label} {n}" for label, n in kinds.most_common(6))
+    console.print(
+        f"[dim]History context, not ranked: {len(history)} "
+        f"marker{'s' if len(history) != 1 else ''} on {files} "
+        f"file{'s' if files != 1 else ''} ({by_kind}). Read from git, they order "
+        "hotspots and Fix first; no edit clears one.[/dim]"
+    )
+    if narrowed:
+        from rich.markup import escape
+
+        for f in history[:HISTORY_CONTEXT_ROWS]:
+            where = f.file_path + (f" {f.function_name}" if f.function_name else "")
+            console.print(f"[dim]  {biomarker_label(f.biomarker_type)}: {escape(where)}[/dim]")
+        if len(history) > HISTORY_CONTEXT_ROWS:
+            console.print(f"[dim]  +{len(history) - HISTORY_CONTEXT_ROWS} more not named[/dim]")
+
+
+def _render_finding_rows(listed: list[Any]) -> None:
     f_table = Table()
     f_table.add_column("Severity", style="magenta")
     f_table.add_column("Marker", style="cyan")

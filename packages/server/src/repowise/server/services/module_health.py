@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis import module_health as _fold
 from repowise.core.analysis.health.aggregation import module_label
+from repowise.core.analysis.knowledge_map import SILO_OWNER_PCT
 from repowise.core.analysis.module_health import (
     ModuleAccumulator,
     detail_extras,
@@ -125,7 +126,7 @@ async def build_single_file_health(
     is_hotspot = bool(git_row.is_hotspot)
     primary_owner = git_row.primary_owner_name
     primary_owner_pct = git_row.primary_owner_commit_pct or 0.0
-    is_silo = primary_owner_pct > 0.8
+    is_silo = primary_owner_pct > SILO_OWNER_PCT
     doc_coverage_pct = (doc_covered / symbol_count * 100.0) if symbol_count else 0.0
 
     # Composite health score — use health_file_metrics score (0-10 -> 0-100)

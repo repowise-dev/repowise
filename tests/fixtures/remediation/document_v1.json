@@ -1,0 +1,789 @@
+{
+  "schema_version": 1,
+  "kind": "remediation",
+  "generated_at": "2026-12-16T00:00:00+00:00",
+  "generator": {
+    "name": "repowise",
+    "version": "0.65.0",
+    "stamp": "a41c0de"
+  },
+  "scope": {
+    "kind": "workspace",
+    "name": "example-estate"
+  },
+  "client": "Example client",
+  "notice": "This report is evidence about code and components, gathered from the index. It is not a score of people: owners are counted, never ranked or named.",
+  "repos": [
+    {
+      "alias": "lending",
+      "name": "lending",
+      "head_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "last_snapshot": null
+    },
+    {
+      "alias": "portal",
+      "name": "portal",
+      "head_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "last_snapshot": null
+    }
+  ],
+  "portfolio": [
+    {
+      "repo": "lending",
+      "nloc": 42000,
+      "files": 310,
+      "languages": [
+        "python"
+      ],
+      "health": {
+        "avg": 7.2,
+        "hotspot": 4.7,
+        "worst": 1.8
+      },
+      "at_risk_share": 0.21,
+      "critical_risks": {
+        "live_secrets": 1,
+        "reached_advisories": 0,
+        "at_risk_hotspots_fixed": 1
+      },
+      "test_reach": {
+        "pct": null,
+        "basis": "inferred",
+        "share": 0.58
+      },
+      "bus_factor_1_critical": 1,
+      "activity_90d": {
+        "commits": 120,
+        "authors": 6
+      },
+      "backlog": {
+        "units": 5,
+        "packages": 4,
+        "size_points": 8
+      },
+      "disposition": "invest",
+      "disposition_basis": "measured",
+      "coverage_caveat": null
+    },
+    {
+      "repo": "portal",
+      "nloc": 9000,
+      "files": 80,
+      "languages": [
+        "python"
+      ],
+      "health": {
+        "avg": 8.8,
+        "hotspot": null,
+        "worst": 6.1
+      },
+      "at_risk_share": 0.02,
+      "critical_risks": {
+        "live_secrets": 0,
+        "reached_advisories": 1,
+        "at_risk_hotspots_fixed": 0
+      },
+      "test_reach": {
+        "pct": 64.0,
+        "basis": "measured"
+      },
+      "bus_factor_1_critical": 0,
+      "activity_90d": {
+        "commits": 8,
+        "authors": 2
+      },
+      "backlog": {
+        "units": 1,
+        "packages": 1,
+        "size_points": 1
+      },
+      "disposition": "leave",
+      "disposition_basis": "measured",
+      "coverage_caveat": "No coverage report ingested"
+    }
+  ],
+  "units": [
+    {
+      "id": "ru_71eedb39ad74",
+      "repo": "lending",
+      "component": "payments",
+      "theme": "security",
+      "kind": "aws_access_key",
+      "rule": "aws_access_key",
+      "layer": "security",
+      "identity": "sec_9f1c2a",
+      "title": "AWS access key in config",
+      "locations": [
+        {
+          "path": "src/payments/config.py",
+          "symbol": null,
+          "line_start": 12,
+          "line_end": 12
+        }
+      ],
+      "facts": {
+        "language": "python",
+        "origin": "production",
+        "extra": {
+          "secrets": 1,
+          "in_history": true
+        }
+      },
+      "basis": "measured",
+      "confidence": "high",
+      "size": {
+        "driver": "secrets",
+        "value": 1,
+        "bucket": "S"
+      },
+      "effort": null,
+      "risk_if_not_done": [
+        "Live credential in the working tree and in git history"
+      ],
+      "tests": {
+        "reaching": [],
+        "basis": "none",
+        "missing": false,
+        "nearest_test_file": null
+      },
+      "plan": null,
+      "first_step": null,
+      "safe_to_delete": false,
+      "status": "open"
+    },
+    {
+      "id": "ru_270b836b8c6a",
+      "repo": "lending",
+      "component": "loans",
+      "theme": "complexity",
+      "kind": "finding",
+      "rule": "high_complexity",
+      "layer": "fix_first",
+      "identity": "src/loans/schedule.py::allocate::high_complexity",
+      "title": "Reduce complexity of allocate",
+      "locations": [
+        {
+          "path": "src/loans/schedule.py",
+          "symbol": "allocate",
+          "line_start": 40,
+          "line_end": 210
+        }
+      ],
+      "facts": {
+        "nloc": 160,
+        "lines_touched": 160,
+        "ccn": 48,
+        "callers": 7,
+        "fix_count_6m": 6,
+        "churn_90d": 14,
+        "hotspot": true,
+        "coverage": {
+          "pct": null,
+          "basis": "none"
+        },
+        "reaching_tests": 0,
+        "language": "python",
+        "origin": "production"
+      },
+      "basis": "measured",
+      "confidence": "high",
+      "size": {
+        "driver": "lines_touched",
+        "value": 160,
+        "bucket": "L"
+      },
+      "effort": null,
+      "risk_if_not_done": [
+        "File at health 3.1 (At risk): 16.9x the defect rate of files at 8.0 and above",
+        "6 bug-fix commits in 6 months",
+        "Hotspot"
+      ],
+      "tests": {
+        "reaching": [],
+        "basis": "none",
+        "missing": true,
+        "nearest_test_file": "tests/test_schedule.py"
+      },
+      "plan": null,
+      "first_step": "Extract the overpayment branch into its own function",
+      "safe_to_delete": false,
+      "status": "open"
+    },
+    {
+      "id": "ru_237005b4788c",
+      "repo": "lending",
+      "component": "loans",
+      "theme": "complexity",
+      "kind": "extract_method",
+      "rule": "extract_method",
+      "layer": "refactoring",
+      "identity": "extract_method:src/loans/schedule.py::late_fee",
+      "title": "Extract Method in late_fee",
+      "locations": [
+        {
+          "path": "src/loans/schedule.py",
+          "symbol": "late_fee",
+          "line_start": 220,
+          "line_end": 250
+        }
+      ],
+      "facts": {
+        "nloc": 30,
+        "lines_touched": 22,
+        "ccn": 9,
+        "callers": 2,
+        "hotspot": true,
+        "coverage": {
+          "pct": 72.0,
+          "basis": "measured"
+        },
+        "reaching_tests": 3,
+        "language": "python",
+        "origin": "production"
+      },
+      "basis": "inferred",
+      "confidence": "high",
+      "size": {
+        "driver": "lines_touched",
+        "value": 22,
+        "bucket": "S"
+      },
+      "effort": null,
+      "risk_if_not_done": [
+        "Hotspot"
+      ],
+      "tests": {
+        "reaching": [
+          "tests/test_schedule.py"
+        ],
+        "basis": "measured",
+        "missing": false,
+        "nearest_test_file": "tests/test_schedule.py"
+      },
+      "plan": {
+        "plan_id": "rp_51c0aa",
+        "type": "extract_method",
+        "applicability": "mechanical",
+        "steps": 3,
+        "command": "repowise health --plan rp_51c0aa"
+      },
+      "first_step": "Extract lines 228-249 into compute_grace_days",
+      "safe_to_delete": false,
+      "status": "open"
+    },
+    {
+      "id": "ru_3dcc6c3045fd",
+      "repo": "lending",
+      "component": "loans",
+      "theme": "tests",
+      "kind": "characterization",
+      "rule": "dep.tests_first",
+      "layer": "coverage",
+      "identity": "src/loans/schedule.py::allocate",
+      "title": "Characterization tests for allocate",
+      "locations": [
+        {
+          "path": "src/loans/schedule.py",
+          "symbol": "allocate",
+          "line_start": 40,
+          "line_end": 210
+        }
+      ],
+      "facts": {
+        "ccn": 48,
+        "coverage": {
+          "pct": null,
+          "basis": "none"
+        },
+        "language": "python",
+        "origin": "production",
+        "extra": {
+          "basis_paths": 20
+        }
+      },
+      "basis": "inferred",
+      "confidence": "high",
+      "size": {
+        "driver": "basis_paths",
+        "value": 20,
+        "bucket": "M"
+      },
+      "effort": null,
+      "risk_if_not_done": [
+        "No test reaches allocate (graph)"
+      ],
+      "tests": {
+        "reaching": [],
+        "basis": "none",
+        "missing": true,
+        "nearest_test_file": "tests/test_schedule.py"
+      },
+      "plan": null,
+      "first_step": null,
+      "safe_to_delete": false,
+      "status": "open"
+    },
+    {
+      "id": "ru_fef028722da4",
+      "repo": "lending",
+      "component": "loans",
+      "theme": "dead-code",
+      "kind": "unused_export",
+      "rule": "unused_export",
+      "layer": "dead_code",
+      "identity": "unused_export:old_rate:src/loans/rates.py",
+      "title": "Unused export old_rate",
+      "locations": [
+        {
+          "path": "src/loans/rates.py",
+          "symbol": "old_rate",
+          "line_start": 5,
+          "line_end": 31
+        }
+      ],
+      "facts": {
+        "nloc": 26,
+        "language": "python",
+        "origin": "production",
+        "extra": {
+          "lines_removed": 26
+        }
+      },
+      "basis": "inferred",
+      "confidence": "high",
+      "size": {
+        "driver": "lines_removed",
+        "value": 26,
+        "bucket": "S"
+      },
+      "effort": null,
+      "risk_if_not_done": [
+        "Unused code in a hotspot component"
+      ],
+      "tests": {
+        "reaching": [],
+        "basis": "none",
+        "missing": false,
+        "nearest_test_file": null
+      },
+      "plan": null,
+      "first_step": "Delete old_rate",
+      "safe_to_delete": true,
+      "status": "open"
+    },
+    {
+      "id": "ru_fbbfc6b269a3",
+      "repo": "portal",
+      "component": null,
+      "theme": "dependencies",
+      "kind": "upgrade",
+      "rule": "osv",
+      "layer": "advisories",
+      "identity": "requests@2.32.3",
+      "title": "Upgrade requests to 2.32.3",
+      "locations": [
+        {
+          "path": "requirements.txt",
+          "symbol": "requests",
+          "line_start": 3,
+          "line_end": 3
+        }
+      ],
+      "facts": {
+        "language": "python",
+        "origin": "production",
+        "extra": {
+          "semver_distance": "minor",
+          "call_sites": 4,
+          "advisories": [
+            "GHSA-9wx4-h78v-vm56"
+          ]
+        }
+      },
+      "basis": "measured",
+      "confidence": "high",
+      "size": {
+        "driver": "call_sites",
+        "value": 4,
+        "bucket": "S"
+      },
+      "effort": null,
+      "risk_if_not_done": [
+        "Advisory GHSA-9wx4-h78v-vm56, tier package_called"
+      ],
+      "tests": {
+        "reaching": [],
+        "basis": "none",
+        "missing": false,
+        "nearest_test_file": null
+      },
+      "plan": null,
+      "first_step": null,
+      "safe_to_delete": false,
+      "status": "open"
+    }
+  ],
+  "observations": {
+    "counts": {
+      "dead-code:unused_export:medium_tier": 4,
+      "security:concat_sql:below_precision_bar": 2
+    },
+    "items": []
+  },
+  "packages": [
+    {
+      "id": "wp-lending-payments-security",
+      "repo": "lending",
+      "component": "payments",
+      "theme": "security",
+      "title": "Remove live secrets in payments (lending)",
+      "scope": "1 unit in 1 file: an AWS access key in config.",
+      "units": [
+        "ru_71eedb39ad74"
+      ],
+      "files": [
+        {
+          "path": "src/payments/config.py",
+          "functions": [],
+          "lines_touched": 1
+        }
+      ],
+      "effort": {
+        "hours": null,
+        "breakdown": null,
+        "size_points": 1,
+        "buckets": {
+          "S": 1
+        }
+      },
+      "risk_if_not_done": [
+        "Live credential in the working tree and in git history"
+      ],
+      "depends_on": [],
+      "protecting_tests": {
+        "reaching": 0,
+        "top_files": [],
+        "missing": []
+      },
+      "agent_plans": {
+        "units": [],
+        "share": 0.0
+      },
+      "acceptance": [
+        "units resolved",
+        "no new secret in these files"
+      ],
+      "phase": 0,
+      "owner_team": null,
+      "reassess_after": null
+    },
+    {
+      "id": "wp-lending-loans-tests",
+      "repo": "lending",
+      "component": "loans",
+      "theme": "tests",
+      "title": "Add a test safety net in loans (lending)",
+      "scope": "1 unit in 1 file: characterization tests for allocate.",
+      "units": [
+        "ru_3dcc6c3045fd"
+      ],
+      "files": [
+        {
+          "path": "src/loans/schedule.py",
+          "functions": [
+            "allocate"
+          ],
+          "lines_touched": 0
+        }
+      ],
+      "effort": {
+        "hours": null,
+        "breakdown": null,
+        "size_points": 2,
+        "buckets": {
+          "M": 1
+        }
+      },
+      "risk_if_not_done": [
+        "No test reaches allocate (graph)"
+      ],
+      "depends_on": [
+        {
+          "package": "wp-lending-payments-security",
+          "rule": "dep.secrets_first"
+        }
+      ],
+      "protecting_tests": {
+        "reaching": 0,
+        "top_files": [],
+        "missing": [
+          "src/loans/schedule.py"
+        ]
+      },
+      "agent_plans": {
+        "units": [],
+        "share": 0.0
+      },
+      "acceptance": [
+        "units resolved",
+        "every target function reached by a test"
+      ],
+      "phase": 1,
+      "owner_team": null,
+      "reassess_after": null
+    },
+    {
+      "id": "wp-lending-loans-dead-code",
+      "repo": "lending",
+      "component": "loans",
+      "theme": "dead-code",
+      "title": "Remove dead code in loans (lending)",
+      "scope": "1 unit in 1 file: unused export old_rate.",
+      "units": [
+        "ru_fef028722da4"
+      ],
+      "files": [
+        {
+          "path": "src/loans/rates.py",
+          "functions": [
+            "old_rate"
+          ],
+          "lines_touched": 26
+        }
+      ],
+      "effort": {
+        "hours": null,
+        "breakdown": null,
+        "size_points": 1,
+        "buckets": {
+          "S": 1
+        }
+      },
+      "risk_if_not_done": [
+        "Unused code in a hotspot component"
+      ],
+      "depends_on": [
+        {
+          "package": "wp-lending-payments-security",
+          "rule": "dep.secrets_first"
+        }
+      ],
+      "protecting_tests": {
+        "reaching": 0,
+        "top_files": [],
+        "missing": []
+      },
+      "agent_plans": {
+        "units": [],
+        "share": 0.0
+      },
+      "acceptance": [
+        "units resolved"
+      ],
+      "phase": 1,
+      "owner_team": null,
+      "reassess_after": null
+    },
+    {
+      "id": "wp-lending-loans-complexity",
+      "repo": "lending",
+      "component": "loans",
+      "theme": "complexity",
+      "title": "Reduce complexity in loans (lending)",
+      "scope": "2 units in 1 file and 2 functions. Lead finding: allocate (CCN 48, 6 fixes in 6 months).",
+      "units": [
+        "ru_270b836b8c6a",
+        "ru_237005b4788c"
+      ],
+      "files": [
+        {
+          "path": "src/loans/schedule.py",
+          "functions": [
+            "allocate",
+            "late_fee"
+          ],
+          "lines_touched": 182
+        }
+      ],
+      "effort": {
+        "hours": null,
+        "breakdown": null,
+        "size_points": 4,
+        "buckets": {
+          "S": 1,
+          "L": 1
+        }
+      },
+      "risk_if_not_done": [
+        "File at health 3.1 (At risk): 16.9x the defect rate of files at 8.0 and above",
+        "6 bug-fix commits in 6 months",
+        "Hotspot"
+      ],
+      "depends_on": [
+        {
+          "package": "wp-lending-loans-tests",
+          "rule": "dep.tests_first"
+        },
+        {
+          "package": "wp-lending-loans-dead-code",
+          "rule": "dep.dead_first"
+        },
+        {
+          "package": "wp-lending-payments-security",
+          "rule": "dep.secrets_first"
+        }
+      ],
+      "protecting_tests": {
+        "reaching": 3,
+        "top_files": [
+          "tests/test_schedule.py"
+        ],
+        "missing": [
+          "src/loans/schedule.py"
+        ]
+      },
+      "agent_plans": {
+        "units": [
+          "ru_237005b4788c"
+        ],
+        "share": 0.25
+      },
+      "acceptance": [
+        "units resolved",
+        "no new complexity finding in these files",
+        "health of the files at 4.0 or above",
+        "every target function reached by a test"
+      ],
+      "phase": 2,
+      "owner_team": null,
+      "reassess_after": null
+    },
+    {
+      "id": "wp-portal-root-dependencies",
+      "repo": "portal",
+      "component": null,
+      "theme": "dependencies",
+      "title": "Upgrade vulnerable packages (portal)",
+      "scope": "1 unit: requests to 2.32.3, 4 call sites.",
+      "units": [
+        "ru_fbbfc6b269a3"
+      ],
+      "files": [
+        {
+          "path": "requirements.txt",
+          "functions": [],
+          "lines_touched": 1
+        }
+      ],
+      "effort": {
+        "hours": null,
+        "breakdown": null,
+        "size_points": 1,
+        "buckets": {
+          "S": 1
+        }
+      },
+      "risk_if_not_done": [
+        "Advisory GHSA-9wx4-h78v-vm56, tier package_called"
+      ],
+      "depends_on": [],
+      "protecting_tests": {
+        "reaching": 0,
+        "top_files": [],
+        "missing": []
+      },
+      "agent_plans": {
+        "units": [],
+        "share": 0.0
+      },
+      "acceptance": [
+        "units resolved",
+        "no reached advisory on this package"
+      ],
+      "phase": 0,
+      "owner_team": null,
+      "reassess_after": null
+    }
+  ],
+  "quick_wins": [
+    "ru_237005b4788c",
+    "ru_fef028722da4"
+  ],
+  "roadmap": [
+    {
+      "phase": 0,
+      "name": "Contain",
+      "packages": [
+        "wp-lending-payments-security",
+        "wp-portal-root-dependencies"
+      ],
+      "hours": null,
+      "size_points": 2
+    },
+    {
+      "phase": 1,
+      "name": "Quick wins and safety net",
+      "packages": [
+        "wp-lending-loans-tests",
+        "wp-lending-loans-dead-code"
+      ],
+      "hours": null,
+      "size_points": 3
+    },
+    {
+      "phase": 2,
+      "name": "Reduce risk where change happens",
+      "packages": [
+        "wp-lending-loans-complexity"
+      ],
+      "hours": null,
+      "size_points": 4
+    },
+    {
+      "phase": 3,
+      "name": "Structural and knowledge",
+      "packages": [],
+      "hours": null,
+      "size_points": 0
+    }
+  ],
+  "sizing": {
+    "sizer": "buckets",
+    "profile": {
+      "name": "buckets",
+      "calibration": "none",
+      "sha256": null
+    },
+    "values": {
+      "bucket_weights": {
+        "S": 1,
+        "M": 2,
+        "L": 3,
+        "XL": 5
+      },
+      "bucket_ceilings": {
+        "S": 40,
+        "M": 150,
+        "L": 400
+      }
+    }
+  },
+  "finding_precision": {
+    "version": "2026-12-16",
+    "rows": []
+  },
+  "coverage": {
+    "repos": {
+      "lending": {
+        "parse_errors": 0,
+        "languages_without_health": []
+      },
+      "portal": {
+        "parse_errors": 1,
+        "languages_without_health": []
+      }
+    }
+  },
+  "sections": [],
+  "delta": null
+}

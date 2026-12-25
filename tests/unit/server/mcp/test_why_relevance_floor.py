@@ -544,3 +544,12 @@ def test_tied_best_commits_are_both_served():
     _focus_archaeology(arch, "why is the test binary detected by name", "recall")
 
     assert [c["sha"] for c in arch["git_log"]] == ["aaaaaaa1", "bbbbbbb2"]
+
+
+def test_topic_names_subject_reads_title_and_tags_as_plain_values():
+    from repowise.server.mcp_server._why_relevance import topic_names_subject
+
+    assert topic_names_subject("Store state in SQLite", [], ["sqlite"])
+    assert topic_names_subject("Persistence layer", ["SQLite"], ["sqlite"])
+    assert not topic_names_subject("Dead code rules", ["lint"], ["sqlite"])
+    assert topic_names_subject("Anything", [], [])

@@ -39,6 +39,7 @@ _CACHE_VERSION = 2
 #: relative to ``repowise/core``.
 WALK_INPUTS: tuple[str, ...] = (
     "analysis/health/complexity/*.py",
+    "analysis/health/duplication/limits.py",
     "analysis/health/duplication/tokenizer.py",
     "analysis/symbol_body.py",
     "analysis/health/dataflow/**/*.py",
@@ -47,7 +48,9 @@ WALK_INPUTS: tuple[str, ...] = (
     "analysis/health/perf/io_boundaries.py",
     "analysis/health/perf/loop_facts.py",
     "analysis/health/perf/loop_lexicon.py",
+    "analysis/health/perf/reduction_idioms.py",
     "analysis/health/perf/table_scale.py",
+    "analysis/health/perf/unbounded_reduction.py",
     "analysis/health/asserts/lexicon.py",
     "analysis/health/mocks/lexicon.py",
     "analysis/health/apex_markers.py",
@@ -60,6 +63,7 @@ WALK_INPUTS: tuple[str, ...] = (
     "ingestion/cpp_macro_facts.py",
     "ingestion/sql_parse.py",
     "ingestion/external_systems/io_kind.py",
+    "rust_test_code.py",
     *PARSE_INPUTS,
 )
 

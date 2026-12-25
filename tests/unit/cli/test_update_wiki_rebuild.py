@@ -27,7 +27,10 @@ from .test_update_reconciles_stale_pages import CURRENT_GIT_HISTORY, _db_url, _r
 
 UP_TO_DATE = "Already up to date"
 GONE_MODULE = "module_page:old/grouping"
-PRIOR_STORE_VERSION = STORE_FORMAT_VERSION - 1
+#: Below the rebuild every store owes.
+PRIOR_STORE_VERSION = 2
+#: Below only the rebuild that repositories sharing a database owe.
+BEFORE_OWN_PAGES = 3
 
 
 async def _seed(repo: Path, *, model_written: bool) -> None:
@@ -153,6 +156,59 @@ def test_template_wiki_rebuilds_once_and_retires_what_it_no_longer_makes(
     assert state[WIKI_REBUILT_VERSION_KEY] == STORE_FORMAT_VERSION
     assert mock_model.call_count == 0
     assert UP_TO_DATE in _update(repo)
+
+
+async def _add_repository(repo: Path) -> None:
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        upsert_repository,
+    )
+
+    engine = create_engine(_db_url(repo))
+    async with get_session(create_session_factory(engine)) as session:
+        await upsert_repository(session, name="other", local_path=str(repo.parent / "other"))
+    await engine.dispose()
+
+
+def _set_store_version(repo: Path, version: int) -> None:
+    path = repo / ".repowise" / "state.json"
+    path.write_text(json.dumps({**_state(repo), "store_format_version": version}), encoding="utf-8")
+
+
+def test_a_wiki_in_a_shared_database_rebuilds_once_for_its_own_pages(
+    tmp_path: Path, mock_model: MockProvider
+) -> None:
+    repo = _build(tmp_path, "deterministic")
+    asyncio.run(_add_repository(repo))
+    _set_store_version(repo, BEFORE_OWN_PAGES)
+
+    out = _update(repo)
+
+    assert "Upgrading the wiki" in out
+    pages = asyncio.run(_live_pages(repo))
+    assert pages["file_page:foo.py"][0] != "Written by the previous release."
+    assert _state(repo)["store_format_version"] == STORE_FORMAT_VERSION
+    assert mock_model.call_count == 0
+    assert UP_TO_DATE in _update(repo)
+
+
+def test_a_wiki_with_its_own_database_does_no_work_for_the_shared_step(
+    tmp_path: Path, mock_model: MockProvider
+) -> None:
+    from repowise.cli.upgrade import assess_store
+
+    repo = _build(tmp_path, "deterministic")
+    _set_store_version(repo, BEFORE_OWN_PAGES)
+    assert not assess_store(repo).rebuilds_wiki
+
+    out = _update(repo)
+
+    assert "Upgrading the wiki" not in out
+    assert UP_TO_DATE in out
+    pages = asyncio.run(_live_pages(repo))
+    assert pages["file_page:foo.py"][0] == "Written by the previous release."
 
 
 def test_model_wiki_over_the_gate_without_a_terminal_keeps_its_pages(

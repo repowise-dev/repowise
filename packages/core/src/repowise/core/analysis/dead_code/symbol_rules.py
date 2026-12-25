@@ -35,6 +35,13 @@ _LANGUAGE_NON_IMPORTABLE: dict[str, frozenset[str]] = {
     "scala": frozenset({"interface"}),
 }
 
+# Member kinds judged where a use can be proven absent without an importer.
+# Apex has no method reflection, so a method no live file or metadata names is
+# unreached (see ``apex_reachability``).
+_LANGUAGE_JUDGED_MEMBERS: dict[str, frozenset[str]] = {
+    "apex": frozenset({"method"}),
+}
+
 
 # Kinds allowed as top-level imports in TS/JS (top-level `export const` literals/objects)
 _TS_JS_IMPORTABLE_KINDS: frozenset[str] = frozenset({"constant", "variable"})
@@ -66,7 +73,7 @@ def _non_importable_kinds(language: str) -> frozenset[str]:
     if extra is None:
         if language in ("typescript", "javascript", "arkts"):
             return _UNIVERSAL_NON_IMPORTABLE - _TS_JS_IMPORTABLE_KINDS
-        return _UNIVERSAL_NON_IMPORTABLE
+        return _UNIVERSAL_NON_IMPORTABLE - _LANGUAGE_JUDGED_MEMBERS.get(language, frozenset())
     return _UNIVERSAL_NON_IMPORTABLE | extra
 
 

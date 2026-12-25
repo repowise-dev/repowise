@@ -27,6 +27,7 @@ from typing import Any
 from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._page_paths import FILE_ROW_TYPES, file_path_of
 from repowise.server.mcp_server._query_shape import path_tokens
 
@@ -81,7 +82,13 @@ def is_demoted_row(
     )
 
 
-async def file_origins(session: Any, repo_id: str, paths: Iterable[str | None]) -> dict[str, str]:
+async def file_origins(
+    session: Any,
+    repo_id: str,
+    paths: Iterable[str | None],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
+) -> dict[str, str]:
     """Stored ``code_origin`` of *paths* (``path_origin`` fallback).
 
     Page targets that are not files (``a.py::Sym`` spotlights, empty) are
@@ -94,7 +101,9 @@ async def file_origins(session: Any, repo_id: str, paths: Iterable[str | None]) 
     if not wanted:
         return {}
     try:
-        return await load_origins(session, repo_id, wanted)
+        if test_flags is None:
+            test_flags = await file_test_flags(session, repo_id, wanted)
+        return await load_origins(session, repo_id, wanted, test_flags=test_flags)
     except Exception:
         return {}
 

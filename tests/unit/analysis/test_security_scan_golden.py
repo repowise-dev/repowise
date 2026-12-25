@@ -226,6 +226,22 @@ CASES: dict[str, tuple[str, str, list]] = {
         [_sym("authToken", 1)],
     ),
     "vendored_js": ("vendor/lib.min.js", f'eval(x);var k="{_GOOGLE}";\n', []),
+    "vendored_secret_js": (
+        "web/lib.min.js",
+        f'var api_key="q8Rk2mWx9pL4vN7b";var k="{_AWS}";\n',
+        [],
+    ),
+    "generated_secret_ts": (
+        "web/__generated__/client.ts",
+        'export const API_KEY = "q8Rk2mWx9pL4vN7b";\n',
+        [],
+    ),
+    "data_file_secret_csv": (
+        "seed/rows.csv",
+        f'1,api_key = "q8Rk2mWx9pL4vN7b",{_STRIPE}\n',
+        [],
+    ),
+    "provider_key_test_ts": ("web/billing.test.ts", f'const k = "{_AWS}";\n', []),
     "tooling_script": ("scripts/release.py", f'os.system(cmd)\nKEY = "{_AWS}"\n', []),
     "test_path_sink": ("tests/test_app.py", "os.system(cmd)\nx = eval(y)\n", []),
     # -- dialects ------------------------------------------------------------

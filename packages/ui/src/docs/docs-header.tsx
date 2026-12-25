@@ -27,14 +27,16 @@ const ICONS = {
  *
  * The row sits beside the pages tree rather than above it, so the tree keeps
  * the full height of the window and this bar spans only the surface it acts
- * on. The "Documentation" heading it used to show is kept for document
- * structure but no longer rendered: the route is /docs, the tab strip says
- * Explorer, and on the reader the page's own title is the h1 directly beneath.
+ * on. It is a region named "Documentation". The page's one h1 is the open
+ * page's own title when the host says one is showing (`pageTitled`), and
+ * otherwise an unseen "Documentation" heading here, so every docs view has
+ * exactly one.
  */
 export function DocsHeader({
   tabs,
   LinkComponent,
   leading,
+  pageTitled = false,
   children,
 }: {
   tabs: DocsHeaderTab[];
@@ -42,14 +44,19 @@ export function DocsHeader({
   /** In-flow control before the view switch, e.g. the pages-tree toggle.
    *  In the row rather than positioned over it, so the two never overlap. */
   leading?: React.ReactNode;
+  /** The view below shows a page with its own h1, so this bar adds none. */
+  pageTitled?: boolean;
   children?: React.ReactNode;
 }) {
   const Link = LinkComponent;
   return (
     // Wraps rather than squeezes: on a narrow screen the actions take a second
     // line, so the view switch keeps its labels and no action is cut off.
-    <div className="shrink-0 flex min-h-12 flex-wrap items-center gap-2 border-b border-[var(--color-border-default)] px-3 py-2 sm:gap-3 sm:px-6">
-      <h1 className="sr-only">Documentation</h1>
+    <section
+      aria-label="Documentation"
+      className="shrink-0 flex min-h-12 flex-wrap items-center gap-2 border-b border-[var(--color-border-default)] px-3 py-2 sm:gap-3 sm:px-6"
+    >
+      {!pageTitled && <h1 className="sr-only">Documentation</h1>}
 
       {leading}
 
@@ -90,6 +97,6 @@ export function DocsHeader({
       <div className="ml-auto flex min-w-0 items-center gap-2 overflow-x-auto">
         {children}
       </div>
-    </div>
+    </section>
   );
 }

@@ -3,7 +3,7 @@
 This page shows how to read the 1 to 10 score Repowise gives every source file and
 the Fix first list of what to change. The layer reads the parse tree, the dependency
 graph and git history, needs no LLM key or network, and runs inside `repowise init` and
-`repowise update`, budgeted (and tested) at under 30 seconds for 3,000 files. It finds
+`repowise update`. It finds
 code shapes and change patterns that go with bugs, slow code and hard-to-change code. It
 does not run your code or prove a bug exists, so a low score means "look here first",
 not "this is broken".
@@ -72,8 +72,9 @@ critical, and several findings on one function count mostly once
 
 Bands are absolute, so a 6.2 means the same everywhere. On the 2,770-file benchmark
 corpus, files under 4.0 carry 16.9 times the per-file defect rate of files at 8.0 and
-above. Repository KPIs are average health, hotspot health (hotspot files only; both
-weighted by code lines) and the worst performer. A file in an unsupported language is
+above. Repository KPIs are average health, hotspot health (the hotspots the hotspot
+list shows, so no tests, vendored or generated files; both weighted by code lines) and
+the worst performer (the lowest-scoring production file). A file in an unsupported language is
 not analysed, never scored as a 10.
 
 | Control | Values | Effect |
@@ -94,16 +95,20 @@ gain, the effort and the tests to run.
 
 | Rule | What it means |
 |---|---|
-| Left out, counted by reason | Tests (Rust inline `#[test]` and `#[cfg(test)]` functions too), tooling, generated and vendored code, docs and examples; history-only files; gains under half a point or with no concrete first edit; kinds reviewers rejected; code a sure dead-code finding covers |
-| Also left out | Dormant functions (switched off by a constant flag); print and prompt flows; functions under CCN 80 and 200 lines in a quiet file with no bug fixes, which stay in the refactoring list ([every reason](../architecture/code-health.md#63-fix-first-ranking-fix_first-worthpy)) |
-| Ranking | Value first (how far past size and complexity bars), then tier; a frequently changed function beats an equally complex quiet one and says how many commits changed it |
-| Performance ranking | By what runs it: a request or message handler, then a scheduled job, then code with no role evidence |
+| Left out | Tests, tooling, generated and vendored code, docs and examples, findings from git history alone, and gains under half a point |
+| Also left out | Code switched off by a constant flag, code that only prints or prompts, dead code, and complex functions in quiet files with no bug fixes ([every reason](../architecture/code-health.md#63-fix-first-ranking-fix_first-worthpy)) |
+| Ranking | The largest and most complex functions come first, and a function that changes often beats a quiet one |
+| Performance ranking | Code run by a request or message handler comes first, then a scheduled job, then the rest |
 | Variety | No kind takes more than 3 of the first 5 places while another has work worth doing |
-| Tiers | `now` (worth doing, safe to start), `next` (needs judgment), `later` (can wait, reason shown). A measured hotspot with no next step is labelled `investigate` (read the function first) and is never due |
-| First step | A stored Extract Method plan that shrinks the function leads, showing the helper header and replacing call. Otherwise "Break up" with the function's shape and what splitting buys ([how](../architecture/code-health.md#fix-first-steps)) |
-| Shown | A `now` or `next` item shows its first step and check command on the card and over MCP |
-| Verify | When no test reaches the code, add a characterization test first |
-| Counts | Counted the same everywhere (open, in scope, eligible, due, shown, each exclusion by reason), so the dashboard, `get_health` and `repowise health --format json` (`queue_counts`) agree |
+| Tiers | `now` is worth doing and safe to start, `next` needs judgment, `later` can wait, and `investigate` is a measured hotspot to read first |
+| Queue and backlog | The queue is the `now` and `next` items. The rest is the backlog, shown apart: `get_health(include=["backlog"])` lists it |
+| First step | A ready Extract Method plan leads when it shrinks the function, else "Break up" with what splitting buys ([how](../architecture/code-health.md#fix-first-steps)) |
+| Effort | `S` is up to 40 lines touched, `M` up to 150, `L` up to 400 and `XL` beyond, or `not sized` when no stored measure bounds the fix |
+| Verify | When no test is found for the code, the first step is to check whether one runs it, and to add a characterization test if none does |
+| Counts | The dashboard, `get_health` and `repowise health --format json` (`queue_counts`) show the same counts, with each exclusion by reason |
+
+Do next, `repowise next`, `get_overview` and the generated agent files read the
+queue only.
 
 #### Do next
 
@@ -138,7 +143,9 @@ Findings are the observations behind the score: the dashboard Findings tab lists
 dimension and severity, and `get_health(targets=[...])` per file. Each has a stable id
 that survives edits above it. Mark one `acknowledged`, `false_positive` or `resolved` in
 the dashboard, over REST or with the opt-in `set_finding_status` MCP tool; triage
-survives re-indexing, and a re-detected `resolved` finding reopens.
+survives re-indexing, and a re-detected `resolved` finding reopens. When a file leaves the
+index (a branch switch, a revert, an exclude), its triaged findings and its coverage are
+hidden, and they are back when the file is. They also follow a rename.
 
 ### Detector families
 
@@ -158,7 +165,7 @@ every id with its threshold and weight is in
 | Test quality | 4 | 0.5 | Oversized or duplicated assertion blocks; two advisory markers |
 | SQL | 4 | none | Complex SQL, `SELECT *`, `UPDATE`/`DELETE` with no `WHERE`, cartesian joins |
 | Apex | 4 | none | SOQL injection, a class with queries and no sharing keyword, hardcoded record Ids, `SeeAllData=true` tests; all advisory |
-| COBOL | 1 | none | `ALTER`, `GO TO ... DEPENDING ON`, and `GO TO` out of a paragraph's `PERFORM THRU` range; advisory |
+| COBOL | 1 | none | `ALTER`, `GO TO ... DEPENDING ON`, and `GO TO` out of a performed paragraph's `PERFORM THRU` range; advisory |
 | Performance | 21 | none | See [PERFORMANCE.md](PERFORMANCE.md) |
 
 - Caps are code-health caps; SQL deducts only in maintainability (2.0) and performance
@@ -171,7 +178,9 @@ every id with its threshold and weight is in
   [`assertions:` block](../reference/CONFIG.md#the-assertions-block).
 - History amplifies code risk: alone it costs a file at most 1.0 point, so a simple file
   that changes often reads as busy, not broken, and never drops below 9.0 from history
-  alone. On a small team, `knowledge_loss` and `ownership_risk` stay low off a hotspot,
+  alone. History markers still count in the score, but no surface ranks them as findings:
+  they are context (a watch item in the file view, `history_context` in
+  `repowise health --format json`, held from `get_health` lists), since no edit clears one. On a small team, `knowledge_loss` and `ownership_risk` stay low off a hotspot,
   and the `small-team` profile lowers them further.
 - Per-language coverage: [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#code-health-coverage).
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from repowise.core.analysis.health.grading import format_score
 from repowise.core.report.model import (
     Section,
     WorkspaceReportContext,
@@ -73,9 +74,9 @@ def _health(ctx: WorkspaceReportContext) -> dict[str, Any]:
     rows.sort(key=lambda r: (r["average_health"], r["repo"]))
     lines = []
     for r in rows:
-        line = f"{r['repo']}: {r['average_health']:g} average file health"
+        line = f"{r['repo']}: {format_score(r['average_health'])} average file health"
         if r["hotspot_health"] is not None:
-            line += f", {r['hotspot_health']:g} over its churn hotspots"
+            line += f", {format_score(r['hotspot_health'])} over its churn hotspots"
         line += f" (snapshot {(r['taken_at'] or 'undated')[:10]}"
         stale = r["store_commit"] and r["index_commit"] and r["store_commit"] != r["index_commit"]
         line += f"; stored at {r['store_commit'][:12]}, index now at {r['index_commit'][:12]})" if stale else ")"
@@ -94,8 +95,8 @@ def _health(ctx: WorkspaceReportContext) -> dict[str, Any]:
         low, high = rows[0], rows[-1]
         reason = (
             f"{len(rows)} of {len(ctx.repos)} repo(s) carry a health snapshot; average file "
-            f"health runs from {low['average_health']:g} ({low['repo']}) to "
-            f"{high['average_health']:g} ({high['repo']}) out of 10"
+            f"health runs from {format_score(low['average_health'])} ({low['repo']}) to "
+            f"{format_score(high['average_health'])} ({high['repo']}) out of 10"
         )
     else:
         reason = f"none of {len(ctx.repos)} repo(s) carries a stored health snapshot"

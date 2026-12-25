@@ -1,0 +1,113 @@
+# The repositories the graph accuracy gate grades, each at a pinned commit.
+# Every language with an answer key has at least one. A new or moved pin needs a
+# new answer key and a new baseline (README.md).
+
+[jq]
+language = "c"
+url = "https://github.com/jqlang/jq"
+commit = "466ff6070f21ed05786e4e31d0a708a61a3ab2e6"
+
+[jsoncpp]
+language = "cpp"
+url = "https://github.com/open-source-parsers/jsoncpp"
+commit = "89e2973c754a9c02a49974d839779b151e95afd6"
+
+[leveldb]
+language = "cpp"
+url = "https://github.com/google/leveldb"
+commit = "a53934a3ae1244679f812d998a4f16f2c7f309a6"
+
+[eShopOnWeb]
+language = "csharp"
+url = "https://github.com/dotnet-architecture/eShopOnWeb"
+commit = "4da8212117e87d808d4bbc7da6286fd2147ce606"
+
+[FluentValidation]
+language = "csharp"
+url = "https://github.com/FluentValidation/FluentValidation"
+commit = "b960f42b6065d1aeecddb0c747e532b1842a96ef"
+
+[Stateless]
+language = "csharp"
+url = "https://github.com/dotnet-state-machine/stateless"
+commit = "56bc787b89bcba368abfc0ea377ad20fad66b233"
+
+[dart_style]
+language = "dart"
+url = "https://github.com/dart-lang/dart_style"
+commit = "66132b7b68f104946ae760c71d4adcfe7bd439d1"
+
+[gitleaks]
+language = "go"
+url = "https://github.com/gitleaks/gitleaks"
+commit = "8ad8470035d31a209322c580153b45c18e21b980"
+
+[goldmark]
+language = "go"
+url = "https://github.com/yuin/goldmark"
+commit = "a8d4ee5a0bd7d5493fdd1e339b4e75df92f8684c"
+
+[gson]
+language = "java"
+url = "https://github.com/google/gson"
+commit = "3ff35d6269894901ab8006258395aafc4b9765cd"
+
+[javapoet]
+language = "java"
+url = "https://github.com/square/javapoet"
+commit = "714e05ca60179285746604452324262b126dcb2d"
+
+[ktor-samples]
+language = "kotlin"
+url = "https://github.com/ktorio/ktor-samples"
+commit = "1c9df7cf102d638eadaf545fcce4c0ec5ccad334"
+
+[nowinandroid]
+language = "kotlin"
+url = "https://github.com/android/nowinandroid"
+commit = "a49ed253d75e61a2b6ab80a8da677b57437b08eb"
+
+[BookStack]
+language = "php"
+url = "https://github.com/BookStackApp/BookStack"
+commit = "173fd868bc41f676d291984c444b8acca4537c36"
+
+[click]
+language = "python"
+url = "https://github.com/pallets/click"
+commit = "8b19813f2bfca99f1018a587a8cf54fc959f2e5d"
+
+[httpx]
+language = "python"
+url = "https://github.com/encode/httpx"
+commit = "26d48e0634e6ee9cdc0533996db289ce4b430177"
+
+[werkzeug]
+language = "python"
+url = "https://github.com/pallets/werkzeug"
+commit = "6389612fd1ee1bd93579eed5026e8fd471d04abd"
+
+[fd]
+language = "rust"
+url = "https://github.com/sharkdp/fd"
+commit = "4f81778774463bf414a184cbe6d5219ad2229646"
+
+[ripgrep]
+language = "rust"
+url = "https://github.com/BurntSushi/ripgrep"
+commit = "e89fff89ac9af12e8d4ce9d5fd07beb408ca730f"
+
+[ghostfolio]
+language = "typescript"
+url = "https://github.com/ghostfolio/ghostfolio"
+commit = "f954fabc8d85db40106a23ed470c1c36c105ca11"
+
+[hono]
+language = "typescript"
+url = "https://github.com/honojs/hono"
+commit = "97c6fe1f12298c715eb7b2da65b4b6e0d81682bb"
+
+[typedoc]
+language = "typescript"
+url = "https://github.com/TypeStrong/typedoc"
+commit = "6d8c856bbb46b089371952981f113c3e318818fd"

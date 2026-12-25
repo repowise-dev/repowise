@@ -219,6 +219,7 @@ def test_the_consent_names_every_surface_a_yes_turns_on(monkeypatch, tmp_path: P
 
     _patch_distill_offer(monkeypatch)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("repowise.cli._stdio._windows_console", lambda stream: True)
     monkeypatch.setattr("click.confirm", lambda *a, **k: False)
 
     console = _silent_console()

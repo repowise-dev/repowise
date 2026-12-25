@@ -343,6 +343,29 @@ def test_a_shared_commit_is_credited_to_one_ref(repo):
     assert result["stacked"] == frozenset({"shared.py"})
 
 
+def test_unicode_filename_matches_in_files_by_ref_and_scan_branches(tmp_path):
+    path = tmp_path / "unicode_overlap"
+    path.mkdir()
+    _run(path, "init", "-b", "main")
+    _run(path, "config", "core.quotePath", "true")
+    _run(path, "commit", "--allow-empty", "-m", "base", when="2026-01-01T00:00:00+00:00")
+
+    _run(path, "checkout", "-b", "rival")
+    _run(path, "commit", "--allow-empty", "-m", "empty", when="2026-01-02T00:00:00+00:00")
+    _commit(path, "rival unicode", {"caf\u00e9.py": "rival\n", "other file.py": "1\n"}, "2026-01-03T00:00:00+00:00")
+
+    _run(path, "checkout", "main")
+    _run(path, "checkout", "-b", "ours")
+    _commit(path, "ours unicode", {"caf\u00e9.py": "ours\n"}, "2026-01-04T00:00:00+00:00")
+
+    assert files_by_ref(str(path), "main", ["rival"]) == {
+        "rival": frozenset({"caf\u00e9.py", "other file.py"}),
+    }
+    overlap = _overlap(path, ours=["caf\u00e9.py"])
+    assert [entry.branch for entry in overlap.branches] == ["rival"]
+    assert [row.file for row in overlap.branches[0].rows] == ["caf\u00e9.py"]
+
+
 # ---------------------------------------------------------------------------
 # Index
 

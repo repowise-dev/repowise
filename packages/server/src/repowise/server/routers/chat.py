@@ -28,7 +28,9 @@ from repowise.server.auth import (
     PER_CALL_TOOL_SCOPE,
     Action,
     Principal,
+    acting_as,
     authorize_repo,
+    checks_repo_access,
     read_route,
 )
 from repowise.server.chat_artifacts import find_artifact, set_artifact_pinned
@@ -61,6 +63,7 @@ from repowise.server.chat_suggestions import (
 )
 from repowise.server.deps import (
     get_db_session,
+    repo_identifiers,
     request_principal,
     resolve_request_session_factory,
     resolve_session_factory,
@@ -307,7 +310,11 @@ async def chat_suggestions(
 
     alias = _workspace_alias(request, repo_path, repo_name)
     if not context.target:
-        return {"suggestions": await _collection_suggestions(kind, alias)}
+        principal = request_principal(request)
+        restricted = principal is not None and checks_repo_access(principal)
+        with acting_as(principal):
+            repo = alias or (repo_id if restricted else None)
+            return {"suggestions": await _collection_suggestions(kind, repo)}
 
     principal = request_principal(request)
     scope = SessionScope(
@@ -372,9 +379,13 @@ def _requested_policy(requested: ChatSessionPolicyRequest | None) -> SessionPoli
     return SessionPolicy(**{**asdict(base), **values})
 
 
-def _require_repo_access(principal: Principal | None, repo_id: str, repo_name: str) -> None:
-    if principal is not None and not authorize_repo(principal, (repo_id, repo_name), Action.READ):
-        raise HTTPException(403, "Repository is outside this credential's scope")
+async def _may_read(principal: Principal | None, factory: Any, repo_id: str) -> bool:
+    if principal is None:
+        return True
+    async with get_session(factory) as session:
+        repo = await crud.get_repository(session, repo_id)
+        known_as = await repo_identifiers(session, repo) if repo is not None else (repo_id,)
+    return authorize_repo(principal, known_as, Action.READ)
 
 
 def _index_factories(request: Request) -> list[Any]:
@@ -413,14 +424,25 @@ def _session_response(
     )
 
 
+async def _reads_workspace(principal: Principal) -> bool:
+    # Here, not at the top: it loads the MCP SDK, which the web app starts without.
+    from repowise.server.mcp_server._http_auth import may_read_workspace
+
+    return principal.repo_scope is None or await may_read_workspace(principal)
+
+
 async def _session_scope(
     request: Request, repo_id: str, kind: str, alias: str | None = None
 ) -> SessionScope:
     factory = resolve_session_factory(request.app.state, repo_id)
     repo_name, repo_path = await _get_repo_info(factory, repo_id)
-    _require_repo_access(request_principal(request), repo_id, repo_name)
+    principal = request_principal(request)
+    if not await _may_read(principal, factory, repo_id):
+        raise HTTPException(403, "Repository is outside this credential's scope")
     if kind == "workspace" and getattr(request.app.state, "workspace_config", None) is None:
         raise HTTPException(422, "A workspace session needs a server started on a workspace")
+    if kind == "workspace" and principal is not None and not await _reads_workspace(principal):
+        raise HTTPException(403, "A workspace session reads every repository")
     if kind == "repo" and alias is None:
         alias = _workspace_alias(request, repo_path, repo_name)
     return SessionScope(
@@ -467,9 +489,7 @@ async def find_chat_sessions(request: Request, external_ref: str, namespace: str
             repo = await crud.get_repository(session, conv.repository_id)
         if repo is None:
             continue
-        if principal is not None and not authorize_repo(
-            principal, (repo.id, repo.name), Action.READ
-        ):
+        if not await _may_read(principal, factory, repo.id):
             return []
         return [_session_response(conv)]
     return []

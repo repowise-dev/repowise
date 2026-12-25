@@ -721,6 +721,18 @@ describe("what came into force recently", () => {
 
     expect(screen.getByText(/Nothing came into force in the last week/)).toBeInTheDocument();
   });
+
+  it.each([
+    ["in_force", "Nothing in force"],
+    ["recent", "Nothing recent"],
+    ["candidates", "Nothing in the background"],
+    ["history", "No history yet"],
+  ] as const)("titles an empty %s section as a sentence", (lane, title) => {
+    renderLanes(lane, { decisions: [] });
+
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing in in /)).not.toBeInTheDocument();
+  });
 });
 
 describe("dismissing a selection of candidates", () => {
@@ -870,6 +882,15 @@ describe("empty and failed lanes", () => {
   it("says what will fill the lane", () => {
     renderLanes("candidates", { decisions: [] });
 
+    expect(screen.getByText(/No background records/)).toBeInTheDocument();
+  });
+
+  it("takes the host's words for an empty section, keeping the default elsewhere", () => {
+    const text = "Nothing is in force yet. Accept a candidate below.";
+    renderLanes("in_force", { decisions: [], emptyText: { in_force: text } });
+    expect(screen.getByText(text)).toBeInTheDocument();
+
+    renderLanes("candidates", { decisions: [], emptyText: { in_force: text } });
     expect(screen.getByText(/No background records/)).toBeInTheDocument();
   });
 

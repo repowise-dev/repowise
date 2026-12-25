@@ -28,13 +28,13 @@ def discover_evidence(repo_root: Path) -> list[tuple[Path, str]]:
     """``(path, format)`` for each evidence file found under *repo_root*, in glob order."""
     from repowise.core.analysis.health.coverage import discover_artifacts
 
-    from .profile_formats import SNIFF_BYTES, detect_profile_format
+    from .profile_formats import MAX_SNIFF_BYTES, detect_profile_format
 
     found: list[tuple[Path, str]] = []
     for path in discover_artifacts(repo_root, globs=EVIDENCE_GLOBS)[:_MAX_SNIFFED]:
         try:
             with path.open("rb") as handle:
-                head = handle.read(SNIFF_BYTES)
+                head = handle.read(MAX_SNIFF_BYTES)
         except OSError:
             continue
         kind = detect_profile_format(head)

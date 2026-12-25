@@ -1019,7 +1019,7 @@ def _merge_into(dst: FileCoverage, src: FileCoverage) -> None:
     """
     covered = set(dst.covered_lines) | set(src.covered_lines)
     coverable = set(dst.coverable_lines) | set(src.coverable_lines)
-    total = max(dst.total_coverable_lines, src.total_coverable_lines, len(covered))
+    total = max(dst.total_coverable_lines, src.total_coverable_lines, len(covered), len(coverable))
     # A counts-only report (a deploy result) states how many lines were hit but
     # not which, so its line set is empty. Keep the larger stated count rather
     # than recounting from the sets alone. A count of None means the source

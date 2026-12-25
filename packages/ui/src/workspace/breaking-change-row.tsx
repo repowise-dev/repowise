@@ -12,7 +12,7 @@
  */
 
 import type { BreakingChange, BreakingChangeConsumer, BreakingChangeReport } from "@repowise-dev/types";
-import { RailChip } from "./system-map/system-map-rail";
+import { RailChip } from "./rail-chip";
 
 /**
  * How the host turns a change's code references into links. `repo` is the

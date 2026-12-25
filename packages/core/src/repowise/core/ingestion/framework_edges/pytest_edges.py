@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 from ...pyparse import parse_python
 from ...pytest_roots import DEFAULT_PYTHON_FUNCTIONS, _words, pytest_options
 from ...symbol_spans import symbol_at
+from ..lang_helpers.python import is_local_definition
 from ..resolvers import ResolverContext
 from ..source_text import decode_source, source_text
 from ..type_names import strip_type_arguments
@@ -649,9 +650,14 @@ def _parametrized_names(
     return _constant_names(tree, values)
 
 
+def _classes_by_name(parsed: Any) -> dict[str, Any]:
+    """The classes pytest can collect: one that a function defines is not among them."""
+    return {s.name: s for s in parsed.symbols if s.kind == "class" and not is_local_definition(s)}
+
+
 def _parametrize_values(parsed: Any, sym: Any, param: str) -> str | None:
     """The argvalues text of the one direct parametrize that supplies *param* alone."""
-    classes = {s.name: s for s in parsed.symbols if s.kind == "class"}
+    classes = _classes_by_name(parsed)
     decorators = [*sym.decorators] + [
         d for c in _fixture_scopes(parsed, sym.parent_name) if c in classes
         for d in classes[c].decorators
@@ -931,7 +937,7 @@ def _test_classes(
     A collected class runs the tests of every base it names, with their marks;
     a base this file does not declare, or a computed mark, hides a request.
     """
-    classes = {sym.name: sym for sym in parsed.symbols if sym.kind == "class"}
+    classes = _classes_by_name(parsed)
     collected = {c for c in classes if any(fnmatch(c, g) for g in class_globs)}
     inherited = {s for c in collected for s in _fixture_scopes(parsed, c) if s}
     marks = {c: _decorator_requests(classes[c].decorators) for c in inherited if c in classes}

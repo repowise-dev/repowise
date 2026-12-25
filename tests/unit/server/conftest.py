@@ -142,6 +142,15 @@ async def session_factory(test_engine):
 
 
 @pytest.fixture
+async def per_repo_session_factory(tmp_path):
+    """A second database, as workspace mode gives each repo its own wiki.db."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'wiki.db'}")
+    await init_db(engine)
+    yield async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    await engine.dispose()
+
+
+@pytest.fixture
 async def app(test_engine, session_factory):
     """Test FastAPI app with all state configured."""
     test_app = _create_test_app()

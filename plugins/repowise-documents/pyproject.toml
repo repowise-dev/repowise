@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "repowise-documents"
+version = "0.1.0"
+description = "PDF and Word documents for repowise: their text is searchable by page and heading."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+# PyPI keyword and GitHub topic repowise plugins share, so people can find it.
+keywords = ["repowise-plugin", "pdf", "docx", "document-extractor"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Processing :: Markup",
+]
+# Lower bound only for repowise: the plugin API is versioned
+# (MIN_PLUGIN_API_VERSION), and CI runs these tests against repowise's main
+# branch. The readers are held below their next major, where their APIs change.
+dependencies = ["repowise>=0.64", "pypdf>=7,<8", "python-docx>=1.2,<2"]
+
+[project.urls]
+Homepage = "https://github.com/repowise-dev/repowise/tree/main/plugins/repowise-documents"
+Source = "https://github.com/repowise-dev/repowise/tree/main/plugins/repowise-documents"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+# repowise imports repowise_documents and calls register() once per process.
+[project.entry-points."repowise.plugins"]
+documents = "repowise_documents:register"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repowise_documents"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

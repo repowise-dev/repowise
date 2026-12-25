@@ -15,9 +15,11 @@ import {
   buildSearchIndex,
   routeHits,
   searchMap,
+  type MapSearchIndex,
   type SearchHit,
   type SystemMapRouteLoader,
 } from "./search-index";
+import type { SystemView } from "./system-view";
 
 const DEBOUNCE_MS = 150;
 
@@ -33,16 +35,16 @@ export interface MapSearch {
 }
 
 /** Routes for the debounced query; stale answers are dropped, a failed load is no routes. */
-function useRouteHits(graphIndex: ReturnType<typeof buildSearchIndex> | null, query: string, load?: SystemMapRouteLoader) {
+function useRouteHits(graphIndex: MapSearchIndex, query: string, load?: SystemMapRouteLoader) {
   const [state, setState] = useState<{ query: string; hits: SearchHit[] }>({ query: "", hits: [] });
   const asked = useRef("");
   useEffect(() => {
     asked.current = query;
-    if (!load || !graphIndex || query.length < SEARCH_MIN_CHARS) return;
+    if (!load || query.length < SEARCH_MIN_CHARS) return;
     // Through a resolved promise, so a loader that throws synchronously still reads as no routes.
     Promise.resolve()
       .then(() => load(query))
-      .then((links) => routeHits(links, graphIndex.resolve))
+      .then((links) => routeHits(links, graphIndex.resolve, query))
       .catch(() => [] as SearchHit[])
       .then((hits) => {
         if (asked.current === query) setState({ query, hits });
@@ -62,15 +64,16 @@ function stepIndex(current: number, step: 1 | -1, count: number): number {
 }
 
 export function useSystemMapSearch(
-  graph: SystemGraph | null,
+  graph: SystemGraph,
+  view: SystemView,
   onPick: (hit: SearchHit) => void,
   loadRoutes?: SystemMapRouteLoader,
 ): MapSearch {
   const [query, setQueryState] = useState("");
   const [active, setActive] = useState(0);
   const debounced = useDebounce(query.trim(), DEBOUNCE_MS);
-  const index = useMemo(() => (graph ? buildSearchIndex(graph) : null), [graph]);
-  const local = useMemo(() => (index ? searchMap(index, debounced) : []), [index, debounced]);
+  const index = useMemo(() => buildSearchIndex(graph, view), [graph, view]);
+  const local = useMemo(() => searchMap(index, debounced), [index, debounced]);
   const routes = useRouteHits(index, debounced, loadRoutes);
   const hits = useMemo(() => [...local, ...routes.hits], [local, routes.hits]);
 

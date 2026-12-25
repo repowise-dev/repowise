@@ -242,7 +242,8 @@ def router_args(ctx: ScanContext) -> dict[str, str]:
     if not reader.routers and "Group(" not in ctx.content:
         return {}
     out: dict[str, str] = {}
-    for m in _CALL_RE.finditer(ctx.content):
+    # Without comments: one ending ``See registerX.`` is no package of the call under it.
+    for m in _CALL_RE.finditer(ctx.uncommented):
         out.update(reader.entries(m))
     return out
 
@@ -290,14 +291,14 @@ class _CallReader:
         pkg, func = m.group("pkg"), m.group("func")
         if func in _KEYWORDS or (pkg is not None and pkg not in self.imports):
             return None  # a method on a value: its type is not read here
-        content = self.ctx.content
+        content = self.ctx.uncommented
         if pkg is None and content[max(0, m.start() - 8) : m.start()].rstrip().endswith("func"):
             return None  # a declaration, not a call
         return _package_dir(self.ctx, self.directory, self.imports.get(pkg) if pkg else None)
 
     def entries(self, m: re.Match[str]) -> dict[str, str]:
         found = self._arguments(m)
-        if not found or self.ctx.in_comment(m.start()) or self.ctx.in_string(m.start()):
+        if not found or self.ctx.in_string(m.start()):
             return {}
         package = self._callee(m)
         if package is None:

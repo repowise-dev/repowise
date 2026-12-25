@@ -226,6 +226,19 @@ def test_candidate_file_facts_come_from_the_resolved_hits():
     assert facts["src/b.py"] == {"why": "Routes requests."}
 
 
+def test_a_generated_reason_does_not_repeat_the_file_name():
+    def why(summary: str) -> str:
+        return serialize_candidate_file_facts([{"target_path": "app/db.py", "summary": summary}])[
+            "app/db.py"
+        ]["why"]
+
+    assert why("`db.py` defines `Store` and `open`. It is imported by 3 files.") == (
+        "Defines `Store` and `open`."
+    )
+    for other in ("Opens the store.", "`db.py` and `cache.py` share a pool."):
+        assert why(other) == other
+
+
 @pytest.mark.asyncio
 async def test_candidate_file_facts_never_leak_through_the_tool_on_a_cache_hit(
     setup_mcp, monkeypatch

@@ -87,7 +87,13 @@ def stamp_offered_slots(state: dict[str, Any], *, enabled: bool = True) -> None:
     )
 
 
-def save_state(repo_path: Path, state: dict[str, Any], *, full_index: bool = False) -> None:
+def save_state(
+    repo_path: Path,
+    state: dict[str, Any],
+    *,
+    full_index: bool = False,
+    read_every_file: bool | None = None,
+) -> None:
     """Write *state* to ``.repowise/state.json``.
 
     Every persist stamps the store-format markers (``store_format_version`` and
@@ -102,6 +108,11 @@ def save_state(repo_path: Path, state: dict[str, Any], *, full_index: bool = Fal
 
     A write that changes ``last_sync_commit`` moves the repository row's
     ``head_commit`` to the same commit, so the two stamps never disagree.
+
+    ``read_every_file`` (default: ``full_index``) says this run read every file
+    with the installed document extractors, so their set is recorded. A full
+    persist that reuses the stored graph passes False and keeps the old record,
+    leaving an extractor change to the next ``update``.
     """
     from repowise.core.workspace.update import read_state_commit, restamp_changed_sync_commit
 
@@ -116,6 +127,10 @@ def save_state(repo_path: Path, state: dict[str, Any], *, full_index: bool = Fal
         _stamp_store_version(state, package_version=_pkg_version, full_index=full_index)
     except Exception:  # never let stamping block a persist
         pass
+    if full_index if read_every_file is None else read_every_file:
+        from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+
+        stamp_extractor_claims(state)
     from repowise.core.fsutils import atomic_write_text
 
     # Atomic so a crash mid-write can never leave a truncated state.json —

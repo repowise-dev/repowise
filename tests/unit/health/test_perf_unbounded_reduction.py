@@ -10,13 +10,11 @@ helper defined in another file.
 from __future__ import annotations
 
 import textwrap
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
-from repowise.core.analysis.health.complexity import FileComplexity
-from repowise.core.analysis.health.perf.unbounded_reduction import collect_unbounded_reductions
+from repowise.core.analysis.health.complexity import walk_file
 
 _KIND = "unbounded_read_reduced_in_memory"
 
@@ -30,26 +28,11 @@ def _require_python() -> None:
         pytest.skip("tree-sitter language pack missing for python")
 
 
-@dataclass
-class _FileInfo:
-    path: str
-    abs_path: str
-    language: str
-
-
-@dataclass
-class _ParsedFile:
-    file_info: _FileInfo
-
-
 def _hits(tmp_path: Path, name: str, src: str) -> list:
     _require_python()
-    p = tmp_path / name
-    p.write_text(textwrap.dedent(src), encoding="utf-8")
-    pf = _ParsedFile(_FileInfo(path=name, abs_path=str(p), language="python"))
-    fcx = FileComplexity(functions=[], classes=[])
-    collect_unbounded_reductions([(pf, fcx)])
-    return [h for h in fcx.perf_hits if h.kind == _KIND]
+    fcx = walk_file(str(tmp_path / name), "python", textwrap.dedent(src).encode())
+    assert not [h for h in fcx.perf_hits if h.kind == _KIND]  # the later passes run first
+    return fcx.unbounded_reductions
 
 
 # -- positive ----------------------------------------------------------------

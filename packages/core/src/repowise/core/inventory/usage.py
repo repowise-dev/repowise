@@ -118,6 +118,14 @@ def _name_keys(ecosystem: str, name: str) -> tuple[str, ...]:
     return (key,)
 
 
+def _decl_keys(d: Declaration, registry: bool = False) -> tuple[str, ...]:
+    """The spellings *d* answers to: its manifest name's, and its registry package's;
+    with *registry*, the latter alone (the package *d* installs)."""
+    if registry or not d.package:
+        return _name_keys(d.ecosystem, d.package or d.name)
+    return _name_keys(d.ecosystem, d.name) + _name_keys(d.ecosystem, d.package)
+
+
 def parse_query(query: str) -> tuple[str, str | None]:
     """``name`` or ``ecosystem:name`` (a package key) to ``(name, ecosystem)``."""
     head, sep, rest = query.partition(":")
@@ -139,6 +147,8 @@ class Declaration:
     version: str | None
     declared_in: str
     is_dev_dep: bool
+    #: Registry package of an npm alias or Cargo rename; ``None`` when ``name`` is it.
+    package: str | None = None
 
     @property
     def key(self) -> str:
@@ -163,7 +173,7 @@ class UsageIndex:
             self.by_target.setdefault(dst, []).append((src, names))
         self._decls_by_name: dict[str, list[Declaration]] = {}
         for d in self.declarations:
-            for key in _name_keys(d.ecosystem, d.name):
+            for key in _decl_keys(d):
                 self._decls_by_name.setdefault(key, []).append(d)
         self._nodes_by_decl: dict[int, list[str]] = {}
         self._unlinked_by_name: dict[str, list[str]] = {}
@@ -176,15 +186,19 @@ class UsageIndex:
                 self._unlinked_by_name.setdefault(cand, []).append(node_id)
 
     def match(
-        self, name: str, ecosystem: str | None = None
+        self, name: str, ecosystem: str | None = None, *, registry: bool = False
     ) -> tuple[list[Declaration], dict[str, str]]:
-        """The declarations of *name* and each matching external node's mapping basis."""
+        """The declarations of *name* and each matching external node's mapping basis.
+
+        With *registry*, only the declarations that install *name*: an npm alias
+        or Cargo rename answers to its registry package, not to its manifest key.
+        """
         found = {
             d.id: d
             for key in dict.fromkeys((name.casefold(), dist_key(name)))
             for d in self._decls_by_name.get(key, ())
             if (ecosystem is None or d.ecosystem == ecosystem)
-            and lookup_key(d.ecosystem, name) in _name_keys(d.ecosystem, d.name)
+            and lookup_key(d.ecosystem, name) in _decl_keys(d, registry)
         }
         mapped: dict[str, str] = {}
         for decl_id in found:
@@ -231,6 +245,7 @@ async def load_usage_index(session: Any, repository_id: str) -> UsageIndex:
                 ExternalSystem.version,
                 ExternalSystem.declared_in,
                 ExternalSystem.is_dev_dep,
+                ExternalSystem.package,
             ).where(ExternalSystem.repository_id == repository_id)
         )
     ).all()
@@ -299,16 +314,18 @@ class FileFacts:
         others = Counter(r.kind for r in dict.fromkeys(refs) if r.kind != "team")
         return teams, dict(sorted(others.items()))
 
-    def line_of(self, path: str, tokens: Sequence[str]) -> tuple[int, str] | None:
-        """``(1-based line, text)`` of the first import statement naming a token."""
+    def line_of(self, path: str, groups: Sequence[Sequence[str]]) -> tuple[int, str] | None:
+        """``(1-based line, text)`` of the first import statement naming a token of
+        the earliest of *groups* that any statement names."""
         if self.repo_root is None:
             return None
         if path not in self.import_lines:
             self.import_lines[path] = _import_lines(self.repo_root / path)
-        patterns = [_token_pattern(t) for t in tokens if t]
-        for number, text in self.import_lines[path]:
-            if any(p.search(text) for p in patterns):
-                return number, text
+        for tokens in groups:
+            patterns = [_token_pattern(t) for t in tokens if t]
+            for number, text in self.import_lines[path]:
+                if any(p.search(text) for p in patterns):
+                    return number, text
         return None
 
 
@@ -348,12 +365,12 @@ async def load_file_facts(
     session: Any, repository_id: str, repo_root: Path | str, files: Iterable[str]
 ) -> FileFacts:
     """Components, declared owners and reachability for *files*."""
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
     from repowise.core.ownership.directory import team_directories
 
     root = Path(repo_root)
     wanted = set(files)
-    found = await load_repo_components(session, repository_id, root, services=workspace_services(root))
+    found = await load_repo_components(session, repository_id, root)
     facts = FileFacts(repo_root=root, declared=team_directories.get().load(root))
     for comp in found.resolved.components:
         facts.component_owner[comp.name] = comp.owner
@@ -519,7 +536,13 @@ def _enrich(site: dict[str, Any], name: str, facts: FileFacts) -> dict[str, Any]
     path = site["path"]
     names = [m["name"] for m in site["modules"] if m["mapping"] == site["mapping"]]
     tokens = [*names, *(c for m in names for c in declaration_name_candidates(m)), name]
-    found = facts.line_of(path, list(dict.fromkeys(tokens)))
+    groups = [tokens]
+    if LANGUAGE_ECOSYSTEM.get(facts.language.get(path, "")) == "maven":
+        # Other packages' imports share a JVM name's prefixes, so the full name is
+        # tried first, then the longest prefix (a wildcard import), and never ``org``.
+        prefixes = sorted({t for t in tokens if "." in t}, key=lambda t: (-len(t), t))
+        groups = [names, *([p] for p in prefixes)]
+    found = facts.line_of(path, groups)
     if found is not None:
         site["line"], site["statement"] = found
     if path in facts.component_of:
@@ -587,11 +610,13 @@ async def package_usages(
     queries: Sequence[tuple[str, str | None]],
     *,
     index: UsageIndex | None = None,
+    registry: bool = False,
 ) -> list[dict[str, Any]]:
     """One usage document per ``(name, ecosystem)`` query; the index and the
-    file facts are read once for the whole batch."""
+    file facts are read once for the whole batch. *registry* as in
+    :meth:`UsageIndex.match`."""
     index = index or await load_usage_index(session, repository_id)
-    matched = [(name, eco, *index.match(name, eco)) for name, eco in queries]
+    matched = [(name, eco, *index.match(name, eco, registry=registry)) for name, eco in queries]
     candidate_files = {
         src
         for _n, _e, _d, mapped in matched

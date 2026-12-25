@@ -137,6 +137,14 @@ def _rust_statement(
         return [
             _generic_import(stmt_node, module_text, raw, language, src, is_module_declaration=True)
         ]
+    if stmt_node.type == "extern_crate_declaration":
+        is_reexport = any(
+            child.type == "visibility_modifier" and node_text(child, src).strip() == "pub"
+            for child in stmt_node.children
+        )
+        return [
+            _generic_import(stmt_node, module_text, raw, language, src, is_reexport=is_reexport)
+        ]
     return [_generic_import(stmt_node, module_text, raw, language, src)]
 
 

@@ -37,6 +37,7 @@ from repowise.core.persistence.database import get_session
 from repowise.core.persistence.index_cache import IndexStampCache
 from repowise.core.persistence.models import GitMetadata, GraphEdge, HealthFileMetric
 from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import file_test_flags
 
 __all__ = [
     "CouplingModel",
@@ -80,7 +81,7 @@ class CouplingModel:
     _depths: dict[str, int] = field(default_factory=dict, repr=False)
 
     def is_test(self, path: str) -> bool:
-        """Test material by path, memoised: partner files carry no stored flag."""
+        """Use the stored flag and memoise the fallback for unindexed partners."""
         found = self._tests.get(path)
         if found is None:
             found = self._tests[path] = is_test_related_path(path)
@@ -108,8 +109,14 @@ async def _build(session: AsyncSession, repo_id: str) -> CouplingModel:
     m = HealthFileMetric
     metric_q = select(m.file_path, m.module, m.score, m.nloc).where(m.repository_id == repo_id)
     metrics = {row.file_path: row for row in (await session.execute(metric_q)).all()}
+    edges = coupling_edges(git_rows)
+    paths = {p for e in edges for p in (e.source, e.target)}
     return CouplingModel(
-        coupling_edges(git_rows), metrics, len(git_rows), await _dependencies(session, repo_id)
+        edges,
+        metrics,
+        len(git_rows),
+        await _dependencies(session, repo_id),
+        _tests=await file_test_flags(session, repo_id, paths),
     )
 
 

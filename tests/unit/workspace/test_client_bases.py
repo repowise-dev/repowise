@@ -201,10 +201,11 @@ def test_this_reads_static_fields_only_in_static_members(tmp_path: Path) -> None
     assert _paths(tmp_path, "src/api.ts", text) == set()
 
 
-def test_a_field_read_from_the_environment_stays_the_host(tmp_path: Path) -> None:
+@pytest.mark.parametrize("read", ["process.env.API_URL", "import.meta.env.API_URL"])
+def test_a_field_read_from_the_environment_stays_the_host(tmp_path: Path, read: str) -> None:
     text = (
         "class A {\n"
-        "  private baseUrl = process.env.API_URL;\n"
+        f"  private baseUrl = {read};\n"
         "  async g() { return fetch(`${this.baseUrl}/api/users`); }\n"
         "}\n"
     )
@@ -400,8 +401,8 @@ def test_a_wrapper_prefix_not_applied_to_unrelated_import(tmp_path: Path) -> Non
         for c in HttpExtractor().extract(repo, "web")
         if c.role == "consumer"
     }
-    assert ("wrapper", "/users") in paths
-    assert ("wrapper", "/api/users") not in paths
+    assert ("apiGet", "/users") in paths
+    assert ("apiGet", "/api/users") not in paths
 
 
 def test_wrapper_prefix_not_leaked_across_same_named_modules_in_different_dirs(
@@ -426,9 +427,9 @@ def test_wrapper_prefix_not_leaked_across_same_named_modules_in_different_dirs(
         for c in HttpExtractor().extract(repo, "web")
         if c.role == "consumer"
     }
-    assert ("wrapper", "/api/items") in paths
-    assert ("wrapper", "/users") in paths
-    assert ("wrapper", "/api/users") not in paths
+    assert ("apiGet", "/api/items") in paths
+    assert ("apiGet", "/users") in paths
+    assert ("apiGet", "/api/users") not in paths
 
 
 def test_default_import_does_not_take_named_export_prefix(tmp_path: Path) -> None:
@@ -449,3 +450,110 @@ def test_default_import_does_not_take_named_export_prefix(tmp_path: Path) -> Non
     }
     assert ("wrapper", "/users") in paths
     assert ("wrapper", "/api/users") not in paths
+
+
+def test_an_id_after_a_lone_separator_is_a_route_segment_not_a_wrapper_path(
+    tmp_path: Path,
+) -> None:
+    text = (
+        "import { HttpClient } from '@angular/common/http';\n"
+        "export class PetService {\n"
+        "  private entityUrl = 'http://localhost:9966/api/pets';\n"
+        "  private typesUrl = 'http://localhost:9966/api/pettypes';\n"
+        "  constructor(private http: HttpClient) {}\n"
+        "  getPet(petId: number) { return this.http.get(this.entityUrl + '/' + petId); }\n"
+        "  getType(typeId: number) { return this.http.get((this.typesUrl + '/' + typeId)); }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "pet.service.ts", text) == {
+        ("GET", "/api/pets/{param}"),
+        ("GET", "/api/pettypes/{param}"),
+    }
+
+
+def test_an_id_after_a_literal_path_is_a_route_segment(tmp_path: Path) -> None:
+    text = (
+        "import { HttpClient } from '@angular/common/http';\n"
+        "export class ProfileService {\n"
+        "  constructor(private readonly http: HttpClient) {}\n"
+        "  get(username: string) {\n"
+        "    return this.http.get<{ profile: Profile }>('/profiles/' + username);\n"
+        "  }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "profile.service.ts", text) == {("GET", "/profiles/{param}")}
+
+
+@pytest.mark.parametrize("param", ["p", "object"])
+def test_a_bare_literal_prefix_before_another_parameter_is_still_a_wrapper(
+    tmp_path: Path, param: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        f"export function get({param}) {{ return axios.get('/api/' + {param}); }}\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
+
+
+def test_a_path_parameter_after_a_separator_is_still_a_wrapper(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        "export const request = (path) => axios.get(API_URL + '/' + path);\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
+
+
+@pytest.mark.parametrize(
+    "url", ["(API_URL + '/' + pathname)", "(('/api/' + url))"]
+)
+def test_a_wrapper_path_stays_the_wrappers_in_parentheses_or_named_pathname(
+    tmp_path: Path, url: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "const API_URL = 'http://localhost:8080/api';\n"
+        f"export const request = ({url.split('+ ')[-1].strip(')')}) => axios.get({url});\n"
+    )
+    assert _paths(tmp_path, "api.js", text) == set()
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "  // the font's own endpoint\n",
+        "  /* don't cache */\n",
+        "  private open = '{';\n",
+        "  private quote = /['\"]/;\n",
+        # Read wrongly by the mask, which then does not pair up.
+        "  split(s) { return s.split(/[/*]/); }\n",
+        "  half() { return this.i++ / 2; }\n",
+        "  half() { return this.n! / 2; }\n",
+        "  help() { return <a>http://docs</a>; }\n",
+    ],
+)
+@pytest.mark.parametrize("call", ["fetch(`${this.base}/x`)", "axios.get(this.base + '/x')"])
+def test_a_member_the_scan_can_misread_keeps_the_class_base(
+    tmp_path: Path, member: str, call: str
+) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "export class Api {\n"
+        "  private base = '/api';\n"
+        f"{member}"
+        f"  get() {{ return {call}; }}\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "src/api.ts", text) == {("GET", "/api/x")}
+
+
+def test_a_quote_in_a_comment_keeps_the_static_members_apart(tmp_path: Path) -> None:
+    text = (
+        "export class Api {\n"
+        "  static BASE = '/v2'; // the api's base\n"
+        "  BASE = '/v1';\n"
+        "  static top() { return fetch(`${this.BASE}/top`); }\n"
+        "  item() { return fetch(`${this.BASE}/item`); }\n"
+        "}\n"
+    )
+    assert _paths(tmp_path, "src/api.ts", text) == {("GET", "/v2/top"), ("GET", "/v1/item")}

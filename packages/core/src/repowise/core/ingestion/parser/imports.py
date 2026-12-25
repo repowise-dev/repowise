@@ -105,6 +105,7 @@ def _extract_imports(
             imp.type_only, imp.deferred, imp.guarded = kind
             imp.scopes = scopes
             imp.module_form = module_form
+            imp.line = stmt_node.start_point[0] + 1
         seen_imports[dedup_key] = found
         imports.extend(found)
 

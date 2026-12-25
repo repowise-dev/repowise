@@ -25,15 +25,16 @@ fun f(byte: Byte, x: Int) {
 
 def test_infix_calls_are_call_sites_with_one_argument(tmp_path: Path) -> None:
     parsed = _parse_all(tmp_path, {"a/Bits.kt": ("kotlin", _SOURCE)})
-    sites = [
+    sites = sorted(
         (c.line, c.target_name, c.receiver_name, c.argument_count)
         for c in parsed["a/Bits.kt"].calls
         if c.line >= 8
-    ]
+    )
     assert sites == [
         (8, "and", "byte", 1),
         (9, "and", "byte", 1),
         (10, "and", "x", 1),
+        (11, "and", None, 1),
         (11, "shr", "byte", 1),
     ]
 
@@ -43,9 +44,9 @@ def test_infix_calls_bind_the_receiver_typed_overload(tmp_path: Path) -> None:
     edges = sorted((callee, origin) for _, callee, _, origin in _edges(parsed, tmp_path))
     # ``x and 3`` is Int's own ``and``, outside the repository.
     assert edges == [
-        ("a/Bits.kt::and#1(Byte,Int)", "receiver_extension_same_file"),
-        ("a/Bits.kt::and#1(Byte,Long)", "receiver_extension_same_file"),
-        ("a/Bits.kt::shr", "receiver_extension_same_file"),
+        ("a/Bits.kt::and#1(Byte,Int)", "type_engine"),
+        ("a/Bits.kt::and#1(Byte,Long)", "type_engine"),
+        ("a/Bits.kt::shr", "type_engine"),
     ]
 
 

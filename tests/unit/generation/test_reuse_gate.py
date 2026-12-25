@@ -28,6 +28,7 @@ from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.page_generator.core import PriorPage
 from repowise.core.generation.page_generator.reuse import group_material, model_reuse_key
 from repowise.core.providers.llm.mock import MockProvider
+from tests.unit._build_units import services_at
 
 
 def _ctx(path: str = "pkg/resolvers/context.py") -> FilePageContext:
@@ -82,6 +83,22 @@ def _prior_from(page) -> dict[str, PriorPage]:
             metadata=page.metadata,
         )
     }
+
+
+async def test_a_reused_page_keeps_the_date_its_text_was_written(sample_config):
+    gen = PageGenerator(MockProvider(), ContextAssembler(sample_config), sample_config)
+    first = await _module_page(gen, structural_key="concept-resolvers", contexts=[_ctx("a.py")])
+    written = "2026-01-02T03:04:05+00:00"
+    prior = {k: replace(p, updated_at=written) for k, p in _prior_from(first).items()}
+
+    async def rerun(structural_key: str):
+        again = PageGenerator(
+            MockProvider(), ContextAssembler(sample_config), sample_config, prior_pages=prior
+        )
+        return await _module_page(again, structural_key=structural_key, contexts=[_ctx("a.py")])
+
+    assert (await rerun("concept-resolvers")).updated_at == written
+    assert (await rerun("another-group")).updated_at > written  # written again
 
 
 async def test_subject_keyed_reuse_survives_prompt_drift(sample_config):
@@ -315,7 +332,7 @@ def _system_map(store: str = "core/store.py"):
         {"cli/main.py": "python", "core/engine.py": "python", store: "python"},
         [("cli/main.py", "core/engine.py", "imports"), ("core/engine.py", store, "calls")],
         repo_name="demo",
-        manifests=["cli/pyproject.toml", "core/pyproject.toml"],
+        services=services_at(["cli/pyproject.toml", "core/pyproject.toml"]),
         entry_points=["cli/main.py"],
     )
 

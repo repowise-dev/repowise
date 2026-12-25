@@ -18,6 +18,7 @@ It also detects monorepo structure and returns a RepoStructure.
 from __future__ import annotations
 
 import configparser
+import errno
 import functools
 import os
 import re
@@ -45,7 +46,13 @@ from ..entry_candidacy import (
     is_header,
     not_an_execution_start,
 )
-from ..fs_walk import INDEX_BLOCKED_DIRS
+from ..fs_walk import (
+    INDEX_BLOCKED_DIRS,
+    UNITY_STATE_DIR_NAMES,
+    UnlistableDirectoryError,
+    is_unity_state_dir,
+)
+from ..js_test_roots import JS_TEST_CONFIG_NAMES, JsTestRoots, js_test_config, js_test_roots
 from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 from ..phpunit_roots import (
     PHPUNIT_CONFIG_NAMES,
@@ -61,7 +68,7 @@ from ..pytest_roots import (
     pytest_options,
     pytest_roots,
 )
-from ..support_paths import is_doc_or_config_path
+from ..support_paths import TEMPLATE_EXTENSIONS, is_doc_or_config_path
 from ..test_paths import is_test_related_path
 from .cobol.source import is_cobol_dclgen
 from .languages.registry import REGISTRY as _LANG_REGISTRY
@@ -115,7 +122,7 @@ class SkippedSourceFile(NamedTuple):
 
 
 class _DirIgnore(NamedTuple):
-    """One directory's nested ignore rules, matched against a child's name.
+    """One directory's nested ignore rules.
 
     Kept apart because they differ in authority: git never ignores a tracked
     file, so a ``.gitignore`` rule yields to the tracked set while a
@@ -153,6 +160,8 @@ class TraversalStats:
     skipped_repowise_output: int = 0
     skipped_submodule: int = 0
     skipped_nested_repo: int = 0
+    unlistable_dirs: list[str] = field(default_factory=list)
+    """Repo-relative folders git tracks nothing in that could not be listed."""
     lang_counts: dict[str, int] = field(default_factory=dict)
     nested_repo_paths: list[str] = field(default_factory=list)
     """Repo-relative paths of the nested git repos behind ``skipped_nested_repo``.
@@ -202,6 +211,20 @@ class TraversalStats:
     workers would name a different subset on every run.
     """
 
+    template_files: list[str] = field(default_factory=list)
+    """Page and text templates no grammar reads (``_TEMPLATE_EXTENSIONS``).
+
+    Uncapped, for the reason ``generated_files`` is, and kept out of the capped
+    list above, which a repo full of ``.xml`` or ``.properties`` fills.
+    """
+
+    repo_read_files: list[str] = field(default_factory=list)
+    """Files no grammar reads that a later read of the repository takes
+    (``REPO_READ_EXTENSIONS``), so it need not walk the tree again for them.
+
+    Uncapped: a dropped name would be a file that read misses. In no order.
+    """
+
     def unindexed_source_files(self) -> list[tuple[str, str]]:
         """``(path, reason)`` for each dropped file the dead-code analyzer reads.
 
@@ -209,9 +232,11 @@ class TraversalStats:
         never read" (#1237). Generated files count too: they are skipped for
         being generated, not for naming nothing, so a header function called
         only from a jnigen ``.c`` is used. Sorted, so a read budget that runs
-        out skips the same files every run.
+        out skips the same files every run. Templates come first, so that
+        budget never runs out before them.
         """
         return [
+            *((path, TEMPLATE_REASON) for path in sorted(self.template_files)),
             *(
                 (s.path, s.reason)
                 for s in sorted(
@@ -227,6 +252,9 @@ log = structlog.get_logger(__name__)
 
 #: The root/per-directory ignore file, gitignore syntax.
 REPOWISE_IGNORE_FILENAME = ".repowiseIgnore"
+
+#: The :meth:`TraversalStats.unindexed_source_files` reason of a template.
+TEMPLATE_REASON = "template"
 
 #: Cap on the nested-repo names retained in :class:`TraversalStats`.
 _MAX_NESTED_REPO_PATHS = 50
@@ -250,8 +278,46 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".rst",
         ".topic",
         ".xml",
+        ".tld",  # a JSP tag library names its tag classes
     }
 )
+
+#: Unparsed formats read for statement sites (``workspace/statement_sites.py``):
+#: build files, JPA mappings, Spring settings, Prisma schemas and ``go.mod``.
+REPO_READ_EXTENSIONS: frozenset[str] = frozenset(
+    {".gradle", ".groovy", ".mod", ".prisma", ".properties", ".xml"}
+)
+
+#: Page and text templates no grammar reads. One names the scripts, exports and
+#: classes it uses (``import { start } from "${url}/js/login.js"``), so it is
+#: reference-bearing too. HTML, Razor, PHP and Vue have language specs and are
+#: read as source.
+_TEMPLATE_EXTENSIONS: frozenset[str] = TEMPLATE_EXTENSIONS | {
+    ".eex",
+    ".erb",
+    ".ftl",
+    ".ftlh",
+    ".gohtml",
+    ".gsp",
+    ".haml",
+    ".handlebars",
+    ".heex",
+    ".jade",
+    ".jelly",
+    ".jsp",
+    ".jspf",
+    ".jspx",
+    ".jte",
+    ".leex",
+    ".liquid",
+    ".phtml",
+    ".pug",
+    ".slim",
+    ".tag",
+    ".twig",
+    ".vm",
+    ".xhtml",  # Jakarta Faces (Facelets) pages
+}
 
 # ---------------------------------------------------------------------------
 # Blocklists
@@ -395,13 +461,6 @@ _SKIP_GENERATED_CHECK: frozenset[str] = _LANG_REGISTRY.unparseable_data_language
 #: no evidence: bundlers write one beside their output.
 _OUTPUT_DIR_NAMES: frozenset[str] = frozenset({"build", "coverage", "dist", "target"})
 
-#: Unity generated state and editor data. Pruned only directly inside a Unity
-#: project root (see :func:`is_unity_state_dir`): .NET and C++ repos keep
-#: source in ``Library/``, ``Logs/`` and ``Builds/`` folders.
-_UNITY_STATE_DIR_NAMES: frozenset[str] = frozenset(
-    {"Library", "Temp", "Logs", "UserSettings", "MemoryCaptures", "Builds"}
-)
-
 #: Languages a build or report writes (bundles, generated C, HTML reports),
 #: so their files are no evidence that an output-named directory is source.
 _EMITTED_LANGUAGES: frozenset[str] = _SKIP_GENERATED_CHECK | {
@@ -462,6 +521,10 @@ class FileTraverser:
         keep_unparsed: Extensions yielded (as language ``unknown``) although no
             language parses them, for a caller reading their text itself: the
             contract walk reads ``schema.prisma``. The index never passes it.
+        unparsed_size_limits: Per-extension byte ceilings for caller-read formats.
+            Other files retain the usual limits.
+        js_test_configs: Whether to read the Vitest and Jest configs. A walk that does
+            not use ``is_test`` passes False and saves the reads.
     """
 
     def __init__(
@@ -474,9 +537,12 @@ class FileTraverser:
         include_submodules: bool = False,
         include_nested_repos: bool = False,
         keep_unparsed: frozenset[str] = frozenset(),
+        unparsed_size_limits: dict[str, int] | None = None,
+        js_test_configs: bool = True,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self._keep_unparsed = keep_unparsed
+        self._unparsed_size_limits = unparsed_size_limits or {}
         self.max_file_size_bytes = max_file_size_kb * 1024
         self._extra_ignore_filename = extra_ignore_filename
         self._gitignore = load_gitignore_spec(self.repo_root)
@@ -504,6 +570,9 @@ class FileTraverser:
         # rule is matched against the child name alone, so without this the
         # untracked files beside a tracked `.gitkeep` would slip in.
         self._ignored_tracked_dirs: set[str] = set()
+        # Per path component, so a deep tree judges each directory once.
+        self._gitignore_level_cache: dict[tuple[str, bool], str | None] = {}
+        self._gitignore_chain_cache: dict[tuple[str, ...], tuple[tuple[int, pathspec.PathSpec], ...]] = {}
         # Parsed even when submodules are included: the set exempts them from
         # the nested-repo skip, since an initialized submodule has a `.git` file.
         submodules = _parse_gitmodules(self.repo_root)
@@ -514,6 +583,7 @@ class FileTraverser:
         # (:meth:`package_root_dirs`, :meth:`dir_chain_skipped`) never need them.
         self._console_scripts: ConsoleScriptTables | None = None
         self._console_scripts_prune_nested = not (include_submodules or include_nested_repos)
+        self._js_test_configs = js_test_configs
         self.stats = TraversalStats()
         if not include_submodules:
             self.stats.unindexed_submodules = [
@@ -563,6 +633,7 @@ class FileTraverser:
                     self._console_scripts = _collect_console_scripts(
                         self.repo_root,
                         prune_nested_git=self._console_scripts_prune_nested,
+                        js_test_configs=self._js_test_configs,
                     )
         return self._console_scripts
 
@@ -631,7 +702,9 @@ class FileTraverser:
         entry_points: list[str] = []
         application_mains: list[str] = []
 
-        launchers = self._android_launchers(files) | self._shell_launched(files)
+        launchers = (
+            self._android_launchers(files) | self._plugin_mains(files) | self._shell_launched(files)
+        )
         for f in files:
             if f.path in launchers and not f.is_test:
                 # Stamped on the file too, so the graph and the curated list,
@@ -670,6 +743,15 @@ class FileTraverser:
 
         return launcher_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
 
+    def _plugin_mains(self, files: list[FileInfo]) -> set[str]:
+        """Plugin classes a server starts: a Bukkit, Spigot or Paper plugin has no
+        main function, its ``plugin.yml`` names the class the server constructs."""
+        if not any(f.language in ("java", "kotlin") for f in files):
+            return set()
+        from .framework_edges.bukkit_plugin import plugin_application_mains
+
+        return plugin_application_mains(self.repo_root, [f.path for f in files if not f.is_test])
+
     def _shell_launched(self, files: list[FileInfo]) -> set[str]:
         """Scripts a shallow shell launcher runs (``./manager.py``, ``python3 x.py``).
 
@@ -703,7 +785,13 @@ class FileTraverser:
         # The walk decides every directory it reaches; a verdict asked for
         # before it (``_ignored_tracked_dirs`` still empty) must not outlive it.
         self._dir_skipped.clear()
-        for dirpath, dirnames, filenames in os.walk(self.repo_root):
+        for dirpath, dirnames, filenames in os.walk(self.repo_root, onerror=self._on_unlistable):
+            # Readable but not searchable: it lists, yet every stat below it fails.
+            # A POSIX mode; on Windows the call is slow and does not answer for a folder.
+            if os.name == "posix" and not os.access(dirpath, os.X_OK):
+                self._on_unlistable(PermissionError(errno.EACCES, "Permission denied", dirpath))
+                dirnames.clear()
+                continue
             dirpath_obj = Path(dirpath)
             rel_dir = dirpath_obj.relative_to(self.repo_root)
 
@@ -724,12 +812,42 @@ class FileTraverser:
                 self.stats.total_paths_walked += 1
                 yield dirpath_obj / filename
 
+    def _on_unlistable(self, exc: OSError) -> None:
+        """Stop the walk at a folder it could not list, unless no indexed file is lost.
+
+        Only folders the ignore rules kept get here. One that is gone has no
+        files left to miss. One git tracks nothing in (a service's private data
+        folder) is skipped with a warning; without git's word on it, the walk stops.
+        """
+        path = Path(exc.filename)
+        is_root = path == self.repo_root
+        if not is_root and isinstance(exc, FileNotFoundError | NotADirectoryError):
+            return
+        rel = str(path) if is_root else path.relative_to(self.repo_root).as_posix()
+        # Git's listing does not look inside submodules or nested repositories.
+        git_can_tell = not (is_root or self._include_submodules or self._include_nested_repos)
+        if (
+            git_can_tell
+            and self._tracked_paths().files
+            and not self._is_tracked(rel, is_dir=True)
+        ):
+            log.warning("Skipping unlistable untracked folder", path=rel, error=exc.strerror)
+            if rel not in self.stats.unlistable_dirs:
+                self.stats.unlistable_dirs.append(rel)
+            return
+        raise UnlistableDirectoryError(
+            f"Cannot list the folder '{rel}' ({exc.strerror}), so its files would be read as "
+            f"deleted. Restore access to it, or exclude it in {self._extra_ignore_filename}, "
+            "and run again."
+        ) from exc
+
     def _get_dir_ignore(self, dirpath: Path) -> _DirIgnore:
         """Return the per-directory ignore specs, loading and caching on first access.
 
-        The directory's nested ``.gitignore`` and ``.repowiseIgnore``, as git
-        applies a ``.gitignore`` to its own directory. Patterns are matched
-        against the immediate child name.
+        The directory's nested ``.gitignore`` and ``.repowiseIgnore``. The
+        ``.gitignore`` applies to every path below the directory, as in git
+        (see :meth:`_gitignore_excluded_by`); ``.repowiseIgnore`` patterns are
+        matched against the immediate child name.
 
         Read outside the lock and written under it, like
         :meth:`_console_script_tables`, since the callers are per-path workers.
@@ -794,8 +912,60 @@ class FileTraverser:
             return True
         if dir_ignore is not None and dir_ignore.extra.match_file(dir_slash):
             return True
-        nested = dir_ignore is not None and dir_ignore.gitignore.match_file(dir_slash)
-        return self._dir_gitignored(rel_str, nested)
+        # A root rule that names the directory prunes it even if a nested ``!``
+        # re-includes it, as before: git would list the files, the index keeps
+        # them out (pinned by TestTrackedFilesNeverGitignored).
+        by_level = self._gitignore_excluded_by(Path(rel_str), is_dir=True)
+        excluded = by_level is not None or self._gitignore.match_file(rel_str + "/")
+        return self._dir_gitignored(rel_str, excluded)
+
+    def _gitignore_excluded_by(self, rel_path: Path, *, is_dir: bool = False) -> str | None:
+        """Which ``.gitignore`` level excludes *rel_path*, as git decides it.
+
+        ``"nested"`` or ``"root"`` for the level whose rule excluded the path
+        or the first of its ancestor directories that is excluded; ``None``
+        when git would not ignore it. Git applies a directory's ``.gitignore``
+        to everything below it, each pattern relative to that directory, and
+        the deepest file with a matching rule decides, so ``pkg/.gitignore``
+        holding ``gen/`` reaches ``pkg/src/gen`` and a ``!`` rule nearer the
+        path overrides one further up. Each path component is judged on its
+        own, from the top: git never descends into an excluded directory, so
+        a ``!`` rule that matches only a file cannot re-include it, and a
+        ``!src/`` rule matches the directory, not the files below it.
+        """
+        parts = rel_path.parts
+        for end in range(1, len(parts) + 1):
+            as_dir = is_dir or end < len(parts)
+            prefix = "/".join(parts[:end])
+            key = (prefix, as_dir)
+            if key not in self._gitignore_level_cache:
+                self._gitignore_level_cache[key] = self._gitignore_level(parts, end, as_dir)
+            if (level := self._gitignore_level_cache[key]) is not None:
+                return level
+        return None
+
+    def _gitignore_level(self, parts: tuple[str, ...], end: int, as_dir: bool) -> str | None:
+        """The level that excludes ``parts[:end]`` itself, deepest file first."""
+        suffix = "/" if as_dir else ""
+        for depth, spec in self._gitignore_chain(parts[: end - 1]):
+            include = _own_gitignore_verdict(spec, "/".join(parts[depth:end]) + suffix)
+            if include is not None:
+                return "nested" if include else None
+        include = _own_gitignore_verdict(self._gitignore, "/".join(parts[:end]) + suffix)
+        return "root" if include else None
+
+    def _gitignore_chain(self, parts: tuple[str, ...]) -> tuple[tuple[int, pathspec.PathSpec], ...]:
+        """The nested ``.gitignore`` files with rules from *parts* up, deepest first, with their depth."""
+        if not parts:
+            return ()
+        chain = self._gitignore_chain_cache.get(parts)
+        if chain is None:
+            chain = self._gitignore_chain(parts[:-1])
+            spec = self._get_dir_ignore(self.repo_root.joinpath(*parts)).gitignore
+            if spec.patterns:
+                chain = ((len(parts), spec), *chain)
+            self._gitignore_chain_cache[parts] = chain
+        return chain
 
     def _should_skip_dir(
         self,
@@ -811,17 +981,13 @@ class FileTraverser:
             return self._in_blocked_dir(rel_str, dir_ignore)
         if self._is_dir_ignored(dirname, rel_str, dir_ignore):
             return True
-        if dirname in _OUTPUT_DIR_NAMES or dirname in _UNITY_STATE_DIR_NAMES:
+        if dirname in _OUTPUT_DIR_NAMES or dirname in UNITY_STATE_DIR_NAMES:
             return self._in_blocked_dir(rel_str, dir_ignore)
         return False
 
-    def _dir_gitignored(self, rel_str: str, nested_match: bool) -> bool:
+    def _dir_gitignored(self, rel_str: str, excluded: bool) -> bool:
         """Whether ``.gitignore`` prunes the directory, which it may not if git tracks a file in it."""
-        if not (
-            nested_match
-            or self._gitignore.match_file(rel_str + "/")
-            or self._in_ignored_tracked_dir(rel_str)
-        ):
+        if not (excluded or self._in_ignored_tracked_dir(rel_str)):
             return False
         if not self._is_tracked(rel_str, is_dir=True):
             return True
@@ -860,9 +1026,12 @@ class FileTraverser:
         self, abs_path: Path, size_bytes: int, source: bytes | None = None
     ) -> _OversizeSkip | None:
         """This traverser's size verdict for one file. See :func:`size_verdict`."""
-        return size_verdict(
-            abs_path, size_bytes, max_file_size_bytes=self.max_file_size_bytes, source=source
-        )
+        limit = self.max_file_size_bytes
+        if self._unparsed_size_limits:
+            language = _language_from_name_or_ext(abs_path)
+            if language is None or language in _SKIP_GENERATED_CHECK:
+                limit = self._unparsed_size_limits.get(abs_path.suffix.lower(), limit)
+        return size_verdict(abs_path, size_bytes, max_file_size_bytes=limit, source=source)
 
     def _record_skipped_source(
         self, records: list[SkippedSourceFile], cap: int, record: SkippedSourceFile
@@ -930,16 +1099,18 @@ class FileTraverser:
 
     def _root_gitignored(self, rel_str: str) -> bool:
         """Whether the root ``.gitignore`` (or a kept ignored dir) drops an untracked file."""
-        return (
-            self._gitignore.match_file(rel_str) or self._in_ignored_tracked_dir(rel_str)
-        ) and not self._is_tracked(rel_str)
+        by_level = self._gitignore_excluded_by(Path(rel_str))
+        ignored = by_level == "root" or self._in_ignored_tracked_dir(rel_str)
+        return ignored and not self._is_tracked(rel_str)
 
     def _dir_ignore_drops(self, abs_path: Path, rel_str: str) -> bool:
-        """Whether the parent directory's own ignore files drop the file, by name."""
+        """Whether nested ignore files drop the file: the parent's ``.repowiseIgnore``
+        by name, or a ``.gitignore`` in any directory above it."""
         dir_ignore = self._get_dir_ignore(abs_path.parent)
         if dir_ignore.extra.match_file(abs_path.name):
             return True
-        return dir_ignore.gitignore.match_file(abs_path.name) and not self._is_tracked(rel_str)
+        nested = self._gitignore_excluded_by(Path(rel_str)) == "nested"
+        return nested and not self._is_tracked(rel_str)
 
     def _resolve_language(
         self, abs_path: Path, rel_str: str, size_bytes: int
@@ -971,11 +1142,18 @@ class FileTraverser:
         return language
 
     def _note_unknown_language(self, abs_path: Path, rel_str: str, size_bytes: int) -> None:
+        # A walk that keeps these formats still drops the generated ones.
+        repo_read = abs_path.suffix.lower() in REPO_READ_EXTENSIONS and not _is_generated(abs_path)
         with self._count_lock:
             self.stats.skipped_unknown_language += 1
+            if repo_read:
+                self.stats.repo_read_files.append(rel_str)
             # Dead-code analysis reads these to see whether a symbol is named
             # in a file nothing parses. The graph is untouched either way.
-            if abs_path.suffix.lower() in _REFERENCE_BEARING_EXTENSIONS and (
+            suffix = abs_path.suffix.lower()
+            if suffix in _TEMPLATE_EXTENSIONS:
+                self.stats.template_files.append(rel_str)
+            elif suffix in _REFERENCE_BEARING_EXTENSIONS and (
                 not self._record_skipped_source(
                     self.stats.unknown_language_files,
                     _MAX_UNKNOWN_LANGUAGE_PATHS,
@@ -1037,6 +1215,13 @@ class FileTraverser:
             rel_str.lower().endswith(CONTENT_TEST_SUFFIXES)
             and declares_test(rel_str, _read_head(abs_path))
         )
+        if not is_test and tables.js_test_roots.by_dir:
+            # Deferred: the analysis package imports ingestion.
+            from ..analysis.test_case_text import collected_by_config
+
+            is_test = collected_by_config(
+                rel_str, tables.js_test_roots, lambda _path: _read_text(abs_path)
+            )
         name_match = _name_is_entry(abs_path, language)
         named = name_match and not not_an_execution_start(rel_str, language)
         source, whole = _start_source(
@@ -1587,6 +1772,13 @@ def _looks_minified(abs_path: Path) -> bool | None:
     return len(sample) / (sample.count(b"\n") + 1) > _MINIFIED_MEAN_LINE_BYTES
 
 
+def walk_order(path: str) -> list[tuple[int, str]]:
+    """Sort key giving repo-relative *path* its place in :meth:`FileTraverser.traverse`:
+    a directory's files by name, then its subdirectories by name."""
+    *dirs, name = path.split("/")
+    return [*((1, d) for d in dirs), (0, name)]
+
+
 def _is_generated(abs_path: Path) -> bool:
     """Return True if the file appears to be auto-generated.
 
@@ -1675,6 +1867,13 @@ _APPLICATION_MAIN_SNIFF_BYTES = 16384
 _PYTHON_START_READ_BYTES = 1024 * 1024
 
 
+def _read_text(abs_path: Path) -> str | None:
+    try:
+        return abs_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+
+
 def _start_source(
     abs_path: Path, language: str, size_bytes: int, *, whole_python: bool
 ) -> tuple[str | None, bool]:
@@ -1755,10 +1954,12 @@ class ConsoleScriptTables(NamedTuple):
     """Where PHPUnit collects tests, which decides a test-named PHP class."""
     dotnet_test_projects: DotnetTestProjects = DotnetTestProjects()
     """.NET test projects, which govern .cs files beneath them."""
+    js_test_roots: JsTestRoots = JsTestRoots()
+    """Where Vitest or Jest collects tests, whatever the files are named."""
 
 
 def _collect_console_scripts(
-    repo_root: Path, *, prune_nested_git: bool = True
+    repo_root: Path, *, prune_nested_git: bool = True, js_test_configs: bool = True
 ) -> ConsoleScriptTables:
     """Console-script names, module targets and distribution names.
 
@@ -1769,7 +1970,8 @@ def _collect_console_scripts(
     distribution. Best-effort: unparsable files are skipped. The pytest
     configs (``pytest.ini``, ``tox.ini``, ``setup.cfg`` and the same
     ``pyproject.toml``) and PHPUnit configs (``phpunit.xml``,
-    ``phpunit.dist.xml``, ``phpunit.xml.dist``) come off this one walk.
+    ``phpunit.dist.xml``, ``phpunit.xml.dist``) come off this one walk, and so
+    do the Vitest and Jest configs.
     """
     from repowise.core.fs_walk import iter_glob
 
@@ -1782,7 +1984,13 @@ def _collect_console_scripts(
     phpunit_configs: list[tuple[str, Any]] = []
     phpunit_unreadable: list[str] = []
     csproj_files: list[tuple[str, str]] = []
-    manifest_patterns = (*PYTEST_CONFIG_NAMES, *PHPUNIT_CONFIG_NAMES, "*.csproj")
+    js_configs: list[tuple[str, dict | None]] = []
+    manifest_patterns = (
+        *PYTEST_CONFIG_NAMES,
+        *PHPUNIT_CONFIG_NAMES,
+        *(JS_TEST_CONFIG_NAMES if js_test_configs else ()),
+        "*.csproj",
+    )
     try:
         config_files = list(
             iter_glob(repo_root, manifest_patterns, prune_nested_git=prune_nested_git)
@@ -1800,6 +2008,11 @@ def _collect_console_scripts(
                 csproj_files.append((rel, ""))
             continue
         rel = config_file.relative_to(repo_root).as_posix()
+        if name in JS_TEST_CONFIG_NAMES:
+            present, options = js_test_config(name, _read_text(config_file) or "")
+            if present:
+                js_configs.append((rel, options))
+            continue
         if name in PHPUNIT_CONFIG_NAMES:
             try:
                 text = config_file.read_text(encoding="utf-8")
@@ -1832,6 +2045,7 @@ def _collect_console_scripts(
         pytest_roots(pytest_configs, unreadable),
         phpunit_roots(phpunit_configs, phpunit_unreadable),
         read_dotnet_test_projects(csproj_files),
+        js_test_roots(js_configs),
     )
 
 
@@ -2045,21 +2259,6 @@ def is_output_dir(abs_dir: Path) -> bool:
         return False
 
 
-def is_unity_state_dir(abs_dir: Path) -> bool:
-    """Whether *abs_dir* is a Unity state directory (see ``_UNITY_STATE_DIR_NAMES``).
-
-    Its parent must be a Unity project root: ``ProjectSettings/ProjectVersion.txt``,
-    or ``ProjectSettings/`` beside ``Assets/``. Checking the parent, not the
-    repo root, also covers a Unity project nested in a monorepo.
-    """
-    if abs_dir.name not in _UNITY_STATE_DIR_NAMES:
-        return False
-    settings = abs_dir.parent / "ProjectSettings"
-    return (settings / "ProjectVersion.txt").is_file() or (
-        settings.is_dir() and (abs_dir.parent / "Assets").is_dir()
-    )
-
-
 def _compile_reincluded_patterns(lines: Iterable[str]) -> tuple[re.Pattern[str], ...]:
     """Compile '!' gitignore patterns to exact directory matchers.
 
@@ -2176,7 +2375,7 @@ def _is_segment_blocked(
     """Whether directory segment *part* at *depth* within *dirs* is blocked."""
     is_blocked_name = part in _BLOCKED_DIRS
     is_output_name = part in _OUTPUT_DIR_NAMES
-    is_unity_name = part in _UNITY_STATE_DIR_NAMES
+    is_unity_name = part in UNITY_STATE_DIR_NAMES
     if not (is_blocked_name or is_output_name or is_unity_name):
         return False
 
@@ -2308,6 +2507,7 @@ def is_candidate_source_path(
     cache: dict[Path, bool] | None = None,
     extra_exclude_patterns: Sequence[str] | None = None,
     extra_ignore_filename: str = REPOWISE_IGNORE_FILENAME,
+    source: bytes | None = None,
 ) -> bool:
     """Whether *rel_path* is shaped like a file this repo would index.
 
@@ -2317,13 +2517,19 @@ def is_candidate_source_path(
     "will be indexed"; :class:`FileTraverser` still applies the full test.
     The only disk access is the output-directory listing of
     :func:`in_blocked_dir`, given *repo_root* (and memoized in *cache* when
-    given).
+    given), plus one first-line read for an extensionless path (see below).
 
     It serves the change sources that only see a path: the working-tree diff
     and the file watcher.
 
-    Extensionless scripts are still rejected because deciding whether they
-    have a supported shebang would require reading them.
+    Extensionless paths are decided by their shebang, the same signal
+    :class:`FileTraverser` indexes them by (#5787): a supported shebang in
+    the first line counts, anything else stays out. The bytes come from
+    *source* when the caller already holds them — a deleted file's committed
+    blob — else the first line is read from disk under *repo_root*; with
+    neither, there is nothing to decide from and the answer is ``False``.
+    Extensioned paths are still decided from the path alone, with no read,
+    and blocked dirs and ignore rules are unchanged.
     """
     posix = rel_path.replace("\\", "/")
     name = _last_part(posix)
@@ -2350,7 +2556,45 @@ def is_candidate_source_path(
         return True
     from .document_extractors import document_extractor_claims
 
-    return suffix in document_extractor_claims()
+    if suffix in document_extractor_claims():
+        return True
+    if suffix:
+        return False
+    # Extensionless: the traverser indexes these from their shebang, so a
+    # path-only filter would drop every edit to an indexed script
+    # (``bin/tool``). Only the first line is read; the caller-supplied bytes
+    # win, so a file already deleted from disk still answers from what it
+    # was. Without bytes or a root to read from, the answer stays ``False``.
+    if source is not None:
+        return _detect_by_shebang(Path(posix), source) != "unknown"
+    if repo_root is None:
+        return False
+    return _detect_by_shebang(repo_root / posix) != "unknown"
+
+
+def _own_gitignore_verdict(spec: pathspec.PathSpec, path: str) -> bool | None:
+    """The last rule matching *path* itself: True ignore, False ``!``, None no rule.
+
+    pathspec lets every rule match what lies below the path it names, so
+    ``!src/`` also matches ``src/a.py``. Git matches a rule against a path and
+    reaches the files below only by excluding their directory, so a ``!`` for
+    a directory never re-includes the files in it. A match that runs past the
+    path (``ps_d``, the group pathspec puts on that tail) is not the path's own.
+    A ``dir/**`` rule has no such group and names what is in ``dir``, so it is
+    tried without the closing slash, which ``dir`` itself then fails.
+    """
+    for pattern in reversed(spec.patterns):
+        if pattern.include is None or pattern.regex is None:
+            continue
+        match = pattern.regex.match(path)
+        if match is None:
+            continue
+        if "ps_d" not in pattern.regex.groupindex:
+            if pattern.regex.match(path.removesuffix("/")):
+                return pattern.include
+        elif match.group("ps_d") is None or match.end("ps_d") == len(path):
+            return pattern.include
+    return None
 
 
 def _compile_gitignore(lines: Iterable[str]) -> pathspec.PathSpec:

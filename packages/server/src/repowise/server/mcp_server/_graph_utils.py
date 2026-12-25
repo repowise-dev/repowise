@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import select
@@ -23,13 +24,15 @@ from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
+from repowise.server._test_flags import FileTestFlags
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import fetch_allowed_edges
 
 # Callee rows per hop; a stop behind this cut is an unknown, not a leaf.
 _CALLEE_FETCH_LIMIT = 20
 
 
-def _node_id_is_excluded(node_id: str) -> bool:
+def _node_id_is_excluded(node_id: str, flags: FileTestFlags) -> bool:
     """True if a ``path::Name`` node id lives in a test/demo/fixture path.
 
     Uses the same pattern as the core entry-point scorer so server-side
@@ -37,7 +40,7 @@ def _node_id_is_excluded(node_id: str) -> bool:
     at (e.g. a fake ``fetchall``).
     """
     path = file_of_symbol(node_id)
-    return is_excluded_execution_path(path)
+    return is_excluded_execution_path(path, is_test=flags.get(path))
 
 
 def parse_community_meta(node: GraphNode) -> dict[str, Any]:
@@ -114,6 +117,7 @@ async def bfs_trace(
     if node_cache is None:
         node_cache = {}
 
+    flags = await graph_file_tests(session, repo_id)
     trace: list[str] = [entry_id]
     visited: set[str] = {entry_id}
     current = entry_id
@@ -175,7 +179,7 @@ async def bfs_trace(
             if not is_walkable_execution_edge(e.edge_type, e.resolution_origin, e.confidence):
                 low_confidence[e.resolution_origin or "unlabelled"] += 1
                 continue
-            if _node_id_is_excluded(tid) or node_is_excluded(tid, exclude_spec):
+            if _node_id_is_excluded(tid, flags) or node_is_excluded(tid, exclude_spec):
                 excluded += 1
                 continue
             if tid in visited:
@@ -241,27 +245,25 @@ def build_visual_context(
     graph: Any,
     source: str,
     target: str,
-    nodes: list,
+    nodes: Collection[Any],
     nx: Any,
 ) -> dict:
-    """Build diagnostic context when no directed path exists.
+    """What the REST and MCP path lookups answer when no directed path exists."""
+    # graph_views imports this module.
+    from repowise.server.services.graph_views import shortest_dependency_path
 
-    Used by the REST API router (routers/graph.py) for dependency path queries.
-    Moved here from tool_dependency.py to avoid importing the @mcp.tool()-decorated
-    module just for this helper.
-    """
     node_meta = {n.node_id: n for n in nodes}
     context: dict[str, Any] = {}
 
     # --- Reverse path check ---
     try:
-        rev_path = nx.shortest_path(graph, target, source)
+        reverse = shortest_dependency_path(graph, target, source)
+        other_way = f"The dependency flows the other way. {reverse.guess_note}".rstrip()
         context["reverse_path"] = {
             "exists": True,
-            "path": rev_path,
-            "distance": len(rev_path) - 1,
-            "note": f"A path exists in the reverse direction ({target} -> {source}). "
-            "The dependency flows the other way.",
+            "path": reverse.nodes,
+            "distance": len(reverse.nodes) - 1,
+            "note": f"A path exists in the reverse direction ({target} -> {source}). {other_way}",
         }
     except nx.NetworkXNoPath:
         context["reverse_path"] = {"exists": False}
@@ -371,8 +373,7 @@ def build_visual_context(
             )
         elif context["reverse_path"].get("exists"):
             context["suggestion"] = (
-                "No direct path in this direction, but a reverse path exists. "
-                "The dependency flows the other way."
+                f"No direct path in this direction, but a reverse path exists. {other_way}"
             )
         else:
             context["suggestion"] = (

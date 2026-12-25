@@ -1,0 +1,142 @@
+name: Publish repowise-grammars to PyPI
+
+# repowise-grammars (packages/grammars) ships on its own version line: platform
+# wheels holding the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars, written by
+# scripts/build_grammar_wheels.py from the language pack's release bundles, plus
+# a py3-none-any wheel and an sdist with no libraries for every other platform.
+#
+# Tag grammars-v<version>, matching packages/grammars/pyproject.toml, to publish.
+# Run it by hand to build and check the wheels without publishing.
+#
+# Publishing needs a PyPI trusted publisher for this workflow and the `pypi`
+# environment, and the repository variable REPOWISE_GRAMMARS_PUBLISHING set to
+# `enabled` once that is in place. Until then the publish job fails and says so.
+on:
+  push:
+    tags: ['grammars-v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the wheels and sdist
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        # A release build installs from scratch rather than restore a cache.
+        with:
+          version: "0.13.9"
+          enable-cache: false
+
+      - name: Tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' packages/grammars/pyproject.toml)
+          if [ "grammars-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match packages/grammars version $version"
+            exit 1
+          fi
+
+      - name: Build the platform wheels
+        run: uv run --python 3.14 --no-project scripts/build_grammar_wheels.py --out-dir dist
+
+      - name: Build the sdist
+        run: uv build --sdist packages/grammars --out-dir dist
+
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-grammars
+          path: dist/
+
+  verify:
+    name: Load every grammar offline (${{ matrix.os }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "0.13.9"
+          enable-cache: false
+
+      - name: Download dist artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-grammars
+          path: dist/
+
+      - name: Install the wheel this runner resolves
+        shell: bash
+        run: |
+          uv venv --python 3.12 .grammars-venv
+          # Only from dist, so the check is of these artifacts, never PyPI's.
+          uv pip install --python .grammars-venv --no-index --find-links dist repowise-grammars
+          uv pip install --python .grammars-venv "tree-sitter-language-pack==$(sed -n 's/^PACK_VERSION = "\(.*\)"$/\1/p' scripts/build_grammar_wheels.py)" "tree-sitter>=0.25,<0.26"
+
+      # The way repowise loads them (parser/grammars.py _configure_grammar_dir),
+      # cache-only and with the network blocked: every grammar loads and parses
+      # on this platform from the wheel alone.
+      - name: Load and parse with every grammar offline
+        shell: bash
+        env:
+          HTTPS_PROXY: http://127.0.0.1:9
+          HTTP_PROXY: http://127.0.0.1:9
+        run: |
+          if [ -x .grammars-venv/bin/python ]; then py=.grammars-venv/bin/python; else py=.grammars-venv/Scripts/python; fi
+          "$py" - <<'PY'
+          import repowise_grammars
+          import tree_sitter_language_pack as pack
+          from tree_sitter import Language, Parser
+
+          pack.configure(pack.PackConfig(cache_dir=str(repowise_grammars.CACHE_DIR)))
+          for name in ("apex", "cobol", "perl", "soql", "sosl", "tcl"):
+              loaded = pack.get_language_cache_only(name)
+              language = loaded if isinstance(loaded, Language) else Language(loaded)
+              # Empty input: COBOL's scanner does not return on some non-COBOL text.
+              tree = Parser(language).parse(b"")
+              print(name, language.abi_version, tree.root_node.type)
+          PY
+
+  publish:
+    name: Publish to PyPI
+    needs: [build, verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/grammars-v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # trusted publishing (OIDC)
+
+    steps:
+      - name: Trusted publisher is set up
+        env:
+          PUBLISHING: ${{ vars.REPOWISE_GRAMMARS_PUBLISHING }}
+        run: |
+          if [ "$PUBLISHING" != "enabled" ]; then
+            echo "::error::repowise-grammars has no PyPI trusted publisher yet. Add one on PyPI for repowise-dev/repowise, workflow publish-grammars.yml, environment pypi, then set the repository variable REPOWISE_GRAMMARS_PUBLISHING=enabled and re-run."
+            exit 1
+          fi
+
+      - name: Download dist artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-grammars
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

@@ -77,6 +77,17 @@ def test_a_non_shell_hook_is_left_alone(repo: Path) -> None:
     assert hooks.install_security(repo).startswith("not installed")
 
 
+def test_a_hook_that_cannot_be_decoded_is_reported_not_raised(repo: Path) -> None:
+    """A non-UTF-8 pre-commit leaves install_security() returning a reason, not crashing (#7467)."""
+    _pre_commit(repo).parent.mkdir(parents=True, exist_ok=True)
+    _pre_commit(repo).write_bytes(b"\xff\xfe#!/bin/sh\nexit 0\n")
+    assert (
+        hooks.install_security(repo)
+        == "not installed: the existing pre-commit hook could not be read"
+    )
+    assert _pre_commit(repo).read_bytes() == b"\xff\xfe#!/bin/sh\nexit 0\n"
+
+
 def test_the_cli_installs_it_only_when_asked_and_uninstall_removes_both(repo: Path) -> None:
     runner = CliRunner()
     (repo / ".repowise").mkdir()  # hook subcommands act on indexed repositories only

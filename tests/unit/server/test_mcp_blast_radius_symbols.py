@@ -19,9 +19,9 @@ from repowise.server.mcp_server.tool_blast_radius import (
 )
 
 
-def _enricher(tmp_path: Path, contracts, links, boundaries=None) -> CrossRepoEnricher:
+def _enricher(tmp_path: Path, contracts, links, services=None) -> CrossRepoEnricher:
     graph = build_system_graph(
-        contracts, links, CrossRepoOverlay(), boundaries or {}, generated_at="t"
+        contracts, links, CrossRepoOverlay(), services or {}, generated_at="t"
     )
     (tmp_path / "system_graph.json").write_text(json.dumps(graph.to_dict()), encoding="utf-8")
     (tmp_path / "contracts.json").write_text(
@@ -163,16 +163,16 @@ async def test_symbol_consumers_are_capped_and_counted(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_a_service_scoped_symbol_resolves_to_its_service_node(tmp_path: Path):
-    """Graph nodes come from service boundaries, not from ``Contract.service``."""
-    from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
+    """Graph nodes come from service services, not from ``Contract.service``."""
+    from repowise.core.build_units.services import RepoServices
 
     provider = _provider(file_path="packages/types/src/types.ts", service="packages/types")
     consumer = _consumer(file_path="app/src/api.ts", service="app")
-    boundaries = {
-        "backend": [ServiceBoundary(service_path="packages/types", service_name="types")],
-        "frontend": [ServiceBoundary(service_path="app", service_name="app")],
+    services = {
+        "backend": RepoServices.from_paths(["packages/types"]),
+        "frontend": RepoServices.from_paths(["app"]),
     }
-    enricher = _enricher(tmp_path, [provider, consumer], [_link(provider, consumer)], boundaries)
+    enricher = _enricher(tmp_path, [provider, consumer], [_link(provider, consumer)], services)
     with _in_workspace(enricher):
         result = await get_blast_radius(["packages/types/src/types.ts::Order"])
     assert result["symbol_targets"][0]["nodes"] == ["backend::packages/types"]
@@ -287,3 +287,50 @@ async def test_a_caller_supplies_the_test_join(tmp_path: Path):
     with _in_workspace(enricher):
         tool = await get_blast_radius(["src/types.ts::Order"])
     assert set(tool) - set(payload) == {"_meta"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registered", [0, 1, 2])
+async def test_a_registering_function_keeps_its_routes_and_consumers(
+    tmp_path: Path, registered: int
+) -> None:
+    """The same answer whether the routes are bound to it or only name it as registering them."""
+    target = "api/transport.go::MakeHTTPHandler"
+    providers = [
+        _provider(contract_id=f"code::{n}", file_path="api/transport.go", name=n, symbol_id=target)
+        for n in ("list", "create")
+    ]
+    consumers = [_consumer(contract_id=p.contract_id) for p in providers]
+    for provider in providers[:registered]:
+        provider.symbol_id, provider.meta = None, {"registered_in": target}
+    links = [_link(p, c) for p, c in zip(providers, consumers, strict=True)]
+    with _in_workspace(_enricher(tmp_path, [*providers, *consumers], links)):
+        result = await get_blast_radius([target])
+    [block] = result["symbol_targets"]
+    assert block["contract_ids"] == ["code::create", "code::list"]
+    assert {c["contract_id"] for c in block["consumers"]} == {"code::list", "code::create"}
+    assert block.get("relation") == ("registers" if registered else None)
+    assert not result.get("unresolved_targets")
+
+
+def test_a_handler_id_wins_over_the_function_that_registers_it(tmp_path: Path) -> None:
+    provider, consumer = _provider(symbol_id="src/types.ts::handler"), _consumer()
+    provider.meta = {"registered_in": "src/types.ts::setup"}
+    enricher = _enricher(tmp_path, [provider, consumer], [_link(provider, consumer)])
+    assert enricher.get_contracts_for_symbol("src/types.ts::setup") == []
+    assert enricher.get_contract_links_by_provider_symbol("src/types.ts::setup") == []
+    assert len(enricher.get_contract_links_by_provider_symbol("src/types.ts::handler")) == 1
+
+
+def test_a_malformed_registrar_is_skipped(tmp_path: Path) -> None:
+    provider = _provider()
+    link = _link(provider, _consumer()).to_dict() | {"provider_symbol_id": None}
+    row = provider.to_dict() | {"symbol_id": None}
+    metas = ("x", [1], {"registered_in": ["a"]}, {"registered_in": "src/types.ts::setup"})
+    path = tmp_path / "contracts.json"
+    path.write_text(
+        json.dumps({"contracts": [row | {"meta": m} for m in metas], "contract_links": [link]}),
+        encoding="utf-8",
+    )
+    enricher = CrossRepoEnricher(None, contracts_path=path)
+    assert len(enricher.get_contract_links_by_provider_symbol("src/types.ts::setup")) == 1

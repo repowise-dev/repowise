@@ -146,8 +146,7 @@ export function SymbolDetailBody({
       {graph &&
         (graph.pagerank_percentile != null ||
           graph.betweenness_percentile != null ||
-          graph.community_label != null ||
-          (graph.entry_point_score != null && graph.entry_point_score > 0)) && (
+          graph.community_label != null) && (
           <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3">
             <p className="mb-2 text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
               Graph metrics
@@ -170,22 +169,6 @@ export function SymbolDetailBody({
                 <Metric label="Community" value={graph.community_label} />
               )}
             </div>
-            {graph.entry_point_score != null && graph.entry_point_score > 0 && (
-              <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
-                <span className="text-[var(--color-text-tertiary)]">Entry point</span>
-                <div className="flex items-center gap-1.5">
-                  <div className="h-1.5 w-12 overflow-hidden rounded-full bg-[var(--color-bg-elevated)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--color-progress-fill)]"
-                      style={{ width: `${Math.round(graph.entry_point_score * 100)}%` }}
-                    />
-                  </div>
-                  <span className="font-mono tabular-nums text-[var(--color-text-secondary)]">
-                    {(graph.entry_point_score * 100).toFixed(0)}%
-                  </span>
-                </div>
-              </div>
-            )}
           </div>
         )}
 

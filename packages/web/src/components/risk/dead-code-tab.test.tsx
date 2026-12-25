@@ -55,3 +55,13 @@ describe("dead-code lede copy", () => {
     ]);
   });
 });
+
+describe("dead-code lede coverage", () => {
+  it("names production code no pass judges beside the count", () => {
+    const mixed = { ...NONE_READY, judged_languages: ["java"], not_judged: { cobol: 3 } };
+    const { container } = render(<Lede summary={mixed} />);
+    expect(container.querySelector("p:has(> span)")?.textContent).toBe(
+      "Nothing is deletion-ready right now. 17 findings across 2,029 lines are flagged for review. Not judged for COBOL (3 files).",
+    );
+  });
+});

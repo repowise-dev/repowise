@@ -143,13 +143,12 @@ class ReportContext:
     async def components(self) -> Any:
         """Declared and derived components (:class:`RepoComponents`)."""
         if "components" not in self._cache:
-            from repowise.core.components.store import load_repo_components, workspace_services
+            from repowise.core.components.store import load_repo_components
 
             self._cache["components"] = await load_repo_components(
                 self.session,
                 self.repository_id,
                 self.repo_root,
-                services=workspace_services(self.repo_root),
             )
         return self._cache["components"]
 

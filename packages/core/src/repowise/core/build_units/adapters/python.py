@@ -18,6 +18,7 @@ an index names an outside distribution and links nothing either, whatever
 the dependency list says, unless another of that name's marker-split sources
 is ``workspace = true``. Ceiling: PEP 735 ``[dependency-groups]`` entries are
 seen only through their uv source; reading the groups is the upgrade path.
+Facts are the ``requires-python`` (or Poetry ``python``) the manifest declares.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from pathlib import Path
 import structlog
 
 from repowise.core.build_units.adapters import Found, linked_unit_id
-from repowise.core.build_units.adapters.manifest_roots import package_manifests
+from repowise.core.build_units.adapters.manifest_roots import manifest_facts, package_manifests
 from repowise.core.build_units.model import BuildUnit
 from repowise.core.ingestion.external_systems import _dist_key, pypi
 from repowise.core.ingestion.resolvers.context import ResolverContext
@@ -130,14 +131,16 @@ def units(ctx: ResolverContext) -> Found:
         linked = {
             target for path in paths if (target := linked_unit_id(path, by_root, dropped))
         }
+        manifest = f"{root}/{_MANIFEST}" if root else _MANIFEST
         unit = BuildUnit(
             id=uid,
             ecosystem="python",
             name=name,
             root=root,
-            manifest=f"{root}/{_MANIFEST}" if root else _MANIFEST,
+            manifest=manifest,
             source="pyproject",
             deps=tuple(named | linked),
+            facts=manifest_facts(repo, [manifest]),
         )
         out.append((unit, ()))
     return Found(out)

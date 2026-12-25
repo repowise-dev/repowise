@@ -61,7 +61,8 @@ The extra covers Python 3.11 and 3.12; on 3.13 and newer, run
 | `openrouter` | `OPENROUTER_API_KEY` | yes |
 | `edenai` | `EDENAI_API_KEY` | yes |
 | `ollama` | none (local) | yes: `ollama pull embeddinggemma`, then `repowise reindex --embedder ollama` |
-| `anthropic`, `deepseek`, `kimi`, `litellm` | `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `KIMI_API_KEY`, `LITELLM_API_KEY` | no |
+| `litellm` | `LITELLM_API_KEY`, or the routed cloud's own credentials | yes: Bedrock, Azure OpenAI or Vertex embeddings with `LITELLM_EMBEDDING_MODEL` (see [Config](../reference/CONFIG.md#embeddings-from-your-cloud-bedrock-azure-vertex)) |
+| `anthropic`, `deepseek`, `kimi` | `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `KIMI_API_KEY` | no |
 | `claude_cli`, `codex_cli`, `copilot_cli`, `opencode` | your logged-in subscription | no |
 
 `litellm` is the one provider outside the default install: picking it in
@@ -69,7 +70,7 @@ The extra covers Python 3.11 and 3.12; on 3.13 and newer, run
 [LiteLLM](../reference/CONFIG.md#litellm-100-providers)).
 
 When nothing names an embedder, repowise takes the first one with a key set,
-in the order gemini, openai, openrouter, ollama, edenai, and every model run
+in the order gemini, openai, openrouter, ollama, litellm, edenai, and every model run
 prints which embedder it uses and why. init reads each logged-in Claude Code,
 Codex or OpenCode's auth status and offers it with its call count, time and
 billing (plan quota, or per token for an API key), Claude Code first. A Codex

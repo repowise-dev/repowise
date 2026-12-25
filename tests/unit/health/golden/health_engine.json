@@ -278,6 +278,7 @@
           "ccn": 17,
           "cognitive": 19,
           "nloc": 42,
+          "max_nesting": 3,
           "dispatch_share": 0.0,
           "symbol_line": 15,
           "deepest_block": {
@@ -340,6 +341,7 @@
           "ccn": 17,
           "cognitive": 19,
           "nloc": 42,
+          "max_nesting": 3,
           "dispatch_share": 0.0,
           "symbol_line": 15,
           "deepest_block": {
@@ -473,6 +475,7 @@
           "ccn": 12,
           "cognitive": 16,
           "nloc": 26,
+          "max_nesting": 3,
           "dispatch_share": 0.36,
           "symbol_line": 22,
           "deepest_block": {
@@ -496,6 +499,7 @@
           "ccn": 10,
           "cognitive": 11,
           "nloc": 19,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 52,
           "deepest_block": {
@@ -519,6 +523,7 @@
           "ccn": 12,
           "cognitive": 16,
           "nloc": 26,
+          "max_nesting": 3,
           "dispatch_share": 0.36,
           "symbol_line": 86,
           "deepest_block": {
@@ -542,6 +547,7 @@
           "ccn": 10,
           "cognitive": 11,
           "nloc": 19,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 116,
           "deepest_block": {
@@ -565,6 +571,7 @@
           "ccn": 12,
           "cognitive": 16,
           "nloc": 26,
+          "max_nesting": 3,
           "dispatch_share": 0.36,
           "symbol_line": 150,
           "deepest_block": {
@@ -588,6 +595,7 @@
           "ccn": 10,
           "cognitive": 11,
           "nloc": 19,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 180,
           "deepest_block": {
@@ -2993,6 +3001,7 @@
           "ccn": 9,
           "cognitive": 8,
           "nloc": 9,
+          "max_nesting": 1,
           "dispatch_share": 0.38,
           "symbol_line": 20,
           "deepest_block": {
@@ -3758,6 +3767,7 @@
           "ccn": 13,
           "cognitive": 12,
           "nloc": 35,
+          "max_nesting": 1,
           "dispatch_share": 0.0,
           "symbol_line": 7,
           "deepest_block": {
@@ -3926,6 +3936,7 @@
           "ccn": 15,
           "cognitive": 15,
           "nloc": 20,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 1,
           "deepest_block": {
@@ -4884,6 +4895,7 @@
           "ccn": 9,
           "cognitive": 8,
           "nloc": 9,
+          "max_nesting": 1,
           "dispatch_share": 0.0,
           "symbol_line": 20,
           "deepest_block": {
@@ -5111,6 +5123,7 @@
           "ccn": 10,
           "cognitive": 9,
           "nloc": 27,
+          "max_nesting": 1,
           "dispatch_share": 0.11,
           "symbol_line": 5,
           "deepest_block": {

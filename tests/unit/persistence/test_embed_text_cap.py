@@ -159,3 +159,22 @@ async def test_embed_texts_reports_truncation_too(caplog):
     assert "page_id= " in reports[0].getMessage() + " "
     assert "chars_dropped=7" in reports[0].getMessage()
     assert truncated_embed_count() == 1
+
+
+def test_the_cap_follows_the_max_chars_setting(monkeypatch):
+    """A model with a short input window gets pages cut to the size it accepts."""
+    monkeypatch.setenv("REPOWISE_EMBEDDING_MAX_CHARS", "1000")
+
+    capped = _drain([("file_page:a.py", "x" * 1_500, {}), ("file_page:b.py", "y" * 900, {})])
+
+    assert capped == ["x" * 1_000, "y" * 900]
+    assert truncated_embed_count() == 1
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "lots", "\u00b2", "32000", ""])
+def test_an_unusable_max_chars_setting_keeps_the_default(monkeypatch, raw):
+    monkeypatch.setenv("REPOWISE_EMBEDDING_MAX_CHARS", raw)
+
+    capped = _drain([("file_page:a.py", "x" * (EMBED_TEXT_MAX_CHARS + 1), {})])
+
+    assert capped == ["x" * EMBED_TEXT_MAX_CHARS]

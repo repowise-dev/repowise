@@ -48,8 +48,15 @@ describe("OwnershipLede", () => {
   it("reads plain when low and never names the truck-factor person", () => {
     const { container } = render(<OwnershipLede coverage={coverage(0.3)} summary={summary} hrefForTab={href} />);
     expect(screen.queryByText("Well shared")).toBeNull();
-    expect(screen.getByText("Fewest people holding half the owned files")).toBeTruthy();
+    expect(screen.getByText("Fewest people holding more than half the owned files")).toBeTruthy();
     expect(container.textContent).not.toContain("Ana Example");
+  });
+
+  it("names the truck factor's population as people, never a file bus factor", () => {
+    const { container } = render(<OwnershipLede coverage={coverage(0.3)} summary={summary} hrefForTab={href} />);
+    expect(screen.getByText("person")).toBeTruthy();
+    expect(screen.getByText(/counts people, not files/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/bus factor 1/i);
   });
 
   it("says so when nothing with history changed", () => {

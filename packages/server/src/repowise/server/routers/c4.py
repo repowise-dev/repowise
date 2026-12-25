@@ -354,6 +354,7 @@ def _zoom_response(zoom: ZoomMap) -> ZoomMapResponse:
                     "on_flow": n.on_flow,
                     "technologies": n.technologies,
                     "container_ids": n.container_ids,
+                    "entry_files": n.entry_files,
                 }
                 # Stable order so the response is deterministic regardless of the
                 # builder's internal insertion order.

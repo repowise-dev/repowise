@@ -23,10 +23,13 @@ const KIND_TAG: Record<string, string> = {
  */
 export function ContractIdentity({
   contractId,
+  path,
   size = "row",
   className,
 }: {
   contractId: string;
+  /** The path as the code writes it, when the id lost its letter case. */
+  path?: string | null | undefined;
   /** `title` sets the label at the drawer heading's 15px. */
   size?: "row" | "title";
   className?: string;
@@ -51,7 +54,7 @@ export function ContractIdentity({
             size === "title" ? "text-[15px] font-semibold" : "text-xs"
           }`}
         >
-          <SlashBreaks text={label} />
+          <SlashBreaks text={path ?? label} />
         </span>
         {qualifier ? (
           <span className="block font-mono text-[10px] text-[var(--color-text-tertiary)]">

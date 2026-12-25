@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
+from typing import Any
 
 import click
 from rich.progress import Progress
@@ -21,6 +23,61 @@ from repowise.cli.helpers import (
 # round trips, small enough that one batch is never the whole database in
 # memory at once.
 _EXPORT_PAGE_BATCH = 1000
+
+_CSS = """
+:root { color-scheme: light; --ink: #1d232a; --muted: #5b6672; --line: #d7dde3;
+  --band: #f3f5f7; }
+body { margin: 0 auto; max-width: 64rem; padding: 2rem 1rem; color: var(--ink);
+  background: #fff; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.15rem; margin: 2rem 0 .25rem; border-bottom: 1px solid var(--line); }
+table { width: 100%; border-collapse: collapse; margin: .5rem 0; table-layout: fixed; }
+th, td { text-align: left; vertical-align: top; padding: .3rem .5rem;
+  border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th { background: var(--band); font-weight: 600; }
+code { font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; }
+pre { overflow-x: auto; background: var(--band); padding: .6rem .8rem; }
+pre code { font-size: 12px; line-height: 1.45; }
+"""
+
+
+def _safe_name(target_path: str) -> str:
+    return (
+        target_path.replace("/", "_")
+        .replace("::", "__")
+        .replace("->", "--")
+        .replace(">", "")
+        .replace("<", "")
+        .replace(":", "_")
+        .replace("\\", "_")
+        .replace("|", "_")
+        .replace("?", "")
+        .replace("*", "")
+        .replace('"', "")
+    )
+
+
+def _file_names(pages: list[Any], suffix: str) -> dict[str, str]:
+    ordered = sorted(pages, key=lambda page: page.id)
+    names: dict[str, str] = {}
+    taken: set[str] = set()
+    leftovers = []
+    for page in ordered:
+        name = _safe_name(page.target_path)
+        key = f"{name}{suffix}".casefold()
+        if key in taken:
+            leftovers.append((page, name))
+            continue
+        taken.add(key)
+        names[page.id] = f"{name}{suffix}"
+    for page, name in leftovers:
+        n = 2
+        while f"{name}-{n}{suffix}".casefold() in taken:
+            n += 1
+        candidate = f"{name}-{n}{suffix}"
+        taken.add(candidate.casefold())
+        names[page.id] = candidate
+    return names
 
 
 @click.command("export")
@@ -184,7 +241,8 @@ def export_command(
                 # Dead code findings
                 dc = await session.execute(
                     select(DeadCodeFinding).where(
-                        DeadCodeFinding.repository_id == repo.id
+                        DeadCodeFinding.repository_id == repo.id,
+                        DeadCodeFinding.status == "open",
                     )
                 )
                 from repowise.cli._helpers.paths import find_workspace_root
@@ -231,70 +289,41 @@ def export_command(
         console.print("[yellow]No pages found. Run 'repowise init' first.[/yellow]")
         return
 
+    files_written = 0
     with Progress(console=console) as progress:
         task = progress.add_task(f"Exporting {len(pages)} pages as {fmt}...", total=len(pages))
 
         if fmt == "markdown":
+            file_names = _file_names(pages, ".md")
             for page in pages:
-                safe_name = (
-                    page.target_path.replace("/", "_")
-                    .replace("::", "__")
-                    .replace("->", "--")
-                    .replace(">", "")
-                    .replace("<", "")
-                    .replace(":", "_")
-                    .replace("\\", "_")
-                    .replace("|", "_")
-                    .replace("?", "")
-                    .replace("*", "")
-                    .replace('"', "")
-                )
-                filepath = out / f"{safe_name}.md"
+                filepath = out / file_names[page.id]
                 filepath.write_text(
                     f"# {page.title}\n\n{page.content}",
                     encoding="utf-8",
                 )
                 progress.advance(task)
+            files_written = len(file_names)
 
         elif fmt == "html":
+            from markdown_it import MarkdownIt
+
+            from repowise.core.report.render import html_page
+
+            md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+            file_names = _file_names(pages, ".html")
             for page in pages:
-                safe_name = (
-                    page.target_path.replace("/", "_")
-                    .replace("::", "__")
-                    .replace("->", "--")
-                    .replace(">", "")
-                    .replace("<", "")
-                    .replace(":", "_")
-                    .replace("\\", "_")
-                    .replace("|", "_")
-                    .replace("?", "")
-                    .replace("*", "")
-                    .replace('"', "")
+                content = page.content
+                first_line, _, rest = content.partition("\n")
+                if first_line == f"# {page.title}":
+                    content = rest
+                document = html_page(
+                    page.title,
+                    _CSS,
+                    [f"<h1>{html.escape(page.title)}</h1>", md.render(content)],
                 )
-                filepath = out / f"{safe_name}.html"
-                # Render markdown to HTML if a renderer is available
-                try:
-                    import markdown as _md
-
-                    body_html = _md.markdown(page.content, extensions=["fenced_code", "tables"])
-                except ImportError:
-                    try:
-                        import mistune  # type: ignore[import-untyped]
-
-                        body_html = mistune.html(page.content)
-                    except ImportError:
-                        body_html = f"<pre>{page.content}</pre>"
-                html = (
-                    "<!DOCTYPE html>\n<html>\n<head>\n"
-                    f"<title>{page.title}</title>\n"
-                    '<meta charset="utf-8">\n'
-                    "</head>\n<body>\n"
-                    f"<h1>{page.title}</h1>\n"
-                    f"{body_html}\n"
-                    "</body>\n</html>"
-                )
-                filepath.write_text(html, encoding="utf-8")
+                (out / file_names[page.id]).write_text(document, encoding="utf-8")
                 progress.advance(task)
+            files_written = len(file_names)
 
         elif fmt == "json":
             data = []
@@ -329,5 +358,8 @@ def export_command(
 
             filepath = out / "wiki_pages.json"
             filepath.write_text(json.dumps(export_obj, indent=2), encoding="utf-8")
+            files_written = 1
 
-    console.print(f"[bold green]Exported {len(pages)} pages to {out}[/bold green]")
+    console.print(
+        f"[bold green]Exported {len(pages)} pages to {files_written} files in {out}[/bold green]"
+    )

@@ -60,6 +60,10 @@ fun callback(onClick: (() -> Unit) -> Unit) {
     onClick { }
 }
 
+fun standard() {
+    run { println("x") }
+}
+
 fun counts(a: Int) {
     foo { }
     foo(a) { }
@@ -106,8 +110,12 @@ def test_a_lambda_only_member_call_reaches_its_method(parsed, tmp_path: Path, ca
     assert _callees(parsed, tmp_path, caller) == {"Use.kt::Segments::forEachSegment"}
 
 
+def test_a_member_comes_before_the_scope_function_of_its_name(parsed, tmp_path: Path) -> None:
+    assert _callees(parsed, tmp_path, "Runner.scoped") == {"Use.kt::Runner::run"}
+
+
 def test_a_stdlib_scope_function_stays_unresolved(parsed, tmp_path: Path) -> None:
-    assert _callees(parsed, tmp_path, "Runner.scoped") == set()
+    assert _callees(parsed, tmp_path, "standard") == set()
 
 
 def test_a_function_that_cannot_take_one_argument_is_not_called(parsed, tmp_path: Path) -> None:

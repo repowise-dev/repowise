@@ -14,6 +14,6 @@ export default async function ZoomRedirect({
 }) {
   const { id } = await params;
   const { focus } = await searchParams;
-  const qs = focus ? `?focus=${encodeURIComponent(focus)}` : "";
+  const qs = focus ? `?focus=${encodeURIComponent(focus)}` : "?view=code";
   redirect(`/repos/${id}/knowledge-graph${qs}`);
 }

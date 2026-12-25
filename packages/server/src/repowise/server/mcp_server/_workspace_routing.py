@@ -41,7 +41,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._query_shape import _LINE_SUFFIX_RE, _is_path
 
@@ -55,7 +55,7 @@ _IDENTIFIER_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
 _DENIED_REPO_MSG = "Repository is outside this credential's scope."
 
 
-def _allowed_aliases() -> set[str] | None:
+def allowed_aliases() -> set[str] | None:
     """Aliases the current principal may read, or None when no repo gate applies."""
     from repowise.server.auth import (
         Action,
@@ -128,7 +128,7 @@ async def route_targets(targets: Sequence[str], *, paths_only: bool = False) -> 
     if registry is None:
         return None
     roots = _repo_roots()
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     visible_roots = (
         {alias: root for alias, root in roots.items() if alias in allowed}
         if allowed is not None
@@ -158,6 +158,50 @@ def needs_routing(routes: list[Route] | None) -> bool:
     return routes is not None and any(r.routed or r.missed or r.repo is None for r in routes)
 
 
+def note_unnamed_default(routes: list[Route]) -> None:
+    """Mark the call for ``default_repo_note`` when the default answers a target that did not name it.
+
+    Called with the final routes once the call goes on to answer them: a
+    refusal, or a batch another repo answers alone, adds no note.
+    """
+    registry = _state._registry
+    if registry is None:
+        return
+    default = registry.get_default_alias()
+    if any(r.repo == default and not r.routed for r in routes):
+        _checkout.note_default()
+
+
+def repo_arg(alias: str) -> str:
+    """The ``repo=`` value that serves routed *alias*: the caller's worktree for its own member.
+
+    The bare alias would serve the member's main checkout, not the worktree.
+    A source reference carries the alias casefolded, so case is not compared.
+    """
+    binding = _caller_repo.current()
+    if (
+        binding is not None
+        and binding.checkout is not None
+        and binding.alias is not None
+        and alias.casefold() == binding.alias.casefold()
+    ):
+        return str(binding.checkout)
+    return alias
+
+
+def reference_repo(reference: dict[str, Any]) -> str:
+    """The ``repo=`` value a follow-up by *reference* reads, from its ``repository``.
+
+    The caller's worktree only for a reference an answer from that worktree
+    built (its ``checkout`` mark); else the alias, the repository's own
+    checkout. The path comes from the session, never from the reference.
+    """
+    alias = reference["repository"]
+    worktree = repo_arg(alias)
+    mark = reference.get("checkout")
+    return worktree if isinstance(mark, str) and Path(mark) == Path(worktree) else alias
+
+
 def single_repo(routes: list[Route]) -> str | None:
     """The one repo every route resolved to, or None."""
     repos = {r.repo for r in routes}
@@ -176,7 +220,7 @@ def one_repo_refusal(tool: str, routes: list[Route]) -> dict[str, Any]:
     else:
         groups = _group(routes)
         calls = "; ".join(
-            f'{tool}(targets={[r.local for r in rs]!r}, repo="{alias}")'
+            f'{tool}(targets={[r.local for r in rs]!r}, repo="{repo_arg(alias)}")'
             for alias, rs in groups.items()
         )
         error = f"The targets span several workspace repos; {tool} reads one per call: {calls}."
@@ -207,7 +251,7 @@ def settle_missing(routes: list[Route], changed: Collection[str]) -> list[Route]
     default = registry.get_default_alias()
     repos = {r.repo for r in routes if r.repo is not None and not r.missed}
     home = next(iter(repos)) if len(repos) == 1 else default
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     if allowed is not None and home not in allowed:
         return [
             replace(r, repo=None, missed=False, denial=_DENIED_REPO_MSG)
@@ -255,7 +299,7 @@ def _miss_hint(target: str) -> str:
     if head is None:
         return _MISS_HINT
     aliases = registry.get_all_aliases()
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     if allowed is not None:
         aliases = [a for a in aliases if a in allowed]
     if head.casefold() in {alias.casefold() for alias in aliases}:
@@ -297,21 +341,36 @@ async def run_grouped(
     routes: list[Route],
     call: Callable[[str, list[str]], Awaitable[dict[str, Any]]],
 ) -> dict[str, Any]:
-    """Run ``call(alias, local_targets)`` once per repo and merge the ``targets`` maps.
+    """Run ``call(repo_arg(alias), local_targets)`` once per repo; merge the ``targets`` maps.
 
     Cards keep the caller's target order and key; a routed card carries
     ``repo``. Top-level fields come from the default repo's call (else the
     first), with omission refs pooled so nothing dropped is unrecoverable.
     The calls run through :class:`Federation`: a repo that fails or times out
     is named in ``repos_failed`` and its cards say so, while the rest answer.
+    A repo other than the caller's worktree runs in its own call slot.
     Cards carry their own freshness, so no repo-level check runs.
     """
+    note_unnamed_default(routes)
     groups = _group([r for r in routes if r.repo is not None])
     local_targets = {
         alias: list(dict.fromkeys(r.local for r in rs)) for alias, rs in groups.items()
     }
     federation = Federation(aliases=list(groups), check_freshness=False)
-    outcomes = await federation.run(lambda ctx: call(ctx.alias, local_targets[ctx.alias]))
+
+    async def one(alias: str) -> dict[str, Any]:
+        repo = repo_arg(alias)
+        if repo != alias:  # the caller's worktree: its served_checkout is the response's
+            return await call(repo, local_targets[alias])
+        # Its own call slot: it must not clear the served_checkout the worktree
+        # call running beside it sets.
+        token = _checkout.open_call()
+        try:
+            return await call(repo, local_targets[alias])
+        finally:
+            _checkout.close_call(token)
+
+    outcomes = await federation.run(lambda ctx: one(ctx.alias))
     results: dict[str, dict[str, Any]] = {ctx.alias: result for ctx, result in outcomes}
 
     default = _state._registry.get_default_alias() if _state._registry is not None else None
@@ -348,24 +407,37 @@ def default_repo_in_scope() -> bool:
     registry = _state._registry
     if registry is None:
         return True
-    allowed = _allowed_aliases()
+    allowed = allowed_aliases()
     if allowed is None:
         return True
     return registry.get_default_alias() in allowed
 
 
 def other_repo_roots() -> list[tuple[str, Path]]:
-    """The non-default workspace repos and their checkouts; empty outside workspace mode."""
+    """The non-default workspace repos and their checkouts; empty outside workspace mode.
+
+    Where the caller's worktree answers in place of its member, the member's
+    own checkout is one of the others.
+    """
     registry = _state._registry
     if registry is None:
         return []
     default = registry.get_default_alias()
-    allowed = _allowed_aliases()
-    return [
+    allowed = allowed_aliases()
+    others = [
         (alias, root)
         for alias, root in _repo_roots().items()
         if alias != default and (allowed is None or alias in allowed)
     ]
+    binding = _caller_repo.current()
+    if binding is not None and binding.checkout is not None and binding.alias == default:
+        base = Path(registry.workspace_root)
+        others += [
+            (e.alias, Path(os.path.normpath(base / e.path)))
+            for e in registry.ws_config.repos
+            if e.alias == default
+        ]
+    return others
 
 
 # -- internals ---------------------------------------------------------------
@@ -376,7 +448,13 @@ def _repo_roots() -> dict[str, Path]:
     if registry is None:
         return {}
     base = Path(registry.workspace_root)
-    return {e.alias: Path(os.path.normpath(base / e.path)) for e in registry.ws_config.repos}
+    roots = {e.alias: Path(os.path.normpath(base / e.path)) for e in registry.ws_config.repos}
+    binding = _caller_repo.current()
+    # The caller's worktree stands in for its member's checkout, so paths are
+    # checked where the caller works; one into the member's main checkout no longer routes.
+    if binding is not None and binding.checkout is not None and binding.alias in roots:
+        roots[binding.alias] = binding.checkout
+    return roots
 
 
 def _route_one(

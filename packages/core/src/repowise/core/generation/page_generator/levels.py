@@ -356,7 +356,13 @@ def _part_rows(run: _GenerationRun, rollup: Any, heads: set[str]) -> list[dict]:
         row = {"title": g.display, "path": g.key, "files": len(files)}
         summary = _part_summary(run, g.key)
         names = _imported_names(run.graph, files)
-        rows.append({**row, **({"summary": summary} if summary else {}), **({"names": names} if names else {})})
+        rows.append(
+            {
+                **row,
+                **({"summary": summary} if summary else {}),
+                **({"names": names} if names else {}),
+            }
+        )
     return rows
 
 
@@ -434,7 +440,9 @@ def _repo_indexes(run: _GenerationRun) -> tuple[dict[str, Any], set[str], _Resol
     )
 
 
-def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> list[tuple[str, Any]]:
+def build_level4_coros(
+    run: _GenerationRun, groups: list[Any] | None = None
+) -> list[tuple[str, Any]]:
     """Level 4 (module_page) for *groups* (default: every selected group), allow-set filtered."""
     gen = run.gen
     coros: list[tuple[str, Any]] = []
@@ -460,7 +468,9 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
             continue
         is_rollup = bool(getattr(mg, "is_rollup", False))
         parts = _part_rows(run, mg, heads)
-        if _is_empty_module([bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)):
+        if _is_empty_module(
+            [bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)
+        ):
             log.info("module_page.skipped_empty", target_path=mg.key, members=len(material))
             continue
         coros.append(
@@ -603,7 +613,8 @@ def _doc_sources(run: _GenerationRun) -> dict[str, bytes]:
 
 def _surfaces(run: _GenerationRun) -> Any:
     """What a user types or calls, read once per run for levels 6 and 8."""
-    from ..flow_entries import line_reader
+    from repowise.core.entries.source import line_reader
+
     from ..onboarding.docs import doc_sections
     from ..onboarding.surface import surfaces
 
@@ -644,6 +655,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     used to sit on a page of its own that described the same repository at the
     same altitude; that page retired and its id redirects here.
     """
+    from ..onboarding.introduction import introduction
     from ..overview_tables import select_capabilities
     from .system_map import build_run_system_map
 
@@ -700,11 +712,14 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
                     # directory the walker skipped reads as zero rather than
                     # going unmentioned.
                     parsed_files=run.parsed_files,
+                    page_titles=run.kept_titles(),
                     capabilities=capabilities,
                     # What a first-time reader needs: the README, the commands
                     # and walkthroughs, the parts. Only a model writes from it,
                     # so a keyless run does not build it.
                     material=material,
+                    # The page without a model quotes the README on what it is.
+                    introduction=introduction(_doc_sources(run)),
                     # Material that failed to build is not an empty repository:
                     # the page renders structurally and stays unwritten.
                     structural_only=unavailable,
@@ -714,7 +729,9 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     return coros
 
 
-async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any]) -> tuple[Any, bool]:
+async def _material_or_unavailable(
+    run: _GenerationRun, capabilities: list[Any]
+) -> tuple[Any, bool]:
     """``(material, failed)``: none on a keyless run, and a failure said as one."""
     if getattr(getattr(run.gen, "_config", None), "deterministic", False):
         return None, False
@@ -723,7 +740,9 @@ async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any])
 
 
 def _has_written_overview(gen: Any, repo_name: str) -> bool:
-    prior = (getattr(gen, "_prior_pages", {}) or {}).get(compute_page_id("repo_overview", repo_name))
+    prior = (getattr(gen, "_prior_pages", {}) or {}).get(
+        compute_page_id("repo_overview", repo_name)
+    )
     return prior is not None and getattr(prior, "provider_name", "") != "template"
 
 
@@ -883,8 +902,14 @@ def _present_slots(gen: Any, specs: list[Any], contexts: dict[str, Any]) -> set[
 
 async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
     """The shared inputs of the onboarding pages this run writes."""
+    from ...run_origins import RunOrigins
+    from ..onboarding.starts import run_starts
     from .front_page import run_journeys, top_parts
 
+    page_id = compute_page_id(
+        "onboarding", _onboarding.target_path(_onboarding.SLOT_HOW_IT_WORKS)
+    )
+    prior = (getattr(run.gen, "_prior_pages", None) or {}).get(page_id)
     kg_layers: tuple[dict, ...] = ()
     kg_tour_steps: tuple[dict, ...] = ()
     if run.kg_ctx and run.kg_ctx.available:
@@ -920,6 +945,22 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         tour_stops=tuple(run.tour_stops),
         doc_sources=_doc_sources(run),
         journeys=tuple(run_journeys(run)),
+        flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
+        repo_path=Path(run.repo_path) if run.repo_path else None,
+        origins=(
+            RunOrigins(Path(run.repo_path), run.parsed_files, run.source_map)
+            if run.repo_path
+            else {}
+        ),
         surfaces=_surfaces(run),
+        starts=tuple(
+            run_starts(
+                run.graph_builder,
+                run.parsed_files,
+                prior.metadata if prior else {},
+                run.titled_flow_plans(),
+            )
+        ),
+        page_titles=tuple(run.kept_titles()),
     )

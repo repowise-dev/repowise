@@ -71,7 +71,11 @@ Sample `get_context` ownership block:
 
 Commits that only move a file do not count as authoring it. Author names and
 emails go through the repository's `.mailmap`, and GitHub `noreply` addresses
-for one login fold into one person. Each file keeps its top 50 authors.
+for one login fold into one person. A machine-local or placeholder address that
+several names commit under (`none@none` from an imported history, a build box's
+`build@host.local`) is no identity, so its authors are told apart by name. Names
+that differ only in case are one person. Names that differ in spelling are never
+merged on their own: map them in `.mailmap`. Each file keeps its top 50 authors.
 
 A commit a coding agent authored counts for the person behind it: the first
 `Co-authored-by` trailer that names a person, else a human committer. With no
@@ -181,7 +185,7 @@ Full schema: [CONFIG.md](../reference/CONFIG.md#the-health-rulesjson-file).
   false merge is treated as worse than a split.
 - In the health score, `ownership_risk` carries more weight than the default,
   and `developer_congestion` and `knowledge_loss` carry less. Method:
-  [BENCHMARKS.md](../BENCHMARKS.md).
+  [How we measured](../BENCHMARKS_METHODS.md#method-health).
 - A contributor profile's 90-day commit count counts back from the newest
   commit, and stays empty when the stored commits do not reach back that far.
 - Truncated history (shallow clone, low `--commit-limit`) can make an early

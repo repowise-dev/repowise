@@ -22,7 +22,7 @@ HERITAGE = {
     "src/GetRequest.cs::GetRequest": {"src/BaseRequest.cs::BaseRequest"},
     "src/BaseRequest.cs::BaseRequest": {"src/BaseMessage.cs::BaseMessage"},
 }
-INHERITED = ("src/BaseMessage.cs::BaseMessage::CorrelationId", "receiver_typed_global")
+INHERITED = ("src/BaseMessage.cs::BaseMessage::CorrelationId", "type_engine")
 
 
 def _edges(tmp_path: Path, get_request: str, **extra: str) -> set[tuple[str, str]]:
@@ -66,22 +66,29 @@ def test_a_grandparent_method_answers(tmp_path: Path) -> None:
 def test_a_method_the_type_declares_hides_the_base(tmp_path: Path) -> None:
     get_request = (
         "namespace Acme;\npublic class GetRequest : BaseRequest {\n"
-        "  public new int CorrelationId(int salt) { return salt; }\n}\n"
+        "  public new int CorrelationId() { return 3; }\n}\n"
     )
     assert INHERITED not in _edges(tmp_path, get_request)
 
 
-def test_two_types_of_the_name_refuse(tmp_path: Path) -> None:
+def test_one_that_cannot_take_the_arguments_hides_nothing(tmp_path: Path) -> None:
+    get_request = (
+        "namespace Acme;\npublic class GetRequest : BaseRequest {\n"
+        "  public new int CorrelationId(int salt) { return salt; }\n}\n"
+    )
+    assert INHERITED in _edges(tmp_path, get_request)
+
+
+def test_a_type_of_the_name_that_is_not_in_scope_does_not_count(tmp_path: Path) -> None:
     edges = _edges(
         tmp_path,
         "namespace Acme;\npublic class GetRequest : BaseRequest { }\n",
         **{"src/Other.cs": "namespace Other;\npublic class GetRequest { }\n"},
     )
-    assert INHERITED not in edges
+    assert INHERITED in edges
 
 
-def test_an_override_between_refuses(tmp_path: Path) -> None:
-    """Two ancestors declare the name; which one the compiler names is not settled here."""
+def test_the_nearest_of_two_ancestors_answers(tmp_path: Path) -> None:
     request = (
         "namespace Acme;\npublic abstract class BaseRequest : BaseMessage {\n"
         "  public int CorrelationId() { return 2; }\n}\n"
@@ -91,7 +98,9 @@ def test_an_override_between_refuses(tmp_path: Path) -> None:
         "namespace Acme;\npublic class GetRequest : BaseRequest { }\n",
         **{"src/BaseRequest.cs": request},
     )
-    assert not any(callee.endswith("::CorrelationId") for callee, _ in edges)
+    assert {callee for callee, _ in edges if callee.endswith("::CorrelationId")} == {
+        "src/BaseRequest.cs::BaseRequest::CorrelationId"
+    }
 
 
 def test_a_base_method_that_cannot_take_the_arguments_is_not_the_callee(tmp_path: Path) -> None:

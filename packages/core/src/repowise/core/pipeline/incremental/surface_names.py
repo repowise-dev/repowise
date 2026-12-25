@@ -5,8 +5,10 @@ the site spells: an imported name, a called function, a base class, a type.
 So when an edit adds, removes or changes what a file declares, the only
 unchanged files that can resolve differently are those that spell one of the
 identifiers the edit touched, plus the files whose imports now land elsewhere
-(found by re-resolving them, see :mod:`.affected`). This module turns the
-before/after parses of the edited files into those identifiers.
+(found by re-resolving them, see :mod:`.affected`). The calls of a language in
+``READS_KEPT`` are the exception: they are reached by what they were read
+from. This module turns the before/after parses of the edited files into those
+identifiers.
 
 It also refuses path-set changes that re-key every file at once (a new
 language, a flipped resolver switch, a moved Python package root), which no
@@ -16,11 +18,18 @@ scope smaller than the whole repo can absorb.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
+
+from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.call_receiver_typing._shared import _TYPE_KINDS
+from repowise.core.ingestion.nested_identity import declaring_types
+from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
+
+from .written_imports import switched_bindings
 
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 
@@ -30,6 +39,11 @@ _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _JS_CONSTRUCTOR_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _INCLUDE_LANGUAGES = frozenset({"c", "cpp"})
+
+_DECLARED_TYPE_KINDS = _TYPE_KINDS | {"type_alias"}
+
+#: What holds functions of its own without being a type: an object, a function.
+_VALUE_KINDS = frozenset({"constant", "variable", "function", "method"})
 
 #: How the class-member expansion follows ``extends`` chains, at most.
 _MAX_ANCESTOR_DEPTH = 32
@@ -47,6 +61,12 @@ class SurfaceKeys:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
+    retyped: frozenset[str] = frozenset()
+    value_members: frozenset[str] = frozenset()
+    languages: frozenset[str] = frozenset()
+    counted_names: frozenset[str] = frozenset()
+    counted_types: frozenset[str] = frozenset()
 
 
 def _words(*values: Any) -> Iterator[str]:
@@ -56,13 +76,21 @@ def _words(*values: Any) -> Iterator[str]:
 
 
 def _name_facts(parsed: Any) -> set[tuple]:
-    """Everything another file can bind to by name in *parsed*, one hashable fact each."""
+    """Everything another file can bind to by name in *parsed*, one hashable fact each.
+    What :func:`_value_members` gives is not bound to by name."""
     from .surface import _symbol_key
 
-    facts: set[tuple] = {("symbol", _symbol_key(sym)) for sym in parsed.symbols}
+    owners = declaring_types(parsed.symbols)
+    held = _value_members(parsed)
+    facts: set[tuple] = {
+        ("symbol", sym.name, sym.parent_name, sym.language, (_symbol_key(sym), owners.get(sym.id)))
+        for sym in parsed.symbols
+        if (sym.name, sym.parent_name) not in held
+    }
     facts.update(("export", name) for name in parsed.exports)
     facts.update(("alias", key, value) for key, value in parsed.export_aliases.items())
     facts.update(("registrar", name) for name in parsed.registrars)
+    facts.update(("celery", *fact) for fact in parsed.celery_names)
     facts.update(("heritage", rel.child_name, rel.parent_name) for rel in parsed.heritage)
     facts.update(("module", parsed.module_name) for _ in (0,) if parsed.module_name)
     for imp in parsed.imports:
@@ -72,6 +100,7 @@ def _name_facts(parsed: Any) -> set[tuple]:
                 imp.module_path,
                 tuple(imp.imported_names),
                 tuple((b.local_name, b.exported_name) for b in imp.bindings),
+                forwards(imp, parsed),
             )
         )
     return facts
@@ -84,6 +113,25 @@ def _unspelled(name: str, language: str | None = None) -> bool:
     return name in _CONSTRUCTOR_NAMES or (name.startswith("__") and name.endswith("__"))
 
 
+def _value_members(parsed: Any | None) -> set[tuple[str, str]]:
+    """``(name, owner)`` of the functions an object or a function of *parsed* holds.
+
+    An owner that is no symbol is a local object. No class passes these on, so a file
+    whose typed reads are kept is reached through its reads. The names (``default``,
+    ``get``) stand in most files.
+    """
+    if parsed is None or parsed.file_info.language not in READS_KEPT:
+        return set()
+    kinds: dict[str, set[str]] = defaultdict(set)
+    for sym in parsed.symbols:
+        kinds[sym.name].add(str(sym.kind))
+    return {
+        (sym.name, sym.parent_name)
+        for sym in parsed.symbols
+        if sym.parent_name and kinds[sym.parent_name.rsplit(".", 1)[-1]] <= _VALUE_KINDS
+    }
+
+
 def _fact_names(fact: tuple) -> tuple[set[str], bool]:
     """``(identifiers, reached_through_importers)`` for one changed fact.
 
@@ -94,8 +142,7 @@ def _fact_names(fact: tuple) -> tuple[set[str], bool]:
     """
     kind = fact[0]
     if kind == "symbol":
-        key = fact[1]
-        name, parent, language = key[1], key[8], key[15]
+        _, name, parent, language, _key = fact
         if parent and _unspelled(name, language):
             return set(_words(parent)), False
         return set(_words(name, parent)), _unspelled(name, language)
@@ -113,7 +160,10 @@ def _class_index(parses: Iterable[Any]) -> tuple[dict[str, set[str]], dict[str, 
     members: dict[str, set[str]] = defaultdict(set)
     bases: dict[str, set[str]] = defaultdict(set)
     for parsed in parses:
+        held = _value_members(parsed)
         for sym in parsed.symbols:
+            if (sym.name, sym.parent_name) in held:
+                continue
             if sym.parent_name and not _unspelled(sym.name, sym.language):
                 members[sym.parent_name.rsplit(".", 1)[-1]].add(sym.name)
         for rel in parsed.heritage:
@@ -130,7 +180,14 @@ def _with_inherited_members(names: set[str], parses: Iterable[Any]) -> set[str]:
     """
     members, bases = _class_index(parses)
     out = set(names)
-    frontier = [name for name in names if name in members or name in bases]
+    for cls in _hierarchy((name for name in names if name in members or name in bases), bases):
+        out.update(members.get(cls, ()))
+    return out
+
+
+def _hierarchy(classes: Iterable[str], bases: Mapping[str, set[str]]) -> set[str]:
+    """*classes* and every ancestor *bases* gives them."""
+    frontier = list(classes)
     seen: set[str] = set()
     depth = 0
     while frontier and depth < _MAX_ANCESTOR_DEPTH:
@@ -140,10 +197,9 @@ def _with_inherited_members(names: set[str], parses: Iterable[Any]) -> set[str]:
             if cls in seen:
                 continue
             seen.add(cls)
-            out.update(members.get(cls, ()))
             nxt.extend(base for base in bases.get(cls, ()) if base not in seen)
         frontier = nxt
-    return out
+    return seen
 
 
 def _stem_words(path: str) -> set[str]:
@@ -158,6 +214,57 @@ def _stem_words(path: str) -> set[str]:
 def _is_module_import(fact: tuple) -> bool:
     """An import fact that binds a whole module (``*``, or no names at all)."""
     return fact[0] == "import" and (not fact[2] or "*" in fact[2])
+
+
+def _go_retyped(before: Any | None, after: Any | None) -> set[str]:
+    """The types a Go edit declares, drops or embeds differently.
+
+    A selector chain ``a.mid.item.run()`` passes through each hop's type and
+    spells only its fields. A hop holds while its type is declared once in its
+    package and one embedding depth has the field.
+    """
+    def entries(parsed: Any | None) -> set[tuple]:
+        if parsed is None:
+            return set()
+        types = [s for s in parsed.symbols if s.kind in _DECLARED_TYPE_KINDS]
+        declared = {(parsed.module_name, s.name, str(s.kind), s.signature) for s in types}
+        return declared | {
+            (rel.child_name, rel.child_name, rel.parent_name) for rel in parsed.heritage
+        }
+
+    return {entry[1] for entry in entries(before) ^ entries(after)}
+
+
+def _go_clauses_beside(path: str, parses: Collection[Any]) -> set[str | None]:
+    """The package names the other Go files of *path*'s directory declare."""
+    folder = PurePosixPath(path).parent
+    return {
+        pf.module_name
+        for pf in parses
+        if pf.file_info.language == "go"
+        and pf.file_info.path != path
+        and PurePosixPath(pf.file_info.path).parent == folder
+    }
+
+
+def _go_clause_names(path: str, before: Any | None, after: Any | None, parses: Collection[Any]) -> set[str]:
+    """Names another Go file can stop or start seeing because a package clause changed.
+
+    Files of one directory see each other only under one clause, so an edited
+    clause touches every name its file declares. An import's name is believed
+    only when every file of the directory declares it, so the clauses count when
+    the set of them changes. A directory's only file needs none when it is added
+    or removed: its importers land elsewhere.
+    """
+    beside = _go_clauses_beside(path, parses)
+    own = {parsed.module_name for parsed in (before, after) if parsed is not None}
+    moved = before is None or after is None
+    if not moved and len(own) == 1:
+        return set()
+    names = set() if moved else {sym.name for parsed in (before, after) for sym in parsed.symbols}
+    if not own <= beside and (beside or not moved):
+        names.update(name for name in own | beside if name)
+    return names
 
 
 def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, bool, set[str]]:
@@ -175,7 +282,8 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
     moved = before is None or after is None
     # An include binds no name: what it passes on is the files it reaches,
     # which the build checks itself (``include_reach``).
-    includes = (after or before).file_info.language in _INCLUDE_LANGUAGES
+    language = (after or before).file_info.language
+    includes = language in _INCLUDE_LANGUAGES
     names: set[str] = set()
     import_names: set[str] = set()
     via_importers = False
@@ -184,6 +292,11 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
         if (moved or includes) and fact[0] == "import":
             # Another file sees an added or removed file's imports only by
             # importing that file, and that import re-routes (``affected``).
+            continue
+        if fact[0] in ("module", "import") and language == "go":
+            # A clause is read off the whole directory (:func:`_go_clause_names`),
+            # and an import is seen from outside only in a declaration's type
+            # (``switched``).
             continue
         module_import_changed = module_import_changed or _is_module_import(fact)
         fact_names, through_importers = _fact_names(fact)
@@ -208,10 +321,20 @@ def surface_keys(
     importers_of: set[str] = set()
     module_imports_changed: set[str] = set()
     import_names: dict[str, frozenset[str]] = {}
+    switched: dict[str, tuple[tuple, tuple]] = {}
+    retyped: set[str] = set()
+    value_members: set[str] = set()
+    counted: set[str] = set()
+    counted_types: set[str] = set()
     for path, (before, after) in surface_edits.items():
         edit_names, via_importers, module_import_changed, imported = _edit_names(before, after)
+        if (after or before).file_info.language == "go":
+            edit_names |= _go_clause_names(path, before, after, parsed_files)
+            retyped |= _go_retyped(before, after)
         if imported:
             import_names[path] = frozenset(imported)
+        if before is not None and after is not None and any(bindings := switched_bindings(before, after)):
+            switched[path] = bindings
         if (after or before).file_info.language in _INCLUDE_LANGUAGES:
             by_site = _site_bound_names(before, after) & edit_names
             site_names |= by_site
@@ -219,6 +342,10 @@ def surface_keys(
             cross_names |= _declared_names(before, after) - by_site
         else:
             names |= edit_names
+        value_members |= {name for name, _ in _value_members(before) ^ _value_members(after)}
+        declared = _declared_names(before, after)
+        counted |= declared
+        counted_types |= declared & _type_names(before, after)
         if via_importers:
             importers_of.add(path)
         if module_import_changed:
@@ -227,6 +354,7 @@ def surface_keys(
             stems.update(_stem_words(path))
     parses = [*parsed_files, *(before for before, _ in surface_edits.values() if before)]
     names = _with_inherited_members(names, parses)
+    counted |= _with_inherited_members(counted_types, parses)
     # A member of a touched class is reached through the calls naming it.
     site_names |= _with_inherited_members(include_names, parses) - include_names
     return SurfaceKeys(
@@ -238,19 +366,52 @@ def surface_keys(
         site_names=frozenset(site_names - names - include_names),
         cross_names=frozenset(cross_names - names),
         import_names=tuple(sorted(import_names.items())),
+        switched=tuple(switched.items()),
+        retyped=frozenset(_hierarchy(retyped, _class_index(parses)[1]) if retyped else ()),
+        value_members=frozenset(value_members),
+        languages=frozenset(
+            (after or before).file_info.language for before, after in surface_edits.values()
+        ),
+        counted_names=frozenset(counted),
+        counted_types=frozenset(counted_types),
     )
 
 
-def _declared_names(before: Any | None, after: Any | None) -> set[str]:
-    """Names of the symbols a C/C++ edit added, removed or re-filed (kind, owner, body).
+def _type_names(before: Any | None, after: Any | None) -> set[str]:
+    """Names of the types either side of an edit declares."""
+    return {
+        sym.name
+        for parsed in (before, after)
+        for sym in (parsed.symbols if parsed is not None else ())
+        if str(sym.kind) in _DECLARED_TYPE_KINDS
+    }
 
-    Another language meets a C/C++ declaration only in the repo-wide name
-    tiers, which count the symbols of a name before keeping one of its own
-    language: an edit reaches it only by changing that count.
+
+def _declared_names(before: Any | None, after: Any | None) -> set[str]:
+    """Names of the symbols an edit added, removed or re-filed: another kind or owner, or
+    whatever else the name tiers leave a symbol out for (a property's setter, an alias,
+    a value that holds no function).
+
+    A language that cannot call the edited one meets its declaration only in the
+    repo-wide name tiers, which count the symbols of a name before keeping one of
+    its own language: an edit reaches it only by changing that count.
     """
     def entries(parsed: Any | None) -> set[tuple]:
         symbols = parsed.symbols if parsed is not None else ()
-        return {(s.name, s.id, str(s.kind), s.parent_name, s.is_declaration) for s in symbols}
+        return {
+            (
+                s.name,
+                s.id,
+                str(s.kind),
+                s.parent_name,
+                s.is_declaration,
+                s.alias_of,
+                s.visibility,
+                tuple(s.decorators),
+                None if str(s.kind) in ("function", "method") else s.signature,
+            )
+            for s in symbols
+        }
 
     return {entry[0] for entry in entries(before) ^ entries(after)}
 
@@ -295,6 +456,54 @@ def path_set_reason(
         or _language_set_reason(parsed_files, surface_edits, added)
         or _python_module_reason(parsed_files, added, current, previous)
     )
+
+
+def rust_module_reason(surface_edits: Mapping[str, tuple[Any | None, Any | None]]) -> str | None:
+    """Why an edit moves the modules of a Rust crate, or ``None``.
+
+    A name in Rust means what the module around it says, and which file is which
+    module is read off all files at once, so nothing says who asked. The modules of
+    a file are few and seldom change.
+    """
+    for path, (before, after) in surface_edits.items():
+        if (after or before).file_info.language != "rust":
+            continue
+        if before is None or after is None:
+            return f"{path}: a Rust file was added or removed"
+        if _rust_modules(before) != _rust_modules(after):
+            return f"{path}: the modules it declares changed"
+    return None
+
+
+def _rust_modules(parsed: Any) -> Counter[tuple]:
+    """The modules a Rust file declares, inline or in a file of their own, and in what."""
+    from repowise.core.ingestion.call_receiver_typing.rust_scope import declared_module
+    from repowise.core.ingestion.type_engine.facts import unpack_header
+
+    held: Counter[tuple] = Counter(
+        ("import", name, imp.module_path)
+        for imp in parsed.imports
+        if (name := declared_module(imp)) is not None
+    )
+    if parsed.flow is None:
+        return held
+    header = unpack_header(parsed.flow)
+
+    def around(number: int | None) -> tuple[str, ...]:
+        if number is None:
+            return ()
+        info = header.types[number]
+        return (*around(info.outer), info.name)
+
+    scopes = [((), header.members)]
+    scopes += [(around(at), t.members) for at, t in enumerate(header.types)]
+    held.update(
+        (*names, member.name, member.mods)
+        for names, members in scopes
+        for member in members
+        if member.kind in ("mod", "module")
+    )
+    return held
 
 
 def _resolver_switch_reason(current: frozenset[str], previous: frozenset[str]) -> str | None:

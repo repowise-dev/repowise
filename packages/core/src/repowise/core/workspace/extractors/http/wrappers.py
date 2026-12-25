@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from repowise.core.ingestion.source_mask import mask_source
 
 from ..strings import call_arguments
+from .python_libraries import PYTHON_HTTP_FUNCTIONS, PYTHON_HTTP_LIBRARIES
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -75,9 +76,11 @@ _JS_SINK_RE = re.compile(
 _JS_SINK_MEMBER_RE = re.compile(r"(?<![.\w$])(?:axios)\s*\.\s*\w+\s*\(")
 _JS_SINK_NEW_RE = re.compile(r"\bnew\s+(?:XMLHttpRequest|EventSource)\s*\(")
 
+_PY_CLIENT_LIBS = tuple(lib.module for lib in PYTHON_HTTP_LIBRARIES)
+# ``ClientSession`` alone names its library; a bare ``Client(`` or ``Session(`` does not.
 _PY_SINK_RE = re.compile(
-    r"(?<![.\w])(?:requests|httpx|aiohttp)\s*\.\s*\w+\s*\(|"
-    r"(?<![.\w])(?:urlopen|ClientSession)\s*\(",
+    rf"(?<![.\w])(?:{'|'.join(_PY_CLIENT_LIBS)})\s*\.\s*\w+\s*\(|"
+    rf"(?<![.\w])(?:{'|'.join(sorted(PYTHON_HTTP_FUNCTIONS))}|ClientSession)\s*\(",
 )
 
 _CS_SINK_RE = re.compile(r"\b(?:HttpClient|RestClient)\b")
@@ -114,7 +117,7 @@ _SINK_CALL_NAMES_BY_SUFFIX: dict[str, frozenset[str]] = {
     ".js": frozenset({"fetch"}),
     ".jsx": frozenset({"fetch"}),
     ".mjs": frozenset({"fetch"}),
-    ".py": frozenset({"urlopen"}),  # stdlib, and its first argument is the URL
+    ".py": PYTHON_HTTP_FUNCTIONS,
 }
 
 
@@ -161,8 +164,7 @@ def symbol_body(lines: list[str], symbol: IndexedSymbol) -> str:
 # read every ``session.get(Model, pk)`` as an endpoint call. A name imported
 # from the library (``from httpx import AsyncClient``) is as certain as the
 # qualified spelling, so it binds too, but only when nothing else imports it.
-_PY_CLIENT_CLASSES = frozenset({"AsyncClient", "Client", "ClientSession", "Session"})
-_PY_CLIENT_LIBS = ("httpx", "requests", "aiohttp")
+_PY_CLIENT_CLASSES = frozenset().union(*(lib.clients for lib in PYTHON_HTTP_LIBRARIES))
 
 _PY_FROM_IMPORT_RE = re.compile(
     r"^[ \t]*from[ \t]+(?P<module>[\w.]+)[ \t]+import[ \t]+(?P<names>\([^)]*\)|[^\n]*)",
@@ -213,8 +215,8 @@ class BoundClient(NamedTuple):
 def _client_patterns(bare: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pattern[str]]:
     """The assignment and ``with`` readers for a file that imports *bare* client names."""
     ctor = (
-        r"(?:(?P<lib>httpx|requests|aiohttp)\s*\.\s*"
-        r"(?:AsyncClient|Client|ClientSession|Session)"
+        rf"(?:(?P<lib>{'|'.join(_PY_CLIENT_LIBS)})\s*\.\s*"
+        rf"(?:{'|'.join(sorted(_PY_CLIENT_CLASSES))})"
     )
     if bare:
         ctor += r"|(?<![\w.])(?P<bare>" + "|".join(re.escape(n) for n in bare) + ")"

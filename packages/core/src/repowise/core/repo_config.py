@@ -50,7 +50,7 @@ CONFIG_DEPENDENCY_KEYS: dict[str, frozenset[str]] = {
         {
             # Where git keeps blame's commit graph: every row is the same either way.
             "commit_graph",
-            # Opt-in contract extraction keeps its own stamp in contracts.json;
+            # Contract extraction keeps its own stamp in contracts.json;
             # wiki.db does not depend on it.
             "contracts",
             "distill",
@@ -183,23 +183,29 @@ def save_repo_config(repo_path: Path | str, config: dict[str, Any]) -> None:
     for "no provider, no coverage settings, defaults everywhere".
     """
     import os
-    import tempfile
+    import stat
 
     import yaml  # type: ignore[import-untyped]
 
-    from repowise.core.fsutils import replace_with_retry
+    from repowise.core.fsutils import make_temp_file, replace_with_retry
 
     cfg_dir = get_repowise_dir(repo_path)
     cfg_dir.mkdir(parents=True, exist_ok=True)
     target = cfg_dir / CONFIG_FILENAME
     payload = yaml.dump(config, default_flow_style=False, sort_keys=False)
 
-    fd, tmp_name = tempfile.mkstemp(dir=str(cfg_dir), prefix=".config.", suffix=".tmp")
+    try:
+        keep_mode: int | None = stat.S_IMODE(target.stat().st_mode)
+    except OSError:
+        keep_mode = None
+    fd, tmp_name = make_temp_file(cfg_dir, prefix=".config.", suffix=".tmp", mode=0o666)
     try:
         # No explicit newline: the previous writer used the platform default,
         # and config_fingerprint hashes raw bytes, so pinning LF here would
         # move the fingerprint of every existing Windows config on first save.
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if keep_mode is not None and os.name != "nt":
+                os.chmod(tmp_name, keep_mode)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())

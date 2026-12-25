@@ -293,3 +293,35 @@ async def test_workspace_and_single_repo_share_alias_scoped_evidence_ids(tmp_pat
             )
     finally:
         await _uninstall(registry)
+
+
+@pytest.mark.asyncio
+async def test_workspace_rows_carry_their_authority(tmp_path):
+    """``repo="all"`` labels a ruling apart from a guess, as one repo does.
+
+    ``g-1`` is statused active with no acceptance, so its status alone would
+    read as a ruling; the acceptance log is what says it is a candidate.
+    """
+    from repowise.core.persistence.models import DecisionAcceptance
+    from repowise.server.mcp_server import get_why
+
+    records = [
+        _decision("r-1", "repo-gamma", "Redis for the session cache", "Use Redis as the session cache"),
+        _decision("g-1", "repo-gamma", "Redis session cache keys", "Key the Redis session cache"),
+        DecisionAcceptance(
+            repository_id="repo-gamma",
+            decision_id="r-1",
+            reason="shared across workers",
+            scope_json='["src/cache.py"]',
+            evidence_json='["pr#1"]',
+            accepter="test",
+        ),
+    ]
+    registry = _install({"gamma": await _store(tmp_path, "gamma", records)}, "gamma", tmp_path)
+    try:
+        result = await get_why(query="why Redis for the session cache", repo="all")
+    finally:
+        await _uninstall(registry)
+
+    authority = {d["id"]: d["authority"] for d in result["decisions"]}
+    assert authority == {"r-1": "accepted", "g-1": "candidate"}

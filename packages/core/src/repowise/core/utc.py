@@ -15,12 +15,18 @@ from datetime import UTC, datetime
 
 def as_utc(stamp: datetime | str | None) -> datetime | None:
     """*stamp* as aware UTC: a naive time is read as UTC, an aware one is
-    converted, ISO text is parsed. ``None`` when absent or unparseable."""
+    converted, ISO text is parsed. ``None`` when absent or unparseable;
+    ``ValueError`` for a time whose offset puts it outside the years UTC can hold."""
     if isinstance(stamp, str):
         try:
-            stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            return as_utc(datetime.fromisoformat(stamp.replace("Z", "+00:00")))
         except ValueError:
             return None
     if not isinstance(stamp, datetime):
         return None
-    return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=UTC)
+    try:
+        return stamp.astimezone(UTC)
+    except OverflowError:
+        raise ValueError(f"{stamp.isoformat()} is out of range in UTC") from None

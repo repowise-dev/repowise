@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.forges import read_remote_url, strip_credentials
 from repowise.core.persistence import crud
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
+from repowise.server.routers._repo_summary import index_freshness
 from repowise.server.routers.git import _hotspot_from_row
 from repowise.server.services import overview_payload as sections
 from repowise.server.services.hotspots import DEFAULT_HELD, HotspotQuery, list_hotspots
@@ -89,6 +90,9 @@ async def overview_summary(
     from repowise.server.mcp_server._meta import resolve_indexed_commit
 
     indexed_commit = resolve_indexed_commit(repo.head_commit, repo.local_path) or repo.head_commit
+    # The same freshness verdict as the dashboard's repo rows: ``None`` when
+    # either commit is unreadable, so "current" and "could not tell" differ.
+    _, live_head, index_behind = index_freshness(repo.local_path, repo.head_commit)
 
     return {
         "repo": {
@@ -99,6 +103,8 @@ async def overview_summary(
             "head_commit": indexed_commit,
             "updated_at": repo.updated_at.isoformat() if repo.updated_at else None,
             "remote_url": _remote_url(repo.url, repo.local_path),
+            "live_head": live_head,
+            "index_behind": index_behind,
         },
         "stats": {
             **stats,
@@ -119,6 +125,7 @@ async def overview_summary(
         ),
         "top_hotspots": await _top_hotspots(session, repo_id),
         "recent_decisions": await sections.recent_decisions(session, repo_id),
+        "how_it_works": await sections.how_it_works(session, repo_id),
         "savings": await savings,
         # The figures the explore cards and inventory share with their pages.
         "explore": await explore_counts(session, repo_id),

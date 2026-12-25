@@ -8,8 +8,9 @@ reported as such rather than quietly counted as new.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from ...ingestion.decorator_names import is_property_accessor
 from ...ingestion.models import Symbol
 from ...symbol_spans import innermost, symbols_overlapping
 from ..changed_lines import line_ranges
@@ -190,8 +191,9 @@ def _head_side(
     new = change.is_new or known_base
     kinds = {id(s): _head_kind(path, s, base_ids if new else None, moves) for s in touched}
     leaves = {id(s) for s in innermost(touched)}
+    old = change.base_path if change.base_path != path else None
     return [
-        _row(path, s, *kinds[id(s)])
+        replace(_row(path, s, *kinds[id(s)]), base_path=old)
         for s in touched
         if kinds[id(s)][0] != "edited" or id(s) in leaves
     ]
@@ -243,7 +245,8 @@ def _row(
     return ChangedSymbol(
         path=path,
         symbol=_local_id(symbol),
-        kind=str(symbol.kind),
+        # A Python property is read like a value, never called.
+        kind="property" if is_property_accessor(symbol.decorators) else str(symbol.kind),
         change=change,
         start_line=symbol.start_line,
         end_line=symbol.end_line,

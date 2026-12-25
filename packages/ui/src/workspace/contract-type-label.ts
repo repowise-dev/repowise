@@ -19,6 +19,7 @@ const TYPE_LABELS: Record<string, string> = {
   topic: "Topic",
   data: "Table",
   code: "Code",
+  package: "Package",
 };
 
 /** The type's display name, or the raw value when a new type appears. */

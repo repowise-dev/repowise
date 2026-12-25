@@ -132,8 +132,25 @@ async def test_the_instructions_line_names_where_decisions_sit(session, factory,
     line = await governed_areas_line(factory)
 
     assert line is not None
-    assert line.startswith("- 1 decisions govern files, most in auth/")
+    assert line.startswith("- 1 decisions in force, most in auth/")
     assert "get_why(targets=[file])" in line
+
+
+@pytest.mark.asyncio
+async def test_decisions_naming_no_file_are_not_sent_to_a_path_lookup(session, factory, repo_id):
+    await _accept(session, repo_id, "Tokens expire after one hour", [_FILE])
+    record = (
+        await session.execute(
+            select(DecisionRecord).where(DecisionRecord.title == "Tokens expire after one hour")
+        )
+    ).scalar_one()
+    record.affected_files_json = "[]"
+    record.affected_modules_json = "[]"
+    await session.commit()
+
+    line = await governed_areas_line(factory)
+
+    assert line == "- 1 decisions in force, none scoped to a file: get_why() lists them."
 
 
 @pytest.mark.asyncio

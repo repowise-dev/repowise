@@ -86,6 +86,33 @@ describe("filterOverviewData", () => {
     expect(lone.links.some((l) => l.source === "cochange.py")).toBe(true);
   });
 
+  it("draws every file when none has a dependency edge, rather than nothing", () => {
+    // A few scripts and a README: each file imports only third-party code, so
+    // the unlinked rule left an empty canvas over a healthy index.
+    const tiny = [node("scanner.py", 0), node("README.md", 1), node("Dockerfile", 2), node("external:requests", 3)];
+    const out = filterOverviewData(
+      { nodes: tiny, links: [dep("scanner.py", "external:requests")] },
+      { showExternal: false },
+    );
+    expect(out.nodes.map((n) => n.node_id)).toEqual(["scanner.py", "README.md", "Dockerfile"]);
+    expect(out.hiddenUnlinked).toBe(0);
+    expect(out.hiddenExternal).toBe(1);
+    // Shown, the third-party import is a dependency, and the rule applies again.
+    const shown = filterOverviewData(
+      { nodes: tiny, links: [dep("scanner.py", "external:requests")] },
+      { showExternal: true },
+    );
+    expect(shown.nodes.map((n) => n.node_id)).toEqual(["scanner.py", "external:requests"]);
+    expect(shown.hiddenUnlinked).toBe(2);
+  });
+
+  it("keeps a pinned file's own rule when no file has a dependency edge", () => {
+    const loose = [node("a.py", 0), node("b.py", 0), node("c.py", 0)];
+    const cochange = { source: "a.py", target: "b.py", imported_names: [], edge_type: "co_changes" };
+    const out = filterOverviewData({ nodes: loose, links: [cochange] }, { showExternal: false, pinned: "a.py" });
+    expect(out.nodes.map((n) => n.node_id)).toEqual(["a.py", "b.py"]);
+  });
+
   it("keeps the edges between drawn files of every kind, for the toggles", () => {
     const withCoChange = [...links, { source: "b.py", target: "a.py", imported_names: [], edge_type: "co_changes" }];
     const out = filterOverviewData({ nodes, links: withCoChange }, { showExternal: false });
@@ -160,6 +187,15 @@ describe("layoutFilesOverview", () => {
     expect(forced.length).toBeGreaterThan(0);
     expect(forced.length).toBeLessThanOrEqual(8 + 3);
     expect(graph.getNodeAttribute("c0/f3.py", "label")).toBe("f3.py");
+  });
+
+  it("names every file of a map too small to need ranking, linked or not", () => {
+    const graph = fileGraphToGraphology({
+      nodes: [node("scanner.py", 0), node("README.md", 1), node("Dockerfile", 2)],
+      links: [],
+    });
+    layoutFilesOverview(graph);
+    expect(graph.filterNodes((_n, a) => !!a.forceLabel).sort()).toEqual(["Dockerfile", "README.md", "scanner.py"]);
   });
 
   it("is idempotent: a second call neither moves nodes nor rebuilds the meta", () => {

@@ -439,3 +439,30 @@ async def test_suspects_http_preserves_candidate_cap_status(
     assert got["candidates"] == count
     assert got["candidates_capped"] is capped
     assert len(got["suspects"]) == min(count, 1)
+
+
+@pytest.mark.asyncio
+async def test_briefing_ranks_the_window_and_refuses_bad_input(client: AsyncClient, app) -> None:
+    repo = await create_test_repo(client)
+    url = f"/api/repos/{repo['id']}/changes/briefing"
+    assert (await client.get(url)).status_code == 404  # nothing indexed yet
+    await _seed(app, repo["id"])
+
+    got = (await client.get(url, params={"window": "30d"})).json()
+    assert got["window"]["kind"] == "30d" and got["window"]["changes"] == 3
+    assert got["depth"] == "plain"
+    assert got["prose_status"] in {"off", "writing"}
+    assert {"themes", "might_break", "shape", "ranked", "roots", "coverage"} <= got.keys()
+
+    since = (await client.get(url, params={"window": "since", "since": "2026-01-02T12:00:00Z"})).json()
+    assert since["window"]["kind"] == "since" and since["window"]["changes"] == 1
+
+    for params in ({"window": "1y"}, {"depth": "deep"}, {"window": "since"}, {"window": "since", "since": "x"}, {"since": "2026-01-02T12:00:00Z"}, {"window": "since", "since": "0001-01-01T00:00:00+05:00"}):
+        assert (await client.get(url, params=params)).status_code == 422
+
+    # The structure reads the route started run on; let them end before the store closes.
+    import asyncio
+
+    from repowise.core.changes import briefing
+
+    await asyncio.gather(*briefing._RUNS.tasks.values(), return_exceptions=True)

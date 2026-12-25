@@ -189,14 +189,14 @@ def _extraction(start: int = 22, end: int = 34, ccn_removed: int = 3) -> dict:
 
 def test_a_size_finding_starts_at_the_best_stored_extraction() -> None:
     plans = [_extraction(22, 34, 3), _extraction(40, 44, 1)]
-    item = _queue([_finding()], plans=plans).lead
+    item = _queue([_finding()], plans=plans).items[0]
     assert item.action.steps[0].text == "Extract lines 22-34 of run into total_rows(rows)"
     assert item.action.steps[0].line == 22
 
 
 def test_without_a_plan_a_size_finding_shows_its_place_and_no_step() -> None:
     queue = _queue([_finding()])
-    item = queue.lead
+    item = queue.items[0]
     assert item is not None and queue.totals.excluded["no_concrete_step"] == 0
     assert item.action.steps == () and item.action.steps_total == 0
     assert item.target.file_path == "src/core.py"
@@ -208,36 +208,36 @@ def test_a_plan_that_removes_too_little_is_no_step() -> None:
     # CCN 60: the bar is min(10% of 60, 5) = 5 decisions.
     finding = _finding(ccn=60, nloc=200)
     for removed, shown in ((4, False), (5, True)):
-        item = _queue([finding], plans=[_extraction(22, 34, removed)]).lead
+        item = _queue([finding], plans=[_extraction(22, 34, removed)]).items[0]
         assert bool(item.action.steps) is shown
         assert bool(item.source.plan_ids) is shown
 
 
 def test_a_small_function_needs_a_tenth_of_its_ccn() -> None:
     # CCN 14: the bar is 1.4 decisions, under the 5-decision floor.
-    assert _queue([_finding()], plans=[_extraction(22, 34, 1)]).lead.action.steps == ()
-    assert _queue([_finding()], plans=[_extraction(22, 34, 2)]).lead.action.steps
+    assert _queue([_finding()], plans=[_extraction(22, 34, 1)]).items[0].action.steps == ()
+    assert _queue([_finding()], plans=[_extraction(22, 34, 2)]).items[0].action.steps
 
 
 def test_a_weak_plan_does_not_lead_the_item() -> None:
-    item = _queue([_finding(ccn=60, nloc=200)], plans=[_extraction(22, 34, 4)]).lead
+    item = _queue([_finding(ccn=60, nloc=200)], plans=[_extraction(22, 34, 4)]).items[0]
     assert item.source.plan_ids == ()
     assert item.next_call.arguments == {"targets": ["src/core.py"], "include": ["biomarkers"]}
 
 
 def test_a_plan_away_from_the_deepest_block_can_be_the_step() -> None:
-    assert _queue([_finding()], plans=[_extraction(40, 48, 6)]).lead.action.steps[0].line == 40
+    assert _queue([_finding()], plans=[_extraction(40, 48, 6)]).items[0].action.steps[0].line == 40
 
 
 def test_a_plan_on_a_same_named_function_elsewhere_is_not_the_step() -> None:
     # run spans lines 10-60; a plan at 70-80 lifts from another `run`.
-    item = _queue([_finding()], plans=[_extraction(70, 80, 6)]).lead
+    item = _queue([_finding()], plans=[_extraction(70, 80, 6)]).items[0]
     assert item.action.steps == () and item.source.plan_ids == ()
 
 
 def test_the_step_is_the_best_plan_that_passes() -> None:
     plans = [_extraction(40, 48, 1), _extraction(22, 34, 3)]
-    step = _queue([_finding()], plans=plans).lead.action.steps[0]
+    step = _queue([_finding()], plans=plans).items[0].action.steps[0]
     assert (step.line, step.text) == (22, "Extract lines 22-34 of run into total_rows(rows)")
 
 
@@ -246,14 +246,14 @@ def test_a_staged_plan_is_judged_on_the_whole_split() -> None:
     staged = _extraction(40, 48, 5)
     staged["plan"]["stages"] = [{"span": {"start": 40, "end": 48}},
                                 {"span": {"start": 18, "end": 25}}]
-    assert _queue([_finding(ccn=60, nloc=200)], plans=[staged]).lead.action.steps
+    assert _queue([_finding(ccn=60, nloc=200)], plans=[staged]).items[0].action.steps
 
 
 def test_a_weak_plan_still_makes_a_finding_a_candidate() -> None:
     bare = _finding()
     bare["details"] = {k: v for k, v in bare["details"].items() if k != "deepest_block"}
     weak = _queue([bare], plans=[_extraction(40, 48, 1)])
-    assert weak.lead.action.steps == () and weak.totals.excluded["no_concrete_step"] == 0
+    assert weak.items[0].action.steps == () and weak.totals.excluded["no_concrete_step"] == 0
 
 
 def test_a_size_finding_with_no_concrete_step_is_no_candidate() -> None:
@@ -270,7 +270,7 @@ def test_a_class_finding_without_a_plan_is_no_candidate() -> None:
 
 def test_a_line_finding_names_its_line() -> None:
     handler = {**_finding(), "biomarker_type": "complex_conditional", "line_start": 77}
-    step = _queue([handler]).lead.action.steps[0]
+    step = _queue([handler]).items[0].action.steps[0]
     assert (step.line, step.file_path) == (77, "src/core.py")
 
 
@@ -323,7 +323,7 @@ def test_split_file_needs_named_groups() -> None:
     unnamed = {"groups": [{"symbols": ["a", "b"]}]}
     assert _refactor_queue("split_file", unnamed).totals.excluded["no_concrete_step"] == 1
     named = {"groups": [{"name": "io", "symbols": ["read"]}, {"name": "ui", "symbols": ["draw"]}]}
-    assert _refactor_queue("split_file", named).lead.action.steps[0].text == (
+    assert _refactor_queue("split_file", named).items[0].action.steps[0].text == (
         "Split core.py into io, ui"
     )
 
@@ -370,7 +370,7 @@ def _row(role: str, facets: dict) -> dict:
 
 
 def _value(role: str = "unknown", **facets) -> str:
-    item = _perf_queue(_row(role, facets)).lead
+    item = _perf_queue(_row(role, facets)).items[0]
     return next(f.value for f in item.why_ranked if f.factor in ("value", "value within later"))
 
 
@@ -395,7 +395,7 @@ def test_growth_only_a_registry_or_a_migration_shows_is_never_an_item() -> None:
 
 
 def test_only_a_loop_known_to_grow_leads() -> None:
-    assert _perf_queue(_row("request", _GROWS)).lead.tier != "later"
+    assert _perf_queue(_row("request", _GROWS)).items[0].tier != "later"
 
 
 # --- lift: a duplicate inside the function ---------------------------------------
@@ -406,8 +406,8 @@ def _ranked(item, factor: str) -> str:
 
 
 def test_a_duplicate_inside_lifts_a_complexity_unit_one_step() -> None:
-    plain = _queue([_finding()]).lead
-    lifted = _queue([_finding()], plans=[_helper()]).lead
+    plain = _queue([_finding()]).items[0]
+    lifted = _queue([_finding()], plans=[_helper()]).items[0]
     # CCN 14 is near the bar, so both are later; the lift still orders them.
     value = "value within later"
     assert int(_ranked(lifted, value)) == int(_ranked(plain, value)) + 1
@@ -416,18 +416,18 @@ def test_a_duplicate_inside_lifts_a_complexity_unit_one_step() -> None:
 
 
 def test_a_duplicate_elsewhere_in_the_file_does_not_lift() -> None:
-    item = _queue([_finding()], plans=[_helper(start=200, end=220)]).lead
+    item = _queue([_finding()], plans=[_helper(start=200, end=220)]).items[0]
     assert _ranked(item, "duplicate inside") == "no"
 
 
 def test_an_unverified_clone_finding_does_not_lift() -> None:
-    item = _queue([_finding(), _dry()]).lead
+    item = _queue([_finding(), _dry()]).items[0]
     assert _ranked(item, "duplicate inside") == "no"
 
 
 def test_a_duplicate_does_not_lift_a_line_finding() -> None:
     handler = {**_finding(), "biomarker_type": "complex_conditional", "line_start": 30}
-    item = _queue([handler], plans=[_helper()]).lead
+    item = _queue([handler], plans=[_helper()]).items[0]
     assert _ranked(item, "duplicate inside") == "no"
 
 
@@ -471,7 +471,7 @@ def test_a_lone_cause_that_may_not_lead_is_still_shown() -> None:
 
 def test_why_says_why_it_matters_not_the_titles_size() -> None:
     huge = _finding(ccn=249, nloc=1280, max_nesting=7)
-    item = _queue([huge]).lead
+    item = _queue([huge]).items[0]
     assert item.title == "Break up run (CCN 249, 1,280 lines)"
     assert "249" not in item.why and "1,280" not in item.why and "CCN" not in item.why
     assert item.why == (
@@ -488,17 +488,17 @@ def test_break_up_why_says_what_the_split_buys_not_defects() -> None:
     for phrase in [*phrases, text.CLONED]:
         assert not defect.search(phrase), phrase
     assert all(phrase.endswith(text.SPLIT_GAIN) for phrase in phrases)
-    item = _queue([_finding(ccn=249, nloc=1280, max_nesting=7)]).lead
+    item = _queue([_finding(ccn=249, nloc=1280, max_nesting=7)]).items[0]
     assert item.title.startswith("Break up run")
     assert not defect.search(f"{item.title} {item.why}")
 
 
 def test_why_names_coverage_when_a_report_measured_it() -> None:
-    covered = _queue([_finding()], [_metric(line_coverage_pct=41.6)]).lead
+    covered = _queue([_finding()], [_metric(line_coverage_pct=41.6)]).items[0]
     assert covered.why.endswith("tests run 42% of its lines.")
-    bare = _queue([_finding()], [_metric(line_coverage_pct=0.0)]).lead
+    bare = _queue([_finding()], [_metric(line_coverage_pct=0.0)]).items[0]
     assert bare.why.endswith("no test runs it.")
-    assert "test" not in _queue([_finding()]).lead.why
+    assert "test" not in _queue([_finding()]).items[0].why
 
 
 def test_context_is_short_plain_sentences() -> None:
@@ -510,7 +510,7 @@ def test_context_is_short_plain_sentences() -> None:
                "health_impact": 1.0, "public_id": "finding_fh",
                "reason": "run has been modified across 3 commits (repo p80=2)",
                "details": {"modification_count": 3, "repo_p80": 2, "ccn": 14}}
-    item = _queue([_finding(), scatter, hotspot], [_metric(contributor_count=3)]).lead
+    item = _queue([_finding(), scatter, hotspot], [_metric(contributor_count=3)]).items[0]
     assert [(c.label, c.value) for c in item.context] == [
         ("recent changes", "changed 12 times in 90 days; 3 people have worked on it"),
         ("ripple", "it changes together with 35 other files"),
@@ -539,7 +539,7 @@ def test_a_module_scope_cause_reads_module_scope_of_its_file() -> None:
 
     row = _perf("perf3_mod", "src/db.py::fetch", intervention_symbol="src/repo.py::__module__")
     row["details"]["plan"]["steps"][0]["symbol"] = "src/repo.py::__module__"
-    item = _perf_queue(row).lead
+    item = _perf_queue(row).items[0]
     assert item.title == "Batch the database calls loops make in module scope of repo.py"
     assert "__module__" not in item.why and "__module__" not in item.action.steps[0].text
     assert item.target.symbol is None
@@ -586,7 +586,7 @@ def test_an_extract_class_step_names_the_members_it_moves() -> None:
 
 def test_only_a_size_finding_is_titled_break_up() -> None:
     wide = {**_finding(ccn=12, nloc=40, max_nesting=8), "biomarker_type": "complex_conditional"}
-    item = _queue([wide]).lead
+    item = _queue([wide]).items[0]
     assert item.title == "Simplify the condition in run"
 
 
@@ -695,7 +695,7 @@ def test_the_largest_measured_hotspot_with_a_step_leads_over_static_work() -> No
                      _hotspot("perf4_b", "large", 0.2, True),
                      _hotspot("perf4_c", "nostep", 0.5, False)],
     )
-    lead = queue.lead
+    lead = queue.items[0]
     assert lead.target == FixTarget("src/repo.py", "large", None)
     assert lead.action.steps[0].text == "Use scandir"
     assert lead.why == "stat per entry."
@@ -729,7 +729,7 @@ def test_a_measured_import_with_a_step_is_named_by_its_file() -> None:
         metrics=[_metric(), _metric("src/repo.py")], findings=[big],
         performance=[_hotspot("perf4_m", "<module>", 0.2, True)],
     )
-    lead = queue.lead
+    lead = queue.items[0]
     assert lead.title == "Speed up the import of repo.py"
     assert lead.target == FixTarget("src/repo.py", None, None)
 
@@ -740,7 +740,7 @@ def test_no_measured_hotspot_with_a_step_leaves_the_order_alone() -> None:
         metrics=[_metric(), _metric("src/repo.py")], findings=[big],
         performance=[_hotspot("perf4_c", "nostep", 0.5, False)],
     )
-    assert queue.lead.kind == "finding"
+    assert queue.items[0].kind == "finding"
 
 
 def test_measured_hotspots_without_a_step_are_listed_by_self_share() -> None:

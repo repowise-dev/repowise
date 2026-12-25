@@ -195,7 +195,7 @@ async def test_embedded_context_matches_a_registered_repository(tmp_path: Path) 
         served = await registry.get("b")
         embedded = embed.embedded_context(registry._shared_engine, "repo-b", alias="b")
         for name in roots:
-            await served.fts.index(
+            await served.fts.for_repository(f"repo-{name}").index(
                 f"repo_overview:{name}",
                 f"{name} overview",
                 f"The {_ANIMAL[name]} service routes requests, stores records and "

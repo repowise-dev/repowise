@@ -11,6 +11,7 @@ from repowise.core.ingestion.external_calls import ExternalCallSite, package_roo
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
+from tests.unit._open_calls import open_calls
 
 _LANG = {".py": "python", ".ts": "typescript", ".js": "javascript"}
 
@@ -40,10 +41,12 @@ def _build(tmp_path: Path, files: dict[str, str]) -> GraphBuilder:
 
 
 def _sites(builder: GraphBuilder) -> list[tuple]:
+    found = [s for sites in (builder.external_call_sites or {}).values() for s in sites]
+    # Python and JS record calls only.
+    assert {s.kind for s in found} <= {"call"}
     return sorted(
         (s.file_path, s.line, s.caller_symbol_id, s.module, s.symbol_path, s.binding)
-        for sites in (builder.external_call_sites or {}).values()
-        for s in sites
+        for s in found
     )
 
 
@@ -135,9 +138,15 @@ def test_a_repo_barrel_re_exporting_a_package_is_not_followed(tmp_path: Path) ->
     assert [s for s in sites if s[0] == "app.ts"] == []
 
 
-def test_a_chained_call_records_only_its_head(tmp_path: Path) -> None:
-    src = "import requests\n\ndef f(x):\n    requests.Session().get(x)\n"
-    assert [s[4] for s in _sites(_build(tmp_path, {"a.py": src}))] == ["Session"]
+@pytest.mark.parametrize(
+    ("chain", "called"),
+    [("requests.Session().get(x)", ["Session", "get"]), ("requests.get(x).json()", ["get"])],
+)
+def test_a_chained_call_is_recorded_only_on_a_value_of_a_known_type(
+    tmp_path: Path, chain: str, called: list[str]
+) -> None:
+    src = f"import requests\n\ndef f(x):\n    {chain}\n"
+    assert [s[4] for s in _sites(_build(tmp_path, {"a.py": src}))] == called
 
 
 def test_a_call_into_repo_code_is_an_edge_not_a_package_call(tmp_path: Path) -> None:
@@ -299,3 +308,280 @@ def test_a_check_that_raises_marks_the_build_incomplete(tmp_path: Path, monkeypa
     builder = _build(tmp_path, {"a.py": "import requests\n\ndef f(x):\n    requests.get(x)\n"})
     assert builder.external_call_sites == {}
     assert builder.external_calls_complete is False
+
+
+def _typed(builder: GraphBuilder) -> set[tuple]:
+    """``(file, line, receiver, type, method, how the type is known)`` of the typed rows."""
+    return {
+        (s.file_path, s.line, s.local_name, s.module, s.symbol_path, s.binding)
+        for sites in (builder.external_call_sites or {}).values()
+        for s in sites
+        if s.binding in ("declared", "constructed", "returned", "inherited")
+    }
+
+
+_PY_CLIENT = """\
+import httpx
+import requests
+
+
+class Api:
+    shared: httpx.Client
+    late: requests.Session | None = None
+
+    def __init__(self, given: httpx.AsyncClient):
+        self.c = httpx.Client()
+        self.given = given
+        self.s = requests.session()
+
+    def run(self, url):
+        self.c.get(url)
+        self.shared.post(url)
+        self.given.put(url)
+        self.s.get(url)
+        self.late.get(url)
+        with httpx.Client() as local:
+            local.head(url)
+        httpx.Client().get(url)
+
+
+class Own(requests.Session):
+    def get(self, url):
+        return self.request("GET", url)
+
+
+def make():
+    return httpx.Client()
+"""
+
+
+def test_a_python_call_on_a_library_value_names_its_type(tmp_path: Path) -> None:
+    use = "from api import Api, Own, make\n\ndef f(api: Api):\n    api.c.get(1)\n    make().get(1)\n    Own().get(1)\n    Own().post(1)\n"
+    assert _typed(_build(tmp_path, {"api.py": _PY_CLIENT, "use.py": use})) == {
+        ("api.py", 15, "self.c", "httpx.Client", "get", "constructed"),
+        ("api.py", 16, "self.shared", "httpx.Client", "post", "declared"),
+        ("api.py", 17, "self.given", "httpx.AsyncClient", "put", "declared"),
+        ("api.py", 18, "self.s", "requests.Session", "get", "returned"),
+        ("api.py", 19, "self.late", "requests.Session", "get", "declared"),
+        ("api.py", 21, "local", "httpx.Client", "head", "constructed"),
+        ("api.py", 22, "Client()", "httpx.Client", "get", "constructed"),
+        ("api.py", 27, "self", "requests.Session", "request", "inherited"),
+        ("use.py", 4, "api.c", "httpx.Client", "get", "constructed"),
+        ("use.py", 5, "make()", "httpx.Client", "get", "constructed"),
+        # ``get`` is the repo's own.
+        ("use.py", 7, "Own()", "requests.Session", "post", "inherited"),
+    }
+
+
+def test_a_typescript_call_on_a_library_value_names_its_type(tmp_path: Path) -> None:
+    api = (
+        "import axios, { AxiosInstance } from 'axios';\n"
+        "import { Pool } from 'pg';\n"
+        "export const api = axios.create({});\n"
+        "export class Repo {\n"
+        "  private pool = new Pool();\n"
+        "  constructor(private http: AxiosInstance) {}\n"
+        "  run() {\n"
+        "    this.pool.query('x');\n"
+        "    this.http.get('x');\n"
+        "  }\n"
+        "}\n"
+    )
+    use = "import { api } from './api';\nexport function f(o: any) {\n  api.get('x');\n  o.get('x');\n}\n"
+    assert _typed(_build(tmp_path, {"api.ts": api, "use.ts": use})) == {
+        ("api.ts", 8, "this.pool", "pg.Pool", "query", "constructed"),
+        ("api.ts", 9, "this.http", "axios.AxiosInstance", "get", "declared"),
+        ("use.ts", 3, "api", "axios.AxiosInstance", "get", "returned"),
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Two places give it different types.
+        "    c = httpx.Client() if x else requests.Session()\n    c.get(x)\n",
+        "    c = httpx.Client()\n    if x:\n        c = other(x)\n    c.get(x)\n",
+        # What a function of the library gives is not known.
+        "    c = httpx.build(x)\n    c.get(x)\n",
+        "    x.get(x)\n",
+        # A function, though it is written like a class.
+        "    from multiprocessing import Event\n    Event().wait()\n",
+        # The attribute of an object holds the column's value.
+        "    from models import Row\n    Row().name.lower()\n    Row().other.save()\n",
+    ],
+)
+def test_a_value_of_no_certain_library_type_gives_no_row(tmp_path: Path, body: str) -> None:
+    src = f"import httpx\nimport requests\nfrom unknown import other\n\ndef f(x):\n{body}"
+    row = (
+        "from django.db import models\nfrom sqlalchemy.orm import Mapped\n\n"
+        "class Row:\n    name: Mapped[str]\n    other: models.ForeignKey[int] = make()\n"
+    )
+    assert _typed(_build(tmp_path, {"a.py": src, "models.py": row})) == set()
+
+
+def test_a_method_that_two_library_classes_may_have_gives_no_row(tmp_path: Path) -> None:
+    src = (
+        "import httpx\nimport requests\n\n"
+        "class One(httpx.Client):\n    def a(self):\n        self.get(1)\n        super().get(1)\n\n"
+        "class Two(One, requests.Session):\n    def b(self):\n        self.get(1)\n        super().get(1)\n\n"
+        "def f(x):\n    One().get(x)\n    Two().get(x)\n"
+    )
+    assert _typed(_build(tmp_path, {"a.py": src})) == {
+        ("a.py", 6, "self", "httpx.Client", "get", "inherited"),
+        ("a.py", 7, "super()", "httpx.Client", "get", "inherited"),
+        ("a.py", 15, "One()", "httpx.Client", "get", "inherited"),
+    }
+
+
+def test_what_an_import_binds_is_no_value_of_a_type(tmp_path: Path) -> None:
+    src = (
+        "import axios from 'axios';\nimport Redis from 'ioredis';\n"
+        "export function f(r: Redis) {\n  axios.get<string>('x');\n  r.get('x');\n}\n"
+    )
+    assert _typed(_build(tmp_path, {"a.ts": src})) == {
+        ("a.ts", 5, "r", "ioredis.default", "get", "declared")
+    }
+
+
+@pytest.mark.parametrize(
+    "imported, body",
+    [
+        ("import tempfile", "    with tempfile.TemporaryDirectory() as d:\n        d.strip()\n"),
+        ("import threading", "    with threading.Lock() as held:\n        held.real(x)\n"),
+        ("from fastapi import Query", "    q = Query(None)\n    q.strip()\n"),
+        ("from sqlmodel import Field", "    q = Field(None)\n    q.strip()\n"),
+        ("from colors import Color", "    Color.Red.mix(x)\n    c = Color.Red\n    c.mix(x)\n"),
+        ("from werkzeug.local import LocalProxy", "    p = LocalProxy(x)\n    p.log(x)\n"),
+        ("import wrapt", "    p = wrapt.ObjectProxy(x)\n    p.log(x)\n"),
+    ],
+)
+def test_a_library_name_that_gives_something_else_types_no_value(
+    tmp_path: Path, imported: str, body: str
+) -> None:
+    src = f"{imported}\n\ndef f(x):\n{body}"
+    assert _typed(_build(tmp_path, {"a.py": src})) == set()
+
+
+def test_a_constant_of_a_library_class_is_no_value_of_a_type(tmp_path: Path) -> None:
+    src = (
+        "import * as vscode from 'vscode';\nimport { Mode } from 'modes';\n"
+        "const MODE = vscode.ExtensionMode.Production;\n"
+        "export function f(kept: vscode.Uri) {\n"
+        "  const mode = vscode.ExtensionMode.Production;\n  mode.big();\n  MODE.big();\n"
+        "  Mode.On.big();\n  const all = Mode;\n  all.big();\n  kept.fsPath();\n}\n"
+    )
+    assert _typed(_build(tmp_path, {"a.ts": src})) == {
+        ("a.ts", 11, "kept", "vscode.Uri", "fsPath", "declared")
+    }
+
+
+def test_an_attribute_that_a_subclass_makes_again_has_no_certain_type(tmp_path: Path) -> None:
+    one = (
+        "import httpx\nimport requests\n\nclass A:\n    def __init__(self):\n"
+        "        self.c = httpx.Client()\n\n    def go(self, x):\n        self.c.get(x)\n"
+    )
+    other = "\nclass B(A):\n    def __init__(self):\n        self.c = requests.Session()\n"
+    assert [row[1] for row in _typed(_build(tmp_path / "alone", {"a.py": one}))] == [9]
+    assert _typed(_build(tmp_path / "both", {"a.py": one + other})) == set()
+
+
+_PY_MAKER = """import httpx
+import requests
+
+class A:
+    def make(self):
+        return httpx.Client()
+
+    def __init__(self):
+        self.c = self.make()
+
+    def go(self, x):
+        self.make().get(x)
+        self.c.get(x)
+"""
+_TS_MAKER = """import Redis from 'ioredis';
+import { Pool } from 'pg';
+export class A {
+  c = new Redis();
+  make() { return new Redis(); }
+  get made() { return new Redis(); }
+  go() { this.c.get(1); this.make().get(1); this.made.get(1); }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "rel, src, below, rows",
+    [
+        ("a.py", _PY_MAKER, "class B(A):\n    def make(self):\n        return requests.Session()\n", 2),
+        ("a.py", _PY_MAKER, "class B(A):\n    make = requests.Session\n", 2),
+        (
+            "a.py",
+            _PY_MAKER,
+            "class B(A):\n    def __init__(self):\n        self.make = requests.Session\n",
+            2,
+        ),
+        ("a.ts", _TS_MAKER, "class B extends A { make() { return new Pool() as any; } }\n", 3),
+        ("a.ts", _TS_MAKER, "class B extends A { get made() { return new Pool() as any; } }\n", 3),
+        ("a.ts", _TS_MAKER, "class B extends A { c = new Pool() as any; }\n", 3),
+    ],
+)
+def test_what_a_subclass_makes_otherwise_has_no_certain_type(
+    tmp_path: Path, rel: str, src: str, below: str, rows: int
+) -> None:
+    assert len(_typed(_build(tmp_path / "alone", {rel: src}))) == rows
+    left = _typed(_build(tmp_path / "both", {rel: src + below}))
+    assert len(left) == (0 if rel == "a.py" else rows - 1)
+
+
+@pytest.mark.parametrize(
+    "decorator, typed",
+    [
+        ("@contextmanager", False),
+        ("@app.task(bind=True)", False),
+        ("@lru_cache(maxsize=1)", True),
+        ("@functools.cache", True),
+    ],
+)
+def test_a_decorated_function_is_read_where_the_decorator_keeps_its_result(
+    tmp_path: Path, decorator: str, typed: bool
+) -> None:
+    src = (
+        "import functools\nfrom contextlib import contextmanager\nfrom functools import lru_cache\n"
+        f"import httpx\nfrom tasks import app\n\n{decorator}\ndef make():\n    return httpx.Client()\n\n"
+        "def f(x):\n    make().get(x)\n    c = make()\n    c.get(x)\n"
+    )
+    assert len(_typed(_build(tmp_path, {"a.py": src}))) == (2 if typed else 0)
+
+
+@pytest.mark.parametrize("name", ["c", "c: ClassVar", "c: typing.Final"])
+def test_a_class_body_value_has_no_certain_type_on_an_instance(tmp_path: Path, name: str) -> None:
+    src = (
+        "import typing\nfrom typing import ClassVar\nfrom colors import Color\n\n"
+        f"class A:\n    {name} = Color.Red\n\n"
+        "    def go(self, x):\n        self.c.mix(x)\n"
+    )
+    assert _typed(_build(tmp_path, {"a.py": src})) == set()
+
+
+def test_a_typed_row_leaves_the_call_open(tmp_path: Path) -> None:
+    src = (
+        "import httpx\n\nclass One:\n    def get(self): ...\n\nclass Two:\n    def get(self): ...\n\n"
+        "def f(x):\n    c = httpx.Client()\n    c.get(x)\n"
+    )
+    built = _build(tmp_path, {"a.py": src})
+    assert [row[1] for row in _typed(built)] == [11]
+    assert "get" in {call.name for call in open_calls(built.graph())}
+
+
+def test_a_typed_call_in_a_test_file_gives_no_row(tmp_path: Path) -> None:
+    src = "import httpx\n\ndef f(x):\n    c = httpx.Client()\n    c.get(x)\n"
+    built = _build(tmp_path, {"a.py": src, "tests/test_a.py": src})
+    assert _typed(built) == {("a.py", 5, "c", "httpx.Client", "get", "constructed")}
+    # The call on the import itself is kept there as before.
+    assert ("tests/test_a.py", 4, "tests/test_a.py::f", "httpx", "Client", "module") in _sites(built)
+
+
+def test_a_value_of_a_type_under_a_repo_directory_is_repo_code(tmp_path: Path) -> None:
+    src = "from httpx.gen import Client\n\ndef f(x):\n    c = Client()\n    c.get(x)\n"
+    assert _typed(_build(tmp_path, {"a.py": src, "httpx/other.py": "x = 1\n"})) == set()

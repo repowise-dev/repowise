@@ -55,7 +55,6 @@ _RAW_FAILURES: dict[str, int] = {
     "commands/report_estate_cmd.py": 1,
     "commands/report_first_look_cmd.py": 2,
     "commands/restyle_cmd.py": 2,
-    "commands/sources_cmd.py": 1,
     "commands/suspects_cmd.py": 1,
     "commands/uninstall_cmd.py": 4,
     "commands/update_cmd/workspace.py": 1,

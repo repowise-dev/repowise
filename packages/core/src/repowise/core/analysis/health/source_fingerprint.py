@@ -48,7 +48,9 @@ def source_fingerprint(
 
     Line endings are normalised so a CRLF checkout and an LF wheel agree.
     """
-    versions = dependency_versions() if parser_dependencies else ""
+    from repowise.core.ingestion.parser.grammars import parser_dependency_versions
+
+    versions = parser_dependency_versions() if parser_dependencies else ""
     h = hashlib.sha256(extra.encode() + versions.encode())
     files = sorted({path for pattern in patterns for path in _CORE.glob(pattern)})
     if not files:
@@ -60,18 +62,6 @@ def source_fingerprint(
         h.update(path.relative_to(_CORE).as_posix().encode() + b"\0")
         h.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
     return h.hexdigest()
-
-
-@lru_cache(maxsize=1)
-def dependency_versions() -> str:
-    """Installed tree-sitter bindings, grammar wheels and sqlglot, with versions."""
-    from importlib.metadata import distributions
-
-    names = (
-        ((dist.metadata["Name"] or "").lower().replace("_", "-"), dist.version)
-        for dist in distributions()
-    )
-    return repr(sorted({row for row in names if row[0].startswith(("tree-sitter", "sqlglot"))}))
 
 
 def grammar_failed(tag: str) -> bool:

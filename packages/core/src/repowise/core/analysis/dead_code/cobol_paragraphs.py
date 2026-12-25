@@ -35,7 +35,7 @@ from repowise.core.ingestion.cobol import (
     procedure_division,
 )
 
-from .constants import _is_fixture_path
+from .constants import _EXEMPT_LANGUAGE_UNITS, _is_fixture_path
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import path_risk_factors
 
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 #: Low tier: below the stored floor, so only a live run with a lower
 #: ``--min-confidence`` shows one.
-COBOL_PARAGRAPH_CONFIDENCE = 0.3
+COBOL_PARAGRAPH_CONFIDENCE = _EXEMPT_LANGUAGE_UNITS["cobol"][1]
 
 _PROCEDURE = re.compile(r"\bPROCEDURE\s+DIVISION\b", re.IGNORECASE)
 _HEADER = re.compile(
@@ -78,8 +78,9 @@ _TERMINAL = re.compile(
     r"(?:\bGOBACK|\bSTOP RUN|\bGO (?:TO )?[A-Z0-9][A-Z0-9-]*"
     r"|\bEXEC CICS (?:RETURN|XCTL)\b(?:(?!END-EXEC).)*\bEND-EXEC)$"
 )
+# COBOL words: a hyphen joins a name (``CCDA-MSG-INVALID-KEY``), so ``\b`` is no boundary.
 _CONDITIONAL = re.compile(
-    r"\bNEXT SENTENCE\b|\bAT END\b|\bINVALID\b|\bSIZE ERROR\b|\bOVERFLOW\b|\bEXCEPTION\b|\bSEARCH\b"
+    r"(?<![\w-])(?:NEXT SENTENCE|AT END|INVALID|SIZE ERROR|OVERFLOW|EXCEPTION|SEARCH)(?![\w-])"
 )
 
 

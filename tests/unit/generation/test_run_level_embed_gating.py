@@ -163,7 +163,7 @@ def test_a_failed_embed_is_counted_on_the_generator() -> None:
     index that held none of the pages.
     """
     warnings: list[str] = []
-    gen = SimpleNamespace(_prior_pages={}, embed_failed_pages=0)
+    gen = SimpleNamespace(_prior_pages={}, embed_failed_pages=0, embed_error_type=None)
 
     async def _go():
         async def fresh():
@@ -177,6 +177,7 @@ def test_a_failed_embed_is_counted_on_the_generator() -> None:
     asyncio.run(_go())
 
     assert gen.embed_failed_pages == 1
+    assert gen.embed_error_type == "RuntimeError"
     assert warnings and "Embedding failed for 1 page(s)" in warnings[0]
 
 

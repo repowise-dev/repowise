@@ -458,7 +458,6 @@ async def decision_lane_counts(
     _recent, recent_count = await recent_decisions(session, repo_id)
     return DecisionLaneCountsResponse(
         **counts,
-        in_force=counts["active"] + counts["needs_review"] + counts["uncheckable"],
         pinned=len(await crud.pinned_decision_ids(session, repo_id)),
         recent=recent_count,
     )

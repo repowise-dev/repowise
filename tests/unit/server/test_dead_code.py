@@ -15,7 +15,7 @@ from tests.unit.server.conftest import create_test_repo
 async def _insert_dead_code(session_factory, repo_id: str) -> str:
     """Insert test dead code findings and return a finding ID."""
     async with get_session(session_factory) as session:
-        await crud.save_dead_code_findings(
+        await crud.replace_dead_code_findings(
             session,
             repo_id,
             [
@@ -185,6 +185,32 @@ async def test_dead_code_summary_analyzed_at_zero_findings(client: AsyncClient, 
     data = (await client.get(f"/api/repos/{repo['id']}/dead-code/summary")).json()
     assert data["total_findings"] == 0
     assert data["analyzed_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_dead_code_summary_names_production_code_no_pass_judges(
+    client: AsyncClient, app
+) -> None:
+    """A repository of COBOL only has no judged language, so its zero is no all-clear."""
+    from repowise.core.persistence.crud import replace_dead_code_findings
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphNode
+
+    repo = await create_test_repo(client)
+    async with get_session(app.state.session_factory) as session:
+        await replace_dead_code_findings(session, repo["id"], [])
+        session.add_all(
+            GraphNode(repository_id=repo["id"], node_id=p, node_type="file", language="cobol")
+            for p in ("cbl/PAY.cbl", "cpy/REC.cpy")
+        )
+        await session.commit()
+
+    data = (await client.get(f"/api/repos/{repo['id']}/dead-code/summary")).json()
+    assert (data["total_findings"], data["judged_languages"], data["not_judged"]) == (
+        0,
+        [],
+        {"cobol": 2},
+    )
 
 
 @pytest.mark.asyncio

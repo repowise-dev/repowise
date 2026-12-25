@@ -61,6 +61,7 @@ def assess(
     current_embedding_model: str | None = None,
     stored_vector_dim: int | None = None,
     current_vector_dim: int | None = None,
+    shared_store: bool = True,
 ) -> UpgradeVerdict:
     """Decide what (if anything) upgrading this store requires.
 
@@ -82,6 +83,8 @@ def assess(
     width the running embedder cannot produce means every stored vector is
     unreadable. Callers pass ``None`` for either when it cannot be determined,
     which keeps the check quiet rather than guessing.
+
+    ``shared_store`` is as in :func:`pending_wiki_rebuilds`.
     """
     from_version = _coerce_int(state.get(STORE_FORMAT_VERSION_KEY), default=0)
     written_by = _coerce_str(state.get(WRITTEN_BY_VERSION_KEY))
@@ -100,7 +103,7 @@ def assess(
             reindex_command = "repowise init --force"
             notice_parts.append(migration.summary)
         elif migration.action == UpgradeActionKind.REBUILD_WIKI:
-            if _wiki_rebuild_owed(state, migration):
+            if _wiki_rebuild_owed(state, migration, shared_store):
                 actions.append(UpgradeAction(kind=migration.action, reason=migration.summary))
         elif migration.action is not None:
             actions.append(UpgradeAction(kind=migration.action, reason=migration.summary))
@@ -184,32 +187,48 @@ async def apply_auto(verdict: UpgradeVerdict, ctx: UpgradeContext) -> list[Upgra
     return ran
 
 
-def _wiki_rebuild_owed(state: Mapping[str, object], migration: Migration) -> bool:
+def _wiki_rebuild_owed(
+    state: Mapping[str, object], migration: Migration, shared_store: bool
+) -> bool:
     """Whether *migration*'s wiki rebuild still has to run for this store.
 
     Satisfied once an update has recorded the rebuild at or past its version,
-    and vacuous for a store with no pages to rebuild (docs mode ``none``).
+    and vacuous for a store with no pages to rebuild (docs mode ``none``) or a
+    step for shared databases on a store that is not one.
     """
     from repowise.core.docs_mode import resolve_docs_mode
 
+    if migration.shared_store_only and not shared_store:
+        return False
     rebuilt = _coerce_int(state.get(WIKI_REBUILT_VERSION_KEY), default=0)
     return rebuilt < migration.to_version and resolve_docs_mode(state) != "none"
 
 
-def pending_wiki_rebuilds(state: Mapping[str, object]) -> tuple[Migration, ...]:
+def pending_wiki_rebuilds(
+    state: Mapping[str, object], *, shared_store: bool = True
+) -> tuple[Migration, ...]:
     """The migrations whose one-time wiki rebuild the next update still owes.
 
     Pure and cheap (reads ``state`` only), so ``update`` can ask it before
     deciding whether a repository with no new commits is up to date. Empty
     when nothing is owed.
+
+    ``shared_store`` says whether the database holds more than one repository,
+    which ``state`` cannot tell. The default keeps such a step owed until a
+    caller has looked.
     """
     from_version = _coerce_int(state.get(STORE_FORMAT_VERSION_KEY), default=0)
     return tuple(
         migration
         for migration in migrations_between(from_version, STORE_FORMAT_VERSION)
         if migration.action == UpgradeActionKind.REBUILD_WIKI
-        and _wiki_rebuild_owed(state, migration)
+        and _wiki_rebuild_owed(state, migration, shared_store)
     )
+
+
+def rebuild_depends_on_sharing(state: Mapping[str, object]) -> bool:
+    """Whether a rebuild is owed only if other repositories share the database."""
+    return any(m.shared_store_only for m in pending_wiki_rebuilds(state))
 
 
 def mark_wiki_rebuilt(state: dict[str, object]) -> None:
@@ -234,14 +253,15 @@ def _auto_reachable_version(state: Mapping[str, object], from_version: int, targ
 
     A ``REBUILD_WIKI`` migration gates the same way until an update records the
     rebuild (:func:`mark_wiki_rebuilt`), so a run that deferred it on cost, or
-    an index-only run that could not do it, leaves it due for the next one.
+    an index-only run that could not do it, leaves it due for the next one. The
+    step for shared databases gates until an update has looked at the database.
     """
     ceiling = from_version
     for migration in migrations_between(from_version, target):
         if migration.tier >= UpgradeTier.REINDEX_RECOMMENDED:
             break
         if migration.action == UpgradeActionKind.REBUILD_WIKI and _wiki_rebuild_owed(
-            state, migration
+            state, migration, shared_store=True
         ):
             break
         ceiling = migration.to_version
@@ -298,5 +318,6 @@ __all__ = [
     "assess",
     "mark_wiki_rebuilt",
     "pending_wiki_rebuilds",
+    "rebuild_depends_on_sharing",
     "stamp",
 ]

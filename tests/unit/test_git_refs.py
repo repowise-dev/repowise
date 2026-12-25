@@ -20,6 +20,7 @@ from repowise.core.git_refs import (
     list_branches,
     remote_name,
     resolve,
+    tracked_paths,
 )
 
 
@@ -182,6 +183,19 @@ class TestChangedFiles:
 
     def test_a_non_repository_yields_nothing(self, tmp_path: Path) -> None:
         assert changed_files(str(tmp_path / "nowhere_at_all"), "main", "feat") == []
+
+    def test_preserves_unicode_and_literal_paths_when_quote_path_is_enabled(self, tmp_path: Path) -> None:
+        root = tmp_path / "unicode_repo"
+        root.mkdir()
+        _run(root, "init", "-b", "main")
+        _run(root, "config", "core.quotePath", "true")
+        _run(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "base")
+        base = _run(root, "rev-parse", "HEAD").strip()
+        _commit(root, "caf\u00e9.py", "x = 1\n", "add unicode")
+        _commit(root, "plain name.py", "y = 2\n", "add plain")
+
+        assert changed_files(str(root), base, "HEAD") == ["caf\u00e9.py", "plain name.py"]
+        assert set(changed_files(str(root), base, "HEAD")) == set(tracked_paths(str(root)))
 
 
 class TestAheadBehind:

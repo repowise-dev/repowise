@@ -30,11 +30,13 @@ Verification is two-tier:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from repowise.core.persistence.models import WikiSymbol
@@ -195,25 +197,32 @@ def end_anchor_holds(lines: list[str], start_line: int, end_line: int) -> bool:
 def parse_live_symbols(row: WikiSymbol, source_text: str) -> list[Any] | None:
     """Parse the live file that holds *row*; None when it cannot be parsed."""
     try:
-        from repowise.core.ingestion.models import FileInfo
-        from repowise.core.ingestion.parser import ASTParser
-
-        fi = FileInfo(
-            path=row.file_path,
-            abs_path=row.file_path,
-            language=row.language,
-            size_bytes=len(source_text),
-            git_hash="",
-            last_modified=datetime.now(),
-            is_test=False,
-            is_config=False,
-            is_api_contract=False,
-            is_entry_point=False,
-        )
-        parsed = ASTParser().parse_file(fi, source_text.encode("utf-8", errors="replace"))
+        return _parse_symbols(row.file_path, row.language, source_text)
     except Exception as exc:
         _log.warning("re-parse failed for %s: %s", row.file_path, exc)
         return None
+
+
+# A reply checks many symbols of one file, and each short name asks for the parse.
+# Callers only read the list. A parse that raises is not kept.
+@lru_cache(maxsize=8)
+def _parse_symbols(file_path: str, language: str, source_text: str) -> list[Any]:
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import ASTParser
+
+    fi = FileInfo(
+        path=file_path,
+        abs_path=file_path,
+        language=language,
+        size_bytes=len(source_text),
+        git_hash="",
+        last_modified=datetime.now(),
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = ASTParser().parse_file(fi, source_text.encode("utf-8", errors="replace"))
     return list(parsed.symbols or [])
 
 
@@ -248,6 +257,19 @@ def relocate_symbol(
     return None
 
 
+def _bounds_without_parse(row: WikiSymbol, source_text: str) -> BoundsCheck | None:
+    """The stored bounds when the live lines confirm them, None when only a parse can."""
+    if len(_bare_name(row.name)) < _MIN_GATE_NAME_LEN:
+        return None
+    lines = source_text.splitlines()
+    if name_at_line(lines, row.name, row.start_line) and end_anchor_holds(
+        lines, row.start_line, row.end_line
+    ):
+        end = min(max(row.end_line, row.start_line), len(lines))
+        return BoundsCheck(start_line=row.start_line, end_line=end, verified=True)
+    return None
+
+
 def check_symbol_bounds(
     row: WikiSymbol,
     source_text: str,
@@ -260,16 +282,9 @@ def check_symbol_bounds(
     definition line, AND the stored end still bounds the body. Any miss
     falls through to a one-file re-parse that pins the true bounds.
     """
-    lines = source_text.splitlines()
-    bare = _bare_name(row.name)
-    cheap_ok = (
-        len(bare) >= _MIN_GATE_NAME_LEN
-        and name_at_line(lines, row.name, row.start_line)
-        and end_anchor_holds(lines, row.start_line, row.end_line)
-    )
-    if cheap_ok:
-        end = min(max(row.end_line, row.start_line), len(lines))
-        return BoundsCheck(start_line=row.start_line, end_line=end, verified=True)
+    confirmed = _bounds_without_parse(row, source_text)
+    if confirmed is not None:
+        return confirmed
 
     located = relocate_symbol(row, source_text, parsed)
     if located is not None:
@@ -293,6 +308,7 @@ def check_symbol_bounds(
     # WHOLE as truncated, with a continuation pointing past the last line (D8).
     # Every consumer of an unverified bound inherited it -- get_answer's
     # hydrator, get_symbol and get_context all read this same return.
+    lines = source_text.splitlines()
     return BoundsCheck(
         start_line=row.start_line,
         end_line=min(row.end_line, len(lines)) if row.end_line else row.end_line,
@@ -301,18 +317,24 @@ def check_symbol_bounds(
     )
 
 
+async def verify_bounds(row: WikiSymbol, source_text: str) -> BoundsCheck:
+    """:func:`check_symbol_bounds`, parsing in a thread: a large file takes seconds."""
+    confirmed = _bounds_without_parse(row, source_text)
+    return confirmed or await asyncio.to_thread(check_symbol_bounds, row, source_text)
+
+
 async def verify_and_heal(session_factory, row: WikiSymbol, source_text: str) -> BoundsCheck:
     """Run the bounds gate and self-heal a corrected row in one step.
 
     The shared serve-time contract for every site that turns a stored
-    ``WikiSymbol`` bound into live bytes (get_symbol, the get_answer hydrator,
-    the get_context skeleton): verify against the live file, and when a
-    re-parse moves the bounds, persist the correction so the next serve hits
-    the cheap gate. Healing is best-effort and skipped when no session factory
-    is available (unit tests, index-only contexts) — correctness rides on the
-    returned :class:`BoundsCheck`, not on the write landing.
+    ``WikiSymbol`` bound into live bytes (get_symbol, the get_answer hydrator):
+    verify against the live file, and when a re-parse moves the bounds,
+    persist the correction so the next serve hits the cheap gate. Healing is
+    best-effort and skipped when no session factory is available (unit tests,
+    index-only contexts) — correctness rides on the returned
+    :class:`BoundsCheck`, not on the write landing.
     """
-    check = check_symbol_bounds(row, source_text)
+    check = await verify_bounds(row, source_text)
     if check.corrected and session_factory is not None:
         await heal_symbol_row(session_factory, row, check.start_line, check.end_line)
     return check

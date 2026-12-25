@@ -30,7 +30,7 @@ from repowise.core.analysis.decisions.rationale_comments import (
 )
 from repowise.core.code_origin import code_origin
 from repowise.core.exclusion import build_exclude_spec, is_excluded
-from repowise.core.git_refs import remote_name
+from repowise.core.git_refs import project_name
 
 _log = logging.getLogger(__name__)
 
@@ -127,7 +127,7 @@ _NOT_ITS_OWN = frozenset({"vendored", "generated"})
 @lru_cache(maxsize=32)
 def _project(root: Path) -> str:
     """The repository's name, as the health pass reads it for ``code_origin``."""
-    return remote_name(str(root)) or root.name
+    return project_name(root)
 
 
 def _origin(root: Path, path: str, text: str) -> str:

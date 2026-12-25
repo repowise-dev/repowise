@@ -14,9 +14,9 @@ Workers receive the graph once (pool initializer) as an integer edge list —
 node attributes are irrelevant to betweenness, so the pickled payload stays
 small even for graphs whose node ids are long symbol strings.
 
-Falls back to ``nx.betweenness_centrality`` whenever the graph is small
-enough that pool startup would dominate, or the pool / NetworkX internals
-are unavailable.
+Uses the same reachable-only traversal in the pool and sequentially. Falls
+back to ``nx.betweenness_centrality`` if the NetworkX accumulation helper
+is unavailable.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import os
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from itertools import islice
 from typing import Any
@@ -105,6 +105,48 @@ def _init_worker(n: int, edges: list[tuple[int, int]], directed: bool) -> None:
     _WORKER_GRAPH = g
 
 
+def _reachable_shortest_paths(
+    g: nx.Graph, source: Any
+) -> tuple[list[Any], dict[Any, list[Any]], dict[Any, float]]:
+    """Unweighted Brandes traversal; allocate state only for reached nodes.
+
+    NetworkX initializes predecessors and path counts for the whole graph on
+    each source. A directed call graph may reach very little of that graph.
+    Keep adjacency and BFS order identical for floating-point accumulation.
+    """
+    order: list[Any] = []
+    predecessors: dict[Any, list[Any]] = {source: []}
+    paths = {source: 1.0}
+    distance = {source: 0}
+    pending = deque([source])
+    while pending:
+        node = pending.popleft()
+        order.append(node)
+        next_distance = distance[node] + 1
+        count = paths[node]
+        for neighbor in g[node]:
+            depth = distance.get(neighbor)
+            if depth is None:
+                distance[neighbor] = next_distance
+                predecessors[neighbor] = [node]
+                paths[neighbor] = count
+                pending.append(neighbor)
+            elif depth == next_distance:
+                predecessors[neighbor].append(node)
+                paths[neighbor] += count
+    return order, predecessors, paths
+
+
+def _accumulate_sources(g: nx.Graph, sources: Iterable[Any]) -> dict[Any, float]:
+    from networkx.algorithms.centrality.betweenness import _accumulate_basic
+
+    scores = dict.fromkeys(g, 0.0)
+    for source in sources:
+        stack, predecessors, paths = _reachable_shortest_paths(g, source)
+        scores, _ = _accumulate_basic(scores, stack, predecessors, paths, source)
+    return scores
+
+
 def _partial_betweenness(sources: list[int]) -> dict[int, float]:
     """Accumulate Brandes dependencies for a chunk of source nodes.
 
@@ -112,17 +154,9 @@ def _partial_betweenness(sources: list[int]) -> dict[int, float]:
     (unweighted BFS + basic accumulation, no endpoints). Summing the
     partials over all chunks reproduces the sequential pre-rescale values.
     """
-    from networkx.algorithms.centrality.betweenness import (
-        _accumulate_basic,
-        _single_source_shortest_path_basic,
-    )
-
     g = _WORKER_GRAPH
     assert g is not None, "worker pool initializer did not run"
-    betweenness: dict[int, float] = dict.fromkeys(g, 0.0)
-    for s in sources:
-        S, P, sigma, _ = _single_source_shortest_path_basic(g, s)  # noqa: N806 - NX naming
-        betweenness, _ = _accumulate_basic(betweenness, S, P, sigma, s)
+    betweenness = _accumulate_sources(g, sources)
     # Only non-zero entries cross the process boundary.
     return {v: b for v, b in betweenness.items() if b != 0.0}
 
@@ -144,6 +178,12 @@ def _rescale(
         for v in betweenness:
             betweenness[v] *= scale
     return betweenness
+
+
+def _sequential_betweenness(g: nx.Graph, normalized: bool) -> dict[Any, float]:
+    scores = _accumulate_sources(g, g)
+    _rescale(scores, len(g), normalized=normalized, directed=g.is_directed())
+    return scores
 
 
 def pool_worker_count(max_workers: int | None = None) -> int:
@@ -298,26 +338,21 @@ def betweenness_centrality_fast(
     Drop-in equivalent of ``nx.betweenness_centrality(g, normalized=...)``
     for unweighted graphs without endpoint counting. Small graphs, any pool
     failure, and a pool that stops making progress within ``timeout`` all take
-    the sequential NetworkX path, so callers never need a fallback of their own.
+    the sequential path, so callers never need a fallback of their own.
     """
     n = g.number_of_nodes()
     e = g.number_of_edges()
     if n == 0:
         return {}
-    workers = pool_worker_count(max_workers)
-    if n * e < _PARALLEL_COST_THRESHOLD or workers < 2:
-        return nx.betweenness_centrality(g, normalized=normalized)
-
     try:
-        # Verify the NetworkX internals the workers rely on exist in this
-        # version before paying for pool spawn.
-        from networkx.algorithms.centrality.betweenness import (  # noqa: F401
-            _accumulate_basic,
-            _single_source_shortest_path_basic,
-        )
+        from networkx.algorithms.centrality.betweenness import _accumulate_basic  # noqa: F401
     except ImportError:  # pragma: no cover - depends on networkx version
         log.warning("betweenness_parallel_unavailable", reason="networkx internals moved")
         return nx.betweenness_centrality(g, normalized=normalized)
+
+    workers = pool_worker_count(max_workers)
+    if n * e < _PARALLEL_COST_THRESHOLD or workers < 2:
+        return _sequential_betweenness(g, normalized)
 
     nodes, edges = int_graph(g)
 
@@ -335,7 +370,7 @@ def betweenness_centrality_fast(
         timeout=_POOL_TIMEOUT_SECONDS if timeout is None else timeout,
     )
     if totals is None:
-        return nx.betweenness_centrality(g, normalized=normalized)
+        return _sequential_betweenness(g, normalized)
 
     raw = dict(enumerate(totals))
     _rescale(raw, n, normalized=normalized, directed=g.is_directed())

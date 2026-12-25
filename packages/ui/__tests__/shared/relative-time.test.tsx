@@ -82,6 +82,15 @@ describe("RelativeTime", () => {
     });
   });
 
+  it("hydrates an age past 30 days to the short date", async () => {
+    const { errors, html, text } = await renderThenHydrate(() => (
+      <RelativeTime date="2026-02-01T09:00:00Z" template="Indexed {time}" />
+    ));
+    expect(errors).toEqual([]);
+    expect(html).toContain("Feb 1, 2026");
+    expect(text).toBe("Indexed Feb 1");
+  });
+
   it("words the age from the viewer's clock when a server component built the copy", async () => {
     // What an RSC host passes: localised wording, built at server time, as
     // plain strings. Nothing in it carries the server's notion of "now".

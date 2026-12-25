@@ -300,9 +300,9 @@ def test_only_a_real_posix_shell_is_accepted(monkeypatch, shell_value) -> None:
 def test_a_plain_command_never_needs_a_posix_shell(repo_cwd: Path, monkeypatch) -> None:
     """The refusal must not reach commands that were always fine in cmd.exe.
 
-    A multi-token argv is the same command in either dialect. Only the
-    single-token shape the hook wraps a chain in carries POSIX syntax of its
-    own, so only that shape may ever refuse to run.
+    With no POSIX shell found, a multi-token argv still runs in this host's
+    shell. Only the single-token shape the hook wraps a chain in carries POSIX
+    syntax cmd.exe would misread outright, so only that shape may ever refuse.
     """
     monkeypatch.delenv("SHELL", raising=False)
     result = CliRunner().invoke(
@@ -330,6 +330,21 @@ def test_posix_dialect_runs_in_a_posix_shell(repo_cwd: Path) -> None:
 
     host = CliRunner().invoke(distill_command, command)
     assert host.output.strip() != "a_b"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe is only the default on Windows")
+def test_posix_dialect_multi_token_argv_runs_in_a_posix_shell(repo_cwd: Path) -> None:
+    """The hook writes a single-segment command as many tokens, already
+    unquoted by bash. Through cmd.exe ``%PATH%`` is refused and a glob reaches
+    an MSYS program unquoted; through bash each token arrives as typed."""
+    if _posix_shell() is None:
+        pytest.skip("no POSIX shell on this host")
+    (repo_cwd / "a.py").touch()
+    (repo_cwd / "b.py").touch()
+    command = [*_py("import sys; print(sys.argv[1:])"), "*.py", "%PATH%", "a b"]
+    result = CliRunner().invoke(distill_command, ["--source", "hook-bash", *command])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "['*.py', '%PATH%', 'a b']"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe is only the default on Windows")

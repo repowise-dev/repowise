@@ -6,6 +6,7 @@ import os
 from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import db_configured, read_state, run_async
+from repowise.core.damaged_index import damaged_index
 from repowise.core.fsutils import directory_bytes
 
 from .._types import DoctorCheck, _check
@@ -205,7 +206,10 @@ def _database_rows(ctx: CheckContext) -> list[DoctorCheck]:
         ctx.page_count = run_async(_count_pages(ctx.repo_path))
         ctx.db_ok = True
     except Exception as e:
-        return [_check("Database", False, str(e), check_id="database")]
+        # The steps sit in the detail too: the table prints no fix.
+        damage = damaged_index(e)
+        detail, fix = (" ".join(damage), damage[1]) if damage else (str(e), None)
+        return [_check("Database", False, detail, check_id="database", fix=fix)]
     return [_check("Database", True, f"{ctx.page_count} pages", check_id="database")]
 
 
@@ -471,18 +475,46 @@ def _oversize_source_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
 
 def _runtime_grammar_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
     """One row per runtime-downloaded grammar the repo needs, read from the cache only."""
+    from repowise.core.ingestion.parser.grammars import (
+        EMBEDDED_RUNTIME_GRAMMARS,
+        downloads_grammar_at_runtime,
+    )
+
+    counts = _runtime_grammar_file_counts(repo_path)
+    rows = [
+        _runtime_grammar_row(tag, f"{count:,} files would index without symbols")
+        for tag, count in sorted(counts.items())
+        if downloads_grammar_at_runtime(tag)
+    ]
+    for grammar, languages in sorted(EMBEDDED_RUNTIME_GRAMMARS.items()):
+        count = sum(counts.get(tag, 0) for tag in languages)
+        if count:
+            rows.append(
+                _runtime_grammar_row(
+                    grammar,
+                    f"string-literal {grammar.upper()} queries in up to {count:,} files "
+                    "would be skipped",
+                    certain=False,
+                )
+            )
+    return rows
+
+
+def _runtime_grammar_file_counts(repo_path: _DoctorPath) -> dict[str, int]:
+    """Files per language whose grammar, or embedded query grammar, downloads at runtime."""
     import subprocess
 
     from repowise.core.ingestion.languages.registry import REGISTRY
     from repowise.core.ingestion.parser.grammars import (
+        EMBEDDED_RUNTIME_GRAMMARS,
         downloads_grammar_at_runtime,
-        runtime_grammar_cache,
     )
 
+    embedding = {tag for languages in EMBEDDED_RUNTIME_GRAMMARS.values() for tag in languages}
     by_ext = {
         ext: tag
         for ext, tag in REGISTRY.all_extensions().items()
-        if downloads_grammar_at_runtime(tag)
+        if downloads_grammar_at_runtime(tag) or tag in embedding
     }
     try:
         listed = subprocess.run(
@@ -493,39 +525,44 @@ def _runtime_grammar_rows(repo_path: _DoctorPath) -> list[DoctorCheck]:
             check=True,
         ).stdout.decode("utf-8", errors="replace")
     except (OSError, subprocess.CalledProcessError):
-        return []
+        return {}
     counts: dict[str, int] = {}
     for path in filter(None, listed.split("\0")):
         tag = by_ext.get(os.path.splitext(path)[1].lower())
         if tag:
             counts[tag] = counts.get(tag, 0) + 1
+    return counts
 
-    rows = []
-    for tag, count in sorted(counts.items()):
-        spec = REGISTRY.get(tag)
-        name = f"{spec.display_name if spec else tag} grammar"
-        check_id = f"grammar-{tag.lower().replace('_', '-')}"
-        try:
-            cached, cache_dir = runtime_grammar_cache(tag)
-        except Exception as exc:
-            rows.append(
-                _check(name, False, f"could not read the grammar cache ({exc})", check_id=check_id)
-            )
-            continue
-        if cached:
-            rows.append(_check(name, True, f"cached in {cache_dir}", check_id=check_id))
-        else:
-            rows.append(
-                _check(
-                    name,
-                    False,
-                    f"not downloaded; {count:,} files would index without symbols. "
-                    "Re-run 'repowise init' with network access, or stage a cache with "
-                    "'repowise grammars fetch <dir>' and set REPOWISE_GRAMMAR_DIR to it",
-                    check_id=check_id,
-                )
-            )
-    return rows
+
+def _runtime_grammar_row(tag: str, loss: str, *, certain: bool = True) -> DoctorCheck:
+    """Whether *tag*'s grammar is cached, and what is lost while it is not.
+
+    An uncertain loss (a file may not use the grammar at all) warns, not fails.
+    """
+    from repowise.core.ingestion.languages.registry import REGISTRY
+    from repowise.core.ingestion.parser.grammars import grammar_pack_mismatch, runtime_grammar_cache
+
+    spec = REGISTRY.get(tag)
+    name = f"{spec.display_name if spec else tag.upper()} grammar"
+    check_id = f"grammar-{tag.lower().replace('_', '-')}"
+    try:
+        cached, cache_dir = runtime_grammar_cache(tag)
+        mismatch = grammar_pack_mismatch()
+    except Exception as exc:
+        return _check(name, False, f"could not read the grammar cache ({exc})", check_id=check_id)
+    if cached:
+        return _check(name, True, f"cached in {cache_dir}", check_id=check_id)
+    return _check(
+        name,
+        not certain,
+        f"not downloaded; {loss}. {mismatch}"
+        if mismatch
+        else f"not downloaded; {loss}. "
+        "Re-run 'repowise init' with network access, or stage a cache with "
+        "'repowise grammars fetch <dir>' and set REPOWISE_GRAMMAR_DIR to it",
+        check_id=check_id,
+        warn=not certain,
+    )
 
 
 def core_checks(ctx: CheckContext) -> list[DoctorCheck]:

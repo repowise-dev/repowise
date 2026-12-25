@@ -36,6 +36,8 @@ NAME_CONVENTION: dict[str, str] = {
     **dict.fromkeys(TS_JS_LANGUAGES, "camelCase"),
     "tsx": "camelCase",
     "jsx": "camelCase",
+    # A COBOL paragraph (``extract_paragraph``).
+    "cobol": "UPPER-KEBAB",
 }
 _SNAKE_CASE = "snake_case"
 

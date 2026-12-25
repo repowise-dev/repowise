@@ -36,6 +36,7 @@ from repowise.core.evidence.profile_command import (
     command_tokens,
     is_root_user,
     plan_profile,
+    run_environment,
     shell_word,
     stored_command,
 )
@@ -254,7 +255,7 @@ def _plan(
     workload: str | None,
     workload_class: str | None,
 ) -> ProfilePlan | ProfileRefusal:
-    from repowise.core.generation.flow_entries import console_scripts
+    from repowise.core.entries.programs import console_scripts
 
     return plan_profile(
         tokens,
@@ -499,6 +500,7 @@ class _Profile:
         run = run_command(
             profiled,
             cwd=self.here,
+            env=run_environment(plan, os.environ),
             timeout=self.timeout,
             stoppable=True,
             stop_after=self.duration,
@@ -871,7 +873,8 @@ class _Profile:
         return path.is_file()
 
     def _ingest(self) -> dict[str, Any]:
-        from repowise.cli.commands.evidence_cmd import _refresh_agent_files, add_run
+        from repowise.cli.commands.evidence_cmd import add_run
+        from repowise.cli.editor_setup import refresh_agent_files
         from repowise.core.evidence.add import (
             EvidenceRefusedError,
             check_options,
@@ -919,7 +922,7 @@ class _Profile:
         except click.BadParameter as exc:
             self.fail("invalid_option", exc.format_message())
         if payload.get("stored"):
-            _refresh_agent_files(self.root, self.notices)
+            refresh_agent_files(self.root, self.notices)
         return payload
 
     def _measured(self, run_id: str | None) -> dict[str, Any] | None:

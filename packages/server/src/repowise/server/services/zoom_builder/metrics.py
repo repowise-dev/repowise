@@ -7,7 +7,12 @@ without walking the tree itself. Pure post-order aggregation, no DB.
 
 from __future__ import annotations
 
-from .models import ZoomMetrics, ZoomNode, evolve
+from collections.abc import Iterable, Mapping
+
+from .models import ZoomEntryFile, ZoomMetrics, ZoomNode, ancestry, evolve
+
+#: Entry files a node names. Its count says how many there are.
+ENTRY_FILES_LIMIT = 8
 
 
 def rollup_metrics(root_id: str, nodes: dict[str, ZoomNode]) -> dict[str, ZoomNode]:
@@ -55,6 +60,26 @@ def rollup_metrics(root_id: str, nodes: dict[str, ZoomNode]) -> dict[str, ZoomNo
 
     visit(root_id)
     return updated
+
+
+def name_entry_files(
+    nodes: dict[str, ZoomNode], entry_points: Iterable[str], walkthroughs: Mapping[str, str]
+) -> dict[str, ZoomNode]:
+    """Fill ``entry_files`` on every node above an entry file, in the order of *entry_points*.
+
+    *walkthroughs* maps a file to the page that follows what it starts.
+    """
+    leaves = {n.path: n.id for n in nodes.values() if n.kind == "file" and n.is_entry_point}
+    named: dict[str, list[ZoomEntryFile]] = {}
+    for path in dict.fromkeys(entry_points):
+        if path not in leaves:
+            continue
+        entry = ZoomEntryFile(path, walkthroughs.get(path))
+        for node_id in ancestry(leaves[path], nodes):
+            files = named.setdefault(node_id, [])
+            if len(files) < ENTRY_FILES_LIMIT:
+                files.append(entry)
+    return nodes | {nid: evolve(nodes[nid], entry_files=tuple(f)) for nid, f in named.items()}
 
 
 def rollup_health(root_id: str, nodes: dict[str, ZoomNode]) -> dict[str, ZoomNode]:

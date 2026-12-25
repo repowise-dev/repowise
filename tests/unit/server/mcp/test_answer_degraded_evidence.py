@@ -164,7 +164,8 @@ async def test_degraded_hint_names_a_withheld_symbol_that_resolves(tmp_path, mon
     )
     payload = await _degraded(ctx, _hits(end_line=200), {"Flask"})
 
-    assert "src/flask/app.py::attr_150" in payload["next_action_hint"]
+    # The range from the withheld symbol's line to the end of the cut.
+    assert "read src/flask/app.py:151-200 for the withheld body" in payload["next_action_hint"]
 
 
 async def test_degraded_hint_never_advertises_an_unresolvable_id(tmp_path, monkeypatch):

@@ -46,6 +46,10 @@ NAMED_FILES = 10
 #: The ``action_states`` id that records the person's answer to the pass.
 SETUP_STATE_ID = "setup"
 
+#: The ``action_states`` id that records a declined offer to seed decisions
+#: (``repowise next --dismiss decisions``); ``setup_facts.decisions_seed_declined`` reads it.
+DECISIONS_SEED_STATE_ID = "decisions_seed"
+
 
 @dataclass(frozen=True, slots=True)
 class FoundFile:
@@ -256,7 +260,9 @@ def setup_block(
             # The running system is done when it is connected, not when no row
             # asks yet: a plugin step that shows up later offers the pass once.
             done -= {RUNGS["running_system"]} - set(setup.rungs_done)
-    completed = bool(done) and set(pending_rungs) <= done
+    # Complete once every ladder rung with a step is done: depth rows are
+    # tuning (a model for a keyless index among them), never unfinished setup.
+    completed = bool(done) and set(pending_rungs) & set(LADDER_RUNGS) <= done
     called = (setup.agent_calls or 0) > 0
     # Offered while a ladder rung has a row: depth rows are tuning, so they
     # neither count as a step nor offer the pass on their own.
@@ -395,11 +401,13 @@ def onboarding_step_at(
     )
 
 
-#: The rung each onboarding stage stands on.
+#: The rung each onboarding stage stands on. Writing the docs with a model is
+#: an optional upgrade over the pages built from code, so it stands on the
+#: tuning rung and never holds the ladder open: a keyless index is set up.
 STAGE_RUNG = {
     "connect_agent": RUNGS["agent"],
     "build_docs": RUNGS["answers"],
-    "write_docs": RUNGS["answers"],
+    "write_docs": RUNGS["depth"],
 }
 
 
@@ -430,7 +438,14 @@ def view_onboarding(view: Mapping[str, Any], root: str | Path) -> dict[str, Any]
         connected=connected,
         sync_missing=sync_missing,
     )
-    return None if step.stage == "explore" else step_fields(step)
+    # A stage on the tuning rung (writing the docs with a model) is an optional
+    # upgrade, not a setup step to lead with: a keyless index is set up.
+    return None if not counted_stage(step.stage) else step_fields(step)
+
+
+def counted_stage(stage: str) -> bool:
+    """Whether an onboarding *stage* is a setup step: on a ladder rung, so not ``explore`` or tuning."""
+    return STAGE_RUNG.get(stage) in LADDER_RUNGS
 
 
 def step_fields(step: OnboardingStep) -> dict[str, Any]:
@@ -450,6 +465,7 @@ def step_fields(step: OnboardingStep) -> dict[str, Any]:
 __all__ = [
     "AGENT_CALLS_UNLOCK",
     "CONNECT_COMMAND",
+    "DECISIONS_SEED_STATE_ID",
     "LADDER_RUNGS",
     "LEGACY_RUNGS_DONE",
     "NAMED_FILES",
@@ -463,6 +479,7 @@ __all__ = [
     "SetupFacts",
     "agent_fact",
     "agent_usage",
+    "counted_stage",
     "ladder_left",
     "onboarding_step",
     "onboarding_step_at",

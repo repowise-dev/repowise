@@ -31,6 +31,7 @@ from repowise.core.persistence.models import (
     Repository,
 )
 from repowise.server.mcp_server._helpers import filter_path_list
+from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server.tool_context.call_graph import _SYMBOL_USE_EDGE_TYPES
 
 # Degree reported for a FILE: "N files depend on this", counted over file
@@ -182,7 +183,7 @@ async def _resolve_health(
         file_path = None
 
     if not file_path:
-        if target_type == "module":
+        if target_type == "module" and tool_listed("get_health"):
             result_data["health_basis"] = f'get_health(targets=["module:{target}"])'
         result_data["health"] = None
         return

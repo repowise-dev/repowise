@@ -81,9 +81,16 @@ async def test_security_settings_patch_keeps_stamp(client: AsyncClient, app) -> 
     repo = await create_test_repo(client)
     async with get_session(app.state.session_factory) as session:
         await stamp_analysis_ran(session, repo["id"], "security")
-    await client.patch(f"/api/repos/{repo['id']}", json={"settings": {"x": 1}})
+    before = (await client.get(f"/api/repos/{repo['id']}/security/summary")).json()["scanned_at"]
+    assert before is not None
+    forged = {"security": "2001-01-01T00:00:00+00:00"}
+    patched = await client.patch(
+        f"/api/repos/{repo['id']}",
+        json={"settings": {"wiki_style": "caveman", "analysis_ran_at": forged}},
+    )
+    assert patched.status_code == 200
     resp = await client.get(f"/api/repos/{repo['id']}/security/summary")
-    assert resp.json()["scanned_at"] is not None
+    assert resp.json()["scanned_at"] == before
 
 
 @pytest.mark.asyncio
@@ -199,9 +206,7 @@ async def test_symbol_name_finding_is_never_relocated_or_withdrawn(
 
 
 @pytest.mark.asyncio
-async def test_masked_credential_snippet_still_locates_its_line(
-    client: AsyncClient, app
-) -> None:
+async def test_masked_credential_snippet_still_locates_its_line(client: AsyncClient, app) -> None:
     """A masked snippet is not verbatim on its line, but the code is still there."""
     repo = await create_test_repo(client)
     src = Path(repo["local_path"]) / "app.py"

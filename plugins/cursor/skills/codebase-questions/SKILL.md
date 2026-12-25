@@ -25,7 +25,7 @@ documentation. Every tool is read-only.
 |---|---|
 | What the repository is and how it is laid out | `get_overview` |
 | How something works end to end | `get_answer` |
-| A symbol, file path or literal | `search_codebase`, then `get_symbol` for one symbol |
+| A symbol, file path or literal | `search_codebase`, then read the hit's `path:start-end` |
 | Callers, callees and context for a file or symbol | `get_context` |
 | How risky it is to edit files | `get_risk` |
 | The risk of a commit that is already indexed | `get_change_risk` |

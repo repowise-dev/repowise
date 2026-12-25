@@ -122,8 +122,8 @@ def _embedding_cost(pages: int, embedder: str | None, model: str | None) -> tupl
     """
     if not embedder or not pages:
         return 0, 0.0
-    from repowise.core.persistence.vector_store._base import EMBED_TEXT_MAX_CHARS
+    from repowise.core.persistence.vector_store._base import embed_text_max_chars
 
-    tokens = pages * (EMBED_TEXT_MAX_CHARS // 4)
+    tokens = pages * (embed_text_max_chars() // 4)
     rate = lookup_embedding_cost(embedder, model) or 0.0
     return tokens, (tokens / 1000) * rate

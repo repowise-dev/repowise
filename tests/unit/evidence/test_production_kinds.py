@@ -269,6 +269,27 @@ def test_a_minimal_export_without_queryid_digests_the_text() -> None:
     assert doc.window_end == datetime(2026, 11, 26, 9, tzinfo=UTC)
 
 
+def test_merged_statement_rows_are_unknown_if_any_contribution_is_missing() -> None:
+    data = (
+        b"queryid,query,calls,total_exec_time,rows\n"
+        b"123,select 1,2,4,8\n"
+        b"123,select 1,3,12,\n"
+        b"124,select 2,2,4,0\n"
+        b"124,select 2,3,12,0\n"
+    )
+    doc = parse_evidence(json.dumps(profile_formats.get("pg-stat-statements").to_v1(data)))
+    by_fp = {entry["statement_fp"]: entry for entry in doc.entries}
+
+    partial = by_fp[f"{123:016x}"]
+    assert (partial["calls"], partial["total_ms"], partial["mean_ms"], partial["rows"]) == (
+        5, 16.0, 3.2, None,
+    )
+    complete = by_fp[f"{124:016x}"]
+    assert (complete["calls"], complete["total_ms"], complete["mean_ms"], complete["rows"]) == (
+        5, 16.0, 3.2, 0,
+    )
+
+
 def test_a_csv_row_with_no_finite_count_is_skipped_and_a_backwards_window_dropped() -> None:
     data = (
         b"queryid,query,calls,total_exec_time,rows,stats_since,captured_at\n"
@@ -284,6 +305,19 @@ def test_a_csv_row_with_no_finite_count_is_skipped_and_a_backwards_window_droppe
     # The mean covers only the calls whose time was exported.
     assert (by_fp[f"{3:016x}"]["calls"], by_fp[f"{3:016x}"]["mean_ms"]) == (4, 3.0)
     assert (doc.window_start, doc.window_end) == (None, None)
+
+
+def test_a_skipped_row_with_unreadable_calls_marks_its_merged_rows_unknown() -> None:
+    data = (
+        b"queryid,query,calls,total_exec_time,rows\n"
+        b"4,select $3,2,4.0,10\n"
+        b"4,select $3,bad,2.0,5\n"
+    )
+    doc = parse_evidence(json.dumps(profile_formats.get("pg-stat-statements").to_v1(data)))
+    (entry,) = doc.entries
+    assert doc.skipped == {"unreadable_row": 1}
+    assert entry["calls"] == 2
+    assert entry["rows"] is None
 
 
 @pytest.mark.parametrize(

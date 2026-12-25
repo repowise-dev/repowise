@@ -88,16 +88,16 @@ def _plan_row(step: dict[str, Any]) -> dict[str, Any]:
 
 
 def _finding_next_action(finding: Any, repo: str | None) -> dict[str, Any]:
-    """Return one concrete source call for a finding without a stored plan."""
+    """Return one concrete source step for a finding without a stored plan.
+
+    A located finding is a ``path:start-end`` range to read; else the file's skeleton.
+    """
     path = str(getattr(finding, "file_path", ""))
     line_start = getattr(finding, "line_start", None)
     line_end = getattr(finding, "line_end", None)
     if path and line_start and line_end:
-        arguments: dict[str, Any] = {"symbol_id": f"{path}:{line_start}-{line_end}"}
-        if repo:
-            arguments["repo"] = repo
-        return {"tool": "get_symbol", "arguments": arguments}
-    arguments = {"targets": [path], "include": ["skeleton"]}
+        return {"read": f"{path}:{line_start}-{line_end}"}
+    arguments: dict[str, Any] = {"targets": [path], "include": ["skeleton"]}
     if repo:
         arguments["repo"] = repo
     return {"tool": "get_context", "arguments": arguments}

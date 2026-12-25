@@ -14,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -35,6 +35,9 @@ from .http.paths import normalize_http_path
 OPENAPI_SCHEMA_SOURCE = "openapi"
 OPENAPI_COMPARISON_KEY = "openapi-wire-v1"
 OPENAPI_EXTRACTION_LAYER = "openapi"
+_SPEC_PATH_KEY = "openapi_path"
+#: The generated interface an operation's handler implements (``OwnersApi``).
+HANDLER_INTERFACE_KEY = "handler_interface"
 
 _EXTENSIONS = frozenset({".json", ".yaml", ".yml"})
 _HTTP_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
@@ -43,8 +46,11 @@ _SUPPORTED_TYPES = frozenset({"object", "array", "string", "integer", "number", 
 _VERSION_RE = re.compile(r"^3\.(0|1|2)\.\d+(?:[-+].*)?$")
 _SUCCESS_STATUS_RE = re.compile(r"^2\d\d$")
 _MAX_SCHEMA_DEPTH = 32
+_SERVER_VARIABLE_RE = re.compile(r"\{([^{}]+)\}")
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 
-_COMPOSITION_KEYS = frozenset({"allOf", "oneOf", "anyOf", "not"})
+# ``allOf`` is read (see :func:`_merge_all_of`); the others choose between shapes.
+_COMPOSITION_KEYS = frozenset({"oneOf", "anyOf", "not"})
 _UNSUPPORTED_SCHEMA_KEYS = frozenset(
     {
         "additionalProperties",
@@ -59,24 +65,21 @@ _UNSUPPORTED_SCHEMA_KEYS = frozenset(
         "dependentSchemas",
         "propertyNames",
         "discriminator",
-        "readOnly",
-        "writeOnly",
-        "format",
-        "pattern",
-        "minimum",
-        "maximum",
-        "exclusiveMinimum",
-        "exclusiveMaximum",
-        "multipleOf",
-        "minLength",
-        "maxLength",
-        "minItems",
-        "maxItems",
-        "uniqueItems",
-        "minProperties",
-        "maxProperties",
     }
 )
+# Keywords that bound a value (``maxLength``, ``pattern``, ``format``...) are
+# not listed: a field's name, type, requiredness and nullability are what a
+# shape compares, and those keywords change none of them. ``readOnly`` and
+# ``writeOnly`` are read: a property marked so is not sent on one side.
+_HIDDEN_ON_SIDE = {"request": "readOnly", "response": "writeOnly"}
+# What an ``allOf`` member may say besides its properties and leave the merged shape unchanged.
+_ANNOTATION_KEYS = frozenset(
+    {"title", "description", "example", "examples", "externalDocs", "deprecated", "xml", "default"}
+)
+# What the schema beside a single-member ``allOf`` adds to that member.
+_CARRIED_KEYS = frozenset({"nullable", "readOnly", "writeOnly"})
+# Where each property of a merged ``allOf`` was written, kept beside its properties.
+_POINTERS_KEY = "$pointers"
 
 
 class _Refusal(Exception):  # noqa: N818 - domain outcome, not a surfaced error
@@ -260,6 +263,209 @@ def _enum_values(
     return list(raw)
 
 
+def _object_keywords(
+    schema: Mapping[str, Any], pointer: str
+) -> tuple[Mapping[str, Any], list[str]]:
+    """An object schema's ``properties`` and ``required``, checked to name each other."""
+    properties = schema.get("properties", {})
+    required_names = schema.get("required", [])
+    if not isinstance(properties, Mapping):
+        raise _Refusal("openapi_properties_invalid", "unresolved", pointer)
+    if not isinstance(required_names, list) or not all(
+        isinstance(item, str) for item in required_names
+    ):
+        raise _Refusal("openapi_required_invalid", "unresolved", pointer)
+    unknown_required = set(required_names).difference(properties)
+    if unknown_required:
+        raise _Refusal(
+            "openapi_required_property_unresolved",
+            "unresolved",
+            pointer,
+            sorted(unknown_required)[0],
+        )
+    return properties, required_names
+
+
+def _object_children(
+    document: Mapping[str, Any],
+    schema: Mapping[str, Any],
+    pointer: str,
+    version_family: str,
+    seen_refs: frozenset[str],
+    depth: int,
+    side: str | None,
+) -> list[SchemaField]:
+    """The fields of an object schema, less those its ``readOnly``/``writeOnly`` keep off *side*."""
+    properties, required_names = _object_keywords(schema, pointer)
+    hidden = _HIDDEN_ON_SIDE.get(side or "")
+    children: list[SchemaField] = []
+    for child_name, child_schema in properties.items():
+        if not isinstance(child_name, str):
+            raise _Refusal("openapi_property_name_invalid", "unresolved", pointer)
+        child_pointer = schema.get(_POINTERS_KEY, {}).get(child_name) or _child_pointer(
+            _child_pointer(pointer, "properties"), child_name
+        )
+        if hidden and _marked(document, child_schema, child_pointer, seen_refs, depth, hidden):
+            continue
+        children.append(
+            _parse_schema_node(
+                document,
+                child_schema,
+                name=child_name,
+                required=child_name in required_names,
+                location=None,
+                pointer=child_pointer,
+                version_family=version_family,
+                seen_refs=seen_refs,
+                depth=depth + 1,
+                side=side,
+            )
+        )
+    return children
+
+
+def _marked(
+    document: Mapping[str, Any],
+    value: Any,
+    pointer: str,
+    seen_refs: frozenset[str],
+    depth: int,
+    keyword: str,
+) -> bool:
+    """Whether the schema at *value* sets *keyword* (``readOnly``), through a ``$ref`` or an ``allOf``."""
+    schema, resolved_pointer, seen_refs, depth = _resolve_object(
+        document, value, pointer, seen_refs, depth
+    )
+    if "allOf" in schema:
+        schema = _merge_all_of(document, schema, resolved_pointer, seen_refs, depth)
+    return schema.get(keyword) is True
+
+
+def _all_of_members(
+    document: Mapping[str, Any],
+    schema: Mapping[str, Any],
+    pointer: str,
+    seen_refs: frozenset[str],
+    depth: int,
+) -> list[tuple[Mapping[str, Any], str]]:
+    """``(schema, pointer)`` of each ``allOf`` member, nested ``allOf`` flattened,
+    the schema's own keywords beside ``allOf`` last."""
+    members = schema["allOf"]
+    all_of_pointer = _child_pointer(pointer, "allOf")
+    if not isinstance(members, list) or not members:
+        raise _Refusal("openapi_composition_invalid", "unresolved", all_of_pointer)
+    out: list[tuple[Mapping[str, Any], str]] = []
+    for index, raw in enumerate(members):
+        member, member_pointer, member_refs, member_depth = _resolve_object(
+            document, raw, _child_pointer(all_of_pointer, str(index)), seen_refs, depth + 1
+        )
+        if "allOf" in member:
+            out.extend(_all_of_members(document, member, member_pointer, member_refs, member_depth))
+        else:
+            out.append((member, member_pointer))
+    out.append(({k: v for k, v in schema.items() if k != "allOf"}, pointer))
+    return out
+
+
+def _merge_all_of(
+    document: Mapping[str, Any],
+    schema: Mapping[str, Any],
+    pointer: str,
+    seen_refs: frozenset[str],
+    depth: int,
+) -> Mapping[str, Any]:
+    """One schema with every property and requirement of an ``allOf``'s members.
+
+    The common use composes objects (``Owner`` = ``OwnerFields`` plus an
+    ``id``), which a field set represents faithfully as the union. A member
+    that is not an object, or two members that define one property
+    differently, cannot be, and refuse the side.
+    """
+    members = _all_of_members(document, schema, pointer, seen_refs, depth)
+    own = members[-1][0]
+    if len(members) == 2 and not set(own).difference(_ANNOTATION_KEYS | _CARRIED_KEYS):
+        # ``allOf: [$ref]`` beside a description, ``nullable`` or ``readOnly``:
+        # the one member is the shape, whatever its type.
+        merged = dict(members[0][0])
+        merged.update({k: v for k, v in own.items() if k in _CARRIED_KEYS})
+        return merged
+    merged: dict[str, Any] = {"type": "object"}
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    pointers: dict[str, str] = {}
+    for member, member_pointer in members:
+        _fold_member(member, member_pointer, merged, properties, required, pointers)
+    # Every member's rules hold at once: null passes only if each member lets it.
+    # The schema beside `allOf` counts only when it says so itself.
+    stated = [m for m, _ in members[:-1]] + ([own] if "nullable" in own else [])
+    if all(member.get("nullable") is True for member in stated):
+        merged["nullable"] = True
+    merged[_POINTERS_KEY] = pointers
+    merged["properties"] = properties
+    merged["required"] = list(dict.fromkeys(required))
+    return merged
+
+
+def _check_member(member: Mapping[str, Any], pointer: str) -> None:
+    """Refuse an ``allOf`` member that is no object, or says what a field union cannot hold.
+
+    Ceiling: a 3.1 member typed ``[object, "null"]`` is not an object here and refuses.
+    """
+    if member.get("type", "object") != "object":
+        raise _Refusal("openapi_composition_unsupported", "unsupported", pointer, "allOf")
+    refused = sorted((_COMPOSITION_KEYS | _UNSUPPORTED_SCHEMA_KEYS).intersection(member))
+    if refused:
+        code = (
+            "openapi_composition_unsupported"
+            if refused[0] in _COMPOSITION_KEYS
+            else "openapi_schema_keyword_unsupported"
+        )
+        raise _Refusal(code, "unsupported", _child_pointer(pointer, refused[0]), refused[0])
+    if not isinstance(member.get("properties", {}), Mapping):
+        raise _Refusal("openapi_properties_invalid", "unresolved", pointer)
+    names = member.get("required", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise _Refusal("openapi_required_invalid", "unresolved", pointer)
+
+
+def _fold_properties(
+    value: Mapping[str, Any],
+    pointer: str,
+    properties: dict[str, Any],
+    pointers: dict[str, str],
+) -> None:
+    """Add one member's properties, refusing one another member defines differently."""
+    for prop, prop_schema in value.items():
+        prop_pointer = _child_pointer(_child_pointer(pointer, "properties"), str(prop))
+        if prop in properties and properties[prop] != prop_schema:
+            raise _Refusal("openapi_composition_conflict", "unsupported", prop_pointer, str(prop))
+        properties[prop] = prop_schema
+        pointers.setdefault(str(prop), prop_pointer)
+
+
+def _fold_member(
+    member: Mapping[str, Any],
+    pointer: str,
+    merged: dict[str, Any],
+    properties: dict[str, Any],
+    required: list[Any],
+    pointers: dict[str, str],
+) -> None:
+    """Add one ``allOf`` member's properties, requirements and other keywords to *merged*.
+
+    *pointers* records where each property was written, so a refusal inside
+    one points at its member.
+    """
+    _check_member(member, pointer)
+    for key, value in member.items():
+        if key == "properties":
+            _fold_properties(value, pointer, properties, pointers)
+        elif key == "required":
+            required.extend(value)
+        elif key in _HIDDEN_ON_SIDE.values() and value is True:
+            merged[key] = True  # one member marking it read-only makes the whole so
+
+
 def _parse_schema_node(
     document: Mapping[str, Any],
     value: Any,
@@ -271,10 +477,13 @@ def _parse_schema_node(
     version_family: str,
     seen_refs: frozenset[str] = frozenset(),
     depth: int = 0,
+    side: str | None = None,
 ) -> SchemaField:
     schema, resolved_pointer, seen_refs, depth = _resolve_object(
         document, value, pointer, seen_refs, depth
     )
+    if "allOf" in schema:
+        schema = _merge_all_of(document, schema, resolved_pointer, seen_refs, depth)
     composition = sorted(_COMPOSITION_KEYS.intersection(schema))
     if composition:
         raise _Refusal(
@@ -298,40 +507,9 @@ def _parse_schema_node(
     items: SchemaField | None = None
 
     if type_name == "object":
-        properties = schema.get("properties", {})
-        required_names = schema.get("required", [])
-        if not isinstance(properties, Mapping):
-            raise _Refusal("openapi_properties_invalid", "unresolved", resolved_pointer)
-        if not isinstance(required_names, list) or not all(
-            isinstance(item, str) for item in required_names
-        ):
-            raise _Refusal("openapi_required_invalid", "unresolved", resolved_pointer)
-        unknown_required = set(required_names).difference(properties)
-        if unknown_required:
-            raise _Refusal(
-                "openapi_required_property_unresolved",
-                "unresolved",
-                resolved_pointer,
-                sorted(unknown_required)[0],
-            )
-        for child_name, child_schema in properties.items():
-            if not isinstance(child_name, str):
-                raise _Refusal("openapi_property_name_invalid", "unresolved", resolved_pointer)
-            children.append(
-                _parse_schema_node(
-                    document,
-                    child_schema,
-                    name=child_name,
-                    required=child_name in required_names,
-                    location=None,
-                    pointer=_child_pointer(
-                        _child_pointer(resolved_pointer, "properties"), child_name
-                    ),
-                    version_family=version_family,
-                    seen_refs=seen_refs,
-                    depth=depth + 1,
-                )
-            )
+        children = _object_children(
+            document, schema, resolved_pointer, version_family, seen_refs, depth, side
+        )
     elif type_name == "array":
         if "items" not in schema:
             raise _Refusal("openapi_array_items_missing", "unresolved", resolved_pointer)
@@ -345,6 +523,7 @@ def _parse_schema_node(
             version_family=version_family,
             seen_refs=seen_refs,
             depth=depth + 1,
+            side=side,
         )
 
     return SchemaField(
@@ -491,6 +670,7 @@ def _build_request(
                 location="body",
                 pointer=_child_pointer(body_ptr, "schema"),
                 version_family=version_family,
+                side="request",
             )
         )
         return fields, "application/json"
@@ -521,6 +701,7 @@ def _build_request(
                 "schema",
             ),
             version_family=version_family,
+            side="request",
         )
     )
     return fields, "application/json"
@@ -567,6 +748,7 @@ def _build_response(
                 "schema",
             ),
             version_family=version_family,
+            side="response",
         )
         return [root], "application/json", status_code
     if "schema" in response:
@@ -578,8 +760,11 @@ def _build_response(
             location="body",
             pointer=_child_pointer(response_pointer, "schema"),
             version_family=version_family,
+            side="response",
         )
         return [root], "application/json", status_code
+    if status_code == "204":
+        return [], None, status_code  # No Content: an empty response is the whole shape
     raise _Refusal("openapi_response_content_missing", "unresolved", response_pointer)
 
 
@@ -597,6 +782,29 @@ def _capture_side(
         return ([],), exc.status, [issue]
     _increment(stats, f"openapi_{side}_complete")
     return result, "complete", []
+
+
+def _handler(operation: Mapping[str, Any]) -> dict[str, str]:
+    """``{"handler": operationId}`` when the operation names one fit to be a method name.
+
+    Generated server stubs (openapi-generator's Spring, ASP.NET and others)
+    declare each operation as a method named after its ``operationId``, which
+    the hand-written controller implements. The spec carries no code, so the
+    name is how the route reaches the method serving it. The binder takes it
+    when one symbol in the repo has that name, or one in a file importing the
+    interface the generator names after the operation's tag (``OwnersApi``).
+    """
+    operation_id = operation.get("operationId")
+    if not isinstance(operation_id, str) or not _IDENTIFIER_RE.fullmatch(operation_id):
+        return {}
+    out = {"handler": operation_id}
+    tags = operation.get("tags")
+    if isinstance(tags, list) and tags and isinstance(tags[0], str):
+        # The generators name the interface after the first tag: `pet-v2` is `PetV2Api`.
+        words = [w for w in re.split(r"[^A-Za-z0-9]+", tags[0]) if w]
+        if words:
+            out[HANDLER_INTERFACE_KEY] = "".join(w[0].upper() + w[1:] for w in words) + "Api"
+    return out
 
 
 def _operation_contract(
@@ -645,6 +853,9 @@ def _operation_contract(
             "openapi_version": version,
             "schema_source_file": rel_path,
             "schema_operation_pointer": operation_pointer,
+            # The path as ``paths`` spells it, kept when a base path prefixes it.
+            **({_SPEC_PATH_KEY: raw_path} if effective_path != raw_path else {}),
+            **_handler(operation),
         },
         schema=ContractSchema(
             source=OPENAPI_SCHEMA_SOURCE,
@@ -661,6 +872,51 @@ def _operation_contract(
             issues=request_issues + response_issues,
         ),
     )
+
+
+def _server_url(url: str, variables: Any) -> str | None:
+    """*url* with each ``{variable}`` set to its default, ``None`` when one has none."""
+    for name in _SERVER_VARIABLE_RE.findall(url):
+        spec = variables.get(name) if isinstance(variables, Mapping) else None
+        default = spec.get("default") if isinstance(spec, Mapping) else None
+        if isinstance(default, bool) or not isinstance(default, (str, int, float)):
+            return None  # YAML reads `default: 9966` as a number
+        url = url.replace("{" + name + "}", str(default))
+    return url
+
+
+def _server_path(server: Any) -> str | None:
+    """The path of one ``servers`` entry's URL, its variables set to their defaults.
+
+    ``http://localhost:9966/petclinic/api`` serves ``/petclinic/api``; a URL
+    with no path, or a relative one, serves from the root (``""``). ``None``
+    when the entry has no URL or a variable without a default.
+    """
+    if not isinstance(server, Mapping) or not isinstance(server.get("url"), str):
+        return None
+    url = _server_url(server["url"], server.get("variables"))
+    if url is None:
+        return None
+    path = urlsplit(url).path if "://" in url or url.startswith("//") else url
+    return "/" + path.strip("/") if path.startswith("/") and path.strip("/") else ""
+
+
+def _servers_base_path(servers: Any, stats: dict[str, int] | None) -> str:
+    """The path every document-level server serves under, ``""`` for the root.
+
+    OpenAPI 3 puts the base path in ``servers[].url``, where Swagger 2 had
+    ``basePath``; each path in ``paths`` is relative to it. Servers that
+    disagree (``/v1`` in one, ``/v2`` in another) leave the paths at the root
+    and count a reason, rather than pick one. Ceiling: a ``servers`` list on
+    a path item or operation is not read.
+    """
+    if not isinstance(servers, list) or not servers:
+        return ""
+    paths = {_server_path(server) for server in servers}
+    if len(paths) != 1 or None in paths:
+        _record_reason(stats, "openapi_servers_base_ambiguous")
+        return ""
+    return paths.pop() or ""
 
 
 class OpenApiExtractor:
@@ -721,11 +977,15 @@ class OpenApiExtractor:
                 continue
 
             _increment(stats, "openapi_documents_parsed")
-            base_path = ""
             if is_swagger_2:
                 raw_base = document.get("basePath")
-                if isinstance(raw_base, str) and raw_base.strip("/"):
-                    base_path = "/" + raw_base.strip("/")
+                base_path = (
+                    "/" + raw_base.strip("/")
+                    if isinstance(raw_base, str) and raw_base.strip("/")
+                    else ""
+                )
+            else:
+                base_path = _servers_base_path(document.get("servers"), stats)
 
             for raw_path, raw_path_item in paths.items():
                 if not isinstance(raw_path, str) or not raw_path.startswith("/"):
@@ -763,6 +1023,34 @@ class OpenApiExtractor:
                     _increment(stats, "openapi_operations")
         _increment(stats, "openapi_providers", len(contracts))
         return contracts
+
+
+def _code_routes(
+    providers: Mapping[tuple[str, str], list[Any]],
+    repo: str,
+    normalized_id: str,
+    spec_path: str | None,
+) -> list[Any]:
+    """The code routes an operation describes: by its served path, else by a shorter tail of it.
+
+    A code route may be declared without part of the server's base path,
+    which a framework setting adds at run time: under ``/petclinic/api`` the
+    controller says ``/api/owners`` and the servlet context path adds
+    ``/petclinic``. Each tail down to the path ``paths`` spells is tried,
+    longest first.
+    """
+    targets = providers.get((repo, normalized_id), [])
+    if targets or not spec_path:
+        return targets
+    _, method, served = normalized_id.split("::", 2)
+    segments = [s for s in served.split("/") if s]
+    shortest = len([s for s in normalize_http_path(spec_path).split("/") if s])
+    for keep in range(len(segments) - 1, shortest - 1, -1):
+        tail = segments[len(segments) - keep :]  # `keep` 0 is the root, `/`
+        targets = providers.get((repo, f"http::{method}::/" + "/".join(tail)), [])
+        if targets:
+            return targets
+    return []
 
 
 def merge_openapi_providers(contracts: list[Any], stats: dict[str, int]) -> list[Any]:
@@ -813,7 +1101,7 @@ def merge_openapi_providers(contracts: list[Any], stats: dict[str, int]) -> list
                 _record_reason(stats, "openapi_duplicate_operation_conflict")
 
         repo, service, normalized_id = group_key
-        targets = providers.get((repo, normalized_id), [])
+        targets = _code_routes(providers, repo, normalized_id, selected.meta.get(_SPEC_PATH_KEY))
         if service is not None:
             targets = [target for target in targets if target.service == service]
         if not targets:

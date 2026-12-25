@@ -257,6 +257,32 @@ def test_repowise_state_alone_does_not_make_the_tree_dirty(git_repo: Path) -> No
     assert working_tree_is_dirty(str(git_repo))
 
 
+def test_untracked_text_scratch_file_does_not_make_the_tree_dirty(git_repo: Path) -> None:
+    """An untracked .txt scratch file is not a code change."""
+    (git_repo / "err.txt").write_text("traceback\n", encoding="utf-8")
+    assert not working_tree_is_dirty(str(git_repo))
+
+
+def test_untracked_python_file_makes_the_tree_dirty(git_repo: Path) -> None:
+    """An untracked .py file is a code change."""
+    (git_repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+    assert working_tree_is_dirty(str(git_repo))
+
+
+def test_untracked_python_directory_makes_the_tree_dirty(git_repo: Path) -> None:
+    """An untracked directory holding a .py file is a code change."""
+    (git_repo / "newpkg").mkdir()
+    (git_repo / "newpkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    assert working_tree_is_dirty(str(git_repo))
+
+
+def test_untracked_text_only_directory_does_not_make_the_tree_dirty(git_repo: Path) -> None:
+    """An untracked directory holding only a .txt file is not a code change."""
+    (git_repo / "notes").mkdir()
+    (git_repo / "notes" / "scratch.txt").write_text("traceback\n", encoding="utf-8")
+    assert not working_tree_is_dirty(str(git_repo))
+
+
 def test_files_init_writes_alone_do_not_make_the_tree_dirty(git_repo: Path) -> None:
     """init's editor files hold only repowise's entry; that is not a code change."""
     (git_repo / ".vscode").mkdir()
@@ -269,6 +295,23 @@ def test_files_init_writes_alone_do_not_make_the_tree_dirty(git_repo: Path) -> N
         encoding="utf-8",
     )
     assert working_tree_is_dirty(str(git_repo))
+
+
+def test_a_user_entry_in_an_untracked_managed_file_is_scored(git_repo: Path) -> None:
+    """The managed file that makes the tree dirty is in the scored change too."""
+    from repowise.core.analysis.change_risk.features import extract_worktree_features
+
+    (git_repo / ".vscode").mkdir()
+    (git_repo / ".vscode" / "mcp.json").write_text(
+        '{"servers": {"repowise": {"command": "repowise"}, "mine": {"command": "x"}}}',
+        encoding="utf-8",
+    )
+    (git_repo / "err.txt").write_text("traceback\n", encoding="utf-8")
+
+    features = extract_worktree_features(str(git_repo))
+
+    assert features.nf == 1
+    assert [path for path, *_ in features.file_churn] == [".vscode/mcp.json"]
 
 
 def test_init_files_at_the_root_do_not_hide_a_package_s_change(git_repo: Path) -> None:

@@ -15,6 +15,7 @@
  */
 
 import type { ChangelogHighlight } from "@/lib/api/meta";
+import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
 import { tourStart } from "@/lib/tour";
 
 const LAST_SEEN_KEY = "repowise:last-seen-server-version";
@@ -90,7 +91,9 @@ export function hasPriorUse(): boolean {
     const store = window.localStorage;
     for (let i = 0; i < store.length; i++) {
       const key = store.key(i);
-      if (key && /^repowise[:_]/.test(key) && !OWN_KEYS.has(key)) {
+      // The changes marker is written by the Overview itself, possibly on the
+      // very first visit, so it says nothing about earlier use either.
+      if (key && /^repowise[:_]/.test(key) && !OWN_KEYS.has(key) && !key.startsWith(SEEN_CHANGES_PREFIX)) {
         return true;
       }
     }

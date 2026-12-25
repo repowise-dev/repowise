@@ -90,8 +90,8 @@ def test_language_support_origin_table_matches_vocabulary() -> None:
     from repowise.core.ingestion.models import RESOLUTION_ORIGIN_VALUES
 
     root = pathlib.Path(__file__).resolve().parents[3]
-    text = (root / "docs/layers/LANGUAGE_SUPPORT.md").read_text(encoding="utf-8")
-    section = text.split("### Every call edge says how it was resolved", 1)[1]
+    text = (root / "docs/architecture/language-support.md").read_text(encoding="utf-8")
+    section = text.split("### Resolution origins\n", 1)[1]
     table, remainder = section.split("That is the complete vocabulary of ", 1)
     names = re.findall(r"^\| `([a-z_]+)` \|", table, re.MULTILINE)
 

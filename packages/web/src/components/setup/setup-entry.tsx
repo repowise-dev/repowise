@@ -45,11 +45,27 @@ export function useSetupProgress(repoId: string | undefined): SetupProgress | nu
   return done === total ? { state: "done" } : { state: "ladder", done, total };
 }
 
-/** The Setup entry for the sidebar and mobile nav: where it links, and its progress. */
-export function useSetupEntry(repos: RepoResponse[], activeRepoId: string | undefined) {
+/** Workspace setup: every member's place on the ladder, in one table. */
+export const WORKSPACE_MEMBERS_SETUP_HREF = "/workspace/setup";
+
+/**
+ * The one Setup entry for the sidebar and mobile nav: where it links, what it
+ * is called, and its progress. It names its scope, because the "3/5" beside
+ * it is one repository's ladder: Repository setup with a repository active,
+ * Workspace setup in a workspace with none, plain Setup otherwise.
+ */
+export function useSetupEntry(
+  repos: RepoResponse[],
+  activeRepoId: string | undefined,
+  isWorkspace = false,
+) {
   const repoId = setupEntryRepoId(repos, activeRepoId);
   const progress = useSetupProgress(repoId);
-  return { href: repoId ? setupHref(repoId) : WORKSPACE_SETUP_HREF, progress };
+  if (repoId) return { href: setupHref(repoId), labelKey: "repoSetup", progress };
+  if (isWorkspace) {
+    return { href: WORKSPACE_MEMBERS_SETUP_HREF, labelKey: "workspaceSetup", progress };
+  }
+  return { href: WORKSPACE_SETUP_HREF, labelKey: "setup", progress };
 }
 
 /** What a screen reader hears after "Setup", and the tooltip; empty while unknown. */

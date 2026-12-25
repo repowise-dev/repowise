@@ -1,20 +1,32 @@
-import type { ReactNode } from "react";
+import type { ElementType, ReactNode } from "react";
 import { BookOpen } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
 import { formatDateTime } from "../lib/format";
-import type { FileWikiPageRef } from "@repowise-dev/types/files";
+import type { DocumentSymbolRef, FileWikiPageRef } from "@repowise-dev/types/files";
 import { RelativeTime } from "../shared/relative-time";
 
 interface FileDocTabProps {
   wikiPage: FileWikiPageRef | null;
-  /** Server-rendered wiki content (the host renders markdown its own way). */
+  /** Rendered wiki or repository Markdown (the host renders markdown its own way). */
   docSlot?: ReactNode | undefined;
   /** The repository's own documents naming this file, rendered below the page. */
   referencesPanel?: ReactNode | undefined;
+  documentSymbols?: DocumentSymbolRef[] | undefined;
+  documentSymbolCount?: number | undefined;
+  symbolHref?: ((id: string) => string) | undefined;
+  LinkComponent?: ElementType | undefined;
 }
 
-export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabProps) {
-  if (!wikiPage) {
+export function FileDocTab({
+  wikiPage,
+  docSlot,
+  referencesPanel,
+  documentSymbols = [],
+  documentSymbolCount = documentSymbols.length,
+  symbolHref,
+  LinkComponent: Link = "a",
+}: FileDocTabProps) {
+  if (!wikiPage && docSlot == null) {
     return (
       <div className="space-y-6">
         <EmptyState
@@ -40,7 +52,7 @@ export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabPro
           page. It is in the header now, so a reader on Health or Dependencies
           can see it. Leaving a second copy here would be two doors to one
           destination on one screen. */}
-      {wikiPage.updated_at && (
+      {wikiPage?.updated_at && (
         <p
           className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]"
           title={formatDateTime(wikiPage.updated_at)}
@@ -49,7 +61,7 @@ export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabPro
         </p>
       )}
 
-      {wikiPage.human_notes && (
+      {wikiPage?.human_notes && (
         <div className="border-l-2 border-[var(--color-text-tertiary)] pl-4">
           <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
             Team notes
@@ -68,6 +80,32 @@ export function FileDocTab({ wikiPage, docSlot, referencesPanel }: FileDocTabPro
       <article data-chat-selection="" className="max-w-none overflow-hidden">
         {docSlot}
       </article>
+
+      {symbolHref && documentSymbols.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold">Code this document refers to</h2>
+          <ul className="space-y-2 text-sm">
+            {documentSymbols.map((symbol) => (
+              <li key={symbol.symbol_id} className="flex flex-wrap items-baseline gap-x-2">
+                <Link
+                  href={symbolHref(symbol.symbol_id)}
+                  className="font-mono text-[var(--color-text-primary)] underline"
+                >
+                  {symbol.name}
+                </Link>
+                <span className="break-all font-mono text-xs text-[var(--color-text-secondary)]">
+                  {symbol.file_path}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {documentSymbolCount > documentSymbols.length && (
+            <p className="text-xs text-[var(--color-text-secondary)]">
+              Showing {documentSymbols.length} of {documentSymbolCount} symbols.
+            </p>
+          )}
+        </section>
+      )}
 
       {referencesPanel}
     </div>

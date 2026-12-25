@@ -50,7 +50,6 @@ from .dead_code import (
     get_dead_code_findings,
     get_dead_code_summary,
     replace_dead_code_findings,
-    save_dead_code_findings,
     update_dead_code_status,
 )
 from .dead_code_ran import refresh_ran_findings, withhold_ran_findings
@@ -295,7 +294,6 @@ __all__ = [
     "rows_driven_by",
     "run_cost_shares",
     "save_coverage_files",
-    "save_dead_code_findings",
     "save_evidence_run",
     "save_health_findings",
     "save_health_metrics",

@@ -438,7 +438,8 @@ def _add_resource_edges(
         )
     count = 0
     for fqn in fqns:
-        for target in jvm_index.files_for_fqn(fqn):
+        # A nested class (``Outer$Factory``) lives in its outer class's file.
+        for target in jvm_index.files_for_fqn(fqn.partition("$")[0]):
             if target in path_set and _add_edge_if_new(graph, source, target):
                 count += 1
     return count

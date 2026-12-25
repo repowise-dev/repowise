@@ -80,6 +80,11 @@ SLOT_TITLES: dict[str, str] = {
 }
 
 
+#: Metadata of the How It Works page: the ids of the walkthrough pages, most
+#: important first.
+WALKTHROUGHS_KEY = "walkthroughs"
+
+
 def target_path(slot: str) -> str:
     """Canonical wiki ``target_path`` for an onboarding slot."""
     return f"onboarding/{slot}"

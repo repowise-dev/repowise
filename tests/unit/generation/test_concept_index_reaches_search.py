@@ -110,7 +110,7 @@ async def _index(engine, search, *, page_id, title, target_path, content, digest
             provider_name="mock",
         )
         await session.commit()
-    await search.index(
+    await search.for_repository(repo.id).index(
         page_id, title, content, summary="", target_path=target_path, digest=digest
     )
 

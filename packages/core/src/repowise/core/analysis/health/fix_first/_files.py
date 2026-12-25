@@ -13,6 +13,7 @@ from repowise.core.analysis.health.queue.eligibility import DeadSpan, dead_targe
 from repowise.core.analysis.health.queue.order import LEVEL_RANK
 from repowise.core.analysis.health.queue.value import (
     MIN_CHURN_COMMITS,
+    VALUE_MAX,
     function_reach,
     history_weight,
     removed,
@@ -23,7 +24,15 @@ from repowise.core.analysis.health.queue.value import (
 )
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.suggestions import suggestion_for
-from repowise.core.analysis.health.worth import SIZE_MARKERS, measure, measured_nloc, worth_size
+from repowise.core.analysis.health.worth import (
+    INHERENT_SHAPE,
+    LOCAL_FIX,
+    SIZE_MARKERS,
+    SIZE_WAITS,
+    measure,
+    measured_nloc,
+    worth_size,
+)
 from repowise.core.analysis.next_call import ActionCommand
 
 from . import text
@@ -238,10 +247,11 @@ class _Files:
         best = self.extraction(finding)
         if best is None:
             return None
-        tail = _tail(field(finding, "function_name")) or ""
         start, end = _span(best)
         body = _plan_body(best)
-        step = _above_bar_note(_extract_text(tail, body, start, end), best)
+        tail = _tail(field(finding, "function_name"))
+        sym = text.subject(tail, path, field(finding, "line_start"))
+        step = _above_bar_note(_extract_text(sym, body, start, end), best)
         return FixStep(1, step, path, start, **_helper_code(body))
 
     def _plans(self, finding: Any) -> list[Any]:
@@ -284,7 +294,7 @@ class _Files:
         function changed, who imports the file, how often it changes, how much
         of it tests run)."""
         deps = dependents if dependents is not None else self.dependents(path)
-        head = measured or fallback.rstrip(". ")
+        head = text.sentence(measured or fallback.rstrip(". "))
         if cloned:
             head += f", {text.CLONED}"
         if changes is not None and changes >= MIN_CHURN_COMMITS:
@@ -422,7 +432,26 @@ class _ShapeRank:
 
     @property
     def value(self) -> int:
-        return shape_value(self.gain, self.shape, self.cloned, central=self.central)
+        size = self._later_size()
+        if size is None:
+            return shape_value(self.gain, self.shape, self.cloned, central=self.central)
+        # A size that counts none stays 0: no duplicate lifts it over a clean one.
+        return 0 if self._counts_no_size else min(VALUE_MAX, size + int(self.cloned))
+
+    def _later_size(self) -> int | None:
+        """Among later items waiting on the function's size, that size orders
+        them: a file's health gain is largest where the file holds little else,
+        which lifted a 30-line function over a 100-line one. A size the shape
+        makes inherent counts none, and so does a fix to one condition or one
+        error site, which is not as big as its function. ``None`` for every
+        other unit, which keeps :func:`shape_value`."""
+        if self._counts_no_size:
+            return 0
+        return worth_size(self.shape) if self.low in SIZE_WAITS else None
+
+    @property
+    def _counts_no_size(self) -> bool:
+        return self.low in INHERENT_SHAPE or self.low in LOCAL_FIX
 
     @property
     def cold_value(self) -> int:
@@ -437,7 +466,9 @@ class _ShapeRank:
         return history_weight(self.changes, self.churning)
 
     def facts(self) -> list[FixRankFact]:
-        size = size_value(self.shape, self.central) if self.low is None else worth_size(self.shape)
+        size = self._later_size()
+        if size is None:
+            size = size_value(self.shape, self.central) if self.low is None else worth_size(self.shape)
         return [
             FixRankFact("health gain", f"{self.gain:.2f}"),
             FixRankFact("complexity removed", str(self.ccn_removed)),

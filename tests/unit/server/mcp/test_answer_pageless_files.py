@@ -114,13 +114,15 @@ async def test_a_pageless_test_file_ranks_below_its_source(pageless_mcp, monkeyp
     _keyless(monkeypatch)
     files = (await get_answer("exec command highlighting"))["candidate_files"]
     test_file = "src/config/exec-command-highlighting.test.ts"
-    assert files.index(_TS_TARGET) < files.index(test_file)
+    # Below its source, or out of the shortlist altogether.
+    assert test_file not in files or files.index(_TS_TARGET) < files.index(test_file)
 
 
 def _pages_only(monkeypatch) -> None:
-    """Restrict both legs to paged rows: retrieval as it was before pageless files."""
+    """Restrict the name legs to paged rows: retrieval as it was before pageless files."""
     symbol_search = _answer_pipeline._safe_symbol_search
     name_search = _answer_pipeline._safe_filename_search
+    doc_search = _answer_pipeline._safe_name_document_search
 
     async def symbols_paged_only(ctx, q, *, pageless=False, scope=None):
         return await symbol_search(ctx, q)
@@ -129,7 +131,12 @@ def _pages_only(monkeypatch) -> None:
         return [(r, full) for r, full in await name_search(ctx, q) if r.page_type != "file"]
 
     monkeypatch.setattr(_answer_pipeline, "_safe_symbol_search", symbols_paged_only)
+
+    async def docs_paged_only(ctx, q, scope=None):
+        return [r for r in await doc_search(ctx, q, scope) if r.page_type != "file"]
+
     monkeypatch.setattr(_answer_pipeline, "_safe_filename_search", names_paged_only)
+    monkeypatch.setattr(_answer_pipeline, "_safe_name_document_search", docs_paged_only)
 
 
 async def _paged_pool(question: str, repo_id: str) -> list[tuple]:

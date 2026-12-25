@@ -29,8 +29,15 @@ SETTINGS: tuple[Setting, ...] = (
         file=_PLATFORM_FILE,
         writer="repowise.cli.platform.store:write_setting",
     ),
-    _e("REPOWISE_OFFLINE", "bool", False, "Block repowise's own network calls: telemetry, update checks, plan status, "
-        "agent sign-in checks and decision sync."),
+    _e(
+        "REPOWISE_OFFLINE",
+        "bool",
+        False,
+        "Block every network call repowise makes on its own: telemetry, update checks, plan "
+        "status, agent sign-in checks, decision sync, repowise.dev account calls, web feedback, "
+        "the web UI download and runtime grammar downloads. Also sets HF_HUB_OFFLINE, "
+        "TRANSFORMERS_OFFLINE, LITELLM_LOCAL_MODEL_COST_MAP and NEXT_TELEMETRY_DISABLED.",
+    ),
     _e(
         "REPOWISE_TELEMETRY_DISABLED",
         "bool",

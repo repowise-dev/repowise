@@ -55,7 +55,7 @@ export const wikiMdxComponents = {
     <ul className="mb-4 ml-4 space-y-1.5 list-disc text-base text-[var(--color-text-secondary)]" {...props} />
   ),
   ol: (props: React.HTMLAttributes<HTMLOListElement>) => (
-    <ol className="mb-4 ml-4 space-y-1.5 list-decimal text-base text-[var(--color-text-secondary)]" {...props} />
+    <ol className="mb-4 ml-7 space-y-1.5 list-decimal text-base text-[var(--color-text-secondary)]" {...props} />
   ),
   li: (props: React.HTMLAttributes<HTMLLIElement>) => (
     <li className="leading-7" {...props} />

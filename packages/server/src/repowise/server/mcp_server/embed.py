@@ -8,7 +8,9 @@ with :func:`tool_middleware`, then call it inside ``with serving(ctx):``. Pass
 ``finding_status={table: {key: status}}`` when it keeps finding triage itself,
 and ``decision_authority=DecisionAuthority(...)`` when it keeps people's
 decision actions itself: the tools then read authority, pins and status from
-the host's log instead of the store's.
+the host's log instead of the store's. ``contracts={...}``, in the shape of
+``.repowise/contracts.json``, is for a host that stores a repository's own
+contracts itself.
 
 A host that pays for get_answer itself passes ``answer_provider=`` (an LLM
 provider object with the ``generate`` shape of ``repowise.core.providers.llm``)

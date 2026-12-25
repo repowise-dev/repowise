@@ -24,6 +24,58 @@ pass (`HealthAnalyzer` in `analysis/health/engine.py`) on data already computed.
 The methods follow published work: Fokaefs-Tsantalis class splitting, Bavota
 feature-envy distance, MFAS for cycles, Newman modularity for decomposition.
 
+### Extract Class rules
+
+- A class that extends another class is never split: its methods may use
+  inherited members (a controller's `ModelState`, a web component's
+  `this.template`) that the cohesion graph cannot see. Java, Apex, TypeScript,
+  JavaScript, C# and Kotlin read the heritage clause. C# tells a base class from
+  an interface by the `I` prefix convention.
+- A class nested in another, a class another class in the repository extends, and
+  a class under 200 lines are left alone too.
+- A plan keeps the largest group in place and moves each other group of at least
+  three methods and 30 lines. A group does not move when it calls a member the
+  class does not declare, or holds a bound method: an override or overridable
+  method, a `synchronized` one, a protocol method (`__len__`, `toString`, a
+  property accessor), one that names a static field of the class or passes
+  `this` on, or one a framework finds by an annotation, attribute or decorator
+  (a route, a transaction boundary).
+- A god class whose methods all share a few injected dependencies is split by
+  responsibility. A group moves when it owns two or more fields, shares only
+  fields fixed at construction (`final`, `readonly`, `val`) and calls nothing
+  that stays.
+
+### Move Method rules
+
+- A target is proposed only when the method is handed an instance of it as a
+  parameter, and that parameter becomes the instance after the move.
+- The method may call nothing of its own class or its ancestors, name none of its
+  static fields and not pass `this` on.
+- A nullable, `ref`/`out`, variadic, union-typed or untyped parameter (plain
+  Python or JavaScript) never qualifies.
+- A class reached through a static call or a lookup, or a utility class named
+  `Util` or `Helper` anywhere in its name, is never a target.
+
+### Split File rules
+
+A split is suggested only when the groups are clearly separable. Python and
+TypeScript splits usually need a re-export shim, flagged as `shim_required`.
+
+### What is held back
+
+- Plans on Java, C#, C and C++ files are served as a preview: listed and counted
+  like any other, each with the measurement behind it (`preview` on a REST row,
+  `_meta.preview` on `get_health`, a dim line in the CLI list).
+- A gated language is left out unless the caller passes `include_unverified`, and
+  counted in `gated`. Plans on test files are held back on every plan surface and
+  counted in `gated` under `test`.
+- A plan led by Move Method or Extract Class stays in the full list but is kept
+  out of Fix first and the default scope until that kind passes a per-language
+  review.
+- A suggested helper or file name is `null` when nothing in the code anchors one,
+  and a Split File or Extract Class plan with an unnamed group is held as
+  `needs_design`. Code only moves within a language family.
+
 ## Extract Method gates
 
 `extract_method.py` offers a span only when it can show the extraction keeps
@@ -37,6 +89,12 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
 - Error handling: a span or stage never changes which handler catches an error
   or what it sees. It is not offered when it would split a `try` from its
   handlers, write a value a handler or `finally` reads, or move a Go `defer`.
+- Control flow: a span holding a `return`, `throw`, `break`, `continue`,
+  `goto` or the label a `goto` lands on is not offered, since a helper cannot
+  leave its caller's function or loop, or jump into or out of itself.
+- Parameters: a value the span reads that is set before it is a parameter.
+  That includes the variable of a loop the span sits in, also when the loop
+  is labelled or inside a C# `using` or `lock` or a Java `synchronized` block.
 - Returns: a value the span writes is returned whenever any path can carry it
   to a later read, including past a later write in an `else` arm or a `try`
   body that may raise first.
@@ -52,12 +110,15 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   overlap it is offered, never a slightly smaller copy of it. Estimated gain
   never exceeds the share of decision points removed.
 - Async: a span that awaits (Python `await`, `async with`, `async for`;
-  TypeScript and JavaScript `await`, `for await`; Rust `.await`; C++
-  `co_await`) carries `needs_async: true`: the helper is async and its call is
-  awaited. An await inside a nested function, closure or Rust `async` block
-  does not count. When the function holding the span is not declared async (a
-  C++ coroutine), the step is a judgment call with reason
-  `async_helper_unexpressible`.
+  TypeScript and JavaScript `await`, `for await`; C# `await`, `await foreach`,
+  `await using`; Rust `.await`; C++ `co_await`) carries `needs_async: true`:
+  the helper is async and its call is awaited. Where no header is written out
+  (C#), a note names the form: `async Task`, or `async Task<T>` when the helper
+  returns a value, and the call keeps `.ConfigureAwait(false)` when every await
+  in the span has it. An await inside a nested function, closure, C# anonymous
+  delegate or Rust `async` block does not count. When the function holding the
+  span is not declared async (a C++ coroutine), the step is a judgment call
+  with reason `async_helper_unexpressible`.
 - Receivers: the plan says under `new_symbol` whether the helper must be a
   method on the same object (the span uses `self`, `this` or a Go receiver)
   and which of the object's fields the span assigns directly. A span that uses
@@ -67,7 +128,9 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   replaces the span, in the file's language, with parameter types where the
   code declares them. In TypeScript, an optional parameter is written
   `T | undefined`, and a type an earlier guard narrows (`if (!x) return;`) is
-  written narrowed, or a note asks for the narrowed type. Plan detail shows
+  written narrowed, or a note asks for the narrowed type. A helper lifted
+  from a generic Java method repeats the method's type parameters
+  (`<T extends Method>`) when its lines or types name one. Plan detail shows
   both with a copy button. Where the code names no type, the text reads
   `<type>`.
 - Staged plans: a Python, TypeScript or JavaScript function too complex for one
@@ -106,7 +169,36 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   helper would take both a value and a local holding a mutable borrow into it
   (`files` built from `&mut theme.index`), recorded as `borrow_conflict`. A
   Rust helper takes the names a format string captures (`"{name}"`) and the
-  outer name a shadowing `let` reads in its own initializer.
+  outer name a shadowing `let` reads in its own initializer. A C# span is not
+  offered when it uses a `ref` or `out` name without returning it
+  (`by_ref_lost`), or when it awaits and its helper would take or return a
+  `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`). A C or C++ span is not
+  offered when it takes `sizeof` of a local array the helper would receive as
+  a parameter, where the array is only a pointer (`array_decays`).
+- COBOL (`extract_paragraph.py`): the span moves into a new paragraph that the
+  host `PERFORM`s, with no parameters or returns, since paragraphs share
+  WORKING-STORAGE. A span is whole statements at one nesting level with their
+  `END-` terminators, holds no period inside a scope (nor any period when the
+  paragraph has a `NEXT SENTENCE`), and has no `GO TO`, `ALTER`, `EXIT`,
+  `GOBACK`, `STOP RUN`, `NEXT SENTENCE`, `COPY`, statement the parser cannot
+  see into, or `EXEC CICS RETURN`, `XCTL` or `ABEND`. The new paragraph goes
+  in the host's section, after a procedure control can never run off: one
+  whose last sentence is an unconditional `GOBACK`, `STOP RUN`, `GO TO` or
+  `EXEC CICS RETURN` or `XCTL` without `RESP`, or one no fall-through chain,
+  jump, `HANDLE` or `WHENEVER` label or `COPY` reaches and no `PERFORM ...
+  THRU` range runs past. It never goes between a paragraph or section `X` and
+  its `X-EXIT` paragraph, or a later exit paragraph `X` jumps to, since a
+  `PERFORM X THRU` that exit would run it. The program's opening statements
+  count when they end in such a transfer. A program with `DECLARATIVES`,
+  `ENTRY` or `REPLACE`, or with no such place, gets no plan
+  (`no_safe_placement`). Text a procedure `COPY` brings in is not read, beyond
+  treating the header after it as an entry point. A paragraph whose decisions
+  only set fields (a screen's attributes, messages or input copies, where each
+  `IF` or `WHEN` guards a `MOVE`, `SET`, `INITIALIZE`, `STRING`, a `NUMVAL`
+  conversion or a `PERFORM` of such a paragraph) is refused as
+  `declarative_flat`, and so is a span that is one of three or more
+  near-identical blocks (`repeated_blocks`). Plans are `medium` confidence, since copybook text is
+  not read.
 - Payoff: a plan the index stops detecting is resolved, with a `payoff`
   outcome. `applied` (Extract Method only) means the target lost at least half
   the predicted complexity and a function the size of the extracted span

@@ -85,7 +85,7 @@
       "findings": [
         {
           "kind": "exec_call",
-          "severity": "high",
+          "severity": "low",
           "snippet": "require(\"child_process\").execSync(\"ls\");",
           "line": 1
         }
@@ -186,7 +186,7 @@
       "findings": [
         {
           "kind": "aws_access_key",
-          "severity": "high",
+          "severity": "med",
           "snippet": "KEY = \"AKIA****\"",
           "line": 1
         }
@@ -508,6 +508,62 @@
         }
       ]
     },
+    "vendored_secret_js": {
+      "path": "web/lib.min.js",
+      "findings": [
+        {
+          "kind": "hardcoded_secret",
+          "severity": "low",
+          "snippet": "var api_key=\"q8Rk****\";var k=\"AKIA****\";",
+          "line": 1
+        },
+        {
+          "kind": "aws_access_key",
+          "severity": "high",
+          "snippet": "var api_key=\"q8Rk****\";var k=\"AKIA****\";",
+          "line": 1
+        }
+      ]
+    },
+    "generated_secret_ts": {
+      "path": "web/__generated__/client.ts",
+      "findings": [
+        {
+          "kind": "hardcoded_secret",
+          "severity": "low",
+          "snippet": "export const API_KEY = \"q8Rk****\";",
+          "line": 1
+        }
+      ]
+    },
+    "data_file_secret_csv": {
+      "path": "seed/rows.csv",
+      "findings": [
+        {
+          "kind": "hardcoded_secret",
+          "severity": "low",
+          "snippet": "1,api_key = \"q8Rk****\",sk_l****",
+          "line": 1
+        },
+        {
+          "kind": "stripe_key",
+          "severity": "high",
+          "snippet": "1,api_key = \"q8Rk****\",sk_l****",
+          "line": 1
+        }
+      ]
+    },
+    "provider_key_test_ts": {
+      "path": "web/billing.test.ts",
+      "findings": [
+        {
+          "kind": "aws_access_key",
+          "severity": "med",
+          "snippet": "const k = \"AKIA****\";",
+          "line": 1
+        }
+      ]
+    },
     "tooling_script": {
       "path": "scripts/release.py",
       "findings": [
@@ -586,7 +642,7 @@
       "findings": [
         {
           "kind": "github_token",
-          "severity": "high",
+          "severity": "med",
           "snippet": "key ghp_****",
           "line": 2
         }

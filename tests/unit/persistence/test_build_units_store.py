@@ -12,10 +12,12 @@ import pytest
 from alembic import command
 from sqlalchemy import func, select
 
-from repowise.core.build_units import BuildUnit, BuildUnitIndex, collect
+from repowise.core.build_units import BuildUnit, BuildUnitIndex, UnitFacts, collect
+from repowise.core.ingestion.declared_versions import DeclaredVersion
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.persistence.crud import load_build_units, replace_build_units
+from repowise.core.persistence.crud.build_units import facts_from_json, facts_to_json
 from repowise.core.persistence.database import create_engine, init_db
 from repowise.core.persistence.models import BuildUnitDep, BuildUnitFile, BuildUnitRow
 from repowise.core.pipeline.persist import persist_build_units
@@ -26,7 +28,7 @@ _TABLES = (BuildUnitRow, BuildUnitDep, BuildUnitFile)
 
 _REPO = {
     "package.json": json.dumps({"name": "root", "private": True, "workspaces": ["packages/*"]}),
-    "packages/a/package.json": json.dumps({"name": "@x/a"}),
+    "packages/a/package.json": json.dumps({"name": "@x/a", "engines": {"node": ">=18"}}),
     "packages/a/index.js": "export const a = 1;\n",
     "packages/b/package.json": json.dumps({"name": "@x/b", "dependencies": {"@x/a": "*"}}),
     "packages/b/index.js": "import { a } from '@x/a';\n",
@@ -83,11 +85,29 @@ async def test_read_back_equals_the_collected_index(tmp_path: Path, async_sessio
 
     stored = await load_build_units(async_session, repo.id)
     assert stored == builder.build_units
+    assert stored.unit("npm:@x/a").facts.runtimes == (
+        DeclaredVersion("node", ">=18", "packages/a/package.json", 1),
+    )
     assert stored.units_owning("packages/b/index.js")[0].id == "npm:@x/b"
     assert [u.id for u in stored.dependents("npm:@x/a")] == ["npm:@x/b"]
 
     rehydrated = GraphBuilder.from_persisted([], [], build_units=stored)
     assert rehydrated.build_units == builder.build_units
+
+
+def test_facts_json_round_trips_every_field() -> None:
+    facts = UnitFacts(
+        runtimes=(
+            DeclaredVersion("dotnet-framework", "net48", "src/A/A.csproj", 3),
+            DeclaredVersion("dotnet", "net8.0", "src/A/A.csproj", 3),
+        ),
+        frameworks=(DeclaredVersion("spring-boot", "${boot}", "pom.xml", 9, via="external parent g:a:1"),),
+        sdk=DeclaredVersion("dotnet-sdk", "8.0.204", "global.json", 3),
+        project_style="sdk",
+    )
+    assert facts_from_json(facts_to_json(facts)) == facts
+    assert facts_to_json(UnitFacts()) is None
+    assert facts_from_json(None) == UnitFacts()
 
 
 def _failing(monkeypatch, ecosystem: str) -> None:
@@ -265,6 +285,22 @@ def test_keys_are_the_reviewed_ones() -> None:
     assert [c.name for c in index.columns] == ["repository_id", "unit_id"]
 
 
+def test_the_facts_migration_adds_and_drops_the_column(tmp_path: Path) -> None:
+    path = tmp_path / "wiki.db"
+    config = _alembic_config(path)
+    command.upgrade(config, "0163")
+
+    def columns() -> set[str]:
+        with sqlite3.connect(path) as connection:
+            return {row[1] for row in connection.execute("PRAGMA table_info(build_units)")}
+
+    assert "facts_json" not in columns()
+    command.upgrade(config, "0164")
+    assert "facts_json" in columns()
+    command.downgrade(config, "0163")
+    assert "facts_json" not in columns()
+
+
 @pytest.mark.parametrize("warm_start", [False, True])
 def test_the_migration_creates_and_drops_the_tables(tmp_path: Path, warm_start: bool) -> None:
     path = tmp_path / "wiki.db"
@@ -286,7 +322,9 @@ def test_the_migration_creates_and_drops_the_tables(tmp_path: Path, warm_start: 
         for model in _TABLES:
             table = model.__tablename__
             columns = connection.execute(f"PRAGMA table_info({table})").fetchall()
-            assert {row[1] for row in columns} == {c.name for c in model.__table__.columns}
+            # A later migration adds ``facts_json``; a warm start has it already.
+            expected = {c.name for c in model.__table__.columns}
+            assert expected - {"facts_json"} <= {row[1] for row in columns} <= expected
             assert [row[1] for row in sorted(columns, key=lambda r: r[5]) if row[5]] == [
                 c.name for c in model.__table__.primary_key
             ]

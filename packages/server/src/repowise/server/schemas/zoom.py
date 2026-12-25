@@ -22,6 +22,12 @@ class ZoomMetricsResponse(BaseModel):
     on_flow_count: int = 0
 
 
+class ZoomEntryFileResponse(BaseModel):
+    path: str
+    # The walkthrough of what the file starts; None when no page follows it.
+    walkthrough_page_id: str | None = None
+
+
 class ZoomNodeResponse(BaseModel):
     id: str
     parent_id: str | None = None
@@ -52,6 +58,8 @@ class ZoomNodeResponse(BaseModel):
     # Ids of the containers in ``ZoomMapResponse.containers`` this subtree's
     # files belong to, most files first; one id = wholly inside that container.
     container_ids: list[str] = Field(default_factory=list)
+    # Up to eight of the files ``metrics.entry_point_count`` counts, best first.
+    entry_files: list[ZoomEntryFileResponse] = Field(default_factory=list)
 
 
 class ZoomRelationResponse(BaseModel):

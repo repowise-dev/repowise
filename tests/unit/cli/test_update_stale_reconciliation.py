@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 
+from repowise.cli.commands import status_cmd
+from repowise.cli.commands._page_freshness import stale_page_count
 from repowise.cli.commands.doctor_cmd import repo_checks
+from repowise.cli.helpers import CommandTarget
 from repowise.core.persistence import (
     get_stale_update_targets,
     load_stale_structural_file_paths,
     load_stale_update_targets,
 )
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.update import check_repo_staleness
 
 
-async def _setup_repo_with_pages(
-    tmp_path: Path, stale_paths: list[str]
-) -> tuple[Path, str]:
+async def _setup_repo_with_pages(tmp_path: Path, stale_paths: list[str]) -> tuple[Path, str]:
     """Helper to initialize a git repo with a DB and pages (some of which are marked stale)."""
     import git as gitpython
 
@@ -31,6 +35,7 @@ async def _setup_repo_with_pages(
         upsert_page,
         upsert_repository,
     )
+    from repowise.core.persistence.models import GraphNode
 
     repo_path = (tmp_path / "test_repo").resolve()
     repo_path.mkdir(parents=True, exist_ok=True)
@@ -54,6 +59,7 @@ async def _setup_repo_with_pages(
         repo = await upsert_repository(
             session, name="test_repo", local_path=str(repo_path), url="https://example.test/repo"
         )
+        session.add(GraphNode(repository_id=repo.id, node_id="foo.py", node_type="file"))
         for path in ["foo.py", "bar.py"]:
             page_id = f"file_page:{path}"
             freshness = "stale" if path in stale_paths else "fresh"
@@ -232,10 +238,115 @@ async def _add_stale_page(
     await engine.dispose()
 
 
+def test_workspace_status_keeps_members_when_asyncpg_cannot_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
+
+    from repowise.core.persistence import database
+
+    sqlite_repo, head = asyncio.run(_setup_repo_with_pages(tmp_path, []))
+    postgres_repo = (tmp_path / "postgres").resolve()
+    (postgres_repo / ".repowise").mkdir(parents=True)
+    config = WorkspaceConfig(
+        default_repo="postgres",
+        repos=[
+            RepoEntry(path="postgres", alias="postgres"),
+            RepoEntry(path=sqlite_repo.name, alias="sqlite", last_commit_at_index=head),
+        ],
+    )
+    target = CommandTarget(mode="workspace", ws_root=tmp_path, ws_config=config)
+    resolve_db_url = database.resolve_db_url
+
+    def resolve_member_db_url(repo_path: Path) -> str:
+        # The configured URL is process-wide. Route the healthy member to its real store.
+        if repo_path == sqlite_repo:
+            return f"sqlite+aiosqlite:///{sqlite_repo.as_posix()}/.repowise/wiki.db"
+        return resolve_db_url(repo_path)
+
+    def missing_asyncpg() -> None:
+        raise ModuleNotFoundError("No module named 'asyncpg'")
+
+    monkeypatch.setenv("REPOWISE_DB_URL", "postgresql://localhost/repowise")
+    monkeypatch.setattr(database, "resolve_db_url", resolve_member_db_url)
+    monkeypatch.setattr(PGDialect_asyncpg, "import_dbapi", staticmethod(missing_asyncpg))
+
+    assert asyncio.run(stale_page_count(postgres_repo)) is None
+    rows = status_cmd._workspace_rows(target)
+    assert [row["alias"] for row in rows] == ["postgres", "sqlite"]
+    failed, healthy = rows
+    assert failed["indexed"] is True
+    assert failed["stale_pages"] is None
+    assert failed["mapping_valid"] is False
+    assert healthy["mapping_valid"] is True
+    assert healthy["stale_pages"] == 0
+    assert healthy["pages"] == 2
+
+    status_cmd._workspace_status(target, fmt="json")
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["repos"] == rows
+
+    output = io.StringIO()
+    monkeypatch.setattr(status_cmd, "console", Console(file=output, width=200, color_system=None))
+    status_cmd._workspace_status(target, fmt="table")
+    lines = output.getvalue().splitlines()
+    assert any("postgres" in line and "mapping broken" in line for line in lines)
+    assert any("sqlite" in line and "up to date" in line for line in lines)
+
+
+def test_workspace_status_counts_mixed_stale_pages_at_indexed_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    repo_path, head = asyncio.run(_setup_repo_with_pages(tmp_path, ["foo.py"]))
+    asyncio.run(_add_stale_page(repo_path, "module_page"))
+    config = WorkspaceConfig(
+        default_repo=repo_path.name,
+        repos=[RepoEntry(path=repo_path.name, alias=repo_path.name, last_commit_at_index=head)],
+    )
+    target = CommandTarget(mode="workspace", ws_root=tmp_path, ws_config=config)
+
+    status_cmd._workspace_status(target, fmt="json")
+    payload = json.loads(capsys.readouterr().out)
+    [row] = payload["repos"]
+    assert row["head"] == head
+    assert row["mapping_valid"] is True
+    assert row["stale_pages"] == 2
+    assert row["commits_behind"] == 0
+    assert row["stale"] is True
+    assert payload["workspace"]["stale_count"] == 1
+
+    output = io.StringIO()
+    monkeypatch.setattr(status_cmd, "console", Console(file=output, width=200, color_system=None))
+    status_cmd._workspace_status(target, fmt="table")
+    lines = output.getvalue().splitlines()
+    assert "  1/1 repos indexed. Default: test_repo. 1 stale" in lines
+    assert any("test_repo" in line and "stale · 2 stale pages" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("db_contents", "expected"),
+    [pytest.param(None, 0, id="missing"), pytest.param(b"invalid SQLite file", None, id="corrupt")],
+)
+def test_stale_page_count_for_missing_or_corrupt_sqlite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    db_contents: bytes | None,
+    expected: int | None,
+) -> None:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    if db_contents is not None:
+        db_file = tmp_path / ".repowise" / "wiki.db"
+        db_file.parent.mkdir()
+        db_file.write_bytes(db_contents)
+
+    assert asyncio.run(stale_page_count(tmp_path)) == expected
+
+
 def test_a_stale_model_free_page_is_structural_everywhere(tmp_path: Path) -> None:
     """Issue #6079: built from code on every run, so update refreshes it and nothing prices it."""
-    from repowise.cli.commands._page_freshness import stale_page_count
-
     repo_path, _ = asyncio.run(_setup_repo_with_pages(tmp_path, []))
     asyncio.run(_add_stale_page(repo_path, "onboarding", {"model_free": True}))
     (repo_path / ".repowise" / "state.json").write_text(json.dumps({"docs_mode": "llm"}))
@@ -257,8 +368,6 @@ def test_a_stale_model_free_page_is_structural_everywhere(tmp_path: Path) -> Non
 
 def test_the_stale_split_reads_metadata_of_model_free_types_only(tmp_path: Path) -> None:
     """Only an onboarding page can be model-free: a module page's metadata is never read."""
-    from repowise.cli.commands._page_freshness import stale_page_count
-
     repo_path, _ = asyncio.run(_setup_repo_with_pages(tmp_path, ["foo.py"]))
     asyncio.run(_add_stale_page(repo_path, "module_page", {"model_free": True}))
     asyncio.run(_add_stale_page(repo_path, "onboarding", {"model_free": True}))

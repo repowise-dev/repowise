@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { FilePageHeader } from "../../src/files/file-page-header.js";
+import { FilePageHeader, fileSummary } from "../../src/files/file-page-header.js";
 import { fileTabsFor } from "../../src/files/file-page-tabs.js";
 import type { FileDetailResponse } from "@repowise-dev/types/files";
 
@@ -187,4 +187,12 @@ describe("fileTabsFor", () => {
     expect(tabs.find((t) => t.id === "health")?.badge).toBe(3);
     expect(tabs.find((t) => t.id === "coverage")?.badge).toBe("61%");
   });
+});
+
+it("describes repository Markdown without attributing it to Repowise", () => {
+  const data = makeData({ file_path: "docs/Guide.MarkDown" });
+  expect(fileSummary(data)).toBe("Markdown file Guide.MarkDown.");
+  expect(fileTabsFor(data).find((tab) => tab.id === "doc")?.blurb).toBe(
+    "Markdown from the repository.",
+  );
 });

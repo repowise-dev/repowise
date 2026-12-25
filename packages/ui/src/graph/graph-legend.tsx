@@ -75,7 +75,7 @@ export interface GraphLegendCopy {
   otherLanguage: string;
   deselectAll: string;
   selectAll: string;
-  /** Placeholder rows before community labels load (1-based). */
+  /** Names a drawn community by its id when the host lists none. */
   communityPlaceholder: (n: number) => string;
   edgeKinds: Record<LegendEdgeKind, string>;
   /** Inside one community. */
@@ -399,13 +399,21 @@ export const GraphLegend = memo(function GraphLegend({
   // canvas. `communityLabels` resolves before an async graph build finishes, so
   // `drawnCommunityIds` is legitimately empty for those frames — and a key with
   // no rows must not still offer a control that dims everything.
-  const keyedCommunities =
+  // With no summary (a small repo whose groups fall under its floor), the
+  // drawn communities are keyed by id, so every row is a real group on
+  // the canvas in its real colour. Stock "Community 1..6" rows used to stand
+  // in, painted in hues no mark carried, even over an empty canvas.
+  const keyedCommunities: [number, string][] =
     communityLabels && communityLabels.size > 0
       ? Array.from(communityLabels.entries()).filter(
           ([cid]) => !drawnCommunityIds || drawnCommunityIds.has(cid),
         )
-      : null;
-  const hasCommunityRows = keyedCommunities === null || keyedCommunities.length > 0;
+      : [...(drawnCommunityIds ?? [])]
+          // -1 is "unassigned" (third-party nodes), not a group to key.
+          .filter((cid) => cid >= 0)
+          .sort((a, b) => a - b)
+          .map((cid): [number, string] => [cid, c.communityPlaceholder(cid)]);
+  const hasCommunityRows = keyedCommunities.length > 0;
 
   // Inside a community the whole-repo key describes the wrong thing. Its eight
   // community swatches come from the repo-wide summary list in API order, so
@@ -414,7 +422,7 @@ export const GraphLegend = memo(function GraphLegend({
   // read; and toggling a community that is not drawn changes nothing while
   // leaving its swatch filled. Community filtering is a whole-repo grammar, so
   // the scoped key drops it and keys what is on the canvas — following
-  // `health/map/legend.tsx` and `system-map-legend.tsx`, where the key reads
+  // `health/map/legend.tsx`, where the key reads
   // the same source the marks do.
   if (scopeLabel) {
     const members = sliceCounts?.members ?? nodeCount;
@@ -554,16 +562,15 @@ export const GraphLegend = memo(function GraphLegend({
 
           {colorMode === "community" && hasCommunityRows && (() => {
             const all = keyedCommunities;
-            const entries = all ? all.slice(0, COMMUNITY_ROWS) : null;
-            const overflow = all ? all.length - entries!.length : 0;
+            const entries = all.slice(0, COMMUNITY_ROWS);
+            const overflow = all.length - entries.length;
             // Over every row, not the eight shown: the label read "Deselect
             // all" while communities nine and beyond were already off.
-            const allSelected = !activeCommunities || (all
-              ? all.every(([cid]) => activeCommunities.has(cid))
-              : true);
+            const allSelected =
+              !activeCommunities || all.every(([cid]) => activeCommunities.has(cid));
             return (
               <>
-                {onToggleAllCommunities && entries && (
+                {onToggleAllCommunities && (
                   <button
                     onClick={() => onToggleAllCommunities(!allSelected)}
                     className="shrink-0 text-[10px] font-medium text-[var(--color-accent-primary)] hover:underline"
@@ -571,8 +578,7 @@ export const GraphLegend = memo(function GraphLegend({
                     {allSelected ? c.deselectAll : c.selectAll}
                   </button>
                 )}
-                {entries
-                  ? entries.map(([cid, label]) => {
+                {entries.map(([cid, label]) => {
                       // Satellite, not hub: file nodes are painted
                       // `family.satellite` by use-sigma's colour pass, so the
                       // hub hue keyed a mark this canvas never draws.
@@ -603,16 +609,7 @@ export const GraphLegend = memo(function GraphLegend({
                           )}
                         </div>
                       );
-                    })
-                  : Array.from({ length: 6 }, (_, i) => (
-                      <div
-                        key={i}
-                        className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-text-secondary)]"
-                      >
-                        <Swatch color={communityFamily(i).hub} />
-                        <span className="truncate">{c.communityPlaceholder(i + 1)}</span>
-                      </div>
-                    ))}
+                    })}
                 {overflow > 0 && (
                   <p className="text-[10px] text-[var(--color-text-tertiary)]">
                     {c.smallerNotListed(overflow)}

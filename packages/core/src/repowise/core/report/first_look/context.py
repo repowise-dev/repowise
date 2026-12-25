@@ -34,6 +34,8 @@ class FirstLookContext:
     facts: Any
     #: Stored health metric rows, worst first.
     metrics: list[Any] = field(default_factory=list)
+    #: What scopes every item id to this repository (:func:`repository_scope`).
+    repository: str = ""
     _origins: dict[str, str] = field(default_factory=dict)
     _cache: dict[str, Any] = field(default_factory=dict)
 
@@ -88,7 +90,24 @@ async def load_context(
 
     facts = await load_repo_facts(session, repository_id)
     metrics = await get_health_metrics(session, repository_id)
-    return FirstLookContext(session, repository_id, repo_root, facts, metrics)
+    scope = await repository_scope(session, repository_id, repo_root)
+    return FirstLookContext(session, repository_id, repo_root, facts, metrics, repository=scope)
 
 
-__all__ = ["PRODUCTION", "FirstLookContext", "UnavailableError", "load_context"]
+async def repository_scope(session: Any, repository_id: str, repo_root: Path | None) -> str:
+    """What scopes the repository's item ids: its remote as a ``host/path`` key
+    (:func:`~repowise.core.forges.remote.canonical_key`), which survives a moved
+    or renamed checkout and tells two same-named repositories apart; else the
+    index's name for it, else the checkout's folder."""
+    from repowise.core.forges.remote import canonical_key
+    from repowise.core.persistence.models import Repository
+
+    repo = await session.get(Repository, repository_id)
+    if repo is not None and (key := canonical_key(repo.url or "")):
+        return key
+    if repo is not None and repo.name:
+        return repo.name
+    return repo_root.name if repo_root else ""
+
+
+__all__ = ["PRODUCTION", "FirstLookContext", "UnavailableError", "load_context", "repository_scope"]

@@ -113,6 +113,11 @@ class DeadCodeSummaryResponse(BaseModel):
     gated: dict = {}
     #: Open findings outside production code, ``{code_origin: count}``.
     outside_production: dict = {}
+    #: Production languages the passes judge, most files first. Empty with
+    #: production code means nothing was judged: a zero is no all-clear.
+    judged_languages: list[str] = []
+    #: Production files in languages no pass judges, ``{language: files}``.
+    not_judged: dict[str, int] = {}
 
 
 class SecurityFindingResponse(BaseModel):

@@ -260,7 +260,7 @@ function DecisionReviewWrapper({
   const rows = data ?? [];
 
   // Reviewing the last row of a later page leaves that page empty. Step back
-  // instead of showing "Nothing in background" over a lane that still has rows.
+  // instead of showing "Nothing in the background" over a lane that still has rows.
   React.useEffect(() => {
     if (page > 0 && data !== undefined && data.length === 0) {
       setPage((p) => Math.max(0, p - 1));

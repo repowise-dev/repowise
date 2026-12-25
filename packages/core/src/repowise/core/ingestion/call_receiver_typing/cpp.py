@@ -47,6 +47,8 @@ _TEMPLATE_PARAMETER = re.compile(r"\b(?:typename|class)\s*(?:\.\.\.\s*)?(\w+)")
 # Alias facts are a few tuples per file, and a header is read again for every
 # file that includes it, so they outlive the four-file source caches.
 _CPP_FACT_FILES = 1024
+# What may stand ahead of a name in a ``using``.
+_QUALIFIER = r"(?:::\s*)?(?:\w+\s*::\s*)*"
 
 # An alias target once template arguments are dropped: ``A::B::C`` at most.
 _ALIAS_TARGET = re.compile(r"(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*")
@@ -268,15 +270,30 @@ class CppFieldOwners:
                 dropped.add(re.escape(chain[-1]))
         if not dropped:
             return kept
-        key = (reader[0], frozenset(dropped))
+        spaces = "|".join(sorted(dropped))
+        opened = self._cpp_uses(reader[0], rf"namespace\s+{_QUALIFIER}(?:{spaces})")
+        return declared if opened else kept
+
+    def _cpp_uses(self, path: str, named: str) -> bool:
+        """Does *path*, or a file its includes reach, write ``using`` and what *named* matches?"""
+        key = (path, named)
         if key not in self._cpp_namespace_directives:
-            directive = re.compile(
-                rf"\busing\s+namespace\s+(?:::\s*)?(?:\w+\s*::\s*)*(?:{'|'.join(dropped)})\s*;"
-            )
+            directive = re.compile(rf"\busing\s+{named}\s*;")
             self._cpp_namespace_directives[key] = any(
-                directive.search(self._text_of(f)) for f in self._cpp_include_closure(reader[0])
+                directive.search(self._text_of(f)) for f in self._cpp_include_closure(path)
             )
-        return declared if self._cpp_namespace_directives[key] else kept
+        return self._cpp_namespace_directives[key]
+
+    def _cpp_sees_namespace_of(self, sym_id: str, reader: tuple[str, int]) -> bool:
+        """Does unqualified lookup at *reader* (file, line) climb to the namespace of *sym_id*?"""
+        symbol = self._symbols_by_id[sym_id]
+        chain = self._cpp_namespaces_at(self._symbol_paths_by_id[sym_id], symbol.start_line)
+        if self._cpp_namespaces_at(*reader)[: len(chain)] == chain:
+            return True
+        space = _QUALIFIER + re.escape(chain[-1])
+        return self._cpp_uses(
+            reader[0], rf"(?:namespace\s+{space}|{space}\s*::\s*{re.escape(symbol.name)})"
+        )
 
     def _cpp_namespaces_at(self, path: str, line: int) -> tuple[str, ...]:
         """The names of the C++ namespace blocks around *line* of *path*, outermost first."""

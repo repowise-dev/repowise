@@ -7,10 +7,12 @@ import json
 import sys
 from pathlib import Path
 
+import networkx as nx
 import pytest
 
 from repowise.core.analysis.published_packages import BuildFacts, go_main_packages
 from repowise.core.code_origin import is_benchmark_function, is_benchmark_path
+from repowise.core.entries.programs import console_scripts, program_name, python_scripts
 from repowise.core.evidence.runtime_setup import (
     ARGS_PLACEHOLDER,
     RuntimeInputs,
@@ -20,7 +22,6 @@ from repowise.core.evidence.runtime_setup import (
     stores_run,
 )
 from repowise.core.evidence.setup import evidence_setup, offered_classes, runtime_offer
-from repowise.core.generation.flow_entries import console_scripts, python_scripts
 from repowise.core.test_runners.stacks import detect_repo_stacks
 
 SHA = "a" * 40
@@ -47,6 +48,8 @@ def registered(monkeypatch: pytest.MonkeyPatch):
         ("bench_parse.py", True),
         ("src/parse.bench.ts", True),
         ("absl/mutex_benchmark.cc", True),
+        ("src/Quartz.Benchmark/Program.cs", True),
+        ("src/Foo.Benchmarking/Timer.cs", False),
         ("src/bench.py", False),
         ("src/benchmark_utils.md", False),
         ("tests/test_parse.py", False),
@@ -83,6 +86,21 @@ def test_console_scripts_keep_plain_targets_only(tmp_path: Path) -> None:
 
     assert console_scripts(tmp_path) == {"app": ("app.cli", "main"), "mod": ("app.tool", None)}
     assert python_scripts(tmp_path) == {"app": "app", "mod": "app"}
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        b'project = 5\n',
+        b'[project.scripts\nx = "x.cli:run"\n',
+        b'# Jos\xe9\n[project.scripts]\nx = "x.cli:run"\n',
+    ],
+    ids=["project is not a table", "invalid TOML", "not UTF-8"],
+)
+def test_a_manifest_that_does_not_read_declares_no_script(tmp_path: Path, manifest: bytes) -> None:
+    (tmp_path / "pyproject.toml").write_bytes(manifest)
+    assert console_scripts(tmp_path) == {}
+    assert program_name(tmp_path, nx.DiGraph()) == ""
 
 
 def test_console_scripts_fall_back_to_setup_cfg(tmp_path: Path) -> None:

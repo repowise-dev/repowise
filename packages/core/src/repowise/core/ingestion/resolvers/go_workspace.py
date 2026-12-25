@@ -136,6 +136,11 @@ def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
     return pkg_name, pkg_name == "main", tuple(build_lines), has_init, has_main_func
 
 
+def go_build_lines(text: str) -> tuple[str, ...]:
+    """The ``//go:build`` / ``// +build`` lines of a Go file."""
+    return tuple(_scan_go_header(iter(text.removeprefix("\ufeff").splitlines()))[1])
+
+
 def _scan_go_header(lines: Iterator[str]) -> tuple[str, tuple[str, ...]]:
     """Read *lines* up to the ``package`` clause: its name and the build-constraint lines.
 

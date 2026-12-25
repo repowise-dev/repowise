@@ -164,9 +164,12 @@ def test_repo_all_needs_every_repo(tmp_path, monkeypatch, plugin_seams) -> None:
     assert call_denial(both, "get_answer", {"repo": "all"}) is None
     one = _reader(repos=["id-alpha"])
     assert "all" in call_denial(one, "get_answer", {"repo": "all"})
-    # A repository-scoped principal is still refused outright, as before.
-    scoped = Principal("token:s", "token", frozenset({"alpha", "beta"}), None)
-    assert "all" in call_denial(scoped, "get_answer", {"repo": "all"})
+    # The default authorizer holds a repository-scoped principal to the same rule.
+    auth.set_authorizer(None)
+    covers = Principal("token:s", "token", frozenset({"alpha", "beta"}), None)
+    assert call_denial(covers, "get_answer", {"repo": "all"}) is None
+    partly = Principal("token:s", "token", frozenset({"alpha"}), None)
+    assert "all" in call_denial(partly, "get_answer", {"repo": "all"})
 
 
 async def test_list_repos_filters_by_repo_id(tmp_path, monkeypatch, plugin_seams) -> None:

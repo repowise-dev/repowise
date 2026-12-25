@@ -54,6 +54,10 @@ ROWS = [
     ("svc/other.go", "streamer", "streamer", "svc.other.streamer", "variable", "go", None),
     ("core/Gate.h", "Gate::Admit", "Admit", "core.Gate.Gate.Admit", "method", "cpp", "Gate"),
     ("core/Gate.cpp", "Gate::Admit", "Admit", "core.Gate.Gate.Admit", "method", "cpp", "Gate"),
+    ("q.py", "make::Queue", "Queue", "q.make.Queue", "class", "python", "make"),
+    ("q.py", "make::Queue::put", "put", "q.make.Queue.put", "method", "python", "make::Queue"),
+    ("pkg/queue.py", "Queue", "Queue", "pkg.queue.Queue", "class", "python", None),
+    ("pkg/queue.py", "Queue::put", "put", "pkg.queue.Queue.put", "method", "python", "Queue"),
 ]
 
 
@@ -98,6 +102,11 @@ async def test_a_definition_leads_its_header_declaration(session, repository) ->
     ids = await _ids(session, repository, "Gate.Admit")
     assert ids[0] == "core/Gate.cpp::Gate::Admit"
     assert set(ids) == {"core/Gate.cpp::Gate::Admit", "core/Gate.h::Gate::Admit"}
+
+
+async def test_a_class_of_a_file_leads_one_that_a_function_defines(session, repository) -> None:
+    assert (await _ids(session, repository, "Queue.put"))[0] == "pkg/queue.py::Queue::put"
+    assert (await _card(session, repository, "Queue"))["docs"]["file_path"] == "pkg/queue.py"
 
 
 def test_rank_key_reads_a_class_qualifier_against_the_qualified_name() -> None:

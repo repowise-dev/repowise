@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode, Page
 from repowise.server.mcp_server._entry_trace import (
     expand_via_entry_trace,
@@ -198,3 +199,22 @@ async def test_a_file_the_caller_excludes_is_not_injected(session, repo_id):
 
     assert flows
     assert _BUILD not in [h["target_path"] for h in hits]
+
+
+@pytest.mark.asyncio
+async def test_a_guessed_step_says_so_in_the_sequence_and_the_flow(session, repo_id):
+    await _seed(session, repo_id)
+    entry, build = f"{_CMD}::serve_command", f"{_BUILD}::build_app"
+    for pair in ((entry, build), (build, f"{_BUILD}::mount_routes")):
+        edge = await session.get(GraphEdge, "->".join(pair))
+        edge.resolution_origin = "receiver_global"
+    await session.flush()
+
+    hits, flows = await expand_via_entry_trace(session, repo_id, _hits(), _Q)
+
+    note = f" ({GUESS_PHRASE})"
+    assert flows == [[entry, f"{_CMD}::load_settings", build + note, f"{_CMD}::start_server"]]
+    assert (
+        f"build_app ({_BUILD}){note} "
+        f"[calls, in order: serve_static, mount_routes{note}, add_middleware]"
+    ) in hits[0]["_call_sequence"]

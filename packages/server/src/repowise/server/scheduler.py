@@ -3,24 +3,48 @@
 Two recurring jobs:
 1. Staleness checker — reports stale wiki pages without regenerating them.
 2. Polling fallback — catches missed webhooks by comparing HEAD commits.
+   Off when ``REPOWISE_EXTERNAL_INDEXER`` is set.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
+from repowise.core.settings.model import parse_flag
 from repowise.core.update_lock import read_update_lock
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 logger = logging.getLogger(__name__)
+
+EXTERNAL_INDEXER_ENV = "REPOWISE_EXTERNAL_INDEXER"
+
+
+def external_indexer() -> bool:
+    """Whether another process keeps the index current, so this server starts no index job.
+
+    The routes read it on every request. The poll reads it once, when the
+    scheduler is set up at server start.
+    """
+    raw = os.environ.get(EXTERNAL_INDEXER_ENV)
+    if raw is None or not raw.strip():
+        return False
+    try:
+        return parse_flag(raw)
+    except ValueError:
+        # Fail closed: a mistyped switch must not bring back a second writer.
+        logger.warning(
+            "%s=%r is not true or false; starting no index jobs", EXTERNAL_INDEXER_ENV, raw
+        )
+        return True
 
 
 def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
@@ -76,6 +100,20 @@ def _inspect_repository(repo_path: str) -> tuple[str | None, str] | None:
     return stored_commit, head_result.stdout.strip()
 
 
+async def _repo_sessions(app_state: Any, primary):
+    """Yield ``(factory, session)`` for every database that can hold repositories.
+
+    A repository in workspace or multi-repo mode has no row in the primary
+    database, so both are scanned; each session closes before the next opens.
+    """
+    from repowise.core.persistence.database import get_session
+    from repowise.server.repo_db import repo_session_factories
+
+    for factory in repo_session_factories(app_state, primary):
+        async with get_session(factory) as session:
+            yield factory, session
+
+
 def setup_scheduler(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -98,11 +136,10 @@ def setup_scheduler(
         from sqlalchemy import func, select
 
         from repowise.core.generation.page_selection import STALE_STATUSES
-        from repowise.core.persistence.database import get_session
         from repowise.core.persistence.models import Page, Repository
 
         try:
-            async with get_session(session_factory) as session:
+            async for _factory, session in _repo_sessions(app_state, session_factory):
                 result = await session.execute(select(Repository))
                 repos = result.scalars().all()
 
@@ -138,17 +175,20 @@ def setup_scheduler(
         from sqlalchemy import select
 
         from repowise.core.persistence import crud
-        from repowise.core.persistence.database import get_session
         from repowise.core.persistence.models import GenerationJob, Repository
 
+        # A repo registered through the API also has a mirror row in the
+        # primary database, read last: poll each checkout once, on its own db.
+        polled: set[str] = set()
         try:
-            async with get_session(session_factory) as session:
+            async for factory, session in _repo_sessions(app_state, session_factory):
                 result = await session.execute(select(Repository))
                 repos = result.scalars().all()
 
                 for repo in repos:
-                    if not repo.local_path:
+                    if not repo.local_path or repo.local_path in polled:
                         continue
+                    polled.add(repo.local_path)
 
                     # Keep each repo sequential, but move its complete
                     # filesystem + Git inspection off the server event loop.
@@ -203,7 +243,7 @@ def setup_scheduler(
                         from repowise.server.job_executor import execute_job
 
                         task = asyncio.create_task(
-                            execute_job(job.id, app_state),
+                            execute_job(job.id, app_state, session_factory_override=factory),
                             name=f"poll-job-{job.id}",
                         )
                         bg_tasks: set = getattr(app_state, "background_tasks", set())
@@ -218,6 +258,10 @@ def setup_scheduler(
         id="staleness_check",
         replace_existing=True,
     )
+
+    if external_indexer():
+        logger.info("polling_fallback_off", extra={"reason": EXTERNAL_INDEXER_ENV})
+        return scheduler
 
     scheduler.add_job(
         polling_fallback,

@@ -41,6 +41,7 @@ __all__ = [
     "REVIEW_LANES",
     "RULE_DRIFTED",
     "RULE_HOLDS",
+    "RULE_NOT_IN_CODE",
     "RULE_UNKNOWN",
     "SPLIT_MARKERS",
     "STORED_CURRENCIES",
@@ -103,6 +104,10 @@ CANDIDATE_REVIEW_STATES: tuple[str, ...] = (
     "needs_split",
     "dismissed",
 )
+
+#: Review states that close a candidate. ``accepted`` is absent: with no
+#: acceptance row behind it, the record is a candidate again.
+CLOSED_REVIEW_STATES: tuple[str, ...] = ("dismissed", "merged", "needs_split")
 
 #: Punctuation that joins independent choices into one claim. A candidate
 #: carrying any of them is flagged for review and never split by machine: a
@@ -270,6 +275,8 @@ NEEDS_REVIEW_STALENESS: float = 0.5
 RULE_HOLDS = "holds"
 RULE_DRIFTED = "drifted"
 RULE_UNKNOWN = "unknown"
+#: A ``drifted`` basis: what the rule names is in no code or test file.
+RULE_NOT_IN_CODE = "not_in_code"
 
 
 def rule_drift_reason(basis: str | None) -> str:
@@ -281,6 +288,9 @@ def rule_drift_reason(basis: str | None) -> str:
         return f"`{what}` no longer exists"
     if kind == "literal_gone":
         return f"`{what}` was removed from the code it names"
+    if kind == RULE_NOT_IN_CODE:
+        names = ", ".join(f"`{name}`" for name in what.split(", "))
+        return f"no code or test file holds {names}"
     return basis or "its rule changed"
 
 #: Currencies that still bind future work. ``needs_review`` deliberately does:

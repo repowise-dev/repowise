@@ -79,8 +79,12 @@ MCP_TOOL_CALL_FIELDS = frozenset(
         "index_mode",
         "provider_kind",
         "grade_reason",
+        "synthesis_failure",
         "empty_result",
         "include",
+        "why_mode",
+        "why_results_bucket",
+        "why_in_force_bucket",
         *(f"{stage}_ms" for stage in interaction.STAGES),
     }
 )
@@ -212,8 +216,11 @@ def _call_facts(tool: str, result: Any) -> dict[str, Any]:
             facts["provider_kind"] = live.provider_kind
         if live.grade_reason:
             facts["grade_reason"] = live.grade_reason
+        if live.synthesis_failure:
+            facts["synthesis_failure"] = live.synthesis_failure
         for stage, ms in live.stage_ms.items():
             facts[f"{stage}_ms"] = ms
+        facts.update(_why_facts(live, result))
     if not isinstance(result, dict):
         return facts
     if result.get("degraded") == "no-llm-provider":
@@ -222,6 +229,36 @@ def _call_facts(tool: str, result: Any) -> dict[str, Any]:
     if rule is not None and not result.get("error"):
         facts["empty_result"] = bool(rule(result))
     return facts
+
+
+#: Where a get_why reply serves decision rows: at the top (a question, or one
+#: path with its background records and withdrawn ones), and on each target card.
+_WHY_TOP_KEYS = ("decisions", "candidates", "history")
+_WHY_ROW_KEYS = ("governing_decisions", "candidate_decisions")
+
+
+def _why_facts(live: interaction.Interaction, result: Any) -> dict[str, str]:
+    """get_why's call shape, decision rows served and decisions in force, each a range.
+
+    Counts only, never which decisions. The dashboard serves counts, not rows,
+    so it reports no row range.
+    """
+    if live.why_mode is None:
+        return {}
+    facts = {"why_mode": live.why_mode}
+    if live.why_in_force is not None:
+        facts["why_in_force_bucket"] = live.why_in_force
+    if live.why_mode != "health" and isinstance(result, dict) and not result.get("error"):
+        rows = _why_rows(result)
+        facts["why_results_bucket"] = "0" if rows == 0 else "1-2" if rows <= 2 else "3+"
+    return facts
+
+
+def _why_rows(result: dict[str, Any]) -> int:
+    cards = result.get("target_context")
+    cards = [c for c in cards.values() if isinstance(c, dict)] if isinstance(cards, dict) else []
+    top = sum(len(v) for k in _WHY_TOP_KEYS if isinstance(v := result.get(k), list))
+    return top + sum(len(card.get(key) or []) for card in cards for key in _WHY_ROW_KEYS)
 
 
 def _results_count_bucket(result: Any) -> str | None:
@@ -361,6 +398,7 @@ def _emit_telemetry(
         _telemetry_properties(tool, result, duration_ms, cold_start=cold_start, include=include),
     )
 
+
 #: ``_meta`` key a tool sets to declare its own counterfactual (see
 #: :func:`declare_replaced`). The wrapper reads it and, on a lean envelope,
 #: removes it, so it never reaches the agent.
@@ -444,9 +482,7 @@ def _observe_baseline(tool: str, result: Any) -> None:
         if isinstance(result, dict) and result.get("error"):
             from repowise.server.mcp_server import _state
 
-            record_mcp_dead_end(
-                _state.served_path(), tool, response_tokens(result)
-            )
+            record_mcp_dead_end(_state.served_path(), tool, response_tokens(result))
         return
 
     delivered = response_tokens(result)

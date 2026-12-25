@@ -1088,7 +1088,9 @@ class StatementSite:
     the site (None at module level, or for a schedule). ``via`` says how the
     name was read: ``literal``, ``constant``, ``wrapper`` (a helper's caller
     passed it), ``data`` (a loop over a constant table), ``model`` (an ORM
-    model), ``lazy`` (a relationship's own load, no function), ``open`` (a
+    model), ``call`` (an ORM call whose table and verb are read, and whose columns
+    and filter are not), ``passed`` (an ORM model a caller hands the function holding the
+    site), ``lazy`` (a relationship's own load, no function), ``open`` (a
     SQLAlchemy query built here whose send the index could not follow), ``sql``
     (literal SQL) or ``schedule``.
     """
@@ -1323,7 +1325,7 @@ def _one_named(matched: list[StatementSite]) -> tuple[str, tuple[StatementSite, 
 
 
 #: Sites whose text an ORM writes: a relationship's load, a query the code builds.
-_ORM_VIA = frozenset({"lazy", "model", "open"})
+_ORM_VIA = frozenset({"lazy", "model", "open", "passed", "call"})
 
 
 def _spells_any(site: StatementSite, tables: tuple[str, ...]) -> bool:
@@ -1402,8 +1404,9 @@ def _one_function(found: Sequence[StatementSite]) -> str | None:
     """The one function every site sits in, or None: a schedule, a site with no
     function, one whose table the index could not read, or a query builder whose
     value went where the index does not follow (``via="open"``: it may be sent
-    from any function) leaves it open."""
-    if not found or any(s.scheduled or s.via == "open" for s in found):
+    from any function) leaves it open, and so does a call that names its table and
+    verb but not its columns or filter (``via="call"``)."""
+    if not found or any(s.scheduled or s.via in ("open", "call") for s in found):
         return None
     named = {s.symbol_id for s in found}
     if len(named) != 1 or any(s.name is None for s in found):

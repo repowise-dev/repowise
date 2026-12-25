@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TypeVar
 
-from ..models import Symbol
-
 # Which symbols own a class scope, and which of them swallow one. A class span
 # contains every method body inside it, so both sets are needed to tell a field
 # from a local.
@@ -38,7 +36,3 @@ def _store_capped(cache: dict[_K, _V], key: _K, value: _V, cap: int) -> None:
     if key not in cache and len(cache) >= cap:
         del cache[next(iter(cache))]
     cache[key] = value
-
-
-def _is_module_level_function(symbol: Symbol) -> bool:
-    return symbol.kind in _FUNCTION_KINDS and not symbol.parent_name

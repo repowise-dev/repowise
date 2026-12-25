@@ -92,20 +92,22 @@ async def get_kg_tour_steps(session: AsyncSession, repo_id: str) -> list[Knowled
 async def upsert_kg_project_meta(
     session: AsyncSession,
     repo_id: str,
-    entry_points: list[str],
-    entry_candidates: list[str] | None = None,
+    entry_points: list[str] | None = None,
+    entry_candidates_json: str | None = None,
 ) -> None:
-    """Replace the project-level curated KG metadata for a repo (one row)."""
-    await session.execute(
-        delete(KnowledgeGraphProjectMeta).where(KnowledgeGraphProjectMeta.repository_id == repo_id)
-    )
-    session.add(
-        KnowledgeGraphProjectMeta(
-            repository_id=repo_id,
-            entry_points_json=json.dumps(entry_points),
-            entry_candidates_json=json.dumps(entry_candidates or []),
-        )
-    )
+    """Write the project-level curated KG metadata for a repo (one row).
+
+    The two columns have different writers, so one left out keeps its value.
+    ``entry_candidates_json`` is :mod:`repowise.core.entries.store`'s text.
+    """
+    meta = await get_kg_project_meta(session, repo_id)
+    if meta is None:
+        meta = KnowledgeGraphProjectMeta(repository_id=repo_id)
+        session.add(meta)
+    if entry_points is not None:
+        meta.entry_points_json = json.dumps(entry_points)
+    if entry_candidates_json is not None:
+        meta.entry_candidates_json = entry_candidates_json
     await session.flush()
 
 

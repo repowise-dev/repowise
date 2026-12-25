@@ -15,7 +15,9 @@ from repowise.core.pipeline.incremental import persist_incremental_index
 from tests.unit._persist_step_recorders import (
     FAILURE,
     GIT_META,
-    REFUSAL,
+    INDEX_FAILURES,
+    INDEX_ORDER,
+    INDEX_ORDER_FAILING,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -27,37 +29,18 @@ from tests.unit._persist_step_recorders import (
 )
 
 HAPPY_ORDER = [
-    "reconcile_full_index_scope",
+    *INDEX_ORDER,
     "tombstone_pages_outside_generation",
-    "restore_stored_complexity",
     "sweep_store_hygiene",
     "sweep_absent_cycle_pages",
     "sweep_absent_symbol_spotlights",
     "sweep_deselected_pages",
     "sweep_deselected_flow_pages",
-    "tombstone_candidates",
-    "mark_tombstone_pages",
-    "rebuild_page_tree",
-    "persist_git_refresh",
-    "persist_incremental_commits",
-    "replace_dead_code_findings",
-    "replace_doc_drift_guarded",
-    "persist_graph_nodes",
-    "persist_partial_health",
-    "persist_incremental_symbols",
-    "persist_incremental_security_findings",
-    "persist_incremental_edges",
     "file_import_edges",
     "backfill_related_pages",
+    "rebuild_page_tree",
     "persist_kg",
-    "refresh_external_systems",
     "purge_proposed_decisions_by_source",
-    "prune_deleted_file_rows",
-    "prune_absent_synthetic_nodes",
-    "_analyzed_commit",
-    "finalize_performance_opportunities",
-    "finalize_refactoring_opportunities",
-    "apply_fix_rollups",
     # After the session closes.
     "refresh_commit_health_after_update",
     "fts.ensure_index",
@@ -183,71 +166,36 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
     }
     fail = frozenset(label for label in HAPPY_ORDER if label not in survivors)
     rec = StepRecorder(monkeypatch, fail=fail)
-    install_shared_steps(rec, prune_ret=(1, [REFUSAL]))
+    install_shared_steps(rec)
 
     degraded, failed_steps = await _persist(repo, rec)
 
     assert rec.order == [
-        "reconcile_full_index_scope",
+        *INDEX_ORDER_FAILING,
         "tombstone_pages_outside_generation",
-        "restore_stored_complexity",
         "sweep_store_hygiene",
-        "tombstone_candidates",
-        "mark_tombstone_pages",
-        "rebuild_page_tree",
-        "persist_git_refresh",
-        "persist_incremental_commits",
-        "replace_dead_code_findings",
-        "replace_doc_drift_guarded",
-        "persist_graph_nodes",
-        "persist_partial_health",
-        "persist_incremental_symbols",
-        "persist_incremental_security_findings",
-        "persist_incremental_edges",
         "file_import_edges",
         "backfill_related_pages",
+        "rebuild_page_tree",
         "persist_kg",
-        "refresh_external_systems",
         "purge_proposed_decisions_by_source",
-        "prune_deleted_file_rows",
-        "prune_absent_synthetic_nodes",
-        "_analyzed_commit",
-        "finalize_performance_opportunities",
-        "apply_fix_rollups",
         "refresh_commit_health_after_update",
         "fts.ensure_index",
         "vectors.delete_many",
     ]
     assert degraded == [
+        *INDEX_FAILURES,
         *(
             f"{step}: {FAILURE}"
             for step in (
-                "Config scope reconciliation",
                 "Generation scope reconciliation",
-                "Stored complexity restore",
                 "Retired page sweep",
-                "Tombstone marking",
-                "Page tree rebuild",
-                "Git persist",
-                "Commit capture",
-                "Dead-code persist",
-                "Doc-drift persist",
-                "Graph nodes persist",
-                "Health persist",
-                "Symbol persist",
-                "Security persist",
-                "Graph edges persist",
                 "Related-pages backfill",
+                "Page tree rebuild",
                 "Knowledge-graph persist",
-                "External systems refresh",
                 "Decision purge",
             )
         ),
-        # A prune refusal is reported verbatim, not as a skipped step.
-        REFUSAL,
-        f"Synthetic graph node prune: {FAILURE}",
-        f"Queue rebuild after prune: {FAILURE}",
-        f"Git rollups: {FAILURE}",
         f"Tombstone full-text removal: {FAILURE}",
         f"Tombstone vector removal: {FAILURE}",
     ]

@@ -16,11 +16,9 @@ from pathlib import Path
 import networkx as nx
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.csharp_reachability import (
-    _scanned_type_names,
-    _simple_type_name,
-)
+from repowise.core.analysis.dead_code.csharp_scans import _is_type_finder, read_scans
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.type_names import bare_type_name
 
 _FILES = {
     "Model/IScheduledTask.cs": "namespace Model;\npublic interface IScheduledTask { void Run(); }\n",
@@ -177,8 +175,8 @@ def test_classes_no_production_scan_reaches_are_still_flagged(tmp_path: Path) ->
 
 def test_generic_arguments_and_namespaces_are_dropped_from_a_base_name() -> None:
     blob = b"var p = host.GetExports<Model.IRemoteMetadataProvider<Episode, EpisodeInfo>>();\n"
-    assert _scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == {"IRemoteMetadataProvider"}
-    assert _simple_type_name("Model.IFoo<A, B>") == "IFoo"
+    assert read_scans(nx.DiGraph(), {"Host.cs": blob}).types == {"IRemoteMetadataProvider"}
+    assert bare_type_name("Model.IFoo<A, B>") == "IFoo"
 
 
 def test_scans_over_framework_types_and_assertions_name_nothing() -> None:
@@ -188,7 +186,7 @@ def test_scans_over_framework_types_and_assertions_name_nothing() -> None:
         b"Assert.That(x, Is.AssignableTo<IPlugin>());\n"
         b"x.Should().BeAssignableTo<IPlugin>();\n"
     )
-    assert _scanned_type_names(nx.DiGraph(), {"Host.cs": blob}) == set()
+    assert read_scans(nx.DiGraph(), {"Host.cs": blob}).types == set()
 
 
 def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
@@ -222,3 +220,540 @@ def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
     assert "SubContextMenuEntry.cs" not in flagged
     assert "CSharpLanguage.cs" not in flagged
     assert "PlainDecorated.cs" in flagged
+
+
+#: A repository's own type finder, the library assembly scans and Razor's
+#: ``@addTagHelper``: shapes from nopCommerce, plus the controls.
+_HOST_FILES = {
+    "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+    "Core/TypeFinder.cs": (
+        "namespace Core;\nusing System;\nusing System.Linq;\n"
+        "public interface ITypeFinder {\n"
+        "    IEnumerable<Type> FindClassesOfType<T>(bool onlyConcrete = true);\n"
+        "    IEnumerable<Type> FindClassesOfType(Type assignTypeFrom, bool onlyConcrete = true);\n"
+        "}\n"
+        "public class AppTypeFinder : ITypeFinder {\n"
+        "    public IEnumerable<Type> FindClassesOfType<T>(bool onlyConcrete = true)\n"
+        "        => FindClassesOfType(typeof(T), onlyConcrete);\n"
+        "    public IEnumerable<Type> FindClassesOfType(Type assignTypeFrom, bool onlyConcrete = true)\n"
+        "    {\n"
+        "        foreach (var a in AppDomain.CurrentDomain.GetAssemblies())\n"
+        "            foreach (var t in a.GetTypes())\n"
+        "                if (assignTypeFrom.IsAssignableFrom(t)) yield return t;\n"
+        "    }\n"
+        "    public Type FindPlugin(Assembly a)\n"
+        '        => a.GetTypes().FirstOrDefault(t => typeof(Core.IStartup).IsAssignableFrom(t) && t.Name == "X");\n'
+        "}\n"
+        "public interface IStartup {}\npublic interface IConsumer<T> {}\npublic interface IUnfound {}\n"
+        "public interface INeverScanned {}\n"
+    ),
+    "Core/Engine.cs": (
+        "namespace Core;\npublic class Engine {\n"
+        "    public void Start(ITypeFinder finder, object services) {\n"
+        "        var startups = finder.FindClassesOfType<IStartup>();\n"
+        "        var consumers = finder.FindClassesOfType(typeof(IConsumer<>)).ToList();\n"
+        "        services.AddValidatorsFromAssemblies(assemblies);\n"
+        "        runner.ConfigureRunner(rb => rb.ScanIn(assemblies).For.Migrations());\n"
+        "        services.AddSingleton<IUnfound>(null);\n"
+        "    }\n}\n"
+    ),
+    "Plugins/PluginStartup.cs": "namespace Plugins;\npublic class PluginStartup : Core.IStartup {}\n",
+    "Plugins/OrderConsumer.cs": (
+        "namespace Plugins;\npublic class OrderConsumer : Core.IConsumer<OrderPlaced> {}\n"
+    ),
+    "Plugins/AddressValidator.cs": (
+        "namespace Plugins;\npublic class AddressValidator : AbstractValidator<Address> {}\n"
+    ),
+    "Plugins/AddPriceColumn.cs": "namespace Plugins;\npublic class AddPriceColumn : Migration {}\n",
+    "Plugins/AutoUpgrade.cs": (
+        "namespace Plugins;\npublic class AutoUpgrade : AutoReversingMigration {}\n"
+    ),
+    "Web/PriceTagHelper.cs": "namespace Web;\npublic class PriceTagHelper : TagHelper {}\n",
+    "Web/NopTextArea.cs": "namespace Web;\npublic class NopTextArea : TextAreaTagHelper {}\n",
+    "Web/LabelTagHelper.cs": (
+        'namespace Web;\n[HtmlTargetElement("label")]\n'
+        "public class LabelTagHelper : Microsoft.AspNetCore.Mvc.TagHelpers.LabelTagHelper {}\n"
+    ),
+    # A validator through the repository's own base, in a project that the
+    # registering one does not reference: a host loads plugin assemblies.
+    "Core/BaseValidator.cs": (
+        "namespace Core;\npublic abstract class BaseValidator<T> : AbstractValidator<T> {}\n"
+    ),
+    "Extra/Extra.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+    "Extra/CityValidator.cs": (
+        "namespace Extra;\npublic class CityValidator : Core.BaseValidator<City> {}\n"
+    ),
+    # A question about one type in hand, not a scan.
+    "Core/MappingRules.cs": (
+        "namespace Core;\npublic abstract class BaseModel {}\npublic class MappingRules {\n"
+        "    public bool Skip(object map) => typeof(BaseModel).IsAssignableFrom(map.DestinationType)\n"
+        "        || map.SourceType.IsSubclassOf(typeof(BaseModel));\n"
+        "}\n"
+    ),
+    "Unused/OldModel.cs": "namespace Unused;\npublic class OldModel : Core.BaseModel {}\n",
+    "Views/_ViewImports.cshtml": (
+        "@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n@addTagHelper *, App\n"
+    ),
+    "Views/Home/Index.cshtml": '<script src="~/js/site.js"></script>\n',
+    "wwwroot/js/site.js": "function hello() { return 1; }\n",
+    # Controls: an interface named by a generic call that is not a type
+    # finder, one nothing names, and a library base whose scan is absent.
+    "Unused/UnfoundImpl.cs": "namespace Unused;\npublic class UnfoundImpl : Core.IUnfound {}\n",
+    "Unused/NeverScanned.cs": "namespace Unused;\npublic class NeverScanned : Core.INeverScanned {}\n",
+    "Unused/NotAProfile.cs": "namespace Unused;\npublic class NotAProfile : Profile {}\n",
+}
+
+
+def test_types_a_repo_type_finder_library_scan_or_razor_loads_are_not_flagged(
+    tmp_path: Path,
+) -> None:
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in _HOST_FILES.items()}))
+    assert flagged.isdisjoint(
+        {
+            "Plugins/PluginStartup.cs",  # FindClassesOfType<IStartup>()
+            "Plugins/OrderConsumer.cs",  # FindClassesOfType(typeof(IConsumer<>))
+            "Plugins/AddressValidator.cs",  # AddValidatorsFromAssemblies
+            "Plugins/AddPriceColumn.cs",  # FluentMigrator ScanIn, through Migration
+            "Plugins/AutoUpgrade.cs",
+            "Web/PriceTagHelper.cs",  # @addTagHelper *, App
+            "Web/NopTextArea.cs",  # through an ASP.NET Core tag helper base
+            "Web/LabelTagHelper.cs",  # through [HtmlTargetElement]
+            "Extra/CityValidator.cs",  # through the repository's own validator base
+            "wwwroot/js/site.js",  # served by a Razor view
+        }
+    ), flagged
+    assert {
+        "Unused/UnfoundImpl.cs",
+        "Unused/NeverScanned.cs",
+        "Unused/OldModel.cs",  # BaseModel is tested, never scanned for
+        "Unused/NotAProfile.cs",  # no AutoMapper registration in this repo
+    } <= flagged, flagged
+
+
+def test_a_type_finder_is_a_method_testing_assembly_types_against_a_type_it_was_handed() -> None:
+    generic = (
+        "public IEnumerable<Type> Find<T>() {\n"
+        "    return asm.GetTypes().Where(t => typeof(T).IsAssignableFrom(t));\n}"
+    )
+    fixed = (
+        "public Type FindPlugin() {\n"
+        "    return asm.GetTypes().First(t => typeof(IPlugin).IsAssignableFrom(t));\n}"
+    )
+    handed = (
+        "public IEnumerable<Type> Sub(Type baseType) {\n"
+        "    return asm.GetExportedTypes().Where(t => t.IsSubclassOf(baseType));\n}"
+    )
+    assert _is_type_finder("Find", generic)
+    assert not _is_type_finder("FindPlugin", fixed)
+    field = (
+        "public IEnumerable<Type> Get() {\n"
+        "    return asm.GetTypes().Where(t => _pluginType.IsAssignableFrom(t));\n}"
+    )
+    assert _is_type_finder("Sub", handed)
+    assert not _is_type_finder("Get", field)
+
+
+def test_a_method_handing_its_type_parameter_to_a_type_finder_is_one(tmp_path: Path) -> None:
+    """The shape ShareX registers uploaders with: ``CacheServices<TKey, TService>()``."""
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        # The licence header: blanking a comment must not move the line spans.
+        "Helpers.cs": (
+            "/*\n" + " licence\n" * 12 + "*/\nnamespace App;\npublic static class Helpers {\n"
+            "    public static int Unrelated<T>() { return 1; }\n"
+            "    public static IEnumerable<T> GetInstances<T>() where T : class {\n"
+            "        Type baseType = typeof(T);\n"
+            "        return baseType.Assembly.GetTypes().Where(t => t.IsSubclassOf(baseType))\n"
+            "            .Select(t => Activator.CreateInstance(t) as T);\n"
+            "    }\n}\n"
+        ),
+        "Factory.cs": (
+            "namespace App;\npublic abstract class Service<TKey> {}\n"
+            "public abstract class ImageService : Service<int> {}\n"
+            "public abstract class Idle {}\n"
+            "public static class Factory {\n"
+            "    public static object Images = Cache<int, ImageService>();\n"
+            "    public static object Other = Helpers.Unrelated<Idle>();\n"
+            "    private static object Cache<TKey, TService>() where TService : Service<TKey> {\n"
+            "        return Helpers.GetInstances<TService>();\n"
+            "    }\n}\n"
+        ),
+        "Imgur.cs": "namespace App;\npublic class Imgur : ImageService {}\n",
+        "Sleeper.cs": "namespace App;\npublic class Sleeper : Idle {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "Imgur.cs" not in flagged
+    assert "Sleeper.cs" in flagged
+
+
+def _scans(source: str, path: str = "Host.cs") -> set[str]:
+    graph = nx.DiGraph()
+    graph.add_node(path)
+    for number, line in enumerate(source.split("\n"), 1):
+        if line.startswith("M "):  # one-line member, marked for the span
+            symbol = f"{path}::{number}"
+            name = line.split("(")[0].split("<")[0].split()[-1]
+            graph.add_node(symbol, kind="method", name=name, start_line=number, end_line=number)
+            graph.add_edge(path, symbol, edge_type="defines")
+    return read_scans(graph, {path: source.encode()}).types
+
+
+def test_a_type_test_is_a_scan_only_over_a_set_of_types() -> None:
+    loop = "foreach (var t in all) if (typeof(IPlugin).IsAssignableFrom(t)) {}"
+    assert _scans(f"M void Load() {{ {loop} }}") == {"IPlugin"}
+    assert _scans("M void Load() { all.Where(t => t.IsSubclassOf(typeof(Base))); }") == {"Base"}
+    assert _scans(
+        "static x = typeof(Base).Assembly.GetTypes().Where(Ok(typeof(Base).IsAssignableFrom(q.T)));"
+    ) == {"Base"}
+    in_hand = "M bool Ok(Type t) => typeof(IPlugin).IsAssignableFrom(t);"
+    assert _scans(in_hand) == set()
+    assert _scans(in_hand + " // GetTypes()") == set()
+    assert (
+        _scans(f"Dictionary<string, Type> cache;\nM void Other() {{ a.GetTypes(); }}\n{in_hand}")
+        == set()
+    )
+
+
+def test_a_loop_comparing_or_handing_a_spelled_type_scans_for_it() -> None:
+    compare = (
+        "M void Add(Assembly a) { a.GetTypes().Where(x => x.GetInterfaces()"
+        ".Any(y => y.GetGenericTypeDefinition() == typeof(IEventHandler<>))); }"
+    )
+    assert _scans(compare) == {"IEventHandler"}
+    handed = (
+        "M void Map() { foreach (var type in Assembly.GetExecutingAssembly().GetTypes())"
+        " { if (type.HasInterface(typeof(ICommandHandler<>))) {} } }"
+    )
+    assert _scans(handed) == {"ICommandHandler"}
+    # One type in hand, or a call on something other than the loop variable.
+    assert _scans("M bool Is(Type t) => t.GetGenericTypeDefinition() == typeof(IFoo<>);") == set()
+    assert (
+        _scans("M void Reg() { foreach (var t in a.GetTypes()) services.Add(typeof(IBar), t); }")
+        == set()
+    )
+    # Plain equality picks one type, not its subclasses.
+    assert _scans("M void F(Assembly a) { a.GetTypes().Where(t => t == typeof(Base)); }") == set()
+    assert (
+        _scans("M void F(Type s) { var all = a.GetTypes(); if (s == typeof(IUnused)) {} }") == set()
+    )
+    over_interfaces = (
+        "M void F(Assembly a) { a.GetTypes().Where(x => x.GetInterfaces()"
+        ".Any(y => y == typeof(IPublisher))); }"
+    )
+    assert _scans(over_interfaces) == {"IPublisher"}
+    assert _scans(
+        "M void F(Assembly a) { a.GetTypes().Where(x => x.BaseType == typeof(Entity)); }"
+    ) == {"Entity"}
+
+
+def test_an_instance_created_from_a_computed_type_scans_for_its_contract() -> None:
+    assert _scans("M void L(Type t) { var p = (IPlugin)Activator.CreateInstance(t); }") == {
+        "IPlugin"
+    }
+    assert _scans("M void L(Type t) { var p = Activator.CreateInstance(t, a) as IJob; }") == {
+        "IJob"
+    }
+    # Another instance of a type already created scans for nothing.
+    copied = "(ICompression)Activator.CreateInstance(m_interfaces[ext].GetType(), stream, mode)"
+    assert _scans(f"M ICompression L(string ext) {{ return {copied}; }}") == set()
+    assert (
+        _scans("M void L(object o) { var p = Activator.CreateInstance(o.GetType()) as IJob; }")
+        == set()
+    )
+    # A named class is a use of its name, and a cast to object loads nothing.
+    assert _scans("M void L() { var p = (IPlugin)Activator.CreateInstance(typeof(Pdf)); }") == set()
+    assert _scans("M void L(Type t) { var p = (object)Activator.CreateInstance(t); }") == set()
+    # A type built from one the code spells out is that type, not a scan.
+    built = "var t = typeof(Converter<,>).MakeGenericType(a, b); "
+    assert (
+        _scans(f"M void L() {{ {built}var p = (JsonConverter)Activator.CreateInstance(t)!; }}")
+        == set()
+    )
+    assert (
+        _scans(f"M void L() {{ {built}var p = Activator.CreateInstance(t) as JsonConverter; }}")
+        == set()
+    )
+
+
+def test_the_types_a_finder_call_hands_over() -> None:
+    find = "M Type[] Find(Assembly a, Type want) => a.GetTypes().Where(t => want.IsAssignableFrom(t));\n"
+    assert _scans(find + "Find(typeof(Host).Assembly, typeof(IPlugin)).ToArray();") == {"IPlugin"}
+    assert _scans("x = GetExports<IFoo<A<B>, IIdle>>();") == {"IFoo"}
+    assert _scans('Log("GetExports<IFoo>()"); // GetExports<IFoo>()') == set()
+    assert _scans("Assert.That(x, Is.Not.AssignableTo<IFoo>());") == set()
+    assert _scans("x = GetExports<IFoo>();", "docs/examples/Scan.cs") == set()
+
+
+def test_declaring_a_method_named_like_a_registration_registers_nothing() -> None:
+    assert _scans("public static void AddMaps(this X x) {}") == set()
+    assert "Profile" in _scans("cfg.AddMaps(assembly);")
+
+
+def test_a_razor_directive_loads_tag_helpers_unless_commented_or_for_the_framework() -> None:
+    def scans(view: str) -> set[str]:
+        return read_scans(nx.DiGraph(), {"_ViewImports.cshtml": view.encode()}).types
+
+    assert scans("@addTagHelper *, App\n") == {"ITagHelper"}
+    assert scans("@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers\n") == set()
+    assert scans("@*\n@addTagHelper *, App\n*@") == set()
+
+
+def test_a_script_tag_in_a_razor_comment_serves_nothing(tmp_path: Path) -> None:
+    files = {
+        "Views/Home.cshtml": '@* <script src="~/js/old.js"></script> *@\n<script src="~/js/site.js"></script>\n',
+        "wwwroot/js/old.js": "function old() { return 1; }\n",
+        "wwwroot/js/site.js": "function site() { return 1; }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "wwwroot/js/old.js" in flagged
+    assert "wwwroot/js/site.js" not in flagged
+
+
+def test_types_handed_to_a_finder_by_variable_or_registered_by_name_ending(tmp_path: Path) -> None:
+    """Autofac module shapes: a loop over open generic types, and a name filter."""
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Module.cs": (
+            "namespace App;\npublic interface ICommandHandler<T> {}\npublic interface IIdle {}\n"
+            "public interface IOrders {}\npublic class Module {\n"
+            "    protected void Load(ContainerBuilder builder) {\n"
+            "        var open = new[] { typeof(ICommandHandler<>), typeof(IValidator<>) };\n"
+            "        foreach (var type in open)\n"
+            "            builder.RegisterAssemblyTypes(asm).AsClosedTypesOf(type);\n"
+            '        builder.RegisterAssemblyTypes(asm).Where(t => t.Name.EndsWith("Repository"));\n'
+            "    }\n"
+            "    public object[] Other() => new[] { typeof(IIdle) };\n"
+            '    public bool IsStore(object t) => t.Name.EndsWith("Store");\n}\n'
+        ),
+        "PayHandler.cs": "namespace App;\ninternal class PayOrder : ICommandHandler<int> {}\n",
+        "CityRules.cs": "namespace App;\ninternal class CityRules : AbstractValidator<City> {}\n",
+        "OrderRepository.cs": "namespace App;\npublic class OrderRepository : IOrders {}\n",
+        "OrderStore.cs": "namespace App;\npublic class OrderStore : IOrders {}\n",
+        "Sleeper.cs": "namespace App;\npublic class Sleeper : IIdle {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Module.cs", "OrderStore.cs", "Sleeper.cs"}
+
+
+def test_a_view_names_a_component_without_its_ending_or_as_a_tag(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+        "Views/Home.cshtml": '@await Component.InvokeAsync("CategoryMenu")\n<vc:cart-badge />\n',
+        "bundleconfig.json": '[{"outputFileName": "a.min.js", "inputFiles": ["wwwroot/js/a.js"]}]\n',
+        "wwwroot/js/a.js": "function a() { return 1; }\n",
+    }
+    for name in ("CategoryMenu", "CartBadge", "Forgotten"):
+        files[f"Components/{name}ViewComponent.cs"] = (
+            f"namespace App;\npublic class {name}ViewComponent : ViewComponent {{}}\n"
+        )
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Components/ForgottenViewComponent.cs"}
+
+
+def test_xaml_names_a_markup_extension_without_its_ending(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Page.xaml": (
+            '<Page xmlns:wpf="clr-namespace:App.Wpf">\n'
+            '  <TextBlock Text="{wpf:Text Key=Title}" />\n</Page>\n'
+        ),
+    }
+    for name in ("Text", "Unused"):
+        files[f"Wpf/{name}Extension.cs"] = (
+            f"namespace App.Wpf;\npublic class {name}Extension : MarkupExtension {{}}\n"
+        )
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Wpf/UnusedExtension.cs"}
+
+
+def test_abp_module_registers_its_conventional_classes(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "AppModule.cs": (
+            "namespace App;\n[DependsOn(typeof(AbpDddDomainModule))]\n"
+            "public class AppModule : AbpModule {}\n"
+        ),
+        "IPaymentMethod.cs": "namespace App;\npublic interface IPaymentMethod : ITransientDependency {}\n",
+        "Paypal.cs": "namespace App;\npublic class Paypal : IPaymentMethod {}\n",
+        "OrderHandler.cs": (
+            "namespace App;\npublic class OrderHandler : IDistributedEventHandler<OrderEto> {}\n"
+        ),
+        "UserService.cs": (
+            "namespace App;\n[ExposeServices(typeof(IdentityUserAppService))]\n"
+            "public class UserService : IdentityUserAppService {}\n"
+        ),
+        "IBasketRepository.cs": "namespace App;\npublic interface IBasketRepository : IRepository {}\n",
+        "BasketRepository.cs": "namespace App;\npublic class BasketRepository : IBasketRepository {}\n",
+        "Leftover.cs": "namespace App;\npublic class Leftover {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    # A module itself is used only when another module or the host names it.
+    assert flagged == {"Leftover.cs", "AppModule.cs"}
+
+
+def test_a_depends_on_outside_an_abp_module_registers_nothing(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Step.cs": "namespace App;\n[DependsOn(typeof(Build))]\npublic class Step : Task {}\n",
+        "Service.cs": "namespace App;\npublic class Service : ITransientDependency {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "Service.cs" in flagged
+
+
+def test_abp_markers_register_nothing_without_a_module(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Service.cs": "namespace App;\npublic class Service : ITransientDependency {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Service.cs"}
+
+
+def test_comments_name_nothing_in_views_and_xaml(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Views/Home.cshtml": "@* <vc:old-menu /> *@\n<p>hi</p>\n",
+        "Page.xaml": '<Page><!-- {local:Gone} --><TextBlock Text="{Text Key=Title}" /></Page>\n',
+        "OldMenuViewComponent.cs": "namespace App;\npublic class OldMenuViewComponent {}\n",
+        "GoneExtension.cs": "namespace App;\npublic class GoneExtension {}\n",
+        "TextExtension.cs": "namespace App;\npublic class TextExtension {}\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"OldMenuViewComponent.cs", "GoneExtension.cs"}
+
+
+def test_a_suffix_filter_in_a_comment_registers_nothing() -> None:
+    graph = nx.DiGraph()
+    source = 'class R { void M(Assembly a) { a.GetTypes(); // t.Name.EndsWith("Repository")\n } }'
+    graph.add_node("R.cs")
+    assert read_scans(graph, {"R.cs": source.encode()}).suffixes == ()
+
+
+def test_an_abp_dependency_in_either_attribute_spelling_registers() -> None:
+    from repowise.core.ingestion.framework_edges.dotnet_discovery import registered_bases
+
+    for spelling in ("DependsOn", "DependsOnAttribute"):
+        text = f"[{spelling}(typeof(CoreModule))]\npublic class AppModule : AbpModule {{}}\n"
+        assert "ITransientDependency" in registered_bases(text)
+
+
+def test_equality_and_declarations_scan_nothing() -> None:
+    from repowise.core.ingestion.framework_edges.dotnet_discovery import registered_bases
+
+    assert (
+        _scans("M void F(Assembly a) { a.GetTypes().Where(t => t.Equals(typeof(Base))); }") == set()
+    )
+    assert registered_bases("public void  AddMaps() { }\n") == frozenset()
+    assert "Profile" in registered_bases("cfg =>  cfg.AddMaps(asm);\n")
+
+
+def test_code_names_a_component_only_by_a_string(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+        "Use.cs": (
+            'namespace App;\npublic class Use { int Menu = 1; string id = "carouselWidget"; }\n'
+        ),
+        "MenuViewComponent.cs": "namespace App;\npublic class MenuViewComponent {}\n",
+        "CarouselWidgetViewComponent.cs": (
+            "namespace App;\npublic class CarouselWidgetViewComponent {}\n"
+        ),
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    # An identifier is no component name; a string handed to InvokeAsync is.
+    assert "MenuViewComponent.cs" in flagged
+    assert "CarouselWidgetViewComponent.cs" not in flagged
+
+
+def test_a_container_registering_by_interface_reaches_every_implementation(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Startup.cs": (
+            "namespace App;\npublic class Startup {\n"
+            "    public void Add(IContainer c, Assembly[] assemblies) { c.RegisterMany(assemblies, reuse: Reuse.Singleton); }\n}\n"
+        ),
+        "IJoinProxy.cs": "namespace App;\npublic interface IJoinProxy { }\n",
+        "JoinProxy.cs": "namespace App;\npublic class JoinProxy : IJoinProxy { }\n",
+        "Hub.cs": "namespace App;\npublic class Hub { public Hub(IJoinProxy proxy) { } }\n",
+        "Model.cs": "namespace App;\npublic class Model { }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "JoinProxy.cs" not in flagged and "Model.cs" in flagged
+
+
+def test_a_registration_by_interface_reaches_only_implementations_of_a_used_one(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "Module.cs": (
+            "namespace App;\npublic class Module {\n"
+            "    public void Load(ContainerBuilder b, Assembly a) {"
+            " b.RegisterAssemblyTypes(a).AsImplementedInterfaces(); }\n}\n"
+        ),
+        # Declared, implemented twice and extended, but never resolved.
+        "ISpin.cs": "namespace App;\npublic interface ISpin { }\npublic interface ISpinFast : ISpin { }\n",
+        "Spin.cs": "namespace App;\npublic class Spin : ISpin { }\npublic class Spin2 : ISpin { }\n",
+        "IClock.cs": "namespace App;\npublic interface IClock { }\n",
+        "Clock.cs": "namespace App;\npublic class Clock : IClock { }\n",
+        "Timer.cs": "namespace App;\npublic class Timer { public Timer(IClock clock) { } }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert "Spin.cs" in flagged
+    assert "Clock.cs" not in flagged
+
+
+def test_registering_one_type_by_interface_reaches_nothing_else() -> None:
+    graph = nx.DiGraph()
+    graph.add_node("S.cs")
+    source = "class S { void M(IContainer c) { c.RegisterMany<Foo>(); } }"
+    assert not read_scans(graph, {"S.cs": source.encode()}).by_interface
+
+
+def test_only_an_assembly_registration_by_interface_counts() -> None:
+    def by_interface(code: str) -> bool:
+        graph = nx.DiGraph()
+        graph.add_node("S.cs")
+        return read_scans(
+            graph, {"S.cs": f"class S {{ void M() {{ {code} }} }}".encode()}
+        ).by_interface
+
+    assert by_interface("b.RegisterAssemblyTypes(asm).AsImplementedInterfaces();")
+    assert by_interface("s.Scan(x => x.FromAssemblies(a).AddClasses().AsImplementedInterfaces());")
+    assert not by_interface("b.RegisterType<Foo>().AsImplementedInterfaces();")
+
+
+def test_a_lambda_making_a_registration_call_registers() -> None:
+    from repowise.core.ingestion.framework_edges.dotnet_discovery import registered_bases
+
+    assert "Profile" in registered_bases("Action register = () => AddMaps(assembly);\n")
+
+
+def test_a_source_generated_registration_attribute_registers_its_class(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "IClock.cs": "namespace App;\npublic interface IClock { }\n",
+        "Clock.cs": "namespace App;\n[RegisterSingleton<IClock, Clock>]\npublic class Clock : IClock { }\n",
+        "Settings.cs": (
+            "namespace App;\n[RegisterSingleton<App.Settings>(Duplicate = DuplicateStrategy.Append)]\n"
+            "public class Settings { }\n"
+        ),
+        "Page.cs": "namespace App;\n[RegisterTransient]\npublic class Page { }\n",
+        "Plain.cs": "namespace App;\n[Serializable]\npublic class Plain { }\n",
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged.isdisjoint({"Clock.cs", "Settings.cs", "Page.cs"}), flagged
+    assert "Plain.cs" in flagged
+
+
+def test_a_view_names_a_component_class_without_the_ending(tmp_path: Path) -> None:
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web" />\n',
+        "Views/List.cshtml": '<vc:pager view-model="Model" />\n@await Component.InvokeAsync("Footer")\n',
+    }
+    for name in ("Pager", "Footer", "Banner"):
+        files[f"Components/{name}.cs"] = (
+            f"namespace App;\npublic class {name} : ViewComponent {{}}\n"
+        )
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    assert flagged == {"Components/Banner.cs"}

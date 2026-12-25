@@ -167,6 +167,26 @@ def test_change_diff_names_renames_and_deletions_and_its_base(git_repo) -> None:
     assert {"old.py", "gone.py", "mod.py"} <= tracked and "new.py" not in tracked
 
 
+def test_change_diff_names_every_path_from_the_top_whatever_diff_relative_says(git_repo) -> None:
+    from repowise.core.analysis.changed_lines import change_diff
+
+    sub = git_repo / "sub"
+    sub.mkdir()
+    body = "".join(f"line{i} = {i}\n" for i in range(20))
+    (sub / "old.py").write_text(body, encoding="utf-8")
+    _git(git_repo, "add", "-A")
+    _git(git_repo, "commit", "-qm", "more")
+    _git(git_repo, "mv", "sub/old.py", "sub/new.py")
+    (sub / "new.py").write_text("top = 0\n" + body, encoding="utf-8")
+    _git(git_repo, "commit", "-qam", "move")
+    _git(git_repo, "config", "diff.relative", "true")
+
+    diffs, renames, _deleted = change_diff(str(sub), "HEAD~1", "HEAD")
+
+    assert set(diffs) == {"sub/new.py"}
+    assert renames == {"sub/old.py": "sub/new.py"}
+
+
 def test_working_tree_from_a_base_is_everything_a_push_brings(git_repo) -> None:
     # The branch committed line 2 and left line 4 uncommitted; base moved line 3.
     _git(git_repo, "branch", "-M", "main")

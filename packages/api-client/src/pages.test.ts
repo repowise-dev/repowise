@@ -2,13 +2,32 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const apiPost = vi.fn();
 const apiGet = vi.fn();
+const apiPatch = vi.fn();
 vi.mock("./client", () => ({
   apiGet: (...args: unknown[]) => apiGet(...args),
-  apiPatch: vi.fn(),
+  apiPatch: (...args: unknown[]) => apiPatch(...args),
   apiPost: (...args: unknown[]) => apiPost(...args),
 }));
 
-import { listAllPages, listPageTree, regeneratePage } from "./pages";
+import {
+  getPageVersions,
+  listAllPages,
+  listPageTree,
+  regeneratePage,
+  updatePageNotes,
+} from "./pages";
+
+describe("updatePageNotes", () => {
+  it("names the repository, since several can hold the page id", async () => {
+    await updatePageNotes("file_page:src/a.py", "note", "r1");
+    const [path, body] = apiPatch.mock.calls[0]!;
+    const url = new URL(path as string, "http://x");
+    expect(url.pathname).toBe("/api/pages/lookup/notes");
+    expect(url.searchParams.get("page_id")).toBe("file_page:src/a.py");
+    expect(url.searchParams.get("repo_id")).toBe("r1");
+    expect(body).toEqual({ human_notes: "note" });
+  });
+});
 
 describe("listAllPages", () => {
   beforeEach(() => {
@@ -131,5 +150,27 @@ describe("regeneratePage", () => {
       page_id: "file_page:src/main.py",
       repo_id: "repo1",
     });
+  });
+});
+
+describe("getPageVersions", () => {
+  beforeEach(() => {
+    apiGet.mockReset();
+  });
+
+  it("names the repository, which a repository-scoped credential needs", async () => {
+    apiGet.mockResolvedValue([]);
+    await getPageVersions("repo_overview:api", "r1");
+    expect(apiGet).toHaveBeenCalledWith("/api/pages/lookup/versions", {
+      page_id: "repo_overview:api",
+      limit: 50,
+      repo_id: "r1",
+    });
+  });
+
+  it("leaves repo_id out when no repository is known", async () => {
+    apiGet.mockResolvedValue([]);
+    await getPageVersions("repo_overview:api");
+    expect(apiGet.mock.calls[0]![1]).not.toHaveProperty("repo_id");
   });
 });

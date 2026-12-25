@@ -34,11 +34,13 @@ Dimensions:
 from __future__ import annotations
 
 import asyncio
-import math
 import os
 from typing import Any, ClassVar
 
 from repowise.core.providers.embedding.base import (
+    _l2_normalize,
+    _parse_dimensions_env,
+    _validate_dimensions,
     client_for_kind,
     resolve_embed_prefix,
     resolve_embedding_timeout,
@@ -248,29 +250,3 @@ class OpenAIEmbedder:
             return [_l2_normalize(v) for v in raw_vectors]
 
         return await asyncio.to_thread(_embed_sync)
-
-
-def _validate_dimensions(value: int) -> int:
-    """Raise the one message every bad width — explicit or from env — shares."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError("dimensions must be a positive integer")
-    return value
-
-
-def _parse_dimensions_env(raw: str) -> int:
-    """Parse an env var's dimensions value, or raise the same message a bad
-    explicit ``dimensions=`` / ``declared_dimensions=`` does.
-    """
-    try:
-        parsed = int(raw)
-    except ValueError:
-        raise ValueError("dimensions must be a positive integer") from None
-    return _validate_dimensions(parsed)
-
-
-def _l2_normalize(vec: list[float]) -> list[float]:
-    """L2-normalize a vector to unit length (cosine similarity = dot product)."""
-    norm = math.sqrt(sum(x * x for x in vec))
-    if norm == 0.0:
-        norm = 1.0
-    return [x / norm for x in vec]

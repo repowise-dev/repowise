@@ -1,6 +1,6 @@
 """What a user types or calls, as the reader-facing pages list it.
 
-The commands, tools and public names come from :mod:`..flow_entries`, the one
+The commands, tools and public names come from :mod:`repowise.core.entries`, the one
 detector the walkthrough pages are selected from as well, so the front page,
 Getting Started and the walkthroughs name the same operations. This module
 adds what a reader needs on top: each entry's first docstring line and the
@@ -17,21 +17,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..flow_entries import (
-    API,
-    CLI,
-    TOOL,
-    DocSection,
-    Entry,
-    LineReader,
-    declared_entries,
-    doc_mentions,
-    entry_cite,
-    file_paths,
-    program_name,
-    python_scripts,
-    text_commands,
-)
+from repowise.core.entries.declared import declared_entries, entry_cite, text_commands
+from repowise.core.entries.model import API, CLI, TOOL, Entry
+from repowise.core.entries.programs import program_name, python_scripts
+from repowise.core.entries.source import LineReader, file_paths
+
+from ..flow_entries import DocSection, doc_mentions
 
 _MAX_COMMANDS = 20
 _MAX_TOOLS = 15
@@ -67,7 +58,9 @@ class Journey:
 
 
 def _first_doc_line(graph: Any, node: str) -> str:
-    doc = (graph.nodes.get(node, {}) if node in graph else {}).get("docstring") or ""
+    attrs = graph.nodes.get(node, {}) if node in graph else {}
+    # A file's docstring describes the file, not each command declared in it.
+    doc = "" if attrs.get("node_type") == "file" else attrs.get("docstring") or ""
     return doc.strip().splitlines()[0].strip() if doc.strip() else ""
 
 
@@ -77,10 +70,10 @@ def _ranked(
     """Unique by public name, the ones the documentation shows in use most first."""
     unique: dict[str, Entry] = {}
     for entry in entries:
-        unique.setdefault(entry.public, entry)
-    counts = {e.public: doc_mentions(e, sections) for e in unique.values()}
-    ranked = sorted(unique.values(), key=lambda e: (-counts[e.public], e.node))
-    return [Surface(e.public, _first_doc_line(graph, e.node), entry_cite(graph, e)) for e in ranked[:limit]]
+        unique.setdefault(entry.name, entry)
+    counts = {e.name: doc_mentions(e, sections) for e in unique.values()}
+    ranked = sorted(unique.values(), key=lambda e: (-counts[e.name], e.node))
+    return [Surface(e.name, _first_doc_line(graph, e.node), entry_cite(graph, e)) for e in ranked[:limit]]
 
 
 def surfaces(
@@ -88,7 +81,7 @@ def surfaces(
 ) -> Surfaces:
     """The programs, commands, tools and public names of the repository."""
     program = program_name(repo_root, graph)
-    entries = declared_entries(graph, read, program, python_scripts(repo_root), repo_root=repo_root)
+    entries = declared_entries(graph, read, program, python_scripts(repo_root))
     files = file_paths(graph)
     commands = [e for e in entries if e.kind == CLI] + text_commands(files, read, program)
     api = [e for e in entries if e.kind == API and doc_mentions(e, sections)]

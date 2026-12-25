@@ -16,7 +16,7 @@ from repowise.core.analysis.change_risk import (
 from repowise.core.analysis.change_risk.features import revspec_head
 from repowise.core.analysis.change_risk.service import scored_revspec
 from repowise.core.registry import mcp_tool_registry as mcp
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _argument_shapes, _state
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_change_risk as _pkg
@@ -42,6 +42,7 @@ from .branches import (
     _scan_answer,
     _start_overlap_scan,
 )
+from .callers import attach_callers
 from .changed import _changed_in_scope, _push_change
 from .cross_repo import _cross_repo_block
 from .git_failure import REVSPEC_FORMS, diagnose
@@ -421,7 +422,7 @@ async def get_change_risk(
         revspec: commit or ``base..head``. Omit for uncommitted work, or
             ``HEAD`` when the tree is clean.
         per_commit: with a range, one compact row per commit (up to 30).
-        include: ``"findings"`` (with changed symbols), ``"diagnostics"``,
+        include: ``"findings"`` (with changed symbols, their callers), ``"diagnostics"``,
             ``"scales"``, ``"tests"`` (why each runs).
         finding_id: expand one ``health_delta`` finding.
         extensions: file suffixes to count, e.g. ``[".py"]``.
@@ -432,6 +433,8 @@ async def get_change_risk(
     """
     if repo == "all":
         return _unsupported_repo_all("get_change_risk")
+    if (unknown := _argument_shapes.unknown_arguments_reply("get_change_risk")) is not None:
+        return unknown
     ctx = await _pkg._resolve_repo_context(repo)
     if not _state.git_available():
         from repowise.server.mcp_server._savings.interaction import error_reply
@@ -539,6 +542,13 @@ async def get_change_risk(
         subject,
         expand="findings" in include_set,
         diagnostics="diagnostics" in include_set,
+    )
+    await attach_callers(
+        ctx,
+        payload["health_delta"],
+        delta.changed_symbols,
+        subject,
+        working_tree=result.working_tree,
     )
     if in_repo_task is not None:
         with _timed(timings, "in_repo_contracts"):

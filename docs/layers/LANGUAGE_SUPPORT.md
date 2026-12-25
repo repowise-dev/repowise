@@ -1,12 +1,17 @@
 # Language Support
 
-Use this page to see what Repowise gives you for each language in your
-repository. **31 languages parsed to a full AST, 45 on the five-rung support ladder, and
-framework-aware edges where an ecosystem handler exists.** Every language lands
-on one rung, and the rung tells you which parts of the pipeline produce real
-output for it. Files in any other language still appear in the wiki and are
-tracked through git history. No LLM key is needed for any of this: parsing,
-resolution and health markers are all static.
+See what Repowise gives you for each language in your repository. There is
+nothing to choose: Repowise detects the languages by itself.
+
+```bash
+repowise init
+```
+
+**31 languages parsed to a full AST, 45 on the five-rung support ladder, and
+framework-aware edges where an ecosystem handler exists.** The rung tells you
+which parts of Repowise produce real output for a language. Files in any other
+language still appear in the wiki and are tracked through git history. None of
+this needs an LLM key.
 
 <p>
   <strong>Full tier &nbsp;</strong>
@@ -64,7 +69,7 @@ listed per language and framework in
 | Heritage (extends / implements) | ✅ | ✅ | no | no | no |
 | Named bindings | ✅ | ✅ | no | no | no |
 | Code-health markers | ✅ | partial, see [coverage](#code-health-coverage) | Razor | no | no |
-| Dead code detection | ✅ | ✅* | ✅ | ✅ | ✅ |
+| Dead code detection | ✅ | ✅ (COBOL not judged*) | ✅ | ✅ | ✅ |
 | Semantic search and wiki pages | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Every Full and Good language has a dedicated import resolver except
@@ -75,26 +80,22 @@ that compile each unit, and its form files (`.dfm`, `.fmx`, `.lfm`) bind the
 event handlers they name. Scala, Elixir and F# have dedicated import resolvers
 with known gaps. See [Accuracy and limits](#accuracy-and-limits).
 
-\* COBOL files and programs get no dead-code claims, because schedulers, region
-definitions outside the repo and dynamic program calls are entry paths the
-repository graph cannot observe. The one COBOL claim is a paragraph that
-nothing names and nothing falls through into, at low confidence and never
-deletion-ready. Apex dead-code findings are review-only, since the platform
-also reaches classes by name.
+\* COBOL is not judged for dead code: its files and programs get no claims,
+because schedulers, region definitions outside the repo and dynamic program
+calls are entry paths the repository graph cannot observe. Every dead-code
+surface names its production files as not judged rather than counting zero
+findings. The one COBOL claim is a paragraph that nothing names and nothing
+falls through into, at low confidence and never deletion-ready. Apex dead-code
+findings are review-only, since the platform also reaches classes by name.
+Apex methods are judged too: a method is reported when no live Apex file,
+markup, flow, metadata record or project config names it.
 
-The COBOL and Apex grammars download on first use. Offline, set
-`REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
-<dir>` stages that cache on a machine with network access, and you copy `<dir>`
-to the offline machine. `repowise doctor` reports whether each grammar is
-cached.
+Grammars install with repowise, so nothing downloads at runtime on most Linux,
+macOS and Windows machines. On a platform with no `repowise-grammars` wheel, see
+[Grammars offline](../reference/CONFIG.md#grammars-offline).
 
-COBOL support reads fixed and free source formats, copybooks (including DB2
-DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
-job steps, BMS mapsets and CICS CSD definitions as entry points. Health measures
-each paragraph and section as a function, and the advisory
-`cobol_unstructured_flow` marker lists paragraphs with `ALTER` or non-structured
-`GO TO`. Details:
-[architecture/language-support.md](../architecture/language-support.md#cobol).
+COBOL support covers copybooks, CICS, JCL and more:
+[COBOL](../architecture/language-support.md#cobol).
 
 ## Extensions and imports
 
@@ -104,6 +105,10 @@ build files: tsconfig and Vite path aliases and workspaces, Maven and Gradle rea
 `go.mod`, `Cargo.toml`, `compile_commands.json`, `.csproj` / `.sln`, PSR-4,
 `pubspec.yaml`, `project.godot` and so on. The table per language is in
 [architecture/language-support.md](../architecture/language-support.md#extensions-and-import-resolution).
+
+Repowise also records the runtime and framework versions your build files
+declare, such as the Java level, Spring Boot version and .NET target
+([declared versions](../architecture/build-units.md#declared-versions)).
 
 `.svelte`, `.vue`, `.astro` and Razor files are projected into TypeScript or
 C# at the same byte offsets, so they get that language's queries and health
@@ -123,14 +128,14 @@ reported as unreachable.
 | Python | Django, FastAPI, Flask, Celery, pytest fixtures |
 | Ruby | Rails (Zeitwerk constant references, routes to controllers with `namespace`, `scope module:` and nested resources, `config/` and initializers, ActionCable, helpers, cron-scheduled jobs, Pundit policies, ActionMailbox routing, `prepend_mod_with` overlays), RSpec mirror edges |
 | Java / Kotlin | Spring, Jakarta / JPA, Quarkus, Micronaut, Android manifest |
-| C# | ASP.NET (attribute and minimal API), EF Core, gRPC-dotnet, host-builder extensions, CommunityToolkit MVVM |
+| C# | ASP.NET (attribute and minimal API), EF Core, gRPC-dotnet, host-builder extensions, CommunityToolkit MVVM, Unity (scenes, prefabs and assets to the scripts they use, editor attributes) |
 | Go | net/http, gin, echo, chi, fiber, gorilla/mux, gRPC server registration |
 | Rust | Axum, Actix |
 | JS / TS / Svelte | Next.js App Router, Hono / Fastify / Koa / Elysia, Remix / SvelteKit / Astro, React Router framework mode, tRPC, Express / NestJS, Angular |
 | C++ | GoogleTest, Catch2, Boost.Test, doctest, Google Benchmark, libFuzzer |
 | PHP | Laravel, TYPO3 |
 | Dart | Flutter route tables, `runApp()` and widget trees |
-| GDScript | Godot scenes, autoloads, signal connections, `class_name` |
+| GDScript | Godot scenes, autoloads, signal connections, `class_name`, scripts attached to scenes |
 | Apex (Salesforce) | Lightning Web Components, Aura, Visualforce, flows, Lightning pages and quick actions as entry points, object and field metadata, Apex REST resources |
 
 Two bridges cross languages. A C# P/Invoke method (`[DllImport]`,
@@ -139,6 +144,19 @@ or Kotlin `external` method binds to its JNI `Java_*` export, so a native
 function a managed caller reaches has callers and is not reported as dead.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
+
+## Calls nothing decided
+
+When a call may run your code but the resolver cannot say which function, it is
+kept with its reason instead of dropped
+([open calls](../architecture/language-support.md#open-calls)).
+
+## References into packages
+
+Calls and references from your code into packages and the standard library are
+recorded for Python, JavaScript, TypeScript, Java and C#. They sit beside the
+graph and never change its metrics. What is recorded per language:
+[references into packages](../architecture/language-support.md#references-into-packages).
 
 ## Beyond code files
 
@@ -267,90 +285,44 @@ and method, are in [BENCHMARKS.md](../BENCHMARKS.md#accuracy-by-language).
 
 ### Every call edge says how it was resolved
 
-Every `calls` edge repowise emits carries a **resolution origin** from a closed
-vocabulary, and every origin has exactly one confidence:
+Every call edge says how it was found and how far to trust it. You can filter by
+confidence:
 
-| Origin | Confidence | What it means |
-|--------|:---:|---|
-| `same_file` | 0.95 | Defined in the calling file. A certainty |
-| `self_scope` | 0.95 | `self` / `this`, or `cls` in a Python classmethod, a method on the caller's own class |
-| `enclosing_class` | 0.95 | A bare call bound to the caller's own class |
-| `receiver_same_file` | 0.93 | The receiver names a class in the calling file |
-| `receiver_typed_same_file` | 0.93 | The receiver's declared type is a class in this file |
-| `receiver_field_same_file` | 0.93 | The receiver is a field whose type is a class in this file |
-| `receiver_framework_same_file` | 0.93 | A framework decorator retyped the receiver to a class in this file |
-| `scoped_name` | 0.93 | C/C++ `Qualifier::name()`: the call names its class directly, and that class declares the method |
-| `receiver_extension_same_file` | 0.93 | An extension method in this file extends the receiver's type |
-| `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
-| `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
-| `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
-| `import_scoped` | 0.90 | The name was imported from the file that defines it |
-| `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
-| `receiver_typed_same_package` | 0.90 | The receiver's declared type is a class in the same package |
-| `receiver_field_same_package` | 0.90 | The receiver is a field whose type is a class in the same package |
-| `receiver_framework_same_package` | 0.90 | A framework decorator retyped the receiver to a class in the same package |
-| `return_type_same_package` | 0.90 | The inner call's declared return type is a class in the same package |
-| `self_inherited` | 0.90 | `self` / `this`, Python `cls` or `super()` names a method declared by exactly one ancestor, or in Python the first class in the MRO that declares it (a def under `if TYPE_CHECKING:` passed over) |
-| `enclosing_inherited` | 0.90 | A bare call names a method declared by exactly one ancestor |
-| `package_alias` | 0.88 | Go `pkg.Func`: the call is qualified by a package the repo declares, resolved across the whole package |
-| `module_alias` | 0.88 | The receiver is an imported module, or a Rust module path (`crate::index::open_ro()`, `super::f()`, a `mod` the file declares) walked down the module tree, with no `use` needed |
-| `crate_root` | 0.88 | The reference is scoped to its Rust crate |
-| `receiver_import` | 0.88 | The receiver's class was found in an imported file |
-| `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file; or a Python local holds the module object a call returned |
-| `receiver_field_import` | 0.88 | The receiver is a field whose type was found in an imported file |
-| `receiver_framework_import` | 0.88 | A framework decorator retyped the receiver to a class in an imported file |
-| `receiver_extension_import` | 0.88 | An imported file extends the receiver's type with this method |
-| `receiver_chain_import` | 0.88 | A chained field receiver resolves through an imported type at its weakest hop |
-| `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file; or a Python inner call returns an imported module object |
-| `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
-| `same_target` | 0.85 | C/C++: the target is a sibling translation unit in the same build target |
-| `receiver_global` | 0.75 | The `(class, method)` pair exists *somewhere* in the repo |
-| `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
-| `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
-| `receiver_framework_global` | 0.75 | The framework type and method pair exists somewhere in the repo |
-| `receiver_extension_global` | 0.75 | One extension method in the repo extends this type with this name |
-| `return_type_global` | 0.75 | The returned type and method pair exists somewhere in the repo |
-| `global_unique` | 0.50 | The name is unique repo-wide. **A guess, and labelled as one** |
-| `import_elsewhere` | 0.50 | Python: the name is imported only inside another function of the file, and that one import is read here. **A guess** |
+| Confidence | How the call was resolved |
+|:---:|---|
+| 0.93 to 1.0 | In the calling file or class, or by the types of the values involved. Treat as fact |
+| 0.85 to 0.90 | Through an import, a package, an inherited method or a build target. Safe to act on |
+| 0.75 | A class and method name match somewhere in the repository. Verify first |
+| 0.50 | The name is unique in the repository. **A guess, and labelled as one** |
 
-That is the complete vocabulary of 40. You can filter a graph by confidence, and
-both the MCP tools and the web UI surface which origin produced an edge, so an
-agent reading an execution flow can tell a fact from an inference. How an
-agent should read each confidence band, receiver typing, execution-flow
-terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
+The MCP tools and the web UI show which strategy produced an edge, so an agent
+can tell a fact from an inference. All of them are listed in
+[resolution origins](../architecture/language-support.md#resolution-origins), and
+[GRAPH.md](GRAPH.md#reading-the-results) shows how to read them.
 
 ### Known gaps
 
-- Template dialects (Django/Jinja, Go templates, ERB, Handlebars, Blade,
-  Thymeleaf) parse as HTML and yield nothing.
-- Svelte and Vue binding forms (`{#each}`, `v-for`) are not resolved, and the
-  unused-export pass is off for both.
-- Razor has no import edges.
-- Scala import resolution is partial, and the F# import resolver has known
-  gaps.
-- Elixir reads module references from `alias`, `import`, `require` and `use`
-  only. Phoenix routes, endpoint `plug`s, supervisor children, Oban workers, mix
-  tasks and bare module values give no edge or entry point.
-- PHP `include` / `require` resolves only an unparenthesized literal path.
-  `require_once(...)` and computed paths (`__DIR__ . '/x.php'`) give no edge, so
-  a legacy include-based app has fewer edges than a PSR-4 one.
-- Dead code caps an unreachable file at `0.50`, whatever its git age, in
-  every language without full import support (Scala, Elixir, F#, Perl, Tcl,
-  Objective-C, Apex, Luau, Razor, and the Lightweight and Structural rungs) and
-  in PHP, Ruby and Swift, where computed includes, autoloaded constants and
-  same-module types reach a file with no edge. See
-  [DEAD_CODE.md](DEAD_CODE.md#confidence).
-- COBOL dynamic `CALL` targets produce no edges.
-- Perl method calls are typed only from `$self`-style invocants, package names
-  and constructor assignments, `use Foo;` is read as importing all of Foo's
-  subs, and a `:isa(Parent)` attribute is not read as inheritance.
-- Tcl resolves commands through `namespace eval` and qualified names, and
-  follows literal `source` paths and `package require`. `namespace import` and
-  commands built at run time give no edge. A `.test` file counts as Tcl only
-  when it loads tcltest.
-- C has no performance risk support.
-- Salesforce references are followed when the name is literal: runtime-built
-  names and objects with no metadata file in the repository get no edge.
+- **Templates** (Django/Jinja, Go templates, ERB, Handlebars, Blade, Thymeleaf):
+  no import edges. Dead code still counts a name one of them writes as a
+  possible use ([DEAD_CODE.md](DEAD_CODE.md#safe_to_delete)).
+- **Svelte, Vue:** `{#each}` and `v-for` are not resolved, and unused exports are
+  not reported.
+- **Razor:** no import edges.
+- **Scala, F#:** import resolution is partial.
+- **Elixir:** module references come from `alias`, `import`, `require` and `use`
+  only, so Phoenix, OTP and Oban wiring gives no edge.
+- **PHP:** `include` and `require` resolve only an unparenthesized literal path,
+  so a legacy include-based app has fewer edges than a PSR-4 one.
+- **COBOL:** dynamic `CALL` targets produce no edges.
+- **Perl:** method calls are typed only from `$self`, package names and
+  constructor assignments.
+- **Tcl:** `namespace import` and commands built at run time give no edge.
+- **C:** no performance risk support.
+- **Salesforce:** references are followed when the name is literal.
+
+In a language with partial import support, and in PHP, Ruby and Swift, dead code
+never gives an unreachable file more than `0.50`
+([confidence](DEAD_CODE.md#confidence)).
 
 The full list per language, with the mechanics behind each gap, is in
 [architecture/language-support.md](../architecture/language-support.md#known-gaps-per-language).

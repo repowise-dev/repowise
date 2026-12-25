@@ -249,7 +249,7 @@ def _below_imported(imports: tuple[ImportSite, ...], dependency: Dependency) -> 
 #: roots, the package linker or the shown policy
 #: (:func:`~.advisory_tiers.shown`) changes an outcome, so a consumer that
 #: stores tiers knows to recompute them.
-ADVISORY_TIERS_VERSION = 1
+ADVISORY_TIERS_VERSION = 2
 
 
 def tier_advisory(

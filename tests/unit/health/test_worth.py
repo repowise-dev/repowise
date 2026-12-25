@@ -43,6 +43,29 @@ def test_health_module_imports_cleanly_in_fresh_interpreter(module: str) -> None
         ("nested_complexity", {"ccn": 13, "nloc": 35, "max_nesting": 6}, "deep_block"),
         # Long, with simple control flow.
         ("large_method", {"ccn": 18, "nloc": 212, "max_nesting": 3}, "straight"),
+        # Flat: nesting under 4 and cognitive within 1.15 of CCN, so nearly
+        # every decision sits at the top level (a per-field validator or
+        # mapper), however large. Unmeasured nesting or cognitive (an older
+        # store) is no ground to call it flat.
+        ("large_method", {"ccn": 25, "nloc": 260, "max_nesting": 3, "cognitive": 27}, "flat"),
+        # The share boundary, and nesting 3 against 4, at the same share.
+        ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 3, "cognitive": 114}, "flat"),
+        ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 3, "cognitive": 116}, None),
+        ("complex_method", {"ccn": 100, "nloc": 300, "max_nesting": 4, "cognitive": 110}, None),
+        ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2, "cognitive": 120}, "flat"),
+        # A dispatch that big leads, flat or not: its arms are worth splitting out.
+        ("complex_method", {"ccn": 100, "nloc": 420, "max_nesting": 1, "cognitive": 3,
+                            "dispatch_pct": 95}, None),
+        ("brain_method", {"ccn": 41, "nloc": 207, "max_nesting": 2, "cognitive": 43}, "flat"),
+        ("complex_method", {"ccn": 114, "nloc": 595, "cognitive": 120}, None),
+        ("complex_method", {"ccn": 114, "nloc": 595, "max_nesting": 2}, None),
+        # Shallow but with loops or state across blocks: cognitive past 1.15.
+        ("complex_method", {"ccn": 41, "nloc": 77, "max_nesting": 2, "cognitive": 49}, None),
+        ("complex_method", {"ccn": 50, "nloc": 349, "max_nesting": 2, "cognitive": 67}, None),
+        # Nesting 4 is not flat, whatever the cognitive share.
+        ("complex_method", {"ccn": 94, "nloc": 369, "max_nesting": 4, "cognitive": 100}, None),
+        # Under the size bars a flat function stays near the bar.
+        ("complex_method", {"ccn": 30, "nloc": 90, "max_nesting": 2, "cognitive": 31}, "near_bar"),
         # Extreme size is worth doing whatever the branching looks like.
         ("complex_method", {"ccn": 530, "nloc": 2564, "max_nesting": 9, "dispatch_pct": 90}, None),
         # Length alone stays lower priority however long it is.
@@ -156,6 +179,37 @@ def test_history_orders_within_a_tier_but_never_lifts_a_small_function() -> None
     ]
 
 
+def test_later_items_rank_by_problem_size_not_by_file_gain() -> None:
+    """Among later items the larger problem ranks first, though a short
+    function in a small file recovers more of its file's health. A size the
+    shape makes inherent (a flat run of checks) counts none."""
+    metrics = [
+        {"file_path": "src/small.py", "nloc": 40, "is_test": False, "code_origin": "production"},
+        {"file_path": "src/big.py", "nloc": 900, "is_test": False, "code_origin": "production"},
+        {"file_path": "src/form.py", "nloc": 900, "is_test": False, "code_origin": "production"},
+        {"file_path": "src/gate.py", "nloc": 900, "is_test": False, "code_origin": "production"},
+    ]
+    findings = [
+        _finding("src/small.py", "short", {"ccn": 14, "nloc": 30, "max_nesting": 3}, 3.0),
+        _finding("src/big.py", "longer", {"ccn": 30, "nloc": 140, "max_nesting": 4}, 0.4),
+        _finding("src/form.py", "checks", {"ccn": 90, "nloc": 420, "max_nesting": 2,
+                                            "cognitive": 92}, 0.4),
+        # One condition in a large function: the fix is the condition alone.
+        _finding("src/gate.py", "guard", {"ccn": 70, "nloc": 300, "max_nesting": 5,
+                                           "operator_count": 6}, 2.5,
+                 marker="complex_conditional"),
+    ]
+    items = build_fix_first(metrics=metrics, findings=findings).items
+    assert {i.tier for i in items} == {"later"}
+    assert items[0].target.symbol == "longer"
+    value = {i.target.symbol: _value_within_later(i) for i in items}
+    assert value == {"longer": 1, "short": 0, "checks": 0, "guard": 0}
+
+
+def _value_within_later(item) -> int:
+    return int(next(f.value for f in item.why_ranked if f.factor == "value within later"))
+
+
 def test_a_cloned_dispatcher_stays_listed_but_waits() -> None:
     """A dispatcher with a duplicate inside is no longer excluded, so it is a
     candidate; the shape rule keeps it out of the top tier."""
@@ -168,6 +222,8 @@ def test_a_cloned_dispatcher_stays_listed_but_waits() -> None:
     (item,) = build_fix_first(metrics=metrics, findings=findings, plans=plans).items
     assert item.tier == "later"
     assert ("tier", LOW_PRIORITY_LABEL["dispatch"]) in [(f.factor, f.value) for f in item.why_ranked]
+    # Its size is inherent, so the duplicate inside lifts it no more than a clean one.
+    assert _value_within_later(item) == 0
 
 
 def test_findings_are_tiered_per_function_and_history_waits() -> None:
@@ -334,3 +390,45 @@ def test_a_critical_code_shape_marker_ranks_as_high() -> None:
     row = {"biomarker_type": "complex_method", "severity": "critical", "details": {"ccn": 12}}
     assert "severe" not in measure([row])
     assert measure([row, {**row, "biomarker_type": "brain_method"}])["severe"] == 1
+
+
+def test_flat_reads_the_nesting_and_cognitive_the_detectors_store() -> None:
+    """Nesting comes from every size finding, cognitive from complex_method:
+    measured together they make a large shallow function flat."""
+    from repowise.core.analysis.health.worth import measure
+
+    rows = [
+        {
+            "biomarker_type": "complex_method",
+            "details": {"ccn": 114, "cognitive": 120, "nloc": 595, "max_nesting": 2},
+        },
+        {"biomarker_type": "large_method", "details": {"ccn": 114, "nloc": 595, "max_nesting": 2}},
+    ]
+    assert low_priority("large_method", measure(rows)) == "flat"
+    # An older store kept nesting on no complex_method or large_method row.
+    old = [
+        {"biomarker_type": "complex_method", "details": {"ccn": 114, "cognitive": 120, "nloc": 595}}
+    ]
+    assert low_priority("complex_method", measure(old)) is None
+
+
+def test_a_flat_overload_never_makes_a_nested_one_flat() -> None:
+    """Overloads share a name, so their findings measure as one function: one
+    past the cognitive share keeps the name from flat."""
+    from repowise.core.analysis.health.worth import measure
+
+    flat = {"ccn": 101, "cognitive": 100, "nloc": 420, "max_nesting": 1}
+    nested = {"ccn": 43, "cognitive": 63, "nloc": 150, "max_nesting": 2}
+    rows = [{"biomarker_type": "complex_method", "details": d} for d in (flat, nested)]
+    assert low_priority("complex_method", measure(rows[:1])) == "flat"
+    assert low_priority("complex_method", measure(rows)) is None
+
+
+def test_a_measured_nesting_of_zero_is_flat() -> None:
+    from repowise.core.analysis.health.worth import measure
+
+    row = {
+        "biomarker_type": "complex_method",
+        "details": {"ccn": 46, "cognitive": 45, "nloc": 210, "max_nesting": 0},
+    }
+    assert low_priority("complex_method", measure([row])) == "flat"

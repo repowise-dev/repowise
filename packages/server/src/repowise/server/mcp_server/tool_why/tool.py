@@ -19,8 +19,9 @@ from repowise.server.mcp_server.tool_why.dashboard import _why_health_dashboard
 from repowise.server.mcp_server.tool_why.loading import _named_file
 from repowise.server.mcp_server.tool_why.path_mode import _why_path, _why_targets
 from repowise.server.mcp_server.tool_why.projection import lean_response
-from repowise.server.mcp_server.tool_why.reference import _why_reference
+from repowise.server.mcp_server.tool_why.reference import _reference_coordinates, _why_reference
 from repowise.server.mcp_server.tool_why.search import _why_search
+from repowise.server.mcp_server.tool_why.seed import seed_and_note
 from repowise.server.mcp_server.tool_why.workspace import _why_workspace_search
 
 
@@ -71,6 +72,7 @@ async def get_why(
     if await _layer_off(repo):
         return dict(_OFF)
     result = await _dispatch(query, targets, repo, id, reference, history)
+    await seed_and_note(result, repo)
     attach_ignored_arguments(result, ignored)
     return result
 
@@ -165,18 +167,3 @@ async def _without_question(
 def _lean(result: dict) -> dict:
     # A workspace ref names its repository, so passing it back routes the lookup.
     return lean_response(result, keep_repository=_is_workspace_mode())
-
-
-def _reference_coordinates(
-    reference: dict[str, Any], decision_id: str | None, repo: str | None
-) -> tuple[str | None, str | None]:
-    """Fill the id and repo a caller left unset from their structured reference."""
-    if decision_id is None and isinstance(reference.get("id"), str):
-        decision_id = reference["id"]
-    if (
-        repo is None
-        and _is_workspace_mode()
-        and isinstance(reference.get("repository"), str)
-    ):
-        repo = reference["repository"]
-    return decision_id, repo

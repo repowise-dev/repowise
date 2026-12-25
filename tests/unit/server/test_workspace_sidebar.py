@@ -105,7 +105,7 @@ async def _build_repo_engine(repo_path: Path):
             provider_name="mock",
         )
         await session.commit()
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(
         "p1",
@@ -305,3 +305,16 @@ async def test_workspace_sync_unknown_alias_404s(
 ):
     resp = await client.post("/api/workspace/sync", params={"repo_alias": "bogus"})
     assert resp.status_code == 404
+
+
+async def test_workspace_sync_refused_beside_an_external_indexer(
+    workspace_app_with_workspace_router, client: AsyncClient, monkeypatch
+):
+    _app, ws_root, _ws_config, _repo_id = workspace_app_with_workspace_router
+    monkeypatch.setenv("REPOWISE_EXTERNAL_INDEXER", "1")
+
+    resp = await client.post("/api/workspace/sync")
+    assert resp.status_code == 409
+    assert "REPOWISE_EXTERNAL_INDEXER" in resp.json()["detail"]
+    # No first index was set up for the unindexed member.
+    assert not (ws_root / "frontend" / ".repowise" / "wiki.db").exists()

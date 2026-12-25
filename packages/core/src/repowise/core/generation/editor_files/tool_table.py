@@ -78,9 +78,8 @@ TOOL_TABLE_ROWS: dict[str, tuple[str, str]] = {
     ),
     "get_symbol": (
         "get_symbol(id, depth?)",
-        "**Follow-up, not an entry point** — one verified body for an id a prior "
-        "response named (`path.py::Name`, `path.py:140-180`, `repowise#<hex>`). Never "
-        "walk a file symbol by symbol; Read it.",
+        "**Not an entry point**: a `path:start-end` a reply names is a range to Read. "
+        "Takes a `repowise#<hex>` omission ref or one `path.py::Name`; never walk a file.",
     ),
     "search_codebase": (
         "search_codebase(query)",

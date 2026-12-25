@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.unit.ingestion.test_chained_receiver_calls import _edges
+from tests.unit.ingestion.test_rust_path_calls import _rust_calls
 
 _ENG_ENGINE = (
     "go",
@@ -146,14 +147,10 @@ class TestGoFieldOfAnotherPackage:
 
 
 _RS_STORE = (
-    "rust",
     "pub struct Store {}\n\nimpl Store {\n    pub fn list(&self) -> u32 { 1 }\n}\n\n"
-    "impl Clone for Store {\n    fn clone(&self) -> Self { Store {} }\n}\n",
+    "impl Clone for Store {\n    fn clone(&self) -> Self { Store {} }\n}\n"
 )
-_RS_TASK = ("rust", "pub trait Task {\n    fn activate(&mut self) -> u32;\n}\n")
-_RS_LINKS = {
-    "src/runner.rs": {"crate::store::Store": "src/store.rs", "crate::task::Task": "src/task.rs"}
-}
+_RS_TASK = "pub trait Task {\n    fn activate(&mut self) -> u32;\n}\n"
 _RS_HEAD = (
     "use std::sync::Arc;\nuse crate::store::Store;\nuse crate::task::Task;\n\n"
     "pub struct Runner {\n    store: Arc<Store>,\n    imp: Box<dyn Task + Send>,\n"
@@ -165,9 +162,15 @@ def _rs_edges(tmp_path: Path, body: str) -> list[tuple[str, str]]:
     files = {
         "src/store.rs": _RS_STORE,
         "src/task.rs": _RS_TASK,
-        "src/runner.rs": ("rust", _RS_HEAD + body),
+        "src/runner.rs": _RS_HEAD + body,
     }
-    return [(caller, callee) for caller, callee, _, _ in _edges(tmp_path, files, _RS_LINKS)]
+    return _rs_built(tmp_path, files)
+
+
+def _rs_built(tmp_path: Path, files: dict[str, str]) -> list[tuple[str, str]]:
+    """The call edges of a crate made of *files*, each a module of its root."""
+    modules = "".join(f"pub mod {Path(path).stem};\n" for path in files)
+    return sorted(_rust_calls(tmp_path, {"src/lib.rs": modules, **files}))
 
 
 class TestRustSharedAndTraitObjectReceivers:
@@ -212,40 +215,34 @@ class TestRustSharedAndTraitObjectReceivers:
         """``Arc``'s ``PartialEq`` and ``Box``'s ``AsRef`` answer before auto-deref."""
         files = {
             "src/store.rs": (
-                "rust",
                 "pub struct Store {}\n\nimpl Store {\n"
                 "    pub fn eq(&self, o: &Store) -> bool { true }\n"
-                "    pub fn as_ref(&self) -> &Store { self }\n}\n",
+                "    pub fn as_ref(&self) -> &Store { self }\n}\n"
             ),
             "src/runner.rs": (
-                "rust",
                 "use std::sync::Arc;\nuse crate::store::Store;\n\n"
-                "pub fn cmp(a: Arc<Store>, b: Box<Store>) {\n    a.eq(&a);\n    b.as_ref();\n}\n",
+                "pub fn cmp(a: Arc<Store>, b: Box<Store>) {\n    a.eq(&a);\n    b.as_ref();\n}\n"
             ),
         }
-        links = {"src/runner.rs": {"crate::store::Store": "src/store.rs"}}
-        assert _edges(tmp_path, files, links) == []
+        assert _rs_built(tmp_path, files) == []
 
     def test_a_trait_no_line_names_is_not_read(self, tmp_path: Path) -> None:
         """A glob import may bring in a library trait of the same name."""
         files = {
             "src/term.rs": (
-                "rust",
-                "pub trait IsTerminal {\n    fn is_terminal(&self) -> bool;\n}\n",
+                "pub trait IsTerminal {\n    fn is_terminal(&self) -> bool;\n}\n"
             ),
             "src/runner.rs": (
-                "rust",
-                "use std::io::*;\n\npub fn check(t: &dyn IsTerminal) {\n    t.is_terminal();\n}\n",
+                "use std::io::*;\n\npub fn check(t: &dyn IsTerminal) {\n    t.is_terminal();\n}\n"
             ),
         }
-        assert _edges(tmp_path, files, {}) == []
+        assert _rs_built(tmp_path, files) == []
 
     def test_a_standard_trait_named_by_a_use_is_not_read(self, tmp_path: Path) -> None:
         files = {
-            "src/io.rs": ("rust", "pub trait Write {\n    fn flush(&mut self);\n}\n"),
+            "src/io.rs": "pub trait Write {\n    fn flush(&mut self);\n}\n",
             "src/runner.rs": (
-                "rust",
-                "use std::io::Write;\n\npub fn out(w: &mut dyn Write) {\n    w.flush();\n}\n",
+                "use std::io::Write;\n\npub fn out(w: &mut dyn Write) {\n    w.flush();\n}\n"
             ),
         }
-        assert _edges(tmp_path, files, {}) == []
+        assert _rs_built(tmp_path, files) == []

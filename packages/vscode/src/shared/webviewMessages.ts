@@ -25,7 +25,6 @@ import type {
   CommunitySummaryItem,
   DeadCodeGraphResponse,
   DecisionRecordResponse,
-  ExecutionFlowsResponse,
   GraphExportResponse,
   GraphPathResponse,
   HotFilesGraphResponse,
@@ -172,7 +171,6 @@ export interface HostApi {
   searchNodes(query: string, limit?: number): Promise<NodeSearchResult[]>;
   deadCodeGraph(): Promise<DeadCodeGraphResponse>;
   hotFilesGraph(): Promise<HotFilesGraphResponse>;
-  executionFlows(): Promise<ExecutionFlowsResponse>;
   // Knowledge graph (the web Knowledge Graph page's continuous-zoom map)
   zoomMap(): Promise<ZoomMap>;
   // Refactoring (the web Refactoring page's board and drawers)

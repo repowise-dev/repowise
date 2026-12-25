@@ -44,7 +44,7 @@ async def test_skeleton_block_for_file_target(setup_mcp, tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_skeleton_names_the_get_symbol_call_for_a_fold(setup_mcp, tmp_path, monkeypatch):
+async def test_skeleton_names_the_range_to_read_for_a_fold(setup_mcp, tmp_path, monkeypatch):
     import re
 
     from repowise.server.mcp_server import _state, get_context
@@ -56,7 +56,8 @@ async def test_skeleton_names_the_get_symbol_call_for_a_fold(setup_mcp, tmp_path
     sk = result["targets"]["src/auth/service.py"]["skeleton"]
     first = re.search(r"\.\.\. \d+ lines \((\d+)-(\d+)\)", sk["text"])
     assert first
-    assert f"get_symbol('src/auth/service.py:{first[1]}-{first[2]}')" in sk["fold_hint"]
+    assert f"Read src/auth/service.py:{first[1]}-{first[2]} " in sk["fold_hint"]
+    assert "get_symbol" not in sk["fold_hint"]
     assert "Read" not in sk.get("note", "")
 
 
@@ -209,7 +210,8 @@ async def test_large_class_target_falls_back_to_ranked_skeleton(
     assert "AuthService" not in sk["bodies_kept"]
     assert "class AuthService:" in sk["text"]
     assert f"tail_{pad}_99 = 99" not in sk["text"]
-    assert "get_symbol" in sk["symbol_hint"]
+    # Located, so the hint is the live range rather than a lookup call.
+    assert sk["symbol_hint"].endswith("read src/auth/service.py:10-100.")
 
 
 @pytest.mark.asyncio
@@ -356,3 +358,154 @@ async def test_skeleton_and_skeleton_plus_together_render_plus(setup_mcp, tmp_pa
 
     result = await get_context(["src/auth/service.py"], include=["skeleton", "skeleton+"])
     assert result["targets"]["src/auth/service.py"]["skeleton"]["mode"] == "plus"
+
+
+async def _add_functions(session, count, start=101):
+    """*count* two-line top-level functions after the conftest rows, ranked by index."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphNode, Repository, WikiSymbol
+
+    repo = (await session.execute(select(Repository))).scalars().first()
+    for n in range(count):
+        line = start + 3 * n
+        name = f"fn_{n:02d}"
+        session.add(
+            WikiSymbol(
+                id=f"cap_{n}",
+                repository_id=repo.id,
+                file_path="src/auth/service.py",
+                symbol_id=f"src/auth/service.py::{name}",
+                name=name,
+                qualified_name=f"auth.service.{name}",
+                kind="function",
+                signature=f"def {name}()",
+                start_line=line,
+                end_line=line + 1,
+                language="python",
+            )
+        )
+        session.add(
+            GraphNode(
+                id=f"cap_node_{n}",
+                repository_id=repo.id,
+                node_id=f"src/auth/service.py::{name}",
+                node_type="symbol",
+                name=name,
+                file_path="src/auth/service.py",
+                kind="function",
+                pagerank=float(n + 1),
+            )
+        )
+    await session.flush()
+
+
+def _write_with_functions(tmp_path, count):
+    path = _write_source(tmp_path)
+    tail = "".join(f"def fn_{n:02d}():\n    return {n}\n\n" for n in range(count))
+    path.write_text(path.read_text(encoding="utf-8") + tail, encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_default_skeleton_renders_the_top_ranked_symbols_and_counts_the_rest(
+    setup_mcp, session, tmp_path, monkeypatch
+):
+    from repowise.server.mcp_server import _state, get_context
+    from repowise.server.mcp_server.tool_context.skeleton import SKELETON_MAX_SYMBOLS
+
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
+    count = SKELETON_MAX_SYMBOLS + 5
+    await _add_functions(session, count)
+    _write_with_functions(tmp_path, count)
+
+    sk = (await get_context(["src/auth/service.py"], include=["skeleton"]))["targets"][
+        "src/auth/service.py"
+    ]["skeleton"]
+    shown = [n for n in range(count) if f"def fn_{n:02d}():" in sk["text"]]
+    # The highest PageRank win; the two unranked conftest rows lose too.
+    assert shown == list(range(count - SKELETON_MAX_SYMBOLS, count))
+    assert sk["more"].startswith(f"{SKELETON_MAX_SYMBOLS} of {count + 2} symbols")
+    assert 'include=["skeleton+"]' in sk["more"]
+
+    plus = (await get_context(["src/auth/service.py"], include=["skeleton+"]))["targets"][
+        "src/auth/service.py"
+    ]["skeleton"]
+    assert "more" not in plus
+    assert all(f"def fn_{n:02d}():" in plus["text"] for n in range(count))
+
+
+@pytest.mark.asyncio
+async def test_a_skeleton_at_the_cap_is_not_counted(setup_mcp, session, tmp_path, monkeypatch):
+    from repowise.server.mcp_server import _state, get_context
+    from repowise.server.mcp_server.tool_context.skeleton import SKELETON_MAX_SYMBOLS
+
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
+    count = SKELETON_MAX_SYMBOLS - 2  # plus the two conftest rows
+    await _add_functions(session, count)
+    _write_with_functions(tmp_path, count)
+
+    sk = (await get_context(["src/auth/service.py"], include=["skeleton"]))["targets"][
+        "src/auth/service.py"
+    ]["skeleton"]
+    assert "more" not in sk
+    assert all(f"def fn_{n:02d}():" in sk["text"] for n in range(count))
+
+
+def test_a_capped_pick_inside_a_class_brings_its_class_line():
+    from repowise.core.distill.skeleton import SkeletonSymbol
+    from repowise.server.mcp_server.tool_context.skeleton import SKELETON_MAX_SYMBOLS, _top_symbols
+
+    cls = SkeletonSymbol(name="Store", kind="class", start_line=1, end_line=200)
+    methods = [
+        SkeletonSymbol(
+            name=f"m{n}", kind="method", start_line=2 + 3 * n, end_line=3 + 3 * n, importance=n + 1.0
+        )
+        for n in range(SKELETON_MAX_SYMBOLS + 3)
+    ]
+    shown, listed = _top_symbols([cls, *methods], 300)
+
+    assert listed == SKELETON_MAX_SYMBOLS + 4
+    assert cls in shown  # unranked, but it holds the picks, inside the limit
+    assert len(shown) == SKELETON_MAX_SYMBOLS
+    assert methods[-1] in shown and methods[0] not in shown
+
+
+@pytest.mark.asyncio
+async def test_a_cap_that_saves_nothing_is_not_applied(setup_mcp, session, tmp_path, monkeypatch):
+    """One-line symbols render verbatim between picks; then the uncapped reply is served."""
+    from repowise.server.mcp_server import _state, get_context
+    from repowise.server.mcp_server.tool_context.skeleton import SKELETON_MAX_SYMBOLS
+
+    monkeypatch.setattr(_state, "_repo_path", str(tmp_path))
+    count = SKELETON_MAX_SYMBOLS + 1
+    path = _write_source(tmp_path)
+    tail = "".join(f"x_{n:02d} = {n}\n" for n in range(count))
+    path.write_text(path.read_text(encoding="utf-8") + tail, encoding="utf-8")
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Repository, WikiSymbol
+
+    repo = (await session.execute(select(Repository))).scalars().first()
+    for n in range(count):
+        session.add(
+            WikiSymbol(
+                id=f"one_{n}",
+                repository_id=repo.id,
+                file_path="src/auth/service.py",
+                symbol_id=f"src/auth/service.py::x_{n:02d}",
+                name=f"x_{n:02d}",
+                qualified_name=f"auth.service.x_{n:02d}",
+                kind="variable",
+                signature=f"x_{n:02d} = {n}",
+                start_line=101 + n,
+                end_line=101 + n,
+                language="python",
+            )
+        )
+    await session.flush()
+
+    sk = (await get_context(["src/auth/service.py"], include=["skeleton"]))["targets"][
+        "src/auth/service.py"
+    ]["skeleton"]
+    assert "more" not in sk
+    assert all(f"x_{n:02d} = {n}" in sk["text"] for n in range(count))

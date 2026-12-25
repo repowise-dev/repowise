@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.platform import account
-from repowise.server.deps import resolve_session_factory, verify_api_key
+from repowise.server.deps import enforce_body_repo_scope, resolve_session_factory, verify_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,7 @@ def _run_publish(local_path: str) -> dict:
 @router.post("/publish", response_model=PublishResponse)
 async def publish(body: PublishRequest, request: Request) -> dict:
     """Publish one indexed repo on repowise.dev, answering with the CLI's result."""
+    await enforce_body_repo_scope(request, body.repo_id)
     factory = resolve_session_factory(request.app.state, body.repo_id)
     async with get_session(factory) as session:
         repo = await crud.get_repository(session, body.repo_id)

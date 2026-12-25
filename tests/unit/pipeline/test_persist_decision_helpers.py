@@ -91,14 +91,23 @@ async def test_a_failing_upsert_propagates(monkeypatch):
 
 async def test_lifecycle_passes_are_isolated(monkeypatch):
     rec = StepRecorder(
-        monkeypatch, fail=frozenset({"apply_revert_supersession", "apply_head_artifact_check"})
+        monkeypatch,
+        fail=frozenset(
+            {"apply_revert_supersession", "apply_adr_presence", "apply_head_artifact_check"}
+        ),
     )
     install_decision_chain(rec)
 
     await apply_decision_lifecycle(object(), "repo-1", "/repo")
 
-    assert rec.order == ["apply_revert_supersession", "apply_head_artifact_check"]
+    assert rec.order == [
+        "apply_revert_supersession",
+        "apply_adr_presence",
+        "apply_head_artifact_check",
+        "apply_retention",
+    ]
     assert rec.args_of("apply_head_artifact_check")[0][0][2] == "/repo"
+    assert rec.args_of("apply_adr_presence")[0][0][2] == "/repo"
 
 
 async def test_failing_passes_after_the_upsert_are_swallowed(monkeypatch):

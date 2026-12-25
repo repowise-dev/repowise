@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from itertools import pairwise
 
 from .patterns import _KEYWORD_KINDS, _PATTERNS, SECRET_KINDS
+from .value_names import names_something
 
 _CREDENTIAL_EXACT_PLACEHOLDERS: frozenset[str] = frozenset({"password", "changeit"})
 
@@ -73,7 +74,8 @@ _REGEX_VALUE = re.compile(
 )
 # ``$`` joins a namespace to a key in JavaScript names (``SECRETS$ADD_SECRET``).
 # Digits may follow the first character (``S3_ACCESS_KEY = "s3_access_key"``).
-_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-][A-Za-z0-9_$-]*")
+# A dot joins a setting's name (``FHIR_DB_PASSWORD = "fhir.db.password"``).
+_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-][A-Za-z0-9_$.-]*")
 _CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _KEY_NAME_VALUE = re.compile(r"[a-z]+(?:[_-][a-z]+)+|[a-z_]*_[a-z_]*")
 # A dotted lowercase key path of three or more parts, each opening with a letter
@@ -119,7 +121,12 @@ _REFERENCE_PATH_VALUE = re.compile(
 # Filled in when it runs: a whole-value shell variable (``"$CI_KEYSTORE_PASSWORD"``,
 # uppercase like an environment name, so ``$ecretPass1`` stays a key) or a XAML
 # markup extension (``{Binding Text, ElementName=Box}``, ``{StaticResource Key}``).
-_FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}")
+# A build's marker (``#version#``, ``@version@``, ``%CACHE_BUSTER%``, ``<!-- insert here -->``)
+# is what the build replaces.
+_FILLED_IN_VALUE = re.compile(
+    r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}"
+    r"|([#@%])[A-Za-z]+(?:[._-][A-Za-z]+)*\1|(?:<|&lt;)!--.*--(?:>|&gt;)"
+)
 
 # A shell or CI variable anywhere in a value (``"Bearer $ACTIONS_ID_TOKEN"``,
 # ``"$TOKEN_URL&audience=sts"``, ``"$api_token"``). The ``$`` opens a word: a
@@ -129,6 +136,10 @@ _FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\
 _SHELL_VARIABLE = re.compile(
     r"(?<![A-Za-z0-9$])\$(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z0-9]+)*)(?![A-Za-z0-9_])"
 )
+# A format slot between the words of a name (``management.endpoint.%s.access``,
+# ``{api_token}``). Any other mark around it (``p9!{salt}!q5``) is a password's.
+_FORMAT_SLOT = re.compile(r"(?<![A-Za-z0-9])(?:%(?:\d\$)?[sd]|\{[a-z]+(?:_[a-z]+)*\})(?![A-Za-z0-9_])")
+_NAME_AROUND_SLOT = re.compile(r"[\w\s.:/-]*")
 _ALNUM_RUN = re.compile(r"[A-Za-z0-9]+")
 
 
@@ -139,6 +150,9 @@ def _is_variable_reference(value: str) -> bool:
     URL's host and ``v1``, a port), never a run long enough to read as a key.
     """
     rest, found = _SHELL_VARIABLE.subn(" ", value)
+    if not found:
+        rest, found = _FORMAT_SLOT.subn(" ", value)
+        found = found and _NAME_AROUND_SLOT.fullmatch(rest) is not None
     return bool(found) and all(
         len(run) <= 5 or _is_plain_word(run) for run in _ALNUM_RUN.findall(rest)
     )
@@ -196,7 +210,7 @@ def _is_own_name_value(value: str, name: str) -> bool:
         return False
     # ``$`` is kept: ``pass$word`` is not the name ``password``.
     normalized_name = re.sub(r"[_-]", "", name).lower()
-    normalized_value = re.sub(r"[_-]", "", value).lower()
+    normalized_value = re.sub(r"[_.-]", "", value).lower()
     return bool(normalized_name) and normalized_name.endswith(normalized_value)
 
 
@@ -236,7 +250,6 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
     )
     if _is_key_name_value(kind, value) or own_name:
         return False
-    # A leading ``--`` is a CSS custom property or a CLI flag, not a key.
     return not (
         _TEMPLATE_VALUE.search(value)
         or _SCHEME_TEMPLATE_VALUE.search(value)
@@ -247,7 +260,7 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         or _is_variable_reference(value)
         or bool(_PROVIDER_PREFIX.match(value) and _is_placeholder_key(value))
         or _is_sentence(value)
-        or value.startswith("--")
+        or names_something(kind, value, name)
     )
 
 

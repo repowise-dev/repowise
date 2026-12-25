@@ -75,7 +75,7 @@ export const WORKSPACE_NAV: NavItem[] = [
   { label: "Conformance", labelKey: "conformance", href: "/workspace/conformance", icon: ShieldCheck },
   { label: "Contracts", labelKey: "contracts", href: "/workspace/contracts", icon: Link2 },
   { label: "Co-Changes", labelKey: "coChanges", href: "/workspace/co-changes", icon: GitMerge },
-  { label: "Estate report", labelKey: "estateReport", href: "/workspace/estate", icon: FileText },
+  { label: "Workspace report", labelKey: "workspaceReport", href: "/workspace/report", icon: FileText },
   { label: "Setup", labelKey: "setup", href: "/workspace/setup", icon: ListChecks },
 ];
 
@@ -187,4 +187,37 @@ export function viewIdFor(pathname: string): string | null {
       : ["global", GLOBAL_NAV];
   const item = items.find((i) => isNavItemActive(i, pathname));
   return item ? `${scope}.${item.labelKey}` : null;
+}
+
+/**
+ * The home entry in workspace mode. "/" redirects to the workspace overview
+ * there, so a separate Dashboard row named a second destination that was the
+ * same page; the overview takes the home row, and the workspace group below
+ * does not repeat it.
+ */
+export const WORKSPACE_HOME: NavItem = {
+  label: "Workspace overview",
+  labelKey: "workspaceOverview",
+  href: "/workspace",
+  icon: Layers,
+  exact: true,
+};
+
+/** The global rows: Dashboard standalone, the workspace overview in workspace mode. */
+export function globalNav(isWorkspace: boolean): NavItem[] {
+  return isWorkspace
+    ? GLOBAL_NAV.map((item) => (item.labelKey === "dashboard" ? WORKSPACE_HOME : item))
+    : GLOBAL_NAV;
+}
+
+/**
+ * The workspace group's own rows. The overview is the home row above it, so
+ * it does not repeat here. Workspace setup shows here only while the Setup
+ * entry above is a repository's: with none active that entry is Workspace
+ * setup itself (see `useSetupEntry`). `WORKSPACE_NAV` keeps both, for view ids.
+ */
+export function workspaceGroupNav(setupEntryLabelKey: string): NavItem[] {
+  return WORKSPACE_NAV.filter((item) => item.labelKey !== "overview")
+    .filter((item) => item.labelKey !== "setup" || setupEntryLabelKey === "repoSetup")
+    .map((item) => (item.labelKey === "setup" ? { ...item, labelKey: "workspaceSetup" } : item));
 }

@@ -30,6 +30,21 @@ describe("CommitEvents", () => {
     expect(screen.queryByText("info")).toBeNull();
   });
 
+  it("names the file of a file-level event", () => {
+    const security = {
+      id: "3",
+      data: {
+        "repowise.kind": "security_finding_introduced",
+        "repowise.severity": "high",
+        evidence: { file: "app/config.py", line: 7 },
+      },
+    } as unknown as CloudEvent;
+    render(<CommitEvents events={[security]} />);
+    expect(screen.getByText("High security finding appeared")).toBeInTheDocument();
+    expect(screen.getByText("app/config.py")).toBeInTheDocument();
+    expect(screen.queryByText("Whole repository")).toBeNull();
+  });
+
   it("takes the host's words", () => {
     render(
       <CommitEvents

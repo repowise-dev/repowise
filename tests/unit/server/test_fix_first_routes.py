@@ -30,6 +30,23 @@ async def test_queue_then_one_item_by_id(client, session, tmp_path) -> None:
     assert missing.status_code == 404
 
 
+async def test_the_queue_and_the_backlog_page_apart(client, session, tmp_path) -> None:
+    """``part=queue`` pages the due items, ``part=backlog`` the rest; an unknown part is a 422."""
+    repo_id = await _repo(client, session, tmp_path)
+    await seed_fix_first(session, repo_id)
+    await session.commit()
+
+    url = f"/api/repos/{repo_id}/health/fix-first"
+    due = (await client.get(f"{url}?part=queue")).json()
+    waiting = (await client.get(f"{url}?part=backlog")).json()
+    assert {i["tier"] for i in due["items"]} <= {"now", "next"}
+    assert {i["tier"] for i in waiting["items"]} == {"later"}
+    assert len(due["items"]) == due["counts"]["due"]
+    assert len(due["items"]) + len(waiting["items"]) == due["counts"]["eligible"]
+    assert due["lead"] == due["items"][0] and waiting["lead"] is None
+    assert (await client.get(f"{url}?part=later")).status_code == 422
+
+
 async def test_unknown_scope_is_rejected(client, session, tmp_path) -> None:
     repo_id = await _repo(client, session, tmp_path)
     await session.commit()

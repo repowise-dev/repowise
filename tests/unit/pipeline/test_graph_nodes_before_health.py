@@ -28,7 +28,7 @@ def test_graph_nodes_persist_before_health(function, health_call: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "steps", [persist_index.INCREMENTAL_STEPS, full_persist.FULL_UPDATE_STEPS]
+    "steps", [persist_index.INCREMENTAL_STEPS, full_persist.INDEX_SAVE_STEPS]
 )
 def test_update_steps_persist_graph_nodes_before_health(steps) -> None:
     names = [step.name for step in steps]

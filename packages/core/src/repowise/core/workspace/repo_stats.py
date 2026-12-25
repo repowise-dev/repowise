@@ -12,11 +12,13 @@ import json
 import logging
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS
+from repowise.core.analysis.held_origins import stored_origin
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.persistence.crud.tombstoned_pages import LIVE_PAGE_SQL
 
@@ -28,28 +30,13 @@ _INDEXED_FILE_SQL = "node_type = 'file' AND language NOT IN ({})".format(
 )
 
 
-def query_top_language(db_path: Path) -> str:
-    """Return the most common language across graph_nodes in a repo's wiki.db."""
-    if not db_path.exists():
-        return "unknown"
-    try:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            row = conn.execute(
-                "SELECT language, COUNT(*) AS cnt FROM graph_nodes "
-                f"WHERE {_INDEXED_FILE_SQL} AND language IS NOT NULL AND language != '' "
-                "GROUP BY language ORDER BY cnt DESC LIMIT 1"
-            ).fetchone()
-            return row[0] if row else "unknown"
-    except Exception:
-        return "unknown"
-
-
 def query_repo_stats(db_path: Path) -> dict[str, Any]:
     """Query basic stats from a repo's wiki.db using raw sqlite3.
 
-    Returns a dict with repo_id, file_count, symbol_count, page_count,
+    Returns a dict with repo_id, file_count, top_language, symbol_count, page_count,
     fresh_page_count, doc_coverage_pct, hotspot_count, health_score, status,
-    docs_enabled, docs_skip_reason, and (when the row is read) indexed_at.
+    docs_enabled, docs_skip_reason, overview_written (None with no overview
+    page), and (when the row is read) indexed_at.
     All values default to sensible neutrals on error.
 
     ``health_score`` is None when the repo carries no health metrics, and
@@ -58,6 +45,7 @@ def query_repo_stats(db_path: Path) -> dict[str, Any]:
     result: dict[str, Any] = {
         "repo_id": None,
         "file_count": 0,
+        "top_language": "unknown",
         "symbol_count": 0,
         "page_count": 0,
         "fresh_page_count": 0,
@@ -67,6 +55,7 @@ def query_repo_stats(db_path: Path) -> dict[str, Any]:
         "status": "needs_index",
         "docs_enabled": False,
         "docs_skip_reason": None,
+        "overview_written": None,
     }
     _read_docs_state(db_path, result)
     if not db_path.exists():
@@ -99,6 +88,8 @@ def _read_docs_state(db_path: Path, result: dict[str, Any]) -> None:
 
 
 def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
+    from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
+
     from .update import synced_at_iso
 
     # repo id, and the sync time every other surface reports
@@ -107,9 +98,13 @@ def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
         result["repo_id"] = row[0]
         result["indexed_at"] = synced_at_iso(row[1])
 
-    # The raw-sqlite form of crud.count_files.
-    row = c.execute(f"SELECT COUNT(*) FROM graph_nodes WHERE {_INDEXED_FILE_SQL}").fetchone()
-    result["file_count"] = row[0] if row else 0
+    # The raw-sqlite form of crud.count_files, by language, the most non-test files first.
+    files = c.execute(
+        f"SELECT language, COUNT(*) FROM graph_nodes WHERE {_INDEXED_FILE_SQL}"
+        " GROUP BY language ORDER BY SUM(NOT is_test) DESC, 2 DESC, 1"
+    ).fetchall()
+    result["file_count"] = sum(n for _, n in files)
+    result["top_language"] = next((lang for lang, _ in files if lang), "unknown")
 
     # The raw-sqlite form of crud.count_symbols: one store per repo here.
     row = c.execute("SELECT COUNT(*) FROM wiki_symbols").fetchone()
@@ -118,13 +113,16 @@ def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
     # Pages, fresh pages, and mean page confidence * 100, over the pages the
     # wiki holds (Overview's population). The last is named doc_coverage_pct
     # on the wire; it is not a share of files documented.
-    pages, fresh, confidence = c.execute(
-        "SELECT COUNT(*), SUM(freshness_status = 'fresh'), AVG(confidence) FROM wiki_pages"
+    pages, fresh, confidence, overview_by = c.execute(
+        "SELECT COUNT(*), SUM(freshness_status = 'fresh'), AVG(confidence),"
+        " MAX(CASE WHEN page_type = 'repo_overview' THEN provider_name END) FROM wiki_pages"
         f" WHERE {LIVE_PAGE_SQL}"
     ).fetchone()
     result["page_count"] = pages
     result["fresh_page_count"] = int(fresh or 0)
     result["doc_coverage_pct"] = round(float(confidence or 0.0) * 100, 1)
+    if overview_by is not None:
+        result["overview_written"] = overview_by != TEMPLATE_PROVIDER_NAME
 
     # hotspot count — use the canonical is_hotspot flag, matching the rest
     # of the codebase (module_health, extract-demo-data). The earlier
@@ -135,27 +133,38 @@ def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
         result["hotspot_count"] = hotspots
 
 
-#: Hotspots in the Code Health list's scope (its held origins left out), the
-#: count every other surface quotes: ``services.hotspots.count_hotspots`` in SQL.
-_HOTSPOTS_SHOWN = (
-    "SELECT COUNT(*) FROM git_metadata g LEFT JOIN health_file_metrics h"
-    " ON h.repository_id = g.repository_id AND h.file_path = g.file_path"
-    " WHERE g.is_hotspot = 1 AND CASE"
+#: Every hotspot with its stored origin (``stored_origin`` in SQL), ``NULL``
+#: when it has no health row: such a file's origin is read from its path, as
+#: ``services.hotspots.count_hotspots`` reads it. One read, no per-path query.
+_HOTSPOT_ORIGINS = (
+    "SELECT g.file_path, CASE WHEN h.id IS NULL THEN NULL"
     " WHEN h.code_origin IS NOT NULL AND h.code_origin != '' THEN h.code_origin"
     " WHEN h.is_test = 1 THEN 'test' ELSE 'production' END"
-    f" NOT IN ({','.join('?' * len(MAP_HELD_ORIGINS))})"
+    " FROM git_metadata g LEFT JOIN health_file_metrics h"
+    " ON h.repository_id = g.repository_id AND h.file_path = g.file_path"
+    " WHERE g.is_hotspot = 1"
 )
 _HOTSPOT_FLAGS = "SELECT COUNT(*) FROM git_metadata WHERE is_hotspot = 1"
 
 
 def _hotspot_count(c: sqlite3.Cursor) -> int | None:
-    """The shown hotspot count; the flag count on a store from before health
-    rows carried an origin; ``None`` with no hotspot flags at all."""
-    for sql, params in ((_HOTSPOTS_SHOWN, MAP_HELD_ORIGINS), (_HOTSPOT_FLAGS, ())):
-        try:
-            row = c.execute(sql, params).fetchone()
-        except sqlite3.OperationalError:
-            continue
+    """The hotspot count every surface quotes (the Code Health list's held
+    origins left out); the flag count on a store from before health rows
+    carried an origin; ``None`` with no hotspot flags at all."""
+    try:
+        rows = c.execute(_HOTSPOT_ORIGINS).fetchall()
+    except sqlite3.OperationalError:
+        pass
+    else:
+        return sum(
+            (origin or stored_origin(None, None, unscored_path=path)) not in MAP_HELD_ORIGINS
+            for path, origin in rows
+        )
+    try:
+        row = c.execute(_HOTSPOT_FLAGS).fetchone()
+    except sqlite3.OperationalError:
+        pass
+    else:
         return row[0] if row else 0
     _log.debug("No hotspot flags in this index")  # table or column may not exist
     return None
@@ -190,9 +199,29 @@ def read_repo_health_score(db_path: Path) -> float | None:
     return max(0.0, min(100.0, round(average * 10.0, 1)))
 
 
+def health_before(db_path: Path, moment: datetime) -> float | None:
+    """The 0-100 health score a repo had at *moment* (UTC): its last snapshot by
+    then. None when it has none, when nothing was scored since, or when the
+    scoring changed in between, so the two scores do not compare."""
+    newest = "SELECT id, average_health, analyzer_version FROM health_snapshots"
+    order = " ORDER BY taken_at DESC, id DESC LIMIT 1"
+    try:
+        with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as conn:
+            now = conn.execute(newest + order).fetchone()
+            then = conn.execute(
+                f"{newest} WHERE taken_at <= ?{order}", (f"{moment:%Y-%m-%d %H:%M:%S}",)
+            ).fetchone()
+    except (sqlite3.Error, ValueError):  # no index, or one from before snapshots
+        return None
+    if not then or then[0] == now[0] or then[2] != now[2]:
+        return None
+    return round(float(then[1]) * 10.0, 1)
+
+
 def member_stats(db_path: Path) -> dict[str, Any]:
-    """:func:`query_repo_stats` plus ``top_language``: what the store keeps per repo."""
-    return {**query_repo_stats(db_path), "top_language": query_top_language(db_path)}
+    """What the store keeps per repo: :func:`query_repo_stats`, so a stored row
+    and a live read say the same."""
+    return query_repo_stats(db_path)
 
 
 def db_stamp(db_path: Path) -> str:
@@ -213,7 +242,7 @@ def db_stamp(db_path: Path) -> str:
 #: Bump when a figure :func:`member_stats` returns changes what it counts. A
 #: stored row of another version no longer matches :func:`stats_stamp`: it is
 #: not served, and the next workspace refresh rewrites it.
-MEMBER_STATS_VERSION = 2
+MEMBER_STATS_VERSION = 3
 _STATS_STAMP_PREFIX = f"v{MEMBER_STATS_VERSION}|"
 
 

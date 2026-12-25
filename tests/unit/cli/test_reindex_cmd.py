@@ -19,27 +19,13 @@ class _DummyEngine:
         self.disposed = True
 
 
-class _EmptyResult:
-    def scalars(self) -> _EmptyResult:
-        return self
+def _index_holds(monkeypatch, pages: list[Any], decisions: list[Any]) -> None:
+    """Make ``_reindex`` find *pages* and *decisions* in the index."""
 
-    def all(self) -> list[Any]:
-        return []
+    async def rows(*_args: object) -> tuple[list[Any], list[Any]]:
+        return pages, decisions
 
-
-class _Session:
-    async def __aenter__(self) -> _Session:
-        return self
-
-    async def __aexit__(self, *args: object) -> None:
-        return None
-
-    async def execute(self, _stmt: object) -> _EmptyResult:
-        return _EmptyResult()
-
-
-def _sessionmaker(*_args: object, **_kwargs: object):
-    return _Session
+    monkeypatch.setattr(reindex_cmd, "_load_reindex_rows", rows)
 
 
 async def test_reindex_uses_shared_database_engine(
@@ -65,7 +51,7 @@ async def test_reindex_uses_shared_database_engine(
         fake_create_engine,
     )
     monkeypatch.setattr("repowise.core.persistence.database.init_db", fake_init_db)
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _sessionmaker)
+    _index_holds(monkeypatch, [], [])
 
     await reindex_cmd._reindex(tmp_path, "openai", batch_size=20)
 
@@ -139,7 +125,7 @@ async def test_reindex_aborts_when_every_item_failed(
         fake_create_engine,
     )
     monkeypatch.setattr("repowise.core.persistence.database.init_db", fake_init_db)
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _sessionmaker)
+    _index_holds(monkeypatch, [], [])
 
     # No pages in the DB → nothing to index, nothing failed → no abort.
     await reindex_cmd._reindex(tmp_path, "openai", batch_size=20)
@@ -172,34 +158,7 @@ async def test_reindex_aborts_when_every_item_failed(
         metadata_json = "{}"
         decision = "a decision"
 
-    class _FailingSession:
-        async def __aenter__(self) -> _FailingSession:
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-        async def execute(self, _stmt: object) -> _EmptyResult:
-            return _EmptyResult()
-
-    class _FailingResult(_EmptyResult):
-        def all(self) -> list[Any]:
-            return [_Page()]
-
-    class _FailingSession2:
-        async def __aenter__(self) -> _FailingSession2:
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-        async def execute(self, _stmt: object) -> _FailingResult:
-            return _FailingResult()
-
-    def _failing_sessionmaker(*_args: object, **_kwargs: object):
-        return _FailingSession2
-
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _failing_sessionmaker)
+    _index_holds(monkeypatch, [_Page()], [_Page()])
     store = _FailingStore()
     monkeypatch.setattr(
         "repowise.core.persistence.vector_store.NumpyVectorStore",
@@ -472,7 +431,7 @@ async def test_an_explicit_mock_still_means_mock(monkeypatch, tmp_path: Path) ->
         return None
 
     monkeypatch.setattr("repowise.core.persistence.database.init_db", fake_init_db)
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _sessionmaker)
+    _index_holds(monkeypatch, [], [])
 
     # No Abort and no Exit: reaches the normal empty-database path and returns.
     await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
@@ -551,7 +510,11 @@ async def _seed_vectors(tmp_path: Path, width: int) -> Path:
 
 
 async def _seed_pages(
-    tmp_path: Path, pages: dict[str, str], *, tombstoned: tuple[str, ...] = ()
+    tmp_path: Path,
+    pages: dict[str, str],
+    *,
+    tombstoned: tuple[str, ...] = (),
+    local_path: Path | None = None,
 ) -> str:
     """Create the wiki database with one page per ``path: title``; return its URL."""
     from sqlalchemy import text
@@ -568,7 +531,7 @@ async def _seed_pages(
     engine = create_engine(db_url)
     await init_db(engine)
     async with get_session(create_session_factory(engine)) as session:
-        repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
+        repo = await upsert_repository(session, name="r", local_path=str(local_path or tmp_path))
         for path, title in pages.items():
             await upsert_page(
                 session,
@@ -592,6 +555,33 @@ async def _seed_pages(
         await session.commit()
     await engine.dispose()
     return db_url
+
+
+async def test_reindex_reads_this_repositorys_rows_only(tmp_path: Path) -> None:
+    from repowise.core.persistence.crud import get_repository_by_path, upsert_decision
+    from repowise.core.persistence.database import (
+        create_engine,
+        create_session_factory,
+        get_session,
+    )
+
+    own, other = tmp_path / "own", tmp_path / "other"
+    for root, name in ((own, "own.py"), (other, "other.py")):
+        db_url = await _seed_pages(tmp_path, {name: name}, local_path=root)
+    engine = create_engine(db_url)
+    factory = create_session_factory(engine)
+    try:
+        async with get_session(factory) as session:
+            repo = await get_repository_by_path(session, str(other))
+            await upsert_decision(session, repository_id=repo.id, title="Theirs")
+        pages, decisions = await reindex_cmd._load_reindex_rows(factory, own)
+        assert [p.id for p in pages] == ["file_page:own.py"]
+        assert decisions == []
+        assert [d.title for d in (await reindex_cmd._load_reindex_rows(factory, other))[1]] == [
+            "Theirs"
+        ]
+    finally:
+        await engine.dispose()
 
 
 async def test_reindex_skips_tombstoned_pages(monkeypatch, tmp_path: Path) -> None:
@@ -958,3 +948,132 @@ async def test_an_embedder_that_cannot_start_names_the_command_to_rerun(
     said = " ".join(capsys.readouterr().out.split())
     assert "repowise reindex --embedder openai" in said
     assert "--embedder mock" not in said
+
+
+class _SwitchEmbedder:
+    dimensions = 2
+
+    def __init__(self, model: str, outcomes: tuple[bool, ...] = ()) -> None:
+        self._model = model
+        self.outcomes = iter(outcomes)
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        if not next(self.outcomes):
+            raise RuntimeError("provider unavailable")
+        return [[0.0, 1.0] for _ in texts]
+
+
+async def _prepare_model_switch(tmp_path, monkeypatch, outcomes, *, empty=False):
+    from repowise.cli.helpers import save_state
+    from repowise.core.persistence.vector_store.numpy_store import NumpyVectorStore, vectors_dir
+
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "embedder: openai\nembedding_model: model-a\n", encoding="utf-8"
+    )
+    save_state(
+        tmp_path,
+        {
+            "index_scope": {
+                "provider": {"embedder": "openai"},
+                "search": {"semantic": "available"},
+            },
+        },
+    )
+    db_url = await _seed_pages(tmp_path, {f"{i}.py": f"Page {i}" for i in range(len(outcomes))})
+    monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _: db_url)
+    monkeypatch.setenv("OLLAMA_EMBEDDING_MODEL", "model-b")
+    target = _SwitchEmbedder("model-b", outcomes)
+    monkeypatch.setattr(reindex_cmd, "_embedder_for", lambda *_: ("ollama", target))
+    directory = vectors_dir(tmp_path)
+    store = NumpyVectorStore(directory, embedder=_SwitchEmbedder("model-a"))
+    if empty:
+        await store.reset()
+    else:
+        await store.upsert_vectors([(key, [1.0, 0.0], {}) for key in ("old", "file_page:0.py")])
+    await store.close()
+    return directory
+
+
+@pytest.mark.parametrize("fail_publication", [False, True])
+async def test_failed_model_switch_keeps_published_vectors(tmp_path, monkeypatch, fail_publication):
+    from repowise.cli.helpers import load_config, load_state
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        read_vector_manifest,
+    )
+
+    directory = await _prepare_model_switch(tmp_path, monkeypatch, (fail_publication,))
+    before = read_vector_manifest(directory)
+    assert before["embedder"] == "_SwitchEmbedder:model-a"
+    attempted = []
+    if fail_publication:
+        original = NumpyVectorStore._write_manifest
+
+        def fail_replacement(self, manifest):
+            if manifest["rows"]:
+                attempted.append(manifest["embedder"])
+                raise OSError("publication failed")
+            original(self, manifest)
+
+        monkeypatch.setattr(NumpyVectorStore, "_write_manifest", fail_replacement)
+
+    with pytest.raises(click.exceptions.Exit) as exc:
+        await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+    assert exc.value.reason == "embed_failed"
+    assert attempted == (["_SwitchEmbedder:model-b"] if fail_publication else [])
+    assert read_vector_manifest(directory) == before
+    reopened = NumpyVectorStore(directory, embedder=_SwitchEmbedder("model-a"))
+    ids = await reopened.list_page_ids()
+    assert ids == {"old", "file_page:0.py"}
+    assert all(row["vector"] == [1.0, 0.0] for row in (await reopened.snapshot_vectors(ids)).values())
+    await reopened.close()
+    config = load_config(tmp_path)
+    assert (config["embedder"], config["embedding_model"]) == ("openai", "model-a")
+    assert load_state(tmp_path)["index_scope"]["search"]["semantic"] == "available"
+
+
+@pytest.mark.parametrize("batches", [1, 2])
+async def test_empty_store_marks_semantic_unavailable(tmp_path, monkeypatch, batches):
+    from repowise.cli.helpers import load_config, load_state
+    from repowise.cli.providers import semantic_search_command
+
+    await _prepare_model_switch(tmp_path, monkeypatch, (False,) * batches, empty=True)
+    with pytest.raises(click.exceptions.Exit if batches == 1 else click.ClickException) as exc:
+        await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+    assert exc.value.reason == ("embed_failed" if batches == 1 else "embedder_failed")
+    scope = load_state(tmp_path)["index_scope"]
+    assert scope["search"]["semantic"] == "unavailable"
+    assert scope["search"]["next_command"] == semantic_search_command(tmp_path)
+    assert scope["provider"]["embedder"] == "openai"
+    config = load_config(tmp_path)
+    assert (config["embedder"], config["embedding_model"]) == ("openai", "model-a")
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "circuit"),
+    [((False, True, False), False), ((True, True, True), False), ((True, False, False), True)],
+)
+async def test_model_switch_keeps_only_committed_batches(tmp_path, monkeypatch, outcomes, circuit):
+    from repowise.cli.helpers import load_config, load_state
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        read_vector_manifest,
+    )
+
+    directory = await _prepare_model_switch(tmp_path, monkeypatch, outcomes)
+    if circuit:
+        with pytest.raises(click.ClickException, match="two consecutive batches"):
+            await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+    else:
+        await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+
+    assert read_vector_manifest(directory)["embedder"] == "_SwitchEmbedder:model-b"
+    reopened = NumpyVectorStore(directory, embedder=_SwitchEmbedder("model-b"))
+    ids = await reopened.list_page_ids()
+    assert ids == {f"file_page:{i}.py" for i, success in enumerate(outcomes) if success}
+    assert all(row["vector"] == [0.0, 1.0] for row in (await reopened.snapshot_vectors(ids)).values())
+    await reopened.close()
+    config = load_config(tmp_path)
+    assert (config["embedder"], config["embedding_model"]) == ("ollama", "model-b")
+    assert load_state(tmp_path)["index_scope"]["provider"]["embedder"] == "ollama"

@@ -1192,7 +1192,9 @@ async def test_cancelled_sync_job_releases_the_update_lock(session_factory, tmp_
         await task
 
     assert read_update_lock(tmp_path) is None
-    assert (await _job_row(session_factory, job_id)).status == "cancelled"
+    job = await _job_row(session_factory, job_id)
+    assert job.status == "cancelled"
+    assert job.error_message == "Worker cancelled"
 
 
 @pytest.mark.asyncio

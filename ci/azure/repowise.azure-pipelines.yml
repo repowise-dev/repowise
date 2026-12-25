@@ -1,0 +1,54 @@
+# Repowise CI gates for Azure Repos pull requests, as a steps template.
+#
+# Commit this file and ci/repowise-gates.sh into your repository, then use it
+# from a pipeline that a build validation branch policy runs:
+#
+#   pool: {vmImage: ubuntu-latest}   # or a Linux or macOS pool with bash, git and Python 3.11+
+#   steps:
+#     - template: ci/azure/repowise.azure-pipelines.yml
+#       parameters:
+#         checks: doc-drift security health
+#
+# pip installs Repowise from PIP_INDEX_URL when the agent sets it (an internal
+# package mirror), else from PyPI, and nothing else is downloaded. Gate settings
+# are the REPOWISE_* variables listed in ci/repowise-gates.sh: pipeline
+# variables reach the script as environment variables. The pipeline's
+# System.AccessToken posts one pull-request thread with every gate's result;
+# its build service account needs Contribute to pull requests on the
+# repository. With a .repowise/policies.yaml, `repowise check` results show on
+# the run's Tests tab.
+
+parameters:
+  - name: checks
+    type: string
+    default: doc-drift security
+  - name: version
+    type: string
+    default: ""
+
+steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: true # the script fetches the target branch
+  # A virtual environment: the agent's own Python may refuse a system-wide install.
+  - bash: |
+      set -e
+      python3 -m venv "$AGENT_TEMPDIRECTORY/repowise-venv"
+      "$AGENT_TEMPDIRECTORY/repowise-venv/bin/pip" install --quiet "repowise${REPOWISE_VERSION:+==$REPOWISE_VERSION}"
+      echo "##vso[task.prependpath]$AGENT_TEMPDIRECTORY/repowise-venv/bin"
+    displayName: Install Repowise
+    env:
+      REPOWISE_VERSION: ${{ parameters.version }}
+  - bash: bash ci/repowise-gates.sh
+    displayName: Repowise gates
+    env:
+      REPOWISE_CHECKS: ${{ parameters.checks }}
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+  - task: PublishTestResults@2
+    displayName: Publish Repowise policy results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: test-results/repowise-check.xml
+      testRunTitle: Repowise policies
+      failTaskOnMissingResultsFile: false

@@ -8,17 +8,18 @@ import type { PageResponse, PageVersionResponse } from "@/lib/api/types";
  *  database per repo and the primary cannot see the others' pages. */
 export function usePage(pageId: string | null, repoId?: string) {
   const { data, error, isLoading, mutate } = useSWR<PageResponse>(
-    pageId ? `page:${pageId}` : null,
+    // Keyed by repo too: two repos of a workspace can hold the same page id.
+    pageId ? `page:${repoId ?? ""}:${pageId}` : null,
     () => getPageById(pageId!, repoId),
     { revalidateOnFocus: false },
   );
   return { page: data, error, isLoading, mutate };
 }
 
-export function usePageVersions(pageId: string | null) {
+export function usePageVersions(pageId: string | null, repoId?: string) {
   const { data, error, isLoading } = useSWR<PageVersionResponse[]>(
-    pageId ? `page:${pageId}:versions` : null,
-    () => getPageVersions(pageId!),
+    pageId ? `page:${repoId ?? ""}:${pageId}:versions` : null,
+    () => getPageVersions(pageId!, repoId),
     { revalidateOnFocus: false },
   );
   return { versions: data ?? [], error, isLoading };

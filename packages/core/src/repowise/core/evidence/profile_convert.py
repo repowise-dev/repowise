@@ -137,8 +137,9 @@ from __future__ import annotations
 
 import re
 import sys
+from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -174,6 +175,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import IndexedSymbol
 
     from .profile_formats import ProfileRun, Stack
+    from .profile_formats.model import StackTally
 
 #: The v1 reason for a frame outside the checkout, which the store counts apart.
 _OUTSIDE = "outside_repo"
@@ -369,6 +371,11 @@ CHILD_PROCESS_PATHS = (
 #: ``node:internal/worker/`` run in the calling thread (``structuredClone`` is
 #: defined in ``js_transferable``), so a prefix match would misread them.
 NODE_WORKER_MODULES = frozenset({"node:internal/worker", "node:internal/worker/io"})
+#: Node's synchronous child-process calls, matched by module and name: the
+#: calling thread blocks in them until the child exits, so a sample there is
+#: that thread waiting on the child (:func:`is_node_sync_spawn`).
+NODE_SYNC_SPAWNS = frozenset({"spawnSync", "execSync", "execFileSync"})
+_NODE_CHILD_PROCESS_MODULES = frozenset({"node:child_process", "node:internal/child_process"})
 CHILD_PROCESS_FUNCTIONS = frozenset(
     {
         "posix.fork", "os.fork", "posix.posix_spawn", "os.posix_spawn", "os.waitpid",
@@ -523,6 +530,15 @@ def is_child_process_frame(frame: ProfileFrame) -> bool:
     return any(part in path for part in CHILD_PROCESS_PATHS)
 
 
+def is_node_sync_spawn(frame: ProfileFrame) -> bool:
+    """Whether *frame* is Node blocked on a child process it started synchronously
+    (:data:`NODE_SYNC_SPAWNS`)."""
+    return (
+        frame.path in _NODE_CHILD_PROCESS_MODULES
+        and frame.function.rsplit(".", 1)[-1] in NODE_SYNC_SPAWNS
+    )
+
+
 def _rooted(raw: str) -> str:
     """*raw* with ``/`` separators and a leading ``/``, so the standard library's
     short paths (py-spy without ``--full-filenames``: ``multiprocessing/pool.py``)
@@ -539,6 +555,13 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
     count in one unit and come from one tool: samples of different units or
     samplers do not add up (:class:`EvidenceFormatError` otherwise). The
     clock is checked by the caller, which knows the one the user named.
+
+    Runs that keep a :attr:`~.profile_formats.model.ProfileRun.timeline` (V8
+    profiles of one machine's processes and worker threads, on one clock)
+    mark each sample taken while another of the runs was busy
+    (:func:`_busy_spans`) as :attr:`~.profile_formats.model.Stack.handed`:
+    a thread that waits then may be waiting on that work, which the merged
+    run holds on the other run's own stacks (:meth:`_Tally._charge`).
     """
     from .profile_formats.model import ProfileRun, StackTally
 
@@ -561,10 +584,10 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
     index: dict[ProfileFrame, int] = {}
     tally = StackTally()
     skipped: Counter[str] = Counter()
-    for run in runs:
+    busy = [_busy_spans(run) for run in runs]
+    for n, run in enumerate(runs):
         local = [index.setdefault(frame, len(index)) for frame in run.frames]
-        for stack in run.stacks:
-            tally.add(tuple(local[i] for i in stack.frames), stack.weight, stack.samples)
+        _add_run(tally, run, local, [*busy[:n], *busy[n + 1 :]])
         skipped.update(run.skipped)
     failed = [run.tests_failed for run in runs if run.tests_failed is not None]
     return ProfileRun(
@@ -580,6 +603,53 @@ def merge_runs(runs: Sequence[ProfileRun]) -> ProfileRun:
         command=runs[0].command if len({run.command for run in runs}) == 1 else None,
         processes=sum(run.processes or 1 for run in runs),
     )
+
+
+def _busy_spans(run: ProfileRun) -> list[tuple[float, float]]:
+    """When *run* did work of its own, from its timeline: each sample's span
+    whose stack neither waits (:func:`is_wait_frame`, V8's ``(idle)``) nor
+    blocks on a child process (:func:`is_node_sync_spawn`)."""
+    waiting = [is_wait_frame(f) or is_node_sync_spawn(f) for f in run.frames]
+    return [
+        (at, at + weight)
+        for frames, at, weight in run.timeline
+        if weight > 0 and frames and not any(waiting[i] for i in frames)
+    ]
+
+
+def _add_run(
+    tally: StackTally,
+    run: ProfileRun,
+    local: Sequence[int],
+    others: Sequence[Sequence[tuple[float, float]]],
+) -> None:
+    """*run*'s stacks into *tally* under the *local* frame indices. A run with a
+    timeline adds each sample, marked handed when it starts while one of the
+    *others* runs was busy (:func:`_busy_spans`)."""
+    if not run.timeline:
+        for stack in run.stacks:
+            tally.add(
+                tuple(local[i] for i in stack.frames), stack.weight, stack.samples,
+                handed=stack.handed,
+            )
+        return
+    busy = _merged_spans(span for spans in others for span in spans)
+    starts = [start for start, _ in busy]
+    for frames, at, weight in run.timeline:
+        k = bisect_right(starts, at) - 1
+        handed = k >= 0 and at < busy[k][1]
+        tally.add(tuple(local[i] for i in frames), weight, handed=handed)
+
+
+def _merged_spans(spans: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    """*spans* sorted, with the ones that touch or overlap joined into one."""
+    out: list[tuple[float, float]] = []
+    for start, end in sorted(spans):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
 
 
 def _with_clr_libraries(
@@ -1005,6 +1075,7 @@ class _Tally:
             any(part in _rooted(f.path) for part in _PYTHON_WORKER_PATHS) for f in frames
         ]
         self._child = [is_child_process_frame(f) for f in frames]
+        self._sync_spawn = [is_node_sync_spawn(f) for f in frames]
         self._import = [is_import_frame(f) for f in frames]
         self._native = [is_native_frame(f) for f in frames]
         self._python = [f.language == "python" for f in frames]
@@ -1147,7 +1218,7 @@ class _Tally:
         if in_production:
             self.explained += weight
         self._mark_calls(stack.frames, first)
-        self._charge(stack.frames, rows, weight, samples)
+        self._charge(stack.frames, rows, weight, samples, handed=stack.handed)
         if first and weight > 0:
             self._split(stack.frames, first, last, weight)
 
@@ -1613,14 +1684,33 @@ class _Tally:
         return key
 
     def _charge(
-        self, frames: tuple[int, ...], rows: list[str | None], weight: float, samples: int
+        self,
+        frames: tuple[int, ...],
+        rows: list[str | None],
+        weight: float,
+        samples: int,
+        *,
+        handed: bool = False,
     ) -> None:
-        """Self time to the innermost maintained repo frame, and the stack's bucket."""
+        """Self time to the innermost maintained repo frame, and the stack's bucket.
+
+        A *handed* stack (:attr:`~.profile_formats.model.Stack.handed`) that
+        waits, or blocks on a child process it started synchronously
+        (:func:`is_node_sync_spawn`), counts in no bucket and charges no self
+        time: another profile of the run was busy meanwhile, and that work is
+        on its own stacks, as :meth:`_handed_off` reads a Python wait.
+        Ceiling: which run the thread waits on is not on its stack (a V8
+        thread waiting on its worker is a bare ``(idle)``), so a wait on
+        anything else while another profiled process or thread ran is left
+        out too.
+        """
         # The innermost frame somebody here maintains, and what runs below it.
         at = next(
             (k for k in range(len(frames) - 1, -1, -1) if not self._unmaintained[frames[k]]), None
         )
         tail = frames if at is None else frames[at + 1 :]
+        if handed and any(self._wait[i] or self._sync_spawn[i] for i in tail):
+            return
         # Only under a repo frame: a worker's own idle stacks (parked in its
         # pool's queue, no repo frame) are not this process waiting on another.
         if at is not None and any(self._child[i] for i in tail):

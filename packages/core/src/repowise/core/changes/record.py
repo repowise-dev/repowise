@@ -54,11 +54,14 @@ def provenance_block(
     }
 
 
-def change_record(row: Any, *, attribution: bool = True) -> dict[str, Any]:
+def change_record(
+    row: Any, *, attribution: bool = True, summary: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The native record for one stored ``changes`` row.
 
     *attribution* false (``attribution.enabled: false``) leaves provenance
-    out even if an older index stored it.
+    out even if an older index stored it. *summary* is the change's kept
+    model-written summary (:mod:`.summary`), or ``None`` when it has none.
     """
     commits = _loads(row.commit_shas_json) or []
     files = _loads(row.files_json) or []
@@ -101,6 +104,8 @@ def change_record(row: Any, *, attribution: bool = True) -> dict[str, Any]:
             if attribution
             else None
         ),
+        # headline, before_after, mechanism, architecture, watch; null without a model.
+        "summary": summary,
         "metadata": {
             "source": row.metadata_source,
             "reviewers": _loads(row.reviewers_json),

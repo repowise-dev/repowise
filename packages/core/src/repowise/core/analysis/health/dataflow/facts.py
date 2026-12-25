@@ -205,6 +205,10 @@ class FileDataflow:
 
     # -- consumer entry points ------------------------------------------------
 
+    def source(self) -> bytes | None:
+        """The file's bytes, read once; ``None`` when unreadable."""
+        return self._read_source()
+
     def flagged_analyses(self) -> list[FunctionAnalysis]:
         """Analyses for the structurally flagged functions, in source order.
 

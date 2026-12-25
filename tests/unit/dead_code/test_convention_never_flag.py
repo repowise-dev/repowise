@@ -6,8 +6,6 @@ misses that must stay flaggable.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import networkx as nx
 import pytest
 
@@ -171,7 +169,6 @@ def test_package_manifests_are_not_unreachable(path):
 
 def test_reachable_gemfile_still_reports_unused_symbols(tmp_path):
     from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-    from repowise.core.generation.context.assembler import _flow_entry_is_reachable
     from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
     source = b"def unused_helper\n  1\nend\n"
@@ -195,9 +192,7 @@ def test_reachable_gemfile_still_reports_unused_symbols(tmp_path):
         f.kind is DeadCodeKind.UNUSED_EXPORT and f.symbol_name == "unused_helper"
         for f in report.findings
     )
-    helper_id = next(n for n, data in graph.nodes(data=True) if data.get("name") == "unused_helper")
-    flow = SimpleNamespace(entry_point_id=helper_id)
-    assert not _flow_entry_is_reachable(flow, graph, ReachabilityRescues())
+    assert not is_file_reachable("Gemfile", graph, ReachabilityRescues())
 
 
 @pytest.mark.parametrize(
@@ -213,6 +208,8 @@ def test_reachable_gemfile_still_reports_unused_symbols(tmp_path):
         "src/types.d.mts",
         "src/types.d.cts",
         "packages/x/dist/index.d.ts",
+        "pkg/__init__.pyi",
+        "pkg/_native.pyi",
     ],
 )
 def test_migrations_and_declarations_are_never_flagged(path):
@@ -222,7 +219,7 @@ def test_migrations_and_declarations_are_never_flagged(path):
 
 @pytest.mark.parametrize(
     "path",
-    ["src/migration/index.ts", "modules/migration/comment.go", "src/types.mts"],
+    ["src/migration/index.ts", "modules/migration/comment.go", "src/types.mts", "pkg/stub.py"],
 )
 def test_migration_and_declaration_near_misses_stay_flaggable(path):
     assert not never_flag_path(path)

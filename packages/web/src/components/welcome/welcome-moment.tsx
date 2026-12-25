@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { getRepoSetup, updateOnboardingState, type SetupResponse } from "@/lib/api/setup";
 import { getDeadCodeSummary } from "@/lib/api/dead-code";
+import { nothingJudged } from "@repowise-dev/ui/dead-code/dead-code-lede";
 import { analyzeBlastRadius } from "@/lib/api/blast-radius";
 import { getHealthCoverage } from "@/lib/api/code-health";
 import { getStatsHighlights } from "@/lib/api/stats";
@@ -56,8 +57,8 @@ async function loadExtras(repoId: string, hotspotPath: string | null, needTests:
   const b = settled(blast);
   const inferred = settled(coverage)?.inferred;
   const extras: WelcomeExtras = {
-    // Never analysed reads as unmeasured, not as zero.
-    deadCode: d && (d.analyzed_at || d.total_findings > 0)
+    // Never analysed, or no production language judged, reads as unmeasured, not as zero.
+    deadCode: d && !nothingJudged(d) && (d.analyzed_at || d.total_findings > 0)
       ? { files: unreachable, safe: d.safe_to_delete_count ?? 0 }
       : null,
     risk: b && hotspotPath ? { path: hotspotPath, reached: b.transitive_affected.length } : null,

@@ -55,6 +55,12 @@ class or a C# ``static class`` is never a home for instance behaviour, and
 neither is a class in another language family (a Swift call the graph resolved
 onto a Kotlin class of the same name). The
 other ``partial`` fragments of the method's own class are its own class.
+
+The target must also be the type of one of the method's parameters: envy is
+work on an object the method is handed, and moving the method turns that
+parameter into ``this``. A class reached only through a static call or a lookup
+is a collaborator, so a ``UTIL_`` class, a settings reader or a generic data
+structure the method fills in is never proposed.
 """
 
 from __future__ import annotations
@@ -65,21 +71,24 @@ from typing import Any
 from repowise.core.analysis.dead_code.contract_methods import is_contract_method
 from repowise.core.analysis.execution_graph import is_reliable_call_edge
 from repowise.core.analysis.graph_view import heritage_ancestors
+from repowise.core.ingestion.nested_identity import owning_type_id
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from ....test_paths import is_test_related_path
 from ..effort import effort_bucket
 from .language_family import same_language_family
 from .models import RefactoringContext, RefactoringSuggestion
+from .naming import split_words
 from .registry import RefactoringDetector, register
 
 # Distinct foreign members the method must access for the envy to be real
 # (a single shared call is incidental, not envy).
 _MIN_FOREIGN_MEMBERS = 2
 
-# The method may touch at most this many distinct members of its OWN class —
-# above this it still has a real reason to live where it is.
-_MAX_OWN_MEMBERS = 1
+# The method may touch at most this many distinct members of its OWN class.
+# Moved onto its parameter's class, a method that still calls one would need a
+# reference back to the class it left, so it stays.
+_MAX_OWN_MEMBERS = 0
 
 # The method must be genuinely close to the target class, not merely closer
 # than its (empty) own class: calling 2 methods of a 100-member god class
@@ -96,6 +105,10 @@ _NON_TARGET_KINDS = frozenset({"interface", "trait", "protocol"})
 # Name suffixes of classes that are never a home for a moved method: an
 # exception carries an error, a utility class only static helpers.
 _NON_TARGET_SUFFIXES = ("Exception", "Error", "Util", "Utils", "Helper", "Helpers")
+# Parameter modifiers that are not part of the type.
+_PARAM_MODIFIERS = frozenset({"final", "const", "readonly", "var", "val", "mut"})
+# A utility class named by a word anywhere in its name (Apex ``UTIL_Currency``).
+_NON_TARGET_WORDS = frozenset({"util", "utils", "helper", "helpers"})
 # Java ``@Override``, Python ``@override`` / ``@typing.override``.
 _OVERRIDE_DECORATOR = re.compile(r"@(?:[\w.]+\.)?[Oo]verride\b")
 # Keyword modifiers (``Symbol.modifiers``) that bind a member to a type
@@ -243,7 +256,84 @@ def _never_a_target(graph: Any, class_id: str) -> bool:
         return True
     names = [_class_name(graph, class_id)]
     names += [b.rsplit("::", 1)[-1] for b in heritage_ancestors(graph, class_id)]
-    return any(n.endswith(_NON_TARGET_SUFFIXES) for n in names)
+    return any(
+        n.endswith(_NON_TARGET_SUFFIXES) or _NON_TARGET_WORDS.intersection(split_words(n))
+        for n in names
+    )
+
+
+def _params(signature: str | None) -> list[str]:
+    """The top-level parameters of a ``name(params) -> T`` signature."""
+    _, opened, rest = (signature or "").partition("(")
+    if not opened:
+        return []
+    out, depth, current = [], 0, []
+    for ch in _mask_arrows(rest):
+        if ch in "(<[{":
+            depth += 1
+        elif ch in ")>]}":
+            if depth == 0:
+                break
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append("".join(current).strip())
+            current = []
+            continue
+        current.append(ch)
+    out.append("".join(current).strip())
+    return [_mask_arrows(p, restore=True) for p in out if p]
+
+
+_ARROWS = (("->", "\x00\x01"), ("=>", "\x00\x02"))
+
+
+def _mask_arrows(text: str, *, restore: bool = False) -> str:
+    """Hide a function type's arrow (``(A) -> B``, ``() => void``) from the
+    bracket count, or put it back."""
+    for arrow, marker in _ARROWS:
+        text = text.replace(marker, arrow) if restore else text.replace(arrow, marker)
+    return text
+
+
+def _receiving_param(signature: str | None, class_name: str) -> str | None:
+    """The parameter the method is handed an instance of *class_name* by, or
+    ``None``.
+
+    Feature envy is work on an object someone else owns, and the method meets
+    that object as a parameter: moving the method makes the parameter
+    ``this``. A class the method only reaches through a static call or a
+    lookup (a settings reader, a generic graph it fills in) is a collaborator,
+    not the data the method works on. A parameter declared without a type
+    (untyped Python, JavaScript) cannot show this, so it never qualifies.
+    """
+    for param in _params(signature):
+        param = re.sub(r"@[\w.]+(\([^)]*\))?", " ", param).split("=", 1)[0].strip()
+        # An extension receiver, a variadic or a by-reference parameter is not
+        # an instance the method can become a member of.
+        if param.startswith(("this ", "*", "...", "params ", "ref ", "out ", "in ")) or "..." in param:
+            continue
+        colon = re.search(r"(?<!:):(?!:)", param)
+        if colon:  # ``name: Type`` (Python, TypeScript, Kotlin, Swift)
+            name, type_text = param[: colon.start()].strip(), param[colon.end() :].strip()
+        else:  # ``Type name`` (Java, C#, Apex, C++)
+            type_text, _sep, name = param.rpartition(" ")
+        if name.endswith("?") or type_text.rstrip().endswith("?") or "|" in type_text:
+            continue  # may be null, or one of several types: not always an instance
+        name = name.lstrip("*&$")
+        if name.isidentifier() and _bare_type(type_text) == class_name:
+            return name
+    return None
+
+
+def _bare_type(type_text: str) -> str:
+    """The class a declared parameter type names: annotations, modifiers, a
+    nullable mark and the type's own generic arguments dropped, so
+    ``final Order``, Rust ``&mut Order`` and ``Graph<T>`` are ``Order``,
+    ``Order`` and ``Graph``; ``List<Order>`` and ``Order[]`` stay what they are."""
+    words = [w for w in type_text.replace("&", " ").split() if w not in _PARAM_MODIFIERS]
+    bare = " ".join(words).strip("'\"").rstrip("* ")
+    bare = re.sub(r"<.*>$", "", bare)
+    return bare.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
 
 
 def _is_target(
@@ -281,20 +371,44 @@ def _uses_own_state(classes: list[Any], parent: str, name: str, line: int | None
 
 
 def _binds_method(cls: Any, name: str) -> bool:
-    """Whether *cls* holds method *name* in place: a contract impl, a method
-    that uses an instance field of the class (an injected repository or
+    """Whether *cls* holds method *name* in place: a contract impl, a
+    constructor, a method that uses an instance field of the class (an injected repository or
     client, read by bare name in Java), or a cohesion component with fields or
     outside calls that contains it."""
     if getattr(cls, "contract_impl", False):
+        return True
+    # A constructor builds this class: it never moves, whatever it reads.
+    if any(m.name == name and m.is_constructor for m in getattr(cls, "methods", ())):
         return True
     # ``getattr``: a walk cached before the field existed reads as no signal.
     # Ceiling: only languages with class analysis fill it (Go emits no classes,
     # so a Go receiver's fields are not read here); static fields such as a
     # ``static final`` logger never count, being no instance's state.
-    if name in getattr(cls, "field_readers", ()):
+    if name in getattr(cls, "field_readers", ()) or name in getattr(cls, "self_bound", ()):
         return True
     groups = getattr(cls, "components", None) or ()
     return any(name in g.methods and (g.fields or g.calls) for g in groups)
+
+
+def _callees_by_class(
+    graph: Any, method_id: str, file_path: str
+) -> tuple[dict[str, set[str]], set[str]]:
+    """The method's reliable callees grouped by the class that owns them, and
+    the callees defined in its own file."""
+    by_class: dict[str, set[str]] = {}
+    home: set[str] = set()
+    for _u, callee, edata in graph.out_edges(method_id, data=True):
+        if (
+            not is_reliable_call_edge(edata.get("edge_type"), edata.get("resolution_origin"))
+            or callee == method_id
+        ):
+            continue
+        if (_node(graph, callee) or {}).get("file_path") == file_path:
+            home.add(callee)
+        owner = _owning_class_id(graph, callee)
+        if owner is not None:
+            by_class.setdefault(owner, set()).add(callee)
+    return by_class, home
 
 
 def _owning_class_id(graph: Any, callee_id: str) -> str | None:
@@ -309,7 +423,7 @@ def _owning_class_id(graph: Any, callee_id: str) -> str | None:
         parent = data.get("parent_name")
         file_path = data.get("file_path")
         if parent and file_path:
-            class_id = make_symbol_id(file_path, parent)
+            class_id = owning_type_id(callee_id, parent)
             return class_id if class_id in graph else None
         return None
     if kind == "class":
@@ -383,7 +497,7 @@ class MoveMethodDetector(RefactoringDetector):
         parent = data.get("parent_name")
         if not parent:
             return None
-        own_class_id = make_symbol_id(ctx.file_path, parent)
+        own_class_id = owning_type_id(method_id, parent)
         if own_class_id not in graph:
             return None
         if _overrides(graph, data, own_class_id, ctx.language) or _uses_own_state(
@@ -391,22 +505,7 @@ class MoveMethodDetector(RefactoringDetector):
         ):
             return None
 
-        # Group the method's class-owned callees by the class they belong to.
-        accessed_by_class: dict[str, set[str]] = {}
-        home: set[str] = set()
-        for _u, callee, edata in graph.out_edges(method_id, data=True):
-            if (
-                not is_reliable_call_edge(edata.get("edge_type"), edata.get("resolution_origin"))
-                or callee == method_id
-            ):
-                continue
-            if (_node(graph, callee) or {}).get("file_path") == ctx.file_path:
-                home.add(callee)
-            owner = _owning_class_id(graph, callee)
-            if owner is None:
-                continue
-            accessed_by_class.setdefault(owner, set()).add(callee)
-
+        accessed_by_class, home = _callees_by_class(graph, method_id, ctx.file_path)
         accessed: set[str] = set()
         for members in accessed_by_class.values():
             accessed |= members
@@ -414,17 +513,23 @@ class MoveMethodDetector(RefactoringDetector):
             return None
 
         own_ids = _partial_fragments(graph, ctx.file_path, parent) | {own_class_id}
-        own_distinct = len(set().union(*(accessed_by_class.get(c, ()) for c in own_ids)))
+        # An inherited member is the class's own too: the method calls it on itself.
+        own_and_inherited = heritage_ancestors(graph, own_class_id) | own_ids
+        own_distinct = len(
+            set().union(*(accessed_by_class.get(c, ()) for c in own_and_inherited))
+        )
         if own_distinct > _MAX_OWN_MEMBERS:
             return None
 
-        # Nearest foreign class by Jaccard distance (tie-break on class id).
-        # A constructor call lands the class id in its own member set.
-        own_and_inherited = heritage_ancestors(graph, own_class_id) | own_ids
+        # Nearest foreign class by Jaccard distance (tie-break on class id),
+        # among the classes the method is handed an instance of. A constructor
+        # call lands the class id in its own member set.
+        signature = data.get("signature")
         foreign = [
             (c, m)
             for c, m in accessed_by_class.items()
             if _is_target(graph, c, m, own_and_inherited, ctx.file_path)
+            and _receiving_param(signature, _class_name(graph, c)) is not None
         ]
         if not foreign:
             return None
@@ -452,6 +557,7 @@ class MoveMethodDetector(RefactoringDetector):
         target_file = target_node.get("file_path")
         if target_file and _file_is_test(graph, target_file):
             return None  # never propose moving production code into a test class
+        receiver = _receiving_param(signature, target_class)
 
         callers = self._caller_count(graph, method_id)
         plan = {
@@ -459,6 +565,7 @@ class MoveMethodDetector(RefactoringDetector):
             "from_class": parent,
             "to_class": target_class,
             "to_file": target_file,
+            "receiver": receiver,
         }
         evidence = {
             "foreign_calls": foreign_distinct,

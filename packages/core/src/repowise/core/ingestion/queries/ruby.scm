@@ -22,6 +22,22 @@
   name: (constant) @symbol.name
 ) @symbol.def
 
+; Compact namespace: class Api::UsersController / module A::B. The name is the
+; trailing constant, as for a nested class; the scope before it becomes the
+; parent (``_ruby_definition_scope``), so the id is the one the methods inside
+; already use as their parent.
+(class
+  name: (scope_resolution
+    scope: (_)
+    name: (constant) @symbol.name)
+) @symbol.def
+
+(module
+  name: (scope_resolution
+    scope: (_)
+    name: (constant) @symbol.name)
+) @symbol.def
+
 ; Top-level / class-level constant assignment (Q8): MAX = 3
 (assignment
   left: (constant) @symbol.name
@@ -72,9 +88,8 @@
 ; no receiver at all and resolves by bare name.
 ;
 ; The TRAILING constant is captured rather than the whole path, because that is
-; the name the class index holds — so no receiver normalizer is needed (contrast
-; ``_normalize_php_receiver``). The collapse is lossy and its cost is known and
-; stated: ``A::Foo`` and ``B::Foo`` both offer ``Foo``, so a short class name
+; the name the class index holds — so no receiver normalizer is needed. The
+; collapse is lossy and its cost is known and stated: ``A::Foo`` and ``B::Foo`` both offer ``Foo``, so a short class name
 ; reused across sibling gems in one repo can bind to the wrong namespace. Fixing
 ; that needs Ruby module nesting in the index, which this does not build.
 (call

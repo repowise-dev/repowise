@@ -238,7 +238,7 @@ describe("buildRefactoringOpportunityPrompt", () => {
     const text = buildRefactoringOpportunityPrompt({
       opportunity: detail({ validation_profiles: profiles }),
     });
-    expect(text).toMatch(/No guarding tests found: add a test for `[^`]+`.* before changing it\./);
+    expect(text).toMatch(/No guarding tests found: check that a test runs `[^`]+`.*, and add one where none does, before any change\./);
   });
 
   it("tells the agent to keep the co-affected files consistent", () => {

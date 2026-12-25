@@ -255,13 +255,13 @@ class TestMavenParse:
             encoding="utf-8",
         )
         parsed: list[Path] = []
-        real_parse = maven_model.ET.parse
+        real_parse = maven_model.parse_with_lines
 
         def counting_parse(path):
             parsed.append(Path(path))
             return real_parse(path)
 
-        monkeypatch.setattr(maven_model.ET, "parse", counting_parse)
+        monkeypatch.setattr(maven_model, "parse_with_lines", counting_parse)
 
         records = extract_external_systems(tmp_path, [root, child])
 

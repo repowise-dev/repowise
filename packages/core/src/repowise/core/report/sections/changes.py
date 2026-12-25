@@ -155,7 +155,7 @@ async def _head_gap(ctx: ReportContext, request: Any, newest: datetime | None) -
         return None
     return (
         f"the index was built at {ctx.head_commit[:12]} and HEAD is {head[:12]}; changes "
-        "merged since are not covered until `repowise update` runs"
+        "merged since are not covered until repowise update runs"
     )
 
 

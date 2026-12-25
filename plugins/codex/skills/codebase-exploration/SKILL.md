@@ -22,9 +22,9 @@ structure that plain file reads don't, usually in one round-trip instead of many
 | What breaks if X changes | `repowise risk --target <file>`. |
 | Why X is shaped this way, before changing a pattern | `get_why(query="why …", targets=["<file>"])`. |
 | Before finishing a multi-file change | `repowise risk <base>..HEAD`, then `repowise health --score <file you touched> --against <base>`. |
-| A fuzzy concept, or symbol ids and line bounds to feed `get_symbol` | `search_codebase(query="…")`: hybrid search. `mode="auto"` routes an identifier to indexed symbol hits (`symbol_id`/line bounds → pipe into `get_symbol`), a path to file pages (→ `get_context`), and prose to semantic wiki search (each hit's `sources` lists what matched it: `fts`, `symbol` or `vector`). Force a branch with `mode=symbol\|path\|concept\|hybrid`; narrow symbols with `symbol_kind`. |
+| A fuzzy concept, or a symbol's file and line bounds | `search_codebase(query="…")`: hybrid search. `mode="auto"` routes an identifier to indexed symbol hits (file and line bounds → Read that range), a path to file pages (→ `get_context`), and prose to semantic wiki search (each hit's `sources` lists what matched it: `fts`, `symbol` or `vector`). Force a branch with `mode=symbol\|path\|concept\|hybrid`; narrow symbols with `symbol_kind`. |
 | A triage card for specific files/symbols | `get_context(targets=[…])`: title, summary, signatures, hotspot bit, top callers, decision titles, symbol_ids (a row without one is `path::name`). Batch many targets in one call. |
-| The actual source of one symbol | `get_symbol("path/to/file.py::Name")`: exact bytes with line bounds. Cheaper than Read + offset math. Use a `symbol_id` from `get_context`. |
+| The actual source of one symbol | Read the `path:start-end` a reply names (`get_answer` `next_actions`, a skeleton fold, a search hit's line bounds): the exact lines, no lookup call. |
 
 ## Recommended flow
 
@@ -32,12 +32,12 @@ structure that plain file reads don't, usually in one round-trip instead of many
 2. A specific question → `get_answer(question=…)` first.
    - High confidence → answer it, cite the paths.
    - `medium`/`low` confidence → follow `best_guesses[0].file` or
-     `fallback_targets[0]` into `get_context`, then `get_symbol` for bytes.
+     `fallback_targets[0]` into `get_context`, then Read the ranges it names.
 3. A named symbol or a path you only need to find → Grep, Glob or Read. When
    you need its callers or history, pass it to `get_context` or `get_why`
    instead; for its risk, `repowise risk --target <path>`.
 4. More files around a concept → `search_codebase`, then `get_context` on the
-   hits (batched), then `get_symbol` only for the bodies you actually need.
+   hits (batched), then Read only the ranges you actually need.
 
 Read source directly for details the indexed context doesn't cover.
 

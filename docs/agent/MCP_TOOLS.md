@@ -6,15 +6,9 @@ Two opt-in tools go further: `set_finding_status` records a triage verdict in th
 
 18 tools are registered in total. A single-repo server advertises 10 by default: exactly the canonical tools. Workspace mode adds the `list_repos` discovery utility, for 11. 7 specialist tools are opt-in where eligible. That default is what Claude Code is listed. Other clients, which load every schema up front, are listed the five core tools unless `mcp.tools` says otherwise ([Configuring the tool surface](#configuring-the-tool-surface)).
 
+Ten is a deliberate ceiling: a small set of tools is easier for an agent to choose from.
+
 This page says which tool to call and with what arguments. Response fields, the `_meta` envelope and truncation rules are in [MCP_RESPONSE_FIELDS.md](../reference/MCP_RESPONSE_FIELDS.md).
-
-## Contents
-
-- [Starting the server](#starting-the-server)
-- [Configuring the tool surface](#configuring-the-tool-surface)
-- [Reading a response](#reading-a-response)
-- [Which tool for which question](#which-tool-for-which-question)
-- [Workspace mode](#workspace-mode)
 
 **Canonical tools (default in both modes, 10)**
 [get_answer](#get_answer) &middot; [get_context](#get_context) &middot; [get_symbol](#get_symbol) &middot; [search_codebase](#search_codebase) &middot; [get_risk](#get_risk) &middot; [get_change_risk](#get_change_risk) &middot; [get_why](#get_why) &middot; [get_overview](#get_overview) &middot; [get_health](#get_health) &middot; [get_dead_code](#get_dead_code)
@@ -53,17 +47,15 @@ repowise mcp --transport sse --port 7338  # legacy SSE transport
 - **Default (single-repo):** 10 tools, exactly the canonical intelligence set.
 - **Default (workspace):** those 10 plus `list_repos`, the workspace discovery utility.
 
-Claude Code gets that default because it loads a schema only when the model asks for it. Every other client (Codex, Cursor, VS Code and Copilot, OpenCode, Windsurf, Kiro, Hermes, and any unrecognised client name in the MCP handshake) sends every schema with every request, so it gets the `core` profile unless configured.
+Claude Code loads a schema only when the model asks for that tool, so it gets the default set. Every other client sends every schema with every request, so it gets the `core` profile unless you change it.
 
 **The `core` profile** is `get_answer`, `get_context`, `get_symbol`, `search_codebase` and `get_why`, plus `list_repos` in workspace mode: about 1,400 tokens of schema against about 3,300 for the standard set.
 
-**The `lean` profile** is `get_answer`, `get_context`, `get_symbol`, `search_codebase`, `get_risk` and `get_why`, plus `list_repos` in workspace mode. It is small enough to keep every schema loaded, so with `mcp.tools: lean` (or `core`), `repowise init` skips the Claude Code tool-search recommendation.
+**The `lean` profile** is `get_answer`, `get_context`, `get_symbol`, `search_codebase`, `get_risk` and `get_why`, plus `list_repos` in workspace mode. With `mcp.tools` set to `lean` or `core`, `repowise init` skips the Claude Code tool-search recommendation.
 
-**The read tools** are `get_answer`, `get_context`, `get_symbol` and `search_codebase`: the core profile without `get_why`. They are the set always-load keeps loaded.
+**Always-load** (Claude Code, off by default): `repowise config set mcp.always_load true` keeps the four read tools (the core profile without `get_why`) loaded from the first turn, for about 2.5k more tokens a turn. Restart the agent after the change.
 
-**Always-load** (`mcp.always_load`, off by default) applies to Claude Code only. `repowise config set mcp.always_load true` keeps the four read tools loaded from the first turn, skipping the tool-search turn, for about 2.5k more tokens a turn. Restart the agent after the change.
-
-`repowise agents add` prints what each connected agent lists and the always-load state. `repowise init --progress json` carries the same per agent in `mcp_tools`, and the dashboard's Agents page shows them.
+`repowise agents add` prints what each connected agent lists, and `repowise init --progress json` carries the same in `mcp_tools`. `repowise doctor` shows each agent's profile, tool count and any `--tools` pin, and warns when an agent loads repowise under two names at once, such as the plugin beside a project `.mcp.json` entry.
 
 | Value | Lists |
 |-------|-------|
@@ -102,10 +94,10 @@ repowise mcp --tools lean                      # agent-lean profile
 repowise mcp --all                             # every tool usable in this mode
 ```
 
-- Unknown names are ignored with a warning, as are workspace-only tools outside workspace mode (no workspace graph to read).
-- The server resolves the surface when it starts. Restart it, or the agent, after a change.
-- A tool left out only by a client's default still answers if the agent calls it. One the setting removes is not served at all. Each session's server instructions name only the tools its client is listed.
-- The dashboard's Agents settings for a repository pick a profile, toggle each tool with its schema cost, and write the same setting. See [CONFIG.md](../reference/CONFIG.md#the-mcp-block).
+- Restart the server, or the agent, after a change.
+- Unknown names are ignored with a warning, as are workspace-only tools outside workspace mode.
+- A tool left out only by a client's default still answers if the agent calls it. One the setting removes is not served at all.
+- The dashboard's Agents settings write the same setting and show what each tool's schema costs. See [CONFIG.md](../reference/CONFIG.md#the-mcp-block).
 
 ---
 
@@ -142,7 +134,7 @@ A parameter or `include` value marked "Accepted, not advertised" below is left o
 | I am new to this repo. What is the shape of it? | `get_overview` |
 | What is in this file, who calls this function, who owns it? | `get_context` |
 | Show me this file's structure without reading all of it | `get_context(include=["skeleton"])` |
-| Give me the body of this one symbol | `get_symbol` |
+| Give me the body of this one symbol | Read the `path:start-end` a reply names; `get_symbol` for an omission ref |
 | Find the symbol, file or page matching this name or topic | `search_codebase` |
 | Is this file risky to touch? What has broken here before? | `get_risk` |
 | What could my set of changed files break, and which tests should run? | `get_risk(changed_files=[...])` |
@@ -166,13 +158,14 @@ Every `repo` parameter takes a workspace repo alias and defaults to the default 
 
 ## `get_answer`
 
-Answers a how, where or why question in one call: hybrid retrieval over the wiki and symbol index, then a cited answer. Call it first for any question. Skip it when you know the exact file or symbol (use `get_context` or `get_symbol`).
+Answers a how, where or why question in one call: hybrid retrieval over the wiki and symbol index, then a cited answer. Call it first for any question. Skip it when you know the exact file or symbol (use `get_context`, or read its line range).
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `question` | string | required | The question, in plain language |
 | `scope` | string | none | Path prefix to restrict retrieval, e.g. `"src/auth/"` |
 | `include` | list[string] | none | `evidence` (full evidence, larger budget, ignored without an LLM provider), `diagnostics` (adds `retrieval_quality`) |
+| `identifiers` | list[string] | none | Up to 12 names you believe are involved (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments` |
 | `repo` | string | default repo | `"all"` not supported |
 
 **Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.
@@ -191,7 +184,7 @@ get_answer(question="How does the authentication flow work?")
 
 ## `get_context`
 
-A triage card per file, module or symbol: summary, symbols with signatures, hotspot and fix-history cues, ownership, decisions. Relationships, not source. Use it before reading or editing, batching every target in one call. Use `include=["skeleton"]` or read the file rather than calling `get_symbol` per signature.
+A triage card per file, module or symbol: summary, symbols with signatures, hotspot and fix-history cues, ownership, decisions. Relationships, not source. Use it before reading or editing, batching every target in one call. Use `include=["skeleton"]` or read the file rather than one call per signature.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -210,7 +203,7 @@ Target kinds:
 - `change:<id>` (`change:pr-123` or a commit sha): one [Change Record](../reference/CLI_REFERENCE.md#repowise-changes).
 - `package:<name>` (`package:requests`, `package:npm:lodash`): where a package is imported ([PACKAGE_USAGE.md](../reference/PACKAGE_USAGE.md)).
 
-**Returns** `targets` (one card each), plus `dropped_targets` and `recovery` when the budget forced targets out ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_context)). Pass a symbol row's `symbol_id` to `get_symbol`. Before concluding nothing calls a symbol, read the `*_basis` beside an empty `callers` list. `references` gives a rename's edit set.
+**Returns** `targets` (one card each), plus `dropped_targets` and `recovery` when the budget forced targets out ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_context)). A symbol row's line range is what to read for its body. Before concluding nothing calls a symbol, read the `*_basis` beside an empty `callers` list. `references` gives a rename's edit set.
 
 ```
 get_context(targets=["src/auth/middleware.ts", "src/api/routes.ts"], include=["callers"])
@@ -221,7 +214,7 @@ get_context(targets=["src/big_module.py"], include=["skeleton"])
 
 ## `get_symbol`
 
-Verified, line-numbered source for one symbol, a live line range, or an omission ref. A follow-up read, not an entry point: use it on an id another response gave you, an elided body, or truncated output. `get_answer` already ships `symbol_bodies`.
+Verified, line-numbered source for one symbol, a live line range, or an omission ref. A follow-up read, not an entry point: use it on an omission ref or an id another response gave you. A `path:start-end` a reply names (`next_actions`, a skeleton fold, a continuation) is a range to read with your own file tools. `get_answer` already ships `symbol_bodies`.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -252,9 +245,10 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 | `pattern` | string | none | Alias for `query`, which wins when both are given. Accepted, not advertised |
 | `limit` | int | `5` | Max results (distinct files outside `symbol` mode), up to 20 |
 | `mode` | string | `"auto"` | `auto`, `concept`, `symbol`, `path`, `hybrid`; unknown runs as `auto` |
-| `kind` | string | none | `implementation`, `test`, `config` or `doc` |
+| `kind` | string | none | `implementation`, `test`, `config` or `doc` (prose files and document sections). `code` is the first three together |
 | `symbol_kind` | string | none | Symbol filter, e.g. `function`, `class`, `method` |
 | `page_type` | string | none | One page type, usually `file_page` or `module_page`. Accepted, not advertised |
+| `scope` | string | none | Path prefix to search under, e.g. `"packages/ui"`; several, comma-separated. With `repo="all"` it is read in every repo |
 | `repo` | string | default repo | In a workspace, `"all"` searches every repo; a single-repo server does not advertise it and serves it as the one repo |
 
 **Returns** `results`, `candidates` (openable file paths), and `lines` with `complete` for identifier, literal, alternation and regex queries ([fields](../reference/MCP_RESPONSE_FIELDS.md#search_codebase)). Before a Read, read `candidates`: some `results` are pages, not files.
@@ -263,6 +257,7 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 search_codebase(query="GitIndexer index_repo")
 search_codebase(query="login", mode="symbol", symbol_kind="method")
 search_codebase(query="short_code|share_code|public_code")
+search_codebase(query="useSession", scope="packages/auth, apps/web")
 ```
 
 On an index with no embedder, `_meta.semantic_search: false` marks every reply, and rows are keyword matches.
@@ -322,7 +317,7 @@ get_change_risk(revspec="main..HEAD", per_commit=True)
 
 ## `get_why`
 
-Why code is shaped as it is: decision records, falling back to git archaeology and mined rationale comments when no decision governs a path. Call it before a refactor or before diverging from a pattern.
+Why code is shaped as it is: decision records, plus git archaeology and mined rationale comments with `include=["history"]` when no decision governs a path. Call it before a refactor or before diverging from a pattern.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -332,7 +327,7 @@ Why code is shaped as it is: decision records, falling back to git archaeology a
 | `reference` | object | none | An evidence reference this tool emitted, unchanged. Accepted, not advertised |
 | `repo` | string | default repo | Or `"all"`, only with a `query` |
 
-A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`.
+A question searches decisions. A path (or `targets` alone) returns the rules in force (`decisions`) and at most two background records (`candidates`, not binding). `include=["history"]` adds the origin story, withdrawn records, git archaeology and rationale comments. `id` resolves one record, and no arguments returns the dashboard (stale decisions, conflicts, ungoverned hotspots). With `decisions.mode: off`, every call returns `{"decisions": "off", ...}`. While no decision is in force, the first answer of a session carries `seed`, a note asking the agent to offer the user `repowise decision discover` once (not under `read_only`, and not before setup is done).
 
 **Returns** `decisions` (binding), `candidates` (hints, not rules), `history`, `answer_basis` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_why)).
 
@@ -369,7 +364,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `targets` | list[string] | none (dashboard) | File paths or `module:<name>`; misses go to `unresolved` |
-| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if`, `errors` (with `suspects`, changes to read per group) ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
+| `include` | list[string] | none | Blocks: `biomarkers`, `refactoring`, `trend`, `coverage`, `accuracy`, `signals`, `churn_complexity`, `untested_complexity`, `doc_drift`, `semantics`, `unverified`, `recipe`, `what_if`, `errors` (with `suspects`, changes to read per group), `backlog` (Fix first's later items in place of its queue) ([what each adds](../reference/MCP_RESPONSE_FIELDS.md#opt-in-blocks)). Dimensions: `performance` (also adds `performance_measured`, what stored profiles ranked), `defect`, `maintainability`, `advisory` |
 | `only` | list[string] | none | Keep these top-level keys; identity, totals and recovery always survive |
 | `limit` | int | `20` | Rows per ranked list, max 50; `0` for none |
 | `cursor` | int | `0` | Offset into a ranked list (or `fix_first` when named in `only`); `recovery` names the next call |
@@ -393,7 +388,7 @@ Code-health scores and findings from stored analysis, across defect risk, mainta
 | `repo` | string | default repo | `"all"` not supported |
 
 - Pass only one of `fix_id`, `finding_id`, `plan_id`, `opportunity_id`. Two return `mode: "conflict"`.
-- `fix_first` shows five items unless `limit` comes with `only=["fix_first"]`, which pages up to 25.
+- `fix_first` shows five items unless `limit` comes with `only=["fix_first"]`, which pages up to 25. Its items are the due queue (`now`, `next`); `later` items are the backlog, listed by `include=["backlog"]` (`backlog_call`).
 - Pair `include` with `only` to keep one block, e.g. `get_health(include=["refactoring"], only=["refactoring_opportunities"])`.
 
 **Returns** `mode`, `fix_first`, `kpis`, `gap_analysis`, `worst_files`, `high_leverage_files`, `top_findings`, `unresolved` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_health)). A `fix_first` lead carries `first_step` and `verify`, so you can start it without a `fix_id` call.
@@ -418,7 +413,7 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
-| `kind` | string | all | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package` |
+| `kind` | string | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package` |
 | `min_confidence` | float or string | `0.4` | Floor; or `"high"` (0.7), `"medium"` (0.4), `"low"` (0.0) |
 | `tier` | string | all | `high` (0.7+), `medium` (0.4 to 0.7), `low` |
 | `safe_only` | bool | `false` | Deletion-ready only: drops runtime-load risk such as dynamic imports and framework-registered functions |
@@ -487,6 +482,8 @@ Opt-in. The top-scored entry points with a breadth-first call trace from each, m
 get_execution_flows(entry_point="src/cli/main.py::main", max_depth=4)
 ```
 
+Naming an `entry_point` adds `effects`: what running it does outside the process. Each row is one of `requests` (HTTP, gRPC, socket), `sends` (a message or event), `reads`, `writes` or `runs` (a database function, or a statement whose verb the code does not show), with the function and line, the calls it took to get there, and how sure the weakest call link is. The rows are a floor. `stopped` counts what the walk met and did not follow, and `not_read` names what it could not see, so an empty list never means the entry point does nothing. Requests and messages come from the stored contracts: the workspace's, or the repo's own unless `contracts.in_repo` is off.
+
 ---
 
 ## `generate_refactoring_code`
@@ -543,9 +540,9 @@ get_blast_radius(targets=["backend"])
 
 ## `get_architecture`
 
-*Workspace only, opt-in.* Whole-system structure from structural edges: propagation cost, the largest cyclic core, service roles, and a deterministic 1 to 10 score. No parameters.
+*Workspace only, opt-in.* Whole-system structure from structural edges: propagation cost, the largest cyclic core, service roles, and a deterministic 1 to 10 score with what it covers. No parameters.
 
-**Returns** `score`, `architecture_type`, `propagation_cost_pct`, `core_members`, `role_breakdown` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_architecture)).
+**Returns** `score`, `score_coverage`, `architecture_type`, `propagation_cost_pct`, `core_members`, `role_breakdown` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_architecture)).
 
 ```
 get_architecture()
@@ -571,7 +568,13 @@ get_conformance(repo="frontend")
 
 ## Workspace mode
 
-A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo from one process. `repowise mcp --no-workspace` forces single-repo mode for a nested repo. A `repo` parameter takes an alias, path or absolute path from `list_repos`. Omitted, it targets the default repo.
+A server started inside a [workspace](../scale/WORKSPACES.md) serves every repo from one process. `repowise mcp --no-workspace` forces single-repo mode for a nested repo. A `repo` parameter takes an alias, path or absolute path from `list_repos`. Omitted, it targets, in order:
+
+1. The repo the streamable HTTP server URL names with `?repo=<alias or path>`. A value that names no repo, or one the credential may not read, is refused on every call, never ignored.
+2. The repo the client's MCP roots name, skipping repos the credential may not read. A root in a git worktree is served like `repo=<that path>`.
+3. The default repo. On a shared HTTP server with several repos, `_meta.default_repo_note` then names the repo that answered and why: no roots, no root in a repo the credential may read, roots unanswered, or roots spanning several repos, where the first wins.
+
+A stdio server is launched per client, so its default is the repo it was started in. The client's roots still take precedence there, without a note.
 
 | Tool | `repo="all"` |
 |------|--------------|

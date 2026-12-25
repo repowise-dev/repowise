@@ -25,7 +25,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from repowise.core.persistence.crud import upsert_repository
+from repowise.core.persistence.crud import keep_analysis_ran, upsert_repository
 from repowise.core.persistence.database import (
     create_engine,
     create_session_factory,
@@ -74,6 +74,25 @@ def _state_list(app_state, name: str) -> list:
         existing = []
         setattr(app_state, name, existing)
     return existing
+
+
+def repo_session_factories(app_state, primary=None) -> list:
+    """Every database that can hold repository rows: each repo's own first.
+
+    A repo registered through ``POST /api/repos`` keeps a registry row in the
+    primary database, so a lookup that read the primary first would match that
+    mirror instead of the repo's own file. ``primary`` is passed explicitly by
+    callers that hold it rather than on ``app_state``.
+    """
+    base = primary if primary is not None else getattr(app_state, "session_factory", None)
+    factories = [
+        factory
+        for factory in (getattr(app_state, "workspace_sessions", None) or {}).values()
+        if factory is not base
+    ]
+    if base is not None:
+        factories.append(base)
+    return factories
 
 
 async def ensure_repo_registration(
@@ -154,6 +173,30 @@ async def ensure_repo_registration(
     return factory, rid
 
 
+async def canonical_settings_json(app_state, local_path: str) -> str | None:
+    from repowise.core.persistence.crud import get_repository_by_path
+
+    resolved = str(Path(local_path).resolve())
+    if is_primary_db_for(app_state, resolved):
+        factory = app_state.session_factory
+        engine = None
+    else:
+        db_file = repo_db_file(resolved)
+        if not db_file.is_file():
+            return None
+        engine = create_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        factory = create_session_factory(engine)
+    try:
+        if engine is not None:
+            await init_db(engine)
+        async with get_session(factory) as session:
+            repo = await get_repository_by_path(session, resolved)
+            return repo.settings_json if repo is not None else None
+    finally:
+        if engine is not None:
+            await engine.dispose()
+
+
 async def _ensure_repo_row(
     session,
     *,
@@ -227,7 +270,9 @@ async def upsert_registry_row(
         existing.url = url
         existing.default_branch = default_branch
         if settings is not None:
-            existing.settings_json = _json.dumps(settings)
+            existing.settings_json = _json.dumps(
+                keep_analysis_ran(existing.settings_json, settings)
+            )
         await session.flush()
 
 

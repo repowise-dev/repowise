@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -97,7 +96,9 @@ def _gate(repo_path: Path, *, network: bool = True) -> _Gate:
     gate = _Gate(person_only=policy.require_approval, sends=policy.sends)
     if not network:
         return gate
-    if os.environ.get("REPOWISE_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}:
+    from repowise.core.platform.offline import is_offline
+
+    if is_offline():
         gate.blocker, gate.code = "REPOWISE_OFFLINE is set.", "offline"
         return gate
     from repowise.cli.platform import publish as pub

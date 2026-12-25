@@ -440,7 +440,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.cobol_unstructured_flow,
     category: "cobol",
     description:
-      "A COBOL paragraph or section with an ALTER, a GO TO ... DEPENDING ON, or a GO TO to anything other than an exit paragraph of the PERFORM THRU range it sits in, so where control goes next has to be traced by hand. GO TO X-EXIT inside its own range is not flagged. Advisory: it never deducts.",
+      "A COBOL paragraph or section with an ALTER, a GO TO ... DEPENDING ON, or a GO TO from a performed paragraph to one outside its PERFORM THRU range, so where control goes next has to be traced by hand. A GO TO inside the range, or from a paragraph nothing performs, is not flagged. Advisory: it never deducts.",
   },
 };
 

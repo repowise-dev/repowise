@@ -293,6 +293,8 @@ MERGE_CASES = [
     pytest.param(
         # One shared alias committed under two people's names must not bridge
         # them: it matches a different real email per name, so it takes neither.
+        # A shared machine-local address is no identity at all: each name's
+        # commits from it join that person's own real email (E5).
         [
             ("Jane Doe", f"41+shared{_NR}"),
             ("John Smith", f"41+shared{_NR}"),
@@ -301,7 +303,11 @@ MERGE_CASES = [
             ("Jane Doe", "build@ci-box.local"),
             ("John Smith", "build@ci-box.local"),
         ],
-        [{f"41+shared{_NR}"}, {"jane@corp.com"}, {"john@corp.com"}, {"build@ci-box.local"}],
+        [
+            {f"41+shared{_NR}"},
+            {"jane@corp.com", "build@ci-box.local"},
+            {"john@corp.com", "build@ci-box.local"},
+        ],
         None,
         id="shared-alias-two-names-stays-apart",
     ),
@@ -346,6 +352,40 @@ def test_identity_merge_table(pairs, expected, display) -> None:
     if display is not None:
         (key,) = {resolve(n, e) for n, e in pairs}
         assert resolve.display_name(key) == display
+
+
+def test_a_shared_placeholder_email_is_no_identity() -> None:
+    # An imported history's placeholder address (none@none) is shared by
+    # everyone the import could not map: its authors stay apart by name, with
+    # case folded (E6), and a one-word handle joins no real email by name alone.
+    pairs = [
+        ("andreymaz", "none@none"),
+        ("AndreyMaz", "none@none"),
+        ("theonlylawislove", "none@none"),
+        ("Ben Foster", "none@none"),
+        ("Ben Foster", "ben@corp.com"),
+        ("AndreyMaz", "andrey@corp.com"),
+        # Only one name uses this one (case aside): it stays that person's address.
+        ("John Doe", "jdoe@intranet"),
+        ("john doe", "jdoe@intranet"),
+    ]
+    resolve = build_identity_resolver(pairs)
+    andrey = resolve("andreymaz", "none@none")
+    assert andrey == resolve("AndreyMaz", "none@none")
+    assert andrey.startswith("name:") and resolve.email(andrey) == ""
+    assert resolve("theonlylawislove", "none@none") not in (andrey, "none@none")
+    assert resolve("AndreyMaz", "andrey@corp.com") != andrey
+    # A full name under a shared address still joins its one real email (E5).
+    assert resolve("Ben Foster", "none@none") == resolve("Ben Foster", "ben@corp.com")
+    assert resolve("john doe", "jdoe@intranet") == resolve("John Doe", "jdoe@intranet")
+    assert resolve("John Doe", "jdoe@intranet") == "jdoe@intranet"
+    assert len(resolve.people()) == 5
+
+
+def test_names_that_differ_only_in_case_are_one_person_never_spellings() -> None:
+    resolve = build_identity_resolver([("Carol", None), ("carol", None), ("Carole", None)])
+    assert resolve("Carol", None) == resolve("carol", None) == "name:Carol"
+    assert resolve("Carole", None) != resolve("Carol", None)
 
 
 def test_bots_never_merge_and_are_not_people() -> None:
