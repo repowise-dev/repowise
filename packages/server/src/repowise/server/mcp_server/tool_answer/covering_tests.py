@@ -22,7 +22,9 @@ from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server.tool_answer.callers import _named_ids, _named_targets
 
 _ASKS_FOR_TESTS = re.compile(
-    r"\b(?:which|what)\s+(?:(?!do(?:es)?\b)[\w-]+\s+){0,2}?tests?(?:\s+(?:files?|cases?|functions?|suites?))?"
+    # "What does / is / the test check" asks what a test does, not which tests there are.
+    r"\b(?:which|what(?!\s+the\b))\s+(?:(?!(?:do|does|did|is|was|will|would|should|can)\b)[\w-]+\s+){0,2}?"
+    r"tests?(?:\s+(?:files?|cases?|functions?|suites?))?"
     r"\s+(?:[a-z]+ly\s+)?(?:cover|exercis|call|hit|run|reach|touch|check|verif|test|exist)"
     r"(?:e|y|e?s|e?d|ies|ied|(?:y|t|n)?ing)?\b(?!\s+(?:do|does|did)\b)"
     r"|\b(?:is|are)\s+there\s+(?:any\s+|a\s+)?(?:[\w-]+\s+)?tests?\s+(?:for|that|cover(?:ing)?)\b"
