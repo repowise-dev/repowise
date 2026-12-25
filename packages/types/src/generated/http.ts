@@ -6797,7 +6797,7 @@ export interface WorkspaceDependencyCycle {
   async_legs?: number;
 }
 
-/** A name in a dependency rule that matches no service, so the rule checks nothing. */
+/** A name in a dependency rule that matches no service, so the rule has no effect. */
 export interface WorkspaceEmptyMatcher {
   where: string;
   matcher: string;

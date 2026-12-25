@@ -315,6 +315,7 @@ async function RuleSentence({
           ? t("ruleCheckedClean", { rules: n })
           : t("ruleCheckedViolations", { rules: n, violations: v })}
         {empty > 0 && <> {t("ruleNames.lede", { count: empty })}</>}
+        {report?.matchers_not_checked && <> {t("ruleNames.ledeNotChecked")}</>}
       </p>
     );
   }

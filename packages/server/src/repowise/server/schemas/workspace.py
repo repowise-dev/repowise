@@ -753,7 +753,7 @@ class WorkspaceDependencyCycle(BaseModel):
 
 
 class WorkspaceEmptyMatcher(BaseModel):
-    """A name in a dependency rule that matches no service, so the rule checks nothing."""
+    """A name in a dependency rule that matches no service, so the rule has no effect."""
 
     #: The rule, as the CLI prints it.
     where: str

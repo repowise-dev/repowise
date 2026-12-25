@@ -710,7 +710,7 @@ export interface DependencyCycle {
   async_legs?: number;
 }
 
-/** A name in a rule that matches no service, so the rule checks nothing. */
+/** A name in a rule that matches no service, so the rule has no effect. */
 export interface EmptyRuleMatcher {
   /** The rule, as the CLI prints it. */
   where: string;

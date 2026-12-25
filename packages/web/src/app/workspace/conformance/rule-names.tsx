@@ -3,13 +3,16 @@ import { useTranslations } from "next-intl";
 import type { ConformanceReport } from "@repowise-dev/api-client/types";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 
-/** How many rules have a name that matches no service, so they check nothing. */
+/** How many rules have a name that matches no service, so they have no effect. */
 export function emptyRules(report: ConformanceReport | null): number {
   return new Set(report?.empty_matchers?.map((m) => m.where)).size;
 }
 
 /** The rule itself: the CLI puts it in a sentence that starts with the word. */
 const ruleOf = (where: string) => where.replace(/^Rule /, "");
+
+/** A rule that is declared twice, or has one name on both sides, is said once. */
+const distinct = <T,>(rows: T[] | null | undefined): T[] => [...new Map(rows?.map((row) => [JSON.stringify(row), row])).values()];
 
 const name = (chunks: ReactNode) => <code className="font-mono text-[var(--color-text-primary)]">{chunks}</code>;
 
@@ -31,8 +34,8 @@ function Row({ rule, children, detail }: { rule?: string; children: ReactNode; d
 /** The names in the declared rules that match no service, or that a service had before it was renamed. */
 export function RuleNames({ report }: { report: ConformanceReport }) {
   const t = useTranslations("conformance.ruleNames");
-  const empty = report.empty_matchers ?? [];
-  const renamed = report.renamed_matchers ?? [];
+  const empty = distinct(report.empty_matchers);
+  const renamed = distinct(report.renamed_matchers);
   const changes = report.pattern_changes ?? [];
   const unread = report.matchers_not_checked;
   if (!empty.length && !renamed.length && !changes.length && !unread) return null;
@@ -48,7 +51,7 @@ export function RuleNames({ report }: { report: ConformanceReport }) {
         {unread && <Row detail={unread}>{t("notChecked")}</Row>}
         {renamed.map((m) => (
           <Row key={`${m.where}:${m.matcher}`} rule={ruleOf(m.where)} detail={m.message.replace(`${m.where}: `, "")}>
-            {t.rich("renamed", { matcher: m.matcher, suggestion: m.suggestion, name })}
+            {t.rich(m.covers === "earlier" ? "renamed" : "renamedUnsure", { matcher: m.matcher, suggestion: m.suggestion, name })}
           </Row>
         ))}
         {changes.map((line) => (

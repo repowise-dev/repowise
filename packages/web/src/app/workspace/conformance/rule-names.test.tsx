@@ -40,6 +40,12 @@ describe("the names in the rules", () => {
     expect(screen.getByText("'src' is now called 'cart'. Write the new name.")).toBeTruthy();
   });
 
+  it("says when a name could mean two services, and says a repeated rule once", () => {
+    const one = { where: "Rule a -> a", matcher: "a", suggestion: "b", covers: "neither" as const, message: "Rule a -> a: it covers neither." };
+    show({ renamed_matchers: [one, { ...one }] });
+    expect(screen.getByRole("listitem").textContent).toContain("a could also mean b, which had this name before.");
+  });
+
   it("says when a name could not be checked, and passes on what a pattern covers now", () => {
     show({ matchers_not_checked: "the last workspace update did not read billing", pattern_changes: ["The pattern 'api*' now also covers x."] });
     expect(screen.getByText("the last workspace update did not read billing")).toBeTruthy();
