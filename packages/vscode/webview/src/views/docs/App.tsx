@@ -18,9 +18,9 @@ import type { DocPageSummary } from "@repowise-dev/types/docs";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
 import { DocsCommandPalette } from "@repowise-dev/ui/docs/command-palette";
 import { DocsHeader, type DocsHeaderTab } from "@repowise-dev/ui/docs/docs-header";
-import { DocsMoreMenu, type DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
+import { DOCS_BAR_CONTROL, DocsMoreMenu, type DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
 import { DocsReader, type ReaderLinkComponent } from "@repowise-dev/ui/docs/docs-reader";
-import { ReaderLevelControl, SidebarToggle, TreeToggle } from "@repowise-dev/ui/docs/docs-page-actions";
+import { SidebarToggle, TreeToggle } from "@repowise-dev/ui/docs/docs-page-actions";
 import {
   DEFAULT_PERSONA,
   READER_PERSONAS,
@@ -49,7 +49,7 @@ const COPY = {
 } as const;
 
 /** The panel has one docs view, so the switch carries the one tab. */
-const TABS: DocsHeaderTab[] = [{ label: COPY.explorer, href: "?view=explorer", isActive: true, icon: "explorer" }];
+const TABS: DocsHeaderTab[] = [{ label: COPY.explorer, href: "?view=explorer", isActive: true }];
 
 const PAGE_QUERY = "?page=";
 const LG = "(min-width: 1024px)";
@@ -112,9 +112,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
             />
           }
         >
-          {personaHasEffect && (
-            <ReaderLevelControl persona={persona} setPersona={setPersona} className="hidden sm:inline-flex" />
-          )}
           <SearchButton onClick={() => setSearchOpen(true)} />
           {selectedPage && <SidebarToggle open={sidebarOpen} onToggle={() => setSidebarOpen((o) => !o)} />}
           <DocsMoreMenu
@@ -177,7 +174,7 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   );
 }
 
-/** The More menu: Present, and the reader level where the bar hides it. */
+/** The More menu: Present, and the reader level. */
 function menuGroups({
   onPresent,
   reader,
@@ -193,7 +190,6 @@ function menuGroups({
     {
       key: "reader",
       label: COPY.readerLevel,
-      phoneOnly: true,
       items: reader
         ? READER_PERSONAS.map((p) => ({
             key: `reader-${p.value}`,
@@ -256,11 +252,11 @@ function SearchButton({ onClick }: { onClick: () => void }) {
     <button
       onClick={onClick}
       aria-label={COPY.search}
-      className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)] sm:px-2.5"
+      className={DOCS_BAR_CONTROL}
     >
       <Search className="h-3.5 w-3.5" />
       <span className="hidden sm:inline">{COPY.search}</span>
-      <kbd className="hidden rounded border border-[var(--color-border-default)] px-1 py-0.5 text-[10px] sm:inline">
+      <kbd className="hidden font-mono text-[10px] text-[var(--color-text-tertiary)] sm:inline">
         ⌘K
       </kbd>
     </button>

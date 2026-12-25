@@ -6,7 +6,7 @@
  * translator; `briefingEnglish` is the default. Counts that decide a plural
  * are passed as numbers, every other figure already formatted.
  */
-import type { ChangeBriefingResponse } from "@repowise-dev/types/changes";
+import type { BriefingStory, ChangeBriefingResponse } from "@repowise-dev/types/changes";
 import { formatNumber } from "../lib/format";
 
 /** One change as a story or a component lists it. */
@@ -17,18 +17,6 @@ export interface BriefingChangeRef {
   ref?: string | null;
 }
 
-/** Changes that belong together. A server that found none sends no stories. */
-export interface BriefingStory {
-  title: string;
-  /** One line of evidence for why these changes are one story. */
-  why?: string | null;
-  change_count: number;
-  /** The first of the story's changes; `change_count` is the total. */
-  changes: BriefingChangeRef[];
-  components?: string[];
-  paths?: string[];
-}
-
 /** Possible breaks counted per component, over the whole total and not only the listed rows. */
 export interface BriefingBreakGroup {
   component: string;
@@ -36,9 +24,10 @@ export interface BriefingBreakGroup {
   count: number;
 }
 
+export type { BriefingStory };
+
 /** The briefing with the fields newer servers add. */
 export type Briefing = ChangeBriefingResponse & {
-  stories?: BriefingStory[] | null | undefined;
   might_break_groups?: BriefingBreakGroup[] | null;
 };
 

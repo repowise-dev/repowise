@@ -26,6 +26,7 @@ export type {
   BriefingCoverage,
   BriefingRanked,
   BriefingShape,
+  BriefingStory,
   BriefingTheme,
   BriefingWindow,
   ChangeAuthor,

@@ -14,6 +14,7 @@ import * as React from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 import { Skeleton } from "../ui/skeleton";
 import {
   breakGroups,
@@ -92,10 +93,6 @@ export function BriefingProvider({
 const FOCUS = "rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 const QUIET_LINK = cn(
   "text-[var(--color-text-secondary)] underline-offset-4 hover:text-[var(--color-text-primary)] hover:underline",
-  FOCUS,
-);
-const DOTTED_LINK = cn(
-  "underline decoration-[var(--color-border-default)] decoration-dotted underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current",
   FOCUS,
 );
 export const BRIEFING_LABEL = "m-0 font-mono text-[10px] font-normal uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
@@ -238,7 +235,7 @@ function ChangeSize({ theme, lines }: TopChange) {
 function Story({ story }: { story: BriefingStory }) {
   const { links, text, LinkComponent } = useBriefingView();
   const listed = story.changes.length;
-  const paths = story.paths ?? [];
+  const { paths } = story;
   return (
     <div className="flex flex-col gap-1">
       <p className={ENTRY_TITLE}>{story.title}</p>
@@ -249,11 +246,19 @@ function Story({ story }: { story: BriefingStory }) {
           {paths.length > 0 && (
             <p className={cn(WRAP, "m-0 flex flex-wrap gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]")}>
               <span className="text-[var(--color-text-tertiary)]">{text("storyFiles")}</span>
-              {paths.map((path) => (
-                <LinkComponent key={path} href={links.file(path)} className={cn(DOTTED_LINK, WRAP, "font-mono")}>
-                  {path}
-                </LinkComponent>
-              ))}
+              {paths.map((path) => {
+                // The server names directories here, so they open their documentation, not a file page.
+                const docs = links.docs(path);
+                return docs ? (
+                  <LinkComponent key={path} href={docs} className={cn(ACTION_LINK, FOCUS, WRAP, "font-mono")}>
+                    {path}
+                  </LinkComponent>
+                ) : (
+                  <span key={path} className={cn(WRAP, "font-mono")}>
+                    {path}
+                  </span>
+                );
+              })}
             </p>
           )}
           <Unlisted shown={listed} total={story.change_count} link />
@@ -427,7 +432,7 @@ function BreakItem({ row }: { row: BreakRow }) {
       </ToChange>{" "}
       {breakVerb(row, text)}{" "}
       {row.path ? (
-        <LinkComponent href={links.file(row.path)} className={cn(DOTTED_LINK, "font-mono")}>
+        <LinkComponent href={links.file(row.path)} className={cn(ACTION_LINK, FOCUS, "font-mono")}>
           {row.path}
         </LinkComponent>
       ) : null}

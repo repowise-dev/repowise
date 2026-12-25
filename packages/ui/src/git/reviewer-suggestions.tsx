@@ -35,7 +35,7 @@ export function ReviewerSuggestions({
     <Card>
       <CardHeader className="pb-2">
         <CardTitle className="text-sm flex items-center gap-1.5">
-          <GitPullRequest className="h-4 w-4 text-[var(--color-accent-primary)]" />
+          <GitPullRequest className="h-4 w-4 text-[var(--color-text-secondary)]" />
           Suggested reviewers
         </CardTitle>
         {subtitle && (

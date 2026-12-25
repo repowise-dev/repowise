@@ -18,8 +18,10 @@ from repowise.core.config_text import load_json
 from repowise.core.ingestion.special_handlers import iter_make_targets
 
 from .constants import ORIGIN_CONFIDENCE
+from .history import is_historical_record
 from .models import DocReference, DriftKind, DriftVerdict
-from .renderer import RendererMap, github_slug
+from .renderer import MINTLIFY, RendererMap, github_slug
+from .site_links import site_readings
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 
@@ -71,6 +73,42 @@ def _is_tool_config_path(target: str) -> bool:
             return True
     return False
 
+# "Create `src/plugins/mine.py`", "Create a workflow file at `...`": the reader
+# makes this file, so the tree not holding it is what the document says. Not
+# "Create a story following `docs/x.md`", which names a file to read.
+_READER_CREATES_RE = re.compile(
+    r"\bcreate:?\s+(?:(?:an?|the|new)\s+)*"
+    r"(?:(?:(?!(?:to|that|which|and|then|by|from|with|for)\b)[\w-]+\s+){0,4}(?:at|named|called)\s+)?`\Z",
+    re.I,
+)
+
+# ``.claude/settings.local.json``: one person's copy of a tool's settings. A
+# ``docker-compose.local.yml`` outside such a folder is often committed.
+_LOCAL_COPY_RE = re.compile(r"(?:^|/)\.[^/]+/[^/]*\.local\.[a-z0-9]+$", re.I)
+
+# ``src/foo.py``: a name nobody gives a real file. Not ``bar``, a common chart folder.
+_INVENTED_NAME_RE = re.compile(r"(?:^|[/:])(?:foo|baz|qux)(?=[./]|$)|:X$")
+
+# Prose around a path or command that makes no claim about this repository.
+# "(e.g. `src/mine.py`)", "For example, put it at `src/mine.py`", "Example
+# (`tools/mine.py`):". Not "For example, retries live in `src/retry.py`".
+_EXAMPLE_BEFORE_RE = re.compile(
+    r"(?:\bfor (?:example|instance)|\be\.g\.)"
+    r"(?:(?:[\s,:]|\band\b|\bor\b){0,9}|,?\s+(?:add|create|place|put|save)\b[^.!?)]{0,80})`?\Z"
+    r"|^\W{0,9}example\b[^.!?:(]{0,80}[:(]\W{0,9}\Z",
+    re.I,
+)
+# "There is no `x`", "are no longer registered in `x`": right because it is absent.
+_ABSENT_BEFORE_RE = re.compile(
+    r"\b(?:there (?:is|are) no|no longer\b[^.!?`,;:]{0,40})\s*`\Z", re.I
+)
+# "Read `x` if it exists".
+_IF_PRESENT_AFTER_RE = re.compile(
+    r"\A`?\W{0,4}if (?:it|one|that \w+|the file) (?:exists|is present)\b", re.I
+)
+
+_IMAGE_SUFFIXES = frozenset({".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"})
+
 # The same kind of phrase for a path in another repository: "run that
 # repository's `tools/validate.py`", "the upstream repo keeps `src/x.py`", "in
 # the acme/scanner repo, `tools/lint.py`". A qualifier is required, so "this
@@ -94,11 +132,18 @@ _OTHER_REPOSITORY_AFTER_RE = re.compile(
 # A code span, blanked before looking for a sentence end: the dot in
 # `tools/validate.py` does not end a sentence.
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
+# A dot with a letter or digit after it is inside a name (``acme/scanner.js``).
+# Any other dot ends the sentence, also before closing marks ("project.** The").
+_SENTENCE_END_RE = re.compile(r"[!?]|\.(?![^\W_])")
 
 # Setext headings. ``Title`` over ``=====`` or ``-----`` is a heading, and
 # GitHub gives it an anchor exactly as it does an ATX one; recognising only
 # ``#`` reports every inbound link to a setext heading as broken.
 _SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-{2,})\s*$")
+
+# ``<h3>Sponsors</h3>``: GitHub gives it an id as it does ``### Sponsors``.
+_HTML_HEADING_RE = re.compile(r"<h([1-6])\b[^>]*>(.{1,300}?)</h\1>", re.I)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 # Explicit anchors. A document that writes an <a id="..."> above a section is
 # declaring a link target that no heading slug reproduces, and a checker that
@@ -168,6 +213,9 @@ class RepoIndex:
     """
     by_basename: dict[str, list[str]] = field(default_factory=dict)
     make_targets: frozenset[str] = frozenset()
+    open_make_folders: frozenset[str] = frozenset()
+    """Folders where make knows targets :attr:`make_targets` cannot see, so a
+    target missing from it proves nothing there."""
     npm_scripts: frozenset[str] = frozenset()
     renderers: RendererMap = field(default_factory=lambda: RendererMap([]))
     on_disk: Callable[[str], bool] | None = field(default=None, repr=False)
@@ -219,8 +267,9 @@ class RepoIndex:
             indexed_suffixes=frozenset(_suffix(f) for f in files) - {""},
             by_basename=by_basename,
             make_targets=make_targets,
+            open_make_folders=_open_make_folders(by_basename, manifest_text or {}),
             npm_scripts=npm_scripts,
-            renderers=RendererMap.detect(files),
+            renderers=RendererMap.detect(files, on_disk),
             on_disk=on_disk,
             opaque_dirs=frozenset(opaque_dirs or ()),
             _doc_text=doc_text,
@@ -251,18 +300,16 @@ class RepoIndex:
         # github-slugger, so a suffixed slug that collides with a literal
         # heading (``## Usage 1`` already took ``usage-1``) skips to the next
         # free number rather than registering a slug GitHub never renders.
-        occurrences: dict[str, int] = {}
-        slug = self.renderers.slugger(rel)
-        # GitHub slugs the braces in; an attribute-reading renderer drops them.
-        keeps_attrs = slug is github_slug
+        sluggers = [(slug, dict[str, int]()) for slug in self.renderers.sluggers(rel)]
 
         def heading(text: str) -> None:
             attrs = _HEADING_ATTRS_RE.search(text)
             if attrs:
                 found.add(attrs.group(1).lower())
-                if not keeps_attrs:
-                    text = text[: attrs.start()]
-            found.add(_unique_slug(slug(text), occurrences))
+            for slug, occurrences in sluggers:
+                # GitHub slugs the braces in; an attribute-reading renderer drops them.
+                shown = text[: attrs.start()] if attrs and slug is not github_slug else text
+                found.add(_unique_slug(slug(shown), occurrences))
 
         previous = ""
         for _lineno, line in prose_lines(self._doc_text.get(rel, "")):
@@ -271,6 +318,8 @@ class RepoIndex:
                 heading(m.group(1))
             elif previous.strip() and _SETEXT_UNDERLINE_RE.match(line):
                 heading(previous)
+            for _level, text in _HTML_HEADING_RE.findall(line):
+                heading(_HTML_TAG_RE.sub("", text).strip())
             for groups in _HTML_ANCHOR_RE.findall(line):
                 value = next((g for g in groups if g), "")
                 found.add(value.strip().lower())
@@ -302,6 +351,40 @@ def _suffix(path: str) -> str:
     base = path.rsplit("/", 1)[-1]
     dot = base.rfind(".")
     return base[dot:].lower() if dot > 0 else ""
+
+
+#: Files a build turns into the Makefile a document's ``make`` runs.
+_MAKEFILE_SOURCES = ("CMakeLists.txt", "Makefile.am", "Makefile.in")
+# ``include common.mk`` brings in another file's targets; a bare ``%:`` rule,
+# as in the Makefile Sphinx writes, accepts every target. A ``.env`` has none.
+_MAKE_OPEN_RE = re.compile(r"^(?:[-s]?include\s+(?!\S*\.env\S*\s*$)\S|%\s*:)", re.M)
+
+
+def _open_make_folders(
+    by_basename: dict[str, list[str]], manifest_text: dict[str, str]
+) -> frozenset[str]:
+    """Folders where ``make`` knows targets their Makefile does not list."""
+    generated = [rel for name in _MAKEFILE_SOURCES for rel in by_basename.get(name, ())]
+    written = [
+        rel
+        for rel, text in manifest_text.items()
+        if not rel.endswith("package.json") and _MAKE_OPEN_RE.search(text)
+    ]
+    return frozenset(rel.rpartition("/")[0] for rel in (*generated, *written))
+
+
+def _may_run_open_make(idx: RepoIndex, doc: str) -> bool:
+    """Whether a ``make`` in *doc* may run in one of :attr:`RepoIndex.open_make_folders`.
+
+    That is the root, a folder *doc* sits in, or one *doc* says to ``cd`` into.
+    """
+    text = idx._doc_text.get(doc, "")
+    return any(
+        not folder
+        or doc.startswith(f"{folder}/")
+        or re.search(rf"(?:\bcd|-C)\s+(?:\./)?{re.escape(folder)}(?![\w/-]*\w)", text)
+        for folder in idx.open_make_folders
+    )
 
 
 def _scan_manifests(manifest_text: dict[str, str]) -> tuple[frozenset[str], frozenset[str]]:
@@ -383,31 +466,38 @@ def _foreign_project(ref: DocReference) -> str:
     ``"reader-project"`` for the reader's own, ``"other-repository"`` for
     another repository the sentence names or points at.
 
-    ``s = ref.context.find(ref.raw)`` rather than ``ref.column``: ``context``
-    is the source line stripped of leading whitespace, while ``column`` indexes
-    the unstripped one, so slicing ``context`` by ``column`` directly would be
-    off by exactly the amount of indentation a list item or a blockquote adds.
-    A plain substring search sidesteps the mismatch, since ``context`` already
-    strips consistently from both.
+    The path is found by a substring search rather than ``ref.column``:
+    ``context`` is the source line stripped of leading whitespace, while
+    ``column`` indexes the unstripped one, so the two differ by the indentation
+    a list item or a block quote adds.
 
-    Scoped to the current sentence (back to the nearest ``.``/``!``/``?``
-    outside a code span) so
+    Scoped to the current sentence (see :func:`_sentence_start`) so
     "This mirrors your project's layout. See ``src/gone.ts`` for details."
     still reports the real miss in its own, unrelated sentence. Another
     repository may also be named right after the path ("``tools/x.py`` in that
-    repository").
+    repository"), or on the line above when the sentence began there. The
+    reader's phrases are not read from that line: "to your" and "your own" are
+    common enough that a wrapped one would hide real misses.
     """
     idx = ref.context.find(ref.raw)
     preceding = ref.context[:idx] if idx != -1 else ref.context
-    prose = _CODE_SPAN_RE.sub(lambda m: " " * len(m.group()), preceding)
-    sentence_start = max(prose.rfind("."), prose.rfind("!"), prose.rfind("?")) + 1
-    sentence = preceding[sentence_start:]
+    start = _sentence_start(preceding)
+    sentence = preceding[start:]
     if _READER_PROJECT_RE.search(sentence):
         return "reader-project"
+    if start == 0 and ref.previous_context:
+        wrapped = ref.previous_context[_sentence_start(ref.previous_context) :]
+        sentence = f"{wrapped} {sentence.lstrip('> ')}"
     following = ref.context[idx + len(ref.raw) :] if idx != -1 else ""
     if _OTHER_REPOSITORY_RE.search(sentence) or _OTHER_REPOSITORY_AFTER_RE.match(following):
         return "other-repository"
     return ""
+
+
+def _sentence_start(text: str) -> int:
+    """Where the last sentence of *text* begins, reading no end inside a code span."""
+    prose = _CODE_SPAN_RE.sub(lambda m: " " * len(m.group()), text)
+    return max((m.end() for m in _SENTENCE_END_RE.finditer(prose)), default=0)
 
 
 def readings(doc: str, raw: str, target: str, *, is_link: bool) -> tuple[str, ...]:
@@ -433,8 +523,50 @@ def readings(doc: str, raw: str, target: str, *, is_link: bool) -> tuple[str, ..
     return (relative, target) if raw.startswith(("./", "../")) else (target, relative)
 
 
+def candidate_paths(idx: RepoIndex, ref: DocReference, target: str) -> tuple[str, ...]:
+    """Every repo path *target* may name in *ref*: :func:`readings`, then the docs tool's own."""
+    is_link = ref.kind is not DriftKind.PATH
+    paths = readings(ref.doc_path, ref.raw, target, is_link=is_link)
+    if not is_link or ref.raw.startswith("#"):
+        return paths
+    # Read from the root, a link is what was written, percent-decoded.
+    written = readings("", ref.raw, target, is_link=True)[0]
+    return paths + site_readings(idx.renderers, ref.doc_path, paths[0], written)
+
+
+def _not_a_claim(ref: DocReference) -> str:
+    """Why the document does not say this repository holds what *ref* names, or ``""``."""
+    if ref.kind is DriftKind.LINK:
+        return ""  # Whatever the sentence says, a link is there to be followed.
+    if _LOCAL_COPY_RE.search(ref.target):
+        return "local-copy"
+    before, _, after = ref.context.partition(ref.raw)
+    prose = _CODE_SPAN_RE.sub(" ", before)  # A dot in a file name ends no sentence.
+    if _READER_CREATES_RE.search(before):
+        return "reader-creates"
+    if _INVENTED_NAME_RE.search(ref.target) or _EXAMPLE_BEFORE_RE.search(prose):
+        return "example"
+    if _ABSENT_BEFORE_RE.search(prose) or _IF_PRESENT_AFTER_RE.match(after):
+        return "said-to-be-absent"
+    return ""
+
+
+def _image_elsewhere(idx: RepoIndex, target: str) -> str:
+    """The image the whole of *target* names under some other folder, or ``""``.
+
+    Whatever shows the document picks the folder an image is read from: an app
+    its web root, a theme its assets, an extension store the repository root.
+    """
+    if _suffix(target) not in _IMAGE_SUFFIXES or "/" not in target or target.startswith("../"):
+        return ""
+    for path in idx.by_basename.get(target.rsplit("/", 1)[-1], ()):
+        if f"/{path}".endswith(f"/{target}"):
+            return path
+    return ""
+
+
 def _resolve_path(idx: RepoIndex, ref: DocReference, is_guide: bool) -> Resolution:
-    candidates = readings(ref.doc_path, ref.raw, ref.target, is_link=ref.kind is DriftKind.LINK)
+    candidates = candidate_paths(idx, ref, ref.target)
     for path in candidates:
         if _exists(idx, path):
             reason = "exact" if path == ref.target else "relative-to-doc"
@@ -461,6 +593,9 @@ def _resolve_path(idx: RepoIndex, ref: DocReference, is_guide: bool) -> Resoluti
     if _is_tool_config_path(ref.target):
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "tool-config")
 
+    if reason := _not_a_claim(ref):
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, reason)
+
     # Anchoring. A reference is evidence about THIS repository only when it
     # carries a separator and its first segment names a directory the
     # repository actually has. Everything else is a file Repowise writes into
@@ -485,6 +620,8 @@ def _resolve_path(idx: RepoIndex, ref: DocReference, is_guide: bool) -> Resoluti
             return Resolution(ref, DriftVerdict.AMBIGUOUS, f"basename-only:{same_name[0]}")
         if len(same_name) > 1:
             return Resolution(ref, DriftVerdict.AMBIGUOUS, f"basename-multi:{len(same_name)}")
+    elif elsewhere := _image_elsewhere(idx, ref.target):
+        return Resolution(ref, DriftVerdict.AMBIGUOUS, f"image-elsewhere:{elsewhere}")
 
     # The index is not the repository, so its silence is only evidence about
     # kinds of file it actually carries. The traverser drops every extension it
@@ -505,20 +642,24 @@ def _resolve_path(idx: RepoIndex, ref: DocReference, is_guide: bool) -> Resoluti
     return Resolution(ref, DriftVerdict.MISSING, "no-candidate", origin)
 
 
-def anchor_host(ref: DocReference) -> str:
+def anchor_host(idx: RepoIndex, ref: DocReference) -> str:
     """The document an ``ANCHOR`` reference's fragment must be declared in."""
     target = ref.target.partition("#")[0]
+    if not target:
+        return target
     # The same reading as the LINK verdict: every renderer resolves
     # ``[g](guide.md#setup)`` in ``docs/a.md`` as ``docs/guide.md``. Preferring
     # a verbatim root-relative hit read the wrong file whenever two documents
     # shared a basename, and then reported the correct link as a renamed
     # heading at 0.95 --- the highest confidence this detector issues.
-    return readings(ref.doc_path, ref.raw, target, is_link=True)[0] if target else target
+    paths = candidate_paths(idx, ref, target)
+    return next((path for path in paths if path in idx.files), paths[0])
 
 
 def _resolve_anchor(idx: RepoIndex, ref: DocReference) -> Resolution:
-    frag = ref.target.partition("#")[2]
-    target = anchor_host(ref)
+    # Percent-decoded, as a browser matches it: non-ASCII headings are often linked encoded.
+    frag = unquote(ref.target.partition("#")[2])
+    target = anchor_host(idx, ref)
 
     # Gated on the renderer of the document that DECLARES the anchors, because
     # that is what decides the slug. Never guess an unimplemented renderer's
@@ -545,21 +686,33 @@ def _resolve_command(idx: RepoIndex, ref: DocReference) -> Resolution:
         if not idx.make_targets:
             return Resolution(ref, DriftVerdict.UNCHECKABLE, "no-makefile")
         found = name in idx.make_targets
+        if not found and _may_run_open_make(idx, ref.doc_path):
+            return Resolution(ref, DriftVerdict.UNCHECKABLE, "make-target-elsewhere")
     else:
         if not idx.npm_scripts:
             return Resolution(ref, DriftVerdict.UNCHECKABLE, "no-package-json")
         found = name in idx.npm_scripts
     if found:
         return Resolution(ref, DriftVerdict.RESOLVED, f"{runner}-target")
+    if reason := _not_a_claim(ref):
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, reason)
+    # A Mintlify site documents a product for its users, so ``npm run dev``
+    # there is a script in the project the reader is building.
+    if runner == "npm" and idx.renderers.for_document(ref.doc_path) == MINTLIFY:
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, "reader-project")
     return Resolution(ref, DriftVerdict.MISSING, f"{runner}-target", "command_no_target")
 
 
 def resolve(idx: RepoIndex, ref: DocReference, *, is_guide: bool = False) -> Resolution:
     """Answer one reference against the tree."""
     if ref.kind in (DriftKind.PATH, DriftKind.LINK):
-        return _resolve_path(idx, ref, is_guide)
-    if ref.kind is DriftKind.ANCHOR:
-        return _resolve_anchor(idx, ref)
-    if ref.kind is DriftKind.COMMAND:
-        return _resolve_command(idx, ref)
-    return Resolution(ref, DriftVerdict.UNCHECKABLE, "unknown-kind")
+        res = _resolve_path(idx, ref, is_guide)
+    elif ref.kind is DriftKind.ANCHOR:
+        res = _resolve_anchor(idx, ref)
+    elif ref.kind is DriftKind.COMMAND:
+        res = _resolve_command(idx, ref)
+    else:
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, "unknown-kind")
+    if res.verdict is DriftVerdict.MISSING and is_historical_record(ref.doc_path):
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, "historical-document")
+    return res

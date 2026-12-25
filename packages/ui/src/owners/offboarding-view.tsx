@@ -8,6 +8,7 @@ import { ownershipLabels, type OwnershipLabels } from "./labels";
 import { OFFBOARDING_THRESHOLD_RANGE, simulateOffboarding } from "./offboarding";
 import { OffboardingResultView } from "./offboarding-result";
 import { PeoplePicker } from "./people-picker";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface OffboardingScenario {
   leaving: string[];
@@ -81,7 +82,7 @@ export function OffboardingView({
                   key={s.label}
                   type="button"
                   onClick={() => onScenarioChange({ ...scenario, leaving: s.keys })}
-                  className="text-[var(--color-accent-primary)] hover:underline"
+                  className={INLINE_LINK}
                 >
                   {s.label}
                 </button>

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { DismissibleNotice, type NoticeTone } from "./dismissible-notice";
+import { INLINE_LINK } from "./link-styles";
 
 const STORAGE_PREFIX = "repowise:hosted-nudge-dismissed:";
 
@@ -71,11 +72,7 @@ export function HostedNudge({ id, text, href, action, tone = "info", className }
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className={
-              tone === "neutral"
-                ? "text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:text-[var(--color-text-primary)]"
-                : "text-[var(--color-accent-primary)] hover:underline"
-            }
+            className={INLINE_LINK}
           >
             See how
           </a>

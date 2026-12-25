@@ -6,6 +6,8 @@ const t = (key: string) => key;
 function input(over: Partial<DocsMenuInput> = {}): DocsMenuInput {
   return {
     t,
+    onSearch: vi.fn(),
+    write: null,
     hasPage: true,
     onExportPage: vi.fn(),
     onExportAll: vi.fn(),
@@ -21,8 +23,20 @@ const keys = (over: Partial<DocsMenuInput> = {}) =>
   buildDocsMenuGroups(input(over)).flatMap((g) => g.items.map((i) => i.key));
 
 describe("buildDocsMenuGroups", () => {
-  it("holds export and present, and leaves the bulk write to the bar", () => {
-    expect(keys()).toEqual(["export-page", "export-all", "export-zip", "present"]);
+  it("holds the page text search, export and present", () => {
+    expect(keys()).toEqual(["search", "export-page", "export-all", "export-zip", "present"]);
+  });
+
+  it("offers the bulk write while pages are left, and holds it during a run", () => {
+    const open = vi.fn();
+    const item = (running: boolean) =>
+      buildDocsMenuGroups(input({ write: { count: 12, running, open } }))
+        .flatMap((g) => g.items)
+        .find((i) => i.key === "write-all")!;
+    expect(item(false)).toMatchObject({ tone: "model", disabled: false });
+    item(false).onSelect?.();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(item(true).disabled).toBe(true);
   });
 
   it("holds the exports while one is running", () => {
@@ -39,13 +53,12 @@ describe("buildDocsMenuGroups", () => {
     expect(keys({ hasPage: false })).not.toContain("export-page");
   });
 
-  it("carries the reader level as a phone-only last group", () => {
+  it("carries the reader level as the last group", () => {
     const setPersona = vi.fn();
     const groups = buildDocsMenuGroups(
       input({ reader: { persona: "deep", setPersona } }),
     );
     const reader = groups[groups.length - 1]!;
-    expect(reader.phoneOnly).toBe(true);
     expect(reader.items.find((i) => i.checked)?.key).toBe("reader-deep");
     reader.items[0]!.onSelect?.();
     expect(setPersona).toHaveBeenCalledWith("overview");

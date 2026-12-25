@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "../lib/cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { resolveToken, useThemeVersion } from "../shared/use-theme-tokens";
@@ -18,6 +19,8 @@ interface MermaidDiagramProps {
    * richer HTML labels in trusted, pipeline-generated diagrams.
    */
   securityLevel?: MermaidSecurityLevel;
+  /** Sit on the page between two hairlines instead of in a card. */
+  flush?: boolean;
 }
 
 /**
@@ -282,7 +285,7 @@ function downloadSvg(container: HTMLDivElement | null): void {
 }
 
 const ICON_BUTTON =
-  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)] disabled:opacity-40";
+  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-40";
 
 /** Copy the Mermaid source and download the drawn SVG, with native browser APIs. */
 function DiagramActions({ chart, container }: { chart: string; container: HTMLDivElement | null }) {
@@ -494,7 +497,10 @@ function MaximizedDialog({
 /** `p-4` on the frame, both sides — the width a diagram cannot use. */
 const FRAME_PADDING = 32;
 
-export function MermaidDiagram({ chart: source, securityLevel = "strict" }: MermaidDiagramProps) {
+/** Below this the 15px node labels come out under 10px. */
+const READABLE_SCALE = 0.65;
+
+export function MermaidDiagram({ chart: source, securityLevel = "strict", flush = false }: MermaidDiagramProps) {
   const chart = useMemo(() => orientForColumn(source), [source]);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [maximized, setMaximized] = useState(false);
@@ -542,11 +548,27 @@ export function MermaidDiagram({ chart: source, securityLevel = "strict" }: Merm
     <>
       <figure
         ref={frameRef}
-        className="group relative my-4 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]"
+        className={cn(
+          "group relative border-[var(--color-border-default)]",
+          flush
+            ? // The label grounds inside the drawing read `surface`; here the page is the ground.
+              "mt-9 mb-6 border-y [--color-bg-surface:var(--color-bg-root)]"
+            : "my-4 rounded-lg border bg-[var(--color-bg-surface)]",
+        )}
       >
         {/* Hidden until the diagram is hovered or a button is focused, and
             always shown where there is no hover (touch). */}
-        <div className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 backdrop-blur p-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
+        <div
+          className={cn(
+            "absolute z-10 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity",
+            flush
+              ? // In the space above the rule, so it never covers a box of the drawing.
+                "right-0 bottom-full"
+              : "top-2 right-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 p-0.5 backdrop-blur",
+            // Too small to read in the column: the way to full size stays in sight.
+            fit && fit.scale < READABLE_SCALE && "opacity-100",
+          )}
+        >
           <DiagramActions chart={chart} container={container} />
           <button
             type="button"

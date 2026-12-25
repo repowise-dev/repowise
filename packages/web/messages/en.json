@@ -1318,7 +1318,86 @@
     },
     "docDrift": {
       "cleanTitle": "No documentation drift found",
-      "cleanBody": "Every file path the documentation names still resolves. It re-checks on each update, so look again after a rename or a move."
+      "cleanBody": "Everything the check could follow in the documents still exists. It runs again on each update.",
+      "summary": "{findings, plural, one {# reference} other {# references}} in {documents, plural, one {# document} other {# documents}} {findings, plural, one {does} other {do}} not match the repository",
+      "coverage": "This covers only references the check can follow, so there may be others.",
+      "caution": "Each one is worth a look, not a proven mistake.",
+      "newSinceUpdate": "{count, number} new since the last update.",
+      "showing": "Showing the first {shown, number} of {total, number}.",
+      "kindFilter": "Kind of reference",
+      "allKinds": "All kinds",
+      "kinds": {
+        "path": "Files",
+        "link": "Links",
+        "anchor": "Headings",
+        "command": "Commands",
+        "symbol": "Names in code"
+      },
+      "sentence": {
+        "path": "names <name></name>, which does not exist",
+        "link": "links to <name></name>, which does not exist",
+        "heading": "links to the heading <name></name>, which this document does not have",
+        "headingElsewhere": "links to the heading <name></name>, which <document></document> does not have",
+        "command": "names the command <name></name>, which does not exist",
+        "symbol": "names <name></name>, which is no longer in the code",
+        "other": "names <name></name>, which could not be found"
+      },
+      "line": "Line {line}",
+      "isNew": "new",
+      "mayBeExample": "may be an example",
+      "lessCertain": "less certain",
+      "likelyNow": "Likely now",
+      "fixAll": "Fix these with AI",
+      "fixOne": "Fix with AI",
+      "fixOneNamed": "Fix {document}:{line} with AI",
+      "onlyDocument": "Showing only <document></document>.",
+      "showAll": "Show all",
+      "nothingHere": "Nothing to fix here",
+      "loadError": "Couldn't load documentation drift",
+      "refreshError": "Couldn't refresh the list",
+      "staleRows": "The list below is from before.",
+      "retry": "Retry",
+      "asWritten": "The line as written",
+      "where": "Where in the document",
+      "checked": "What was checked",
+      "looked": {
+        "path": "No file in the repository has this name.",
+        "link": "No file exists at the path the link opens.",
+        "heading": "No heading in this document has that anchor.",
+        "headingElsewhere": "The linked document exists, but no heading in it has that anchor.",
+        "makeTarget": "No Makefile has a target with this name.",
+        "script": "No package.json has a script with this name.",
+        "symbol": "Nothing in the code has this name now."
+      },
+      "definedIn": "When the line was written it was defined in <place></place> (commit <commit></commit>).",
+      "suggestionBasis": {
+        "package_split": "Became a package",
+        "git_rename": "Renamed in git",
+        "similar_heading": "Similar heading",
+        "similar_target": "Similar target",
+        "symbol_rename": "Renamed symbol"
+      },
+      "openDocument": "Open document",
+      "promptTitle": "Documentation fix prompt",
+      "promptDescription": "Hand the line, what was checked and the rules for fixing it to an agent.",
+      "unavailable": {
+        "not_computed": {
+          "title": "Documentation has not been checked yet",
+          "description": "This index holds no results for this check, so there is no telling whether the documents are correct. It runs as part of an update."
+        },
+        "index_predates_doc_drift": {
+          "title": "This index is older than the documentation check",
+          "description": "There is nothing to read yet. Re-index the repository to run it."
+        },
+        "drift_read_failed": {
+          "title": "Could not read the results",
+          "description": "The index is there but the read failed, usually because another process has the database locked. Re-indexing will not help; try again in a moment."
+        },
+        "unknown": {
+          "title": "Documentation drift is unavailable",
+          "description": "The index gave a reason this version does not recognise. Updating Repowise may explain it."
+        }
+      }
     },
     "docsTabs": {
       "explorer": "Explorer",
@@ -1392,7 +1471,8 @@
         "linesCovered": "lines covered",
         "branchesCovered": "branches covered",
         "table": {
-          "function": "File",
+          "function": "Function or file",
+          "wholeFile": "Whole file",
           "ccn": "Max CCN",
           "lines": "Code lines",
           "importers": "Importers",
@@ -1900,11 +1980,9 @@
       "hideTree": "Hide pages tree",
       "showTree": "Show pages tree",
       "pagesToggle": "Pages",
-      "askQuestion": "Explain \"{title}\" using the source code, and name the files it rests on.",
-      "askLabel": "Ask about {title}",
-      "askPlaceholder": "Ask about this page",
       "more": "More",
       "menu": {
+        "search": "Search page text",
         "exportPage": "Export this page (Markdown)",
         "exportAll": "Export all pages (Markdown)",
         "exportZip": "Download ZIP archive",
@@ -1959,7 +2037,9 @@
       "writtenBy": "Written by {model}",
       "writtenByModel": "Written by a model",
       "updated": "updated {relative}",
-      "inModule": "in {name}",
+      "inLayer": "{name} layer",
+      "onThisPage": "On this page",
+      "linkedBy": "Linked by {count}",
       "openFilePage": "Open file page",
       "openFilePageTitle": "Health, history and dependents for {path}",
       "builtFromSources": "Built from {count, plural, one {# source} other {# source files}}",

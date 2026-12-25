@@ -72,6 +72,7 @@ describe("main changes", () => {
             why: "12 changes under packages/core/resolve",
             change_count: 12,
             changes: [change(1, "feat: resolve C# calls"), { id: "cl-9", title: "Go calls", ref: null }],
+            components: ["core"],
             paths: ["packages/core/resolve"],
           },
         ],
@@ -85,6 +86,7 @@ describe("main changes", () => {
     // A change with nowhere to go is its words, not a dead link.
     expect(within(main).getByText("Go calls").closest("a")).toBeNull();
     expect(within(main).getByText(/2 of 12 listed here\./)).toBeTruthy();
+    expect(within(main).getByRole("link", { name: "packages/core/resolve", hidden: true }).getAttribute("href")).toBe("/docs/packages/core/resolve");
     expect(within(main).queryByText("Change 3")).toBeNull();
   });
 
@@ -94,8 +96,8 @@ describe("main changes", () => {
       changes: Object.entries(lines).map(([n, production_lines]) => ({ ...change(Number(n)), production_lines })),
     });
     const themes = [sized("core", { 1: 40, 2: 300 }), sized("ui", { 1: 900, 3: 5, 4: 1 })];
-    for (const stories of [undefined, null, []]) {
-      const { unmount } = show(briefing({ stories, themes }));
+    for (const none of [{}, { stories: [] }]) {
+      const { unmount } = show(briefing({ ...none, themes }));
       const main = section("Main changes");
       expect(within(main).getAllByRole("listitem").map((li) => [...li.children].map((p) => p.textContent))).toEqual([
         ["Change 1#1", "900 production lines in @acme/ui"],
@@ -219,7 +221,7 @@ describe("explore", () => {
   });
 
   it("keeps the component counts and the code's shape folded, with a way to every change", () => {
-    const stories = [{ title: "Core", change_count: 1, changes: [change(1)] }];
+    const stories = [{ title: "Core", why: "1 change", change_count: 1, changes: [change(1)], components: ["core"], paths: [] }];
     show(briefing({ stories, themes: [theme("core", [1], { lines: 1200, changes: 1 })] }));
     const explore = screen.getByText("Explore by component").closest("details")!;
     expect(explore.open).toBe(false);

@@ -42,6 +42,7 @@ import { useCanAsk } from "@/components/setup/use-setup";
 import { apiAnchor, changeHref, commitsViewHref } from "@/lib/changes";
 import { useKeepSeen, useSinceWindow } from "@/lib/hooks/use-since-window";
 import { markerDate } from "@/lib/since-marker";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 type T = ReturnType<typeof useTranslations<"overview.since">>;
 
@@ -389,7 +390,7 @@ function AskThisWindow({ repoId, briefing }: { repoId: string; briefing: Briefin
         <Link
           key={q}
           href={`/repos/${repoId}/chat?q=${encodeURIComponent(q)}`}
-          className="text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+          className={ACTION_LINK}
         >
           {q}
         </Link>

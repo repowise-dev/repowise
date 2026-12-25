@@ -22,6 +22,7 @@ All paths are under `packages/core/src/repowise/core/`.
 | `changes/period.py` | Every change of a period with its checklist, for `changes export` and `report changes` |
 | `changes/summary.py`, `summary_job.py` | The plain-words summary, and the detached process that writes it |
 | `changes/ranking.py` | Ranks the components a window touched |
+| `changes/stories.py` | The areas a window worked on, and the main thread of each |
 | `changes/briefing.py`, `brief_text.py` | The briefing, and its plain-text form |
 | `suspects/` | The suspects ranking ([measurement](bug-history.md#suspects-ranking-measured)) |
 | `report/` | Reports over stored findings ([below](#reports)) |
@@ -193,6 +194,22 @@ drown the rest.
 - At most 7 components lead, and never more than half of those the window touched (one when it
   touched one). Each comes with its changes, largest first.
 
+### Main stories
+
+`changes/stories.py` says which areas of the code the window worked on, with no model.
+
+- **The area is the author's own word**, when at least half of the titles declare one: `fix(workspace):`,
+  `[material-ui]` or `parser:`. A type (`fix:`), a version (`[5.2.x]`) or a revert is no area.
+- **Otherwise it is a folder**: the deepest one that holds most of a change's code. A folder is left out when it
+  holds more than half of the window, or when its name says nothing (`src`, `core`, a segment most of the
+  paths share). It gives way to the folders inside it when they hold half of its changes.
+- An area needs 3 changes and 5% of the window, and is left out when half or more of its changes are docs, tests,
+  chores, builds or dependency bumps. The largest 3 are shown.
+- Its **main thread** is the phrase its titles share ("resolve … calls by type"), over at least 3 titles
+  and 10% of the area. Language names may differ between them, and read as "…". The thread's changes come first in `changes`, and `why` names it.
+
+A window under 10 changes has no stories: its changes are the list.
+
 ### What is read for structure
 
 Shape facts cost a git read and a parse per change. They are read once each, and kept, for the
@@ -341,6 +358,7 @@ counts.
 | Field | Holds |
 |---|---|
 | `window` | The window, with `cursor` and `history_reset` |
+| `stories` | Up to 3 areas, largest first: `title`, `change_count`, `changes` (`{id, title, ref}`, 10 of them, main thread first), `components`, `paths` (folders) and `why` |
 | `themes` | The top components with their `signals` and changes |
 | `might_break`, `might_break_total` | Rows with `ref`, `qualified` (`Class.method`) and `certainty` |
 | `shape` | The shape of the code, with `links_total` |
@@ -359,7 +377,7 @@ counts.
   changes with `changes_scope: "file"` and the reason when git cannot walk them.
 - `get_overview(include=["changes"])` counts changes by category and by week over the 90 days to the newest
   change, with the agent share when attribution is on. Its `briefing` holds the last 7 days at the technical
-  depth: the top 5 themes with 3 changes each, up to 8 `might_break` rows with `symbol_id`
+  depth: up to 3 stories (`title`, `change_count`, 5 `change_ids`, `paths`), the top 5 themes with 3 changes each, up to 8 `might_break` rows with `symbol_id`
   (`uncertain: true` on rows not measured), `shape` and `coverage`. Facts only: no prose is read or written.
   The call waits up to 5 seconds for structure reads.
 - `get_change_risk(include=["evidence"])` returns the kept checklist when the revspec names a stored change.

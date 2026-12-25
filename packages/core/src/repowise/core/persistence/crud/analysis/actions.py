@@ -149,6 +149,7 @@ async def _files(session: AsyncSession, repo_id: str, since: datetime | None) ->
                 HealthFileMetric.max_ccn,
                 HealthFileMetric.nloc,
                 HealthFileMetric.line_coverage_pct,
+                HealthFileMetric.code_origin,
             )
             .outerjoin(
                 HealthFileMetric,
@@ -467,9 +468,18 @@ async def _stored_dead_overstated(
 
 
 async def _decisions(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+    from ..authority import count_decisions_by_lane
     from ..decision_health import get_decision_health_summary
+    from ..decision_staleness import changed_scope_files
 
-    return build_decisions(await get_decision_health_summary(session, repo_id))
+    stale = (await get_decision_health_summary(session, repo_id))["stale_decisions"]
+    return build_decisions(
+        {
+            "summary": await count_decisions_by_lane(session, repo_id),
+            "stale_decisions": stale,
+            "changed_files": await changed_scope_files(session, repo_id, stale),
+        }
+    )
 
 
 async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -> dict:

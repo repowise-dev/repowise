@@ -70,9 +70,9 @@ describe("DocDriftReferences", () => {
       navigate,
     });
 
-    fireEvent.click(await screen.findByText("2 drifted assertions in this document"));
+    fireEvent.click(await screen.findByText("2 references to check in this document"));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith("/drift?document=docs/guide.md"));
-    expect(screen.getAllByText(/drifted assertion/)).toHaveLength(1);
+    expect(screen.getAllByText(/to check in this document/)).toHaveLength(1);
   });
 
   it("says plainly when no document names the file, with the basis", async () => {

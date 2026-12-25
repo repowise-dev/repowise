@@ -504,7 +504,7 @@ async def test_overview_changes_carry_the_last_weeks_briefing(setup_mcp, session
     briefing = (await get_overview(include=["changes"]))["changes"]["briefing"]
     assert briefing["window"]["kind"] == "7d"
     assert briefing["window"]["until"].startswith("2026-03-15")
-    assert {"themes", "might_break", "shape", "coverage"} <= briefing.keys()
+    assert {"stories", "themes", "might_break", "shape", "coverage"} <= briefing.keys()
     # Facts only: prose is for people, and no model is called for an agent.
     assert "ranked" not in briefing and "prose" not in briefing and "prose_status" not in briefing
     cov = briefing["coverage"]

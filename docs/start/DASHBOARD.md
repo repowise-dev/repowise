@@ -86,7 +86,7 @@ and agents. Human notes you attach to a page survive regeneration.
 
 ### Present mode (the hidden one)
 
-The **Present** button in the docs header turns the wiki you already have
+**Present** in the docs **More** menu turns the wiki you already have
 into a short full-screen deck, with no LLM call. It appears when the repo has a
 `repo_overview` page, and `?present=deck` in the URL makes the deck shareable.
 The deck runs from the title and architecture diagram, through one slide per

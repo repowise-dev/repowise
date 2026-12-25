@@ -425,6 +425,9 @@ def test_brief_prints_themes_shape_and_what_might_break():
     assert "     pr-7  get in api/routes.py removed" in lines
     assert "     Dependencies: added httpx" in lines
     assert any(line.startswith("Shape: 1 new production file,") for line in lines)
+    out["stories"] = [{"title": "Resolve calls by type", "change_count": 7,
+                       "changes": [{"id": f"pr-{i}", "ref": f"#{i}"} for i in range(1, 8)]}]
+    assert "  Resolve calls by type: 7 changes (#1, #2, #3, #4, #5 and 2 more)" in brief_lines(out)
     out["depth"], out["might_break"] = "technical", []
     lines = brief_lines(out)
     assert "     pr-7  feat: ranges" in lines

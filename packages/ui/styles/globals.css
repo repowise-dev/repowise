@@ -123,8 +123,8 @@
   --color-model-hover: var(--color-plum-600);
   --color-model-muted: color-mix(in srgb, var(--color-accent-secondary) 14%, transparent);
 
-  /* Primary action: a solid ink button. Orange stays for links,
-     selection, indexing, "New" marks and the brand. Ground and text alias the
+  /* Primary action: a solid ink button. Orange stays for
+     the brand, "New" marks and one point of attention. Ground and text alias the
      ink pair so they flip with the theme; hover steps toward the page. */
   --color-action-primary: var(--color-text-primary);
   --color-action-primary-hover: #3b2f45;
@@ -134,10 +134,10 @@
   --color-action-soft: rgba(36, 27, 44, 0.06);
   --color-action-soft-hover: rgba(36, 27, 44, 0.11);
 
-  /* Keyboard focus ring: neutral ink, so focus never reads as an alert or
-     a brand mark. Aliases text-secondary, which clears 3:1 against every
-     ground in both themes (contrast-check.py), so it needs no dark override. */
-  --color-focus-ring: var(--color-text-secondary);
+  /* Keyboard focus ring: plum, so focus is easy to find and never reads as
+     an alert or a brand mark. It clears 3:1 against every ground in both
+     themes (contrast-check.py), so it needs no dark override. */
+  --color-focus-ring: var(--color-accent-secondary);
 
   /* Form fields: a recessed well a notch below the card, so a value reads
      as something you can edit. On focus the well lifts to the surface. */
@@ -400,8 +400,11 @@
   /* ================================================================== */
   /* Non-color tokens (theme-independent)                               */
   /* ================================================================== */
-  --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "Geist Mono", "JetBrains Mono", "Fira Code", monospace;
+  /* next/font serves Geist under a generated family name, published as
+     --font-geist-sans / --font-geist-mono; the plain names are for hosts that
+     declare the face themselves (the VS Code webview). */
+  --font-sans: var(--font-geist-sans, "Geist"), "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: var(--font-geist-mono, "Geist Mono"), "JetBrains Mono", "Fira Code", monospace;
   /* Serif display face for docs/wiki headings (loaded via next/font as
      --font-lora; Georgia fallback keeps SSR/storybook surfaces sane). */
   --font-serif: var(--font-lora), "Lora", Georgia, serif;
@@ -840,12 +843,12 @@ body {
 /* Own value rather than accent-muted: that ground is deliberately faint now
    and a selection has to stay visible over it. */
 ::selection {
-  background-color: rgba(245, 149, 32, 0.22);
+  background-color: color-mix(in srgb, var(--color-accent-secondary) 22%, transparent);
   color: var(--color-text-primary);
 }
 
 .dark ::selection {
-  background-color: rgba(245, 149, 32, 0.28);
+  background-color: color-mix(in srgb, var(--color-accent-secondary) 34%, transparent);
 }
 
 /* -------------------------------------------------------------------- */
@@ -870,7 +873,7 @@ body {
 .prose {
   --tw-prose-body: var(--color-text-secondary);
   --tw-prose-headings: var(--color-text-primary);
-  --tw-prose-links: var(--color-accent-primary);
+  --tw-prose-links: var(--color-text-primary);
   --tw-prose-code: var(--color-text-primary);
   --tw-prose-pre-bg: var(--color-bg-inset);
   --tw-prose-pre-code: var(--color-text-primary);
@@ -907,12 +910,12 @@ body {
 
 .prose a {
   text-decoration: none;
-  border-bottom: 1px solid transparent;
+  border-bottom: 1px solid var(--color-text-tertiary);
   transition: border-color var(--duration-fast) var(--ease-out);
 }
 
 .prose a:hover {
-  border-bottom-color: var(--color-accent-primary);
+  border-bottom-color: currentColor;
 }
 
 /* -------------------------------------------------------------------- */

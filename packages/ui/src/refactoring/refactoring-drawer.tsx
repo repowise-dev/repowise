@@ -308,7 +308,7 @@ function DrawerBody({
                     {href ? (
                       <a
                         href={href}
-                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                       >
                         <FilePath path={f} mode="distinguishing" labels={blastLabels} />
                       </a>

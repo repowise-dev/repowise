@@ -83,7 +83,6 @@ describe("DocsMoreMenu", () => {
       {
         key: "reader",
         label: "Reader level",
-        phoneOnly: true,
         items: [
           { key: "a", label: "Overview", checked: false, onSelect: vi.fn() },
           { key: "b", label: "Deep", checked: true, onSelect: vi.fn() },
@@ -94,7 +93,6 @@ describe("DocsMoreMenu", () => {
       "aria-checked",
       "true",
     );
-    expect(screen.getByRole("group", { name: "Reader level" }).className).toContain("sm:hidden");
   });
 
   it("marks the view on screen and makes the trigger read as active", () => {
@@ -105,7 +103,7 @@ describe("DocsMoreMenu", () => {
       />,
     );
     const trigger = screen.getByRole("button", { name: "More" });
-    expect(trigger.className).toContain("font-medium");
+    expect(trigger.className).toMatch(/(^| )text-\[var\(--color-text-primary\)\]/);
     fireEvent.click(trigger);
     const item = screen.getByRole("menuitem", { name: "Doc freshness" });
     expect(item).toHaveAttribute("aria-current", "page");

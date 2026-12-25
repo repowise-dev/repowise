@@ -22,7 +22,7 @@ import {
 import { FilePath } from "../shared/file-path";
 import { ScrollArea } from "../ui/scroll-area";
 import { languageColor } from "../lib/confidence";
-import { formatNumber } from "../lib/format";
+import { formatNumber, topPercent } from "../lib/format";
 import type { FileNodeData, ModuleNodeData } from "./elk-layout";
 import type Graph from "graphology";
 import type { SigmaNodeAttributes, SigmaEdgeAttributes } from "./sigma/types";
@@ -424,14 +424,14 @@ function FileMetadata({
       <div className="flex items-center justify-between text-xs">
         <span className="text-[var(--color-text-tertiary)]">Pagerank</span>
         <span className="font-medium text-[var(--color-text-primary)] tabular-nums">
-          Top {100 - pagerankPct}%
+          Top {topPercent(pagerankPct)}%
         </span>
       </div>
 
       <div className="flex items-center justify-between text-xs">
         <span className="text-[var(--color-text-tertiary)]">Betweenness</span>
         <span className="font-medium text-[var(--color-text-primary)] tabular-nums">
-          Top {100 - betweennessPct}%
+          Top {topPercent(betweennessPct)}%
         </span>
       </div>
 
