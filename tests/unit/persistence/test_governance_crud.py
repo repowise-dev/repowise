@@ -8,12 +8,13 @@ from __future__ import annotations
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from repowise.core.analysis.health.models import HealthFindingData, Severity
 from repowise.core.persistence.crud import (
     replace_governance_findings,
     save_health_findings,
+    upsert_health_findings,
 )
 from repowise.core.persistence.models import HealthFinding
 from tests.unit.persistence.helpers import insert_repo
@@ -119,8 +120,44 @@ async def test_a_governance_run_that_found_the_same_keeps_the_rows(async_session
     first = await ids([_gov_finding("src/x.py"), _gov_finding("src/y.py")])
     assert await ids([_gov_finding("src/y.py"), _gov_finding("src/x.py")]) == first
 
-    cooled = await ids([_gov_finding("src/y.py")])
-    assert set(cooled) == {"src/y.py"}
+    # A changed file's own findings are replaced around it.
+    await upsert_health_findings(
+        async_session, repo.id, [_structural_finding("src/x.py")], file_paths=["src/x.py"]
+    )
+    governance = HealthFinding.biomarker_type == "ungoverned_hotspot"
+    rows = await async_session.execute(
+        select(HealthFinding.file_path, HealthFinding.id).where(governance)
+    )
+    assert dict(rows.tuples().all()) == first
+
+
+@pytest.mark.parametrize("status", ["acknowledged", "resolved"])
+async def test_a_triaged_governance_row_only_forces_a_rewrite_when_it_reopens(
+    async_session, status
+):
+    repo = await insert_repo(async_session, local_path="/tmp/gov-triage")
+    findings = [_gov_finding("src/x.py"), _gov_finding("src/y.py")]
+    await replace_governance_findings(async_session, repo.id, findings)
+
+    async def rows() -> dict[str, tuple[str, str]]:
+        found = await async_session.execute(
+            select(HealthFinding.file_path, HealthFinding.id, HealthFinding.status)
+        )
+        return {path: (row_id, now) for path, row_id, now in found}
+
+    await async_session.execute(
+        update(HealthFinding).where(HealthFinding.file_path == "src/x.py").values(status=status)
+    )
+    before = await rows()
+    await replace_governance_findings(async_session, repo.id, findings)
+    after = await rows()
+
+    assert after["src/x.py"][1] == ("open" if status == "resolved" else status)
+    assert (after["src/y.py"] == before["src/y.py"]) == (status == "acknowledged")
+
+    # The hotspot cooled: its triaged row waits, an open one goes.
+    await replace_governance_findings(async_session, repo.id, [_gov_finding("src/y.py")])
+    assert ("src/x.py" in await rows()) == (status == "acknowledged")
 
 
 # ---------------------------------------------------------------------------
