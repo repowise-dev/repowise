@@ -392,11 +392,14 @@ class _Reader:
             self._defs[name] = found
         return self._defs[name]
 
-    def _imported_from(self, file: _File, name: str) -> str | None:
+    def _imported_from(
+        self, file: _File, name: str, seen: frozenset[str] = frozenset()
+    ) -> str | None:
         """The module spec *file* imports *name* from (named, default or
         namespace), or the one of the import a ``const { name } = mod``
-        destructures; None when it does not import it."""
-        if file.root is None:
+        destructures; None when it does not import it, or when the names lead
+        back to one of *seen*, those already followed (``const { Q } = Q``)."""
+        if file.root is None or name in seen:
             return None
         for stmt in file.root.named_children:
             if stmt.type == "import_statement":
@@ -406,7 +409,7 @@ class _Reader:
             elif stmt.type == "lexical_declaration":
                 module = _destructured_from(file, stmt, name)
                 if module is not None:
-                    return self._imported_from(file, module)
+                    return self._imported_from(file, module, seen | {name})
         return None
 
     def _resolves(self, importer: str, spec: str, target: str, depth: int = 0) -> bool:

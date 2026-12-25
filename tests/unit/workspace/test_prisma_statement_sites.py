@@ -581,6 +581,59 @@ export async function other(id: number) {
     assert _named(code, RAW) == "ambiguous"
 
 
+def _sites_with(header: str) -> list[tuple[str, str]]:
+    """The sites when a file with *header* on top reads the constant ``Q`` and sends a query."""
+    files = {
+        "prisma/schema.prisma": SCHEMA,
+        "src/sql.ts": "export const Q = 'SELECT id, title FROM posts WHERE author_id = $1';\n",
+        "src/run.ts": header
+        + "export async function go(id: number) {\n  return run(Q, id);\n}\n"
+        + BY_EMAIL,
+    }
+    return [(s.file_path, s.via) for s in read_sites(files)]
+
+
+def test_a_name_destructured_from_itself_costs_its_file_no_site() -> None:
+    assert _sites_with("const { Q } = Q;\n") == [("src/run.ts", "model")]
+
+
+def test_names_destructured_from_each_other_cost_their_file_no_site() -> None:
+    assert _sites_with("const { Q } = a;\nconst { a } = Q;\n") == [("src/run.ts", "model")]
+    # The loop may start after a step: Q, a, b, a again.
+    late = "const { Q } = a;\nconst { a } = b;\nconst { b } = a;\n"
+    assert _sites_with(late) == [("src/run.ts", "model")]
+
+
+def test_a_name_destructured_from_itself_leaves_a_helper_its_known_callers() -> None:
+    files = {
+        "src/db.ts": """
+export async function listed(criteria: any) {
+  return prisma.user.findMany(criteria);
+}
+""",
+        "src/q.ts": """
+import { listed } from './db';
+export async function byEmail(email: string) {
+  return listed({ where: { email } });
+}
+""",
+        "src/run.ts": """
+const { store } = store;
+export async function all() {
+  return store.listed({});
+}
+""",
+    }
+    assert _named(files, FIND_BY_EMAIL) == "src/db.ts::listed"
+
+
+def test_a_constant_destructured_from_an_import_is_a_site_where_it_is_read() -> None:
+    both = [("src/run.ts", "constant"), ("src/run.ts", "model")]
+    assert _sites_with("import sql from './sql';\nconst { Q } = sql;\n") == both
+    two_steps = "import lib from './sql';\nconst { sql } = lib;\nconst { Q } = sql;\n"
+    assert _sites_with(two_steps) == both
+
+
 def test_an_exported_helper_only_tests_call_sends_nothing() -> None:
     files = {
         "src/queries/user.ts": """
