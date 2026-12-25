@@ -245,8 +245,10 @@ def has_small_window(provider) -> bool:
     """
     try:
         return isinstance(provider.context_window(), int)
-    except Exception:  # a runtime-registered provider need not have one
+    except AttributeError:  # a runtime-registered provider need not have one
         return False
+    except Exception:  # it has one that can't be read: keep the shorter prompt
+        return True
 
 
 def _usable_seconds(value: object) -> float | None:

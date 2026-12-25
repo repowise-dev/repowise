@@ -127,7 +127,9 @@ async def test_repo_reasoning_resolution_reaches_synthesis(setup_mcp, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("window", "related"), [(None, True), (16_384, False)])
+@pytest.mark.parametrize(
+    ("window", "related"), [(None, True), (16_384, False), (ConnectionError("refused"), False)]
+)
 async def test_a_local_model_gets_no_related_bodies(setup_mcp, monkeypatch, window, related):
     import repowise.server.mcp_server.tool_answer.answer as answer_mod
     from repowise.server.mcp_server import get_answer
@@ -137,6 +139,8 @@ async def test_a_local_model_gets_no_related_bodies(setup_mcp, monkeypatch, wind
         model_name = "mock-1"
 
         def context_window(self):
+            if isinstance(window, Exception):
+                raise window
             return window
 
         async def generate(self, **kwargs):
