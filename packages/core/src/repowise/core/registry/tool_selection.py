@@ -67,6 +67,11 @@ STANDARD = "standard"
 
 PROFILES = (CORE, LEAN, STANDARD, ALL)
 
+# The built-in tools with ``default`` set that need no workspace, by name, so a
+# server knows what the standard surface can hold before it imports any tool.
+# A test holds the list to the flags.
+DEFAULT_TOOLS = LEAN_TOOLS | {"get_change_risk", "get_dead_code", "get_health", "get_overview"}
+
 # Agent slugs (repowise.core.agents.identity) whose host defers MCP tool
 # schemas until the model searches for them, so a larger surface costs only
 # its tool names per turn. Every other client, including one that announced no
@@ -268,19 +273,17 @@ def candidate_tools(
 ) -> frozenset[str] | None:
     """Every tool name *override* could enable, read from the override alone.
 
-    :func:`resolve_enabled_tools` never returns a name outside this set,
-    whatever the catalog holds, so a server can import only these tools'
-    modules and resolve over that smaller catalog to the same surface. ``None``
-    when the answer reads each tool's ``default`` flag (no override, a bare
-    delta on the client's default, ``standard`` or ``all``): that needs the
-    whole catalog.
+    :func:`resolve_enabled_tools` never returns another built-in tool, so a
+    server can import only these tools' modules and resolve over that smaller
+    catalog to the same surface. ``None`` for ``all``, which needs the whole
+    catalog. A plugin's tools register whatever this says.
     """
     profile, rest = split_profile(normalize_override(override))
     if profile is None and rest and not is_delta(rest):
         return frozenset(rest)
-    if profile not in (CORE, LEAN):
+    if profile == ALL:
         return None
-    members = CORE_TOOLS if profile == CORE else LEAN_TOOLS
+    members = {CORE: CORE_TOOLS, LEAN: LEAN_TOOLS}.get(profile or "", DEFAULT_TOOLS)
     extras = LEAN_WORKSPACE_EXTRAS if is_workspace else frozenset()
     added = {t[1:].strip() if t[0] in "+-" else t for t in rest if t[0] != "-"}
     return frozenset(members | extras | added)
@@ -315,6 +318,7 @@ __all__ = [
     "ALWAYS_LOAD_TOOLS",
     "CORE",
     "CORE_TOOLS",
+    "DEFAULT_TOOLS",
     "DEFERRED_SCHEMA_CLIENTS",
     "LEAN",
     "LEAN_TOOLS",

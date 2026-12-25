@@ -126,8 +126,7 @@ _EMBEDDER_REMEDIATION: dict[str, str] = {
     "ollama": "start Ollama, pull an embedding model, and set OLLAMA_BASE_URL if not local",
     # The same install line build_embedder and the setup hint print.
     "fastembed": (
-        f"run `pip install {install_spec('fastembed')}` in the environment the MCP server "
-        "runs from"
+        f"run `pip install {install_spec('fastembed')}` in the environment the MCP server runs from"
     ),
     "openrouter": "set OPENROUTER_API_KEY in the MCP server's environment (and `pip install openai`)",
     "litellm": (
@@ -367,8 +366,9 @@ async def _cancel_task(task: asyncio.Task) -> None:
 
 async def _stop_index_warmup() -> None:
     """Cancel the idle cache warmup before the store it reads closes."""
-    from repowise.server.mcp_server import _warmup
+    from repowise.server.mcp_server import _tool_loading, _warmup
 
+    _tool_loading.stop()
     await _warmup.stop()
 
 
@@ -495,9 +495,7 @@ async def _load_vector_stores(repo_path: str | None) -> None:
 
         # A keyless store is never searched (``store_has_semantic_vectors``),
         # so it is not worth opening.
-        store_dir = (
-            vectors_dir(repo_path) if repo_path and is_semantic_embedder(embedder) else None
-        )
+        store_dir = vectors_dir(repo_path) if repo_path and is_semantic_embedder(embedder) else None
         has_index = store_dir is not None and store_on_disk(store_dir)
         # Overlaps the open below; awaited before ready is set.
         warmup = asyncio.ensure_future(warm_query_embedder(embedder if has_index else None))
@@ -866,10 +864,16 @@ class _RepowiseMCP(FastMCP):
         return [t for t in tools if listed(t.name)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
-        from repowise.server.mcp_server import _argument_shapes, _tool_selection, _warmup
+        from repowise.server.mcp_server import (
+            _argument_shapes,
+            _tool_loading,
+            _tool_selection,
+            _warmup,
+        )
         from repowise.server.mcp_server._enrichment import reload_if_changed
 
         _warmup.call_started()
+        await _tool_loading.ready()
         tool = self._tool_manager.get_tool(name)
         if tool is not None and isinstance(arguments, dict):
             arguments = _argument_shapes.normalize(
@@ -978,17 +982,22 @@ _client_instructions: Callable[[str], str] | None = None
 _PER_TOOL_INSTRUCTION_CLIENTS = frozenset({"codex"})
 
 
-def _select_surface(repo_path: str | None, tools: str | list[str] | None) -> set[str]:
+def _select_surface(
+    repo_path: str | None, tools: str | list[str] | None, *, defer: bool = False
+) -> set[str]:
     """Trim *mcp* to the selected surface and set the instructions it sends.
 
     The boot text names the boot surface. A session's own text names only the
     tools its client is listed (:func:`session_tool_names`), so a client given
-    the core profile is not told to call a tool it never sees.
+    the core profile is not told to call a tool it never sees. *defer* is
+    ``ensure_surface``'s.
     """
     global _client_instructions
     from repowise.server.mcp_server import _tool_selection
 
-    enabled = _tool_selection.apply_tool_selection(mcp, repo_path=repo_path, override=tools)
+    enabled = _tool_selection.apply_tool_selection(
+        mcp, repo_path=repo_path, override=tools, defer=defer
+    )
     workspace = bool(_tool_selection._selected_surface and _tool_selection._selected_surface[0])
     repo_line = decisions_line(repo_path)
     indexed = _has_index(repo_path, workspace=workspace)
@@ -1151,8 +1160,9 @@ class _ClientSession(ServerSession):
             isinstance(notification.root, mcp_types.InitializedNotification)
             and self._init_options.server_name == mcp.name
         ):
-            from repowise.server.mcp_server import _warmup
+            from repowise.server.mcp_server import _tool_loading, _warmup
 
+            _tool_loading.start()
             _warmup.start()
 
 
@@ -1437,8 +1447,10 @@ def run_mcp(
     try:
         _state._repo_path = repo_path
         _state._force_single_repo = not workspace_mode
-        # Selection imports and attaches only the tools it can enable.
-        _select_surface(repo_path, tools)
+        # Selection imports and attaches only the tools it can enable. A stdio
+        # client may not wait for a slow start, so there the code that answers
+        # the default tools loads after the handshake.
+        _select_surface(repo_path, tools, defer=transport not in ("sse", "streamable-http"))
     except BaseExceptionGroup as group:
         _raise_group_leaf(group, transport)
 

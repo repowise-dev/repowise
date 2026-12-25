@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import _state
@@ -266,19 +264,6 @@ async def _resolve_search_scope(
     return ScopeResolution(None, missing, list(nearest)[:_NEAREST_SHOWN])
 
 
-@mcp.tool(
-    surface_order=40,
-    artifact_type="search_results",
-    presentation="search_results",
-    evidence_basis="inferred",
-    recipes=(
-        ToolRecipe(
-            "find_raw_hits",
-            'search_codebase(query="identifier or path", mode="auto")',
-            ("search_codebase",),
-        ),
-    ),
-)
 async def search_codebase(
     query: str = "",
     limit: int = DEFAULT_LIMIT,
@@ -290,27 +275,7 @@ async def search_codebase(
     pattern: str | None = None,
     scope: str | None = None,
 ) -> dict:
-    """Find code by concept, symbol, or path: hybrid codebase search.
-
-    For a how/where/why question call get_answer. Use this to enumerate
-    matches, resolve an identifier to a symbol_id, or find files for
-    get_context. Identifier, literal, `a|b|c` or regex queries return
-    `lines` (path, line, kind, text; definitions first, one group per
-    alternative; `in` names the enclosing symbol until it changes) read
-    from live files; when `complete` is true they are every match, so no
-    grep is needed. `candidates` lists distinct files to Read, best first.
-
-    Args:
-        query: Identifier, `a|b` alternation, regex, path, or natural language.
-        limit: Max results, up to 20.
-        mode: auto | symbol | path | concept | hybrid.
-        kind: implementation | test | config | doc.
-        symbol_kind: function | class | method | ...
-        page_type: file_page | module_page.
-        repo: Alias, or "all" for workspace-wide.
-        scope: Path prefix to search under; several, comma-separated.
-        pattern: Alias for query.
-    """
+    """Answer ``search_codebase``. Agents read the signature and text in ``_declared.tool_search``."""
     ignored: list[dict[str, Any]] = []
     query = _query_from_pattern(query, pattern, ignored)
     if not query.strip():
