@@ -255,6 +255,52 @@ def _activity(repo: Path) -> str:
     return content
 
 
+def test_a_changed_hotspot_without_a_test_keeps_its_finding(tmp_path: Path, monkeypatch) -> None:
+    """The fresh history of a changed file has no rank until the other files' rows join it."""
+    incremental = tmp_path / "incremental" / "repo"
+    _seed(incremental)
+    runner = CliRunner()
+
+    def edit(turn: int) -> None:
+        body = "".join(f"    x{i} = {turn} + {i}\n" for i in range(60))
+        _write(incremental, {"src/app/core.py": f"def core(x):\n{body}    return x\n"})
+        _commit(incremental, f"feat: core {turn}")
+
+    def use(repo: Path) -> None:
+        monkeypatch.setenv(
+            "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}"
+        )
+
+    def health(repo: Path) -> list[tuple]:
+        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+            return _rows(
+                conn,
+                "SELECT m.score, f.biomarker_type, f.severity FROM health_file_metrics m "
+                "LEFT JOIN health_findings f ON f.file_path = m.file_path "
+                "AND f.biomarker_type != 'ungoverned_hotspot' "  # not of the health pass
+                "WHERE m.file_path = 'src/app/core.py'",
+            )
+
+    for turn in range(4):
+        edit(turn)
+    user = "from app.core import core\n\n\ndef use{0}():\n    return core({0})\n"
+    _write(incremental, {f"src/app/user{i}.py": user.format(i) for i in range(5)})
+    _commit(incremental, "feat: users")
+    use(incremental)
+    _invoke(runner, incremental, *_INIT)
+    edit(4)
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    use(control)
+    _invoke(runner, control, *_INIT)
+
+    found = health(incremental)
+    assert "untested_hotspot" in {row[1] for row in found}
+    assert found == health(control)
+
+
 def test_project_activity_counts_the_same_files_on_a_full_update(tmp_path: Path, monkeypatch) -> None:
     """Two unchanged files whose origin only their text and the remote's name tell."""
     incremental = tmp_path / "incremental" / "repo"
@@ -629,49 +675,3 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     assert "rebuild.metrics" in _timings(incremental)
     assert snapshot.read_bytes() != before[0]
     _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-changed")
-
-
-def test_a_changed_hotspot_without_a_test_keeps_its_finding(tmp_path: Path, monkeypatch) -> None:
-    """The fresh history of a changed file has no rank until the other files' rows join it."""
-    incremental = tmp_path / "incremental" / "repo"
-    _seed(incremental)
-    runner = CliRunner()
-
-    def edit(turn: int) -> None:
-        body = "".join(f"    x{i} = {turn} + {i}\n" for i in range(60))
-        _write(incremental, {"src/app/core.py": f"def core(x):\n{body}    return x\n"})
-        _commit(incremental, f"feat: core {turn}")
-
-    def use(repo: Path) -> None:
-        monkeypatch.setenv(
-            "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}"
-        )
-
-    def health(repo: Path) -> list[tuple]:
-        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
-            return _rows(
-                conn,
-                "SELECT m.score, f.biomarker_type, f.severity FROM health_file_metrics m "
-                "LEFT JOIN health_findings f ON f.file_path = m.file_path "
-                "AND f.biomarker_type != 'ungoverned_hotspot' "  # not of the health pass
-                "WHERE m.file_path = 'src/app/core.py'",
-            )
-
-    for turn in range(4):
-        edit(turn)
-    user = "from app.core import core\n\n\ndef use{0}():\n    return core({0})\n"
-    _write(incremental, {f"src/app/user{i}.py": user.format(i) for i in range(5)})
-    _commit(incremental, "feat: users")
-    use(incremental)
-    _invoke(runner, incremental, *_INIT)
-    edit(4)
-    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
-
-    control = tmp_path / "control" / "repo"
-    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
-    use(control)
-    _invoke(runner, control, *_INIT)
-
-    found = health(incremental)
-    assert "untested_hotspot" in {row[1] for row in found}
-    assert found == health(control)
