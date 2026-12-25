@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import combinations
 from typing import Any
 
@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from repowise.core.evidence.statement_join import Columns, StatementSite
 from repowise.core.inventory.advisories import Advisory, PackageAdvisories
 from repowise.core.persistence.crud._shared import _BATCH_SIZE, _bulk_insert, _column_values
+from repowise.core.persistence.crud.http_routes import replace_http_routes
 from repowise.core.persistence.crud.package_advisories import replace_package_advisories
 from repowise.core.persistence.crud.statement_sites import (
     list_statement_sites,
@@ -30,6 +31,7 @@ from repowise.core.persistence.models import (
     StatementSiteRow,
     SymbolLineageEvent,
 )
+from repowise.core.workspace.repo_routes import Route
 from tests.unit.persistence.helpers import insert_repo
 
 
@@ -72,6 +74,18 @@ async def test_rows_with_changing_nulls_go_out_as_one_statement_per_batch(async_
     assert await list_statement_sites(async_session, repo.id) == sites
 
 
+async def test_routes_with_and_without_a_handler_go_out_together(async_session):
+    repo = await insert_repo(async_session)
+    routes = [
+        Route("GET", f"/{i}", "fastapi", "a.py", i, handler="h" if i % 2 else None)
+        for i in range(6)
+    ]
+    with _inserts(async_session, "http_routes") as sent:
+        await replace_http_routes(async_session, repo.id, routes, "fp")
+
+    assert len(sent) == 1
+
+
 async def test_packages_with_and_without_advisories_go_out_together(async_session):
     repo = await insert_repo(async_session)
     packages = [
@@ -86,9 +100,10 @@ async def test_packages_with_and_without_advisories_go_out_together(async_sessio
     assert len(sent) == 1
     rows = (await async_session.execute(select(PackageAdvisory))).scalars().all()
     # A package without one holds the table's own defaults, as when they were left out.
+    without = next(r for r in rows if r.advisory_id == "")
     for column in PackageAdvisory.__table__.columns:
         if column.server_default is not None:
-            assert getattr(rows[0], column.name) == column.server_default.arg, column.name
+            assert getattr(without, column.name) == column.server_default.arg, column.name
     assert {r.name: (r.advisory_id, r.fixed_json, r.aliases_json, r.summary) for r in rows} == {
         f"p{i}": ("CVE-1", '["2"]', "[]", None) if i % 2 else ("", "[]", "[]", None)
         for i in range(6)
@@ -188,7 +203,7 @@ _TABLES = (
 def _value(column: Any, n: int) -> Any:
     kind = column.type.python_type
     if kind is datetime:
-        return datetime(2026, 1, 1, tzinfo=UTC)
+        return datetime(2020, 1, 1, tzinfo=UTC)
     if kind is bytes:
         return b"%d" % n
     return n % 2 == 0 if kind is bool else kind(n)
@@ -256,10 +271,11 @@ async def test_a_table_holds_what_the_plain_insert_left_there(model):
     clocks = {
         c.name for c in model.__table__.columns if c.default is not None and c.default.is_callable
     }
-    fixed = datetime(2026, 1, 1)
+    now = datetime.now(UTC).replace(tzinfo=None)
     for row in (*old, *new):
         for name in clocks:
-            row[name] = row[name].replace(tzinfo=None) == fixed  # the value given, or a clock's
+            if abs(now - row[name].replace(tzinfo=None)) < timedelta(minutes=10):
+                row[name] = "now"
     assert len(new) == len(rows)
     assert new == old
     # PostgreSQL refuses the None SQLite would let through in a key it counts.
