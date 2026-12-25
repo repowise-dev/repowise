@@ -282,14 +282,53 @@ def test_what_a_writer_declares_and_imports(body: str, refers: bool):
     assert _scope_refers(f"package org.sample.c\n\n{body}\n".encode()) is refers
 
 
-def test_a_type_named_like_a_keyword_is_declared_once():
-    from repowise.core.analysis.dead_code.jvm_name_scope import _declared_names
+@pytest.mark.parametrize(
+    ("body", "refers"),
+    [("actual record\nrecord\nrecord", True), ("actual record\nrecord\nrecord record", False)],
+)
+def test_overlapping_declarations_of_a_keyword_name_count_once(body: str, refers: bool):
+    from repowise.core.analysis.dead_code.jvm_name_scope import JvmNameScope
 
-    assert "record" not in _declared_names("actual record\nrecord\nrecord")
-    assert "record" in _declared_names("actual record\nrecord\nrecord record")
+    source_map = {"a/A.kt": b"package a\n", "a/B.kt": f"package a\n{body}\n".encode()}
+    scope = JvmNameScope(source_map)
+    assert scope.can_refer("record", "a/A.kt", set(source_map), "a/B.kt") is refers
 
 
-def test_each_writer_is_read_once_for_all_names(monkeypatch):
+@pytest.mark.parametrize("name", ["$Gson", "Foo$Bar", "Größe", "\u0915\u093f"])
+def test_a_name_the_scan_cannot_find_is_never_asked_about(name: str):
+    """``JvmNameScope`` answers for ASCII identifiers; other names stop before it."""
+    from repowise.core.analysis.dead_code.models import DeadCodeFindingData
+    from repowise.core.analysis.dead_code.name_occurrences import drop_bare_name_uses
+
+    source_map = {
+        "a/A.kt": f"package a\nclass {name}\nclass Plain\n".encode(),
+        "a/B.kt": f"package a\nval x = {name}()\nval y = Plain()\n".encode(),
+    }
+    odd, plain = (
+        DeadCodeFindingData(
+            kind=DeadCodeKind.UNUSED_EXPORT,
+            file_path="a/A.kt",
+            symbol_name=symbol,
+            symbol_kind="class",
+            confidence=1.0,
+            reason="",
+            last_commit_at=None,
+            commit_count_90d=0,
+            lines=1,
+            evidence=[],
+            safe_to_delete=True,
+            primary_owner=None,
+            age_days=None,
+            start_line=line,
+            end_line=line,
+        )
+        for line, symbol in ((2, name), (3, "Plain"))
+    )
+    # Asked about, the same-package use would drop it, as it drops ``Plain``.
+    assert drop_bare_name_uses([odd, plain], source_map) == [odd]
+
+
+def test_a_writers_names_are_read_once_for_all_questions(monkeypatch):
     from repowise.core.analysis.dead_code import jvm_name_scope
 
     read: list[str] = []

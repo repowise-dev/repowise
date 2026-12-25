@@ -51,9 +51,6 @@ _KEYWORD_TARGET_RE = re.compile(rf"\b{_TYPE_KEYWORDS}(?=\s+(\w+))")
 #: What each import line names, with the ``*`` of a wildcard.
 _IMPORTED_PATH_RE = re.compile(r"^\s*import(?=\s+([\w.]+\*?))", re.MULTILINE)
 
-#: Where an imported path turns into a wildcard: ``.*``, or Scala's ``._``.
-_WILDCARD_RE = re.compile(r"\.(?=[*_])")
-
 
 @dataclass(frozen=True, slots=True)
 class _FileNames:
@@ -62,10 +59,10 @@ class _FileNames:
     package: str
     declared: frozenset[str]
     """Types it declares, without the halves of a multiplatform type."""
-    imported: dict[str, tuple[str, ...]]
-    """Imported full names by their last segment."""
-    wildcards: frozenset[str]
-    """Packages it imports every type of."""
+    imported: dict[str, str]
+    """The imported full name by its last segment; empty when two share one."""
+    wildcards: tuple[str, ...]
+    """Imported paths that may take in a whole package: ``a.b.*``, Scala's ``a.b._``."""
 
 
 class JvmNameScope:
@@ -134,7 +131,7 @@ class JvmNameScope:
     def _means_other(self, path: str, name: str, fqn: str) -> bool:
         """Whether *path* declares its own *name* or imports one other than *fqn*."""
         file = self._file(path)
-        return name in file.declared or any(path != fqn for path in file.imported.get(name, ()))
+        return name in file.declared or file.imported.get(name, fqn) != fqn
 
     def _sees(self, path: str, fqn: str, package: str) -> bool:
         """Whether *path* is in *package*, imports every type of it, or writes *fqn*."""
@@ -143,7 +140,10 @@ class JvmNameScope:
             return True
         if not package:
             return False  # a class in the default package cannot be imported
-        return package in file.wildcards or self._writes(path, fqn, r"(?<![\w.])")
+        whole = (f"{package}.*", f"{package}._")
+        return any(path.startswith(whole) for path in file.wildcards) or self._writes(
+            path, fqn, r"(?<![\w.])"
+        )
 
     def _writes(self, path: str, dotted: str, before: str) -> bool:
         """Whether *path* writes *dotted* as a whole, after what *before* allows."""
@@ -163,18 +163,17 @@ class JvmNameScope:
 
 def _read_names(text: str) -> _FileNames:
     package = PACKAGE_RE.search(text)
-    imported: dict[str, tuple[str, ...]] = {}
-    for path in dict.fromkeys(_IMPORT_LINE_RE.findall(text)):
+    imported: dict[str, str] = {}
+    for path in _IMPORT_LINE_RE.findall(text):
         last = path.rsplit(".", 1)[-1]
-        imported[last] = (*imported.get(last, ()), path)
+        if imported.setdefault(last, path) != path:
+            imported[last] = ""
     return _FileNames(
         package=package.group(1) if package else "",
         declared=_declared_names(text),
         imported=imported,
-        wildcards=frozenset(
-            path[: dot.start()]
-            for path in _IMPORTED_PATH_RE.findall(text)
-            for dot in _WILDCARD_RE.finditer(path)
+        wildcards=tuple(
+            path for path in _IMPORTED_PATH_RE.findall(text) if ".*" in path or "._" in path
         ),
     )
 
