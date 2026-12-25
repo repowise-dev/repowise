@@ -7,6 +7,8 @@ answered exactly as before.
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
 import subprocess
 from datetime import UTC, datetime
@@ -802,6 +804,30 @@ async def test_nothing_unresolved_changes_nothing(session, populated_db, unresol
     reply = await _unresolved_reply(session, populated_db, unresolved_repo, tests=5)
     assert "unresolved" not in reply["_graph_callers_answer"]
     assert "graph_callers_omitted" not in reply
+
+
+@pytest.mark.asyncio
+async def test_a_failed_graph_query_leaves_no_unread_error(
+    session, populated_db, unresolved_repo, monkeypatch
+):
+    """Both the search beside the queries and a query fail: only the query's error comes out."""
+
+    def broken_search(*_args, **_kwargs):
+        raise MemoryError
+
+    async def broken_query(*_args, **_kwargs):
+        await asyncio.sleep(0.2)
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr(callers, "_files_holding", broken_search)
+    monkeypatch.setattr(callers, "_construction_edges", broken_query)
+    unread: list[dict] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
+    with pytest.raises(RuntimeError, match="no graph"):
+        await _unresolved_reply(session, populated_db, unresolved_repo)
+    gc.collect()
+    await asyncio.sleep(0)
+    assert unread == []
 
 
 @pytest.mark.asyncio

@@ -479,6 +479,8 @@ async def caller_evidence(
         written_in = asyncio.create_task(
             asyncio.to_thread(_files_holding, Path(repo_root), targets[0].name, word=True)
         )
+        # A graph query that fails leaves it unawaited: take its error then too.
+        written_in.add_done_callback(lambda task: task.cancelled() or task.exception())
 
     edges = {
         t.node_id: await _direct_edges(
