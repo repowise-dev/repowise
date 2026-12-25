@@ -639,7 +639,8 @@ async def backfill_related_pages(
 ) -> int:
     """Recompute ``metadata['related_pages']`` across every persisted page.
 
-    LLM-free, so every update flavor (docs, index-only, workspace) can heal
+    LLM-free, so an init runs it once its document sections are written, and
+    every update flavor (docs, index-only, workspace) can heal
     pages generated before related-pages shipped — or drifted by new
     imports — without a regeneration run.
 
