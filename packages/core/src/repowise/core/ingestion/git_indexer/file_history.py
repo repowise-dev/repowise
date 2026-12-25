@@ -68,13 +68,21 @@ logger = structlog.get_logger(__name__)
 
 __all__ = ["DECAY_REFRESH_KEYS", "blamed_size", "decay_meta", "index_file", "new_meta"]
 
-# The anchor-dependent window/decay fields: the only git-metadata columns that
-# recover as the repo's newest-commit anchor advances. An incremental update
+# The fields that move for a file nobody touched, as the repo's newest-commit
+# anchor advances or its people resolver learns another name. An update
 # recomputes just these for idle files off the repo-wide walk and persists a
-# decay-only partial row; ownership, age and authorship need full history and
-# come only from the init walk. The co-change, entropy and prior-defect keys are
-# merged onto the metadata after the per-file pass, so they refresh together.
+# partial row. The primary owner is left out: blame decides it, and an idle file
+# is not blamed. The co-change, entropy and prior-defect keys are merged onto
+# the metadata after the per-file pass, so they refresh together.
 DECAY_REFRESH_KEYS = (
+    "age_days",
+    "avg_commit_size",
+    "is_stable",
+    "contributor_count",
+    "bus_factor",
+    "top_authors_json",
+    "recent_owner_name",
+    "recent_owner_commit_pct",
     "commit_count_90d",
     "commit_count_30d",
     "lines_added_90d",
@@ -355,8 +363,6 @@ def index_file(
     blamed on its own.
     """
     now = _window_anchor(as_of_ts)
-    ninety_days_ago_ts = (now - timedelta(days=90)).timestamp()
-    thirty_days_ago_ts = (now - timedelta(days=30)).timestamp()
 
     meta = new_meta(file_path)
     meta["history_only"] = history_only
@@ -387,11 +393,7 @@ def index_file(
     # Each step writes its fields in turn, so a failure keeps the fields
     # the earlier steps already wrote.
     try:
-        _add_span(meta, commits, authored, now)
-        authors = _Authors.tally(authored, ninety_days_ago_ts, resolve)
-        _add_windows(meta, authored, ninety_days_ago_ts, thirty_days_ago_ts)
-        _add_ownership(meta, authors)
-        meta["is_stable"] = _is_stable(meta)
+        authors = _add_history(meta, commits, authored, now, resolve)
         if history_only:
             return meta
         _add_agent_rollup(meta, commits)
@@ -406,6 +408,24 @@ def index_file(
         logger.debug("git_indexer_partial_failure", file_path=file_path, exc_info=True)
 
     return meta
+
+
+def _add_history(
+    meta: dict[str, Any],
+    commits: list[_CommitRec],
+    authored: list[_CommitRec],
+    now: datetime,
+    resolve: IdentityResolver | None,
+) -> _Authors:
+    """Span, windows and commit ownership: what the file's commits alone give."""
+    ninety_days_ago_ts = (now - timedelta(days=90)).timestamp()
+    thirty_days_ago_ts = (now - timedelta(days=30)).timestamp()
+    _add_span(meta, commits, authored, now)
+    authors = _Authors.tally(authored, ninety_days_ago_ts, resolve)
+    _add_windows(meta, authored, ninety_days_ago_ts, thirty_days_ago_ts)
+    _add_ownership(meta, authors)
+    meta["is_stable"] = _is_stable(meta)
+    return authors
 
 
 def _authored(commits: list[_CommitRec], shallow_roots: frozenset[str]) -> list[_CommitRec]:
@@ -427,23 +447,19 @@ def decay_meta(
     commits: list[_CommitRec],
     as_of_ts: float | None,
     shallow_roots: frozenset[str] = frozenset(),
+    resolve: IdentityResolver | None = None,
 ) -> dict:
-    """A code file's window and decay fields, as :func:`index_file` computes them.
+    """A code file's :data:`DECAY_REFRESH_KEYS`, as :func:`index_file` computes them.
 
-    The idle refresh keeps only :data:`DECAY_REFRESH_KEYS`, so it skips the
-    span, ownership, provenance and commit-message work it would discard.
+    Skips the provenance and commit-message work the idle refresh would discard.
     """
     now = _window_anchor(as_of_ts)
     meta = new_meta(file_path)
-    commits = _authored(commits, shallow_roots)
     if commits:
-        _add_windows(
-            meta,
-            commits,
-            (now - timedelta(days=90)).timestamp(),
-            (now - timedelta(days=30)).timestamp(),
-        )
-        meta["temporal_hotspot_score"] = _temporal_hotspot_score(commits, now)
+        meta["commit_count_total"] = len(commits)
+        authored = _authored(commits, shallow_roots)
+        _add_history(meta, commits, authored, now, resolve)
+        meta["temporal_hotspot_score"] = _temporal_hotspot_score(authored, now)
     return meta
 
 

@@ -38,21 +38,8 @@ _INIT = (
     "-y",
 )
 
-# Row identity, plus the columns an update carries forward on files it did not
-# re-index: ownership, age and authorship need the full history walk (see
-# DECAY_REFRESH_KEYS), so they move only on a full index or the file's next change.
-_GIT_METADATA_SKIPPED = {
-    "id",
-    "repository_id",
-    "created_at",
-    "updated_at",
-    "age_days",
-    "top_authors_json",
-    "avg_commit_size",
-    "recent_owner_name",
-    "recent_owner_commit_pct",
-    "is_stable",
-}
+# Row identity and clocks.
+_GIT_METADATA_SKIPPED = {"id", "repository_id", "created_at", "updated_at"}
 
 _A = {
     "src/app/__init__.py": "",

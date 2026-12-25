@@ -46,6 +46,7 @@ def run_partial_analysis(
     *,
     source_map: dict[str, bytes] | None = None,
     stored_git_meta: dict[str, dict] | None = None,
+    git_decay_map: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
     coverage_map: dict[str, dict] | None = None,
@@ -86,6 +87,9 @@ def run_partial_analysis(
     ``None`` means the store could not be read, which is different from an
     empty mapping and narrows what the resulting report is allowed to
     overwrite. See ``load_stored_git_meta``.
+
+    *git_decay_map* holds this run's time-dependent fields of the idle files. They
+    are stored after this pass, so dead code reads them over *stored_git_meta*.
 
     ``timings`` records the two analyses as ``analysis.health`` and
     ``analysis.dead_code``. Their costs move independently with the edit, so
@@ -249,7 +253,11 @@ def run_partial_analysis(
         # This run's freshly indexed rows win over the stored ones for the
         # files they cover; the stored rows carry every other file, which is
         # what init's analyzer had and this path did not.
-        _dead_code_git_meta = {**(stored_git_meta or {}), **git_meta_map}
+        _decay = git_decay_map or {}
+        _dead_code_git_meta = {
+            **{path: {**row, **_decay.get(path, {})} for path, row in (stored_git_meta or {}).items()},
+            **git_meta_map,
+        }
         # Files the walk dropped (size, no language spec, generated). This
         # report is persisted repo-wide (see below), so without them an update
         # would re-derive the verdicts init had clamped and write them back
