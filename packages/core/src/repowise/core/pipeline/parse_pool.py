@@ -299,6 +299,10 @@ class _Run:
                 if self.collect(done, in_flight) or broken:
                     self.on_broken(in_flight, solo)
                     return
+                # Files still wait behind a narrow start. The next round has the full width,
+                # so this happens once per run and drops at most the _NARROW_FOR_S of work
+                # its narrow workers did. Waiting for them would cost more: one hanging file
+                # would hold every other file until its deadline.
                 too_narrow = not solo and queue and limit < self.width(workers)
                 if self.expire(in_flight) or too_narrow:
                     self.requeue(in_flight, suspect=solo)
