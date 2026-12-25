@@ -122,7 +122,9 @@ def test_the_working_tree_reads_as_git_grep_reads_it(
     for path, data in held.items():
         for name in _NAMES:
             in_file = path in _grepped(repo, name, "--untracked", "--", ".")
-            found = mentions._held_mentions(repo, [name], [path], {path: data})
+            found = mentions._held_mentions(
+                repo, [name], [path], {path: data}, mentions._Clock.start()
+            )
             assert (found == {name}) == in_file, (path, name)
     monkeypatch.setattr(mentions, "_SLICE_BYTES", 3)
     assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == expected
@@ -239,15 +241,20 @@ def test_all_the_ways_together_wait_no_longer_than_one_grep(
     run = mentions.git_run
 
     def slow(root: Path, *args: str, **options):
-        if args[0] != "grep":
+        if args[0] != slow_command:
             return run(root, *args, **options)
         allowed.append(options["timeout"])
         clock[0] += options["timeout"]
         return None
 
     monkeypatch.setattr(mentions, "git_run", slow)
+    slow_command = "grep"
     assert commit_mentions(repo, shas, ["Widget"], _anything) is None
     assert allowed == [60]
+    slow_command, clock[0] = "diff-tree", 0.0
+    found = commit_mentions(repo, shas, ["Widget"], _anything)  # git's own grep, in the 50 s left
+    assert found == {(sha, "Widget"): {"a.py"} for sha in shas}
+    assert allowed == [60, 10]
 
 
 def test_attributes_come_from_the_files_on_disk_only(repo: Path) -> None:
@@ -262,6 +269,23 @@ def test_attributes_come_from_the_files_on_disk_only(repo: Path) -> None:
     assert "attr/hidden.gen.py" in expected[shas[0], "load_items"]
 
 
+@pytest.mark.parametrize("setting", ["diff.other.binary=auto", "diff.default.binary=true"])
+def test_a_driver_setting_that_is_no_plain_yes_or_no_is_left_to_git(
+    repo: Path, held_first: None, fewest_shared: None, setting: str
+) -> None:
+    _git(repo, "config", *setting.split("="))
+    shas = [_commit(repo, {**_FILES, "a.py": b"%d\n" % at}) for at in range(3)]
+    held = {path: data for path, data in _FILES.items() if data is not None}
+    expected = {n for n in _NAMES if _grepped(repo, n, "--untracked", "--", ".")}
+    assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == expected
+    assert commit_mentions(repo, shas, _NAMES, _anything) == {
+        (sha, name): {path.partition(":")[2] for path in found}
+        for sha in shas
+        for name in _NAMES
+        if (found := _grepped(repo, name, sha))
+    }
+
+
 def test_a_subdirectory_is_searched_by_its_own_paths(repo: Path, fewest_shared: None) -> None:
     shas = [_commit(repo, _FILES), _commit(repo, {"kinds/empty.py": b"Widget\n"})]
     below = repo / "kinds"
@@ -272,6 +296,18 @@ def test_a_subdirectory_is_searched_by_its_own_paths(repo: Path, fewest_shared: 
     }
     found = commit_mentions(below, shas, ["Widget"], _anything)
     assert found == {(shas[1], "Widget"): {"empty.py"}}
+
+
+def test_settings_for_how_grep_prints_change_nothing(repo: Path, fewest_shared: None) -> None:
+    shas = [_commit(repo, _FILES), _commit(repo, {"kinds/empty.py": b"Widget\n"})]
+    below = repo / "kinds"
+    expected = commit_mentions(below, shas, _NAMES, _anything)
+    settings = ("grep.fullName", "grep.lineNumber", "grep.column")
+    for setting in settings:
+        _git(repo, "config", setting, "true")
+    _git(repo, "config", "color.ui", "always")
+    assert commit_mentions(below, shas, _NAMES, _anything) == expected
+    assert tree_mentions(repo, ["nowhere_at_all", "Widget"], _anything, {}, _OWN) == {"Widget"}
 
 
 def test_a_link_is_not_searched(repo: Path, tmp_path: Path, held_first: None) -> None:
