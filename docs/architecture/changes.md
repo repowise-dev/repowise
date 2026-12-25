@@ -22,6 +22,7 @@ All paths are under `packages/core/src/repowise/core/`.
 | `changes/period.py` | Every change of a period with its checklist, for `changes export` and `report changes` |
 | `changes/summary.py`, `summary_job.py` | The plain-words summary, and the detached process that writes it |
 | `changes/ranking.py` | Ranks the components a window touched |
+| `changes/stories.py` | Groups a window's changes into its main stories |
 | `changes/briefing.py`, `brief_text.py` | The briefing, and its plain-text form |
 | `suspects/` | The suspects ranking ([measurement](bug-history.md#suspects-ranking-measured)) |
 | `report/` | Reports over stored findings ([below](#reports)) |
@@ -193,6 +194,24 @@ drown the rest.
 - At most 7 components lead, and never more than half of those the window touched (one when it
   touched one). Each comes with its changes, largest first.
 
+### Main stories
+
+`changes/stories.py` groups the window's changes with no model. A story needs both kinds of
+evidence:
+
+- **Words.** All its titles share them, once the type, scope, issue numbers, language names and
+  words that say nothing ("add", "fix") are left out. Words rare in the window weigh more. Two or more
+  words must be half of each title, a phrase of two adjacent words a quarter over three changes, and
+  a single word 40% over three changes.
+- **Place.** Its changes are joined by code files or folders they share. A file or folder more than
+  a fifth of the window's changes touch joins nothing.
+
+Titles that say nothing at all are grouped by folder instead, from three changes. Version bumps, docs,
+tests and chores tell no story, nor does a change to data, markup or style files alone. The title is
+the words the titles share, as one of them writes them, or the largest change's title when they do not
+read as one phrase. At most 3 stories are shown, scored by changes, closeness of titles and the
+logarithm of production lines, and none when nothing passes.
+
 ### What is read for structure
 
 Shape facts cost a git read and a parse per change. They are read once each, and kept, for the
@@ -341,6 +360,7 @@ counts.
 | Field | Holds |
 |---|---|
 | `window` | The window, with `cursor` and `history_reset` |
+| `stories` | Up to 3 groups of changes: `title`, `change_count`, `changes` (`{id, title, ref}`, the largest 10), `components`, `paths` and `why` |
 | `themes` | The top components with their `signals` and changes |
 | `might_break`, `might_break_total` | Rows with `ref`, `qualified` (`Class.method`) and `certainty` |
 | `shape` | The shape of the code, with `links_total` |
@@ -359,7 +379,7 @@ counts.
   changes with `changes_scope: "file"` and the reason when git cannot walk them.
 - `get_overview(include=["changes"])` counts changes by category and by week over the 90 days to the newest
   change, with the agent share when attribution is on. Its `briefing` holds the last 7 days at the technical
-  depth: the top 5 themes with 3 changes each, up to 8 `might_break` rows with `symbol_id`
+  depth: up to 3 stories (`title`, `change_count`, 5 `change_ids`, `paths`), the top 5 themes with 3 changes each, up to 8 `might_break` rows with `symbol_id`
   (`uncertain: true` on rows not measured), `shape` and `coverage`. Facts only: no prose is read or written.
   The call waits up to 5 seconds for structure reads.
 - `get_change_risk(include=["evidence"])` returns the kept checklist when the revspec names a stored change.

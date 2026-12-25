@@ -39,6 +39,8 @@ Four signals rank a component:
 - Public API removed or changed in a breaking way.
 - Changes a user would notice, when summaries exist.
 
+Above them come up to three **main stories**: changes whose titles share words and that touch the same code, such as five "resolve ... calls by type" changes. When no group is clear, no story is shown.
+
 After the top components come the shape of the code over the window and a **Might break for you** list of public functions, classes and other declarations that were removed or changed. Each row is `measured` or `uncertain`, and only measured rows are called breaking. The briefing also says how many changes it checked, so an empty list means nothing was found in those.
 
 It works with no model. If you have one configured, it also writes the briefing as prose, for a `plain` or a `technical` reader. The model never writes the "Shape of the code" or "Might break for you" sections.

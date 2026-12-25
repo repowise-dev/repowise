@@ -321,6 +321,27 @@ class BriefingTheme(BaseModel):
     more_changes: int = 0
 
 
+class BriefingStoryChange(BaseModel):
+    id: str
+    title: str
+    ref: str | None = None
+
+
+class BriefingStory(BaseModel):
+    """Changes whose titles share words and that touch the same code."""
+
+    #: The words the titles share, or the largest change's title.
+    title: str
+    change_count: int
+    #: The first 10 of ``change_count``, most production lines first.
+    changes: list[BriefingStoryChange]
+    components: list[str]
+    #: Up to 3 files, or folders, that several of the changes touched.
+    paths: list[str]
+    #: The evidence for the group, in one line.
+    why: str
+
+
 class BriefingShape(BaseModel):
     """What the changes read for structure did to the code's shape, measured;
     each row names its change. Counts cover the ``read`` changes only."""
@@ -381,6 +402,8 @@ class ChangeBriefingResponse(BaseModel):
 
     window: BriefingWindow
     depth: Literal["plain", "technical"]
+    #: Up to 3, best first; empty when no group of changes tells an honest one.
+    stories: list[BriefingStory] = []
     themes: list[BriefingTheme]
     #: Public API the window removed or changed in a way not known to be safe,
     #: measured rows first. Each row adds ``ref`` (its change's forge ref),

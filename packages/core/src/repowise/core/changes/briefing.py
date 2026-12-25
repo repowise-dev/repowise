@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -45,6 +46,7 @@ from repowise.core.changes.ranking import (
     stored_files,
     window_facts,
 )
+from repowise.core.changes.stories import Story, window_stories
 from repowise.core.changes.structure import MEASURED
 from repowise.core.changes.structure import certainty_of as certainty
 from repowise.core.git_sha import is_full_sha
@@ -69,6 +71,8 @@ THEME_CHANGES = 5
 MATERIAL_CHANGES = 10
 #: Changes outside the themes the material still names, largest first.
 MATERIAL_OTHERS = 25
+#: Changes listed under each story, largest first; its count is of all of them.
+STORY_CHANGES = 10
 #: Rows listed per measured fact.
 FACT_ROWS = 20
 #: Rows of each structural fact the material lists, so one kind never crowds out the rest.
@@ -345,6 +349,23 @@ def _theme(facts: WindowFacts, rc: RankedComponent, refs: Mapping[str, Any]) -> 
     }
 
 
+def _story(facts: WindowFacts, story: Story, refs: Mapping[str, Any]) -> dict[str, Any]:
+    lines: Counter[str] = Counter()
+    for cid in story.changes:
+        lines.update(facts.change(cid).lines)
+    listed = [facts.change(cid) for cid in story.changes[:STORY_CHANGES]]
+    return {
+        "title": story.title,
+        "change_count": len(story.changes),
+        "changes": [
+            {"id": c.change_id, "title": c.title, "ref": refs.get(c.change_id)} for c in listed
+        ],
+        "components": [c for c, n in lines.most_common() if n > 0],
+        "paths": story.paths,
+        "why": story.why,
+    }
+
+
 def _fact_rows(facts: WindowFacts, fact: str) -> list[dict[str, Any]]:
     """Every row of one structure fact across the window, each with its change id
     and the component it lands in. A link lands in its importer's component
@@ -464,6 +485,7 @@ def build_briefing(
             "components_touched": len(ranked),
         },
         "depth": depth,
+        "stories": [_story(facts, s, refs) for s in window_stories(facts.changes)],
         "themes": [_theme(facts, rc, refs) for rc in themes],
         "might_break": breaking[:FACT_ROWS],
         "might_break_total": len(breaking),
@@ -618,8 +640,6 @@ def notices(facts: WindowFacts) -> dict[str, list[str]]:
 
 def _numbers(facts: WindowFacts, ranked: Sequence[RankedComponent]) -> list[str]:
     """The window's exact counts, so no claim about size or kind is a guess."""
-    from collections import Counter
-
     merged = sorted(_iso(c.merged_at) or "" for c in facts.changes)
     sizes = [sum(c.lines.values()) for c in facts.changes]
     production = [n for n in sizes if n > 0]
