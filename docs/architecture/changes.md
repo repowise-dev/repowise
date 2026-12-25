@@ -247,6 +247,8 @@ size of the change that touched them (`interface.compare_window`), by the public
 - A window with over 5,000 production code files, one with a change that is not on the main line of
   this clone, or one that starts before a shallow clone's history is not compared, and
   `coverage.api_reason` says so. A window that starts with the repository has nothing to break.
+- The ranking counts the same rows. When the compare could not run, or is still to run, no component
+  gets a "breaking" count, and `coverage.api_reason` or `coverage.api_pending` says so.
 - `coverage.api_checked` of `coverage.api_eligible` says how many production changes the compare
   covered: all of them, or none.
 
