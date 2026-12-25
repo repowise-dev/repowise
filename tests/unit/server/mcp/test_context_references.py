@@ -1265,7 +1265,7 @@ async def test_a_jvm_type_a_config_names_by_its_binary_name_is_incomplete(
         ("app/names.json", '["org.sp.cli.Template$"]\n'),
         ("pom.xml", "<exclude>**/Template$*.class</exclude>\n"),
         ("pom.xml", "<exclude>Template$*.class</exclude>\n"),
-        ("app/tests.txt", "**/Template$TemplateList.class\n"),
+        ("build.gradle", "exclude **/Template$TemplateList.class\n"),
     ],
 )
 async def test_a_jvm_type_before_any_binary_suffix_is_incomplete(
