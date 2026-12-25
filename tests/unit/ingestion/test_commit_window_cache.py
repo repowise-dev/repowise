@@ -493,6 +493,34 @@ def test_what_git_reads_beside_the_commits_drops_the_kept_records(tmp_path: Path
     assert _walk(repo, {"sub/gen.py"}, cache_dir) == _walk(repo, {"sub/gen.py"}, None)
 
 
+@pytest.mark.parametrize("folder", ["gone", "gone/caf\u00e9"])
+@pytest.mark.parametrize("moved", [False, True])
+def test_attributes_in_a_folder_git_no_longer_tracks(tmp_path: Path, folder: str, moved: bool):
+    root, cache_dir = tmp_path / "repo", tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = _init(root)
+    shas = [_commit(repo, f"{folder}/a.dat", "a\n", "c0", 1_700_000_000)]
+    if moved:
+        (root / "kept").mkdir()
+        repo.git.mv(f"{folder}/a.dat", "kept/a.dat")
+    else:
+        repo.git.rm(f"{folder}/a.dat")
+    repo.git.commit("-m", "c1")
+    shas.append(repo.head.commit.hexsha)
+    _walk(repo, {"kept/a.dat"}, cache_dir)
+    assert set(cached_records(repo, cache_dir, shas[-1], shas)) == set(shas)
+
+    stray = root / folder / ".gitattributes"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_text("*.dat -diff\n", encoding="utf-8")
+    assert cached_records(repo, cache_dir, shas[-1], shas) == {}
+    # Nor later, once records read while it was there are among the kept ones.
+    head = _commit(repo, "b.py", "b\n", "c2", 1_700_000_020)
+    _walk(repo, {"kept/a.dat"}, cache_dir)
+    stray.unlink()
+    assert cached_records(repo, cache_dir, head, [*shas, head]) == {}
+
+
 def test_a_failed_file_listing_keeps_nothing_and_loses_nothing(tmp_path: Path, monkeypatch) -> None:
     repo = _init(tmp_path)
     sha = _commit(repo, "a.py", "a\n", "c0", 1_700_000_000)

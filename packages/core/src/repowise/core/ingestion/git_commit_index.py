@@ -12,6 +12,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -166,6 +167,8 @@ _MIN_WALKED_RUN = 400
 _MAX_WALKED_RUNS = 8
 #: A message line that reads as a numstat row, for ``git log -E --grep``.
 _ROW_IN_MESSAGE = "^([0-9]+|-)\t([0-9]+|-)\t"
+#: The path of a numstat row.
+_ROW_PATH = re.compile(r"^(?:\d+|-)\t(?:\d+|-)\t(.+)$", re.MULTILINE)
 #: Commits per ``git log --no-walk`` call, well inside the Windows command-line limit.
 _PATCH_CHUNK = 400
 
@@ -241,6 +244,7 @@ def _window_records(
     logger.debug("commit_slice_read", skip=skip, depth=depth, from_cache=cached.records is not None)
     if cache_writable and not cached.at_head:
         key = {"head": head, "context": context, "skip": skip, "depth": depth}
+        key["strays"] = cached.strays or _stray_attributes(repo, records)
         _write_window_cache(cache_path, key, bool(_shallow_commits(repo)), records)
     return records
 
@@ -301,11 +305,9 @@ def _files_git_reads(repo: object, settings: str) -> str:
     """The files on disk that decide any commit's names and line counts; ``""`` without one.
 
     A ``.gitattributes`` counts in each folder of the working tree with a tracked
-    file, tracked itself or not, and a ``.mailmap`` before it is committed. A
-    ``.gitattributes`` never committed, in a folder that has only deleted files,
-    is not seen: finding those means walking the whole disk tree.
-    Nor is the default attributes file on a Windows with no ``HOME`` whose
-    ``HOMEDRIVE`` is not the profile's.
+    file, tracked itself or not (:func:`_stray_attributes` has the others), and a
+    ``.mailmap`` before it is committed. Not seen: the default attributes file on
+    a Windows with no ``HOME`` whose ``HOMEDRIVE`` is not the profile's.
     *settings* is git's own listing: it is asked for a path only where one is set.
     """
     git = repo.git  # type: ignore[attr-defined]
@@ -332,6 +334,37 @@ def _files_git_reads(repo: object, settings: str) -> str:
         with contextlib.suppress(OSError):  # most folders have none
             digests.append(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")
     return "\0".join(digests)
+
+
+def _stray_attributes(repo: object, records: list[str]) -> bool:
+    """Whether a folder of *records* with no tracked file left has a ``.gitattributes`` on disk.
+
+    Git heeds it for the folder's old commits, and :func:`_files_git_reads` does not know it.
+    """
+    root = getattr(repo, "working_tree_dir", None)
+    if not root:
+        return False
+    try:
+        named = _folders(_paths_named(records))
+        found = {name for name in named if os.path.isfile(f"{root}/{name}/.gitattributes")}
+        listing = repo.git.ls_files("-z", "--full-name", "--", ":(top)") if found else ""  # type: ignore[attr-defined]
+        return not found.issubset(_folders(listing.split("\0")))
+    except Exception as exc:  # not known, so not relied on
+        logger.debug("stray_attributes_unknown", error=str(exc))
+        return True
+
+
+def _paths_named(records: list[str]) -> set[str]:
+    """Every path in the numstat rows of *records*, a rename's old and new one too."""
+    from .git_indexer import _extract_rename_paths
+
+    paths = {row for record in records for row in _ROW_PATH.findall(record)}
+    for row in [path for path in paths if " => " in path]:
+        paths.update(path for path in _extract_rename_paths(row, set()) if path)
+    for quoted in [path for path in paths if path.startswith('"')]:
+        raw = quoted.strip('"').encode("utf-8", "surrogateescape").decode("unicode_escape")
+        paths.add(raw.encode("latin-1").decode("utf-8", "surrogateescape"))
+    return paths
 
 
 def _folders(paths: Iterable[str]) -> list[str]:
@@ -368,6 +401,7 @@ def _read_or_empty(git_dir: str | None, *parts: str) -> str:
 class _CachedWindow(NamedTuple):
     records: list[str] | None  # None: the cache cannot serve
     at_head: bool  # the cache was already taken at HEAD, so nothing to rewrite
+    strays: bool = False  # some were kept while :func:`_stray_attributes` held
 
 
 def _cached_window_records(
@@ -389,7 +423,8 @@ def _cached_window_records(
 
     order = _slice_order(repo, head, skip, depth)
     pool = _reusable_records(repo, cached["records"], cached.get("shallow") is not False)
-    return _CachedWindow(_patched(repo, order, pool, head, skip), at_head=False)
+    strays = cached.get("strays") is not False
+    return _CachedWindow(_patched(repo, order, pool, head, skip), at_head=False, strays=strays)
 
 
 def _taken_at_head(repo: object, cached: dict, head: str, skip: int, depth: int) -> bool:
@@ -514,9 +549,11 @@ def cached_records(
             if cached["version"] != _WINDOW_CACHE_VERSION:
                 continue
             context = context or _record_context(repo, head)
-            if cached["context"] == context:
+            if cached["context"] == context and cached.get("strays") is False:
                 taken_shallow = cached.get("shallow") is not False
                 records = [rec for rec in cached["records"] if _record_sha(rec) in lacking]
+                if _stray_attributes(repo, records):
+                    continue
                 pool.update(_reusable_records(repo, records, taken_shallow))
                 lacking.difference_update(pool)
         except Exception as exc:  # absent or unreadable: those commits are asked of git
