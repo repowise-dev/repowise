@@ -9,6 +9,7 @@ import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 import { healthBandColor } from "../health/tokens";
 import { formatNumber } from "../lib/format";
 import { docPageCount } from "./overview-model";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface SnapshotCopy {
   /** The section's accessible name. */
@@ -298,7 +299,7 @@ export function Snapshot({
                   {" · "}
                   <A
                     href={f.prompt.href}
-                    className="rounded-sm underline decoration-[var(--color-border-hover)] underline-offset-2 hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                    className={`rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
                   >
                     {f.prompt.label}
                   </A>

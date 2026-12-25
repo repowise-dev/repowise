@@ -7,6 +7,7 @@ import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { PluginMark } from "@repowise-dev/ui/shared/plugin-mark";
 import { cn } from "@/lib/utils/cn";
 import type { PluginStep, SetupMsg, SetupRow, SetupTone } from "./setup-rows";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * Status dots from the palette's fixed jobs: green done, amber attention,
@@ -28,7 +29,7 @@ const REVEAL =
 
 /** The same quiet underlined toggle as "Show files". */
 const TOGGLE =
-  "text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px]";
+  `text-xs font-medium ${INLINE_LINK}`;
 
 /** A `SetupMsg` in the reader's locale; doctor text passes through as is. */
 export function useSetupText() {

@@ -891,7 +891,7 @@ function WikiLine({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
         <Link
           key={theme.component}
           href={href}
-          className="underline decoration-[var(--color-border-default)] decoration-dotted underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+          className={ACTION_LINK}
         >
           {componentName(theme)}
         </Link>
@@ -990,7 +990,7 @@ function AskThisWindow({ repoId, briefing }: { repoId: string; briefing: Briefin
         <Link
           key={q}
           href={`/repos/${repoId}/chat?q=${encodeURIComponent(q)}`}
-          className="text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+          className={ACTION_LINK}
         >
           {q}
         </Link>
@@ -1107,7 +1107,7 @@ function BreakItem({ repoId, row, briefing }: { repoId: string; row: BreakRow; b
       {row.path ? (
         <Link
           href={pageHref(repoId, `file_page:${row.path}`)}
-          className="font-mono underline decoration-[var(--color-border-default)] decoration-dotted underline-offset-4 hover:text-[var(--color-text-primary)] hover:decoration-current"
+          className={`font-mono ${ACTION_LINK}`}
         >
           {row.path}
         </Link>

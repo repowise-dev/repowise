@@ -210,7 +210,7 @@ export function PublishOverviewSection({ repoId }: { repoId: string }) {
           href={hostedLink(OVERVIEW_SURFACE)}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`text-xs font-medium ${INLINE_LINK}`}
         >
           {t("see")}
         </a>

@@ -14,6 +14,7 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { ModelCombobox, type ModelChoice } from "./model-combobox";
 import { SaveIndicator, useSaveState } from "./settings-primitives";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** One provider row for the settings surface. Structurally a subset of the
  *  api-client `ProviderInfo`, redeclared here so the shared component stays
@@ -869,7 +870,7 @@ function LocalServerPresets({
         <button
           key={preset.url}
           type="button"
-          className="font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`font-medium ${INLINE_LINK}`}
           onClick={() => onPick(preset.url)}
         >
           {preset.name}
