@@ -166,6 +166,7 @@ from repowise.server.mcp_server.tool_answer.confidence import (
     uncovered_terms,
 )
 from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
+    _ENRICH_TOP_N_HITS,
     _GATED_EXCERPT_CHARS,
     _LEAN_HIGH_DROP_KEYS,  # re-exported for tests that assert the key set
     _NO_SYNTHESIS_NOTE,
@@ -376,6 +377,13 @@ async def _files_named_by_caller(
         return []
 
 
+def _hydration_views(hits: list[dict]) -> list[list[dict]]:
+    """The question's own rows, which the grade reads. Only the top rows are
+    enriched, so the served ones join when a placed row is among those."""
+    own = question_hits(hits)
+    return [own, hits] if placed_hits(hits[:_ENRICH_TOP_N_HITS]) else [own]
+
+
 @timed_stage("retrieve")
 async def _run_retrieval_pipeline(
     question: str, ctx, *, scope: str | None, exclude_spec, repo_id, identifiers=()
@@ -569,7 +577,7 @@ async def _run_retrieval_pipeline(
         hits = await cover_clauses(question, hits, ctx, scope=scope, exclude_spec=exclude_spec)
     hits, flow_paths = _keep_in_scope(hits, homonyms, flow_paths, scope)
     hits = _spread_document_sections(hits)
-    if (named_files := await pinned) and hits:
+    if named_files := await pinned:
         hits = drop_ruled_out_files(place_caller_files(hits, named_files, asked), question)
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
     # are still the best answer to "where do I look next".
@@ -580,14 +588,10 @@ async def _run_retrieval_pipeline(
     if hits:
         with contextlib.suppress(Exception):
             async with get_session(ctx.session_factory) as session:
-                await _hydrate_symbols_for_hits(
-                    session,
-                    repo_id,
-                    question_hits(hits),
-                    ctx,
-                    question_ids=question_ids,
-                    question=question,
-                )
+                for view in _hydration_views(hits):
+                    await _hydrate_symbols_for_hits(
+                        session, repo_id, view, ctx, question_ids=question_ids, question=question
+                    )
                 # Against `resolved_pool`: the point is the files below the cap.
                 # A missing `_defines` costs a `defines` key, never an answer.
                 await _hydrate_candidate_defines(
@@ -1306,7 +1310,7 @@ async def get_answer(
         exclude_spec=exclude_spec,
     )
     # Above the early returns: they rate retrieval too.
-    agreement_dominant = _agreement(hits)
+    agreement_dominant = _agreement(question_hits(hits))
 
     def _finish(payload: dict, *, keep: bool = False, candidates: bool = True) -> dict:
         if wants_origin(question):
@@ -1347,7 +1351,7 @@ async def get_answer(
     if placed := placed_hits(hits):
         await _attach_excerpts(placed, ctx)
     # The grade takes the dominance TIER so its note quotes only the measurement made.
-    dominance = dominance_reason(hits, agreement_dominant=agreement_dominant)
+    dominance = dominance_reason(question_hits(hits), agreement_dominant=agreement_dominant)
     gated = await _gated_reply(
         ask, retrieved, dominance, fallback_targets, graph_callers, _neighbors
     )

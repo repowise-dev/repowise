@@ -380,6 +380,23 @@ async def test_a_function_shown_from_a_placed_file_does_not_raise_the_grade(
     assert grade(placed).confidence == "medium"
 
 
+@pytest.mark.asyncio
+async def test_a_file_placed_beside_a_sole_hit_shows_its_symbols_and_keeps_its_dominance(
+    setup_mcp, session, ranked, monkeypatch
+):
+    from repowise.server.mcp_server.tool_answer.confidence import _retrieval_quality
+
+    await _seed(session, setup_mcp)
+    monkeypatch.setitem(globals(), "_RANKED", ["pkg/only.py"])
+    alone = (await ranked()).hits
+    placed = (await ranked(identifiers=("upsert_symbols",))).hits
+    assert [h["target_path"] for h in placed] == ["pkg/only.py", _PINNED]
+    assert "upsert_symbols" in {s["name"] for s in placed[1]["symbols"]}
+    question = "what is only for"
+    assert _retrieval_quality(alone, False, question) != "weak"
+    assert _retrieval_quality(placed, False, question) == _retrieval_quality(alone, False, question)
+
+
 def test_a_file_moved_beside_a_placed_one_keeps_its_own_rank_for_the_grade():
     from repowise.server.mcp_server.tool_answer.confidence import question_hits
     from repowise.server.mcp_server.tool_answer.symbols import place_caller_files

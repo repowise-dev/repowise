@@ -141,18 +141,17 @@ async def caller_named_files(
     the same; a dotted name counts by its last part. A name several production
     files define, or only a test or a generated file does, says nothing.
     """
-    leaves = [_NAME_SEPARATOR_RE.split(n.strip().removesuffix("()"))[-1] for n in names]
-    wanted = {
-        leaf
-        for name, leaf in zip(names, leaves, strict=True)
-        if leaf and not _has_code_extension(name)
-    }
-    if not wanted:
+    leaves = [
+        _NAME_SEPARATOR_RE.split(n.strip().removesuffix("()"))[-1]
+        for n in names
+        if not _has_code_extension(n)
+    ]
+    if not any(leaves):
         return []
     res = await session.execute(
         select(WikiSymbol.name, WikiSymbol.file_path).where(
             WikiSymbol.repository_id == repo_id,
-            WikiSymbol.name.in_(sorted(wanted)),
+            WikiSymbol.name.in_(sorted(set(leaves))),
             WikiSymbol.kind.in_(_ANCHOR_KINDS),
         )
     )

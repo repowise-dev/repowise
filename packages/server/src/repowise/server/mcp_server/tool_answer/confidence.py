@@ -872,6 +872,7 @@ def _retrieval_quality(
     dominant per :func:`is_dominant`, or a top hit that leaves out most of what
     *question* asks (:func:`uncovered_terms`; pass *uncovered* when already computed).
     """
+    hits = question_hits(hits)
     top_score = _confidence_score(hits[0]) if hits else 0.0
     dominant_grade = is_dominant(hits, agreement_dominant=agreement_dominant)
     if uncovered is None:

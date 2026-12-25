@@ -1077,8 +1077,10 @@ def place_caller_files(
     found, never ahead of them. A file ranked by one of its symbols moves as that
     row. A row placed among the served five carries the five it changed
     (``_question_hits``), so confidence is still read from what the question
-    alone retrieved (``question_hits``).
+    alone retrieved (``question_hits``). A question that found nothing stays so.
     """
+    if not hits:
+        return hits
     kept = [
         i for i, h in enumerate(hits[:_SERVED_HITS]) if h.get("_clause") or _row_file(h) in asked
     ]
