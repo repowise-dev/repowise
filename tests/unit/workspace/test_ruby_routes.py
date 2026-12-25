@@ -169,6 +169,20 @@ end
             "http::GET::/api/articles/{param}/comments",
         }
 
+    def test_a_path_option_inside_an_inline_block_is_not_the_outer_resources(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :posts, only: :index do resources :comments, path: "notes" end
+end
+""",
+        )
+        assert "http::GET::/posts" in _provider_ids(tmp_path)
+        assert "http::GET::/notes" not in _provider_ids(tmp_path)
+
     def test_route_containing_draw_is_not_treated_as_draw_call(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

@@ -48,6 +48,7 @@ _SCOPE_RE = re.compile(
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
 # ``resources :photos, path: "images"``: the URL segment, where the name only
 # picks the controller. ``path_names:`` renames actions and is not this.
+_BLOCK_START_RE = re.compile(r"\bdo\b")
 _RESOURCE_PATH_RE = re.compile(r"""\bpath:\s*(?:["']([^"']*)["']|:(\w+))""")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
 _ROOT_RE = re.compile(r"\broot\b")
@@ -285,7 +286,8 @@ def _handle_resources(
     first_arg = rest.split(",")[0]
     names = re.findall(r":(\w+)|[\"']([^\"']+)[\"']", first_arg)
     res_names = [g[0] or g[1] for g in names]
-    path_m = _RESOURCE_PATH_RE.search(rest)
+    # The resource's own options only, not a `path:` inside an inline block.
+    path_m = _RESOURCE_PATH_RE.search(_BLOCK_START_RE.split(rest, maxsplit=1)[0])
     if path_m and len(res_names) == 1:
         res_names = [next(g for g in path_m.groups() if g is not None).strip("/")]
     filter_opts = _parse_options(rest)
