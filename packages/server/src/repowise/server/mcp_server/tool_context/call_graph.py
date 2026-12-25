@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -32,11 +34,13 @@ from repowise.server.mcp_server._basis import (
 )
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
-from repowise.server.mcp_server._graph_files import keep_projected_edge
+from repowise.server.mcp_server._graph_files import graph_file_tests, keep_projected_edge
 from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
+from repowise.server.mcp_server._line_hits import _files_holding
 from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._tool_selection import tool_listed
+from repowise.server.mcp_server._unresolved_calls import unresolved_files, unresolved_sentence
 from repowise.server.mcp_server._wrapper_callers import forwarding_wrapper_callers
 from repowise.server.schemas.intelligence import SYMBOL_RELATION_GROUP_OF
 
@@ -233,6 +237,7 @@ async def _resolve_call_graph(
     if want_callees:
         result_data.setdefault("callees", [])
     await _attach_empty_bases(run)
+    await _attach_unresolved(run)
     _attach_relations(run, relations, row_counts_in)
 
 
@@ -664,6 +669,31 @@ async def _attach_empty_bases(run: _CallGraphRun) -> None:
         )
         if variant is not None:
             result_data["callers_basis"]["build_variant"] = variant
+
+
+async def _attach_unresolved(run: _CallGraphRun) -> None:
+    """Say beside listed callers that other production files call the name, unresolved.
+
+    An empty list has its basis (:func:`_attach_empty_bases`).
+    """
+    callers = run.result_data.get("callers")
+    if not callers or run.repo_root is None or run.node.kind not in ("function", "method"):
+        return
+    root, name = Path(run.repo_root), run.node.name
+    files = await unresolved_files(
+        run.session,
+        run.repository.id,
+        root,
+        name,
+        await asyncio.to_thread(_files_holding, root, name, word=True),
+        run.exclude_spec,
+        await graph_file_tests(run.session, run.repository.id),
+    )
+    if files:
+        origins = await _row_origins(run, callers)
+        run.result_data["callers_unresolved"] = unresolved_sentence(
+            name, files, more="production" in origins.values()
+        )
 
 
 def _attach_relations(
