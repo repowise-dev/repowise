@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .analysis.change_risk.features import _git, split_revspec
+from .analysis.git_cli import run_git
 from .forges import parse_remote
 
 __all__ = [
@@ -65,6 +66,20 @@ def _read_raw(repo_path: str, args: list[str]) -> str:
 def _read(repo_path: str, args: list[str]) -> str:
     """One git call, stripped stdout, ``""`` when git cannot answer."""
     return _read_raw(repo_path, args).strip()
+
+
+def _read_nul(repo_path: str, args: list[str]) -> str | None:
+    """A ``-z`` listing, unstripped, every path byte kept; ``None`` when git cannot answer.
+
+    Read as bytes: text mode's universal newlines would turn a ``\\r`` in a path into ``\\n``.
+    """
+    try:
+        proc = run_git(args, repo_path, text=False)
+    except _GIT_FAILURES:
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace")
 
 
 @dataclass(frozen=True)
@@ -138,7 +153,8 @@ def remote_owner(repo_path: str) -> str:
 
 def tracked_paths(repo_path: str) -> frozenset[str]:
     """Every path git tracks, repo-relative POSIX, or empty when git cannot answer."""
-    return frozenset(p for p in _read(repo_path, ["ls-files", "-z"]).split("\0") if p)
+    listing = _read_nul(repo_path, ["ls-files", "-z"]) or ""
+    return frozenset(p for p in listing.split("\0") if p)
 
 
 def deleted_paths(repo_path: str) -> frozenset[str] | None:
@@ -149,19 +165,17 @@ def deleted_paths(repo_path: str) -> frozenset[str] | None:
     and trusts the index's stat cache: ``ls-files --deleted`` stats each file
     on one thread, about a second on 20k files where this takes under 0.1 s.
     """
-    try:
-        listing = _git(
-            ["diff", "--name-only", "--diff-filter=D", "--relative", "--no-ext-diff", "-z"],
-            cwd=repo_path,
-        )
-    except _GIT_FAILURES:
+    listing = _read_nul(
+        repo_path, ["diff", "--name-only", "--diff-filter=D", "--relative", "--no-ext-diff", "-z"]
+    )
+    if listing is None:
         return None
     return frozenset(p for p in listing.split("\0") if p)
 
 
 def tracked_paths_at(repo_path: str, rev: str) -> frozenset[str]:
     """Every path git tracked at *rev*, repo-relative POSIX, or empty when git cannot answer."""
-    listing = _read(repo_path, ["ls-tree", "-r", "-z", "--name-only", f"{rev}^{{tree}}"])
+    listing = _read_nul(repo_path, ["ls-tree", "-r", "-z", "--name-only", f"{rev}^{{tree}}"]) or ""
     return frozenset(p for p in listing.split("\0") if p)
 
 
@@ -321,7 +335,7 @@ def refs_merged_into(repo_path: str, rev: str) -> set[str]:
 def changed_files(repo_path: str, base: str, head: str) -> list[str]:
     """Paths ``head`` changed since it forked from ``base``, sorted and deduped."""
     # Three dots: what head did, not what base did in the meantime.
-    out = _read_raw(repo_path, ["diff", "--name-only", "-z", f"{base}...{head}"])
+    out = _read_nul(repo_path, ["diff", "--name-only", "-z", f"{base}...{head}"]) or ""
     return sorted({p for p in out.split("\0") if p})
 
 
@@ -366,10 +380,12 @@ def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, fr
     """
     if not refs:
         return {}
-    out = _read_raw(
+    out = _read_nul(
         repo_path,
         ["log", "-z", "--source", "--format=format:%S", "--name-only", *refs, f"^{base}"],
     )
+    if out is None:
+        return {}
     return _parse_files_by_ref(out)
 
 
