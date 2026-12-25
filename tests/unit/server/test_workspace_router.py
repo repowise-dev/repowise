@@ -1966,7 +1966,12 @@ def _make_conformance_enricher(tmp_path: Path) -> CrossRepoEnricher:
         ],
     )
     report = build_conformance_report(
-        graph, [ConformanceRule(source="frontend", target="db")], generated_at="t"
+        graph,
+        [
+            ConformanceRule(source="frontend", target="db"),
+            ConformanceRule(source="fronted", target="db"),
+        ],
+        generated_at="t",
     )
     _write_json(tmp_path / "conformance.json", report.to_dict())
     return CrossRepoEnricher(
@@ -2009,6 +2014,12 @@ class TestGetConformance:
         assert data["violations"][0]["source"] == "frontend"
         assert data["violations"][0]["target"] == "db"
         assert set(data["violating_repos"]) == {"frontend", "db"}
+        # A rule that matches no service is not one that nothing breaks.
+        assert data["empty_matchers"] == [
+            {"where": "Rule fronted !-> db", "matcher": "fronted", "suggestion": "frontend"}
+        ]
+        assert (data["matchers_not_checked"], data["renamed_matchers"]) == (None, [])
+        assert data["pattern_changes"] == []
 
     @pytest.mark.asyncio
     async def test_filter_by_repo(self, tmp_path: Path) -> None:

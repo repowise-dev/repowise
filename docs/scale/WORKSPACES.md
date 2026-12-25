@@ -488,7 +488,7 @@ Even with no rules, conformance reports **circular dependencies** among services
 
 - **REST**: `GET /api/workspace/conformance` returns the latest report (filter by `repo`).
 - **MCP**: the opt-in `get_conformance` tool (`mcp.tools: ["+get_conformance"]`, see [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_conformance)). Without it, the `get_risk` PR-mode directive still adds `conformance_violations` and `dependency_cycles` for the diff's repo.
-- **Conformance view**: a dependency-structure matrix (DSM) of services, with violations ringed red and cycles amber, plus lists of each.
+- **Conformance view**: a dependency-structure matrix (DSM) of services, with violations ringed red and cycles amber, plus lists of each. It also lists the rules that match no service or use a service's earlier name.
 
 ---
 
