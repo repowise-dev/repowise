@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from .framework_routes import NEXT_APP_ROUTER_EXTS
+from .framework_routes import NEXT_APP_ROUTER_EXTS, match_paren
 
 # `[id]`, `[...slug]`, `[[...slug]]` -> `{id}` / `{slug}`.
 _DYNAMIC_SEG_RE = re.compile(r"^\[+\.{0,3}(?P<name>[^\]]+)\]+$")
@@ -34,6 +34,13 @@ _VERBS = "GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS"
 _METHOD_COMPARE_RE = re.compile(rf"""\.method\s*[!=]==?\s*['"`](?P<verb>{_VERBS})['"`]""")
 _METHOD_SWITCH_RE = re.compile(r"switch\s*\(\s*[\w$.]*\.method\s*\)")
 _METHOD_CASE_RE = re.compile(rf"""\bcase\s+['"`](?P<verb>{_VERBS})['"`]\s*:""")
+# `const { method } = req` (or `{ method: verb }`) takes the verb into a local,
+# which the handler then compares or switches on directly, as Next.js's own
+# api-routes example does.
+_DESTRUCTURE_RE = re.compile(r"\b(?:const|let|var)\s*(?P<brace>\{)")
+_METHOD_KEY_RE = re.compile(r"(?<![\w$.])method\s*(?::\s*(?P<alias>[\w$]+)\s*)?(?=[,}])")
+_INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
+_ASSIGNED_RE = re.compile(r"\s*=(?!=)")
 _DEFAULT_EXPORT_RE = re.compile(r"^[^\S\n]*(?:export\s+default\b|module\.exports\s*=)", re.MULTILINE)
 
 
@@ -72,7 +79,13 @@ def next_pages_api_verbs(content: str) -> list[tuple[str, int]] | None:
     if export is None or _HANDLER_RE.search(content) is None:
         return None
     found = [(m.group("verb"), m.start()) for m in _METHOD_COMPARE_RE.finditer(content)]
-    if _METHOD_SWITCH_RE.search(content):
+    switched = _METHOD_SWITCH_RE.search(content) is not None
+    for name in _method_locals(content):
+        local = re.escape(name)
+        compare = rf"""(?<![\w$.]){local}\s*[!=]==?\s*['"`](?P<verb>{_VERBS})['"`]"""
+        found += [(m.group("verb"), m.start()) for m in re.finditer(compare, content)]
+        switched = switched or re.search(rf"switch\s*\(\s*{local}\s*\)", content) is not None
+    if switched:
         found += [(m.group("verb"), m.start()) for m in _METHOD_CASE_RE.finditer(content)]
     if not found:
         return [("*", export.start())]
@@ -80,3 +93,19 @@ def next_pages_api_verbs(content: str) -> list[tuple[str, int]] | None:
     for verb, at in sorted(found, key=lambda f: f[1]):
         first.setdefault(verb, at)
     return list(first.items())
+
+
+def _method_locals(content: str) -> set[str]:
+    """Names a ``const { method } = x`` destructuring binds the request method to."""
+    names: set[str] = set()
+    for m in _DESTRUCTURE_RE.finditer(content):
+        close = match_paren(content, m.start("brace"))
+        if close < 0 or not _ASSIGNED_RE.match(content, close + 1):
+            continue
+        pattern = content[m.start("brace") + 1 : close]
+        # Only the pattern's own keys: `query: { method }` is not the request's.
+        while (flat := _INNER_OBJECT_RE.sub("", pattern)) != pattern:
+            pattern = flat
+        for key in _METHOD_KEY_RE.finditer(pattern + "}"):
+            names.add(key.group("alias") or "method")
+    return names

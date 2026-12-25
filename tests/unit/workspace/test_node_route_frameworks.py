@@ -551,6 +551,27 @@ class TestNextPagesApi:
         # A helper module kept under pages/api touches no request or response.
         assert next_pages_api_verbs("export default function slugify(s) { return s; }\n") is None
 
+    def test_verbs_from_a_destructured_method(self) -> None:
+        # Next.js's api-routes example takes `method` out of `req` first.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function userHandler(req, res) {\n"
+            "  const {\n    query: { id, name },\n    method,\n  } = req;\n"
+            "  switch (method) {\n    case 'GET': res.json({ id }); break;\n"
+            "    case 'PUT': res.json({ id, name }); break;\n"
+            "    default: res.status(405).end();\n  }\n}\n"
+        )] == ["GET", "PUT"]
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default async function handler(req, res) {\n"
+            "  const { method: verb } = req;\n"
+            "  if (verb !== 'POST') return res.status(405).end();\n  res.json({});\n}\n"
+        )] == ["POST"]
+        # A `method` nested in another key is not the request's.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  const { body: { method } } = req;\n"
+            "  if (method === 'DELETE') return res.json({});\n  res.end();\n}\n"
+        )] == ["*"]
+
     def test_contracts(self, tmp_path: Path) -> None:
         root = _write(
             tmp_path,
