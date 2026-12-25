@@ -191,3 +191,87 @@ def test_only_what_django_loads_counts_as_used(tmp_path: Path) -> None:
         ("proj/shop/admin.py", "OrderAdmin"),
         ("proj/shop/apps.py", "ShopConfig"),
     }
+
+
+# Django loads these three settings by dotted member path: a middleware class,
+# an auth backend class, a context processor function. Only the module exists
+# as a file, so the whole string used to resolve to nothing and the file got
+# no edge (issue #8303).
+_LOADED_BY_DOTTED_PATH = {
+    "app/__init__.py": "",
+    "app/middleware.py": "class TimingMiddleware:\n    pass\n",
+    "app/backends.py": "class EmailBackend:\n    pass\n",
+    "app/context_processors.py": "def site(request):\n    return {}\n",
+}
+
+_SETTINGS = """INSTALLED_APPS = ["app"]
+MIDDLEWARE = ["app.middleware.TimingMiddleware"]
+AUTHENTICATION_BACKENDS = ["app.backends.EmailBackend"]
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates",
+    "OPTIONS": {"context_processors": ["app.context_processors.site"]},
+}]
+"""
+
+
+def _dotted_project(root: Path, settings: str) -> None:
+    for rel, text in _LOADED_BY_DOTTED_PATH.items():
+        _write(root, rel, text)
+    _write(root, "settings.py", settings)
+
+
+def test_middleware_class_path_names_its_module(tmp_path: Path) -> None:
+    _dotted_project(tmp_path, _SETTINGS)
+    assert _edges(tmp_path, "settings.py")["app/middleware.py"] == (
+        "dynamic_uses",
+        ("TimingMiddleware",),
+    )
+
+
+def test_authentication_backend_class_path_names_its_module(tmp_path: Path) -> None:
+    _dotted_project(tmp_path, _SETTINGS)
+    assert _edges(tmp_path, "settings.py")["app/backends.py"] == (
+        "dynamic_uses",
+        ("EmailBackend",),
+    )
+
+
+def test_context_processor_path_names_its_module(tmp_path: Path) -> None:
+    _dotted_project(tmp_path, _SETTINGS)
+    assert _edges(tmp_path, "settings.py")["app/context_processors.py"] == (
+        "dynamic_uses",
+        ("site",),
+    )
+
+
+def test_third_party_middleware_and_context_processor_get_no_edge(tmp_path: Path) -> None:
+    _dotted_project(
+        tmp_path,
+        'MIDDLEWARE = ["django.middleware.security.SecurityMiddleware"]\n'
+        'AUTHENTICATION_BACKENDS = ["django.contrib.auth.backends.ModelBackend"]\n'
+        "TEMPLATES = [{\n"
+        '    "OPTIONS": {"context_processors": ["django.template.context_processors.csrf"]},\n'
+        "}]\n",
+    )
+    assert _edges(tmp_path, "settings.py") == {}
+
+
+def test_a_middleware_module_without_a_member_is_imported_not_used(tmp_path: Path) -> None:
+    _write(tmp_path, "app/__init__.py")
+    _write(tmp_path, "app/middleware.py", "class TimingMiddleware:\n    pass\n")
+    _write(tmp_path, "settings.py", 'MIDDLEWARE = ["app.middleware"]\n')
+    assert _edges(tmp_path, "settings.py")["app/middleware.py"] == ("dynamic_imports", ())
+
+
+def test_a_new_context_processor_changes_what_the_settings_file_names() -> None:
+    from repowise.core.ingestion.dynamic_hints.django import edge_strings
+
+    before = edge_strings("settings.py", _SETTINGS.encode())
+    after = edge_strings(
+        "settings.py",
+        _SETTINGS.replace(
+            '"app.context_processors.site"', '"app.context_processors.site", "app.ctx.more"'
+        ).encode(),
+    )
+    assert before != after
+    assert ("TEMPLATES", ["app.context_processors.site", "app.ctx.more"]) in after
