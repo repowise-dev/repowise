@@ -203,10 +203,18 @@ async def test_the_report_leads_with_what_do_next_leads_with(async_session) -> N
 async def test_a_row_naming_a_function_shows_that_functions_size(async_session) -> None:
     rid = await _seed(async_session)
     await seed_hotspots(async_session, rid)
+    # Another class's method of the same name, longer than the one listed.
+    async_session.add(
+        HealthFinding(repository_id=rid, file_path="src/big.py", biomarker_type="long_method",
+                      severity="low", function_name="Other.dispatch", health_impact=0.1,
+                      line_start=200, line_end=700, details_json=json.dumps({"ccn": 3, "nloc": 400}))
+    )
+    await async_session.commit()
     health = _by_section(await collect_first_look(async_session, rid, now=NOW))["health"]
     row = next(i for i in health if i.locations[0].path == "src/big.py" and i.locations[0].symbol)
     assert (row.title_facts["ccn"], row.title_facts["nloc"]) == (40, 94)
     # A row about the file keeps the file's own.
+    assert len([i for i in health if i.locations[0].path == "src/hot.py"]) == 1
     file_row = next(i for i in health if i.rule == "fragile_file")
     assert (file_row.title_facts["ccn"], file_row.title_facts["nloc"]) == (20, 1500)
 
@@ -556,3 +564,30 @@ def test_the_loop_whose_link_imports_least_leads() -> None:
     ]
     # Every loop stays ahead of the vendored-folder item, whose weight is 0.
     assert _weight(*ranked[-1]) > 0
+
+
+async def test_a_hotspot_an_answer_brings_into_do_next_has_a_row() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.report.first_look.sections import health
+
+    actions = {
+        name: SimpleNamespace(
+            action_id=name, rule="fragile_file", identity="", target_kind="file",
+            target_path=f"src/{name}.py", title=name, impact="", confidence="medium",
+            tier="plan", effort="M", effective_priority=1.0, fingerprint="f",
+        )
+        for name in ("a", "b")
+    }
+    ctx = SimpleNamespace(
+        # ``b`` was past the list's cap until ``a`` was answered.
+        order={"a": 0}, places={"b": 0}, facts=SimpleNamespace(files={}), rules=None,
+        is_production=lambda _p: True, origin=lambda _p: "production", metric=lambda _p: None,
+    )
+    rule = lambda _facts, _ctx: SimpleNamespace(actions=tuple(actions.values()))  # noqa: E731
+    was, health.CODE_RULES = health.CODE_RULES, (rule,)
+    try:
+        items = health._code_items(ctx)
+    finally:
+        health.CODE_RULES = was
+    assert [(i.locations[0].path, i.place) for i in items] == [("src/a.py", None), ("src/b.py", 0)]

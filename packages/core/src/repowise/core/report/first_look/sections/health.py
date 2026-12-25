@@ -91,12 +91,14 @@ def _members(fix: Any) -> tuple[Member, ...]:
     return tuple(Member("health_finding", f) for f in source.finding_ids)
 
 
-def _start_file(action: Any) -> str:
-    """The file *action* is about; for a roll-up or a folder, the one its text
-    says to start with."""
+def _start_file(ctx: FirstLookContext, action: Any) -> str | None:
+    """The production file *action* is about; for a roll-up or a folder, the
+    first one it lists. ``None`` when it has none."""
     if action.target_kind in ("file", "symbol"):
-        return action.target_path
-    return next(iter((*action.includes, *(d.path for d in action.details))), "")
+        paths = (action.target_path,)
+    else:
+        paths = (*action.includes, *(d.path for d in action.details))
+    return next((p for p in paths if p and ctx.is_production(p)), None)
 
 
 def _code_items(ctx: FirstLookContext) -> list[Item]:
@@ -106,14 +108,16 @@ def _code_items(ctx: FirstLookContext) -> list[Item]:
         a.action_id: (a, path)
         for rule in CODE_RULES
         for a in rule(ctx.facts, ctx.rules).actions
-        if ctx.is_production(path := _start_file(a))
+        if (path := _start_file(ctx, a)) is not None
     }
     heads = {
         i for order in (ctx.order, ctx.places) for i in [i for i in order if i in found][:CODE_ACTIONS]
     }
     items: list[Item] = []
     ceiling = math.inf
-    for action, path in (found[i] for i in ctx.order if i in heads):
+    # An answer can bring in one the list before it was too long to hold.
+    ranked = dict.fromkeys((*ctx.order, *ctx.places))
+    for action, path in (found[i] for i in ranked if i in heads):
         # Strictly falling, so the section keeps Do next's order across rules.
         ceiling = min(math.nextafter(ceiling, 0.0), action.effective_priority)
         items.append(
@@ -145,10 +149,12 @@ def _code_items(ctx: FirstLookContext) -> list[Item]:
     return items
 
 
-async def _shapes(ctx: FirstLookContext, fixes: list[Any]) -> dict[tuple[str, str], dict]:
-    """Each named function's measured CCN and code lines, by path and short
-    name: read off its open findings as the queue reads them, so a row's
-    numbers are the ones its text states."""
+async def _shapes(
+    ctx: FirstLookContext, fixes: list[Any]
+) -> dict[str, dict[str, dict[str, int]]]:
+    """Each named function's measured CCN and code lines, by path and name:
+    read off its open findings as the queue reads them, so a row's numbers are
+    the ones its text states."""
     from repowise.core.persistence.models import HealthFinding
 
     paths = sorted({f.target.file_path for f in fixes if f.target.symbol})
@@ -163,8 +169,22 @@ async def _shapes(ctx: FirstLookContext, fixes: list[Any]) -> dict[tuple[str, st
             )
         )
         for row in rows:
-            found[row.file_path, code_rules._short(row.function_name)].append(row)
-    return {key: measure(rows) for key, rows in found.items()}
+            found[row.file_path, row.function_name].append(row)
+    shapes: dict[str, dict[str, dict[str, int]]] = defaultdict(dict)
+    for (path, name), rows in found.items():
+        shapes[path][name] = measure(rows)
+    return shapes
+
+
+def _shape(shapes: Mapping[str, Mapping[str, dict]], path: str, symbol: str) -> dict[str, int]:
+    """*symbol*'s size in *path*: its exact name, else the one function whose
+    last name part matches. Empty when two do, as either could be meant."""
+    named = shapes.get(path, {})
+    if symbol in named:
+        return named[symbol]
+    tail = symbol.rsplit(".", 1)[-1]
+    same = [shape for name, shape in named.items() if name.rsplit(".", 1)[-1] == tail]
+    return same[0] if len(same) == 1 else {}
 
 
 async def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
@@ -192,7 +212,7 @@ async def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
                     "title": fix.title,
                     "facts": facts,
                     "verify": fix.verify.command,
-                    **_sizes(ctx, path, shapes.get((path, code_rules._short(symbol)), {}) if symbol else None),
+                    **_sizes(ctx, path, _shape(shapes, path, target) if (target := fix.target.symbol) else None),
                 },
                 locations=(Location(path, fix.target.line_start, symbol),),
                 locations_total=1,
@@ -214,12 +234,13 @@ async def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
     return items
 
 
-def _lowest_files(ctx: FirstLookContext) -> list[Item]:
+def _lowest_files(ctx: FirstLookContext, listed: set[str]) -> list[Item]:
+    """The lowest-scoring production files that have no row of their own yet."""
     items = []
     for m in ctx.metrics:
         if len(items) >= LOWEST_FILES:
             break
-        if m.score is None or not ctx.is_production(m.file_path):
+        if m.score is None or m.file_path in listed or not ctx.is_production(m.file_path):
             continue
         raw_score = float(m.score)
         score = round(raw_score, 1)  # one decimal for display only
@@ -280,7 +301,9 @@ async def collect(ctx: FirstLookContext) -> Collected:
 
     ctx.require("files")
     queue = await load_fix_first(ctx.session, ctx.repository_id, limit=None, verify=False)
-    items = [*_code_items(ctx), *await _fix_items(ctx, queue), *_lowest_files(ctx)]
+    code = _code_items(ctx)
+    listed = {i.locations[0].path for i in code}
+    items = [*code, *await _fix_items(ctx, queue), *_lowest_files(ctx, listed)]
     # The section's count is Fix first's due items, the one count `repowise
     # health`, get_health and the Fix first card quote; the lowest-health
     # files listed beside them are context, not items to do first.

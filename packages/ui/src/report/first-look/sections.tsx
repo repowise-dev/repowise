@@ -233,22 +233,6 @@ const FUNCTION_COLUMNS = [
   ["changes_90d", "changes"],
 ] as const;
 
-const rowSymbol = (item: FirstLookLivingItem) =>
-  item.locations[0]?.symbol ?? (item.title_facts.symbol as string | undefined);
-
-/** One row per function, and one per file listed without a function: two rules
- *  can name the same file, and its numbers would print twice. */
-function functionRows(items: FirstLookLivingItem[]): FirstLookLivingItem[] {
-  const files = new Set<string>();
-  return items.filter((item) => {
-    const path = item.locations[0]?.path;
-    if (!path || rowSymbol(item)) return true;
-    if (files.has(path)) return false;
-    files.add(path);
-    return true;
-  });
-}
-
 /** The columns at least one row has a number for; an all-empty column is left out. */
 function functionColumns(items: FirstLookLivingItem[]) {
   return FUNCTION_COLUMNS.filter(([fact]) => items.some((i) => factNumber(i, fact) != null));
@@ -279,7 +263,7 @@ function FunctionTable({
         </thead>
         <tbody>
           {items.map((item) => {
-            const symbol = rowSymbol(item);
+            const symbol = item.locations[0]?.symbol ?? (item.title_facts.symbol as string | undefined);
             return (
               <tr key={item.id} id={item.id} data-status={item.status} className="scroll-mt-20 [break-inside:avoid]">
                 <PathCell item={item} h={h} label={symbol ? <code className="font-mono">{symbol}</code> : t.wholeFile} />
@@ -434,8 +418,7 @@ function SectionBody({
   const href = sectionHref(section.key, h.hrefFor);
   switch (sectionLayout(section.key)) {
     case "functions": {
-      const listed = functionRows(items);
-      const rows = shown(listed, TABLE_ROWS.functions);
+      const rows = shown(items, TABLE_ROWS.functions);
       const columns = functionColumns(rows);
       return (
         <>
@@ -451,8 +434,8 @@ function SectionBody({
             </ul>
           )}
           <MoreLink
-            n={listed.length - TABLE_ROWS.functions}
-            shown={Math.min(listed.length, TABLE_ROWS.functions)}
+            n={items.length - TABLE_ROWS.functions}
+            shown={Math.min(items.length, TABLE_ROWS.functions)}
             href={href}
             h={h}
           />

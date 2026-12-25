@@ -228,7 +228,7 @@ describe("FirstLookReport", () => {
     expect(within(docs).getByRole("columnheader", { name: "Broken" })).toBeInTheDocument();
   });
 
-  it("labels a file's own row and lists a file named by two rules once", () => {
+  it("labels a row about a whole file, not with its rule", () => {
     const file = (id: string, rule: string) =>
       item(id, "health", { rule, locations: [{ path: "web/api.ts", line: null, symbol: null }], title_facts: { ccn: 40, nloc: 900 } });
     const base = report();
@@ -236,7 +236,7 @@ describe("FirstLookReport", () => {
       report: {
         ...base,
         sections: base.sections.map((s) =>
-          s.key === "health" ? { ...s, items: [file("fl_hot", "fragile_file"), fns[0]!, file("fl_low", "lowest_health_file")] } : s,
+          s.key === "health" ? { ...s, items: [file("fl_hot", "fragile_file"), fns[0]!] } : s,
         ),
       },
     });

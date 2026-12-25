@@ -38,6 +38,13 @@ TOP_ITEMS = 3
 #: first", which lists work a person can mark done.
 STANDING_RULES: frozenset[str] = frozenset({"bus_factor", "stale_decision"})
 
+#: Rules whose rows are the head of a ranking (the lowest scores, Do next's
+#: first code actions). One that leaves the list may only have been overtaken,
+#: so its absence is never read as fixed.
+RANKED_RULES: frozenset[str] = frozenset(
+    {"lowest_health_file", "fresh_regressions", "fragile_file", "fix_concentration"}
+)
+
 _BASIS = {b: i for i, b in enumerate(BASES)}
 _SEVERITY = {s: i for i, s in enumerate(SEVERITIES)}
 _SECTION = {s: i for i, s in enumerate(SECTIONS)}
@@ -158,6 +165,7 @@ def top_items(sections: Sequence[SectionBlock], limit: int = TOP_ITEMS) -> tuple
 
 
 __all__ = [
+    "RANKED_RULES",
     "RULE_FAMILIES",
     "STANDING_RULES",
     "TOP_ITEMS",

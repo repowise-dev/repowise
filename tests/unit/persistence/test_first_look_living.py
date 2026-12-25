@@ -11,6 +11,7 @@ from repowise.core.analysis.health.grading import format_score
 from repowise.core.persistence.models import (
     DocDriftFinding,
     GitCommitFile,
+    GitMetadata,
     HealthFileMetric,
     PerformanceOpportunity,
 )
@@ -108,6 +109,23 @@ async def test_an_answer_moves_the_lead_with_do_next(async_session, tmp_path) ->
     now_first = _items(after)[after["top"][0]]
     do_next = (await _do_next(async_session, rid))[0]
     assert now_first["locations"][0]["path"] == do_next["target"]["path"] == "src/warm.py"
+
+
+async def test_a_row_another_overtakes_is_not_resolved(async_session, tmp_path) -> None:
+    from repowise.core.report.first_look.staleness import staleness
+
+    rid = await _seed(async_session)
+    await seed_hotspots(async_session, rid)
+    first = await build_living(async_session, rid, tmp_path, store_missing=True)
+    # Out of the ranking, with nothing said about why.
+    await async_session.execute(
+        update(GitMetadata).where(GitMetadata.file_path == "src/warm.py").values(bug_magnet=False)
+    )
+    await async_session.commit()
+    after = await build_living(async_session, rid, tmp_path)
+    assert "src/warm.py" not in {i.locations[0].path for i in after.report.items() if i.rule == "fragile_file"}
+    assert after.resolved == ()
+    assert (await staleness(async_session, rid, first.report)).fixed == ()
 
 
 async def test_a_models_text_is_kept_where_its_facts_still_hold(async_session, tmp_path) -> None:
