@@ -516,7 +516,7 @@ it.
 |--------|-------------|------------|--------|
 | A repo's HEAD moved, its tree is dirty, or upstream marked it changed | That repo | Everything | Every other repo's stored rows |
 | A repo's stored services differ from the ones its rows were placed in (`services_fp`) | That repo | Everything | Every other repo's stored rows |
-| An extraction setting (`detect_*`, `exclude_globs`, `contract_project_pattern`), the published-package set or the message-type set | Every repo | Everything | The co-change overlay, when no repo changed |
+| An extraction setting (`detect_*`, `exclude_globs`, `contract_project_pattern`, `published_maven_modules`), the published-package set or the message-type set | Every repo | Everything | The co-change overlay, when no repo changed |
 | A matching setting (`service_bases`, `manual_links`) or a `conformance:` rule | Nothing | Everything | All stored rows; the service-name map when its fingerprint holds |
 | `CONTRACTS_VERSION` moved, or no stored contracts | Every repo, once | Everything | Nothing |
 | Nothing | Nothing; the cross-repo phases do not run | Nothing | Everything |
@@ -738,8 +738,9 @@ A Maven module that deploys publishes its public Java types and their public mem
 When a module counts as published:
 
 - It deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent.
-- A module whose poms skip `maven-deploy-plugin` is not published. It stays published where a profile, an `<execution>`, a `combine` attribute, nexus-staging or central-publishing can undo the skip, unless its own pom sets `maven.deploy.skip` to true.
-- A module that skips deploy and is uploaded by any other plugin counts as not published.
+- `contracts.published_maven_modules` in the workspace file lists modules that are published although no pom says so, as patterns over the whole `groupId:artifactId`. A listed module is published also where its poms skip deploy, unless it is a war, an ear, a `pom` parent or a Spring Boot module. A module that gets the Spring Boot plugin only from its parent counts as a library. A pattern that matches no module is ignored.
+- A module whose poms skip `maven-deploy-plugin` is not published unless the list names it. It stays published where a profile, an `<execution>`, a `combine` attribute, nexus-staging or central-publishing can undo the skip, unless its own pom sets `maven.deploy.skip` to true.
+- A module that skips deploy and is uploaded by any other plugin counts as not published unless the list names it.
 - A parent pom outside the repo and `.mvn/maven.config` are not read: a module that skips deploy only there is published, and a module whose skip is undone only there is not.
 - With a `pom.xml` at the repo root, only the modules of its build are published, and a `<modules>` in a profile is not read.
 
@@ -761,7 +762,7 @@ How imports consume them:
 - **npm**: a repo publishes its root `package.json` and its declared workspace members, so a vendored or fixture `package.json` never claims a name.
 - **composer**: every `composer.json` up to three directories deep counts, outside `vendor/`, hidden directories, tests, fixtures and examples. This covers split packages such as `src/Illuminate/Support/composer.json`.
 - **Python**: a repo publishes the distribution its root `pyproject.toml` names and those of its `[tool.uv.workspace]` members. Dependencies are read from those `pyproject.toml` files (`[project]` and optional dependencies, Poetry dependencies and groups) and the `requirements*.txt` beside them. Names compare in PEP 503 spelling (`Acme.Core` is `acme-core`). Lock files and `setup.cfg` are not read.
-- **Maven**: local reactor modules, parents, properties and dependency-management versions are resolved, then an active direct compile/runtime dependency links only when exactly one workspace project publishes that `groupId:artifactId`. Test, provided, system, optional, profile-only and external dependencies create no edge. When a repo has a root `pom.xml`, only that reactor can publish. Maven is never run, and user settings, plugins, transitive dependencies, imported BOMs and generated sources are not read or inferred.
+- **Maven**: local reactor modules, parents, properties and dependency-management versions are resolved, then an active direct compile/runtime dependency links only when exactly one workspace project publishes that `groupId:artifactId`. Test, provided, system, optional, profile-only and external dependencies create no edge. When a repo has a root `pom.xml`, only that reactor can publish. Without one, a pom under test or example material, such as `src/test/resources/`, is left out. Maven is never run, and user settings, plugins, transitive dependencies, imported BOMs and generated sources are not read or inferred.
 - **CMake**: unconditional calls in repository-owned `CMakeLists.txt` files are read without running CMake. `add_subdirectory(../shared shared-build)` and `FetchContent_Declare(lib SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared")` both produce a `cmake_path` dependency when the directory exists in a sibling workspace repo.
   - The most specific workspace root owns a directory. Aliases tied at that root are ambiguous and produce no link.
   - Relative `add_subdirectory` paths are relative to the declaring file. For `FetchContent_Declare`, only a local `SOURCE_DIR` anchored at `${CMAKE_CURRENT_SOURCE_DIR}` is supported.

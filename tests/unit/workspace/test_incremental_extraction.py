@@ -797,6 +797,19 @@ async def test_changed_contract_project_pattern_re_extracts_every_repo(
     assert _topic_ids(second, "beta") == ["topic::sample.contracts:ping"]
 
 
+async def test_an_edited_list_of_maven_modules_re_extracts_every_repo(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None, extracted: list[str]
+) -> None:
+    first = await _first_run(workspace, tmp_path)
+    extracted.clear()
+
+    listed = ContractConfig(published_maven_modules=["com.acme:*-client"])
+    configured = WorkspaceConfig(repos=list(workspace.repos), contracts=listed)
+    await run_contract_extraction(configured, tmp_path, [], None, first)
+
+    assert sorted(extracted) == ["alpha", "beta"]
+
+
 # ---------------------------------------------------------------------------
 # Matching settings, repowise's own files, and which indexes are opened
 # ---------------------------------------------------------------------------

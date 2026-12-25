@@ -98,7 +98,7 @@ The prefixes and clients read for each framework, and calls whose wrapper hides 
 
 A Maven module that deploys publishes its public Java types and their public members as `code` contracts of the package `groupId:artifactId`. An import in another repo consumes what it names and the members below it. Removing a type or member that another repo imports is then reported. A changed parameter is not, nor is the removal of one of several overloads.
 
-A module deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent. Nothing is published by a war, a Spring Boot module, a Kotlin file or a module with a `module-info.java`, and Gradle builds are not read.
+A module deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent. `contracts.published_maven_modules` in the workspace file lists more modules that publish, as patterns over `groupId:artifactId`, such as `com.acme:*-client`. Nothing is published by a war, a Spring Boot module, a Kotlin file or a module with a `module-info.java`, and Gradle builds are not read.
 
 The full rules are in [Maven code contracts](../architecture/workspace.md#maven-code-contracts).
 

@@ -31,11 +31,12 @@ What counts as published, per ecosystem:
   ``publish = false``.
 - Java/Kotlin: a Maven module whose pom, or an enclosing pom, deploys
   (``distributionManagement``, a release-signing or central-publishing plugin,
-  an OSS release parent); a Gradle module that applies a publishing plugin,
-  itself or through a convention plugin of the build (``buildSrc``,
-  ``build-logic``) that applies one. When the repository releases its Gradle
-  build (CI runs a publishing task, or its build logic signs or names a
-  release plugin), every production project of the root build that is no app
+  an OSS release parent), or that the workspace file lists, for the workspace's
+  code contracts alone (the dead-code pass does not read that file); a Gradle
+  module that applies a publishing plugin, itself or through a convention plugin
+  of the build (``buildSrc``, ``build-logic``) that applies one. When the
+  repository releases its Gradle build (CI runs a publishing task, or its build
+  logic signs or names a release plugin), every production project of the root build that is no app
   publishes, as the release may be set up by a plugin from elsewhere.
   A war, a Spring Boot or an ``application`` module is an app. A Maven module
   whose poms skip ``maven-deploy-plugin`` does not count, unless they hold what
@@ -62,7 +63,7 @@ import re
 import shlex
 import tomllib
 from collections import ChainMap
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import pairwise
@@ -822,19 +823,14 @@ _POM_PARENT_RE = re.compile(r"<parent>(.*?)</parent>", re.DOTALL)
 _POM_ARTIFACT_RE = re.compile(r"<artifactId>\s*([^<\s]+)\s*</artifactId>")
 _POM_PACKAGING_RE = re.compile(r"<packaging>\s*([^<\s]+)\s*</packaging>")
 #: A pom that deploys an artifact: a repository to deploy to, or a plugin a
-#: release to a public repository signs or uploads with.
-_MAVEN_DEPLOYS = (
-    "<distributionManagement>",
-    "central-publishing-maven-plugin",
-    "nexus-staging-maven-plugin",
-    "maven-gpg-plugin",
-)
+#: release to a public repository signs with.
+_MAVEN_DEPLOYS = ("<distributionManagement>", "maven-gpg-plugin")
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
-#: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
-#: The Maven model is loaded only where the pom of a module names one of these.
-_MAVEN_DEPLOY_SETTINGS = ("maven-deploy-plugin", "maven.deploy.skip")
+#: The plugin of an app, which ships no library although a parent deploys.
+_MAVEN_APP_PLUGIN = "spring-boot-maven-plugin"
+#: A module that opts out of what a parent deploys.
+_MAVEN_SKIPS_RE = re.compile(r"<maven\.deploy\.skip>\s*true\s*<")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
@@ -894,11 +890,20 @@ class _Build:
     #: Publishes through a convention plugin, which covers this module only:
     #: unlike a parent pom or ``subprojects`` block, it reaches no module below.
     publishes_itself: bool = False
-    #: Names one of ``_MAVEN_DEPLOY_SETTINGS``, so the Maven model says what skips.
+    #: Names the deploy plugin or its skip property, so the Maven model says what skips.
     names_deploy: bool = False
+    #: Its own ``maven.deploy.skip`` is true, which no enclosing pom undoes.
+    skips: bool = False
 
 
 def _pom(text: str) -> _Build:
+    # Deferred: the ingestion package imports analysis modules at load time.
+    from repowise.core.ingestion.external_systems.maven_model import (
+        DEPLOY_PLUGIN,
+        DEPLOY_SKIP_PROPERTY,
+        UPLOAD_PLUGINS,
+    )
+
     text = _POM_COMMENT_RE.sub("", text)
     parent = _POM_PARENT_RE.search(text)
     parent_artifact = _POM_ARTIFACT_RE.search(parent.group(1)) if parent else None
@@ -911,15 +916,15 @@ def _pom(text: str) -> _Build:
     )
     return _Build(
         name=artifact.group(1) if artifact else None,
-        deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
-        app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
-        or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
+        deploys=release_parent or any(m in own for m in (*_MAVEN_DEPLOYS, *UPLOAD_PLUGINS)),
+        app=packaging in _MAVEN_NON_LIBRARY_PACKAGING or _MAVEN_APP_PLUGIN in own,
+        skips=_MAVEN_SKIPS_RE.search(own) is not None,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
         or (
             packaging != "pom"
             and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
         ),
-        names_deploy=any(s in own for s in _MAVEN_DEPLOY_SETTINGS),
+        names_deploy=DEPLOY_PLUGIN in own or DEPLOY_SKIP_PROPERTY in own,
     )
 
 
@@ -1104,13 +1109,17 @@ def _class_source(facts: BuildFacts, rel_dir: str, class_name: str) -> str | Non
     return None
 
 
-def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
+def _publishing(builds: Mapping[str, _Build], listed: Collection[str] = ()) -> dict[str, str | None]:
     """A module publishes when it is no app and it, or a build enclosing it
-    (a parent pom, a root ``subprojects`` block), deploys."""
+    (a parent pom, a root ``subprojects`` block), deploys, or it is *listed*."""
     return {
         d: build.name
         if not build.app
-        and (build.publishes_itself or any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
+        and (
+            d in listed
+            or build.publishes_itself
+            or (not build.skips and any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
+        )
         else None
         for d, build in builds.items()
     }
@@ -1134,13 +1143,18 @@ def _deploy_skipped(facts: BuildFacts, poms: Mapping[str, _Build]) -> dict[str, 
     return {d: None for d in poms if _join(d, "pom.xml") in skipping}
 
 
-def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
-    """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
+def jvm_published(facts: BuildFacts, listed: Collection[str] = ()) -> dict[str, str | None]:
+    """Every Maven or Gradle module dir, mapped to its artifact when it publishes.
+
+    *listed* names the Maven module dirs the user says are published: such a
+    module publishes too, also where its poms skip deploy, unless it is an app.
+    """
     gradle, poms = _jvm_builds(facts)
     published = _publishing(gradle)
     if gradle and _gradle_build_releases(facts):
         published |= _released_modules(facts, gradle)
-    return {**published, **_publishing(poms), **_deploy_skipped(facts, poms)}
+    skipped = {d: None for d in _deploy_skipped(facts, poms) if d not in listed}
+    return {**published, **_publishing(poms, listed), **skipped}
 
 
 def _released_modules(facts: BuildFacts, gradle: Mapping[str, _Build]) -> dict[str, str | None]:

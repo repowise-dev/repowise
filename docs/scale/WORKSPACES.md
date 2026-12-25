@@ -196,6 +196,10 @@ contracts:
   # Extra globs to skip (added to the built-in test/spec defaults).
   exclude_globs:
     - "generated/**"
+  # Maven modules that are published although no pom says so, as globs over
+  # groupId:artifactId. They add to the modules whose poms deploy.
+  published_maven_modules:
+    - "com.acme:*-client"
 ```
 
 Test files are skipped, except spec files such as `openapi.yaml` and `.proto`, which are always read. Calls to a third-party host (Stripe, Formspree) are not matched and show as `external_host` in the diagnostics. A public host of your own, such as `https://api.example.com`, links when enough of its calls match one repo's routes. To be sure, map it in `service_bases`.

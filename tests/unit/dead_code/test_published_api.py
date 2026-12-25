@@ -567,6 +567,9 @@ def test_a_maven_module_publishes_only_with_deploy_evidence(tmp_path: Path) -> N
             "app/pom.xml": "<project><artifactId>app</artifactId>"
             "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId>"
             "</plugin></plugins></build></project>",
+            "central/pom.xml": "<project><artifactId>central</artifactId>"
+            "<build><plugins><plugin><artifactId>central-publishing-maven-plugin</artifactId>"
+            "</plugin></plugins></build></project>",
             "plain/pom.xml": "<project><artifactId>plain</artifactId></project>",
         },
     )
@@ -576,7 +579,8 @@ def test_a_maven_module_publishes_only_with_deploy_evidence(tmp_path: Path) -> N
         "lib/src/main/java/A.java",
         "app/src/main/java/B.java",
         "plain/src/main/java/C.java",
-    ) == [True, False, False]
+        "central/src/main/java/A.java",
+    ) == [True, False, False, True]
 
 
 def _build(body: str, name: str = "maven-deploy-plugin") -> str:

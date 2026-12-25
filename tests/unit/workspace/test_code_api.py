@@ -19,19 +19,23 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.analysis.health.config import compile_glob
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.external_systems import maven_model
 from repowise.core.workspace.breaking_change import detect_breaking_changes
 from repowise.core.workspace.code_api import (
     CODE_CONTRACT_TYPE,
     _consumed_exports,
+    _maven_matcher,
     build_code_surface,
     find_published_packages,
+    find_workspace_packages,
 )
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
 from repowise.core.workspace.extractors.base import make_exclude_predicate
 from repowise.core.workspace.repo_index import WorkspaceIndex
+from tests.unit._timing import assert_linear_growth
 
 from ._repo_index import make_repo_index
 
@@ -97,13 +101,15 @@ async def _extract(root: Path, lib_source: str, monkeypatch) -> ContractStore:
     return await _extract_both(root, lib_index, app_index, monkeypatch)
 
 
-async def _extract_both(root: Path, lib_index, app_index, monkeypatch) -> ContractStore:
+async def _extract_both(
+    root: Path, lib_index, app_index, monkeypatch, contracts: ContractConfig | None = None
+) -> ContractStore:
     from repowise.core.workspace import contracts as contracts_mod
 
     monkeypatch.setattr(contracts_mod, "save_contract_store", lambda store, path: path)
     config = WorkspaceConfig(
         repos=[RepoEntry(path="lib", alias="lib"), RepoEntry(path="app", alias="app")],
-        contracts=ContractConfig(),
+        contracts=contracts or ContractConfig(),
     )
     try:
         return await run_contract_extraction(
@@ -791,6 +797,65 @@ class TestJvmModules:
         packages, counts = find_published_packages("r", tmp_path)
         assert {p.name: p.manifest for p in packages} == published
         assert counts == ({counted: 1} if counted else {})
+
+    @pytest.mark.parametrize(
+        ("pattern", "published"),
+        [
+            ("com.acme:*-client", {"a-client", "skips-client", "own-skip-client"}),
+            ("com.acme:model", {"model"}),
+            ("*:model", {"model"}),
+            ("com.acme", set()),
+        ],
+    )
+    def test_a_listed_module_is_published_unless_it_runs_or_is_no_module(
+        self, tmp_path: Path, pattern: str, published: set[str]
+    ):
+        boot = "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>"
+        modules = {
+            "deploys": DEPLOYS,
+            "a-client": "",
+            "skips-client": SKIPS,
+            "own-skip-client": "<properties><maven.deploy.skip>true</maven.deploy.skip></properties>",
+            "model": "",
+            "app-client": boot,
+            "war-client": "<packaging>war</packaging>",
+        }
+        names = "".join(f"<module>{m}</module>" for m in modules)
+        parent = f"<packaging>pom</packaging><modules>{names}</modules>"
+        poms = {f"{name}/pom.xml": _pom(name, extra) for name, extra in modules.items()}
+        fixture = {"model/src/test/resources/pom.xml": _pom("fixture-client")}
+        _write(tmp_path, {"pom.xml": _pom("root", parent), **poms, **fixture})
+        packages, _ = find_workspace_packages({"r": tmp_path}, [pattern])
+        assert {p.name.removeprefix("com.acme:") for p in packages} == {"deploys"} | published
+
+    async def test_an_import_links_to_a_module_the_workspace_file_lists(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        _write(tmp_path / "lib", {"pom.xml": _pom("core"), **_java("", "com.acme.Api", "public class Api {}")})
+        use = "import com.acme.Api;\npublic class Use {}"
+        _write(tmp_path / "app", {"pom.xml": _pom("app"), **_java("", "com.shop.Use", use)})
+        for alias in ("lib", "app"):
+            (tmp_path / alias / ".repowise").mkdir()
+        indexes = [await _jvm_index(tmp_path / alias, alias) for alias in ("lib", "app")]
+        listed = ContractConfig(published_maven_modules=["com.acme:core"])
+        store = await _extract_both(tmp_path, *indexes, monkeypatch, listed)
+        assert [link.contract_id for link in store.contract_links] == ["code::com.acme:core::com.acme.Api"]
+
+    def test_a_long_list_of_names_is_matched_in_linear_time(self):
+        # Few enough that the regex cache, which holds 512, holds every pattern of both.
+        small, large = ([f"com.acme:m{i}" for i in range(n)] for n in (100, 400))
+        assert_linear_growth(lambda names: [*map(_maven_matcher(names), names)], small, large)
+
+    def test_the_list_is_compiled_once_for_all_repos(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        compiled: list[str] = []
+        monkeypatch.setattr(
+            "repowise.core.workspace.code_api.compile_glob",
+            lambda p: compiled.append(p) or compile_glob(p),
+        )
+        find_workspace_packages({"a": tmp_path, "b": tmp_path}, ["com.acme:*"])
+        assert compiled == ["com.acme:*"]
 
     def test_each_pom_is_parsed_once(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _write(tmp_path, {"pom.xml": _pom("a", DEPLOYS), "b/pom.xml": _pom("b", SKIPS, "a")})
