@@ -56,7 +56,7 @@ import json
 import logging
 import posixpath
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -72,7 +72,7 @@ from repowise.core.evidence.statement_join import (
     select_list,
     statement_shape,
 )
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
@@ -269,6 +269,11 @@ class _Module:
         return None
 
 
+#: What :attr:`_Module.nodes` gathers.
+_SCANNED = frozenset({ast.Call, ast.Constant, ast.Name, ast.Attribute, ast.Assign, ast.JoinedStr})
+_CHILDLESS = frozenset({ast.Constant, ast.Name})
+
+
 def _parse(path: str, text: str) -> _Module | None:
     try:
         tree = parse_python(text)
@@ -278,12 +283,17 @@ def _parse(path: str, text: str) -> _Module | None:
     package = posixpath.dirname(path).replace("/", ".")
     if path.endswith("/__init__.py"):
         package = path[: -len("/__init__.py")].replace("/", ".")
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            mod.parents[child] = parent
-        if isinstance(
-            parent, (ast.Call, ast.Constant, ast.Name, ast.Attribute, ast.Assign, ast.JoinedStr)
-        ):
+    # ``ast.walk``'s order, listing each node's children once.
+    todo: deque[ast.AST] = deque([tree])
+    while todo:
+        parent = todo.popleft()
+        kind = type(parent)
+        if kind not in _CHILDLESS:
+            children = child_nodes(parent)
+            for child in children:
+                mod.parents[child] = parent
+            todo.extend(children)
+        if kind in _SCANNED:
             mod.nodes.append(parent)
         elif isinstance(parent, ast.ClassDef):
             mod.classes.append(parent)
@@ -401,8 +411,14 @@ def _constant_rows(value: ast.expr) -> list[tuple[Any, ...]] | None:
     return rows or None
 
 
+#: The nodes that can hold a ``def``: an expression never does.
+_HOLDS_DEFS = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
 def _collect_functions(mod: _Module, node: ast.AST, scope: tuple[str, ...], in_class: bool) -> None:
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
+        if not isinstance(child, _HOLDS_DEFS):
+            continue
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
             fn = _Function(mod, child, ".".join([*scope, child.name]), in_class)
             mod.functions.append(fn)

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import sqlite3
+import sys
 from pathlib import Path
 
 from alembic import command
@@ -22,6 +24,7 @@ from repowise.core.persistence.crud import (
     stored_sites_fingerprint,
 )
 from repowise.core.workspace.statement_sites import (
+    _parse,
     attach_functions,
     read_python_sites,
     read_schedule_sites,
@@ -868,3 +871,66 @@ def store(conn, order):
         ("select", "items"),
         ("select", "users"),
     ]
+
+
+def test_a_function_is_found_in_every_block_that_can_hold_one() -> None:
+    source = """
+if A:
+    def in_if(): pass
+else:
+    def in_else(): pass
+for _ in B:
+    async def in_for(): pass
+while C:
+    def in_while(): pass
+with D:
+    def in_with(): pass
+try:
+    def in_try(): pass
+except E:
+    def in_except(): pass
+finally:
+    def in_finally(): pass
+match F:
+    case 1:
+        def in_case(): pass
+class K:
+    if G:
+        def method(self):
+            def inner(): return lambda: 0
+"""
+    mod = _parse("app/blocks.py", source)
+    assert mod is not None
+    assert [(f.qualname, f.in_class) for f in mod.functions] == [
+        ("in_if", False),
+        ("in_else", False),
+        ("in_for", False),
+        ("in_while", False),
+        ("in_with", False),
+        ("in_try", False),
+        ("in_except", False),
+        ("in_finally", False),
+        ("in_case", False),
+        ("K.method", True),
+        ("K.method.inner", False),
+    ]
+    # Every node but the marks without a place (``ast.Load``, an operator).
+    marks = (ast.expr_context, ast.operator, ast.cmpop, ast.boolop, ast.unaryop)
+    pairs = [
+        (c, p)
+        for p in ast.walk(mod.tree)
+        for c in ast.iter_child_nodes(p)
+        if not isinstance(c, marks)
+    ]
+    assert list(mod.parents.items()) == list(dict(pairs).items())
+
+
+def test_a_file_with_a_long_module_value_keeps_its_own_sites() -> None:
+    text = "TOTAL = " + " + ".join(["x"] * 1100)
+    text += '\n\n\ndef purge(conn):\n    conn.execute("DELETE FROM carts")\n'
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)  # another test in this process may have raised it
+    try:
+        assert [s.name for s in read_python_sites({"app/long.py": text})] == ["carts"]
+    finally:
+        sys.setrecursionlimit(before)

@@ -120,6 +120,10 @@ class PrismaSchema:
     #: ``previewFeatures`` holds ``relationJoins``: relation loads may join into the parent's statement.
     relation_joins: bool = False
     files: tuple[str, ...] = ()
+    #: :meth:`reach` by model name: hundreds of calls ask for the same few models.
+    _reached: dict[str, list[tuple[str | None, str | None, frozenset[str]]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def model(self, name: str) -> PrismaModel | None:
         return self.models.get(name)
@@ -175,6 +179,11 @@ class PrismaSchema:
         statements on. The key columns are a table's ids and foreign keys (a
         nested write reads those); a table None is one two files declare
         differently (any table)."""
+        if model.name not in self._reached:
+            self._reached[model.name] = self._reach(model)
+        return self._reached[model.name]
+
+    def _reach(self, model: PrismaModel) -> list[tuple[str | None, str | None, frozenset[str]]]:
         seen: set[str] = set()
         out: dict[str | None, tuple[str | None, frozenset[str]]] = {}
         todo = [model]
