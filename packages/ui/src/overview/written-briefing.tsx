@@ -241,10 +241,17 @@ function BriefingSheet({
 
 function SheetSection({ section }: { section: BriefingSection }) {
   const { briefing, text } = useBriefingView();
-  // Said once, from the facts. The server's own shape section says more than the counts, so it stands where there is one.
+  // The server writes these two sections from the same facts: the counts are said once, from the facts.
   if (section.kind === "break") return <BriefingBreaks />;
-  if (section.kind === "shape" && !section.body) {
-    return <p className="m-0 text-xs tabular-nums leading-relaxed text-[var(--color-text-secondary)]">{shapeText(briefing, text)}</p>;
+  if (section.kind === "shape") {
+    // What the counts do not say: the added files the technical depth lists.
+    const listed = section.body.split("\n").filter((line) => line.startsWith("- ")).join("\n");
+    return (
+      <>
+        <p className="m-0 text-xs tabular-nums leading-relaxed text-[var(--color-text-secondary)]">{shapeText(briefing, text)}</p>
+        {listed && <Markdown content={listed} density="reading" fill renderLink={renderLink} untrusted />}
+      </>
+    );
   }
   return (
     <>

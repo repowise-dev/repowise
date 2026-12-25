@@ -96,7 +96,7 @@ describe("main changes", () => {
     const themes = [sized("core", { 1: 40, 2: 300 }), sized("ui", { 1: 900, 3: 5, 4: 1 })];
     for (const stories of [undefined, null, []]) {
       const { unmount } = show(briefing({ stories, themes }));
-      const main = section("Largest changes");
+      const main = section("Main changes");
       expect(within(main).getAllByRole("listitem").map((li) => [...li.children].map((p) => p.textContent))).toEqual([
         ["Change 1#1", "900 production lines in @acme/ui"],
         ["Change 2#2", "300 production lines in core"],
@@ -173,12 +173,12 @@ describe("what might break", () => {
   it("leaves rows a count does not include out of its group", () => {
     const b = briefing({
       themes: [theme("ui", [2], { breaking: 30 })],
-      might_break: [row("ui", "A"), row("ui", "B", "uncertain"), row("(outside components)", "C")],
+      might_break: [row("ui", "B", "uncertain"), row("ui", "A"), row("(outside components)", "C")],
       might_break_total: 50,
     });
     expect(breakGroups(b).map((g) => [g.name, g.count, g.rows.map((r) => r.symbol)])).toEqual([
       ["@acme/ui", 30, ["A"]],
-      [null, 20, ["B", "C"]],
+      [null, 20, ["C", "B"]],
     ]);
   });
 
@@ -254,7 +254,37 @@ describe("the written briefing", () => {
   });
 });
 
+describe("the sheet", () => {
+  it("says the shape from the facts, with the added files the prose lists", () => {
+    render(
+      <ChangeBriefing
+        briefing={briefing({
+          shape: { files: { added: 2 }, files_added: [], dependencies: [], links: [] },
+          prose_status: "ready",
+          prose: "## The short version\nA.\n## Shape of the code\nNo structural change.\n\n- `src/new.ts` [pr-1]",
+          refs: { "pr-1": "#1" },
+        })}
+        links={{ ...links, refLabel: (id) => id.replace("pr-", "#") }}
+        sheet={{ open: "shape-of-the-code", onOpen: vi.fn(), title: "What changed", summary: "" }}
+      />,
+    );
+    const shape = document.getElementById("briefing-shape-of-the-code")!;
+    expect(shape.textContent!.replace(/\s+/g, " ").trim()).toBe("Shape of the code2 files added src/new.ts #1");
+  });
+});
+
 describe("links in the prose", () => {
+  it("names a change without a stored ref as the host does, unlinked", () => {
+    render(
+      <ChangeBriefing
+        briefing={briefing({ prose_status: "ready", prose: "## The short version\nRuns [pr-7].", refs: {} })}
+        links={{ ...links, refLabel: (id) => id.replace("pr-", "#") }}
+        sheet={{ open: null, onOpen: vi.fn(), title: "What changed", summary: "" }}
+      />,
+    );
+    expect(screen.getByText("#7").closest("a")).toBeNull();
+  });
+
   it("keep their words unless they cite a known change", () => {
     show(
       briefing({

@@ -209,7 +209,7 @@ function LargestChanges() {
   if (!top.length) return <AllChangesLink />;
   return (
     <section className="flex flex-col gap-3">
-      <h3 className={BRIEFING_LABEL}>{text(top[0]!.lines > 0 ? "largestChanges" : "mainChanges")}</h3>
+      <h3 className={BRIEFING_LABEL}>{text("mainChanges")}</h3>
       <ul className={ROWS}>
         {top.map((entry) => (
           <li key={entry.change.id} className={cn(ENTRY, "flex flex-col gap-1")}>
@@ -225,10 +225,10 @@ function LargestChanges() {
   );
 }
 
-/** How large a change was and where. In a repository of one component its name says nothing. */
+/** How large a change was and where. Where the window touched one component, its name says nothing. */
 function ChangeSize({ theme, lines }: TopChange) {
   const { briefing, text } = useBriefingView();
-  const name = briefing.themes.length > 1 ? componentName(theme, text) : "";
+  const name = briefing.window.components_touched > 1 ? componentName(theme, text) : "";
   const size = name ? text("changeSize", { count: lines, name }) : text("signals.lines", { count: lines });
   const line = lines > 0 ? size : name;
   return line ? <p className={ENTRY_WHY}>{line}</p> : null;
@@ -316,10 +316,15 @@ export function useRefLabel() {
 
 const REF = "font-mono text-[0.78em] text-[var(--color-text-tertiary)]";
 
-/** One change by its forge ref. A change nobody gave a ref to is left out: a guess would read as verified. */
+/**
+ * One change by its forge ref. One the server stored no ref for is the host's
+ * name for it, unlinked, or left out: a link would read as verified.
+ */
 export function ChangeRef({ id, stored }: { id: string; stored?: string | null | undefined }) {
+  const { briefing } = useBriefingView();
   const label = useRefLabel()(id, stored);
   if (!label) return null;
+  if (!stored && !refFor(briefing, id)) return <span className={REF}>{label}</span>;
   return (
     <ToChange id={id} className={cn(REF, "hover:text-[var(--color-text-primary)]")}>
       {label}

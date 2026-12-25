@@ -92,7 +92,7 @@ function idsIn(list: string): string[] {
 }
 
 /** Fenced blocks and code spans, captured so `split` keeps them. */
-const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
+const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/;
 
 /** The prose with each cited change id (`[pr-12]`, `[pr-12, pr-13]`) outside code turned into a link `citedId` reads back. */
 export function linkCitations(prose: string): string {

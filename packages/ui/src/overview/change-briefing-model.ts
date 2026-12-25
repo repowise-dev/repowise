@@ -63,7 +63,6 @@ const NOT_COUNTED_NONE = "(dependency version changes and references to folders 
 
 const ENGLISH = {
   mainChanges: () => "Main changes",
-  largestChanges: () => "Largest changes",
   changeSize: (v) => `${plural(v, "production line", "production lines")} in ${v.name}`,
   measuredFacts: () => "Measured facts",
   storyChanges: (v) => plural(v, "change", "changes"),
@@ -188,7 +187,7 @@ export interface TopChange {
   lines: number;
 }
 
-/** The window's largest changes, once each, by the production lines in the component they changed most. */
+/** The largest of the changes the components list, once each, by the production lines in the component they changed most. */
 export function topChanges(b: Briefing, limit: number): TopChange[] {
   const largest = new Map<string, TopChange>();
   for (const theme of b.themes) {
@@ -315,6 +314,11 @@ export interface BreakGroup {
   rows: BreakRow[];
 }
 
+const measuredFirst = (rows: BreakRow[]) => [
+  ...rows.filter((row) => certaintyOf(row) === "measured"),
+  ...rows.filter((row) => certaintyOf(row) !== "measured"),
+];
+
 /** Breaks counted per component, and which rows those counts include. */
 interface BreakCounts {
   counts: Map<string, number>;
@@ -358,9 +362,9 @@ export function breakGroups(b: Briefing): BreakGroup[] {
       component,
       name: titles.get(component) || component,
       count,
-      rows: rows.filter((row) => row.component === component && placed(row)),
+      rows: measuredFirst(rows.filter((row) => row.component === component && placed(row))),
     }));
-  const others = rows.filter((row) => !placed(row));
+  const others = measuredFirst(rows.filter((row) => !placed(row)));
   const rest = Math.max(breakTotal(b) - groups.reduce((sum, g) => sum + g.count, 0), others.length);
   if (rest > 0) groups.push({ component: null, name: null, count: rest, rows: others });
   return groups;
