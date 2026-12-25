@@ -151,6 +151,8 @@ SERVICES_FP_KEY = "services_fp"
 # A string is a SQL consumer only when it has a statement's form. A table's row also
 # lists the other functions of its file that use the table (:mod:`.contract_places`).
 # A Compose service's settings are filled from the ``.env`` beside its file.
+# In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
+# file's constant of its name, and a comment does not hide a call's verb.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.

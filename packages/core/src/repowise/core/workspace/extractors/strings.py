@@ -34,11 +34,13 @@ comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from itertools import pairwise
+from operator import itemgetter
 
 from .langs import CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY, RUST
 
@@ -1292,6 +1294,83 @@ def _js_bindings(code: str) -> tuple[_Binding, ...]:
     return (*_header_bindings(code), *_destructuring_bindings(code))
 
 
+_JS_PARAMETER_RES = _INNER_BINDING_RES[1:3]  # `(a, x) => `, `save(x): void {`; `x => `
+_JS_VARIABLE_RE = re.compile(r"\b(?:let|var)\s+([A-Za-z_$][\w$]*)")
+
+
+class _JsScopes:
+    """Where a parameter, a ``let``, a ``var`` or a binding of :func:`_js_bindings` holds its
+    name in one JS or TS text.
+
+    Ceiling: a parameter list that holds a parenthesis (``(done: () => void, base) =>``) or a
+    return type that holds a brace is not read, nor is a ``const`` declared again.
+    """
+
+    def __init__(self, content: str) -> None:
+        self._code = code = _bracket_text(content)
+        #: ``name -> (start, end)``, or what finds the end once the name is asked for.
+        self.names: dict[str, list[tuple[int, int | Callable[[str, int], int]]]] = {}
+        self._hidden: dict[str, list[tuple[int, int]]] = {}
+        for pattern in _JS_PARAMETER_RES:
+            for m in pattern.finditer(code):
+                body = m.end() - 1 if code[m.end() - 1] == "{" else _skip_space(code, m.end())
+                for parameter in split_top_level(m.group(1), ","):
+                    for name in _parameter_names(parameter):
+                        self.names.setdefault(name, []).append((body, _scope_end))
+        for m in _JS_VARIABLE_RE.finditer(code):
+            self.names.setdefault(m.group(1), []).append((m.end(), _block_end))
+        for binding in _js_bindings(code):
+            for name in binding.names:
+                self.names.setdefault(name, []).append((binding.start, binding.end))
+
+    def hides(self, name: str, pos: int) -> bool:
+        """Whether *name* at *pos* is one of these, and not the file's constant."""
+        if name not in self._hidden:
+            self._hidden[name] = self._spans(name)
+        spans = self._hidden[name]
+        at = bisect_right(spans, pos, key=itemgetter(0)) - 1
+        return at >= 0 and pos < spans[at][1]
+
+    def _spans(self, name: str) -> list[tuple[int, int]]:
+        """The scopes that hold *name*, in order and apart from each other."""
+        own = re.search(rf"\bconst\s+{re.escape(name)}(?![\w$])", self._code)
+        out: list[tuple[int, int]] = []
+        for start, end in sorted(self.names.get(name, ()), key=itemgetter(0)):
+            end = end if isinstance(end, int) else end(self._code, start)
+            if own is not None and start <= own.start() < end:
+                continue  # the constant is declared inside, so it is the nearer one
+            if out and start <= out[-1][1]:
+                out[-1] = (out[-1][0], max(out[-1][1], end))
+            else:
+                out.append((start, end))
+        return out
+
+
+@lru_cache(maxsize=16)
+def _js_scopes(content: str) -> _JsScopes:
+    return _JsScopes(content)
+
+
+def constants_at(
+    constants: dict[str, str], content: str, pos: int, syntax: StringSyntax
+) -> dict[str, str]:
+    """*constants* of *content* without those another binding of their name hides at *pos*.
+
+    ``const base = '/all'`` says nothing of ``base`` in ``function f(base) { get(base + '/x') }``.
+    JS and TS only.
+    """
+    if syntax is not JS_SYNTAX or not constants:
+        return constants
+    scopes = _js_scopes(content)
+    roots = {name.partition(".")[0] for name in constants} & scopes.names.keys()
+    hidden = {name for name in roots if scopes.hides(name, pos)}
+    if not hidden:
+        return constants
+    out = _Constants((k, v) for k, v in constants.items() if k.partition(".")[0] not in hidden)
+    out.settings = sum(_setting_entry(text, syntax) for text in out.values())
+    return out
+
+
 def _bound_after(content: str, name: str, after: int, pos: int) -> bool:
     """Whether a binding of *name* written after *after* holds at *pos* of *content*; one written on a
     line that is a comment is not one."""
@@ -1774,6 +1853,7 @@ __all__ = [
     "Fallback",
     "StringSyntax",
     "call_arguments",
+    "constants_at",
     "enclosing_local",
     "fallback",
     "fallback_operands",

@@ -337,6 +337,32 @@ class TestImportedConstants:
         assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
         assert _left_out(repo) == 0
 
+    @pytest.mark.parametrize("barrel", [False, True])
+    def test_one_behind_a_path_alias_is_read(self, tmp_path: Path, barrel: bool) -> None:
+        files = {
+            "tsconfig.json": '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./src/*"]}}}',
+            "src/main.ts": "import { P } from '@/config';\napp.setGlobalPrefix(P);\n",
+            "src/c.controller.ts": _GET,
+        }
+        declared = "export const P = 'api';\n"
+        if barrel:
+            files |= {"src/config/index.ts": "export * from '@/config/app';\n"}
+            files |= {"src/config/app.ts": declared}
+        else:
+            files |= {"src/config.ts": declared}
+        repo = _write(tmp_path, files)
+        assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
+        assert _left_out(repo) == 0
+
+    def test_a_package_of_the_same_name_is_not_the_file(self, tmp_path: Path) -> None:
+        files = {
+            "src/main.ts": "import { P } from 'config';\napp.setGlobalPrefix(P);\n",
+            "src/config.ts": "export const P = 'api';\n",
+        }
+        repo = _write(tmp_path, {**files, "src/c.controller.ts": _GET})
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
     @pytest.mark.parametrize(
         "module",
         [

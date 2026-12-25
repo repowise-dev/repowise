@@ -18,9 +18,9 @@ do nothing but read the object: one assigned, aliased or passed to an unknown ca
 Ceiling: a write in a third file (``config.API.prefix = process.env.X``) goes unseen;
 seeing it takes a search of the whole repository per name.
 
-Ceiling: only relative specifiers and ``src/...`` (TypeScript's ``baseUrl`` at the
-package) are followed. ``@/constants`` needs the ``paths`` of a tsconfig; reading those is
-the upgrade.
+A relative specifier and ``src/...`` (TypeScript's ``baseUrl`` at the package) are looked up
+here, any other (``@/constants``, a ``paths`` alias of a tsconfig) by the repo's own import
+resolver.
 """
 
 from __future__ import annotations
@@ -149,6 +149,10 @@ class ImportingStrings(FileStrings):
         if refused and self._look_up(args):
             return super().resolve(args, arg, normalize)
         return values, refused
+
+    def at(self, pos: int) -> FileStrings:
+        """Itself: an argument of a decorator is read where no function hides a constant."""
+        return self
 
     def _look_up(self, args: list[str]) -> bool:
         """Read the names *args* use from the syntax tree, through imports."""
@@ -423,7 +427,7 @@ def _module_file(ctx: ScanContext, importer: str, spec: str) -> str | None:
     elif spec.startswith("src/") and "/src/" in f"/{importer}":
         base = f"/{importer}".split("/src/", 1)[0][1:]
     else:
-        return None
+        return ctx.imports(importer, spec) if ctx.imports is not None else None
     path = posixpath.normpath(posixpath.join(base, spec))
     if path.startswith(".."):
         return None
