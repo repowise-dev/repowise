@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.analysis.symbol_body import crowded_long_lines
 from repowise.core.persistence.models import WikiSymbol
 from repowise.server.mcp_server._page_paths import FILE_ROW_TYPES, hit_file_path
 from repowise.server.mcp_server._query_terms import content_terms, split_humps
@@ -277,12 +278,20 @@ async def _hydrate_symbols_for_hits(
     # One live read per hydrated file, shared by the bounds gate and the
     # signature/body slices. None when unreadable (missing/outside root).
     text_cache: dict[str, str | None] = {}
-    for row in res.scalars().all():
-        if row.file_path not in text_cache:
-            text_cache[row.file_path] = _read_repo_text(repo_root, row.file_path)
+    # Lines of a minified bundle: each holds many symbols, so none has a signature there.
+    crowded: dict[str, frozenset[int]] = {}
+    rows = res.scalars().all()
+    for row in rows:
+        path = row.file_path
+        if path not in text_cache:
+            text_cache[path] = _read_repo_text(repo_root, path)
+            crowded[path] = crowded_long_lines(
+                (text_cache[path] or "").encode("utf-8", errors="replace"),
+                (r.start_line for r in rows if r.file_path == path),
+            )
         entry = await _symbol_entry(
             row,
-            text_cache[row.file_path],
+            None if row.start_line in crowded[path] else text_cache[path],
             repo_root,
             session_factory,
             qids_lower,
