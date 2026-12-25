@@ -60,6 +60,13 @@ describe("TableOfContents", () => {
     });
     render(<TableOfContents content={"## One\n## Two"} />);
     act(() => void fireEvent.scroll(pane));
-    expect(screen.getByRole("link", { name: "Two" }).className).toContain("font-medium");
+    const two = screen.getByRole("link", { name: "Two" });
+    expect(two.className).toContain("font-medium");
+    // Scrolling something else, such as the pages tree, leaves the mark alone.
+    const tree = document.createElement("div");
+    tree.dataset.page = "";
+    document.body.append(tree);
+    act(() => void fireEvent.scroll(tree));
+    expect(two.className).toContain("font-medium");
   });
 });

@@ -53,9 +53,6 @@ export interface DocsMenuGroup {
   /** Micro-label above the group, for a set of choices. */
   label?: string;
   items: DocsMenuItem[];
-  /** Shown only below `sm`, for a control the bar hides on a phone. Put it
-   *  last: a hidden first group would leave the next one's divider on top. */
-  phoneOnly?: boolean;
 }
 
 const ITEM_SELECTOR = '[role^="menuitem"]:not([disabled])';
@@ -64,10 +61,7 @@ const ITEM_SELECTOR = '[role^="menuitem"]:not([disabled])';
 function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
   if (!keys.includes(event.key)) return;
-  // A phone-only group is still in the DOM above `sm`; skip what is not drawn.
-  const items = Array.from(
-    event.currentTarget.querySelectorAll<HTMLElement>(ITEM_SELECTOR),
-  ).filter((el) => el.checkVisibility?.() ?? true);
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(ITEM_SELECTOR));
   if (items.length === 0) return;
   event.preventDefault();
   const at = items.indexOf(document.activeElement as HTMLElement);
@@ -176,8 +170,8 @@ function MenuItem({
 }
 
 /**
- * One overflow menu for the docs bar. Everything that is not reading or
- * searching lives here, so the bar carries one trigger instead of a row of
+ * One overflow menu for the docs bar. Everything that is not reading
+ * lives here, so the bar carries one trigger instead of a row of
  * buttons. The host builds the groups (and translates their labels); this
  * shell only renders them and keeps the keyboard contract: focus lands on the
  * first item, arrows move, Escape closes and returns focus to the trigger.
@@ -260,7 +254,6 @@ export function DocsMoreMenu({
             {...(group.label ? { "aria-label": group.label } : {})}
             className={cn(
               i > 0 && "mt-1 border-t border-[var(--color-border-default)] pt-1",
-              group.phoneOnly && "sm:hidden",
             )}
           >
             {group.label ? (

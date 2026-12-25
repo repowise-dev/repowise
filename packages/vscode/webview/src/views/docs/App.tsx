@@ -49,7 +49,7 @@ const COPY = {
 } as const;
 
 /** The panel has one docs view, so the switch carries the one tab. */
-const TABS: DocsHeaderTab[] = [{ label: COPY.explorer, href: "?view=explorer", isActive: true, icon: "explorer" }];
+const TABS: DocsHeaderTab[] = [{ label: COPY.explorer, href: "?view=explorer", isActive: true }];
 
 const PAGE_QUERY = "?page=";
 const LG = "(min-width: 1024px)";

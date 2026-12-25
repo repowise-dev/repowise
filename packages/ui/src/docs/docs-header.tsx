@@ -8,8 +8,6 @@ export interface DocsHeaderTab {
   label: string;
   href: string;
   isActive: boolean;
-  /** Which view this is. No longer drawn: the tabs are plain text. */
-  icon: "explorer" | "freshness" | "drift";
   /** A cheap count shown beside the label when above zero, e.g. open drift findings. */
   badge?: number | undefined;
 }

@@ -83,7 +83,6 @@ describe("DocsMoreMenu", () => {
       {
         key: "reader",
         label: "Reader level",
-        phoneOnly: true,
         items: [
           { key: "a", label: "Overview", checked: false, onSelect: vi.fn() },
           { key: "b", label: "Deep", checked: true, onSelect: vi.fn() },
@@ -94,7 +93,6 @@ describe("DocsMoreMenu", () => {
       "aria-checked",
       "true",
     );
-    expect(screen.getByRole("group", { name: "Reader level" }).className).toContain("sm:hidden");
   });
 
   it("marks the view on screen and makes the trigger read as active", () => {
