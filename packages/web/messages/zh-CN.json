@@ -1799,8 +1799,7 @@
         "exportPage": "导出此页面（Markdown）",
         "exportAll": "导出全部页面（Markdown）",
         "exportZip": "下载 ZIP 压缩包",
-        "present": "演示",
-        "readerLevel": "阅读深度"
+        "present": "演示"
       },
       "modelAsk": "添加模型，为这些页面写出原理和原因。",
       "modelAskSub": "{count} 个页面由索引生成。即使没有模型，你的智能体的回答也已经在使用索引。"

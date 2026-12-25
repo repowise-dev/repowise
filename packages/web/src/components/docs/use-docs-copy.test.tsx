@@ -5,7 +5,6 @@ import { createTranslator, NextIntlClientProvider } from "next-intl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
 import { DocsReader } from "@repowise-dev/ui/docs/docs-reader";
-import { DEFAULT_PERSONA } from "@repowise-dev/ui/docs/reader-persona";
 import type { DocPageSummary } from "@repowise-dev/types/docs";
 import zhMessages from "../../../messages/zh-CN.json";
 import enMessages from "../../../messages/en.json";
@@ -57,7 +56,6 @@ function TranslatedMissingPage() {
     <DocsReader
       page={null}
       repoId="r1"
-      persona={DEFAULT_PERSONA}
       sidebarOpen={false}
       buildPageHref={(id) => `?page=${id}`}
       missingPageId="file_page:src/gone.py"

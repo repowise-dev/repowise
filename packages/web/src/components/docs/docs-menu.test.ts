@@ -14,7 +14,6 @@ function input(over: Partial<DocsMenuInput> = {}): DocsMenuInput {
     exporting: false,
     zipHref: "/api/repos/r1/export",
     onPresent: vi.fn(),
-    reader: null,
     ...over,
   };
 }
@@ -51,16 +50,5 @@ describe("buildDocsMenuGroups", () => {
 
   it("leaves out the page export without a page", () => {
     expect(keys({ hasPage: false })).not.toContain("export-page");
-  });
-
-  it("carries the reader level as the last group", () => {
-    const setPersona = vi.fn();
-    const groups = buildDocsMenuGroups(
-      input({ reader: { persona: "deep", setPersona } }),
-    );
-    const reader = groups[groups.length - 1]!;
-    expect(reader.items.find((i) => i.checked)?.key).toBe("reader-deep");
-    reader.items[0]!.onSelect?.();
-    expect(setPersona).toHaveBeenCalledWith("overview");
   });
 });

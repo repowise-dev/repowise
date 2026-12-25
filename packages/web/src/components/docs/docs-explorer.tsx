@@ -14,12 +14,6 @@ import {
   canPresent,
   loadPresentSource,
 } from "@repowise-dev/ui/present";
-import {
-  DEFAULT_PERSONA,
-  type ReaderPersona,
-  isReaderPersona,
-  personaFilteringApplies,
-} from "@repowise-dev/ui/docs/reader-persona";
 import { DocsHeader } from "./docs-header";
 import { TREE_COLUMN, TreeToggle, useDocsPanels } from "./docs-panels";
 import { DocsViewer } from "./docs-viewer";
@@ -71,28 +65,6 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   const [isExporting, setIsExporting] = useState(false);
   const searchParams = useSearchParams();
   const router = useRouter();
-
-  // Reader persona — a client-side section filter, persisted in the URL
-  // (?reader=) so a chosen depth is shareable and survives navigation. Owned
-  // here (not in the viewer) because the control renders in the DocsHeader.
-  const readerParam = searchParams.get("reader");
-  const persona: ReaderPersona = isReaderPersona(readerParam) ? readerParam : DEFAULT_PERSONA;
-  const setPersona = useCallback(
-    (next: ReaderPersona) => {
-      const params = new URLSearchParams(searchParams.toString());
-      if (next === DEFAULT_PERSONA) params.delete("reader");
-      else params.set("reader", next);
-      const qs = params.toString();
-      router.replace(qs ? `?${qs}` : "?", { scroll: false });
-    },
-    [router, searchParams],
-  );
-  // The reader control only renders when filtering would change this page —
-  // on curated pages (guided tour, overviews) it's a no-op, so it hides.
-  const personaHasEffect = useMemo(
-    () => (selectedPage ? personaFilteringApplies(selectedPage.content) : false),
-    [selectedPage],
-  );
 
   // The bar's one bulk model action, shown only while concept pages are still
   // stubs, with how many. A structural page is never a stub.
@@ -277,7 +249,6 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     exporting: isExporting,
     zipHref: `/api/repos/${repoId}/export`,
     onPresent: presentable ? () => setPresent(true) : null,
-    reader: personaHasEffect ? { persona, setPersona } : null,
   });
 
   // The tree panel, rendered at every state so it keeps the full height of the
@@ -371,7 +342,6 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
             selectedPageId && !pageLoading && !selectedPage ? selectedPageId : undefined
           }
           onSelectPage={handleSelectPage}
-          persona={persona}
           sidebarOpen={sidebarOpen}
           onGenerated={handleGenerated}
           topSlot={docsStep.element}
