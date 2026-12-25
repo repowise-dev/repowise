@@ -276,3 +276,79 @@ class TestGo122Patterns:
             ScanContext("svc", "m.go", ".go", 'mux.HandleFunc("GET /a", h)\n'),
         )
         assert contract.origin == ContractOrigin.ROUTE_REGISTRATION
+
+
+GIN_CHAINS = """\
+package main
+
+import "github.com/gin-gonic/gin"
+
+func routes(r *gin.Engine, base string) {
+	g := r.Group("/bound")
+	g.POST("/w", h)
+	r.Group("/z").POST("/w", h)
+	api := r.Group("/api")
+	api.Group("/x").Use(mw).POST("/y", h)
+	r.Group("/a", auth()).
+		Group("/b").
+		GET("/c", h)
+	api.GET("/one", h).POST("/two", h)
+	r.Group(base).POST("/unread", h)
+}
+"""
+
+
+def test_gin_routes_on_a_chain_keep_the_chain_prefix() -> None:
+    assert [cid for cid, _line, _handler in _provided(GIN_CHAINS)] == [
+        "http::GET::/a/b/c",
+        "http::GET::/api/one",
+        "http::POST::/api/two",
+        "http::POST::/api/x/y",
+        "http::POST::/bound/w",
+        "http::POST::/z/w",
+    ]
+
+
+CHI_CHAINS = """\
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.Get("/a", h)
+	r.With(mw).Post("/b", h)
+	r.Route("/api", func(r chi.Router) {
+		r.With(mw, other(x)).Use(mw).Delete("/c", h)
+	})
+	cache.With(opts).Get("/not-a-route", h)
+}
+"""
+
+
+def test_chi_routes_on_a_with_chain_are_read() -> None:
+    assert [cid for cid, _line, _handler in _provided(CHI_CHAINS)] == [
+        "http::DELETE::/api/c",
+        "http::GET::/a",
+        "http::POST::/b",
+    ]
+
+
+def test_chi_route_closure_opened_on_a_with_chain_keeps_its_prefix() -> None:
+    src = """\
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.With(auth(cfg.Get("k")), mw).Route("/api", func(r chi.Router) {
+		r.Get("/a", h)
+		r.With(mw).Get("/b", h)
+	})
+}
+"""
+    assert [cid for cid, _line, _handler in _provided(src)] == [
+        "http::GET::/api/a",
+        "http::GET::/api/b",
+    ]

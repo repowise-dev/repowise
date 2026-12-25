@@ -4,10 +4,10 @@ Both routers spell a verb ``r.Get("/x", h)``, which is also how a Go cache, a
 config map or an HTTP client is called. So a call counts only in a file that
 imports the router, on a receiver bound to one at that point of the file
 (``chi.NewRouter()``, ``fiber.New()``, a router's ``Group``, a parameter or
-field typed ``chi.Router``), with a path that starts with ``/``. Not read: a
-router reached through a field typed in another file, a chain such as
-``r.With(mw).Get(...)``, and a ``Mount`` prefix, so a sub-router mounted
-elsewhere records its routes without the mount's prefix.
+field typed ``chi.Router``), with a path that starts with ``/``. A chain such as
+``r.With(mw).Get(...)`` counts as a call on ``r``. Not read: a router reached
+through a field typed in another file, and a ``Mount`` prefix, so a sub-router
+mounted elsewhere records its routes without the mount's prefix.
 
 ``r.Route("/api", func(r chi.Router) {...})`` serves the closure's routes under
 ``/api``; :func:`route_scopes` returns those blocks for the contract consumer to
@@ -156,8 +156,13 @@ def title_case_routes(content: str) -> Iterator[RouteMatch]:
             yield route
 
 
+# A call's argument list, parentheses nested up to two deep.
+_ARGS = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+
 _ROUTE_SCOPE_RE = re.compile(
-    r"""(?<!\w)(?P<outer>\w+)\s*\.\s*Route\s*\(\s*["`](?P<prefix>[^"`]*)["`]\s*,\s*"""
+    r"""(?<!\w)(?P<outer>\w+)"""
+    rf"(?:\s*\.\s*(?:With|Use)\s*{_ARGS})*"  # `r.With(mw).Route` serves under `r`
+    r"""\s*\.\s*Route\s*\(\s*["`](?P<prefix>[^"`]*)["`]\s*,\s*"""
     r"func\s*\(\s*(?P<inner>\w+)\s+\*?\w+\s*\.\s*Router\s*\)\s*(?:error\s*)?(?P<brace>\{)"
 )
 

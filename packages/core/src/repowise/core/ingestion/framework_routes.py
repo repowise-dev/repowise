@@ -49,6 +49,9 @@ class RouteMatch:
     handler_call: bool = False
     #: Where *handler* starts, for a reader of what that call wraps.
     handler_offset: int | None = None
+    #: The prefix of the ``Group`` calls between *receiver* and this call on one
+    #: chain (``r.Group("/z").POST``); ``None`` when one of them cannot be read.
+    chain_prefix: str | None = ""
     #: The method of the class *handler* that serves the route, when the call says it.
     action: str | None = None
 
@@ -498,6 +501,42 @@ def _go_pattern(verb: str, path: str) -> tuple[str, str]:
     return verb, _GO_WILDCARD_RE.sub(r"{\1}", path).replace("{$}", "")
 
 
+# The links a route chain is read through: what returns the router it is called
+# on (gin's `Use`, chi's `With`, a registration) or a `Group` under it.
+_GO_LINK = (
+    rf"\s*\.\s*(?P<link>Group|Use|With|{_GO_VERBS}|Get|Post|Put|Delete|Patch|Head|Options)"
+    r"\s*(?P<paren>\()"
+)
+_GO_CHAIN_HEAD_RE = re.compile(rf"(?<!\w)(?P<root>\w+){_GO_LINK}")
+_GO_CHAIN_LINK_RE = re.compile(_GO_LINK)
+_GO_GROUP_ARG_RE = re.compile(r"""\s*(?:(?P<q>["`])(?P<prefix>[^"`]*)(?P=q)\s*[,)]|func\b|\))""")
+
+
+def _go_chains(content: str) -> dict[int, tuple[str, str | None]]:
+    """``(receiver, prefix)`` of every call further along a router chain, keyed
+    by the offset of its ``(``."""
+    out: dict[int, tuple[str, str | None]] = {}
+    for head in _GO_CHAIN_HEAD_RE.finditer(content):
+        link: re.Match[str] | None = head
+        prefix: str | None = ""
+        while link is not None:
+            paren = link.start("paren")
+            if link is not head:
+                out[paren] = (head.group("root"), prefix)
+            close = go_match_paren(content, paren)
+            if close < 0:
+                break
+            following = _GO_CHAIN_LINK_RE.match(content, close + 1)
+            if following is not None and link.group("link") == "Group" and prefix is not None:
+                arg = _GO_GROUP_ARG_RE.match(content, paren + 1)
+                if arg is None:
+                    prefix = None
+                elif segment := arg.group("prefix"):
+                    prefix = prefix.rstrip("/") + "/" + segment.lstrip("/")
+            link = following
+    return out
+
+
 def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMatch]:
     """The :class:`RouteMatch` rows of a :func:`go_route_pattern` over *content*.
 
@@ -506,6 +545,7 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
     row per verb.
     """
     chained = "Methods(" in content
+    chains = _go_chains(content)
     for m in pattern.finditer(content):
         verb, path = m.group("verb").upper(), m.group("path")
         verbs: tuple[str, ...] = (verb,)
@@ -515,11 +555,15 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
                 verbs = (verb,)
             if verb in GO_VERBLESS and chained:
                 verbs = _trailing_methods(content, m.start("paren")) or verbs
+        receiver, chain_prefix = _opt(m.group("receiver")), ""
+        if receiver is None:
+            receiver, chain_prefix = chains.get(m.start("paren"), (None, ""))
         for one in verbs:
             yield RouteMatch(
                 verb=one,
                 path=path,
-                receiver=_opt(m.group("receiver")),
+                receiver=receiver,
+                chain_prefix=chain_prefix,
                 handler=m.group("handler"),
                 offset=m.start(),
                 paren_offset=m.start("paren"),

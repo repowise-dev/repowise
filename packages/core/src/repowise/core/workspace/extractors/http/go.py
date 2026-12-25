@@ -144,11 +144,12 @@ class GoDialect:
             if ctx.in_string(route.offset):
                 continue  # another program's source, e.g. a test's raw-string fixture
             method = _method(route.verb)
-            if method is None or route.receiver in refused:
+            if method is None or route.receiver in refused or route.chain_prefix is None:
                 continue  # an unrecorded verb, or a prefix this cannot read
             path = route.path if route.path is not None else _expression_path(route, strings)
             if path is None:
                 continue
+            path = compose_prefix(route.chain_prefix, path)
             handler, wraps = _handler(ctx, route)
             # An empty path under a group is still that group's route, so the
             # emptiness rule is `build_provider_contract`'s, after stitching —
