@@ -49,7 +49,7 @@ _DECLARED_TYPE_RE = re.compile(rf"\b{_TYPE_KEYWORDS}\s+(?:class\s+)?(\w+)")
 _KEYWORD_TARGET_RE = re.compile(rf"\b{_TYPE_KEYWORDS}(?=\s+(\w+))")
 
 #: What each import line names, with the ``*`` of a wildcard.
-_IMPORTED_PATH_RE = re.compile(r"^\s*import(?=\s+([\w.]+\*?))", re.MULTILINE)
+_IMPORTED_PATH_RE = re.compile(r"^[^\S\n]*import(?=\s+([\w.]+\*?))", re.MULTILINE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +70,8 @@ class JvmNameScope:
 
     A common name has a writer in most files of a repository, so what a file
     says is read once and looked up per name. Texts are not kept: a dotted name
-    is searched in the source bytes, and a file is decoded again only for a hit.
+    is searched in the source bytes, and only a file that holds it is decoded
+    again.
     A name is an ASCII identifier, the only kind the occurrence scan finds.
     """
 
@@ -141,7 +142,7 @@ class JvmNameScope:
         if not package:
             return False  # a class in the default package cannot be imported
         whole = (f"{package}.*", f"{package}._")
-        return any(path.startswith(whole) for path in file.wildcards) or self._writes(
+        return any(named.startswith(whole) for named in file.wildcards) or self._writes(
             path, fqn, r"(?<![\w.])"
         )
 
