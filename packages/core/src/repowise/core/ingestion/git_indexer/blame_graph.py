@@ -21,8 +21,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
-import stat
 import subprocess
 import tempfile
 import time
@@ -36,6 +34,7 @@ from git.exc import GitCommandError
 from repowise.core.analysis.git_cli import run_git
 
 from ._constants import _GRAPH_PACK_WINDOW_OPTIONS
+from ._folders import remove_tree
 
 logger = structlog.get_logger(__name__)
 
@@ -87,7 +86,7 @@ class BlameGraph:
         self.in_repo = in_repo
         # Also runs when the graph is dropped unclosed (a cancelled or failed
         # run) and at interpreter exit, so the scratch directory never outlives it.
-        self._cleanup = weakref.finalize(self, _remove, scratch) if scratch else None
+        self._cleanup = weakref.finalize(self, remove_tree, scratch) if scratch else None
 
     @staticmethod
     def target(repo: Any) -> tuple[str, Path] | None:
@@ -141,7 +140,7 @@ class BlameGraph:
             alternates.append(os.environ[_ALTERNATES_ENV])
         env = {_OBJECT_DIR_ENV: scratch, _ALTERNATES_ENV: os.pathsep.join(alternates)}
         if _write(working_dir, env) is not None:
-            _remove(scratch)
+            remove_tree(scratch)
             return cls()
         return cls(env, scratch)
 
@@ -261,10 +260,3 @@ def _layer_has_filters(path: Path) -> bool:
         table = fh.read(header[6] * _CHUNK_ENTRY_BYTES)
     ids = {table[i : i + _CHUNK_ID_BYTES] for i in range(0, len(table), _CHUNK_ENTRY_BYTES)}
     return b"BIDX" in ids and b"BDAT" in ids
-
-
-def _remove(scratch: str) -> None:
-    """Delete *scratch*; git writes the graph read-only, which Windows will not unlink."""
-    with contextlib.suppress(OSError):
-        os.chmod(Path(scratch, "info", "commit-graph"), stat.S_IWRITE)
-    shutil.rmtree(scratch, ignore_errors=True)

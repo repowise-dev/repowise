@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import structlog
 
@@ -54,10 +54,11 @@ from ._incremental import (
 from .blame_graph import BlameGraph
 from .co_change import CoChangeWalk, compute_co_changes_and_entropy
 from .enrich import compute_percentiles
-from .file_history import DECAY_REFRESH_KEYS, _window_anchor, decay_meta, index_file
+from .file_history import DECAY_REFRESH_KEYS, _window_anchor, blamed_size, decay_meta, index_file
 from .fix_shape_cache import FixShapeCache
 from .fix_walk_cache import FixWalkCache
-from .function_blame import build_blame_index
+from .function_blame import blame_ignore_revs_file, build_blame_index
+from .line_history import LineHistory, StopSignal, read_line_history
 from .prior_defects import (
     NO_TRACKER_FIXES,
     FixWalk,
@@ -102,6 +103,8 @@ except Exception:
     pass  # git not installed — nothing to patch
 
 logger = structlog.get_logger(__name__)
+
+_T = TypeVar("_T")
 
 __all__ = ["GitIndexer", "git_worker_count"]
 
@@ -171,6 +174,8 @@ class _FilePassInputs:
     shallow_roots: frozenset[str] = frozenset()
     # The repo's people resolver; every per-file author figure keys on it.
     resolve: IdentityResolver | None = None
+    # The one-pass blame, when it ran; a file it cannot answer is blamed.
+    line_history: LineHistory | None = None
 
 
 @dataclass
@@ -195,6 +200,7 @@ class _IndexSetup:
     fallback_note_agents: dict[str, Any] = field(default_factory=dict)
     as_of_ts: Any = None
     blame_graph: BlameGraph = field(default_factory=BlameGraph)
+    line_history: LineHistory | None = None
     people: IdentityResolver | None = None
 
 
@@ -227,6 +233,30 @@ def _successful_rows(raw: list[Any], failure_message: str) -> list[dict]:
         else:
             rows.append(r)
     return rows
+
+
+def _start_job(name: str, work: Callable[[], _T]) -> Future[_T]:
+    """Run *work* on a thread of its own, beside the walks of the caller."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
+    try:
+        return pool.submit(work)
+    finally:
+        pool.shutdown(wait=False)
+
+
+async def _stoppable(work: Callable[[StopSignal], _T]) -> _T:
+    """Run *work* in a worker thread; its signal stops it when the caller is cancelled.
+
+    A thread cannot be cancelled, and the interpreter waits for it at exit.
+    """
+    stop = StopSignal()
+    try:
+        return await asyncio.to_thread(work, stop)
+    except BaseException:
+        stop.stop()
+        raise
 
 
 @contextlib.contextmanager
@@ -368,7 +398,9 @@ class GitIndexer:
         # ``git ls-files``, the repo-wide commit walk, trace and note loads).
         # Run it in a worker thread so it cannot stall the ingestion stage
         # that shares this event loop via ``asyncio.gather``.
-        setup = await asyncio.to_thread(self._prepare_full_index, on_warning, timings, progress)
+        setup = await _stoppable(
+            lambda stop: self._prepare_full_index(on_warning, timings, progress, stop)
+        )
 
         if setup.outcome == "no_repo":
             return GitIndexSummary(0, 0, 0, 0.0), []
@@ -413,6 +445,7 @@ class GitIndexer:
             trace_index=trace_index,
             shallow_roots=shallow_roots(str(self.repo_path)),
             resolve=setup.people,
+            line_history=setup.line_history,
         )
 
         async def _co_change_task() -> CoChangeWalk:
@@ -530,6 +563,7 @@ class GitIndexer:
         on_warning: Callable[[str], None] | None,
         timings: Any | None,
         progress: Any | None = None,
+        stop: StopSignal | None = None,
     ) -> _IndexSetup:
         """Blocking setup for :meth:`index_repo`, meant for a worker thread.
 
@@ -558,6 +592,9 @@ class GitIndexer:
         # Started next: the per-file pass waits for it, it reads only the
         # object store, and on a long history it is the slowest step here.
         graph_job = self._start_blame_graph(repo, len(indexable_files), timings, progress)
+        lines_job = _start_job(
+            "git-lines", lambda: self._line_history(repo, indexable_files, timings, "git", stop)
+        )
         history_files = _history_tier_files(
             self.repo_path, tracked_files, extra_exclude_patterns=self._exclude_patterns
         )
@@ -607,6 +644,7 @@ class GitIndexer:
             as_of_ts=as_of_ts,
             people=people,
             blame_graph=graph_job.result() if graph_job else BlameGraph(),
+            line_history=lines_job.result(),
         )
 
     def _start_blame_graph(
@@ -618,8 +656,6 @@ class GitIndexer:
         target = BlameGraph.target(repo)
         if target is None:
             return None
-        from concurrent.futures import ThreadPoolExecutor
-
         from repowise.core.pipeline.phase_timing import timed
 
         def _write() -> BlameGraph:
@@ -629,11 +665,38 @@ class GitIndexer:
                     *target, files=files, in_repo=BlameGraph.allowed_in_repo(self.repo_path)
                 )
 
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="git-graph")
-        try:
-            return pool.submit(_write)
-        finally:
-            pool.shutdown(wait=False)
+        return _start_job("git-graph", _write)
+
+    def _line_history(
+        self,
+        repo: Any,
+        files: Iterable[str],
+        timings: Any | None,
+        phase: str,
+        stop: StopSignal | None = None,
+    ) -> LineHistory | None:
+        """The blame of *files* read in one pass, or ``None`` where that does not pay or work."""
+        if not self.tier.includes_blame:
+            return None
+        from repowise.core.pipeline.phase_timing import timed
+
+        with timed(timings, f"{phase}.line_history"):
+            return read_line_history(
+                repo.working_dir,
+                [path for path in files if blamed_size(self.repo_path, path) is not None],
+                ignore_revs=blame_ignore_revs_file(self.repo_path),
+                stop=stop,
+            )
+
+    async def _changed_line_history(
+        self, repo: Any, files: Iterable[str], timings: Any | None
+    ) -> LineHistory | None:
+        """:meth:`_line_history` for an update, which stops it when cancelled."""
+        if not self.tier.includes_blame:
+            return None  # no thread for nothing
+        return await _stoppable(
+            lambda stop: self._line_history(repo, files, timings, "rebuild.git", stop)
+        )
 
     def _full_commit_index(
         self,
@@ -808,19 +871,20 @@ class GitIndexer:
         if owner_task is not None:
             owner_task.add_done_callback(_cleanup_executor)
 
-        inputs = _FilePassInputs(
-            commit_index=commit_index,
-            fallback_files=fallback_files,
-            history_only=history_changed,
-            include_blame=self.tier.includes_blame,
-            as_of_ts=as_of_ts,
-            provenance_classifier=prov_clf,
-            note_agents=fallback_note_agents,
-            trace_index=trace_index,
-            shallow_roots=shallow_roots(str(self.repo_path)),
-            resolve=people,
-        )
         try:
+            inputs = _FilePassInputs(
+                commit_index=commit_index,
+                fallback_files=fallback_files,
+                history_only=history_changed,
+                include_blame=self.tier.includes_blame,
+                as_of_ts=as_of_ts,
+                provenance_classifier=prov_clf,
+                note_agents=fallback_note_agents,
+                trace_index=trace_index,
+                shallow_roots=shallow_roots(str(self.repo_path)),
+                resolve=people,
+                line_history=await self._changed_line_history(repo, changed_file_paths, timings),
+            )
             with timed(timings, "rebuild.git.changed_files"):
                 results_raw = await self._run_per_file_pool(
                     [*changed_file_paths, *sorted(history_changed)],
@@ -1023,6 +1087,7 @@ class GitIndexer:
                 history_only=file_path in inputs.history_only,
                 shallow_roots=inputs.shallow_roots,
                 resolve=inputs.resolve,
+                line_history=inputs.line_history,
             )
         except Exception:
             return {"file_path": file_path}
