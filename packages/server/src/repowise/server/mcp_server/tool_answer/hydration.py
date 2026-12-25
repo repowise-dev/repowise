@@ -228,15 +228,23 @@ def _candidate_paths(hits: list[dict]) -> list[str]:
 _NAMED_RELEVANCE = 1_000_000
 
 
-def _pick_defines(rows: list[Any], qids: set[str], terms: set[str]) -> list[tuple[str, int]]:
-    """The first ``_DEFINES_PER_CANDIDATE`` distinct names of one file, best-ranked first."""
-    # Rust keeps unit tests beside the code, by convention in ``mod tests``. Told by
-    # the stored name: ``rust_test_line_ranges`` needs each file's source.
-    tests = [
+def _inline_test_ranges(rows: list[Any]) -> list[range]:
+    """The lines of a Rust file's unit tests, by convention in ``mod tests``.
+
+    Told by the stored name: ``rust_test_line_ranges`` needs each file's source.
+    """
+    return [
         range(r.start_line or 0, (r.end_line or 0) + 1)
         for r in rows
         if r.kind == "module" and r.name == "tests" and r.file_path.endswith(".rs")
     ]
+
+
+def _rank_defines(
+    rows: list[Any], qids: set[str], terms: set[str]
+) -> list[tuple[int, int, int, str]]:
+    """The names of one file as sorted ``(-relevance, kind rank, start line, name)``."""
+    tests = _inline_test_ranges(rows)
     ranked: list[tuple[int, int, int, str]] = []
     for r in rows:
         kind_rank = _DEFINE_KIND_RANK.get((r.kind or "").lower())
@@ -250,7 +258,12 @@ def _pick_defines(rows: list[Any], qids: set[str], terms: set[str]) -> list[tupl
         entry = {"name": r.name, "signature": r.signature, "docstring": r.docstring}
         relevance = _NAMED_RELEVANCE if named else _symbol_relevance(entry, terms)
         ranked.append((-relevance, kind_rank, start, r.name))
-    ranked.sort()
+    return sorted(ranked)
+
+
+def _pick_defines(rows: list[Any], qids: set[str], terms: set[str]) -> list[tuple[str, int]]:
+    """The first ``_DEFINES_PER_CANDIDATE`` distinct names of one file, best-ranked first."""
+    ranked = _rank_defines(rows, qids, terms)
     # Beside a name that scores like a signature hit, the names that score nothing
     # are filler. One docstring word is too weak for that: it only orders them.
     about = bool(ranked) and -ranked[0][0] >= _RELEVANCE_SIG_WEIGHT
