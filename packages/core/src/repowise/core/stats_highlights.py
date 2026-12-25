@@ -25,7 +25,6 @@ from typing import Any
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.code_origin import path_origin
-from repowise.core.test_paths import is_test_related_path
 
 Row = Mapping[str, Any]
 
@@ -573,7 +572,7 @@ def build_people(git_metadata: Iterable[Row], commits: Iterable[Row] = ()) -> di
 
 
 def production_checker(metrics: Iterable[Row]) -> Callable[[str], bool]:
-    """Whether a path is production code, for the file records.
+    """Whether a path is production code, for the file and function records.
 
     Health's stored ``code_origin`` decides for the files it scored, since it
     read each file's head. Rows written before the column, and files health
@@ -641,16 +640,17 @@ def build_file_records(
     return out
 
 
-def most_imported_file(candidates: Iterable[Row]) -> dict[str, Any] | None:
-    """The highest fan-in file that is real project source.
+def most_imported_file(
+    candidates: Iterable[Row], production: Callable[[str], bool]
+) -> dict[str, Any] | None:
+    """The highest fan-in file that is production code.
 
     ``candidates`` carry ``path``, ``in_degree`` and ``pagerank``, best first.
-    The stored ``is_test`` flag can be stale, so the anchored path rules
-    re-check each one (#1103).
+    Pass them all: a cap applied before this filter can hide the winner.
     """
     for c in candidates:
         path = str(c.get("path") or "")
-        if not path or path.startswith("external:") or is_test_related_path(path):
+        if not path or path.startswith("external:") or not production(path):
             continue
         if _int(c.get("in_degree")) <= 0:
             return None
@@ -660,27 +660,6 @@ def most_imported_file(candidates: Iterable[Row]) -> dict[str, Any] | None:
             "import_count": _int(c.get("in_degree")),
         }
     return None
-
-
-def is_test_checker(metrics: Iterable[Row]) -> Callable[[str], bool]:
-    """Whether a path is test code, for the records that skip it.
-
-    Health's stored ``is_test`` answers for the files it scored. It is NULL on
-    rows written before the column, and absent for unscored files; those fall
-    back to the shared path rules, cached per path.
-    """
-    flags = {m["file_path"]: m.get("is_test") for m in metrics}
-    cache: dict[str, bool] = {}
-
-    def check(path: str) -> bool:
-        flag = flags.get(path)
-        if flag is not None:
-            return bool(flag)
-        if path not in cache:
-            cache[path] = is_test_related_path(path)
-        return cache[path]
-
-    return check
 
 
 def symbol_shape(total: int, async_count: int, documented: int) -> dict[str, Any] | None:
@@ -697,12 +676,13 @@ def symbol_shape(total: int, async_count: int, documented: int) -> dict[str, Any
 
 
 def build_function_records(
-    functions: Iterable[Row], is_test: Callable[[str], bool]
+    functions: Iterable[Row], production: Callable[[str], bool]
 ) -> dict[str, Any]:
     """Longest function, longest name and the most reused name.
 
-    ``functions`` are function and method symbols. Test code is skipped: test
-    names are sentences by convention and would win every time.
+    ``functions`` are function and method symbols. Only production code counts:
+    test names are sentences by convention and would win every time, and a
+    migration or generated file can hold the longest body.
     """
     out: dict[str, Any] = {}
     longest: tuple[int, Row] | None = None
@@ -711,7 +691,9 @@ def build_function_records(
 
     for s in functions:
         name = s.get("name") or ""
-        if not name or s.get("kind") not in _FUNCTION_KINDS or is_test(s.get("file_path") or ""):
+        if not name or s.get("kind") not in _FUNCTION_KINDS:
+            continue
+        if not production(s.get("file_path") or ""):
             continue
         if not name.startswith("__"):
             names[name] += 1
@@ -737,9 +719,9 @@ def build_function_records(
 
 
 def most_patched_function(
-    blame: Iterable[Row], is_test: Callable[[str], bool]
+    blame: Iterable[Row], production: Callable[[str], bool]
 ) -> dict[str, Any] | None:
-    """The non-test function whose current lines the most commits own.
+    """The production function whose current lines the most commits own.
 
     ``mod_count`` is distinct commits across the function's surviving blame, so
     a wholesale rewrite scores low and a function patched in many places high.
@@ -748,7 +730,7 @@ def most_patched_function(
     for row in blame:
         if _int(row.get("mod_count")) <= _int((best or {}).get("mod_count")):
             continue
-        if not row.get("function_name") or is_test(row.get("file_path") or ""):
+        if not row.get("function_name") or not production(row.get("file_path") or ""):
             continue
         best = row
     if best is None:
