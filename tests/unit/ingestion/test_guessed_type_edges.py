@@ -108,9 +108,17 @@ def test_a_rust_type_behind_a_glob_is_a_written_link(tmp_path: Path, files: dict
 
 
 @pytest.mark.parametrize(
-    "use", ["use crate::prelude::Path;", "use crate::prelude::*;", "use std::path::Path;\nuse super::*;"]
+    ("use", "written"),
+    [
+        ("use crate::prelude::Path;", "Path"),
+        ("use crate::prelude::*;", "Path"),
+        ("use std::path::Path;\nuse super::*;", "Path"),
+        ("use super::*;", "std::path::Path"),
+    ],
 )
-def test_a_library_type_passed_on_by_a_module_is_still_a_guess(tmp_path: Path, use: str) -> None:
+def test_a_library_type_passed_on_by_a_module_is_still_a_guess(
+    tmp_path: Path, use: str, written: str
+) -> None:
     graph = _graph(
         tmp_path,
         {
@@ -118,11 +126,32 @@ def test_a_library_type_passed_on_by_a_module_is_still_a_guess(tmp_path: Path, u
             "src/lib.rs": "pub mod path;\npub mod prelude;\npub mod search;\n",
             "src/prelude.rs": "pub use std::path::Path;\n",
             "src/path.rs": "use crate::search::Search;\npub struct Path { s: Search }\n",
-            "src/search.rs": f"{use}\npub struct Search;\npub fn run(p: &Path) {{}}\n",
+            "src/search.rs": f"{use}\npub struct Search;\npub fn run(p: &{written}) {{}}\n",
         },
     )
     assert graph["src/search.rs"]["src/path.rs"]["hint_source"] == INFERRED_NAME_HINT
     assert file_cycles(graph) == []
+
+
+def test_a_module_kept_under_another_file_name_is_a_written_link(tmp_path: Path) -> None:
+    files = {
+        "Cargo.toml": _cargo("app"),
+        "src/lib.rs": '#[path = "sys/config.rs"]\nmod imp;\npub fn f(c: imp::Config) {}\n',
+        "src/sys/config.rs": "pub use elsewhere::Config;\n",
+    }
+    assert "hint_source" not in _graph(tmp_path, files)["src/lib.rs"]["src/sys/config.rs"]
+
+
+def test_modules_that_pass_each_other_on_end_the_search(tmp_path: Path) -> None:
+    files = {
+        "src/lib.rs": "pub mod models;\npub mod a;\npub mod b;\npub mod api;\n",
+        "src/models/mod.rs": "mod user;\n",
+        "src/a.rs": "pub use crate::b::*;\n",
+        "src/b.rs": "pub use crate::a::*;\n",
+        "src/api.rs": "use crate::a::*;\npub struct Api;\npub fn get(u: User) {}\n",
+    }
+    graph = _graph(tmp_path, {**_USER, **files})
+    assert graph["src/api.rs"]["src/models/user.rs"]["hint_source"] == INFERRED_NAME_HINT
 
 
 def test_a_type_the_rust_file_declares_is_its_own(tmp_path: Path) -> None:

@@ -319,7 +319,8 @@ def _rust_writes_link(
     """Whether the file itself says that *ref* leads to *target*.
 
     Read off the ``use`` that binds the first word of the reference, else off
-    the path written inline (``crate::a::B``), else off the globs. Any of them
+    the path written inline (``crate::a::B``), else, for a bare name, off the
+    globs: ``std::path::Path`` comes through none of them. Any of them
     may stop at a module that only passes the type on, so that counts when the
     module's own ``use`` lines lead to *target* and *target* *defines* it.
     """
@@ -338,14 +339,23 @@ def _rust_writes_link(
         return True
     if not defines:
         return False
-    if not bound:
+    if not bound and not ref.qualifier:
         bound = {imp.resolved_file for imp in parsed.imports if "*" in _rust_bound_names(imp)}
     return _rust_reaches(path, bound, target, ctx.parsed_files or {})
 
 
+_RUST_MOD_NAME_RE = re.compile(r"\bmod\s+(?:r#)?(\w+)")
+
+
 def _rust_bound_names(imp: Import) -> list[str]:
-    """The names *imp* binds; ``mod child;``, stored as a wildcard, binds the module's own."""
-    return [imp.module_path] if imp.is_module_declaration else imp.imported_names
+    """The names *imp* binds.
+
+    ``mod child;`` is stored as a wildcard and binds the module's own name, read
+    off the statement: under ``#[path]`` the stored module path is a file's.
+    """
+    if not imp.is_module_declaration:
+        return imp.imported_names
+    return _RUST_MOD_NAME_RE.findall(imp.raw_statement)[:1]
 
 
 def _rust_reaches(
@@ -692,7 +702,11 @@ def _declares_type(graph: nx.DiGraph, path: str, name: str) -> bool:
         node.get("name") == name
         and node.get("kind") in _TYPE_DECLARATION_KINDS
         and not node.get("is_declaration")
-        for node in (graph.nodes[s] for s in graph.successors(path))
+        for node in (
+            graph.nodes[s]
+            for _, s, edge in graph.out_edges(path, data=True)
+            if edge.get("edge_type") in CONTAINMENT_EDGE_TYPES
+        )
     )
 
 
