@@ -443,7 +443,9 @@ async def _rescan_repo_security(repo_path: Path, parsed_files: Any, source_map: 
     from ...pipeline.persist import rescan_repo_security
 
     try:
-        await rescan_repo_security(repo_path, parsed_files, source_map)
+        not_checked = await rescan_repo_security(repo_path, parsed_files, source_map)
+        if not_checked:
+            _log.warning("%s", not_checked)
     except Exception:
         _log.warning("Full security rescan failed for %s", repo_path, exc_info=True)
         return False

@@ -90,6 +90,7 @@ async def index_repo_full(
                     repo.id,
                     replace_full_git_history=require_git_success,
                     scan_commit_health=False,
+                    progress=progress,
                 )
                 or []
             )

@@ -83,7 +83,7 @@ def test_two_java_variables_set_from_each_other_end_the_search() -> None:
     scan_source("A.java", source, [])
 
 
-def test_a_file_the_security_scan_fails_on_keeps_no_findings_and_the_others_theirs(
+def test_a_file_the_security_scan_fails_on_does_not_count_as_scanned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def scan(path: str, *_: object, **__: object) -> list[dict]:
@@ -98,7 +98,7 @@ def test_a_file_the_security_scan_fails_on_keeps_no_findings_and_the_others_thei
     ]
     found, scanned = scan_source_map(files, {"a.py": b"", "b.py": b""})
     assert list(found) == ["b.py"]
-    assert scanned == ["a.py", "b.py"]  # the stored findings of both are replaced
+    assert scanned == ["b.py"]
 
 
 def test_a_file_too_deep_for_the_jsx_scan_has_no_guarded_renders() -> None:
