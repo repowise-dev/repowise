@@ -13,8 +13,7 @@ import re
 import textwrap
 from typing import TYPE_CHECKING
 
-from repowise.core.ingestion.framework_routes import HTTP_METHODS
-
+from ....ingestion.framework_routes import HTTP_METHODS
 from ....pyparse import parse_python
 from ..base import line_at
 from ..calls import code_matches, file_strings
@@ -190,7 +189,7 @@ def _api_route(args: str) -> tuple[str, list[str]] | None:
     endpoint.
     """
     try:
-        call = ast.parse(f"_({args})", mode="eval").body
+        call = parse_python(f"_({args})", mode="eval").body
     except (SyntaxError, ValueError):
         return None
     if not isinstance(call, ast.Call) or any(k.arg is None for k in call.keywords):
