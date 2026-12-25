@@ -115,6 +115,21 @@ def test_a_deferred_boot_lists_what_an_eager_one_lists(tools, workspace, tmp_pat
     assert deferred == eager
 
 
+def test_finding_the_workspace_files_does_not_import_the_code_that_writes_them(tmp_path):
+    code = f"""
+        import sys
+        from pathlib import Path
+        from {_PKG}._enrichment import CrossRepoEnricher
+        CrossRepoEnricher.for_workspace(Path({str(tmp_path)!r}))
+        writers = ("breaking_change", "conformance", "contracts", "system_graph")
+        print([w for w in writers if f"repowise.core.workspace.{{w}}" in sys.modules])
+    """
+    proc = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], capture_output=True, text=True, timeout=180
+    )
+    assert proc.stdout.strip() == "[]", proc.stderr
+
+
 @pytest.mark.parametrize(
     ("transport", "deferred"), [("stdio", True), ("streamable-http", False), ("sse", False)]
 )
