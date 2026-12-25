@@ -128,6 +128,8 @@ class HealthWalkCache:
         return f"{grammar}:{content_hash}:{vocabulary}"
 
     def load(self) -> None:
+        if self._entries:  # an earlier step of this pass read them
+            return
         try:
             payload = load_sealed_pickle(self._path, domain=_CACHE_FILENAME)
             if (

@@ -837,6 +837,11 @@ derives them from merged rows). `update_cmd/` takes the set from
 `change_detector.get_changed_files()` and **upserts** (`upsert_health_metrics`,
 `upsert_health_findings`); full init deletes and inserts (`save_health_*`).
 
+A performance finding can change without its file changing. `performance_scope.py` names
+the unchanged files to walk again: those that reach a call edge that came or went, or a
+function that started or stopped doing I/O. An edited data model, more than 50 edited
+files or a missing old text fall back to every file within reach of the edit.
+
 ---
 
 ## 10. Persistence schema

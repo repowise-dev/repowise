@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -287,15 +288,17 @@ def run_walk_job(job: _WalkJob) -> FileComplexity:
 
 
 def _walk_request(
-    analyzer: Any, pf: Any, vocab: AssertVocabulary
+    analyzer: Any, pf: Any, vocab: AssertVocabulary, source: bytes | None = None
 ) -> FileComplexity | tuple[str | None, _WalkJob]:
     """*pf*'s cached or empty walk, else its cache key and the job to run.
 
-    Records the file's origin on *analyzer* as a side effect.
+    Records the file's origin on *analyzer* as a side effect. *source* is read
+    from disk unless given.
     """
     path = pf.file_info.abs_path
     language = pf.file_info.language
-    source = analyzer.read_source(path)
+    if source is None:
+        source = analyzer.read_source(path)
     if source is None:
         return FileComplexity(functions=[], classes=[])
     origin = analyzer._origins[pf.file_info.path] = analyzer._origin(pf, source)
@@ -357,6 +360,7 @@ class HealthAnalyzer:
         walk_cache: HealthWalkCache | None = None,
         package_roots: set[str] | None = None,
         clone_index_dir: Any | None = None,
+        execution_index: CallGraphIndex | None = None,
     ) -> None:
         self.graph = graph
         self.git_meta_map = git_meta_map or {}
@@ -425,7 +429,8 @@ class HealthAnalyzer:
         self._tested_files = frozenset(tested_files or ())
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
-        self._execution_graph_cache: CallGraphIndex | None = None
+        # A caller that already built the index hands it over.
+        self._execution_graph_cache: CallGraphIndex | None = execution_index
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
             self.graph, self._execution_graph, self._origins, self.parsed_files, self.read_source
@@ -1144,8 +1149,22 @@ class HealthAnalyzer:
             log.debug("function_blame_rollup_failed", error=str(exc))
             return []
 
-    def _walk(self, pf: Any, vocab: AssertVocabulary) -> FileComplexity:
-        request = _walk_request(self, pf, vocab)
+    def sinks_outside_loops(self, pf: Any, source: bytes) -> dict[str | None, Counter[str]]:
+        """The kinds of I/O each function of *pf* runs outside a loop, were *source*
+        its text. Module-level code is under ``None``."""
+        found: dict[str | None, Counter[str]] = {}
+        if not scores_language(pf.file_info.language):
+            return found
+        self._load_walk_cache()
+        for fact in self._walk(pf, AssertVocabulary(), source).perf_fn_facts:
+            if fact.bare_sink_kind is not None:
+                found.setdefault(fact.function, Counter())[fact.bare_sink_kind] += 1
+        return found
+
+    def _walk(
+        self, pf: Any, vocab: AssertVocabulary, source: bytes | None = None
+    ) -> FileComplexity:
+        request = _walk_request(self, pf, vocab, source)
         if isinstance(request, FileComplexity):
             return request
         key, job = request

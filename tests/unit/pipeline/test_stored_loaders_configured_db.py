@@ -16,8 +16,9 @@ import pytest
 from repowise.core.persistence import create_engine, create_session_factory, get_session
 from repowise.core.persistence.crud import save_coverage_files, upsert_repository
 from repowise.core.persistence.database import init_db
-from repowise.core.persistence.models import GitMetadata, HealthFinding
+from repowise.core.persistence.models import GitMetadata, GraphEdge, HealthFinding
 from repowise.core.pipeline.incremental import (
+    load_stored_calls,
     load_stored_coverage_map,
     load_stored_function_mod_p80,
     load_stored_git_meta,
@@ -99,6 +100,28 @@ async def test_performance_callers_are_read_from_a_configured_database(repo):
     assert await load_stored_performance_callers(repo, {"deleted.py"}) == {"caller.py"}
 
 
+async def test_calls_are_read_from_a_configured_database(repo):
+    def edge(target, edge_type="calls", origin="same_file"):
+        return GraphEdge(
+            source_node_id="a.py::run",
+            target_node_id=target,
+            edge_type=edge_type,
+            resolution_origin=origin,
+        )
+
+    await _seed(
+        repo,
+        rows=[
+            edge("a.py::kept"),
+            edge("a.py::run"),
+            edge("b.py::guessed", origin="global_unique"),
+            edge("b.py", edge_type="imports"),
+        ],
+    )
+
+    assert await load_stored_calls(repo) == {("a.py::run", "a.py::kept")}
+
+
 async def test_function_mod_p80_is_read_from_a_configured_database(repo):
     await _seed(repo, function_mod_p80=4)
 
@@ -131,6 +154,7 @@ async def test_no_configured_database_and_no_local_store_creates_nothing(tmp_pat
 
     assert await load_stored_git_meta(tmp_path) is None
     assert await load_stored_performance_callers(tmp_path, {"a.py"}) is None
+    assert await load_stored_calls(tmp_path) is None
     assert await load_stored_function_mod_p80(tmp_path) is None
     assert await load_stored_coverage_map(tmp_path) == {}
     assert not (tmp_path / ".repowise").exists()

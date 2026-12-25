@@ -10,6 +10,7 @@ from typing import Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log
+from .performance_scope import affected_by_moved_symbols
 
 
 def _performance_only_config(config: dict | None, performance_only: set[str]) -> dict | None:
@@ -37,6 +38,14 @@ def _performance_only_config(config: dict | None, performance_only: set[str]) ->
     return out
 
 
+def _texts_at(repo_path: Any, base_ref: str, file_diffs: list) -> dict[str, bytes]:
+    """The edited files as they were at *base_ref*, by their path there."""
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    paths = [fd.old_path or fd.path for fd in file_diffs if fd.status != "added"]
+    return GitRevisionSource(str(repo_path)).read(base_ref, paths)
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -47,6 +56,7 @@ def run_partial_analysis(
     source_map: dict[str, bytes] | None = None,
     stored_git_meta: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
+    stored_calls: set[tuple[str, str]] | None = None,
     repo_function_mod_p80: int | None = None,
     coverage_map: dict[str, dict] | None = None,
     log: LogFn | None = None,
@@ -75,6 +85,10 @@ def run_partial_analysis(
     *stored_performance_callers* is the old-side caller set recovered in one
     store read. It keeps deletion and rename updates authoritative when the
     rebuilt graph can no longer contain the removed execution edge.
+
+    *stored_calls* are the call edges of the stored index. With them and
+    *base_ref*, only the files whose performance findings the edit can move are
+    re-scored (:mod:`.performance_scope`), and without, all within a few calls.
 
     *repo_function_mod_p80* is the repo-wide 80th percentile of per-function
     modification counts, loaded from the persisted ``git_function_blame``
@@ -121,12 +135,36 @@ def run_partial_analysis(
             }
             parsed_paths = {pf.file_info.path for pf in parsed_files}
             execution_index = ExecutionGraphIndex(graph_builder.graph())
-            _performance_changed = execution_index.affected_files(_health_changed) & parsed_paths
-            if stored_performance_callers is not None:
-                historical_callers = stored_performance_callers & parsed_paths
-                _performance_changed |= (
-                    execution_index.affected_files(historical_callers) & parsed_paths
+            _health_analyzer = HealthAnalyzer(
+                graph_builder.graph(),
+                git_meta_map=git_meta_map,
+                parsed_files=parsed_files,
+                community_label_map=file_community_labels(graph_builder),
+                duplication_cache_dir=Path(repo_path) / ".repowise",
+                repo_root=repo_path,
+                coverage_map=coverage_map,
+                execution_index=execution_index,
+            )
+            _affected = None
+            if stored_calls is not None and base_ref:
+                _affected = affected_by_moved_symbols(
+                    execution_index,
+                    stored_calls,
+                    file_diffs,
+                    _texts_at(repo_path, base_ref, file_diffs),
+                    _health_analyzer,
                 )
+            if _affected is not None:
+                _performance_changed = (_health_changed | _affected) & parsed_paths
+            else:
+                _performance_changed = (
+                    execution_index.affected_files(_health_changed) & parsed_paths
+                )
+                if stored_performance_callers is not None:
+                    historical_callers = stored_performance_callers & parsed_paths
+                    _performance_changed |= (
+                        execution_index.affected_files(historical_callers) & parsed_paths
+                    )
             # A loop owner the closure re-scores keeps a cross-function finding
             # only if the pass walks the sink its calls reach, and the closure
             # walks back to an owner without following the owner's other calls.
@@ -140,15 +178,6 @@ def run_partial_analysis(
                 & parsed_paths
             ) - _performance_changed
             _health_scope = _health_changed | _performance_changed | _sink_files
-            _health_analyzer = HealthAnalyzer(
-                graph_builder.graph(),
-                git_meta_map=git_meta_map,
-                parsed_files=parsed_files,
-                community_label_map=file_community_labels(graph_builder),
-                duplication_cache_dir=Path(repo_path) / ".repowise",
-                repo_root=repo_path,
-                coverage_map=coverage_map,
-            )
             if _health_scope:
                 _hcfg = HealthConfig.load(repo_path)
                 _analyzer_config = (

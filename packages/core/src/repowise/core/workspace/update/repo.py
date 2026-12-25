@@ -539,6 +539,7 @@ async def _partial_analysis(
     """
     from ...pipeline.incremental import (
         DocDriftUpdate,
+        load_stored_calls,
         load_stored_coverage_map,
         load_stored_function_mod_p80,
         load_stored_git_meta,
@@ -561,6 +562,7 @@ async def _partial_analysis(
         stored_performance_callers = await load_stored_performance_callers(
             repo_path, performance_changed_paths, log=_log.info
         )
+        stored_calls = await load_stored_calls(repo_path, log=_log.info)
         # Without a coverage_map the changed files would lose their stored coverage.
         stored_coverage_map = await load_stored_coverage_map(repo_path, log=_log.info)
 
@@ -573,6 +575,7 @@ async def _partial_analysis(
         source_map=source_map,
         stored_git_meta=stored_git_meta,
         stored_performance_callers=stored_performance_callers,
+        stored_calls=stored_calls,
         repo_function_mod_p80=stored_function_mod_p80,
         coverage_map=stored_coverage_map,
         log=_log.info,
