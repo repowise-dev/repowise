@@ -435,6 +435,22 @@ async def test_a_class_and_its_method_are_not_both_shown(
     assert [g["name"] for g in hits[0]["_grounding"]] == [first]
 
 
+async def test_a_page_about_a_class_gets_it_beside_a_shown_method(
+    session, repo_id, tmp_path
+) -> None:
+    cls = _row(repo_id, "k", "m.py", "Cache", "class", 5, 9)
+    cls.language = "python"
+    rows = [cls, _py(repo_id, "m", "m.py", "load", 6, 9, "Cache")]
+    ctx = await _seed(session, repo_id, tmp_path, rows, {"m.py": _PY})
+    method = {"name": "load", "start_line": 6, "source_excerpt": "def load(self):"}
+    hits = [
+        {"target_path": "m.py", "page_type": "file_page", "symbols": [method]},
+        {"target_path": "m.py::Cache", "page_type": "symbol_spotlight"},
+    ]
+    await attach_grounding_bodies(session, repo_id, hits, ctx, "what is the cache for")
+    assert [g["name"] for g in hits[1]["_grounding"]] == ["Cache"]
+
+
 async def test_a_spent_budget_stops_the_reads(session, repo_id, tmp_path, monkeypatch) -> None:
     """Hundreds of candidates in one file are not each checked once the room is gone."""
     count = 1000

@@ -243,11 +243,12 @@ def has_small_window(provider) -> bool:
     There a longer prompt can overflow the window, and on a CPU reading it
     takes most of the call. May ask the local server, so call it off the loop.
     """
-    try:
-        return isinstance(provider.context_window(), int)
-    except AttributeError:  # a runtime-registered provider need not have one
+    read = getattr(provider, "context_window", None)
+    if read is None:  # a runtime-registered provider need not have one
         return False
-    except Exception:  # it has one that can't be read: keep the shorter prompt
+    try:
+        return isinstance(read(), int)
+    except Exception:  # a window that can't be read: keep the shorter prompt
         return True
 
 
