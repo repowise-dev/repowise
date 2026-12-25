@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
 
@@ -159,6 +160,37 @@ def test_a_pool_that_takes_no_task_is_left_to_the_fallback(monkeypatch, pools) -
         run_with_deadline(_upper, ["crash unseen", "b", "c"], 2, results, timeout=5.0)
     assert isinstance(results[0], ParseWorkerCrashError)
     assert results[1:] == [PENDING, PENDING]
+
+
+def _run_from_one_worker(items: list[str], timeout: float | None) -> list:
+    results = [PENDING] * len(items)
+    run_with_deadline(_upper, items, 8, results, timeout=timeout, first_workers=1)
+    return results
+
+
+def test_small_work_stays_with_the_workers_it_began_with(pools) -> None:
+    assert _run_from_one_worker(["a", "b", "c"], None) == ["A", "B", "C"]
+    assert [workers for workers, _pool in pools] == [1]
+
+
+def test_files_behind_a_hanging_one_do_not_wait_for_its_deadline(monkeypatch, pools) -> None:
+    monkeypatch.setattr(parse_pool, "_NARROW_FOR_S", 0.1)
+    finished: list[tuple[int, float]] = []
+    started = time.monotonic()
+    results: list = [PENDING] * 4
+    run_with_deadline(
+        _upper,
+        ["hang", "a", "b", "c"],
+        8,
+        results,
+        timeout=2.0,
+        on_done=lambda i, _r: finished.append((i, time.monotonic() - started)),
+        first_workers=1,
+    )
+    assert isinstance(results[0], ParseTimeoutError)
+    assert results[1:] == ["A", "B", "C"]
+    assert [workers for workers, _pool in pools] == [1, 8]
+    assert max(at for i, at in finished if i) < 1.0
 
 
 def test_no_deadline_waits_for_a_slow_task(pools) -> None:

@@ -99,6 +99,18 @@ def test_a_crash_noticed_while_handing_out_work_is_isolated(monkeypatch) -> None
     assert results[1:] == ["A", "B", "C"]
 
 
+@pytest.mark.parametrize(
+    "bad,error", [("crash", ParseWorkerCrashError), ("hang", ParseTimeoutError)]
+)
+def test_the_only_worker_lost_costs_one_file(monkeypatch, bad, error) -> None:
+    """An update of a few files has one worker: losing it to a file loses no other."""
+    monkeypatch.setattr(parse_pool, "_NARROW_FOR_S", 1.0)
+    results = [PENDING] * 4
+    run_with_deadline(_task, ["a", bad, "b", "c"], 8, results, timeout=5.0, first_workers=1)
+    assert isinstance(results[1], error)
+    assert [results[0], *results[2:]] == ["A", "B", "C"]
+
+
 def test_a_pool_that_cannot_start_raises_for_the_fallback(monkeypatch) -> None:
     from concurrent.futures import ProcessPoolExecutor
     from concurrent.futures.process import BrokenProcessPool
