@@ -43,14 +43,13 @@ describe("PathFinderPanel", () => {
         onPathFound={vi.fn()}
         onClear={vi.fn()}
         onClose={vi.fn()}
-        initialFrom={path[0]}
-        initialTo={path[2]}
+        initialFrom={path[0]!}
+        initialTo={path[2]!}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /Find Path/i }));
-    const row = (await screen.findByText(path[2]!)).parentElement;
-    expect(screen.getAllByText("name match")).toHaveLength(1);
-    expect(row?.textContent).toContain("name match");
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows.map((row) => row.textContent!.includes("name match"))).toEqual([false, false, true]);
   });
 
   it("opens the suggestions only while the reader is in the field, and searches once per text", async () => {
@@ -129,5 +128,54 @@ describe("PathFinderPanel", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("names the files whole, and tells two of the same name apart by their folders", async () => {
+    const path = ["app/users/api/index.ts", "app/orders/api/index.ts::total"];
+    render(
+      <PathFinderPanel
+        searchNodes={vi.fn().mockResolvedValue([])}
+        findPath={vi.fn().mockResolvedValue({ path, distance: 1, explanation: "" })}
+        onPathFound={vi.fn()}
+        onClear={vi.fn()}
+        onClose={vi.fn()}
+        initialFrom={path[0]!}
+        initialTo={path[1]!}
+      />,
+    );
+    // The field holds the whole path; what covers it out of focus is not read out.
+    const from = screen.getByRole("textbox", { name: "From file..." }) as HTMLInputElement;
+    expect(from.value).toBe(path[0]);
+    expect(from.className).toContain("not-focus:text-transparent");
+
+    fireEvent.click(screen.getByRole("button", { name: /Find Path/i }));
+    const rows = await screen.findAllByRole("listitem");
+    // Full path for a screen reader; the folder that differs is in the part that never clips.
+    expect(rows[1]!.querySelector(".sr-only")!.textContent).toBe(path[1]);
+    expect(rows.map((row) => row.querySelector(".shrink-\\[0\\.01\\]")!.textContent)).toEqual(["users/api", "orders/api"]);
+    expect(rows[1]!.textContent).toContain("index.ts total");
+  });
+
+  it("shows a host's own names, and clears the result", async () => {
+    render(
+      <PathFinderPanel
+        searchNodes={vi.fn().mockResolvedValue([{ node_id: "svc:1", language: "", symbol_count: 0 }])}
+        findPath={vi.fn().mockResolvedValue({ path: [], distance: -1, explanation: "" })}
+        onPathFound={vi.fn()}
+        onClear={vi.fn()}
+        onClose={vi.fn()}
+        initialFrom="svc:1"
+        initialTo="svc:2"
+        describeOption={() => ({ label: "checkout", detail: "12 routes" })}
+      />,
+    );
+    const from = screen.getByRole("textbox", { name: "From file..." }) as HTMLInputElement;
+    expect(from.className).not.toContain("text-transparent");
+    fireEvent.focus(from);
+    expect(await screen.findByRole("button", { name: /checkout.*12 routes/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Find Path/i }));
+    expect((await screen.findByRole("status")).textContent).toBe("No path found between these nodes.");
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

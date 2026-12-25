@@ -1953,7 +1953,7 @@
       "submit": "查找路径",
       "noPath": "这两个节点之间没有找到路径。",
       "hops": "{count} 跳",
-      "clear": "清除结果",
+      "clear": "清除",
       "close": "关闭",
       "nameMatch": "仅按名称匹配",
       "nameMatchHint": "只按名称匹配，没有导入或作用域可以佐证。"

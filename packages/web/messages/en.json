@@ -2140,7 +2140,7 @@
       "submit": "Find Path",
       "noPath": "No path found between these nodes.",
       "hops": "{count, plural, one {# hop} other {# hops}}",
-      "clear": "Clear results",
+      "clear": "Clear",
       "close": "Close",
       "nameMatch": "name match",
       "nameMatchHint": "Matched by name, with no import or scope to confirm it."

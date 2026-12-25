@@ -285,7 +285,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
               max={5}
               value={egoDepth ?? 0}
               onChange={(e) => onEgoDepthChange(parseInt(e.target.value, 10))}
-              className="flex-1 h-1 accent-[var(--color-accent-graph)] cursor-pointer"
+              className="flex-1 h-1 accent-[var(--color-text-secondary)] cursor-pointer"
               aria-label="Ego graph depth"
             />
             <span className="text-caption text-[var(--color-text-tertiary)]">5</span>
@@ -303,7 +303,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {!isMod && filePageHref && (
           <a
             href={filePageHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-accent-graph)]/10 hover:bg-[var(--color-accent-graph)]/20 border border-[var(--color-accent-graph)]/30 px-2 py-1.5 text-caption font-medium text-[var(--color-accent-graph)] transition-colors col-span-2"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-hover)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-primary)] transition-colors col-span-2"
           >
             <FileText className="w-3 h-3" /> Open file page
           </a>
@@ -311,7 +311,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {isMod && onExpandModule && (
           <button
             onClick={onExpandModule}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-accent-graph)]/10 hover:bg-[var(--color-accent-graph)]/20 border border-[var(--color-accent-graph)]/30 px-2 py-1.5 text-caption font-medium text-[var(--color-accent-graph)] transition-colors col-span-2"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-hover)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-primary)] transition-colors col-span-2"
           >
             <Network className="w-3 h-3" />
             {isModuleExpanded ? "Collapse Module" : "Expand Module"}
@@ -461,7 +461,7 @@ function FileMetadata({
 
       <div className="flex items-center gap-1.5 pt-1 flex-wrap">
         {data.isEntryPoint && (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-accent-graph)]/10 text-[var(--color-accent-graph)] px-1.5 py-0.5 text-caption font-medium">
+          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-bg-selected)] text-[var(--color-text-secondary)] px-1.5 py-0.5 text-caption font-medium">
             <Zap className="w-2.5 h-2.5" /> Entry Point
           </span>
         )}
