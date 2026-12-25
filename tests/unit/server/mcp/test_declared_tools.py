@@ -68,11 +68,11 @@ def test_default_tools_are_the_ones_flagged_default_and_declared():
     assert {p.stem for p in folder.glob("tool_*.py")} == {_TOOL_MODULES[n] for n in DEFAULT_TOOLS}
 
 
-def _surface(tools: str | None, *, defer: bool) -> dict:
+def _surface(tools: str | None, repo: str | None, *, defer: bool) -> dict:
     code = f"""
         import asyncio, json, sys
         from {_PKG} import _server, _tool_loading
-        _server._select_surface(None, {tools!r}, defer={defer})
+        _server._select_surface({repo!r}, {tools!r}, defer={defer})
         listed = asyncio.run(_server.mcp.list_tools())
         print(json.dumps({{
             "tools": [t.model_dump(mode="json") for t in listed],
@@ -89,11 +89,38 @@ def _surface(tools: str | None, *, defer: bool) -> dict:
 
 
 @pytest.mark.parametrize("tools", [None, "core +get_execution_flows", "all"])
-def test_a_deferred_boot_lists_what_an_eager_one_lists(tools):
-    eager, deferred = _surface(tools, defer=False), _surface(tools, defer=True)
+@pytest.mark.parametrize("workspace", [False, True])
+def test_a_deferred_boot_lists_what_an_eager_one_lists(tools, workspace, tmp_path):
+    repo = None
+    if workspace:
+        repo = str(tmp_path)
+        (tmp_path / "a").mkdir()
+        (tmp_path / ".repowise-workspace.yaml").write_text(
+            "version: 1\ndefault_repo: a\nrepos:\n- path: a\n  alias: a\n", encoding="utf-8"
+        )
+    eager, deferred = _surface(tools, repo, defer=False), _surface(tools, repo, defer=True)
+    assert ("list_repos" in [t["name"] for t in eager["tools"]]) is workspace
     assert eager.pop("loaded")
     assert deferred.pop("loaded") == []
     assert deferred == eager
+
+
+@pytest.mark.parametrize(
+    ("transport", "deferred"), [("stdio", True), ("streamable-http", False), ("sse", False)]
+)
+def test_only_stdio_serves_before_the_tools_are_loaded(transport, deferred, monkeypatch):
+    from repowise.server.mcp_server import _server
+
+    seen = []
+
+    def select(repo_path, tools, *, defer):
+        seen.append(defer)
+        raise RuntimeError("far enough")
+
+    monkeypatch.setattr(_server, "_select_surface", select)
+    with pytest.raises(RuntimeError, match="far enough"):
+        _server.run_mcp(transport=transport)
+    assert seen == [deferred]
 
 
 async def test_a_failed_import_gives_every_call_the_same_error(loading, monkeypatch):

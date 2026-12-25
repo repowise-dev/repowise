@@ -23,7 +23,7 @@ _log = logging.getLogger("repowise.mcp")
 _deferred: list[str] = []
 #: Why a tool's code cannot be imported. Kept, because a second attempt can fail
 #: with another message: the modules that did load stay loaded.
-_failed: dict[str, ToolImportError] = {}
+_failed: dict[str, str] = {}
 _loading: asyncio.Future[None] | None = None
 _stopping = threading.Event()
 
@@ -35,7 +35,7 @@ class ToolImportError(Exception):
 def answering(tool: str) -> Callable[..., Any]:
     """The function that answers *tool*, imported on first use.
 
-    Raises :class:`ToolImportError`, the same one on every call.
+    Raises :class:`ToolImportError`, with the same message on every call.
     """
     from repowise.server.mcp_server import _TOOL_MODULES
 
@@ -45,10 +45,10 @@ def answering(tool: str) -> Callable[..., Any]:
         except Exception as exc:
             _log.warning("repowise MCP: cannot import the code for %s", tool, exc_info=True)
             what = getattr(exc, "name", None) or type(exc).__name__
-            _failed[tool] = ToolImportError(
+            _failed[tool] = (
                 f"{tool} cannot load {what}: {exc}; restart the MCP server after the repair"
             )
-    raise _failed[tool]
+    raise ToolImportError(_failed[tool])
 
 
 def defer(tool: str) -> None:
@@ -59,8 +59,7 @@ def defer(tool: str) -> None:
 def _load() -> None:
     while _deferred and not _stopping.is_set():
         with contextlib.suppress(ToolImportError):  # logged, and raised by each call
-            answering(_deferred[0])
-        _deferred.pop(0)
+            answering(_deferred.pop(0))
 
 
 def start() -> None:
