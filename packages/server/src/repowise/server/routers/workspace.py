@@ -758,7 +758,7 @@ def _calls_listed(calls: Counter[str]) -> str:
         call if files == 1 else f"{call} in {files} files"
         for call, files in list(calls.items())[:MISSING_ROUTES_NAMED]
     ]
-    if more := sum(list(calls.values())[MISSING_ROUTES_NAMED:]):
+    if (more := len(calls) - MISSING_ROUTES_NAMED) > 0:
         named.append(f"{more} more")
     return " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
 

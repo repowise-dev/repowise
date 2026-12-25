@@ -1745,6 +1745,13 @@ class TestMissingRouteStep:
             " read at commit 0123456."
         )
 
+    @pytest.mark.asyncio
+    async def test_the_calls_not_named_are_counted_once_each(self) -> None:
+        rows = [_call_with_no_route(f"http::GET::/r{i}", "unknown", "f") for i in range(4)]
+        rows.append({**rows[3], "file_path": "src/other.ts"})
+        (step,) = await self._steps(rows)
+        assert "`GET /r2` and 1 more." in step["impact"]
+
 
 # ---------------------------------------------------------------------------
 # GET /api/workspace/breaking-changes
