@@ -127,6 +127,34 @@ async def test_repo_reasoning_resolution_reaches_synthesis(setup_mcp, monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("window", "related"), [(None, True), (16_384, False)])
+async def test_a_local_model_gets_no_related_bodies(setup_mcp, monkeypatch, window, related):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.server.mcp_server import get_answer
+
+    class _Provider:
+        provider_name = "mock"
+        model_name = "mock-1"
+
+        def context_window(self):
+            return window
+
+        async def generate(self, **kwargs):
+            return SimpleNamespace(content="The go() function drives it (pkg/alpha/one.py).")
+
+    _patch_pipeline(monkeypatch, answer_mod, scores=(2.0, 1.9))
+    monkeypatch.setattr(answer_mod, "_resolve_provider_for_answer", lambda _p: _Provider())
+    seen: dict = {}
+
+    async def _capture(*_args, **kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr(answer_mod, "attach_grounding_bodies", _capture)
+    await get_answer("how does the alpha module go function work")
+    assert seen == {"related": related}
+
+
+@pytest.mark.asyncio
 async def test_hedged_non_dominant_demotes_low_but_keeps_prose(setup_mcp, monkeypatch):
     """(b) A hedged synthesis on non-dominant retrieval still demotes to low,
     but now carries the prose + best_guesses instead of an empty answer."""

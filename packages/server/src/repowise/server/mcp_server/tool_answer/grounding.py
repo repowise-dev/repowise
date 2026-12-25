@@ -12,7 +12,10 @@ synthesis prompt only, in priority order:
    method) gets the body of its definition in another file, matched on name
    and enclosing type;
 3. a file hit the hydrator did not enrich gets the body of its definition
-   whose name answers the question.
+   whose name answers the question;
+4. the other definitions of the shown files, those sharing most words with the
+   question first, until ``_RELATED_CHAR_BUDGET`` is spent. The function that
+   decides an answer is often not the best name match, so several are shown.
 
 Bodies go to ``hit["_grounding"]``. The agent-facing serializers never read
 underscore keys, so the reply's shape and size do not change; the grade reads
@@ -21,6 +24,7 @@ them through ``_retrieval_corpus``, since the answer was written from them.
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -38,6 +42,9 @@ from repowise.server.mcp_server._verify import verify_and_heal
 from repowise.server.mcp_server.tool_answer.config import (
     _GROUNDING_CHAR_BUDGET,
     _GROUNDING_MAX_BODIES,
+    _MATCHED_SYMBOL_SOURCE_LINES,
+    _RELATED_CHAR_BUDGET,
+    _RELATED_MAX_BODIES,
     _SYNTH_FULL_SOURCE_LINES,
 )
 from repowise.server.mcp_server.tool_answer.hydration import (
@@ -56,6 +63,10 @@ _SYMBOL_PAGE_TYPES = frozenset({"flow_page", "symbol_spotlight"})
 _CALLABLE_KINDS = frozenset({"function", "method"})
 # A definition shorter than this is another declaration, not a body.
 _MIN_BODY_LINES = 3
+# Related bodies read in a row that did not fit before the room counts as spent,
+# and failed reads before a file is given up. A large file has hundreds of
+# candidates, and each read checks the live file.
+_MAX_MISFITS = 10
 # Languages whose bodies are delimited by indentation: a one- or two-line def
 # there is a whole function, never a declaration of one defined elsewhere.
 _INDENT_LANGUAGES = frozenset({"python"})
@@ -167,6 +178,24 @@ def _best_in_file(rows: list, terms: set[str]) -> Any | None:
     return min(scored, key=lambda t: t[:2])[2] if scored else None
 
 
+def _related(rows: list, terms: set[str]) -> list:
+    """The definitions of the shown files that share a word with the question, best first.
+
+    *rows* come in hit order, which breaks ties.
+    """
+    scored = []
+    for r in rows:
+        # A longer class or table would spend the room its methods need.
+        if r.kind not in _CALLABLE_KINDS and _span(r) > _MATCHED_SYMBOL_SOURCE_LINES:
+            continue
+        if _row_declares(r):
+            continue
+        entry = {"name": r.name, "signature": r.signature, "docstring": r.docstring}
+        if score := _symbol_relevance(entry, terms):
+            scored.append((score, r))
+    return [r for _, r in sorted(scored, key=lambda t: -t[0])]
+
+
 async def _rows(
     session, repo_id: str, names: set[str], paths: set[str], page_names: set[str] = frozenset()
 ) -> list:
@@ -243,15 +272,24 @@ class _Defs:
         return self.definition(row.name, row.file_path, row.parent_name)
 
 
-async def _candidates(session, repo_id: str, hits: list[dict], question: str) -> list[tuple]:
-    """``(hit, row, reason)`` in priority order, in at most four queries."""
+async def _candidates(
+    session, repo_id: str, hits: list[dict], question: str
+) -> tuple[list[tuple], list[tuple]]:
+    """``(hit, row, reason)`` behind the pages, then those related to the question.
+
+    Each list in priority order; at most four queries for both.
+    """
     pages = [(h, t) for h in hits if (t := _symbol_target(h))]
     declared, bare = _declared(hits), _bare(hits)
+    files: dict[str, dict] = {}
+    for h in hits:
+        if h.get("page_type") in FILE_ROW_TYPES and h.get("target_path"):
+            files.setdefault(h["target_path"], h)
     rows = await _rows(
         session,
         repo_id,
         {s["name"] for _, s in declared},
-        {h["target_path"] for h in bare},
+        set(files),
         {t[1] for _, t in pages},
     )
     defs, by_file = _Defs(_by(rows, "name")), _by(rows, "file_path")
@@ -269,50 +307,113 @@ async def _candidates(session, repo_id: str, hits: list[dict], question: str) ->
     ]
     out += [(h, defs.complete(r), "file") for h, r in best]
     found = [c for c in out if c[1] is not None]
+    in_files = [
+        r
+        for path in files
+        for r in sorted(by_file.get(path) or [], key=lambda r: r.start_line or 0)
+    ]
+    related = [(files[r.file_path], r, "related") for r in _related(in_files, terms)]
     # Test, generated and vendored code the question does not ask about is
     # not the implementation it asks about (a mock shares the real names).
     demoted = demoted_origins(question)
-    origins = await file_origins(session, repo_id, {r.file_path for _, r, _ in found})
-    return [c for c in found if not is_demoted_path(c[1].file_path, demoted, origins)]
+    origins = await file_origins(session, repo_id, {r.file_path for _, r, _ in found + related})
+
+    def implements(candidate: tuple) -> bool:
+        return not is_demoted_path(candidate[1].file_path, demoted, origins)
+
+    return list(filter(implements, found)), list(filter(implements, related))
 
 
 async def attach_grounding_bodies(
-    session, repo_id: str, hits: list[dict], ctx: Any, question: str
+    session, repo_id: str, hits: list[dict], ctx: Any, question: str, *, related: bool = True
 ) -> None:
-    """Mutate *hits*: add up to ``_GROUNDING_MAX_BODIES`` implementation bodies.
+    """Mutate *hits*: add the implementation bodies behind them.
 
-    Bounded at ``_SYNTH_FULL_SOURCE_LINES`` lines each (the depth matched
-    bodies are read at) and ``_GROUNDING_CHAR_BUDGET``
-    chars in all, read live behind the bounds gate ``get_symbol`` uses. A body
-    the prompt already shows is not repeated.
+    Up to ``_GROUNDING_MAX_BODIES`` bodies in ``_GROUNDING_CHAR_BUDGET`` chars
+    for the pages, then related ones in ``_RELATED_CHAR_BUDGET`` chars. Each is
+    cut at ``_SYNTH_FULL_SOURCE_LINES`` lines (the depth matched bodies are read
+    at) and read live behind the bounds gate ``get_symbol`` uses. A body
+    the prompt already shows is not repeated. ``related=False`` leaves the second
+    group out, for a model with little room.
     """
-    candidates = await _candidates(session, repo_id, hits, question)
+    found, others = await _candidates(session, repo_id, hits, question)
     shown, reader = _shown(hits), _Reader(ctx)
-    spent = attached = 0
+    await _attach(found, shown, reader, _GROUNDING_CHAR_BUDGET, _GROUNDING_MAX_BODIES)
+    if related:
+        await _attach(
+            others, shown, reader, _RELATED_CHAR_BUDGET, _RELATED_MAX_BODIES, _MAX_MISFITS
+        )
+
+
+async def _attach(
+    candidates: list[tuple],
+    shown: _Spans,
+    reader: _Reader,
+    chars: int,
+    max_bodies: int,
+    max_misfits: int | None = None,
+) -> None:
+    """Attach the candidates that fit *chars*, in order, and note them in *shown*."""
+    failed: Counter[str] = Counter()
+    attached = misfits = 0
     for hit, row, reason in candidates:
-        if attached >= _GROUNDING_MAX_BODIES:
+        if attached == max_bodies or misfits == max_misfits:
             break
-        if (row.file_path, row.start_line) in shown:
+        if failed[row.file_path] == max_misfits:
+            continue
+        first, last = row.start_line or 0, row.end_line or 0
+        if shown.carries(row.file_path, first, last):
+            continue
+        # A class around a shown method would show the method twice.
+        if row.kind not in _CALLABLE_KINDS and shown.within(row.file_path, first, last):
+            continue
+        # A body has at least a character a line: no read for one that cannot fit.
+        if min(_span(row), _SYNTH_FULL_SOURCE_LINES) > chars:
             continue
         body = await reader.body(row)
-        if body is None or (row.file_path, body["start_line"]) in shown:
+        if body is None:
+            failed[row.file_path] += 1
             continue
-        if spent + len(body["source"]) > _GROUNDING_CHAR_BUDGET:
+        if len(body["source"]) > chars:
+            misfits += 1
+            continue
+        last = body["start_line"] + body["source"].count("\n")
+        if shown.carries(row.file_path, body["start_line"], last):
             continue
         hit.setdefault("_grounding", []).append({**body, "for": reason})
-        shown.add((row.file_path, row.start_line))
-        spent += len(body["source"])
+        shown.add(row.file_path, body["start_line"], last)
+        chars -= len(body["source"])
         attached += 1
+        misfits = 0
 
 
-def _shown(hits: list[dict]) -> set[tuple[str, int]]:
-    """``(file, start_line)`` of every symbol body the prompt already carries."""
-    return {
-        (hit_file_path(h) or "", s.get("start_line") or 0)
-        for h in hits
-        for s in h.get("symbols") or []
-        if s.get("source_excerpt")
-    }
+class _Spans:
+    """The line ranges of each file the prompt carries."""
+
+    def __init__(self) -> None:
+        self.by_path: dict[str, list[tuple[int, int]]] = {}
+
+    def add(self, path: str, first: int, last: int) -> None:
+        self.by_path.setdefault(path, []).append((first, last))
+
+    def carries(self, path: str, first: int, last: int) -> bool:
+        """Whether a shown range starts on *first*, cut or not, or holds first..last."""
+        return any(a == first or (a <= first and last <= b) for a, b in self.by_path.get(path, ()))
+
+    def within(self, path: str, first: int, last: int) -> bool:
+        """Whether a shown range lies inside first..last."""
+        return any(first <= a and b <= last for a, b in self.by_path.get(path, ()))
+
+
+def _shown(hits: list[dict]) -> _Spans:
+    """The symbol bodies the prompt already carries."""
+    spans = _Spans()
+    for h in hits:
+        for s in h.get("symbols") or []:
+            if source := s.get("source_excerpt"):
+                start = s.get("start_line") or 0
+                spans.add(hit_file_path(h) or "", start, start + source.count("\n"))
+    return spans
 
 
 class _Reader:

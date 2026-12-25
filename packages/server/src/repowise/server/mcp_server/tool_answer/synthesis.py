@@ -237,6 +237,18 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     return None
 
 
+def has_small_window(provider) -> bool:
+    """Whether *provider* names a context window, which only a local model does.
+
+    There a longer prompt can overflow the window, and on a CPU reading it
+    takes most of the call. May ask the local server, so call it off the loop.
+    """
+    try:
+        return isinstance(provider.context_window(), int)
+    except Exception:  # a runtime-registered provider need not have one
+        return False
+
+
 def _usable_seconds(value: object) -> float | None:
     """``value`` as a usable budget in seconds, clamped, or None if unusable.
 

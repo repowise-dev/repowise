@@ -294,7 +294,9 @@ def _is_value_question(question: str) -> bool:
     return bool(_VALUE_QUESTION_RE.search(question or ""))
 
 
-def _retrieval_corpus(hits: list[dict], *, include_paths: bool = False) -> str:
+def _retrieval_corpus(
+    hits: list[dict], *, include_paths: bool = False, related: bool = True
+) -> str:
     """All text the LLM was shown for *hits*, joined for a grounding check.
 
     Titles, summaries, snippets, and every hydrated symbol field (name,
@@ -302,6 +304,7 @@ def _retrieval_corpus(hits: list[dict], *, include_paths: bool = False) -> str:
     and anchored-symbol names — useful when grounding identifier-shaped terms
     (which often live in a path) but deliberately OFF for the number check,
     where a digit inside a path would falsely ground an asserted value.
+    ``related=False`` leaves out the bodies shown for sharing words with the question.
     """
     parts: list[str] = []
     for h in hits or []:
@@ -319,6 +322,8 @@ def _retrieval_corpus(hits: list[dict], *, include_paths: bool = False) -> str:
                     parts.append(str(v))
         # Implementation bodies the prompt showed beside the page (grounding.py).
         for g in h.get("_grounding") or []:
+            if not related and g.get("for") == "related":
+                continue
             parts.append(f"{g.get('name', '')}\n{g.get('source', '')}")
             if include_paths and g.get("path"):
                 parts.append(str(g["path"]))
@@ -718,8 +723,14 @@ def uncovered_terms(question: str, hits: list[dict]) -> list[str]:
 
 
 def hit_stems(hits: list[dict]) -> list[set[str]]:
-    """Each hit's served text as stems, the population coverage weighs words over."""
-    return [_text_stems(_retrieval_corpus([h], include_paths=True)) for h in hits]
+    """Each hit's served text as stems, the population coverage weighs words over.
+
+    Related bodies are left out: they were picked for sharing the question's
+    words, so counting them would make any hit look on topic.
+    """
+    return [
+        _text_stems(_retrieval_corpus([h], include_paths=True, related=False)) for h in hits
+    ]
 
 
 def body_leaves_out(question: str, body: dict, served: list[set[str]]) -> list[str]:
