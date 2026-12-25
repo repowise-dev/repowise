@@ -43,7 +43,7 @@ DOC_COMMENT_HINT = "doc_comment"
 #: ``mod child;``). The declaration places the child in the module tree; it uses
 #: nothing from it, so the child importing its parent is not a cycle. Any real
 #: import or type use between the same two files withdraws the hint
-#: (:func:`withdraw_declaration_hint`).
+#: (:func:`withdraw_weak_hint`).
 MODULE_DECLARATION_HINT = "module_declaration"
 
 #: Hint stamped on a Java, Kotlin or C# ``type_use`` edge whose every type name
@@ -51,6 +51,12 @@ MODULE_DECLARATION_HINT = "module_declaration"
 #: ``expect``/``actual`` pair). The language binds those names to the file's own
 #: declaration, so the edge depends on nothing in its target.
 OWN_TYPE_NAME_HINT = "own_type_name"
+
+#: Hint stamped on a ``type_use`` edge whose target was found by the type's name
+#: alone: nothing in the source file says the name comes from there. It may keep
+#: a target reachable, but a library's ``Path`` must not tie a file to
+#: ``path.rs`` in a loop. A reference the file does spell out withdraws it.
+INFERRED_NAME_HINT = "inferred_name"
 
 #: Languages whose import statement names a *compilation unit* that is exactly a
 #: directory, so a fan-out landing in the importer's own directory landed on its
@@ -94,6 +100,7 @@ COHESION_HINTS: frozenset[str] = frozenset(
         # but the same split applies (reachability yes, cycle no)
         MODULE_DECLARATION_HINT,  # Rust parent module declaring its child
         OWN_TYPE_NAME_HINT,  # JVM / C# name the source file declares itself
+        INFERRED_NAME_HINT,  # Rust, C/C++, TS: the target only shares the name
     }
 )
 
@@ -127,9 +134,13 @@ def records_no_use(data: Any, source: str, target: str) -> bool:
     return hint == SAME_PACKAGE_HINT and source.endswith(".go") and target.endswith(".go")
 
 
-def withdraw_declaration_hint(data: dict[str, Any]) -> None:
-    """Drop the module-declaration hint once a real reference shares the edge."""
-    if data.get("hint_source") == MODULE_DECLARATION_HINT:
+#: Hints that hold only until a real reference shares the edge.
+_WEAK_HINTS: frozenset[str] = frozenset({MODULE_DECLARATION_HINT, INFERRED_NAME_HINT})
+
+
+def withdraw_weak_hint(data: dict[str, Any]) -> None:
+    """Drop a declaration or guess hint once a real reference shares the edge."""
+    if data.get("hint_source") in _WEAK_HINTS:
         del data["hint_source"]
 
 
@@ -143,18 +154,15 @@ def cannot_close_cycle(data: Any) -> bool:
 
     Applied by :func:`~repowise.core.ingestion.cycles.closes_cycle`, which owns
     the edge types. True for cohesion edges, type-only imports, deferred
-    (function-local) imports, guarded imports (a ``try`` body with an ``except
-    ImportError`` fallback, so the module survives the import failing), and
-    ``dynamic_uses`` hints, which match a type by short name rather than resolve
-    a dependency (#2886). The edges stay in the graph for reachability and
-    centrality.
+    (function-local) imports and guarded imports (a ``try`` body with an
+    ``except ImportError`` fallback, so the module survives the import failing).
+    The edges stay in the graph for reachability and centrality.
     """
     return (
         is_cohesion_edge(data)
         or bool(data.get("type_only"))
         or bool(data.get("deferred"))
         or bool(data.get("guarded"))
-        or data.get("edge_type") == "dynamic_uses"
     )
 
 

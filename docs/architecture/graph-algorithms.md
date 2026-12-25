@@ -513,6 +513,13 @@ Result: Three SCCs: {A,B,C}, {D}, {E}. Only {A,B,C} has size > 1, meaning it's a
 - **SCC of size 1**: Normal. A file that doesn't import itself. Not a cycle.
 - **SCC of size > 1**: Static import cycle. These files form a cycle and can't be separated.
 
+Only a link the source writes out can close a cycle: an import, a type a file names, or a member read (`CYCLE_EDGE_TYPES`). These stay in the graph for reachability and cannot close one (`ingestion/cohesion.py`):
+
+- Type-only imports, imports inside a function body and imports guarded by `except ImportError`.
+- Links that only say two files are one unit, such as Go package siblings or a C++ header and its source.
+- Links found by a type's name alone. Rust `use std::path::Path` does not tie a file to the repository's `path.rs`, and two C++ files that share no include are not tied by a type name. A Rust path into the repository (`crate::haystack::Haystack`) or a `use` that names one still counts.
+- Links a framework makes (a route, an event listener, dependency injection) and files loaded while running.
+
 ### How Repowise uses SCCs
 
 1. **Dedicated wiki pages**: Each SCC with size > 1 gets its own `scc_page` in the wiki, documenting which files are in the cycle, what they import from each other, and why it's worth addressing.
