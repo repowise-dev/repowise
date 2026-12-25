@@ -151,7 +151,7 @@ def _route_node(graph: Any, route: Route) -> str | None:
 def _wrangler_jobs(config: str, graph: Any, read: LineReader, *, toml: bool) -> Iterator[Entry]:
     lines = read(config)
     text = "\n".join(lines)
-    data = parse_toml_or_none(text) if toml else load_json_config(text)
+    data = parse_toml_or_none(text, config) if toml else load_json_config(text)
     settings = _wrangler_settings(data)
     if settings is None:
         return
