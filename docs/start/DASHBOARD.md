@@ -390,6 +390,7 @@ These appear only when repowise is running over a multi-repo workspace. See
 - `/workspace/co-changes`: files in different repos that keep changing in the
   same window.
 - `/workspace/report`: the last seven days on one page, to copy or save as a PDF.
+- `/workspace/setup`: the setup steps of each repo.
 
 ## Keyboard
 

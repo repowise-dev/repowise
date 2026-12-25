@@ -78,11 +78,11 @@ A workspace is a directory containing multiple git repositories, tied together b
 | HTTP, gRPC, socket and topic contracts | Between the services of the repo | Between services, within and across repos |
 | Database table contracts | No | Yes |
 | Package dependencies | The third-party packages it declares | Also which repo uses a package of another |
-| [What runs](#what-runs) | The **Services** view of the Knowledge Graph page | The [System Map](#live-system-map) |
+| [What runs](#what-runs) | The **Services** view of the Knowledge Graph page, when the deploy files start connected services | The [System Map](#live-system-map) |
 | Rules between services (`repowise workspace check`) | No | Yes |
 | MCP | One server for the repo. `get_context` names the callers of a route, and `get_change_risk` those that lose their route in a change | One server for all repos, with callers and tests in the other repos |
 
-In a single repo, contracts are on by default and set by [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block). When the deploy files start connected services, the Knowledge Graph page opens on them.
+In a single repo, contracts are on by default and set by [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block).
 
 ---
 
@@ -326,10 +326,13 @@ The **Overview** is the page to come back to:
 
 The **Workspace report** holds seven days of changes, the next steps with the main owner of the file, health against a week ago, and what could not be read. Copy it as a message or save it as a PDF. For the full evidence, run [`repowise report estate`](../reference/CLI_REFERENCE.md#repowise-report-estate-path).
 
-**A model writes two texts**: what the workspace is, and the work that spanned repositories. Opening either page asks the primary repo's model for the text that is missing, in one call. The text is kept in `.repowise-workspace/briefings.json` and written again when the repositories, their links or the changes in the window move.
+**A model writes two texts**: what the workspace is, and the work that spanned repositories. Opening either page asks the primary repo's model for the text that is missing, in one call. The text is kept in `.repowise-workspace/briefings.json` and reused. The first is written again when the repositories or their links change, the second also when the changes in the window do.
 
-- **What the model is sent:** the names of the repositories, the first two sentences of each one's overview page, the links between them, and the titles and one-line summaries of their changes. No source code. With a local model, nothing leaves your machine.
-- **Without the text**, the Overview says which repository calls or uses which, and lists the changes of each repository. Nothing is sent when no model is configured, with `REPOWISE_OFFLINE` set, with `changes.summaries: false` in the primary repo, or when no links between repositories were found.
+- **What the model is sent** for them: the names of the repositories, the first two sentences of each one's overview page, the links between them, and the titles and one-line summaries of their changes. No source code.
+- **Without the text**, the Overview says which repository calls or uses which, and shows how many changes each repository has, with the newest one. No text is asked for when the primary repo has no model configured, with `REPOWISE_OFFLINE` set, with `changes.summaries: false` in the primary repo, or when no links between repositories were found.
+- **Each repo's change summaries are separate.** They read excerpts of diffs and follow that repo's own [`changes.summaries`](../reference/CONFIG.md). When none were written yet, listing a repo's changes on these pages can start them.
+
+With a local model, all of this stays on your machine.
 
 ### Live System Map
 
