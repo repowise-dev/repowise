@@ -103,6 +103,7 @@ LIGHT = {
     "bg-surface": "#FFFFFF",
     "bg-elevated": "#F7F4F1",
     "bg-inset": "#F0EBE6",
+    "bg-overlay": "#FFFFFF", "bg-inset-on-overlay": "#F6F5F7",
     "bg-canvas": "#F0EBE6",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#241B2C",
     "text-secondary": "#5E5360",
@@ -163,6 +164,7 @@ DARK = {
     "bg-surface": "#141416",
     "bg-elevated": "#191A1C",
     "bg-inset": "#0A0A0B",
+    "bg-overlay": "#1F1F23", "bg-inset-on-overlay": "#141417",
     "bg-canvas": "#0A0A0B",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#EEEAF4",
     "text-secondary": "#A79DB3",
@@ -250,6 +252,10 @@ CHECKS = [
     ("text-primary", "field-bg", 7.0, "Field value"),
     ("text-secondary", "field-bg", 4.5, "Disabled field value"),
     ("text-tertiary", "field-bg", 3.0, "Field placeholder"),
+    # Inside a floating panel a field shows the panel, and wells have their own ground.
+    ("text-tertiary", "bg-overlay", 4.5, "Field placeholder in a panel"),
+    ("text-secondary", "bg-inset-on-overlay", 4.5, "Secondary text on a panel's well"),
+    ("text-tertiary", "bg-inset-on-overlay", 4.5, "Tertiary text on a panel's well"),
     # Soft-ink copy-prompt button: its label at the hovered (strongest) fill.
     ("text-primary", "action-soft-page", 4.5, "Soft action label on page"),
     ("text-primary", "action-soft-card", 4.5, "Soft action label on card"),
