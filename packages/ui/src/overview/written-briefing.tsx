@@ -28,7 +28,6 @@ import {
   MeasuredBriefing,
   MeasuredFacts,
   useBriefingView,
-  useRefLabel,
   type BriefingView,
 } from "./change-briefing";
 import { componentName, shapeText } from "./change-briefing-model";
@@ -73,15 +72,10 @@ export function ChangeBriefing({ sheet, offer, ...view }: ChangeBriefingProps) {
  * text, so a link in it is not ours.
  */
 const renderLink: MarkdownLinkRenderer = (href, children) => {
-  const id = citedId(href);
-  if (id) return <ChangeRef id={id} />;
-  return isCitationText(children) ? <LinkedCitation text={children} /> : <>{children}</>;
+  // A citation the model wrote as its own link (`[pr-12](https://…)`) is still a citation.
+  const id = citedId(href) ?? (isCitationText(children) ? children : null);
+  return id ? <ChangeRef id={id} /> : <>{children}</>;
 };
-
-/** A citation the model wrote as its own link (`[pr-12](https://…)`); words that only look like one (`pre-commit`) stay. */
-function LinkedCitation({ text }: { text: string }) {
-  return useRefLabel()(text) ? <ChangeRef id={text} /> : <>{text}</>;
-}
 
 function Written({ prose, sheet }: { prose: string; sheet: BriefingSheetState }) {
   const { text } = useBriefingView();

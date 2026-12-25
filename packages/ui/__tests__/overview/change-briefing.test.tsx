@@ -285,6 +285,12 @@ describe("links in the prose", () => {
     expect(screen.getByText("#7").closest("a")).toBeNull();
   });
 
+  it("keeps the sentence whole when neither the server nor the host names a change", () => {
+    show(briefing({ prose_status: "ready", prose: "## The short version\nThe work in [pr-8, commit-3f2a91c0d4] is large.", refs: {} }));
+    expect(screen.getByText(/^The work in/).textContent).toBe("The work in PR 8, 3f2a91c is large.");
+    expect(screen.queryByRole("link", { name: /PR 8/ })).toBeNull();
+  });
+
   it("keep their words unless they cite a known change", () => {
     show(
       briefing({

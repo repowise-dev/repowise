@@ -187,6 +187,15 @@ export interface TopChange {
   lines: number;
 }
 
+/** A change id in words that claim no forge: `pr-12` is "PR 12", a commit or merge its short sha. */
+export function neutralRef(id: string): string {
+  const at = id.indexOf("-");
+  const [kind, value] = [id.slice(0, at), id.slice(at + 1)];
+  if (kind === "commit" || kind === "merge") return value.slice(0, 7);
+  if (kind === "pr" || kind === "cl") return `${kind.toUpperCase()} ${value.split("-")[0]}`;
+  return kind === "change" ? value.slice(0, 9) : id;
+}
+
 /** The largest of the changes the components list, once each, by the production lines in the component they changed most. */
 export function topChanges(b: Briefing, limit: number): TopChange[] {
   const largest = new Map<string, TopChange>();

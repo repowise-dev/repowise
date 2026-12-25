@@ -23,6 +23,7 @@ import {
   certaintyOf,
   changeTitle,
   componentName,
+  neutralRef,
   qualifiedName,
   refFor,
   shapeText,
@@ -49,7 +50,7 @@ export interface BriefingLinks {
   /** A component on the map, and the map itself, where the host has one. */
   component?: ((component: string) => string) | undefined;
   map?: string | undefined;
-  /** What to call a change the server stored no ref for; without it the ref is left out. */
+  /** What this host's forge calls a change the server stored no ref for. */
   refLabel?: ((id: string) => string | null) | undefined;
 }
 
@@ -309,7 +310,7 @@ function ToChange({
   );
 }
 
-export function useRefLabel() {
+function useRefLabel() {
   const { briefing, links } = useBriefingView();
   return (id: string, stored?: string | null) => stored ?? refFor(briefing, id) ?? links.refLabel?.(id) ?? null;
 }
@@ -318,13 +319,12 @@ const REF = "font-mono text-[0.78em] text-[var(--color-text-tertiary)]";
 
 /**
  * One change by its forge ref. One the server stored no ref for is the host's
- * name for it, unlinked, or left out: a link would read as verified.
+ * name for it, else "PR 12", unlinked: a link would read as verified.
  */
 export function ChangeRef({ id, stored }: { id: string; stored?: string | null | undefined }) {
   const { briefing } = useBriefingView();
   const label = useRefLabel()(id, stored);
-  if (!label) return null;
-  if (!stored && !refFor(briefing, id)) return <span className={REF}>{label}</span>;
+  if (!stored && !refFor(briefing, id)) return <span className={REF}>{label ?? neutralRef(id)}</span>;
   return (
     <ToChange id={id} className={cn(REF, "hover:text-[var(--color-text-primary)]")}>
       {label}
