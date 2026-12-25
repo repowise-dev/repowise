@@ -333,13 +333,18 @@ def _direct_verb_path(line: str, p: str, stack: list[_Scope]) -> str:
     if p.startswith("/"):
         return f"{prefixes}{p}"
 
-    res = next((s for s in reversed(stack) if s.resource), None)
-    if res is None:
+    at = next((i for i in range(len(stack) - 1, -1, -1) if stack[i].resource), None)
+    if at is None:
         return f"{_current_base(stack)}/{p}"
 
+    res = stack[at]
     in_coll = any(s.kind == "collection" for s in stack) or "on: :collection" in line
     id_part = "" if in_coll or res.singular else "/:id"
-    return f"{prefixes}/{res.resource}{id_part}/{p}"
+    # Everything above the resource, parent resources and their ids included:
+    # a member route of `comments` nested in `posts` is /posts/:id/comments/:id/x.
+    outer = _current_base(stack[:at])
+    inner = "".join(s.prefix for s in stack[at + 1 :] if s.prefix)
+    return f"{outer}/{res.resource}{id_part}{inner}/{p}"
 
 
 def _handle_direct_verb(
