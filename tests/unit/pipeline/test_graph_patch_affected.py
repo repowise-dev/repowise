@@ -125,6 +125,13 @@ _STAR_TS = {
     "src/noise.ts": "export function noise() { return 0; }\n",
 }
 
+_TWO_GLOBS_RS = {
+    "src/lib.rs": "pub mod a;\npub mod b;\npub mod user;\npub use a::*;\npub use b::*;\n",
+    "src/a.rs": "pub struct First;\n",
+    "src/b.rs": "pub struct Second;\n",
+    "src/user.rs": "use crate::Late;\npub fn go(x: Late) {}\n",
+}
+
 _STAR_PY = {
     "pkg/__init__.py": "from .old import *\n",
     "pkg/old.py": "from .third import *\n",
@@ -217,6 +224,12 @@ _CASES = [
         {"pkg/h.py": "def default():\n    return 1\n", "app/glob.py": "def run():\n    return default()\n", "app/x.py": "def x():\n    return 0\n"},
         _edit(pkg__more_DOT_py="def default():\n    return 2\n"),
         id="py-add-competing-default-function",
+    ),
+    # Of two globbed modules, the second now declares the name an import uses.
+    pytest.param(
+        _TWO_GLOBS_RS,
+        _edit(src__b_DOT_rs="pub struct Second;\npub struct Late;\n"),
+        id="rs-glob-gains-the-name",
     ),
 ]
 
