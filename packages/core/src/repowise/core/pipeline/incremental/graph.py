@@ -1105,7 +1105,7 @@ async def _index_changed_git_files(
     git_meta_map = {meta["file_path"]: meta for meta in updated_meta}
     with timed(timings, "rebuild.git.ranks"):
         await rank_fresh_git_rows(
-            git_indexer.repo_path, git_meta_map, idle_decay_sink or {}, file_diffs
+            git_indexer.repo_path, git_meta_map, idle_decay_sink or {}, file_diffs, log=log
         )
     label_co_change_structure(graph_builder, git_meta_map)
     if idle_decay_sink:

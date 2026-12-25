@@ -652,9 +652,9 @@ def test_a_changed_hotspot_without_a_test_keeps_its_finding(tmp_path: Path, monk
             return _rows(
                 conn,
                 "SELECT m.score, f.biomarker_type, f.severity FROM health_file_metrics m "
-                "JOIN health_findings f ON f.file_path = m.file_path "
-                "WHERE m.file_path = 'src/app/core.py' "
-                "AND f.biomarker_type != 'ungoverned_hotspot'",  # not of the health pass
+                "LEFT JOIN health_findings f ON f.file_path = m.file_path "
+                "AND f.biomarker_type != 'ungoverned_hotspot' "  # not of the health pass
+                "WHERE m.file_path = 'src/app/core.py'",
             )
 
     for turn in range(4):

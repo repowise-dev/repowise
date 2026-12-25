@@ -110,31 +110,65 @@ async def _read_git(
         await engine.dispose()
 
 
+def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]:
+    """Paths this range deleted or renamed away that are gone from disk and git.
+
+    Keyed like ``git_metadata``: relative to the git root, which is not the
+    indexed directory when the index covers a subdirectory.
+    """
+    from repowise.core.pipeline.persist import _FileLiveness
+
+    removed = {
+        path
+        for fd in file_diffs or []
+        for path in (
+            fd.path if fd.status == "deleted" else None,
+            getattr(fd, "old_path", None) if fd.status == "renamed" else None,
+        )
+        if path
+    }
+    if not repo_path or not removed:
+        return set()
+    liveness = _FileLiveness(repo_path, git_root_keyed=True)
+    top = liveness._git_toplevel()
+    try:
+        prefix = Path(repo_path).resolve().relative_to(top).as_posix() if top else ""
+    except ValueError:
+        return set()
+    candidates = {f"{prefix}/{path}" if prefix else path for path in removed}
+    return {path for path in candidates if not liveness.is_live(path)}
+
+
 async def rank_fresh_git_rows(
     repo_path: Any,
     fresh: Mapping[str, dict],
     git_decay_map: Mapping[str, dict],
     file_diffs: Iterable[Any],
+    *,
+    log: LogFn | None = None,
 ) -> None:
-    """Give the *fresh* rows the hotspot flag and percentiles a full index gives them.
+    """Give the *fresh* rows the hotspot flag and percentiles the store will give them.
 
     An update reads the history of its changed files only, and a rank needs every
     file's: the others come from the store, aged by *git_decay_map*, without the
-    files *file_diffs* removed. An unreadable store leaves the rows unranked.
+    files *file_diffs* removed, as ``persist_git_refresh`` ranks them later. An
+    unreadable store leaves the rows unranked.
     """
     from repowise.core.ingestion.git_indexer import compute_percentiles
     from repowise.core.persistence.crud import get_ranked_git_fields
 
+    if not fresh:
+        return
     stored = await _read_git(repo_path, get_ranked_git_fields)
     if stored is None:
+        (log or _noop_log)("[yellow]Changed files scored unranked: stored git unreadable[/yellow]")
         return
-    changed = {path for diff in file_diffs for path in (diff.path, getattr(diff, "old_path", None))}
-    others = [
-        {**row, **git_decay_map.get(path, {}), "file_path": path}
+    idle = {
+        path: {**row, **git_decay_map.get(path, {}), "file_path": path}
         for path, row in stored.items()
-        if path not in changed and path not in fresh
-    ]
-    compute_percentiles([*fresh.values(), *others])
+    }
+    gone = gone_git_paths(repo_path, file_diffs)
+    compute_percentiles([row for path, row in {**idle, **fresh}.items() if path not in gone])
 
 
 def as_full_index_git_rows(
@@ -149,8 +183,7 @@ def as_full_index_git_rows(
     An update indexes git for its changed files only, and the store still holds the
     rows of files removed or excluded since.
     *git_decay_map* holds what this run found of the idle files, whose commits leave
-    the 90 days unseen. Hotspots are ranked again over all of them: a fresh row has
-    no rank yet.
+    the 90 days unseen. Hotspots are ranked again over all of them.
     """
     from repowise.core.ingestion.git_indexer import GitIndexer, compute_percentiles
 
