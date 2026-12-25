@@ -173,6 +173,27 @@ class TestGorilla:
         ]
         assert _provided(src) == [("http::GET::/api/v1/items", 4, "items")]
 
+    def test_a_chain_that_opens_on_host_is_read(self) -> None:
+        # `r.Host(...)` starts a chain like any other matcher, both for a route
+        # and for a subrouter, as in the gorilla/mux README.
+        src = (
+            'import "github.com/gorilla/mux"\n'
+            'api := r.Host("api.example.com").PathPrefix("/v2").Subrouter()\n'
+            'api.HandleFunc("/users", users).Methods("GET")\n'
+            'r.Host("www.example.com").Path("/about").HandlerFunc(about)\n'
+            'site := r.Host("{sub}.example.com").Subrouter()\n'
+            'site.HandleFunc("/home", home).Methods("GET")\n'
+        )
+        assert [(g.var, g.parent, g.prefix) for g in gorilla_groups(src)] == [
+            ("api", "r", "/v2"),
+            ("site", "r", ""),
+        ]
+        assert _provided(src) == [
+            ("http::*::/about", 4, "about"),
+            ("http::GET::/home", 6, "home"),
+            ("http::GET::/v2/users", 3, "users"),
+        ]
+
     def test_an_unreadable_methods_list_leaves_the_route_verbless(self) -> None:
         src = 'import "github.com/gorilla/mux"\nr.Path("/x").Methods(verbs...).HandlerFunc(h)\n'
         assert _provided(src) == [("http::*::/x", 2, "h")]
