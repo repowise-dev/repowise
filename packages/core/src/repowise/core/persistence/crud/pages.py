@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...utc import as_utc
 from ..batches import scalars_in
 from ..models import (
     Page,
@@ -24,7 +25,7 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
-from ._shared import _parse_dt
+from ._shared import _parse_dt, run_sync
 from .tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
 
 # ---------------------------------------------------------------------------
@@ -377,6 +378,8 @@ async def load_prior_pages(
             provider_name=row.provider_name,
             freshness_status=row.freshness_status or "",
             summary=row.summary or "",
+            title=row.title or "",
+            updated_at=written.isoformat() if (written := as_utc(row.updated_at)) else "",
         )
     return prior
 
@@ -1112,48 +1115,17 @@ async def get_stale_structural_file_paths(
 
 
 def load_stale_structural_file_paths(repo_path: Any) -> list[str]:
-    """Sync entry point for :func:`_load_stale_structural_file_paths_async`.
-
-    Called from synchronous CLI code and from ``check_repo_staleness``, which
-    the async workspace update calls from inside a running loop. ``asyncio.run``
-    refuses to nest, so that one caller gets its own loop on a worker thread.
-    """
-    import asyncio
-    import concurrent.futures
+    """Sync entry point for :func:`_load_stale_structural_file_paths_async`."""
     from pathlib import Path
 
-    path_obj = Path(repo_path)
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(
-                lambda: asyncio.run(_load_stale_structural_file_paths_async(path_obj))
-            ).result()
-    return asyncio.run(_load_stale_structural_file_paths_async(path_obj))
+    return run_sync(lambda: _load_stale_structural_file_paths_async(Path(repo_path)))
 
 
 def load_stale_update_targets(repo_path: Any) -> tuple[list[str], set[str]]:
     """Sync entry point returning both file paths and whole-repo page ids."""
-    import asyncio
-    import concurrent.futures
     from pathlib import Path
 
-    path_obj = Path(repo_path)
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(
-                lambda: asyncio.run(_load_stale_update_targets_async(path_obj))
-            ).result()
-    return asyncio.run(_load_stale_update_targets_async(path_obj))
+    return run_sync(lambda: _load_stale_update_targets_async(Path(repo_path)))
 
 
 async def _load_stale_structural_file_paths_async(repo_path: Any) -> list[str]:

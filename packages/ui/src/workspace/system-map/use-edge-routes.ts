@@ -24,15 +24,16 @@ const EDGE_FAILED: EdgeRoutes = { loading: false, error: true, rows: [], total: 
 
 /** One edge's rows from a page of its pair: its kind, source to target. */
 function edgeRoutesFrom(page: ServiceLinksBetween, kind: string): EdgeRoutes {
-  const total = page.totals.find((t) => t.kind === kind && t.direction === "a_to_b")?.count ?? 0;
-  return { loading: false, error: false, rows: page.links.filter((r) => r.direction === "a_to_b"), total, stale: isStale(page) };
+  // Files that change together run neither way.
+  const runs = (r: { direction: string }) => r.direction === "a_to_b" || r.direction === "both";
+  const total = page.totals.find((t) => t.kind === kind && runs(t))?.count ?? 0;
+  return { loading: false, error: false, rows: page.links.filter(runs), total, stale: isStale(page) };
 }
 
 /**
  * The routes behind one edge: its kind, from its source (the consumer) to its
  * target. Rows come ordered by direction, so the first page holds this
- * direction's rows first. Null without a loader or without an edge to read
- * (co-change evidence lives on the edge itself).
+ * direction's rows first. Null without a loader or without an edge to read.
  */
 export function useEdgeRoutes(
   load: LoadLinksBetween | undefined,

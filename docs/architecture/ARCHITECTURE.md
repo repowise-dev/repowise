@@ -160,17 +160,21 @@ Key tables:
 
 | Table | Purpose |
 |-------|---------|
-| `repos` | Registered repositories, sync state, provider config |
+| `repositories` | Registered repositories, sync state, provider config |
 | `wiki_pages` | All generated wiki pages, keyed by `(repository_id, id)` because a page id repeats across repositories, with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
-| `page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
-| `symbols` | Symbol index: every function, class, method across all files |
+| `wiki_page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
+| `wiki_symbols` | Symbol index: every function, class, method across all files |
 | `answer_cache` | Memoised `get_answer` responses keyed by `(repository_id, question_hash)` plus the provider/model used. Repeated questions return at zero LLM cost; cache entries are invalidated by repository re-indexing. |
 | `generation_jobs` | Job state machine with checkpoint fields for resumability |
 | `webhook_events` | Every received webhook event (deduplication, audit, retry) |
-| `symbol_rename_history` | Detected renames for auditing and targeted text patching |
 | `graph_nodes` / `graph_edges` | SQLite-backed graph for repos exceeding 30K nodes |
 | `git_metadata` | Per-file git history: commit counts, ownership, co-change partners, hotspot/stable flags |
-| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages |
+| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages, with triage status |
+| `decision_records` | Architectural decisions and their staleness |
+| `security_findings` | Static security signals with kind and severity |
+| `llm_costs` | Per-call token and USD cost rows |
+| `conversations`, `chat_messages` | Chat state and structured messages |
+| `page_fts` (SQLite) | FTS5 mirror of page titles and content, for full-text search |
 
 If you delete the SQL store, you lose everything and must re-run `repowise init`.
 
@@ -476,6 +480,8 @@ meaning is easy to get wrong:
   is a possible dispatch target rather than a proven override
 - `references`: something holds a handle to a function (dispatch table, callback
   field, registration macro). Not a claim that it is ever invoked
+- `starts_job`: a function queues a Celery task. A worker runs it, so no execution
+  flow crosses it
 - `framework` / `framework_binds`: framework wiring, file-level and symbol-level.
   Deliberately never `calls`: nothing here is source the parser could have seen
 - `reads`: a data reference, file → file (C# member access). File-level only
@@ -957,8 +963,9 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `safe_to_delete` only set at confidence >= `SAFE_CONFIDENCE_THRESHOLD` (0.7),
   and NOT for files matching dynamic patterns (`*Plugin*`, `*Handler*`,
   `*Adapter*`, `*Middleware*`), and NOT for paths carrying a runtime-load risk
-  factor. The rungs above are an evidence scale, not the tier boundaries; the
-  boundaries live in `core/analysis/dead_code/risk_factors.py`
+  factor. Never set for a whole file: `unreachable_file` is a review candidate
+  at any confidence. The rungs above are an evidence scale, not the tier
+  boundaries; the boundaries live in `core/analysis/dead_code/risk_factors.py`
 
 **Never flagged as dead:**
 - `__init__.py` public re-exports

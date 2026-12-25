@@ -10,16 +10,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from repowise.core.agent_prompts import Flavor
+from repowise.core.utc import as_utc
 from repowise.core.workspace import reads
 from repowise.core.workspace.registry import repo_db_path
-from repowise.core.workspace.repo_stats import db_stamp, member_stats, query_repo_stats
+from repowise.core.workspace.repo_stats import (
+    db_stamp,
+    health_before,
+    query_repo_stats,
+)
 from repowise.core.workspace.store import read_member_stats, repo_stamp, store_path
 from repowise.server.deps import (
     get_cross_repo_enricher,
@@ -32,6 +38,7 @@ from repowise.server.schemas import (
     WorkspaceArchitectureResponse,
     WorkspaceBlastRadiusResponse,
     WorkspaceBreakingChangesResponse,
+    WorkspaceBriefingResponse,
     WorkspaceCoChangesResponse,
     WorkspaceCoChangeStructure,
     WorkspaceConformanceResponse,
@@ -78,26 +85,26 @@ def _require_workspace(ws_config: object) -> None:
         raise HTTPException(status_code=404, detail="Not running in workspace mode")
 
 
-def _member_stats(ws_config, ws_root: Path, read=query_repo_stats) -> dict[str, dict]:
+def _member_stats(ws_config, ws_root: Path) -> dict[str, dict]:
     """``alias -> member stats`` for every configured repo: the workspace
-    store's row when it is current, else *read* of the repo's own ``wiki.db``.
+    store's row when it is current, else a live read of the repo's own ``wiki.db``.
     Blocking (stats and SQLite), so callers run it in a worker thread."""
     wanted = {r.alias: (ws_root / r.path).resolve() for r in ws_config.repos}
     stored = read_member_stats(store_path(ws_root), wanted)
     return {
-        alias: stored[alias] if alias in stored else _read_live(read, repo)
+        alias: stored[alias] if alias in stored else _read_live(repo)
         for alias, repo in wanted.items()
     }
 
 
-#: The last live read per ``(reader, wiki.db)``: ``(stamp, stats)``. The store's
+#: The last live read per ``wiki.db``: ``(stamp, stats)``. The store's
 #: row goes stale on the first write the server itself makes to an index, so
 #: without this every page load re-ran the aggregates (a second on a large one).
-_live_stats: dict[tuple[Callable[[Path], dict], Path], tuple[str, dict[str, Any]]] = {}
+_live_stats: dict[Path, tuple[str, dict[str, Any]]] = {}
 
 
-def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
-    """*read* of *repo*'s ``wiki.db``, kept until the index or its state file
+def _read_live(repo: Path) -> dict[str, Any]:
+    """The stats in *repo*'s ``wiki.db``, kept until the index or its state file
     moves (the same stamps that make the store's row current), or the
     checkout appears or goes."""
     db = repo_db_path(repo)
@@ -106,15 +113,23 @@ def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
         return f"{int(repo.is_dir())}|{repo_stamp(repo)}|{db_stamp(db)}"
 
     before = stamp()
-    hit = _live_stats.get((read, db))
+    hit = _live_stats.get(db)
     if hit is not None and hit[0] == before:
         return dict(hit[1])
-    stats = read(db)
+    stats = query_repo_stats(db)
     # A write that landed mid-read leaves nothing kept, and so does a read that
     # failed (an indexed repo with no repo row read): the next call reads again.
     if stamp() == before and (stats.get("status") != "indexed" or stats.get("repo_id")):
-        _live_stats[(read, db)] = (before, stats)
+        _live_stats[db] = (before, stats)
     return dict(stats)
+
+
+def _health_a_week_ago(ws_config, ws_root: Path) -> dict[str, float | None]:
+    moment = datetime.now(UTC) - timedelta(days=7)
+    return {
+        r.alias: health_before(repo_db_path((ws_root / r.path).resolve()), moment)
+        for r in ws_config.repos
+    }
 
 
 def _member_freshness(
@@ -151,6 +166,9 @@ async def get_workspace(
     request: Request,
     ws_config=Depends(get_workspace_config),
     enricher=Depends(get_cross_repo_enricher),
+    week_ago: bool = Query(
+        False, description="Also read each repo's health seven days ago; opens every index"
+    ),
 ):
     """Workspace metadata and summary statistics.
 
@@ -171,10 +189,14 @@ async def get_workspace(
         if ws_root_path
         else {}
     )
+    past_health = (
+        await asyncio.to_thread(_health_a_week_ago, ws_config, ws_root_path)
+        if week_ago and ws_root_path
+        else {}
+    )
     repo_entries = []
     for r in ws_config.repos:
         stats = dict(all_stats.get(r.alias, {}))
-        stats.pop("top_language", None)
         # The member's own store first: a repo updated on its own leaves the
         # config's time behind.
         indexed_at = stats.pop("indexed_at", r.indexed_at)
@@ -189,6 +211,7 @@ async def get_workspace(
                 indexed_commit=indexed_commit,
                 live_head=live_head,
                 index_behind=index_behind,
+                health_week_ago=past_health.get(r.alias),
                 **stats,
             )
         )
@@ -201,7 +224,10 @@ async def get_workspace(
         cross_repo_summary = WorkspaceCrossRepoSummary(**summary)
         if enricher.has_contract_data:
             cs = enricher.get_contract_summary()
-            contract_summary = WorkspaceContractSummary(**cs)
+            contract_summary = WorkspaceContractSummary(
+                **cs,
+                links_between_repos=enricher.count_links_between_repos(),
+            )
 
     return WorkspaceResponse(
         is_workspace=True,
@@ -399,9 +425,7 @@ async def get_workspace_graph(
 
     # Build nodes from repo metadata
     all_stats = (
-        await asyncio.to_thread(_member_stats, ws_config, ws_root_path, member_stats)
-        if ws_root_path
-        else {}
+        await asyncio.to_thread(_member_stats, ws_config, ws_root_path) if ws_root_path else {}
     )
     repo_id_map: dict[str, str] = {}  # alias → repo_id
     nodes: list[WorkspaceGraphNode] = []
@@ -539,7 +563,14 @@ async def get_diagnostics(
     diagnostics = enricher.get_diagnostics() if enricher is not None else None
     if not diagnostics:
         return WorkspaceExtractionDiagnostics()
-    return WorkspaceExtractionDiagnostics(**diagnostics)
+    from repowise.core.workspace.diagnostics import ExtractionDiagnostics
+
+    # Through the model, so an older artifact is served in today's shape.
+    served = ExtractionDiagnostics.from_dict(diagnostics).to_dict()
+    paths = reads.unmatched_paths(enricher.contracts, served["unmatched_consumers"])
+    for u in served["unmatched_consumers"]:
+        u["path"] = paths.get((u["repo"], u["file_path"], u["contract_id"]))
+    return WorkspaceExtractionDiagnostics(**served)
 
 
 # ---------------------------------------------------------------------------
@@ -680,6 +711,82 @@ async def get_test_impact(
 #: Per repository, per horizon: enough to say what leads, not a second copy of
 #: each repository's own list.
 WORKSPACE_ACTIONS_PER_REPO = 2
+#: Calls with no route that the step names, per pair of repositories.
+MISSING_ROUTES_NAMED = 3
+
+
+def _missing_route_action(
+    diagnostics: dict | None, contracts: list[dict]
+) -> WorkspaceCrossRepoAction | None:
+    """The calls that surely have no route, as one step. A call that is only
+    unmatched asks for no work and is not here."""
+    rows = [u for u in (diagnostics or {}).get("unmatched_consumers", []) if u.get("missing_route")]
+    if not rows:
+        return None
+    n = len(rows)
+    return WorkspaceCrossRepoAction(
+        kind="missing_route",
+        title=f"Check {n} call{'' if n == 1 else 's'} with no route",
+        impact=" ".join([*_missing_routes_said(rows, contracts), *_missing_route_uses_said(rows)]),
+        count=n,
+        repos=sorted({repo for u in rows for repo in (u["repo"], u["missing_route"]["repo"])}),
+    )
+
+
+def _missing_routes_said(rows: list[dict], contracts: list[dict]) -> list[str]:
+    """What each repository calls, and the repository and commit that have no route for it."""
+    paths = reads.unmatched_paths(contracts, rows)
+    # A row is one file, so a call two files make counts twice and is named once.
+    asked: dict[tuple[str, str, str], Counter[str]] = {}
+    for u in rows:
+        missing = u["missing_route"]
+        key = (u["repo"], missing["repo"], (missing.get("commit") or "")[:7])
+        method, path = u["contract_id"].split("::", 2)[1:]
+        path = paths.get((u["repo"], u["file_path"], u["contract_id"]), path)
+        asked.setdefault(key, Counter())[f"`{method} {path}`"] += 1
+    said = []
+    for (caller, target, commit), calls in asked.items():
+        at = f", read at commit {commit}" if commit else ""
+        said.append(f"`{caller}` calls {_calls_listed(calls)}. No route in `{target}` fits{at}.")
+    return said
+
+
+def _calls_listed(calls: Counter[str]) -> str:
+    """The first few calls by name, and how many more there are."""
+    named = [
+        call if files == 1 else f"{call} in {files} files"
+        for call, files in list(calls.items())[:MISSING_ROUTES_NAMED]
+    ]
+    if (more := len(calls) - MISSING_ROUTES_NAMED) > 0:
+        named.append(f"{more} more")
+    return " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
+
+
+def _missing_route_uses_said(rows: list[dict]) -> list[str]:
+    """What is proven of the use of the functions that make the calls.
+
+    ``missingRouteProse`` in the UI package says it of one call: keep the two verdicts alike.
+    """
+    n = len(rows)
+    usage = Counter(u["missing_route"].get("usage") for u in rows)
+
+    def which(count: int) -> str:
+        return f"{count} of them" if count < n else "it" if n == 1 else "them"
+
+    said = []
+    if unused := usage["unused"]:
+        end = "it is probably a leftover" if unused == 1 else "they are probably leftovers"
+        said.append(f"Nothing in this workspace uses {which(unused)}, so {end}.")
+    if used := usage["used"]:
+        end = "it" if used == 1 else "they"
+        said.append(f"Code outside tests uses {which(used)}, so {end} may fail for users.")
+    return said
+
+
+def _lead_work(horizon: dict) -> list[dict]:
+    """One horizon's first actions of the work tiers: what this page lists."""
+    work = [a for a in horizon["actions"] if a["tier"] != "improve_signal"]
+    return work[:WORKSPACE_ACTIONS_PER_REPO]
 
 
 @router.get("/actions", response_model=WorkspaceActionsResponse)
@@ -696,6 +803,7 @@ async def get_workspace_actions(
     disagree about what leads.
     """
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
+    from repowise.core.persistence.crud.git import get_git_metadata_bulk
     from repowise.core.persistence.database import get_session
 
     _require_workspace(ws_config)
@@ -723,6 +831,17 @@ async def get_workspace_actions(
                     lookup=getattr(request.app.state, "cross_repo_enricher", None),
                     alias=r.alias,
                 )
+                listed = {
+                    a["target"]["path"]
+                    for h in view["horizons"].values()
+                    for a in _lead_work(h)
+                    if a["target"]["kind"] in ("file", "symbol")
+                }
+                try:
+                    owners = await get_git_metadata_bulk(session, repo_id, sorted(listed))
+                except Exception as exc:  # the steps stand without their owners
+                    _log.warning("workspace actions: %s owners unreadable: %s", r.alias, exc)
+                    owners = {}
         except Exception as exc:  # one repository must not cost the page
             _log.warning("workspace actions: %s unavailable: %s", r.alias, exc)
             repos.append(
@@ -736,37 +855,52 @@ async def get_workspace_actions(
             continue
         horizons = {}
         for key, h in view["horizons"].items():
-            work = [a for a in h["actions"] if a["tier"] != "improve_signal"]
             horizons[key] = {
                 **h,
-                "actions": work[:WORKSPACE_ACTIONS_PER_REPO],
+                "actions": _lead_work(h),
                 "total": (h["by_tier"].get("act_now", 0) + h["by_tier"].get("plan", 0)),
             }
         repos.append(
             WorkspaceRepoActions(
-                alias=r.alias, repo_id=repo_id, status="available", horizons=horizons
+                alias=r.alias,
+                repo_id=repo_id,
+                status="available",
+                horizons=horizons,
+                owners={
+                    path: m.primary_owner_name for path, m in owners.items() if m.primary_owner_name
+                },
             )
         )
 
     cross_repo: list[WorkspaceCrossRepoAction] = []
     report = enricher.get_breaking_changes() if enricher is not None else None
-    if report:
-        view = reads.breaking_changes_view(report, repo=None, severity="breaking")
-        count = int(view.get("breaking_count") or 0)
-        if count:
-            impacted = sorted(view.get("impacted_repos") or [])
-            cross_repo.append(
-                WorkspaceCrossRepoAction(
-                    kind="breaking_contract",
-                    title=f"Resolve {count} breaking contract change{'' if count == 1 else 's'}",
-                    impact=(
-                        "A provider changed a route, topic or table that another repository "
-                        "consumes" + (f"; {', '.join(impacted)} depend on it." if impacted else ".")
-                    ),
-                    count=count,
-                    repos=impacted,
-                )
+    for severity, kind, verb in (
+        ("breaking", "breaking_contract", "Resolve {} breaking contract change{}"),
+        (
+            "warning",
+            "changed_contract",
+            "Check {} contract change{} that reach{} another repository",
+        ),
+    ):
+        count, impacted = reads.changes_between_repos(report, severity) if report else (0, [])
+        if not count:
+            continue
+        cross_repo.append(
+            WorkspaceCrossRepoAction(
+                kind=kind,
+                title=verb.format(count, *(("", "es") if count == 1 else ("s", ""))),
+                impact=(
+                    "A provider changed a route, topic or table that code in another "
+                    f"repository is linked to: {', '.join(impacted)}."
+                ),
+                count=count,
+                repos=impacted,
             )
+        )
+    if enricher is not None:
+        missing = _missing_route_action(enricher.get_diagnostics(), enricher.contracts)
+        if missing is not None:
+            cross_repo.append(missing)
     return WorkspaceActionsResponse(repos=repos, cross_repo=cross_repo)
 
 
@@ -1031,6 +1165,43 @@ async def get_estate(
     ws_root = getattr(request.app.state, "workspace_root", None)
     _require_workspace(ws_root)
     return WorkspaceEstateResponse(**await build_estate_document(Path(ws_root)))
+
+
+# ---------------------------------------------------------------------------
+# GET /api/workspace/briefing
+# ---------------------------------------------------------------------------
+
+
+@router.get("/briefing", response_model=WorkspaceBriefingResponse)
+async def get_briefing(
+    request: Request,
+    ws_config=Depends(get_workspace_config),
+    window: str = Query("7d", description="7d | 30d | since (with ``since``)"),
+    since: datetime | None = Query(None, description="ISO 8601 start of a ``since`` window"),
+    after: str | None = Query(
+        None,
+        description="A ``since`` window's cursor (``window.cursor`` of an earlier briefing):"
+        " each repository's changes stored after it; ``since`` is for the others",
+    ),
+) -> WorkspaceBriefingResponse:
+    """What the repositories are together and the work that spanned them.
+
+    Answers at once with what is ready. Text still to write carries on in the
+    background (``prose_status: "writing"``), and a later request reads it.
+    """
+    _require_workspace(ws_config)
+
+    from repowise.core.workspace import briefing_local
+
+    ws_root = getattr(request.app.state, "workspace_root", None)
+    _require_workspace(ws_root)
+    try:
+        req = briefing_local.Request(window=window, since=as_utc(since), after=after)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return WorkspaceBriefingResponse(
+        **await briefing_local.workspace_briefing(Path(ws_root), ws_config, req)
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -14,6 +14,8 @@ need a parse of both sides and are left to the evidence builder.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -87,11 +89,24 @@ def _component_row(comp: Any, files: list[str], bus_factor: int | None = None) -
     }
 
 
-def _known_components(components: list[Any], catalog: Any, missing: str | None) -> dict[str, Any]:
+def _known_components(
+    components: list[Any], catalog: Any, missing: str | None, meant: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """Every component there is. *missing*, or a catalog entry that did not load, makes it unknown."""
     rows: list[dict[str, Any]] = [
-        {"name": c.name, "criticality": c.criticality, "tags": list(c.tags)} for c in components
+        {
+            "name": c.name, "criticality": c.criticality, "tags": list(c.tags),
+            **({"root": c.root} if c.root else {}),
+            **({"former": list(c.former)} if c.former else {}),
+            **({"declared": True} if c.declared else {}),
+            # A rule can name a folder, a catalog entry can't.
+            **({"renaming": asdict(replace(c.renaming, now=(c.root,)))} if c.renaming else {}),
+        }
+        for c in components
     ]
+    for row in rows:
+        if had := sorted(name for name, now in (meant or {}).items() if now == row["name"]):
+            row["meant_by"] = had
     # An entity that loaded with an error, or is no component, hides no name.
     loaded = {f"Component:{c.name}" for c in catalog.components}
     broken = "; ".join(
@@ -149,7 +164,7 @@ async def _components(
         "components_touched", "Components touched", "ok", "measured", len(rows), rows,
         "index and " + (", ".join(repo.catalog.sources) or "derived components"),
     )
-    return [item, _known_components(repo.resolved.components, repo.catalog, None)]
+    return [item, _known_components(repo.resolved.components, repo.catalog, None, repo.meant)]
 
 
 def _provenance(root: Path, change: Any) -> dict[str, Any]:
@@ -225,10 +240,13 @@ def _labelled_commits(root: Path, base: str, head: str) -> list[dict[str, Any]] 
 
 
 async def _reaching_tests(session: Any, repo_id: str, root: Path, change: Any) -> dict[str, Any]:
-    from repowise.core.analysis.test_collection import collect
+    from repowise.core.analysis.test_collection import collect, read_checkout
 
     label = "Reaching tests"
-    out = await collect(session, repo_id, root, change)
+    # Git and file reads: off the event loop.
+    checkout = await asyncio.to_thread(read_checkout, root, change.head)
+    known, _unreadable = await asyncio.to_thread(lambda: checkout.tests)
+    out = await collect(session, repo_id, root, change, known_tests=known)
     if out.get("index_problem") or out.get("graph_error"):
         return _unknown("reaching_tests", label, str(out.get("index_problem") or out["graph_error"]))
     # A file nothing knows a test for is a known absence only when a current,

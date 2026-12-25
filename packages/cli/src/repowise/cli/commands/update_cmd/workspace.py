@@ -11,8 +11,10 @@ from typing import TYPE_CHECKING, Any
 import click
 from rich.markup import escape
 
+from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
 from repowise.cli.helpers import CommandTarget, console, run_async
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT
+from repowise.core.pipeline.index_ahead import read_index_ahead
 
 if TYPE_CHECKING:
     from .command import UpdateOutcome
@@ -124,6 +126,11 @@ def _workspace_update(
     up_to_date = scan.up_to_date_count - len(failed)
     if up_to_date and not verbose:
         console.print(f"  [dim]{up_to_date} repo(s) up to date[/dim]")
+    if scan.outdated_graphs:
+        console.print(
+            f"  [yellow]Another Repowise version built the graph of {scan.outdated_graphs} "
+            "repo(s): each is rebuilt once, so this update takes longer.[/yellow]"
+        )
     console.print()
 
     if scan.stale_count == 0:
@@ -219,7 +226,7 @@ def _rerun_analysis_if_config_changed(ws_root: Path, ws_config: Any, started_at:
         console.print(f"[yellow]Cross-repo analysis failed: {exc}[/yellow]")
         return
     console.print("[green]Cross-repo analysis updated.[/green]")
-    _print_breaking_changes(ws_root, started_at)
+    _print_analysis_findings(ws_root, started_at)
 
 
 @dataclass
@@ -233,6 +240,8 @@ class _WorkspaceScan:
     #: Stale, indexed repos whose effective mode is docs. Everything else stale,
     #: never-indexed repos included, takes the fast index-only path.
     docs_aliases: set[str] = field(default_factory=set)
+    #: Stale, indexed repos whose graph another version built.
+    outdated_graphs: int = 0
 
 
 @dataclass
@@ -255,14 +264,23 @@ def _scan_workspace(
     verbose: bool,
 ) -> _WorkspaceScan:
     """Print each repo's staleness and sort the stale ones into docs and index-only."""
+    from repowise.core.pipeline.persist import graph_outdated
+
     scan = _WorkspaceScan()
     for entry in ws_config.repos:
         if repo_alias and entry.alias != repo_alias:
             continue
         abs_path = (ws_root / entry.path).resolve()
-        repo = _repo_staleness(abs_path, entry.last_commit_at_index, include_working_tree)
+        repo = _repo_staleness(
+            abs_path,
+            entry.last_commit_at_index,
+            include_working_tree,
+            index_only=index_only,
+            docs_flag=docs_flag,
+        )
         if repo.is_stale:
             scan.stale_count += 1
+            scan.outdated_graphs += repo.indexed and graph_outdated(abs_path)
             if repo.indexed and _wants_docs_update(repo.state, index_only, docs_flag):
                 scan.docs_aliases.add(entry.alias)
         # Up-to-date repos collapse into one count line unless -v lists them.
@@ -277,8 +295,23 @@ def _scan_workspace(
     return scan
 
 
+def index_left_ahead(
+    state: dict[str, Any], *, index_only: bool = False, docs_flag: bool | None = None
+) -> bool:
+    """Whether a stopped docs update still owes this repo work in the mode it updates in."""
+    from .mode import _resolve_index_only_mode
+
+    no_docs = _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=state)
+    return read_index_ahead(state, docs=not no_docs) is not None
+
+
 def _repo_staleness(
-    abs_path: Path, stored: str | None, include_working_tree: bool
+    abs_path: Path,
+    stored: str | None,
+    include_working_tree: bool,
+    *,
+    index_only: bool = False,
+    docs_flag: bool | None = None,
 ) -> _RepoStaleness:
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
@@ -297,7 +330,8 @@ def _repo_staleness(
         )
     )
     prune_held = PRUNE_REFUSED_AT in repo_state
-    is_stale = is_stale or config_stale or prune_held
+    unfinished = index_left_ahead(repo_state, index_only=index_only, docs_flag=docs_flag)
+    is_stale = is_stale or config_stale or prune_held or unfinished
     dirty = bool(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )
@@ -344,11 +378,16 @@ def _staleness_label(
 def _wants_docs_update(
     repo_state: dict[str, Any], index_only: bool, docs_flag: bool | None
 ) -> bool:
-    """Whether a stale, indexed repo takes the single-repo docs path."""
+    """Whether a stale, indexed repo takes the single-repo docs path.
+
+    An index left ahead does in either mode: the fast path reads only the commit range.
+    """
     from repowise.core.docs_mode import resolve_docs_mode
 
     from .mode import _resolve_index_only_mode
 
+    if read_index_ahead(repo_state, docs=False) is not None:
+        return True
     if not _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=repo_state):
         return True
     # A template wiki re-renders the changed files' pages for free on the
@@ -446,7 +485,7 @@ def _workspace_index_only_update(
 
     from .reporting import show_workspace_completion
 
-    _print_breaking_changes(ws_root, started_at)
+    _print_analysis_findings(ws_root, started_at)
 
     show_workspace_completion(
         ws_name=ws_root.name,
@@ -465,6 +504,15 @@ def _workspace_index_only_update(
 _BREAKING_DETAIL_LINES = 3
 
 
+def _print_analysis_findings(ws_root: Path, started_at: datetime) -> None:
+    """What this update's cross-repo analysis has to tell: rules first, then contracts."""
+    from repowise.core.workspace.conformance import load_conformance_report
+
+    if _report_is_ours(load_conformance_report(ws_root), started_at):
+        print_pattern_changes(ws_root)
+    _print_breaking_changes(ws_root, started_at)
+
+
 def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
     """One line naming the contracts this update broke, if any.
 
@@ -475,7 +523,7 @@ def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
     from repowise.core.workspace.breaking_change import load_breaking_change_report
 
     report = load_breaking_change_report(ws_root)
-    if not _report_is_ours(report, started_at):
+    if not _report_is_ours(report, started_at) or not report.changes:
         return
     gating = _gating_changes(report)
     repos = sorted(
@@ -509,8 +557,8 @@ def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
 
 
 def _report_is_ours(report: Any, started_at: datetime) -> bool:
-    """A report with changes, stamped by this run's cross-repo hooks."""
-    if report is None or not report.ran or not report.changes:
+    """A report stamped by this run's cross-repo hooks."""
+    if report is None or not report.ran:
         return False
     try:
         return not datetime.fromisoformat(report.generated_at or "") < started_at
@@ -728,7 +776,7 @@ def _update_docs_members(
         if outcome == UpdateOutcome.DEFERRED:
             tally.deferred += 1
         elif outcome == UpdateOutcome.PRUNE_REFUSED:
-            # Its docs were regenerated; only the sync pointers were held back.
+            # The index write was refused, so nothing was indexed or documented.
             tally.updated += 1
             tally.prune_held = True
         elif outcome == UpdateOutcome.REGENERATED:
@@ -785,7 +833,7 @@ def _print_docs_update_summary(
             f"[green]Workspace update complete[/green]: {summary} "
             f"[dim]({time.monotonic() - start:.1f}s)[/dim]"
         )
-        _print_breaking_changes(ws_root, started_at)
+        _print_analysis_findings(ws_root, started_at)
 
 
 def _deferred_tail(core_results: list[Any]) -> str:

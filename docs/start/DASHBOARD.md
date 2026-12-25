@@ -27,7 +27,7 @@ works either way. The views that read written pages are the difference:
 
 | Needs a model or an embedder | Works on any indexed repo |
 |---|---|
-| Chat (needs a provider), semantic Search (needs an embedder) | Docs, Doc freshness, Present mode, Overview, Architecture, Knowledge Graph, Code Health, Refactoring, Production, Files, Symbols, Commits, Contributors, Decisions, Stats, Usage, Settings, all Workspace views |
+| Chat (needs a provider), semantic Search (needs an embedder) | Docs, Doc freshness, Present mode, Overview, Architecture, Knowledge Graph, Code Health, Refactoring, Production, Review, Tests, Security, Files, Symbols, Commits, Ownership, Decisions, Stats, Usage, Settings, all Workspace views |
 
 `repowise generate` adds written documentation and
 `repowise reindex --embedder <name>` adds semantic search. An Index only repo
@@ -55,6 +55,18 @@ keeps, per repository, how far the changes had got when it last showed you a
 briefing. On a return visit the panel opens on the changes indexed since, in
 place of the 7-day line, including ones merged earlier that arrived later (a
 release branch merged in).
+
+## Review
+
+`/repos/<id>/review`
+
+**Answers:** what does this change reach, and where should I look first?
+
+Pick uncommitted work, a branch or a commit. The page shows the code it reaches, the
+files to look at first, the tests to run, its health check and who to ask. A prompt
+hands the review to your agent.
+
+Reference: [Change risk](../layers/CHANGE_RISK.md).
 
 ## Docs
 
@@ -121,6 +133,18 @@ All of it is computed from the parse and git history.
 
 A continuous-zoom canvas over the full graph, from the repo down through
 modules and files to symbols. `?focus=<node>` lands zoomed on one node.
+Click a folder, a layer or the repo to open its panel. It names up to eight entry
+point files inside and counts the rest. Each opens the walkthrough that starts in it,
+or its file page when there is none.
+
+A repository whose deploy files start several connected services opens on **Services**
+first: what the files start, the queues and stores between, and the outside systems, on
+the same page as the workspace System Map. **Code** switches to the canvas
+(`?view=code`). A repository that opens on the canvas has the same switch when two of its
+parts are connected, such as a web app that calls a server beside it
+(`?view=services`). With [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block)
+off, the page is the canvas alone. In a workspace, each repository's page shows its
+own services only, and links to the System Map for callers in other repositories.
 
 The **Since you looked** switch lights the components that changed most in a
 window (at most 7, never more than half of those touched) and keeps every
@@ -188,6 +212,28 @@ step, with its agent prompt and command.
 Reference: [Performance](../layers/PERFORMANCE.md) and
 [Runtime evidence](../layers/RUNTIME_EVIDENCE.md).
 
+## Tests
+
+`/repos/<id>/tests`
+
+**Answers:** which risky code do my tests miss?
+
+Coverage from your report, or worked out from the graph when you have none. Files that
+change often with no test reaching them come with a prompt for your agent.
+
+Reference: [Test intelligence](../layers/TEST_INTELLIGENCE.md).
+
+## Security
+
+`/repos/<id>/security`
+
+**Answers:** are there secrets or dangerous calls in this code?
+
+Counts by severity and place, then every finding with a prompt for your agent.
+**Re-scan** runs the scan again.
+
+Reference: [Security](../layers/SECURITY.md).
+
 ## Files
 
 `/repos/<id>/files`, `/repos/<id>/files/<path>`
@@ -242,7 +288,9 @@ newest first, filterable by category or "Needs attention". The detail page
 lists one Change Record's commits, files, provenance and evidence checklist.
 See [Changes](../layers/CHANGES.md).
 
-## Contributors
+<a id="contributors"></a>
+
+## Ownership
 
 `/repos/<id>/owners`, `/repos/<id>/owners/<owner>`
 
@@ -332,15 +380,19 @@ the page links the [plugin guide](../reference/PLUGINS.md).
 These appear only when repowise is running over a multi-repo workspace. See
 [Workspaces](../scale/WORKSPACES.md) for setup.
 
-- `/workspace`: repo cards across the workspace with per-repo status.
+- `/workspace`: what the workspace is, what changed since your last visit, three
+  next steps, and each repo with its health.
 - `/workspace/system-map`: search for a service and see who calls it, what it
   calls, its data and queues, and what a change to it can affect, with the file
   and line behind each link.
-- `/workspace/conformance`: where repos diverge from the shared patterns.
+- `/workspace/conformance`: the architecture score, broken dependency rules,
+  rules that match no service, and cycles between services.
 - `/workspace/contracts`: API contracts extracted on the producer side matched
   against their consumers, so a breaking change is visible before it ships.
 - `/workspace/co-changes`: files in different repos that keep changing in the
   same window.
+- `/workspace/report`: the last seven days on one page, to copy or save as a PDF.
+- `/workspace/setup`: the setup steps of each repo.
 
 ## Keyboard
 

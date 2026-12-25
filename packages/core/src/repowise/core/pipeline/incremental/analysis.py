@@ -98,7 +98,7 @@ def run_partial_analysis(
     indexed rows, which on an incremental update means the changed files and
     nothing else; every other file would otherwise be scored against an empty
     dict and land on the ``commit_count_90d == 0`` rung of the confidence
-    ladder at 0.7 / ``safe_to_delete=True``. It is supplied whole to dead-code
+    ladder at 0.7. It is supplied whole to dead-code
     and to performance ranking, but deliberately not merged into health's
     general ``git_meta_map``: widening that aggregate would silently move
     nonperformance scores (the same reason idle-decay rows stay out of it).

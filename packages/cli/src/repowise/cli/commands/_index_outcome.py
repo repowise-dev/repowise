@@ -104,49 +104,65 @@ def _short_error(name: str, exc: BaseException) -> str:
     return escape(f"{name}: {type(exc).__name__}" + (f": {first}" if first else ""))
 
 
-def refresh_stale_routes(repo_path: Any) -> None:
-    """Fill the route table when the stored one was read by other extractors.
+def refresh_stale_tables(repo_path: Any) -> None:
+    """Fill the route table and the statement sites when other extractors read the stored ones.
 
     Every update outcome runs this, the "already up to date" one included, so
-    an index written before the table (or by an older repowise) gets its routes
-    without waiting for a commit that touches one. When the stamp matches it
-    costs a read of the build units and one primary-key read. Best-effort.
+    an index written before a table (or by an older repowise) gets its rows
+    without waiting for a commit that touches one. When the stamps match it
+    costs a read of the build units and two primary-key reads. Best-effort.
     """
     from repowise.cli.helpers import repo_index_session
     from repowise.core.workspace.repo_routes import refresh_route_table
+    from repowise.core.workspace.statement_sites import refresh_statement_sites
 
     root = Path(repo_path)
 
-    async def _run() -> int | None:
+    async def _run(refresh: Any) -> int | None:
         async with repo_index_session(root) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
-            return await refresh_route_table(session, repo_id, root, changed_paths=())
+            return await refresh(session, repo_id, root, changed_paths=())
 
-    try:
-        written = run_async(_run())
-    except Exception as exc:
-        log.debug("route_table_not_refreshed", error=repr(exc))
-        return
-    if written is not None:
-        log.info("route_table_refreshed", routes=written)
+    for table, refresh in (
+        ("http_routes", refresh_route_table),
+        ("statement_sites", refresh_statement_sites),
+    ):
+        try:
+            written = run_async(_run(refresh))
+        except Exception as exc:
+            log.debug("stored_table_not_refreshed", table=table, error=repr(exc))
+            continue
+        if written is not None:
+            log.info("stored_table_refreshed", table=table, rows=written)
 
 
 def refresh_repo_contracts(repo_path: Any) -> None:
-    """Re-read the repo's own contracts into ``.repowise/contracts.json`` (opt-in).
+    """Re-read the repo's own contracts into ``.repowise/contracts.json``.
 
-    Off unless ``contracts.in_repo`` is set, and then silent and side-effect
-    free, so an index without it is byte for byte what it was. Best-effort when
-    on: a failure is named and the previous file is left as it was; it never
-    fails the index.
+    Where :func:`in_repo_contracts` says no it is silent and removes what an
+    earlier run stored. A repo without a route, call or topic prints nothing
+    either. Best-effort: a failure is named and the previous file is left as it
+    was; it never fails the index.
     """
     import time
 
+    from repowise.core.workspace.config import in_repo_contracts
+    from repowise.core.workspace.repo_contracts import (
+        drop_repo_contracts,
+        run_repo_contract_extraction,
+    )
+
     root = Path(repo_path)
-    if not _in_repo_contracts_on(root):
+    keeps = in_repo_contracts(root)
+    if not keeps:
+        try:
+            if keeps is False:
+                drop_repo_contracts(root)
+        except OSError as exc:  # readers ask the setting, so a file left behind is not shown
+            log.warning("repo_contracts_not_removed", error=repr(exc))
         return
-    from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 
     start = time.monotonic()
     try:
@@ -168,9 +184,12 @@ def refresh_repo_contracts(repo_path: Any) -> None:
         service_links=result.service_links,
         seconds=round(time.monotonic() - start, 3),
     )
-    # Route links inside the repo (``contract_links``) and host-only links to
-    # another repo (``service_links``) are named apart, so a 0 in one is never
-    # read as the other.
+    found = result.contracts or result.links or result.service_links
+    if not found and not (result.previous and result.previous.contracts):
+        return
+    # Links inside the repo (calls to its routes, a gateway to its services) and
+    # links to another repo known only by its host are named apart, so a 0 in one
+    # is never read as the other.
     counts = (
         f"Contracts: {result.contracts} found, {result.links} linked in this repo, "
         f"{result.service_links} to other repos"
@@ -179,10 +198,24 @@ def refresh_repo_contracts(repo_path: Any) -> None:
         console.print(f"  [dim]{counts} (unchanged)[/dim]")
         return
     console.print(f"  [dim]{counts} ({time.monotonic() - start:.1f}s)[/dim]")
+    _print_routes_left_out(result)
     try:
         _print_contract_change(result)
     except Exception:  # the diff is a report; it never fails the index
         log.warning("repo_contracts_diff_failed", exc_info=True)
+
+
+def _print_routes_left_out(result: Any) -> None:
+    """One line when routes were found whose served path the code does not settle."""
+    from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
+
+    stats = result.current.extraction_stats.values() if result.current is not None else ()
+    left_out = sum(s.get(ROUTES_UNRESOLVED_STAT, 0) for s in stats)
+    if left_out:
+        console.print(
+            f"  [dim]{left_out} route(s) left out: the code does not settle the path they "
+            "are served at, such as a prefix read from the environment[/dim]"
+        )
 
 
 #: Breaking changes named under the change line; the rest are counted.
@@ -216,20 +249,6 @@ def _print_contract_change(result: Any) -> None:
         console.print(_breaking_line(brk))
     if len(change.breaking) > _BREAKING_DETAIL_LINES:
         console.print(f"    [dim]and {len(change.breaking) - _BREAKING_DETAIL_LINES} more[/dim]")
-
-
-def _in_repo_contracts_on(repo_path: Path) -> bool:
-    """``contracts.in_repo`` for *repo_path*, read before any workspace import.
-
-    False when the config does not parse: the commands that own it report that,
-    and an opt-in step stays off rather than adding a second warning.
-    """
-    try:
-        from repowise.core.settings.writers import current
-
-        return bool(current(repo_path, "contracts.in_repo").value)
-    except Exception:
-        return False
 
 
 def _breaking_line(brk: Any) -> str:

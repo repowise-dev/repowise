@@ -33,13 +33,15 @@ from __future__ import annotations
 
 import json
 import logging
-import posixpath
-from dataclasses import dataclass, field
+from collections import defaultdict
+from collections.abc import Collection, Mapping
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.build_units.services import RepoServices
+from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
@@ -55,11 +57,18 @@ from repowise.core.workspace.contracts import (
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.diagnostics import ExtractionDiagnostics, build_diagnostics
 from repowise.core.workspace.grouping import ServiceGroup, group_services
+from repowise.core.workspace.missing_route_evidence import mark_missing_routes
 from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
-from repowise.core.workspace.repo_index import load_services_by_repo, services_or_last
+from repowise.core.workspace.repo_index import (
+    load_package_dependencies_by_repo,
+    load_services_by_repo,
+    services_or_last,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
+
+    from repowise.core.build_units.model import BuildUnit
 
 _log = logging.getLogger("repowise.workspace.system_graph")
 
@@ -68,7 +77,9 @@ _log = logging.getLogger("repowise.workspace.system_graph")
 # ---------------------------------------------------------------------------
 
 SYSTEM_GRAPH_FILENAME = "system_graph.json"
-SYSTEM_GRAPH_VERSION = 2
+SYSTEM_GRAPH_VERSION = 3
+#: The first version whose services have their packages' names, not their folders'.
+_PACKAGE_NAMES = 3
 
 #: Maps a contract's ``contract_type`` to the system-graph edge ``kind``. New
 #: contract transports add one line here, never an ``if/elif`` branch downstream.
@@ -160,19 +171,22 @@ class SystemNode:
     id: str  # "repo" or "repo::service/path"
     repo: str  # repo alias — the grouping attribute
     service_path: str | None  # None for a whole-repo node
-    name: str  # display name (service dir basename, or repo alias)
-    kind: str = "service"  # service | frontend | worker | library | external
+    name: str  # RepoServices.name_of, or repo alias
+    kind: str = "service"  # one of part_kinds.PART_KINDS
     provider_count: int = 0
     consumer_count: int = 0
     contract_types: list[str] = field(default_factory=list)
     is_orphan_provider: bool = False  # exposes providers nobody consumes
     is_orphan_consumer: bool = False  # consumes contracts that never matched
     is_isolated: bool = False  # participates in no edges
-    #: What it provides, by contract type, each contract once (:func:`_provided_id`).
+    #: What it provides, by contract type, each contract once (:func:`provided_id`).
     provides: dict[str, int] = field(default_factory=dict)
     #: Id of the :class:`.grouping.ServiceGroup` this service belongs to; None
     #: when ungrouped, which every node is on an estate too small to group.
     group: str | None = None
+    #: Earlier names, oldest first, for the rules written with them. None when no
+    #: earlier graph says, as in a new workspace.
+    former: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -191,6 +205,8 @@ class SystemNode:
         }
         if self.group is not None:
             data["group"] = self.group
+        if self.former is not None:
+            data["former"] = self.former
         return data
 
     @classmethod
@@ -209,6 +225,7 @@ class SystemNode:
             is_isolated=data.get("is_isolated", False),
             provides=data.get("provides", {}),
             group=data.get("group"),
+            former=_names(data.get("former"), f"former of {data['id']}"),
         )
 
 
@@ -271,6 +288,48 @@ class SystemEdge:
         )
 
 
+@dataclass(frozen=True)
+class PackageDeclaration:
+    """A package whose manifest declares a dependency on another package of its repo.
+
+    Declared, not seen in use: for npm, shipped code also imports it. ``*_service``
+    is the service id, which a run view part has as its ``service_id``; ``source``
+    and ``target`` are the same id when it is one of :attr:`SystemGraph.nodes`, else None.
+    """
+
+    repo: str
+    source: str | None
+    source_service: str
+    source_package: str
+    source_folder: str  # "" for the repo root
+    target: str | None
+    target_service: str
+    target_package: str
+    target_folder: str
+    manifest: str  # the file that declares it
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PackageDeclaration:
+        return cls(**{f.name: data[f.name] for f in fields(cls)})
+
+
+def _names(value: Any, field_name: str) -> list[str] | None:
+    """A stored list of names; None, which is "not known", when it cannot be read.
+
+    One that raised later would fail every build, and the file would never be replaced.
+    """
+    if value is None or (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+        return value
+    _warn_unread(field_name)
+    return None
+
+
+@cache
+def _warn_unread(field_name: str) -> None:
+    """Once per process: one update loads the graph several times."""
+    _log.warning("The stored system graph has a value that cannot be read: %s", field_name)
+
+
 @dataclass
 class SystemGraph:
     """The versioned cross-repo structure: nodes, typed edges, diagnostics."""
@@ -283,6 +342,22 @@ class SystemGraph:
     repo_provenance: dict[str, dict[str, str]] = field(default_factory=dict)
     #: Service groups (see :mod:`.grouping`); empty on an estate too small to group.
     groups: list[ServiceGroup] = field(default_factory=list)
+    #: Services no link reaches now that an earlier graph had, for their earlier names.
+    unlinked: list[SystemNode] = field(default_factory=list)
+    #: Services that are not there now, kept for the day they are again.
+    gone: list[SystemNode] = field(default_factory=list)
+    #: The services of each repo that may be older than the first graph with package
+    #: names, so what they were called before is not known. Any other service is newer.
+    #: None for a repo that could not be read yet.
+    undated: dict[str, list[str] | None] = field(default_factory=dict)
+    #: Dependencies between the packages inside each repo. Not edges: they do not feed
+    #: the score, cycles, dependency rules or blast radius. Empty in an older graph.
+    declared_packages: list[PackageDeclaration] = field(default_factory=list)
+
+    @property
+    def known_nodes(self) -> list[SystemNode]:
+        """Every service this graph has a name for, linked or not."""
+        return [*self.nodes, *self.unlinked]
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -292,13 +367,24 @@ class SystemGraph:
             "nodes": [n.to_dict() for n in self.nodes],
             "edges": [e.to_dict() for e in self.edges],
             "diagnostics": self.diagnostics.to_dict(),
+            "declared_packages": [asdict(d) for d in self.declared_packages],
         }
         if self.groups:
             data["groups"] = [g.to_dict() for g in self.groups]
+        if self.unlinked:
+            data["unlinked"] = [n.to_dict() for n in self.unlinked]
+        if self.gone:
+            data["gone"] = [n.to_dict() for n in self.gone]
+        if self.undated:
+            data["undated"] = self.undated
         return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SystemGraph:
+        undated = data.get("undated", {})
+        if not isinstance(undated, dict):
+            _warn_unread("undated")
+            undated = {}
         return cls(
             version=data.get("version", 1),
             generated_at=data.get("generated_at", ""),
@@ -307,6 +393,12 @@ class SystemGraph:
             edges=[SystemEdge.from_dict(e) for e in data.get("edges", [])],
             diagnostics=ExtractionDiagnostics.from_dict(data.get("diagnostics", {})),
             groups=[ServiceGroup.from_dict(g) for g in data.get("groups", [])],
+            unlinked=[SystemNode.from_dict(n) for n in data.get("unlinked", [])],
+            gone=[SystemNode.from_dict(n) for n in data.get("gone", [])],
+            undated={r: _names(paths, f"undated of {r}") for r, paths in undated.items()},
+            declared_packages=[
+                PackageDeclaration.from_dict(d) for d in data.get("declared_packages", [])
+            ],
         )
 
     def adjacency(
@@ -346,7 +438,7 @@ class SystemGraph:
 # ---------------------------------------------------------------------------
 
 
-def _node_id(repo: str, service_path: str | None) -> str:
+def node_id(repo: str, service_path: str | None) -> str:
     return repo if service_path is None else f"{repo}::{service_path}"
 
 
@@ -354,23 +446,41 @@ def resolve_service_id(
     repo: str,
     file_path: str | None,
     services_by_repo: dict[str, RepoServices],
+    known: str | None = None,
 ) -> str:
     """The node id *file_path* in *repo* belongs to: its deepest service, else the repo root.
 
-    ``file_path is None`` resolves to the repo-root node (repo-level facts
-    like a package dependency on a whole repo). The builder and every read
+    With no file it is the node of the service *known* (an end a gateway route
+    names, see :func:`gateway_file`), else the repo-root node (repo-level facts like a package dependency
+    on a whole repo). The builder and every read
     that maps a file to a service call this, so they cannot disagree.
     """
-    return _node_id(repo, _service_path(repo, file_path, services_by_repo))
+    return node_id(repo, _service_path(repo, file_path, services_by_repo, known))
+
+
+def gateway_file(
+    strategy: str, provider_file: str, consumer_file: str, consumer_service: str | None
+) -> str | None:
+    """The file that places the consumer of a link: None for a gateway's own edge that
+    names the gateway's service.
+
+    The file of such an edge is where the routes are written, which may be a config
+    server's folder.
+    """
+    routes = strategy == LinkStrategy.GATEWAY_ROUTE and not provider_file
+    return None if routes and consumer_service else consumer_file
 
 
 def _service_path(
-    repo: str, file_path: str | None, services_by_repo: dict[str, RepoServices]
+    repo: str,
+    file_path: str | None,
+    services_by_repo: dict[str, RepoServices],
+    known: str | None = None,
 ) -> str | None:
-    if file_path is None:
-        return None
     services = services_by_repo.get(repo)
-    return services.service_of(file_path) if services is not None else None
+    if services is None:
+        return None
+    return services.service_of(file_path) if file_path else known
 
 
 def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServices]:
@@ -387,14 +497,12 @@ def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServic
         if path := node.get("service_path"):
             names.setdefault(node["repo"], {})[path] = node.get("name") or ""
     return {
-        repo: RepoServices(
-            tuple(found), {p: n for p, n in found.items() if n and n != posixpath.basename(p)}
-        )
+        repo: RepoServices(tuple(found), {p: n for p, n in found.items() if n})
         for repo, found in names.items()
     }
 
 
-def _provided_id(contract: Contract) -> str | None:
+def provided_id(contract: Contract) -> str | None:
     """What a provider counts as in :attr:`SystemNode.provides`, None for nothing.
 
     A gRPC service counts once, where a server registers it (``Service/*``). The
@@ -404,6 +512,14 @@ def _provided_id(contract: Contract) -> str | None:
     if contract.contract_type == "grpc" and not contract.contract_id.endswith("/*"):
         return None
     return contract.contract_id
+
+
+def names_whole_services(contract_ids: Collection[str]) -> bool:
+    """Whether every id is a gRPC service as a whole (``Service/*``): what a client is
+    known to call when no method is named."""
+    return bool(contract_ids) and all(
+        cid.startswith("grpc::") and cid.endswith("/*") for cid in contract_ids
+    )
 
 
 class _GraphBuilder:
@@ -422,20 +538,20 @@ class _GraphBuilder:
 
     # -- nodes ----------------------------------------------------------------
 
-    def resolve_node(self, repo: str, file_path: str | None) -> str:
+    def resolve_node(self, repo: str, file_path: str | None, known: str | None = None) -> str:
         """Return the node id for *file_path* in *repo*, creating it if needed.
 
-        ``file_path is None`` resolves to the repo-root node (repo-level facts
-        like a package dependency on a whole repo).
+        *known* is the service a link names for an end with no file
+        (:func:`resolve_service_id`).
         """
-        service = _service_path(repo, file_path, self._services)
-        nid = _node_id(repo, service)
+        service = _service_path(repo, file_path, self._services, known)
+        nid = node_id(repo, service)
         if nid not in self._nodes:
             self._nodes[nid] = SystemNode(
                 id=nid,
                 repo=repo,
                 service_path=service,
-                name=self._services[repo].name_of(service, repo) if service else repo,
+                name=self._services.get(repo, NO_SERVICES).name_of(service, repo),
             )
         return nid
 
@@ -444,7 +560,7 @@ class _GraphBuilder:
         node = self._nodes[nid]
         if contract.role == "provider":
             node.provider_count += 1
-            if provided := _provided_id(contract):
+            if provided := provided_id(contract):
                 by_type = self._provided.setdefault(nid, {})
                 by_type.setdefault(contract.contract_type, set()).add(provided)
         elif contract.role == "consumer":
@@ -563,8 +679,16 @@ def build_system_graph(
     # 2. Contract edges — the consumer calls the provider (or, for a service
     # link, the provider's repo: no provider file, so its repo-root node).
     for lk in [*links, *(service_links or ())]:
-        source = builder.resolve_node(lk.consumer_repo, lk.consumer_file)
-        target = builder.resolve_node(lk.provider_repo, lk.provider_file or None)
+        source = builder.resolve_node(
+            lk.consumer_repo,
+            gateway_file(
+                lk.strategy, lk.provider_file, lk.consumer_file, lk.consumer_service
+            ),
+            lk.consumer_service,
+        )
+        target = builder.resolve_node(
+            lk.provider_repo, lk.provider_file or None, lk.provider_service
+        )
         builder.add_edge(
             source=source,
             target=target,
@@ -643,7 +767,10 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return SystemGraph.from_dict(data)
+        graph = SystemGraph.from_dict(data)
+        # Without it nothing says what kind of names these are, so it is no earlier graph.
+        graph.version = int(graph.version)
+        return graph
     except Exception:
         _log.warning("Failed to load system graph from %s", path, exc_info=True)
         return None
@@ -652,6 +779,157 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
 # ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
+
+
+def _keep_former_names(
+    graph: SystemGraph,
+    last: SystemGraph | None,
+    repos: Collection[str],
+    loaded: Mapping[str, RepoServices],
+) -> None:
+    """Note on each service what *last* called it, for the rules written with that name.
+
+    One of *repos* that is not in *loaded* could not be read, and keeps its services.
+    """
+    graph.undated = _undated(last.undated if last else {}, repos, loaded)
+    if last is None:
+        return
+    linked = {n.id for n in graph.nodes}
+    for was in [*last.known_nodes, *last.gone]:
+        if was.id in linked or not was.service_path:
+            continue
+        # One that was gone is back only when its repo was read and has it.
+        there = was.repo in (loaded if was in last.gone else repos)
+        now = _unlinked(was, loaded.get(was.repo)) if there else None
+        (graph.unlinked if now else graph.gone).append(now or was)
+    _name_formers(graph, last)
+
+
+def _name_formers(graph: SystemGraph, last: SystemGraph) -> None:
+    before = {n.id: n for n in [*last.known_nodes, *last.gone]}
+    for node in graph.known_nodes:
+        if was := before.get(node.id):
+            node.former = _former(node, was, last.version)
+        elif node.service_path and node.service_path not in _older(graph, node):
+            node.former = []  # it never had another name
+
+
+def _undated(
+    dated: Mapping[str, list[str] | None],
+    repos: Collection[str],
+    loaded: Mapping[str, RepoServices],
+) -> dict[str, list[str] | None]:
+    """:attr:`SystemGraph.undated` after a build: set when a repo is first read, then kept."""
+    out = dict(dated)
+    for repo in repos:
+        if dated and repo not in dated:
+            out[repo] = []  # it joined the workspace later, so all of it is new
+        elif out.get(repo) is None:
+            out[repo] = [*loaded[repo].paths] if repo in loaded else None
+    return out
+
+
+def _older(graph: SystemGraph, node: SystemNode) -> Collection[str | None]:
+    paths = graph.undated.get(node.repo)
+    return (node.service_path,) if paths is None else paths
+
+
+def _former(node: SystemNode, was: SystemNode, version: int) -> list[str] | None:
+    """The earlier names of *node*, which a graph of *version* has as *was*."""
+    # A graph from before the package names says what each folder was called.
+    if was.former is None and was.name == node.name and version >= _PACKAGE_NAMES:
+        return None
+    return [n for n in dict.fromkeys([*(was.former or ()), was.name]) if n != node.name]
+
+
+def _unlinked(was: SystemNode, services: RepoServices | None) -> SystemNode | None:
+    """*was* as a node with no links, None when its folder is no service any more."""
+    name = was.name
+    if services is not None:
+        if was.service_path not in services.paths:
+            return None
+        name = services.name_of(was.service_path, was.repo)
+    return SystemNode(was.id, was.repo, was.service_path, name)
+
+
+def _declared_packages(
+    graph: SystemGraph,
+    last: SystemGraph | None,
+    repos: Collection[str],
+    loaded: Mapping[str, RepoServices],
+    found: Mapping[str, Mapping[tuple[str, str], BuildUnit]],
+) -> list[PackageDeclaration]:
+    """*found* as rows; one of *repos* that could not be read keeps its *last* ones."""
+    nodes = {n.id for n in graph.nodes}
+
+    def shown(service: str) -> str | None:
+        return service if service in nodes else None
+
+    rows = []
+    for repo, pairs in found.items():
+        services = loaded[repo]
+        for (source, target), unit in pairs.items():
+            ids = [node_id(repo, path or None) for path in (source, target)]
+            names = [services.name_of(path or None, repo) for path in (source, target)]
+            folders = [_folder(path, services) for path in (source, target)]
+            rows.append(
+                PackageDeclaration(
+                    repo=repo,
+                    source=shown(ids[0]),
+                    source_service=ids[0],
+                    source_package=names[0],
+                    source_folder=folders[0],
+                    target=shown(ids[1]),
+                    target_service=ids[1],
+                    target_package=names[1],
+                    target_folder=folders[1],
+                    manifest=unit.manifest,
+                )
+            )
+    rows += [
+        replace(row, source=shown(row.source_service), target=shown(row.target_service))
+        for row in (last.declared_packages if last else ())
+        if row.repo in repos and row.repo not in found
+    ]
+    return sorted(rows, key=lambda r: (r.source_service, r.target_service))
+
+
+def _folder(service_path: str, services: RepoServices) -> str:
+    """The folder of a service, which can be named by its manifest."""
+    if services.manifests.get(service_path) == service_path:
+        return service_path.rpartition("/")[0]
+    return service_path
+
+
+def earlier_service_names(graph: SystemGraph, repo: str) -> dict[str, str]:
+    """Each earlier name, lower case, that only one service of *repo* had, to its folder."""
+    had: dict[str, set[str]] = defaultdict(set)
+    for node in graph.known_nodes:
+        if node.repo == repo and node.service_path:
+            folder_name = [node.name] if graph.version < _PACKAGE_NAMES else []
+            for name in (*(node.former or ()), *folder_name):
+                had[name.lower()].add(node.service_path)
+    return {name: next(iter(paths)) for name, paths in had.items() if len(paths) == 1}
+
+
+async def _part_kinds(
+    store: ContractStore,
+    services_by_repo: dict[str, RepoServices],
+    repos: dict[str, Path],
+    packages: Mapping[str, Mapping[tuple[str, str], BuildUnit]],
+) -> dict[str, str]:
+    """The kind of each service that is known to be more than one, by node id."""
+    from .part_kinds import own_code_kinds
+    from .repo_index import load_starts_by_repo
+
+    try:
+        shipped = {repo: {target for _, target in pairs} for repo, pairs in packages.items()}
+        starts = await load_starts_by_repo(repos, services_by_repo)
+        kinds = own_code_kinds(store, services_by_repo, shipped, starts)
+        return {node_id(*service): kind for service, kind in kinds.items()}
+    except Exception:  # a kind only says how a part is drawn
+        _log.warning("The kinds of the services are not known", exc_info=True)
+        return {}
 
 
 async def run_system_graph_build(
@@ -669,18 +947,21 @@ async def run_system_graph_build(
     *services_by_repo* is the map ``run_cross_repo_hooks`` already loaded for
     contract extraction; None loads it from each repo's stored build units.
     """
+    repo_paths = _indexed_repo_paths(ws_config, workspace_root)
     if services_by_repo is None:
-        services_by_repo = await load_services_by_repo(_indexed_repo_paths(ws_config, workspace_root))
+        services_by_repo = await load_services_by_repo(repo_paths)
     aliases = [r.alias for r in ws_config.repos]
-    last = None if services_by_repo.keys() >= set(aliases) else load_system_graph(workspace_root)
+    last = load_system_graph(workspace_root)
+    loaded = services_by_repo
     services_by_repo = services_or_last(
         services_by_repo,
         aliases,
         store.contracts,
-        services_from_nodes(n.to_dict() for n in last.nodes) if last else None,
+        services_from_nodes(n.to_dict() for n in last.known_nodes) if last else None,
     )
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
+    await mark_missing_routes(diagnostics, store, repo_paths)
     graph = build_system_graph(
         store.contracts,
         store.contract_links,
@@ -693,6 +974,12 @@ async def run_system_graph_build(
         repo_tags={entry.alias: entry.tags for entry in ws_config.repos},
     )
 
+    packages = await load_package_dependencies_by_repo(repo_paths, loaded)
+    kinds = await _part_kinds(store, services_by_repo, repo_paths, packages)
+    for node in graph.nodes:
+        node.kind = kinds.get(node.id, node.kind)
+    _keep_former_names(graph, last, aliases, loaded)
+    graph.declared_packages = _declared_packages(graph, last, aliases, loaded, packages)
     out_path = save_system_graph(graph, workspace_root)
     _log.info(
         "System graph built: %d nodes, %d edges, %d unmatched consumers → %s",

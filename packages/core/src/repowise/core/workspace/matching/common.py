@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import (
@@ -13,6 +15,8 @@ from repowise.core.workspace.contracts import (
     same_service,
 )
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
+
+from .schemas import SchemaScripts
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -64,6 +68,8 @@ class MatchState:
     own_index: dict[str, dict[str, list[Contract]]] = field(default_factory=dict)
     #: The index keys an id reaches, read once: a gRPC or wildcard id scans them all.
     keys_of: dict[str, list[str]] = field(default_factory=dict)
+    #: HTTP providers by path without mount prefixes, built on first use by :mod:`.http`.
+    http_mounts: dict[str, list[Contract]] | None = None
     #: What each repo's own protos call a gRPC service (:func:`declared_grpc_names`).
     grpc_names: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
@@ -112,6 +118,10 @@ class MatchState:
         own = self.own_index.get(consumer.repo, {})
         return [*(p for k in find_matching_keys(own_id, own) for p in own[k]), *found]
 
+    @cached_property
+    def schema_scripts(self) -> SchemaScripts:
+        return SchemaScripts(chain(self.consumers, *self.provider_index.values()))
+
     def unmatched(self, contract_type: str) -> list[Contract]:
         """Consumers of *contract_type* no pass has linked yet."""
         return [
@@ -119,6 +129,10 @@ class MatchState:
             for c in self.consumers
             if c.contract_type == contract_type and id(c) not in self.matched
         ]
+
+    def is_matched(self, consumer: Contract) -> bool:
+        """Whether a pass has already linked, served or refused *consumer*."""
+        return id(consumer) in self.matched
 
     def mark_served(self, consumer: Contract) -> None:
         """Mark *consumer* as served internally so later matching passes skip it."""

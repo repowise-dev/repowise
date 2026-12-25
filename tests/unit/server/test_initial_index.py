@@ -262,6 +262,10 @@ async def test_execute_job_records_cancelled_status(session_factory, tmp_path) -
 async def test_execute_job_initial_index_writes_state_baseline(session_factory, tmp_path) -> None:
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
+    (repo_dir / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/a')\ndef a(): ...\n",
+        encoding="utf-8",
+    )
     async with session_factory() as session:
         repo = await upsert_repository(session, name="r", local_path=str(repo_dir))
         job = await upsert_generation_job(
@@ -299,6 +303,9 @@ async def test_execute_job_initial_index_writes_state_baseline(session_factory, 
     assert state["git_tier"] == "full"
     assert state["config_fingerprint"]
     assert state["store_format_version"]
+    # The repo's own contracts follow the index here too, not only from the CLI.
+    stored = json.loads((repo_dir / ".repowise" / "contracts.json").read_text(encoding="utf-8"))
+    assert [c["contract_id"] for c in stored["contracts"]] == ["http::GET::/a"]
 
     # The template-wiki notice reached the event buffer for the SSE stream.
     events = app_state.job_events[job_id].since(0)

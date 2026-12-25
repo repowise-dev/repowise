@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace.contracts import Contract, ContractLink
 from repowise.core.workspace.cross_repo import CrossRepoCoChange, CrossRepoOverlay
@@ -133,7 +135,9 @@ def _link(cid, consumer_file, provider_file):
 
 def _monorepo():
     services = {
-        "shop": RepoServices.from_paths(["services/orders", "services/orders/worker", "services/cart"])
+        "shop": RepoServices.from_paths(
+            ["services/orders", "services/orders/worker", "services/cart"]
+        )
     }
     links = [
         _link("http::GET::/orders", "services/cart/api.py", "services/orders/routes.py"),
@@ -267,3 +271,36 @@ def test_rows_carry_the_line_of_their_own_end():
     rows = [{**c, "contract_id": table} for c in contracts]
     assert lines(rows, {**link, "contract_id": table, "contract_type": "data"}) == (None, None)
     assert lines([]) == (None, None)
+
+
+def _gateway_link(consumer_service: str | None = None, **ends) -> ContractLink:
+    return ContractLink(
+        consumer_service=consumer_service,
+        contract_id="http::*::/users/**",
+        contract_type="http",
+        match_type="exact",
+        confidence=0.9,
+        provider_repo="shop",
+        provider_file="",
+        provider_symbol="users",
+        consumer_repo="shop",
+        consumer_file="gateway/application.yml",
+        consumer_symbol="spring_gateway",
+        strategy="gateway_route",
+        **ends,
+    )
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        {"provider_service": "users", "consumer_service": "gateway"},
+        {"provider_service": "users"},  # stored before the gateway's service was
+    ],
+)
+def test_a_link_with_no_file_is_filed_under_the_service_it_names(ends: dict[str, str]) -> None:
+    link = _gateway_link(**ends)
+    services = {"shop": RepoServices(("gateway", "users"))}
+    graph = build_system_graph([], [], CrossRepoOverlay(), services, service_links=[link])
+    index = build_links_index(graph.to_dict(), {"service_links": [link.to_dict()]})
+    assert links_between(index, a="shop::gateway", b="shop::users")["total"] == 1

@@ -26,7 +26,10 @@ from repowise.core.generation.onboarding.subkinds.active_landscape import (
     HotDir,
     HotFile,
 )
-from repowise.core.generation.onboarding.subkinds.getting_started import GettingStartedContext
+from repowise.core.generation.onboarding.subkinds.getting_started import (
+    GettingStartedContext,
+    listed_entry_points,
+)
 from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.structural_labels import structural_page_title
 from repowise.core.providers.llm.template import TemplateProvider
@@ -81,6 +84,24 @@ def test_getting_started_renders(generator):
     assert "`httpx`" in page.content
 
 
+@pytest.mark.parametrize("entries", [[], ["src/main.py"], ["a b/`x`.py", "cmd/api/main.go"]])
+@pytest.mark.parametrize("managers", [[], ["uv", "npm"]])
+def test_getting_started_tells_which_entry_points_it_lists(generator, entries, managers):
+    # A quoted document can hold a section of the same name.
+    quoted = "```md\n## Entry points\n- `other.py`\n```"
+    ctx = GettingStartedContext(
+        repo_name="demo",
+        package_managers=managers,
+        user_docs=[DocSection("README.md", "Setup", 3, 9, quoted, ())],
+        entry_points=entries,
+    )
+    page = generator._stub_onboarding_page(
+        _onboarding_spec("getting_started", "getting_started.j2"), ctx, "onboarding/getting_started"
+    )
+
+    assert listed_entry_points(page.content) == entries
+
+
 def test_active_landscape_renders(generator):
     ctx = ActiveLandscapeContext(
         repo_name="demo",
@@ -96,7 +117,7 @@ def test_active_landscape_renders(generator):
         ],
         hot_dirs=[HotDir(path="src", total_commits_90d=90, hotspot_count=2, file_count=20)],
         dead_code_in_hot_files=[{"symbol_name": "old_fn", "file_path": "src/core.py"}],
-        stable_file_count=8,
+        unchanged_files=8,
         as_of="2026-10-29",
     )
     page = generator._stub_onboarding_page(
@@ -106,6 +127,9 @@ def test_active_landscape_renders(generator):
     )
 
     assert "45 code files changed, 120 times in all" in page.content
+    assert "the other 8 had no commit in that time" in page.content
+    assert "files directly in that directory" in page.content
+    assert "at least 3 commits in the 90 days, and either 8 of them or enough recently changed lines" in page.content
     assert "`src/core.py`" in page.content
     assert "up to 2026-10-29" in page.content
     assert "Owner" not in page.content  # names no people

@@ -29,7 +29,7 @@ new language needs one only when it hits the same kind of wall.
 - [What a new language does *not* get for free](#what-a-new-language-does-not-get-for-free)
 
 **Deep dives**
-- [Call resolution](#call-resolution) · [the strategy seam](#the-per-language-strategy-seam) · [resolution origins](#resolution-origins) · [receiver typing](#receiver-typing) · [inherited dispatch](#inherited-dispatch)
+- [Call resolution](#call-resolution) · [the strategy seam](#the-per-language-strategy-seam) · [resolution origins](#resolution-origins) · [receiver typing](#receiver-typing) · [inherited dispatch](#inherited-dispatch) · [open calls](#open-calls) · [references into packages](#references-into-packages)
 - [The edge vocabulary](#the-edge-vocabulary)
 - [Multi-language files (the SFC pattern)](#multi-language-files-the-sfc-pattern)
 - [Extensions and import resolution](#extensions-and-import-resolution)
@@ -511,8 +511,8 @@ vocabulary, not "unknown".
 
 How far a link can be trusted is a second question with one owner:
 `link_level(origin, caller_language)` in `ingestion/resolution_basis.py` answers
-`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked
-by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
+`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked,
+by hand or against a compiler, and were right) or `unmeasured` (everything else, a `NULL` origin included). The
 level says how a link was found; what to do with it is each reader's own policy.
 
 A statement about the code (a changed function's callers, what a benchmark measures,
@@ -522,18 +522,72 @@ most of its links were wrong when read: `global_unique` from TypeScript, JavaScr
 (`.svelte`, `.vue`), where the name usually belongs to a library the graph does not hold.
 Dead code keeps every guess as a use, and so does the choice of what to run again.
 
-The tiers, highest evidence first:
+A tool that shows a link marks it when `is_guess(origin, caller)` says so (see
+[guessed calls](../reference/MCP_RESPONSE_FIELDS.md#guessed-calls)). A kind of guess counts as
+`proven` in a language when at least 99% of 200 or more of its calls, from at least 3
+repositories, are the calls the compiler resolved:
 
-| Confidence | Origins | Evidence |
-|:---:|---|---|
-| 1.0 | `pascal_property_accessor` | A Pascal property names the method in its `read` or `write` clause |
-| 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript, JavaScript) the types of the receiver and the arguments say what the call runs |
-| 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
-| 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
-| 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
-| 0.75 | `receiver_global`, `receiver_typed_global`, `receiver_field_global`, `receiver_extension_global`, `return_type_global` | The `(class, method)` pair exists somewhere in the repo |
-| 0.50 | `global_unique` | The name is unique repo-wide. **A guess** |
+| Calling language | Kind | Right | |
+|---|---|---:|---|
+| Swift | `receiver_typed_global` | 773 of 774 | proven |
+| Swift | `receiver_global` | 486 of 487 | proven |
+| Swift | `receiver_field_global` | 260 of 260 | proven |
+| Swift | `global_unique` | 871 of 887 | guess |
+| Go | `receiver_typed_global` | 264 of 265 | guess: 2 repositories |
+| C | `global_unique` | 1,094 of 1,124 | guess |
+| C++ | `receiver_field_global` | 1,065 of 1,100 | guess |
+| C++ | `receiver_typed_global` | 2,584 of 2,708 | guess |
+| C++ | `global_unique` | 1,148 of 1,425 | guess |
+| Java | `receiver_field_global` | 351 of 363 | guess |
+| Java | `receiver_typed_global` | 2,025 of 2,326 | guess |
+
+In the last C++ row, 358 of the right calls are macros linked to their definition in the other
+`#ifdef` branch. Every other language and kind had fewer than 200 such calls, and stays a guess. The share of
+guessed calls beside an empty list counts by kind alone, whatever the language.
+
+Every origin, highest evidence first:
+
+| Origin | Confidence | What it means |
+|--------|:---:|---|
+| `pascal_property_accessor` | 1.0 | Pascal: a property's `read` or `write` clause names this member |
+| `same_file` | 0.95 | Defined in the calling file. A certainty |
+| `self_scope` | 0.95 | `self` / `this`, a method on the caller's own class |
+| `enclosing_class` | 0.95 | A bare call bound to the caller's own class |
+| `receiver_same_file` | 0.93 | The receiver names a class in the calling file |
+| `receiver_typed_same_file` | 0.93 | The receiver's declared type is a class in this file |
+| `receiver_field_same_file` | 0.93 | The receiver is a field whose type is a class in this file |
+| `scoped_name` | 0.93 | C/C++ `Qualifier::name()`: the call names its class directly, and that class declares the method |
+| `receiver_extension_same_file` | 0.93 | Dart, Pascal: an extension in this file extends the receiver's type |
+| `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
+| `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
+| `type_engine` | 0.93 | C# and Rust: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge. A Rust module with a file per build gets one in each. Python, TypeScript and JavaScript: the value called on has a known type, or one of a few, and this is the function its class, object or module holds under that name. PHP: the same, from written types and PHPDoc. GDScript: the same, for a script and what it extends. Kotlin: the receiver, the lambdas around the call and the arguments leave this one function |
+| `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
+| `import_scoped` | 0.90 | The name was imported from the file that defines it |
+| `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
+| `receiver_typed_same_package` | 0.90 | The receiver's declared type is a class in the same package |
+| `receiver_field_same_package` | 0.90 | The receiver is a field whose type is a class in the same package |
+| `return_type_same_package` | 0.90 | The inner call's declared return type is a class in the same package |
+| `self_inherited` | 0.90 | `self` / `this` names a method declared by exactly one ancestor |
+| `enclosing_inherited` | 0.90 | A bare call names a method declared by exactly one ancestor |
+| `package_alias` | 0.88 | Go `pkg.Func`: the call is qualified by a package the repo declares, resolved across the whole package |
+| `module_alias` | 0.88 | The receiver is an imported module |
+| `crate_root` | 0.88 | The reference is scoped to its Rust crate |
+| `receiver_import` | 0.88 | The receiver's class was found in an imported file |
+| `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file |
+| `receiver_field_import` | 0.88 | The receiver is a field whose type was found in an imported file |
+| `receiver_extension_import` | 0.88 | Dart, Pascal: an extension in an imported file extends the receiver's type |
+| `receiver_chain_import` | 0.88 | A chained field receiver resolves through an imported type at its weakest hop |
+| `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file |
+| `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
+| `same_target` | 0.85 | C/C++: the target is a sibling translation unit in the same build target |
+| `receiver_global` | 0.75 | The `(class, method)` pair exists *somewhere* in the repo, in a language the caller can call (Java and Kotlin, C# and Razor, but not Java and JavaScript) |
+| `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
+| `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
+| `receiver_extension_global` | 0.75 | Dart, Pascal: one extension in the repo extends this type with this name |
+| `return_type_global` | 0.75 | The returned type and method pair exists somewhere in the repo |
+| `global_unique` | 0.50 | The name is unique repo-wide. **A guess, and labelled as one** |
+
+That is the complete vocabulary of 37.
 
 The typed variants come in two parallel families of four, one per *scope*,
 because they are two different scans over two different scopes:
@@ -629,6 +683,8 @@ the caller, the first line, why there is no answer, and what the call may run wh
 known. A guessed edge has an open call too. A file whose calls were not read has no
 record, which is not the same as having no open call.
 
+The `open_calls` table holds them packed per file.
+
 `OpenCalls(graph).reaching(symbol)` lists the open calls that could run a symbol. Dead
 code withholds `safe_to_delete` where there is one, and does not report a member that a
 refused overload may run. It also withholds what a file declares whose own calls could
@@ -640,6 +696,72 @@ does not report a function that an open call names, and a function handed over b
 It cannot speak for a call the source does not write by name (`getattr(x, name)`), for
 code the parser gives no call sites (macro bodies, templates), or for a default import
 used under a name of its own.
+
+### References into packages
+
+References from repo code into packages and the standard library are kept in
+the `external_call_sites` table, beside the graph, so no graph node, edge or
+metric depends on them. Each row has a file, line, enclosing symbol, the package
+it reaches, and a `kind`. The enclosing symbol is one the source declares, not a
+member a generator makes, except for a construction; a name in a Java type's
+header (annotations, `extends`, `implements`) is held by the type.
+
+| Language | Recorded | Bound by |
+|----------|----------|----------|
+| Python | Calls (`requests.get(...)`, `from x import y; y()`) and calls on a value of a library's type (`self.client = httpx.Client()`, then `self.client.get(...)`) | The caller file's import, or the type of the value |
+| JavaScript / TypeScript | Calls through `import` and `require`, and calls on a value of a library's type (`const api = axios.create()`, then `api.get(...)`; `private http: AxiosInstance`) | The caller file's import, or the type of the value |
+| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+| C# | `using` directives, types named in declarations, casts, patterns, `typeof` and `catch`, attributes, base types, constructions (`new X()`), static calls, static members read (`HttpContext.Current`, `HttpStatusCode.OK`, as `type` rows) and instance calls on a variable whose declared type binds | The one imported namespace that holds the name, an alias, `using static` or a fully qualified name. Imports count `global using`, `<Using>` items and the SDK's implicit usings. A repo type in scope (nested, inherited, in an enclosing namespace or an imported one) wins, and the row is dropped |
+
+A Python or JavaScript call on a value carries the type's full name
+(`httpx.Client`, `axios.AxiosInstance`) and the method called. The `binding`
+column says how the type is known: `declared` for the value, `constructed` by
+calling the class, `returned` by a factory of the library, or `inherited` by a
+repo class from the library's. The value may come from another file of the repo.
+A value whose type is not certain gives no row, and neither does such a call in
+a test file.
+
+Java rows carry the fully qualified type (`java.lang.Thread`,
+`javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
+`<init>` for a constructor). JDK, Jakarta, Spring and every other non-repo
+package are recorded. JDK types (`java.*`, `javax.*`, `jdk.*`) still get no graph
+node. A type the build generates from the repo's own sources is recorded under
+the package it is imported from, since no indexed file declares it. Kotlin files
+are not read for these references.
+
+Only `new`, `static_call` and `call` rows run a package's code. `import`, `type`,
+`annotation` and `extends` rows name it, so a reader that counts calls filters on
+`kind`.
+
+A C# `using` names a namespace, so a packaged catalog says which types each
+namespace holds. It covers .NET Framework 4.8, .NET Standard 2.0 and 2.1, .NET,
+ASP.NET Core and Windows desktop 6 to 11, EF Core 6 to 11 and EF 6, read from
+Microsoft's MIT-licensed reference packages, which the header of
+`ingestion/resolvers/dotnet/_data/types.json.gz` lists with their versions.
+
+- A generic type is written with its arity, as the CLR spells it
+  (`System.Collections.Generic.List`1`), since `Task` and `Task<T>` are two
+  types. An attribute keeps its full name (`[Authorize]` is
+  `AuthorizeAttribute`), and a nested type its outer one
+  (`System.Environment.SpecialFolder`).
+- `package` is the type's namespace. `external_node` is the node of the `using`
+  that brought it in (`external:nuget:Microsoft.EntityFrameworkCore` when a
+  `<PackageReference>` matches), empty where no `using` did.
+- An instance call is recorded only when the type or a base below
+  `System.Object` declares a method of that name taking that many arguments, so
+  an extension method (`list.Where(...)`) is not shown as the type's own. One
+  with the same name and argument count as a method of the type is.
+- A variable with no type written (`var x = Get()`, `x => ...`) has no
+  instance-call rows. `var x = new X()` is typed.
+- A name two imported namespaces hold, and a name from a package outside the
+  catalog, gets no row. A package type binds through an alias, `using static` or
+  its full name, and its instance calls are not recorded. ASP.NET MVC 5 and Web
+  API 2 are such packages.
+- Receivers typed `Task`, `Type`, `Uri`, `Guid`, `DateTime`, `Stream` and a few
+  other framework types have no instance-call rows, nor do C# keyword types
+  (`string.Join`), `new()` with no type name, field paths (`this.x.M()`) and
+  calls through `global::`.
+- Razor and Blazor files (`.cshtml`, `.razor`), VB.NET and F# are not read.
 
 ### Receiver typing
 
@@ -665,6 +787,24 @@ Pattern families today:
 | Kotlin | Kotlin | `name: Type`, `= Type(...)` |
 | Swift | Swift | `name: Type`, `= Type(...)` |
 | Dart | Dart | `Type name`, `Type? name`, `final name = Type(...)` |
+
+18 of the 37 origins read the receiver's declaration: `type_engine`, and these
+families:
+
+| Family | Example | Origins |
+|---|---|:---:|
+| Locals and parameters, including Go's method receiver | `var repo = new UserRepo()`, `func (s *Server) handle()` | 4 |
+| Fields of the enclosing class | `this.cache.evict(...)` | 4 |
+| Dart extensions and Pascal helpers, via the type they extend or one of its ancestors | `order.describe()` | 3 |
+| Dotted receivers typed hop by hop through declared fields, including Go package variables and the fields an embedded struct promotes | `this.a.b.m()`, `router.RouterGroupApp.System.InitBaseRouter()` | 2 |
+| The declared return type of an inner call | `repo.find(id).save()` | 4 |
+
+A typed origin shares its untyped twin's confidence, because the inferred
+type had to declare the method before any edge was emitted. Declaration
+scanning covers Java, Go, Swift and C++.
+C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and JavaScript calls, extension functions
+included, are answered by the type engine (`type_engine`), which types the whole expression. Other languages use the base
+origins, and every edge names which one it used.
 
 Two further sets gate the harder half:
 
@@ -710,6 +850,7 @@ remove. The distinctions that matter most when consuming the graph:
 | `references` | Something holds a handle to this function: a dispatch-table entry, a callback field, a registration-macro argument | That it is ever invoked. Enough to make deletion unsafe, not enough to claim a call |
 | `dispatches_to` | Base method → an implementation that could answer for it | A proven override; no signature is compared |
 | `framework_binds` | A framework wires these two symbols together (pytest fixture injection, Spring field/constructor injection) | A call. Nothing here is source the parser could have seen, and letting it read as a call would put an inferred hop into an execution flow |
+| `starts_job` | A function queues a Celery task (`task.delay()`, `task.apply_async()`), function → task, `hint_source="celery"` | A call. The task runs in a worker, so `EXECUTION_EDGE_TYPES` leaves it out. A signature (`task.s()`, `task.si()`) is a `references` edge. A pair holds one edge, so where the sender also calls the task directly it stays `calls` |
 | `type_use` | File → file, from a constructor / method / delegate / record parameter type reference | An import. Weighted lower, and its provenance is surfaced separately |
 | `reads` | A data reference, file → file (C# member access) | Anything symbol-level. A symbol → symbol data wiring is a `framework_binds` edge |
 | `dynamic_*` | A dynamic-dispatch hint, prefixed by kind (`dynamic_url_route`, `dynamic_uses`, `dynamic_imports`) | A static edge. Note the prefix: a consumer matching bare `"dynamic"` matches none of these |
@@ -735,7 +876,7 @@ per flow, first match wins in this order:
 | `callees_truncated` | Callee rows were cut before the walk saw them, so the three "every successor" values below are not available |
 | `cycle` | Every walkable successor was already on this trace: recursion or a mutual call |
 | `confidence_filtered` | Every successor sat below the confidence floor; `termination_detail` carries which origins were declined |
-| `excluded_target` | Every successor was a test/demo/fixture node |
+| `excluded_target` | Every successor was in a file a flow leaves out: a test, test double, example, tooling or build file |
 | `no_callees` | No outgoing call edges recorded. **Deliberately not called a leaf**: a symbol whose calls we failed to resolve looks exactly like this, and asserting the code has no callees is the claim we cannot make |
 
 `classify_termination` is shared by both walks (the in-process one and the
@@ -1648,7 +1789,7 @@ mislead the masker.
 | **gRPC** | `.proto` IDL, Go, Java (bare or package-qualified `ImplBase`), Python, NestJS (`@GrpcMethod`), Node grpc-js (`server.addService(X.service)`), C# (gRPC-dotnet, primary-constructor impls too) | Go, Java, Python, C# (`new X.XClient(...)`, `AddGrpcClient<X.XClient>`, and the class the client is injected into) |
 | **Topic** | Kafka (Spring `KafkaTemplate` under any name, kafka-clients `ProducerRecord`, kafkajs, kafka-python, aiokafka, confluent-kafka for Python and .NET, Go sarama, segmentio/kafka-go and franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib), NATS (nats.go, jnats, nats.js, nats-py; read only in a file importing one), Redis pub/sub and streams (JS/TS, Python, PHP, Go, Java, C#), BullMQ / Bull, SQS / SNS, NestJS `ClientProxy`, Dapr `PublishEventAsync` (C#), Laravel job dispatch | The same libraries' consumers (including pattern subscriptions, Dapr `[Topic]` and `Subscription` manifests, and Laravel `ShouldQueue` classes), plus RabbitMQ queue bindings |
 | **Socket** | SignalR `MapHub`, FastAPI `@app.websocket`, `ws`, NestJS gateways; socket.io `emit`, Laravel broadcast events, Pusher `trigger` | ClientWebSocket, SignalR client, NativeWebSocket, WebSocketSharp, `new WebSocket(url)`; socket.io `on`, Laravel Echo, pusher-js |
-| **Data** | DDL `CREATE`/`ALTER`, Alembic `op.create_table`, Laravel `Schema::create`/`Schema::table`, Knex migrations, ORM models (SQLAlchemy, SQLModel, Django, JPA, EF Core, ActiveRecord, Eloquent, Prisma, TypeORM, Sequelize, Drizzle) | SQL string literals in app code (sqlglot-parsed, verb-anchored-regex fallback), Laravel `DB::table`, Knex queries |
+| **Data** | DDL `CREATE`/`ALTER`, Alembic `op.create_table`, Laravel `Schema::create`/`Schema::table`, Knex migrations, EF Core migrations, ORM models (SQLAlchemy, SQLModel, Django, JPA, EF Core, ActiveRecord, Eloquent, Prisma, TypeORM, Sequelize, Drizzle) | SQL string literals in app code (sqlglot-parsed, verb-anchored-regex fallback), Laravel `DB::table`, Knex queries |
 | **Topic (C# integration events)** | `IntegrationEvent` subclasses constructed and passed to a publish call, keyed by short type name | `AddSubscription<T, TH>`, `Subscribe<T, TH>`, `IIntegrationEventHandler<T>` |
 | **Topic (JMS)** | Spring `JmsTemplate` / `JmsMessagingTemplate` sends with a destination argument | `@JmsListener(destination)`, template `receive` / `receiveAndConvert`, listener containers' `setDestinationName` |
 | **Topic (Dapr)** | `PublishEventAsync` (C#), `publishEvent` on a declared `DaprClient` (Java), `pubsub.publish` on a declared `DaprClient` (JS/TS), `publish_event(...)` with the topic as `topic_name=` or the second positional argument, in a file importing a `dapr.*` module or `flask_dapr` (Python), `PublishEvent` / `PublishEvents` `(ctx, pubsub, topic, ...)` (Go) | `[Topic]` (C#), `@Topic` (Java), `pubsub.subscribe` on a declared `DaprServer` (JS/TS), `@app.subscribe(...)` with the topic as `topic=` or the second positional argument, in a file importing a `dapr.*` module or `flask_dapr` (Python), `<alias>.Subscription{PubsubName: ..., Topic: ...}` literals (each element of a `[]<alias>.Subscription` slice too), in a file importing `service/common` (Go), the `{pubsubname, topic}` objects a `/dapr/subscribe` route answers with, `Subscription` manifests |

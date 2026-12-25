@@ -24,6 +24,7 @@ from sqlalchemy import select
 
 from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 
 _log = logging.getLogger("repowise.mcp.answer.pointers")
 
@@ -256,7 +257,9 @@ def _reply_files(payload: dict[str, Any]) -> set[str]:
     return files
 
 
-def _definition(rows: list, named: Named, files: set[str]) -> Any | None:
+def _definition(
+    rows: list, named: Named, files: set[str], flags: FileTestFlags
+) -> Any | None:
     """The one definition *named* means among *rows*, or None when it is not settled."""
     qualifier, name, written, called = named
     defs = [r for r in rows if _of(r, qualifier, files) and _in_module(r, written)]
@@ -268,7 +271,10 @@ def _definition(rows: list, named: Named, files: set[str]) -> Any | None:
     # Outside the reply's files, production code only: a test helper or
     # fixture sharing a tool's name (``get_context``) is not what a reply means.
     code = [
-        r for r in defs if r.kind in _DEFINITION_KINDS and path_origin(r.file_path) == "production"
+        r
+        for r in defs
+        if r.kind in _DEFINITION_KINDS
+        and path_origin(r.file_path, is_test=flags.get(r.file_path)) == "production"
     ]
     return code[0] if len(code) == 1 else None
 
@@ -280,6 +286,7 @@ def anchor_names(
     located: set[str],
     read: Reader,
     locate: Locator | None = None,
+    flags: FileTestFlags | None = None,
 ) -> dict[str, str]:
     """``{written name: "path:start-end"}`` for each name with exactly one definition.
 
@@ -295,7 +302,9 @@ def anchor_names(
     file through *read*. A caller without a checkout passes its own (such as
     the stored bounds, :func:`_indexed_span`). *rows* carry ``name``,
     ``parent_name``, ``file_path``, ``start_line``, ``end_line`` and ``kind``.
+    *flags* are their files' stored test flags; without them the path decides.
     """
+    flags = flags or FileTestFlags()
     by_name: dict[str, list] = {}
     for row in rows:
         by_name.setdefault(row.name, []).append(row)
@@ -306,7 +315,7 @@ def anchor_names(
         # Attempts, not successes, are capped: each may re-parse a file.
         if name in located or tried >= _MAX_ANCHORS:
             continue
-        pick = _definition(by_name.get(name, []), (qualifier, name, written, called), files)
+        pick = _definition(by_name.get(name, []), (qualifier, name, written, called), files, flags)
         if pick is None:
             continue
         tried += 1
@@ -434,8 +443,8 @@ def _file_reader(root: Any) -> Reader:
     return read
 
 
-async def _named_rows(ctx: Any, names: set[str]) -> list:
-    """The indexed definitions called *names*, anywhere in the repo."""
+async def _named_rows(ctx: Any, names: set[str]) -> tuple[list, FileTestFlags]:
+    """The indexed definitions called *names*, anywhere in the repo, and their files' test flags."""
     from repowise.core.persistence.database import get_session
     from repowise.core.persistence.models import WikiSymbol
     from repowise.server.mcp_server._helpers import _get_repo
@@ -448,7 +457,8 @@ async def _named_rows(ctx: Any, names: set[str]) -> list:
                 WikiSymbol.name.in_(names),
             )
         )
-        return list(res.all())
+        rows = list(res.all())
+        return rows, await file_test_flags(session, repo_id, (r.file_path for r in rows))
 
 
 async def _lookups(
@@ -463,10 +473,10 @@ async def _lookups(
         payload["answer"] = anchor_code_blocks(payload["answer"], files, read)
     if not wanted:
         return [], {}, read
-    rows = await _named_rows(ctx, wanted)
+    rows, flags = await _named_rows(ctx, wanted)
     # Off the event loop: a moved symbol is re-parsed to verify its line.
     anchors = await asyncio.to_thread(
-        anchor_names, named, rows, _reply_files(payload), _located(payload), read
+        anchor_names, named, rows, _reply_files(payload), _located(payload), read, None, flags
     )
     return rows, anchors, read
 

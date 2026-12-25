@@ -277,7 +277,7 @@ def _rows(tmp_path: Path, index: RepoIndex | None) -> dict[tuple[str, str], str 
     ]
     bind_symbol_ids(contracts, index)
     return {
-        (r.method, r.path): r.handler_symbol_id for r in routes_from_contracts(contracts, index)
+        (r.method, r.path): r.handler_symbol_id for r in routes_from_contracts(contracts)
     }
 
 

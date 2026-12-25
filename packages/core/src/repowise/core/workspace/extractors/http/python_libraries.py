@@ -26,9 +26,13 @@ class HttpLibrary:
 
 PYTHON_HTTP_LIBRARIES = (
     HttpLibrary("httpx", True, frozenset({"AsyncClient", "Client"})),
+    HttpLibrary("httpx2", True, frozenset({"AsyncClient", "Client"})),
     HttpLibrary("requests", True, frozenset({"Session"})),
     HttpLibrary("aiohttp", False, frozenset({"ClientSession"})),
 )
+
+#: Libraries with a function per verb: ``requests.get``.
+PYTHON_VERB_MODULES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES if lib.module_verbs)
 
 #: Functions that request the URL they are called with, whatever module binds them.
 PYTHON_HTTP_FUNCTIONS = frozenset({"urlopen"})  # stdlib

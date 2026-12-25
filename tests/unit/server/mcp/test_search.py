@@ -686,6 +686,25 @@ class TestDecisionDemotionAndRescue:
         assert types[0] == "file_page", "rescued file page ranks above demoted decisions"
 
     @pytest.mark.asyncio
+    async def test_a_failed_rescue_is_named(self, setup_mcp, monkeypatch):
+        import repowise.server.mcp_server as mcp_mod
+        from repowise.server.mcp_server import search_codebase
+
+        def breaks_when_wide(narrow):
+            async def search(query, limit=10):
+                if limit > 20:
+                    raise RuntimeError("store closed")
+                return narrow
+
+            return search
+
+        decision = _mk_result("decision:d1", "Decision", "decision_record", "", 0.8)
+        monkeypatch.setattr(mcp_mod._vector_store, "search", breaks_when_wide([decision]))
+        monkeypatch.setattr(mcp_mod._fts, "search", breaks_when_wide([]))
+        result = await search_codebase("answer cache invalidation schema version", limit=5)
+        assert result["_meta"]["retrieval_degraded"] == ["fts", "vector"]
+
+    @pytest.mark.asyncio
     async def test_why_query_skips_rescue_and_demotion(self, setup_mcp):
         import repowise.server.mcp_server as mcp_mod
         from repowise.server.mcp_server import search_codebase

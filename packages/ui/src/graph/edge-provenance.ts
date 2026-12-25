@@ -16,6 +16,9 @@ import type { FlowTermination, ResolutionOrigin } from "@repowise-dev/types/grap
  * `direct` and `scoped` differ in where the evidence came from, not in how
  * good it is: both required a real language rule to reach the target.
  * `name_match` had no such rule. That is the one line worth drawing on screen.
+ *
+ * The tier knows the origin and not the language, and some languages prove by a
+ * name what others guess. A row that carries `guess` is marked from that.
  */
 export type OriginTier = "direct" | "scoped" | "name_match";
 
@@ -223,8 +226,8 @@ const ORIGINS = {
 } as const satisfies Record<ResolutionOrigin, OriginDescriptor>;
 
 /** An index outlives the bundle reading it, so a newer indexer can stamp a
- *  word this build predates. We know it resolved and not how, so it never
- *  wears the name-match mark. */
+ *  word this build predates. We know it resolved and not how. Whether the link
+ *  is a guess is the server's to say (`guess`), so a row can still be marked. */
 const UNRECOGNISED: OriginDescriptor = {
   label: "Resolved",
   because: "this build does not recognise how it was resolved",
@@ -277,8 +280,9 @@ const TERMINATIONS = {
     isLimit: true,
   },
   excluded_target: {
-    label: "Test or fixture",
-    sentence: "Every next step was a test, demo or fixture, which traces do not follow.",
+    label: "Not product code",
+    sentence:
+      "Every next step was in a test, a test double, an example, or a tooling or build file, which traces do not follow.",
     isLimit: false,
   },
   no_callees: {

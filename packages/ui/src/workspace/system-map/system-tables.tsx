@@ -9,10 +9,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
-import { providesWords } from "./link-words";
+import { placeWords, providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
-import { TEXT_LINK, nameList } from "./system-answers";
-import { linkFrom, linkTo, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
+import { TEXT_LINK } from "./map-styles";
+import { countRepos, isOutside, nameList, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
 
 /** Rows a table lists before "Show all". */
 const TABLE_ROWS = 25;
@@ -35,12 +35,16 @@ interface FactTableProps {
   /** The first names the row; `end` marks figure columns. */
   columns: { label: string; end?: boolean }[];
   rows: Row[];
+  /** Rows at the end that say nothing but a name: they start folded. */
+  bare?: number;
   copy: SystemPageCopy;
 }
 
-function FactTable({ title, columns, rows, copy }: FactTableProps) {
+function FactTable({ title, columns, rows, bare = 0, copy }: FactTableProps) {
   const [all, setAll] = useState(false);
-  const shown = all ? rows : rows.slice(0, TABLE_ROWS);
+  const told = rows.length - bare;
+  const few = Math.min(TABLE_ROWS, told || rows.length);
+  const shown = all ? rows : rows.filter((r, i) => i < few || r.on);
   const first = columns[0]!;
   // A column with nothing in any row is left out.
   const rest = columns.slice(1).flatMap((c, at) => (rows.some((r) => r.cells[at]) ? [{ ...c, at }] : []));
@@ -80,9 +84,9 @@ function FactTable({ title, columns, rows, copy }: FactTableProps) {
           ))}
         </tbody>
       </table>
-      {rows.length > TABLE_ROWS && (
+      {rows.length > few && (
         <button type="button" onClick={() => setAll(!all)} className={cn(TEXT_LINK, "self-start text-xs font-medium")}>
-          {all ? copy.showFewer : copy.showAll(rows.length)}
+          {all ? copy.showFewer : few === told ? copy.showUnlinked(bare) : copy.showAll(rows.length)}
         </button>
       )}
     </section>
@@ -98,26 +102,30 @@ export interface PartsTableProps {
   copy: SystemPageCopy;
 }
 
-/** Every part, most used first; a part with no link is a row too. */
+/** Every part, most used first; those with no link are folded at the end. Outside systems are named by the parts that call them. */
 export function PartsTable({ title, parts, view, selected, onShow, copy }: PartsTableProps) {
   const near = useMemo(() => partNeighbours(view), [view]);
+  const linked = useMemo(() => new Set([...view.links, ...view.others].flatMap((l) => [l.user, l.provider])), [view]);
   const rows = useMemo(
     () =>
       parts
+        .filter((part) => !isOutside(part) || part.id === selected)
         .map((part) => ({ part, near: near.get(part.id) }))
-        .sort((a, b) => used(b.near) - used(a.near) || total(b.near) - total(a.near)),
-    [parts, near],
+        .sort((a, b) => Number(linked.has(b.part.id)) - Number(linked.has(a.part.id)) || used(b.near) - used(a.near) || total(b.near) - total(a.near)),
+    [parts, near, linked, selected],
   );
+  const repos = useMemo(() => countRepos(view.parts), [view]);
   const names = (ids: Set<string> | undefined) => (ids?.size ? nameList([...ids], view, copy, CELL_NAMES) : null);
   return (
     <FactTable
       title={title}
       copy={copy}
+      bare={rows.filter((r) => !linked.has(r.part.id)).length}
       columns={[copy.colPart, copy.colCalledBy, copy.colCalls, copy.colData].map((label) => ({ label }))}
       rows={rows.map(({ part, near: n }) => ({
         id: part.id,
         name: part.label,
-        detail: [copy.kind(part.kind), providesWords(part, copy)].filter(Boolean).join(", "),
+        detail: [copy.kind(part.kind), placeWords(part, part.label === part.name ? repos : 1, copy), part.run?.noDeployFile ? copy.noDeployFile : providesWords(part, copy)].filter(Boolean).join(", "),
         on: part.id === selected,
         onOpen: () => onShow(part.id),
         cells: [names(n?.calledBy), names(n?.calls), names(n?.data)],
@@ -146,7 +154,7 @@ function partNeighbours(view: SystemView): Map<string, PartNeighbours> {
   };
   for (const link of view.links) {
     at(link.provider).usedBy.add(link.user);
-    const [from, to] = [linkFrom(link), linkTo(link)];
+    const { from, to } = link;
     (link.role === "calls" ? at(from).calls : at(from).data).add(to);
     (link.role === "calls" ? at(to).calledBy : at(to).data).add(from);
   }

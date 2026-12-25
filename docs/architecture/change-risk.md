@@ -15,7 +15,9 @@ calibration.
 
 A plain L2-logistic over standardized, `log1p`-compressed Kamei change metrics
 (`la`, `ld`, `nf`, `nd`, `ns`, `entropy`, `exp`), with `la`/`ld` and the entropy
-counting each file's lines by its `code_origin` (`line_share` in `features.py`):
+counting each file's lines by its `code_origin` (`line_share` in `features.py`:
+production, build and tooling lines in full, test lines at a quarter, and prose
+docs, lockfiles, generated, vendored, docs example and data lines not at all):
 `logit = intercept + sum(coef_i * z_i)`. Every feature's contribution is exact
 and reported as a driver. `exp` is optional; when the author cannot be
 resolved it is `null` and contributes zero, since `0` is a real value (first

@@ -639,7 +639,7 @@ class TestWorkspaceDiagnostics:
         self._setup(tmp_path)
         result = runner.invoke(cli, ["workspace", "diagnostics", str(tmp_path)])
         assert result.exit_code == 0, result.output
-        assert "1 cross-repo link(s) matched" in result.output
+        assert "1 link(s) matched" in result.output
         assert "orphan provider" in result.output
         assert "http::GET::/orphan" in result.output
 
@@ -732,7 +732,7 @@ class TestWorkspaceDiagnosticsReport:
         assert "stamped not-a-date" in out
         assert "Covers gone, which is no longer in" in out
         assert "http:30/0" in out
-        assert "4 cross-repo link(s) matched from 30 provider(s) and 12 consumer(s)" in out
+        assert "4 link(s) matched from 30 provider(s) and 12 consumer(s)" in out
         assert "2 weak (low-confidence) link(s)" in out
         assert "Extraction coverage" in out
         assert "Providers   30 (20 index, 10 regex)" in out
@@ -1434,6 +1434,22 @@ class TestWorkspaceMetrics:
         assert data["core_size"] == 2
         assert data["conformance_violations"] == 1
         assert set(data["role_breakdown"]) >= {"core", "shared", "control", "peripheral"}
+
+    def test_metrics_table_shows_what_the_score_covers(self, runner, tmp_path):
+        from repowise.core.workspace.system_graph import (
+            SystemNode,
+            load_system_graph,
+            save_system_graph,
+        )
+
+        self._write(tmp_path, [("frontend", "db")], [])
+        graph = load_system_graph(tmp_path)
+        graph.nodes.append(SystemNode(id="alone", repo="alone", service_path=None, name="alone"))
+        save_system_graph(graph, tmp_path)
+        result = runner.invoke(cli, ["workspace", "metrics", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        assert "/ 10" in result.output and "partial evidence" in result.output
+        assert "link 2 of 3 services" in " ".join(result.output.split())
 
     def test_metrics_with_no_edges_is_not_determined(self, runner, tmp_path):
         import json

@@ -18,8 +18,9 @@ channel and its event) build contracts with :func:`event_contract`.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.workspace.origins import ContractOrigin
 
@@ -125,6 +126,12 @@ def event_contract(
         offset=offset,
         meta={"scope": scope, "event": event, "transport": transport},
     )
+
+
+def is_event(meta: Mapping[str, Any]) -> bool:
+    """Whether a socket contract with *meta* is a message, provided by whoever sends it.
+    Any other is an endpoint, provided by whoever serves it."""
+    return "event" in meta
 
 
 def event_contracts(

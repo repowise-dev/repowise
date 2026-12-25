@@ -29,6 +29,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 
@@ -234,6 +236,11 @@ export type SystemEdgeFamily = "runtime" | "data" | "build" | "history";
 /** How confidently an edge was matched. Behavioral co-change edges are `inferred`. */
 export type SystemEdgeMatchType = "exact" | "candidate" | "manual" | "inferred";
 
+/** What a part is. `service` and `store` also stand for "not known more exactly". */
+export type PartKind =
+  | "service" | "frontend" | "cli" | "gateway" | "worker" | "job" | "library" | "plugin"
+  | "database" | "cache" | "search" | "queue" | "store" | "external";
+
 /** A service in the workspace (or a repo-root node when the repo is undivided). */
 export interface SystemNode {
   /** Stable id: `"repo"` or `"repo::service/path"`. */
@@ -244,7 +251,7 @@ export interface SystemNode {
   service_path: string | null;
   /** Display name (service directory basename, or repo alias). */
   name: string;
-  kind: "service" | "frontend" | "worker" | "library" | "external";
+  kind: PartKind;
   provider_count: number;
   consumer_count: number;
   contract_types: string[];
@@ -299,6 +306,8 @@ export interface SystemEdge {
   contract_refs?: string[] | null;
   /** Distinct refs the full edge keeps; set by the lean view in place of the list. */
   ref_count?: number;
+  /** The refs are gRPC services as a whole, not methods of one; set by the lean view. */
+  whole_services?: boolean;
   /** Strategy of the link that gave the edge its confidence; null on a co-change edge. */
   strategy?: LinkStrategyWire | null;
   /** The kind's family, set by core (an unknown kind is `history`). */
@@ -314,6 +323,32 @@ export interface SystemGraph {
   diagnostics?: ExtractionDiagnostics;
   /** Service groups; absent or empty when the estate is too small to group. */
   groups?: ServiceGroup[];
+  /**
+   * Dependencies between the packages inside each repo. They do not feed the score,
+   * cycles, dependency rules or blast radius. Absent or empty from an older server.
+   */
+  declared_packages?: PackageDeclaration[];
+}
+
+/**
+ * A package whose manifest declares a dependency on another package of its repo.
+ * Declared, not seen in use: for npm, shipped code also imports it.
+ */
+export interface PackageDeclaration {
+  repo: string;
+  /** Id of the package's node; null when the graph has none for it. */
+  source: string | null;
+  /** Service id, which a run view part has as its `service_id`. */
+  source_service: string;
+  source_package: string;
+  /** `""` for the repo root. */
+  source_folder: string;
+  target: string | null;
+  target_service: string;
+  target_package: string;
+  target_folder: string;
+  /** The file that declares it. */
+  manifest: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -345,12 +380,42 @@ export interface RepoDiagnostics {
   topic_names_unresolved?: number;
 }
 
+/** Who uses the function that makes a call with no route; `unknown` when none is proven. */
+export type RouteCallerUsage = "unused" | "used" | "tests_only" | "unknown";
+
+/** What is known of an HTTP call that surely has no route in the repo that should serve it. */
+export interface MissingRoute {
+  repo: string;
+  /** The commit that repo's routes were read at. */
+  commit: string | null;
+  line: number | null;
+  /** The function that makes the call. */
+  function: string | null;
+  usage: RouteCallerUsage;
+  /** Files outside tests that use the function. */
+  used_in: string[];
+}
+
 export interface UnmatchedConsumer {
   repo: string;
   file_path: string;
   contract_id: string;
   contract_type: string;
   reason: UnmatchedReason;
+  /** Places in the file that make this same call. */
+  sites?: number;
+  /** Set only when the call surely has no route; absent, it is only unmatched. */
+  missing_route?: MissingRoute | null;
+  /** The HTTP path in the letter case the code writes, when the id lost it. */
+  path?: string | null;
+}
+
+/** Consumers that matched no provider; calls to outside hosts are counted apart. */
+export interface UnmatchedCounts {
+  total: number;
+  /** Per contract type: `http` calls, `data` table reads and so on. */
+  by_type: Record<string, number>;
+  outside_hosts: number;
 }
 
 export interface OrphanProvider {
@@ -370,6 +435,8 @@ export interface ExtractionDiagnostics {
   repo_breakdown: RepoDiagnostics[];
   unmatched_consumers: UnmatchedConsumer[];
   unmatched_by_reason: Record<string, number>;
+  /** The one count every surface shows; absent on an older artifact read as stored. */
+  unmatched_counts?: UnmatchedCounts | null;
   orphan_providers: OrphanProvider[];
   /** Consumers served by their own repo + service, kept out of `unmatched_consumers`. */
   in_service_consumers?: UnmatchedConsumer[];
@@ -395,6 +462,8 @@ export interface ExtractionDiagnostics {
   /** Per repo, files using a messaging SDK and no topic contract; `null` before the count existed. */
   unrecognised_message_files?: Record<string, number> | null;
   unrecognised_message_file_count?: number | null;
+  /** Per repo, routes located whose full path the source does not settle, so left out. */
+  http_routes_unresolved?: Record<string, number>;
 }
 
 /** One reason a graph's evidence is short of measured. */
@@ -414,10 +483,13 @@ export interface GraphEvidenceReason {
 export interface GraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  /** What an architecture score rests on, in words. Shown wherever the score is. */
+  coverage?: string;
   /** The reasons as one sentence; empty when measured. */
   summary: string;
   reasons: GraphEvidenceReason[];
   services: number;
+  services_covered?: number;
   runtime_edges: number;
   build_edges: number;
   providers: number;
@@ -437,7 +509,7 @@ export interface ImpactedNode {
   id: string;
   repo: string;
   name: string;
-  kind: "service" | "frontend" | "worker" | "library" | "external";
+  kind: PartKind;
   /** Hops from the nearest changed node (1 = a direct dependent). */
   distance: number;
   /** 0-1 ranked impact, with distance decay and behavioral weighting baked in. */
@@ -638,6 +710,26 @@ export interface DependencyCycle {
   async_legs?: number;
 }
 
+/** A name in a rule that matches no service, so the rule has no effect. */
+export interface EmptyRuleMatcher {
+  /** The rule, as the CLI prints it. */
+  where: string;
+  matcher: string;
+  /** The one known name it probably stands for. */
+  suggestion?: string | null;
+}
+
+/** A name in a rule that a service had before it was renamed. */
+export interface RenamedRuleMatcher {
+  where: string;
+  matcher: string;
+  /** What those services are called now. */
+  suggestion: string;
+  /** What the rule covers until the name is written out. */
+  covers: "earlier" | "current" | "both" | "neither";
+  message: string;
+}
+
 export interface ConformanceReport {
   version: number;
   /**
@@ -661,6 +753,13 @@ export interface ConformanceReport {
   /** False when the graph had too little evidence for "no cycles" to mean anything. */
   cycles_determined?: boolean | null;
   evidence?: GraphEvidence | null;
+  /** Of the whole workspace, also when a repo narrows the findings. Null on an older report. */
+  empty_matchers?: EmptyRuleMatcher[] | null;
+  /** Why a name that matches nothing could not be told from one of a repo not read. */
+  matchers_not_checked?: string | null;
+  renamed_matchers?: RenamedRuleMatcher[] | null;
+  /** What patterns cover since the last update changed service names, one sentence each. */
+  pattern_changes?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -843,3 +942,11 @@ export interface WorkspaceTestImpactResponse {
    */
   summary: Record<string, unknown>;
 }
+
+/** What the deploy files start and what it talks to, for a workspace or one repository. */
+export type {
+  RunViewEdge as RunEdge,
+  RunViewEvidence as RunEvidence,
+  RunViewNode as RunNode,
+  RunViewResponse as RunView,
+} from "./generated/http.js";

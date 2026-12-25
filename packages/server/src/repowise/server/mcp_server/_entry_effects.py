@@ -16,6 +16,8 @@ from typing import Any
 from repowise.core.ingestion.external_systems.io_kind import classify_io_kind
 from repowise.core.persistence.crud.external_call_sites import external_call_sites_complete
 from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
+from repowise.core.workspace.config import in_repo_contracts_on
+from repowise.core.workspace.contract_places import rows_by_function
 from repowise.core.workspace.contracts import INDEXED_KEY, read_contract_store
 from repowise.core.workspace.effects import EntryEffects, ReachedEffect, entry_effects
 from repowise.core.workspace.repo_contracts import repo_contracts_path
@@ -43,7 +45,8 @@ def _nothing(_symbol_id: str) -> list[dict[str, Any]]:
 async def _stored_contracts(ctx: Any) -> tuple[ContractsFor, str | None]:
     """The repo's contract rows by symbol id, and why there are none to read.
 
-    The workspace's store when it holds this repo, else the repo's own.
+    The workspace's store when it holds this repo, else the repo's own: what a
+    host passed, or the file in the checkout.
     """
     if _state._cross_repo_enricher is not None:
         enricher = _state.visible_enricher()
@@ -59,21 +62,27 @@ async def _stored_contracts(ctx: Any) -> tuple[ContractsFor, str | None]:
                 return [row for row in rows if row.get("repo") == ctx.alias]
 
             return in_workspace, None
-    store = None
-    if ctx.path is not None:
-        path = repo_contracts_path(Path(ctx.path))
-        store = await asyncio.to_thread(read_contract_store, path)
-    if store is None:
+    passed = _state.served_contracts()
+    if passed:
+        rows, provenance = passed.get("contracts") or [], passed.get("repo_provenance") or {}
+    elif passed is not None or ctx.path is None:
+        return _nothing, "this server was given no contracts for this repo"
+    elif not await asyncio.to_thread(in_repo_contracts_on, ctx.path):
         return (
             _nothing,
-            "no contracts stored: contracts.in_repo is off and no workspace holds this repo",
+            "no contracts stored: contracts.in_repo is off here and no workspace has any for this repo",
         )
-    if not any(stamp.get(INDEXED_KEY) for stamp in store.repo_provenance.values()):
+    else:
+        store = await asyncio.to_thread(read_contract_store, repo_contracts_path(Path(ctx.path)))
+        if store is None:
+            return _nothing, "no contracts stored yet: `repowise update` reads them"
+        rows, provenance = [c.to_dict() for c in store.contracts], store.repo_provenance
+    if not any(stamp.get(INDEXED_KEY) for stamp in provenance.values()):
         return _nothing, _UNBOUND
     by_symbol: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for contract in store.contracts:
-        if contract.symbol_id:
-            by_symbol[contract.symbol_id].append(contract.to_dict())
+    for row in (row for stored in rows for row in rows_by_function(stored)):
+        if row.get("symbol_id"):
+            by_symbol[row["symbol_id"]].append(row)
     return (lambda symbol_id: by_symbol.get(symbol_id, [])), None
 
 

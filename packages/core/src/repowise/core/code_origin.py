@@ -43,10 +43,13 @@ from .copied_code import (
     squash,
 )
 from .support_paths import (
+    BENCHMARK_DIR_TOKENS,
     DOC_EXTENSIONS,
     EXAMPLE_DIR_TOKENS,
+    SOURCE_ROOT,
     is_compound_example_dir,
     is_example_app_dir,
+    without_jvm_package,
 )
 from .test_paths import is_test_related_path
 
@@ -1195,10 +1198,9 @@ def is_build_file(path: str) -> bool:
 # count is :func:`_is_docs_example`'s rule.
 _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # Examples as ``support_paths`` reads them, less the benchmark harnesses, which
-# run the system (tooling below). Unlike ``support_paths`` these count only as
-# the first segment or under a docs root: ``src/pkg/examples/`` is as often
-# shipped code (an example registry, a runner) as a sample.
-_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}) | {"playground"}
+# run the system (tooling below). Every name counts as the first segment or under
+# a docs root, and the names below it at any depth.
+_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - BENCHMARK_DIR_TOKENS) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -1206,19 +1208,28 @@ def _is_example_dir(segment: str) -> bool:
     return segment in _EXAMPLE_TOKENS or segment.startswith(_TUTORIAL_PREFIX)
 
 
-# Example directories a build tool compiles as examples at any depth, by file
-# suffix: Cargo builds every crate's ``examples/`` as example targets
-# (ripgrep's ``crates/grep/examples/``). Outside a ``src/`` tree only: under
-# it, ``examples`` is a module of the crate.
-_TOOL_EXAMPLE_DIRS = {".rs": "examples"}
-_SOURCE_ROOT = "src"
+# Examples at any depth: a package's own ``packages/x/examples/``. Plural only: a
+# singular name is as often the product's own (a language model's token
+# ``sample/``, a ``demo`` integration).
+_NESTED_EXAMPLE_TOKENS = frozenset({"examples", "_examples", "samples", "demos"})
+# A component library's demos, ``components/<name>/demo`` from the root. Further
+# down it is an application's own folder (``client/src/components/layout/demo``).
+_COMPONENTS_DIR, _COMPONENT_DEMO_DIR = "components", "demo"
 
 
-def _is_tool_example(name: str, dirs: list[str]) -> bool:
-    example_dir = _TOOL_EXAMPLE_DIRS.get(PurePosixPath(name).suffix.lower())
-    if example_dir is None or example_dir not in dirs:
-        return False
-    return _SOURCE_ROOT not in dirs[: dirs.index(example_dir)]
+def _is_nested_example(normalized: str) -> bool:
+    """Whether an example folder at any depth holds the file.
+
+    Two places name code after examples instead: a JVM package
+    (``src/main/java/com/acme/samples/``), and a module under a Rust crate's
+    ``src/`` (Cargo's example targets sit beside it).
+    """
+    dirs = without_jvm_package(normalized).lower().split("/")[:-1]
+    if normalized.lower().endswith(".rs") and SOURCE_ROOT in dirs:
+        dirs = dirs[: dirs.index(SOURCE_ROOT)]
+    return not _NESTED_EXAMPLE_TOKENS.isdisjoint(dirs) or (
+        dirs[:1] == [_COMPONENTS_DIR] and dirs[2:3] == [_COMPONENT_DEMO_DIR]
+    )
 
 
 # A docs-named folder that is not plainly ``docs`` counts only with evidence:
@@ -1281,13 +1292,13 @@ def _is_docs_site(folder: str, paired: bool) -> bool:
 def _is_docs_example(
     normalized: str, dirs: list[str], repo_root: str | os.PathLike[str] | None
 ) -> bool:
-    """A docs root or example folder as the first segment, a compound samples
-    folder (``aeron-samples/``) or a test or sample apps folder at any depth, a build tool's example target, or
-    a docs folder deeper beside a docs-site generator's config. A
+    """A docs root or example folder as the first segment, an example folder, a
+    compound samples folder (``aeron-samples/``) or a test or sample apps folder
+    at any depth, or a docs folder deeper beside a docs-site generator's config. A
     nested ``app/docs/`` with no such config is the product's own docs route."""
     if (
         bool(dirs and (dirs[0] in _DOCS_ROOT_TOKENS or _is_example_dir(dirs[0])))
-        or _is_tool_example(normalized, dirs)
+        or _is_nested_example(normalized)
         or any(is_compound_example_dir(d) or is_example_app_dir(d) for d in dirs)
     ):
         return True
@@ -1642,7 +1653,7 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     if d == _TOOLS_DIR:
         return i == 0 or dirs[i - 1] in _TOOLS_PARENT_DIRS
     if d in _SOURCE_MODULE_TOKENS:
-        return _SOURCE_ROOT not in dirs[:i]
+        return SOURCE_ROOT not in dirs[:i]
     return d != _SERVED_SCRIPTS_DIR or _SERVED_DIRS.isdisjoint(dirs[:i])
 
 
@@ -2045,19 +2056,25 @@ def _maintained_origin(
 
 
 @lru_cache(maxsize=65536)
-def path_origin(path: str) -> CodeOrigin:
-    """:func:`code_origin` from the path alone, memoised.
+def path_origin(path: str, *, is_test: bool | None = None) -> CodeOrigin:
+    """:func:`code_origin` from the path and any stored test flag, memoised.
 
     For callers holding no file content and no stored origin. A caller holding
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
-    return code_origin(path)
+    return code_origin(path, is_test=is_test)
 
 
-def origins_of(paths: Iterable[str], stored: Mapping[str, str | None]) -> dict[str, str]:
+def origins_of(
+    paths: Iterable[str],
+    stored: Mapping[str, str | None],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
+) -> dict[str, str]:
     """Each of *paths*' ``code_origin``: its stored one in *stored*
     (``health_file_metrics.code_origin`` by path), else :func:`path_origin`."""
-    return {path: stored.get(path) or path_origin(path) for path in paths}
+    flags = test_flags or {}
+    return {path: stored.get(path) or path_origin(path, is_test=flags.get(path)) for path in paths}
 
 
 def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:
@@ -2090,20 +2107,23 @@ def owes_a_test(path: str, origin: str | None = None) -> bool:
     return (origin or path_origin(path)) == "production" and not is_migration_path(path)
 
 
-def prefer_production(paths: list[str]) -> list[str]:
+def prefer_production(
+    paths: list[str], *, test_flags: Mapping[str, bool] | None = None
+) -> list[str]:
     """The *paths* whose code ships, in order, or all of them when none does.
 
     A test helper, a vendored copy or a docs tutorial that defines a production
     name is not where that name is defined, once production code defines it too.
     """
-    return [p for p in paths if path_origin(p) == "production"] or list(paths)
+    flags = test_flags or {}
+    return [p for p in paths if path_origin(p, is_test=flags.get(p)) == "production"] or list(paths)
 
 
-def ship_rank(path: str) -> int:
+def ship_rank(path: str, *, is_test: bool | None = None) -> int:
     """Sort key for ranked lists: product code 0, other non-test code 1, tests 2.
 
     A build script, a tool or a copied library can carry a real finding, but it
     never leads a list of things to fix ahead of the code that ships.
     """
-    origin = path_origin(path)
+    origin = path_origin(path, is_test=is_test)
     return 0 if origin == "production" else 2 if origin == "test" else 1

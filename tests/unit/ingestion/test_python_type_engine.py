@@ -3,6 +3,7 @@ and says which definitions each one runs."""
 
 from __future__ import annotations
 
+import gc
 import random
 import re
 from datetime import datetime
@@ -10,11 +11,13 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion import FileTraverser
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
+from repowise.core.ingestion.type_engine.index import MemberInfo
 
 _MARK = re.compile("«(\\w+)»")
 
@@ -501,6 +504,8 @@ def test_a_miss_is_recorded_so_that_adding_the_name_reaches_the_file(tmp_path: P
     assert engine.reads.reach([("member", base, "missing")]) == {"use.py"}
     assert "use.py" in engine.reads.reach([("export", "pkg/models.py", "User")])
     assert "other.py" not in engine.reads.reach([("export", "pkg/models.py", "User")])
+    assert ("member", base, "missing") in engine.take_reads("use.py")
+    assert "use.py" not in engine.reads.reads  # given once, the row is kept elsewhere
 
 
 def test_an_expression_nested_too_deep_costs_its_own_calls_alone(one) -> None:
@@ -1439,3 +1444,177 @@ def go(sink: Sink, xs):
     «plain»total(«inner»cost(x) for x in xs)
     sink.«method»take(x for x in xs)
 """) == {"plain": "total", "inner": "cost", "method": "Sink.take"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = «n»make() if a \\\n        else 2",
+        "x = 1 if a \\\n        else «n»make()",
+        "x = a \\\n        and «n»make()",
+        "x = a \\\n        < «n»make()",
+        "x = a + \\\n        «n»make()",
+        "x = not \\\n        «n»make()",
+        "x = print(a, \\\n        «n»make())",
+        "x = [«n»make() \\\n        for _ in a if \\\n        a]",
+        "x = {1: \\\n        «n»make()}",
+        "x = a[\\\n        «n»make()]",
+        "x = lambda: \\\n        «n»make()",
+        "x: \\\n        int = «n»make()",
+        "assert a, \\\n        «n»make()",
+        "return \\\n        «n»make()",
+        "with a as b, \\\n        «n»make() as c: pass",
+        "del a, \\\n        b; «n»make()",
+    ],
+)
+def test_a_line_broken_by_a_backslash_keeps_the_calls_of_its_file(one, line: str) -> None:
+    found = one(f"def make(): return 1\ndef run(a, b):\n    {line}\ndef other(): «o»make()\n")
+    assert found == {"n": "make", "o": "make"}
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    ["T: abc.ABC", "T: abc.ABC | Shop", "T: (abc.ABC, Shop)", "T: Shop", "T", "*T", "**T"],
+)
+def test_a_type_parameter_keeps_the_calls_of_its_file(one, parameters: str) -> None:
+    """Its bound is read in the methods too, where the names of the file have other numbers."""
+    before = "".join(f"n{i} = {i}\n" for i in range(40))
+    found = one(f"""{before}import abc
+class Shop:
+    def open(self): ...
+class Pool[{parameters}]:
+    def __init__(self, first: Shop) -> None:
+        self.free: list[tuple[T, Shop]] = []
+        self.first: Shop = first
+    def get(self, one: T) -> T:
+        self.first.«a»open()
+        return one
+def pick[{parameters}](given: list[T], shop: Shop) -> T:
+    held: list[T] = given
+    shop.«b»open()
+    return held[0]
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+def test_a_value_of_a_bounded_type_parameter_has_the_members_of_its_bound(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+class Pool[T: Shop]:
+    def __init__(self, item: T) -> None:
+        self.item: T = item
+    def run(self):
+        self.item.«a»open()
+def go[T: Shop](item: T):
+    item.«b»open()
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+@pytest.mark.parametrize("bound", ["abc.ABC", "(abc.ABC, Shop)", "Shop"])
+def test_a_bound_is_read_in_a_body_with_few_names(one, bound: str) -> None:
+    found = one(f"""import abc
+from typing import cast
+class Shop:
+    def open(self): ...
+def go[T: {bound}](shop: Shop):
+    items: list[T] = []
+    shop.«a»open()
+    return items
+def cut[T: {bound}](shop: Shop):
+    shop.«b»open()
+    return cast(list[T], [])
+class Pool:
+    @staticmethod
+    def make[T: {bound}](shop: Shop) -> list[T]:
+        items: list[T] = []
+        shop.«c»open()
+        return items
+""")
+    assert found == dict.fromkeys("abc", "Shop.open")
+
+
+def test_an_argument_named_as_a_form_of_the_facts_is_an_argument(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+def same(slice): return slice
+shop = Shop()
+kept = same(slice=shop)
+def go():
+    kept.«a»open()
+""")
+    assert found == {"a": "Shop.open"}
+
+
+def test_an_engine_is_let_go_after_the_last_file_that_needs_it(tmp_path: Path) -> None:
+    files = {"a.py": "def f(): pass\nf()\n", "b.py": "from a import f\nf()\n"}
+    parsed = _parsed(tmp_path, files)
+    for later in ((), ("a.py",)):
+        resolver = CallResolver(parsed, {path: set() for path in parsed})
+        resolver.hold_engines_for(files, later=later)
+        held = []
+        for path in files:
+            assert resolver.resolve_file(path, parsed[path].calls)
+            resolver.file_done(path)
+            held.append(bool(resolver._engines))
+        assert held == [True, bool(later)]
+        assert ("export", "a.py", "f") in (resolver.engine_reads("b.py") or ())
+
+
+def test_what_an_engine_held_goes_without_a_collection(tmp_path: Path) -> None:
+    files = {"a.py": "class Held:\n    def run(self): pass\n\nHeld().run()\n"}
+    parsed = _parsed(tmp_path, files)
+    resolver = CallResolver(parsed, {"a.py": set()})
+    resolver.hold_engines_for(files, later=())
+
+    def held() -> int:
+        return sum(type(o) is MemberInfo and o.place.path == "a.py" for o in gc.get_objects())
+
+    gc.collect()
+    gc.disable()
+    try:
+        assert resolver.resolve_file("a.py", parsed["a.py"].calls)
+        assert held()
+        resolver.file_done("a.py")
+        assert not held()
+    finally:
+        gc.enable()
+
+
+def test_a_build_makes_each_engine_once_and_lets_it_go(tmp_path: Path, monkeypatch) -> None:
+    files = {
+        "a/rules.py": "RULES = []\ndef rule(fn):\n    RULES.append(fn)\n    return fn\n",
+        "b/one.js": "export function f() {}\nf();\n",
+        "c/two.py": "from a.rules import rule\n\n@rule\ndef check(): pass\n",
+        "d/three.ts": "import { f } from '../b/one.js';\nf();\n",
+        "e/four.py": "from c.two import check\nTABLE = [check]\n",
+        "f/five.ts": "import { f } from '../b/one.js';\nexport const table = [f];\n",
+    }
+    made: list[str] = []
+    done: list[tuple[str, list[str]]] = []
+    for name in ("_python_engine", "_typescript_engine"):
+        build = getattr(CallResolver, name)
+        monkeypatch.setattr(
+            CallResolver, name, lambda self, build=build, name=name: made.append(name) or build(self)
+        )
+    file_done = CallResolver.file_done
+
+    def noted(self: CallResolver, path: str) -> None:
+        file_done(self, path)
+        done.append((path, sorted(self._engines)))
+
+    monkeypatch.setattr(CallResolver, "file_done", noted)
+    builder = GraphBuilder(tmp_path)
+    for path, text in files.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(ASTParser().parse_file(info, Path(info.abs_path).read_bytes()))
+    graph = builder.build()
+    assert graph.has_edge("c/two.py::check", "a/rules.py::rule") or graph.has_edge(
+        "a/rules.py::rule", "c/two.py::check"
+    )
+    assert sorted(made) == ["_python_engine", "_typescript_engine"]
+    # The registration of ``check`` still needs the engine of Python.
+    assert done[-1] == ("f/five.ts", ["_python_engine"])
