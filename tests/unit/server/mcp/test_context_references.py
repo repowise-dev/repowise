@@ -1211,6 +1211,121 @@ async def test_java_same_package_subclasses_are_listed_and_complete(session, rep
     assert out["complete"] is True, out.get("reasons")
 
 
+_CLI = "src/main/java/org/sp/cli"
+_TEMPLATE = (
+    "package org.sp.cli;\n\npublic class Template {\n    static class TemplateList {\n    }\n}\n"
+)
+
+
+async def _nested_type(session, repo_id, tmp_path, files, name):
+    lines = (3, 6) if name == "Template" else (4, 5)
+    node = await _seed_package(
+        session,
+        repo_id,
+        tmp_path,
+        {f"{_CLI}/Template.java": _TEMPLATE, **files},
+        "java",
+        (f"{_CLI}/Template.java", name, *lines),
+    )
+    node.name = name.split("::")[-1]
+    return node
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Template", "Template::TemplateList"])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("src/native-image/reflect.json", '[{"name": "org.sp.cli.Template$TemplateList"}]\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Template$TemplateList$Row"]\n'),
+        ("app/proguard-rules.pro", "-keep class org.sp.cli.Template$TemplateList { *; }\n"),
+        ("pom.xml", "<include>Template$TemplateList.class</include>\n"),
+        ("lib/regex.conf", "org\\.sp\\.cli\\.Template\\$TemplateList\n"),
+        ("app/loader.js", 'load("org.sp.cli.Template$TemplateList");\n'),
+    ],
+)
+async def test_a_jvm_type_a_config_names_by_its_binary_name_is_incomplete(
+    session, repo_id, tmp_path, name, path, text
+):
+    node = await _nested_type(session, repo_id, tmp_path, {path: text}, name)
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert out["reasons"] == [f"an unscanned file names it: {path}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        *(
+            ("app/rules.pro", f"-keep class org.sp.cli.Template${member} {{ *; }}\n")
+            for member in ("*", "**", "1", "$Lambda", "URI")
+        ),
+        ("app/names.json", '["org.sp.cli.Template$"]\n'),
+        ("pom.xml", "<exclude>**/Template$*.class</exclude>\n"),
+        ("pom.xml", "<exclude>Template$*.class</exclude>\n"),
+        ("build.gradle", "exclude **/Template$TemplateList.class\n"),
+    ],
+)
+async def test_a_jvm_type_before_any_binary_suffix_is_incomplete(
+    session, repo_id, tmp_path, path, text
+):
+    node = await _nested_type(session, repo_id, tmp_path, {path: text}, "Template")
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert out["reasons"] == [f"an unscanned file names it: {path}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Template", "Template::TemplateList"])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("bin/run.sh", 'echo "$TemplateList Template$suffix Template$HOME other$TemplateList"\n'),
+        ("bin/run.sh", 'echo "Template$TemplateList Template$Suffix $Template$TemplateList"\n'),
+        ("web/app.js", "const Template$TemplateList = 1;\n"),
+        ("web/app.js", "this.Template$TemplateList = 1;\n"),
+        ("bin/run.sh", 'cp "out/Template$Suffix" "a.Template$HOME"\n'),
+        ("web/page.php", '<?php echo "$Template Template$name", $TemplateList;\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateListing"]\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateList"]\n'),
+    ],
+)
+async def test_a_dollar_that_is_no_binary_name_leaves_a_jvm_type_complete(
+    session, repo_id, tmp_path, name, path, text
+):
+    node = await _nested_type(session, repo_id, tmp_path, {path: text}, name)
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "suffix", "text", "edited"),
+    [
+        ("Template::TemplateList", "java", "org.sp.cli.Template$TemplateList", "org.sp.cli.Template$New"),
+        ("Template::TemplateList", "kt", "org.sp.cli.Template\\$TemplateList", "org.sp.cli.Template\\$New"),
+        ("Template::TemplateList", "java", "Template$TemplateList$Row", "Template$New$Row"),
+        ("Template", "java", "org.sp.cli.Template$TemplateList", "org.sp.cli.New$TemplateList"),
+        ("Template", "kt", "org.sp.cli.Template\\$TemplateList", "org.sp.cli.New\\$TemplateList"),
+    ],
+)
+async def test_rename_to_edits_a_binary_name_in_a_jvm_string(
+    session, repo_id, tmp_path, name, suffix, text, edited
+):
+    user = f"{_CLI}/Loader.{suffix}"
+    source = 'package org.sp.cli\nclass Loader {\n  n = "%s"\n}\n'
+
+    node = await _nested_type(session, repo_id, tmp_path, {user: source % text}, name)
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="New")
+
+    edits = [e for f, row in out["files"].items() if f == user for e in row["edits"]]
+    assert [(e["line"], e["new"]) for e in edits] == [(3, f'  n = "{edited}"')]
+
+
 @pytest.mark.asyncio
 async def test_java_package_without_git_to_search_is_incomplete(session, repo_id, tmp_path):
     node = await _seed_package(
