@@ -10,6 +10,7 @@ scan could not see may hold another site.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import io
 import json
@@ -21,6 +22,7 @@ import re
 import tokenize
 from collections import Counter
 from collections.abc import Iterable
+from functools import cached_property
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -687,6 +689,26 @@ _SLOT_AFTER = re.compile(r"\s*:(?!:)")
 _OWN_RECEIVERS = frozenset({"self", "cls", "this"})
 
 
+def _declared_slots(lines: list[str], name: str) -> set[tuple[int, int]] | None:
+    """``(line, column)`` of each parameter and annotated variable called *name*;
+    ``None`` when the file does not parse. Every other ``NAME:`` of a Python file
+    is a use: a dict key, a slice bound, a format spec, the end of a header."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    slots: set[tuple[int, int]] = set()
+    for node in ast.walk(tree):
+        target = node.target if isinstance(node, ast.AnnAssign) else node
+        if (isinstance(target, ast.arg) and target.arg == name) or (
+            target is not node and isinstance(target, ast.Name) and target.id == name
+        ):
+            # The parser counts columns in UTF-8 bytes.
+            before = lines[target.lineno - 1].encode()[: target.col_offset]
+            slots.add((target.lineno, len(before.decode())))
+    return slots
+
+
 class _Foreign:
     """Uses in one importing file that name something other than the symbol.
 
@@ -699,7 +721,9 @@ class _Foreign:
       comes from an import (a module): ``self.name``, ``ctx.name``,
       ``f().name`` are another object's attribute;
     - in Python, a keyword argument (``f(name=1)``) and a field or
-      parameter (``name: str``) name a slot. A TypeScript or JavaScript
+      parameter (``name: str``) name a slot, a dict key (``{NAME: 1}``) does
+      not. In a file that does not parse they read the same: the use is kept
+      and ``undecided`` set. A TypeScript or JavaScript
       object key is kept: a module mock (``vi.mock(p, () => ({ name }))``)
       spells the export by it.
 
@@ -720,7 +744,23 @@ class _Foreign:
             _PY_STAR_IMPORT.search(lines[n - 1]) for n in imports
         )
         self._prose = prose
+        self._lines = lines
+        self._name = name
         self.on_object = False
+        self.undecided = False
+
+    @cached_property
+    def _slots(self) -> set[tuple[int, int]] | None:
+        return _declared_slots(self._lines, self._name)
+
+    def _declares(self, n: int, m: re.Match[str]) -> bool:
+        """Whether the ``name:`` at *m* on line *n* declares a field or parameter."""
+        if not self._bare:
+            return True  # no import names it, so it is a slot or a local's use
+        if self._slots is None:
+            self.undecided = True
+            return False
+        return (n, m.start()) in self._slots
 
     def __call__(self, n: int, text: str, m: re.Match[str]) -> bool:
         if not self._prose.is_code(n, m):
@@ -737,7 +777,7 @@ class _Foreign:
                 self.on_object = True
             return True
         if _SLOT_BEFORE.search(before) and _SLOT_AFTER.match(after):
-            return self._python
+            return self._python and self._declares(n, m)
         if self._python and _ARGUMENT_BEFORE.search(before) and _KEYWORD_AFTER.match(after):
             return True
         return not self._bare
@@ -913,11 +953,12 @@ def _scan(
     dict[str, str],
     list[str],
     list[str],
+    list[str],
 ]:
     """``(sites, unreadable, stale call lines, files renaming it, default-exported,
     local import aliases per Python file, package declared per file, files
     defining a member of their own by the name, Python files naming it on an
-    object no import binds)``.
+    object no import binds, files whose ``name:`` could not be told apart)``.
 
     In a *dirty* file the graph's lines predate the edit, so a call is read
     from the text (the name followed by ``(``) instead. A plain reference
@@ -933,6 +974,7 @@ def _scan(
     packages: dict[str, str] = {}
     own: list[str] = []
     on_object: list[str] = []
+    unparsed: list[str] = []
     is_default = False
     for rel in files:
         lines = _read_lines(root, rel)
@@ -959,15 +1001,20 @@ def _scan(
         )
         if own_lines:
             own.append(rel)
-        found, missed, through_object = _file_sites(
+        found, missed, foreign = _file_sites(
             rel, lines, imports, name, local, definition, graph_calls, live,
             _Judge(scope.member, own_lines, scope.go, scope.twins),
         )
         sites += found
         stale += missed
-        if through_object:
+        if foreign and foreign.on_object:
             on_object.append(rel)
-    return sites, unreadable, stale, renamed, is_default, python_aliases, packages, own, on_object
+        if foreign and foreign.undecided:
+            unparsed.append(rel)
+    return (
+        sites, unreadable, stale, renamed, is_default, python_aliases, packages, own, on_object,
+        unparsed,
+    )
 
 
 # Bound under any name by its importers, so no spelling can be scanned for.
@@ -992,8 +1039,8 @@ def _file_sites(
     graph_calls: set[int],
     live: bool,
     judge: _Judge,
-) -> tuple[list[dict[str, Any]], int, bool]:
-    """``(sites, stale graph call lines, named on an object no import binds)`` of one read file.
+) -> tuple[list[dict[str, Any]], int, _Foreign | None]:
+    """``(sites, stale graph call lines, the judge of an importing file)`` of one read file.
 
     Uses that name something else are left out, except on the graph's call
     lines: for a symbol that is not a member, what an importing file binds
@@ -1053,7 +1100,7 @@ def _file_sites(
         site["cols"] = [h.start() for h in hits if h.re is word]
         site["source"] = text
         sites.append(site)
-    return sites, stale, isinstance(foreign, _Foreign) and foreign.on_object
+    return sites, stale, foreign if isinstance(foreign, _Foreign) else None
 
 
 def _calls_here(
@@ -1357,6 +1404,7 @@ class _ScanResult(NamedTuple):
     packages: dict[str, str]
     own_member: list[str]
     on_object: list[str]
+    unparsed: list[str]
 
 
 async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> list[Any]:
@@ -1715,6 +1763,10 @@ def _evidence_reasons(scan: _ScanResult, facts: _EdgeFacts) -> list[str]:
     reasons: list[str] = []
     if scan.unreadable:
         reasons.append(f"unreadable: {', '.join(scan.unreadable[:3])}")
+    if scan.unparsed:
+        reasons.append(
+            f"does not parse, so a field may read as a use: {', '.join(scan.unparsed[:3])}"
+        )
     if scan.stale:
         reasons.append(f"stale: {scan.stale} graph call lines no longer name it")
     if facts.unlined:

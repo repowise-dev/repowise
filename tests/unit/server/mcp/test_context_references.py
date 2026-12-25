@@ -1823,6 +1823,93 @@ async def test_uses_an_importing_file_binds_itself_are_not_sites(session, repo_i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("ROW = {backend_of: 1}", True),
+        ("ROW = {'é': 1, backend_of: 2}", True),
+        ("ROW = {\n    backend_of: 1,\n}", True),
+        ("PART = MODELS[0, backend_of:2]", True),
+        ("TEXT = f'{backend_of:>10}'", True),
+        ("for x in MODELS, backend_of:\n    pass", True),
+        ("ROW = {1: lambda: backend_of}", True),
+        ("backend_of: str = ''", False),
+        ("class Row:\n    backend_of: str", False),
+        ("def run(a, backend_of: str):\n    pass", False),
+        ("def run(\n    a,\n    backend_of: str,\n):\n    pass", False),
+        ("PICK = {'é': 1, 2: lambda a, backend_of: a}", False),
+        ("ROW = dict(a=1, backend_of=2)", False),
+    ],
+)
+async def test_a_name_before_a_colon_is_a_use_unless_it_declares(
+    session, repo_id, tmp_path, line, kept
+):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        f"from pkg.catalog import MODELS, backend_of\n{line}\n", encoding="utf-8"
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    at = 1 + next(i for i, t in enumerate(line.split("\n"), 1) if "backend_of" in t)
+    sites = [s for s in _sites(out) if s[0] == "app/api.py"]
+    assert sites == [("app/api.py", 1, "import"), *([("app/api.py", at, "reference")] * kept)]
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_a_name_before_a_colon_in_a_file_that_does_not_parse_is_incomplete(
+    session, repo_id, tmp_path
+):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        "from pkg.catalog import backend_of\nprint 'python 2'\nROW = {backend_of: 1}\n",
+        encoding="utf-8",
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert ("app/api.py", 3, "reference") in _sites(out)
+    assert out["complete"] is False
+    assert any("app/api.py" in reason for reason in out["reasons"])
+
+
+@pytest.mark.asyncio
+async def test_rename_to_edits_a_dict_key(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+    (tmp_path / _USER).write_text(
+        "from pkg.catalog import backend_of\nROW = {\n    backend_of: 1,\n}\n", encoding="utf-8"
+    )
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+
+    assert _edits(out, _USER)[3] == ("    backend_of: 1,", "    engine_of: 1,")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["const row = { [pick]: 1 };", "const row = { pick };"])
+async def test_a_computed_or_shorthand_key_in_typescript_is_a_site(
+    session, repo_id, tmp_path, body
+):
+    files = {"web/a.ts": _PICK, "web/b.ts": f"import {{ pick }} from './a';\n{body}\n"}
+    node = await _seed_js(session, repo_id, tmp_path, files)
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert ("web/b.ts", 2, "reference") in _sites(out)
+
+
+@pytest.mark.asyncio
 async def test_a_typescript_mock_key_is_a_site_and_a_local_mock_is_not(session, repo_id, tmp_path):
     node = await _seed_js(
         session,
