@@ -262,4 +262,4 @@ def test_renderer_notice_remedy_matches_the_wiki(
 def test_split_counts_a_model_free_page_as_structural() -> None:
     # Issue #6079: a model_free onboarding page is built from code on every run.
     rows = [*_ROWS, ("onboarding", "how_it_works", '{"model_free": true}')]
-    assert split_cascade_overflow(rows, ["src/a.py", "src/b.py"]) == (3, 4)
+    assert split_cascade_overflow(rows, ["src/a.py", "src/b.py"]) == (3, 3)

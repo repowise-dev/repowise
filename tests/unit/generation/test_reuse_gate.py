@@ -341,6 +341,7 @@ async def _overview(gen, repo_structure, *, system_map, readme: bytes, git_meta_
     return await gen.generate_repo_overview(
         repo_structure,
         pagerank={},
+        sccs=[],
         community={},
         git_meta_map=git_meta_map,
         repo_name="demo",

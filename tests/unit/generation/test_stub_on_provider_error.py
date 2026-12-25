@@ -52,6 +52,7 @@ async def _overview(gen: PageGenerator, sample_repo_structure) -> GeneratedPage:
     return await gen.generate_repo_overview(
         sample_repo_structure,
         pagerank={},
+        sccs=[],
         community={},
         repo_name="demo",
     )
