@@ -27,6 +27,9 @@ from typing import Any
 
 import yaml
 
+from repowise.core.config_text import load_yaml_all
+from repowise.core.empty_matchers import Renaming
+
 COMPONENTS_FILE = ".repowise/components.yaml"
 CATALOG_INFO_FILE = "catalog-info.yaml"
 #: Read in this order; on a duplicate kind and name the earlier file wins.
@@ -96,7 +99,7 @@ class Component:
     criticality: str | None = None
     tags: tuple[str, ...] = ()
     capability: str | None = None
-    #: "declared", or how a derived one was found: "service", "build-unit",
+    #: "declared", or how a derived one was found: "build-unit",
     #: "module", "directory", or "repo" for one component covering a repo
     #: nothing else divides.
     source: str = "declared"
@@ -105,6 +108,10 @@ class Component:
     #: Directory a derived component covers (``"."`` for the whole repo); files
     #: go to the deepest one.
     root: str | None = None
+    #: What earlier releases called a derived one.
+    former: tuple[str, ...] = ()
+    #: Of a declared one: what it was written for, when another component has its name now.
+    renaming: Renaming | None = None
 
     @property
     def declared(self) -> bool:
@@ -171,7 +178,7 @@ def read_catalog(repo_root: Path | str) -> Catalog:
 
 #: How components are derived with no catalog. Bump it when derivation changes
 #: (``components.resolve``), so kept change evidence is resolved again.
-DERIVATION = "build-units-1"
+DERIVATION = "build-units-2"
 
 
 def catalog_digest(repo_root: Path | str) -> str:
@@ -195,7 +202,7 @@ def catalog_digest(repo_root: Path | str) -> str:
 def parse_into(catalog: Catalog, text: str, source: str) -> None:
     """Add the entities of one multi-document YAML file to *catalog*."""
     try:
-        documents = [d for d in yaml.safe_load_all(text) if d is not None]
+        documents = [d for d in load_yaml_all(text, source) if d is not None]
     except yaml.YAMLError as exc:
         catalog.issues.append(CatalogIssue("error", f"invalid YAML: {exc}", source))
         return

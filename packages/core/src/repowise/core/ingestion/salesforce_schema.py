@@ -8,7 +8,6 @@ tokens. A reference binds one canonical copy; a name with no definition binds no
 
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -18,6 +17,8 @@ from typing import TYPE_CHECKING
 from xml.parsers import expat
 
 import yaml
+
+from repowise.core.config_text import load_json, load_yaml
 
 from .models import FileInfo, ParsedFile, SchemaReference, Symbol
 from .symbol_identity import make_symbol_id
@@ -226,7 +227,8 @@ def _read_project(repo_path: Path | None) -> _Project:
     namespaces: set[str] = set()
     if repo_path is not None:
         try:
-            data = json.loads((repo_path / "sfdx-project.json").read_text(encoding="utf-8"))
+            path = repo_path / "sfdx-project.json"
+            data = load_json(path.read_text(encoding="utf-8"), path)
             entries = [e for e in data.get("packageDirectories") or [] if isinstance(e, dict)]
             # The default package directory ranks first, the rest in listed order.
             for entry in sorted(entries, key=lambda e: e.get("default") is not True):
@@ -239,11 +241,12 @@ def _read_project(repo_path: Path | None) -> _Project:
         except (OSError, ValueError, AttributeError):
             pass
         try:
-            config = yaml.safe_load((repo_path / "cumulusci.yml").read_text(encoding="utf-8"))
+            path = repo_path / "cumulusci.yml"
+            config = load_yaml(path.read_text(encoding="utf-8"), path)
             namespace = config["project"]["package"]["namespace"]
             if namespace:
                 namespaces.add(str(namespace))
-        except (OSError, yaml.YAMLError, KeyError, TypeError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError):
             pass
     return _Project(tuple(dirs), frozenset(f"{ns.lower()}__" for ns in namespaces))
 

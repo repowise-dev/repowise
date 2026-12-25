@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.languages.receiver_types import scan_bindings, scan_call_shadows
+from repowise.core.ingestion.languages.receiver_types import scan_call_shadows
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
 
@@ -304,10 +304,11 @@ class TestKotlin:
         assert _callees(tmp_path, files, "kotlin", "TopicCard") == set()
 
     def test_a_parameter_it_cannot_invoke_does_not(self, tmp_path: Path, files) -> None:
-        # kotlinc resolves `onTopicClick("x")` past `onTopicClick: Int`.
-        assert _callees(tmp_path, files, "kotlin", "plain") == {
-            "util.kt::TopicsViewModel::onTopicClick"
-        }
+        # kotlinc resolves `onTopicClick("x")` past `onTopicClick: Int`, to a function in
+        # scope and never to a member of a class it is not in.
+        assert _callees(tmp_path, files, "kotlin", "plain") == set()
+        files["util.kt"] += "fun onTopicClick(id: String) {}\n"
+        assert _callees(tmp_path, files, "kotlin", "plain") == {"util.kt::onTopicClick"}
 
     def test_a_member_call_is_never_the_parameter(self, tmp_path: Path, files) -> None:
         assert "util.kt::TopicsViewModel::onTopicClick" in _callees(
@@ -330,45 +331,6 @@ class TestSwiftAndDart:
 
 
 class TestBindingScan:
-    def test_typescript_parameter_types_and_defaults_are_not_bindings(self) -> None:
-        names = {n for _, n in scan_bindings("function f(a: Foo<K, V>, b = make) {}", "typescript")}
-        assert names == {"f", "a", "b"}
-
-    def test_an_arrow_return_type_is_not_a_binding(self) -> None:
-        text = "const create = (params?: P): ZodString => new ZodString(params);"
-        names = {n for _, n in scan_bindings(text, "typescript")}
-        assert "ZodString" not in names
-        assert {"create", "params"} <= names
-
-    def test_a_function_type_parameter_is_not_a_binding(self) -> None:
-        text = "const f = (c: C, cb: (stream: S) => void): R => {\n  return stream(c, cb)\n}"
-        assert "stream" not in {n for _, n in scan_bindings(text, "typescript")}
-
-    def test_a_destructuring_pattern_ends_at_its_own_bracket(self) -> None:
-        text = "for (const [k, v] of xs) {\n  out.push(serialize(k, v))\n}\nh['x'] = 1\n"
-        bound = scan_bindings(text, "typescript")
-        assert "serialize" not in {n for _, n in bound}
-        assert {(1, "k"), (1, "v")} <= set(bound)
-
-    def test_destructured_parameters_are_bindings(self) -> None:
-        text = "function f({ a, b: c }: Props, [d]: T[]) {}"
-        names = {n for _, n in scan_bindings(text, "typescript")}
-        assert {"a", "b", "c", "d"} <= names
-        assert "Props" not in names
-
-    def test_javascript_reads_with_the_typescript_shapes(self) -> None:
-        names = {n for _, n in scan_bindings("const f = (x, y) => x;", "javascript")}
-        assert {"f", "x", "y"} <= names
-
-    def test_kotlin_shadows_only_with_invokable_bindings(self) -> None:
-        text = (
-            "fun f(a: (Int) -> Unit, b: Int, c: @Composable () -> Unit,\n"
-            "      d: suspend Call.() -> T, e: ((Int) -> Unit)? = null) {\n"
-            "    val g = { 1 }\n    val h = 2\n}\n"
-        )
-        names = {n for _, n in scan_call_shadows(text, "kotlin")}
-        assert names == {"a", "c", "d", "e", "g"}
-
     def test_swift_parameters_bind_their_inner_names(self) -> None:
         text = "func f(_ a: Int, with b: @escaping () -> Void) {}\ninit(c: Int) {}\nfoo(d: 1)\n"
         assert {n for _, n in scan_call_shadows(text, "swift")} == {"a", "b", "c"}
@@ -391,17 +353,6 @@ class TestBindingScan:
 class TestJsxAttributes:
     """An attribute written on a line of its own is no assignment, so it hides no imported name."""
 
-    def test_an_attribute_on_its_own_line_binds_nothing_and_an_assignment_beside_it_binds(
-        self,
-    ) -> None:
-        text = (
-            "let a, b, c, d;\n"
-            'function Page() {\n  return (\n    <T\n      cols={cols}\n      label="x"\n'
-            "      t={`a`}\n    />\n  );\n}\n"
-            "a = {};\nb += 1;\nc ??= 2;\nd= 3;\n"
-        )
-        assert {n for _, n in scan_bindings(text, "typescript")} == {"Page", "a", "b", "c", "d"}
-
     @pytest.mark.parametrize(
         ("suffix", "statement", "callees"),
         [
@@ -419,12 +370,6 @@ class TestJsxAttributes:
                 "return (\n    <Table\n      helper={helper}\n    />\n  ) && helper(n);",
                 {"util.ts::helper"},
                 id="ts-holding-jsx",
-            ),
-            pytest.param(
-                ".ts",
-                "const t = '<b>a</b>';\n  helper={};\n  return helper(n);",
-                set(),
-                id="ts-jsx-token-in-string",
             ),
         ],
     )

@@ -100,7 +100,7 @@ def definition_lifts(query: str, symbol_hits: list[Any]) -> dict[str, float]:
     lifts: dict[str, float] = {}
     for hit in symbol_hits:
         path = hit.page_id.partition(":")[2]
-        if path_origin(path) != "production":
+        if path_origin(path, is_test=getattr(hit, "is_test", None)) != "production":
             continue
         if any(_defines(name, asked, concept) for name in getattr(hit, "symbol_names", ()) or ()):
             lifts[hit.page_id] = _lift(len(lifts))

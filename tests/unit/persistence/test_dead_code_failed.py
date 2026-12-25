@@ -58,14 +58,14 @@ async def test_a_result_with_no_dead_code_pass_records_nothing(async_session):
 
 
 async def test_both_update_writers_record_a_failed_pass(async_session):
-    from repowise.cli.commands.update_cmd.full_persist import FULL_UPDATE_STEPS
+    from repowise.cli.commands.update_cmd.full_persist import INDEX_SAVE_STEPS
     from repowise.core.pipeline.incremental.persist_index import (
         DEAD_CODE_FAILED_STEP,
         INCREMENTAL_STEPS,
     )
 
     assert DEAD_CODE_FAILED_STEP in INCREMENTAL_STEPS
-    assert DEAD_CODE_FAILED_STEP in FULL_UPDATE_STEPS
+    assert DEAD_CODE_FAILED_STEP in INDEX_SAVE_STEPS
     assert not DEAD_CODE_FAILED_STEP.when(SimpleNamespace(dead_code_failed=False))
 
     repo = await insert_repo(async_session)

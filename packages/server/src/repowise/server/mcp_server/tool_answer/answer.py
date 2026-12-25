@@ -29,7 +29,8 @@ search → context → read loop with one tool call that returns:
 
 Answer-by-union: when the question names a symbol with N>=2 definitions no
 qualifier disambiguates (``_severity_for`` x 4), the tool returns the UNION of
-their bodies in ``symbol_bodies`` (grounding="exact_symbol", confidence="high")
+their bodies in ``symbol_bodies`` (grounding="exact_symbol"; confidence="high"
+when the question asks for the definitions and none is cut, else "medium")
 rather than a best_guesses pointer list (the pointer list is what triggers the
 agent's get_symbol/get_context drill). A qualified miss (``Parent.leaf`` matching
 no def) returns not-found instead of guessing a same-named symbol elsewhere.
@@ -104,6 +105,7 @@ from repowise.server.mcp_server._entry_trace import (
     expand_via_entry_trace as _expand_via_entry_trace,
 )
 from repowise.server.mcp_server._flow_path import expand_via_flow_path as _expand_via_flow_path
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -115,10 +117,17 @@ from repowise.server.mcp_server._line_hits import line_read_memo
 from repowise.server.mcp_server._meta import NO_HITS_RECOVERY_HINT as _NO_HITS_RECOVERY_HINT
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
+from repowise.server.mcp_server._named_paths import files_written_in, written_paths
 from repowise.server.mcp_server._neighbor_rerank import (
     expand_via_neighbor_rerank as _expand_via_neighbor_rerank,
 )
-from repowise.server.mcp_server._origin_rank import load_row_languages, load_row_origins
+from repowise.server.mcp_server._origin_rank import (
+    demoted_origins,
+    file_origins,
+    is_demoted_path,
+    load_row_languages,
+    load_row_origins,
+)
 from repowise.server.mcp_server._savings.interaction import note_grade_reason, timed_stage
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
@@ -136,8 +145,8 @@ from repowise.server.mcp_server.tool_answer.callers import (
     attach_graph_callers,
     caller_evidence,
     caller_lines,
-    is_caller_question,
     is_impact_question,
+    may_ask_for_callers,
 )
 from repowise.server.mcp_server.tool_answer.citations import answer_files
 from repowise.server.mcp_server.tool_answer.clauses import cover_clauses
@@ -162,6 +171,10 @@ from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
     _always_synthesize,
     _cache_disabled,
     _symbol_agreement_enabled,
+)
+from repowise.server.mcp_server.tool_answer.covering_tests import (
+    asks_for_tests,
+    covering_tests,
 )
 from repowise.server.mcp_server.tool_answer.cut_off import answer_cut_off
 from repowise.server.mcp_server.tool_answer.data_shape import (
@@ -215,7 +228,9 @@ from repowise.server.mcp_server.tool_answer.retrieval import (
 from repowise.server.mcp_server.tool_answer.scope import (
     ScopeResolution,
     resolve_scope,
+    scope_gap_note,
     scope_label,
+    scope_miss_note,
 )
 from repowise.server.mcp_server.tool_answer.symbols import (
     _anchor_symbol_hits,
@@ -235,6 +250,7 @@ from repowise.server.mcp_server.tool_answer.synthesis import (
     _normalize_scope,
     _resolve_provider_for_answer,
     _resolve_reasoning_for_answer,
+    has_small_window,
     synthesize,
 )
 from repowise.server.mcp_server.tool_answer.value_lines import value_line_anchor_hits
@@ -383,7 +399,7 @@ async def _run_retrieval_pipeline(
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
         await _apply_pagerank_bias(hits, ctx, repo_id)
-    # 1-hop walk rescues "right module, wrong file" near-misses.
+    # 1-hop walk fills the slots search left empty with neighbours of the top hits.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
     # Graph expansion can pull excluded neighbors back in; re-filter before the cap.
@@ -404,6 +420,7 @@ async def _run_retrieval_pipeline(
                     session_factory=ctx.session_factory,
                     question=question,
                     scope=scope,
+                    flags=await graph_file_tests(session, repo_id),
                 )
     # Concept anchoring: a why/value question pinning a number to a behaviour
     # anchors the file whose source comment justifies that number.
@@ -472,7 +489,9 @@ async def _run_retrieval_pipeline(
     # join just below the top three. No-op when the question has neither.
     try:
         issue = await issue_files(ctx, question)
+        trace_files = set(issue.traced)
     except Exception:
+        trace_files = set()
         _log.warning("get_answer: issue file lookup failed", exc_info=True)
     else:
 
@@ -494,6 +513,29 @@ async def _run_retrieval_pipeline(
     # Documents a question word names join the same way; no page carries them.
     docs = await documents
     hits = place_documents(hits, docs.hits)
+    # A path the question writes out places its file last, so nothing above
+    # pushes it past the cut. A trace has ordered its own files, and a bare
+    # "setup.py" does not mean a fixture's.
+    with contextlib.suppress(Exception):
+        async with get_session(ctx.session_factory) as session:
+            written = await files_written_in(session, repo_id, question, exclude_spec)
+            written_origins = await file_origins(session, repo_id, written)
+        demoted = demoted_origins(question)
+        typed = [t.lower() for t in written_paths(question)]
+        with_folder = tuple(f"/{t}" for t in typed if "/" in t)
+        written = [
+            p
+            for p in written
+            if in_scope(p, scope)
+            and p not in trace_files
+            and (
+                p.lower() in typed
+                or p.lower().endswith(with_folder)
+                or not is_demoted_path(p, demoted, written_origins)
+            )
+        ]
+        if written:
+            hits = place_named_files(hits, written)
     hits = drop_ruled_out_files(hits, question)
     # A compound question gets each later clause's best file into the top five.
     with contextlib.suppress(Exception):
@@ -515,7 +557,7 @@ async def _run_retrieval_pipeline(
                 # Against `resolved_pool`: the point is the files below the cap.
                 # A missing `_defines` costs a `defines` key, never an answer.
                 await _hydrate_candidate_defines(
-                    session, repo_id, resolved_pool, question_ids=question_ids
+                    session, repo_id, resolved_pool, question_ids=question_ids, question=question
                 )
     return _Retrieved(
         hits, resolved_pool, question_ids, homonyms, flow_paths, docs.other_repo_lines, scope
@@ -646,7 +688,7 @@ async def _origin_answer(ask: _Ask, scope: str | None) -> dict | None:
 
 async def _graph_callers(ask: _Ask, retrieved: _Retrieved):
     """The graph's callers as evidence for a caller question; no query otherwise."""
-    if not is_caller_question(ask.question, retrieved.question_ids):
+    if not may_ask_for_callers(ask.question, retrieved.question_ids):
         return NO_EVIDENCE
     try:
         async with get_session(ask.ctx.session_factory) as session:
@@ -662,6 +704,20 @@ async def _graph_callers(ask: _Ask, retrieved: _Retrieved):
     except Exception:
         _log.warning("get_answer: graph caller lookup failed", exc_info=True)
         return NO_EVIDENCE
+
+
+async def _covering_tests(ask: _Ask, question_ids: set[str]) -> str | None:
+    """What the test map says for a question asking which tests cover a symbol."""
+    if not asks_for_tests(ask.question, question_ids):
+        return None
+    try:
+        async with get_session(ask.ctx.session_factory) as session:
+            return await covering_tests(
+                session, ask.repo_id, ask.question, question_ids, ask.exclude_spec
+            )
+    except Exception:
+        _log.warning("get_answer: test map lookup failed", exc_info=True)
+        return None
 
 
 def _agreement(hits: list[dict]) -> bool:
@@ -848,14 +904,25 @@ async def _gated_reply(
 
 
 async def _user_prompt(
-    ask: _Ask, hits: list[dict], graph_callers, other_repo_lines: list[dict]
+    ask: _Ask,
+    hits: list[dict],
+    graph_callers,
+    other_repo_lines: list[dict],
+    tests: str | None = None,
+    *,
+    related: bool = True,
 ) -> str:
-    """The synthesis prompt; decisions (why questions) and prelude drop out when empty."""
+    """The synthesis prompt; decisions (why questions) and prelude drop out when empty.
+
+    *related* also shows the definitions that share words with the question.
+    """
     # Prompt-only material, so it is fetched here and not in retrieval: a
     # keyless reply never pays for it.
     try:
         async with get_session(ask.ctx.session_factory) as session:
-            await attach_grounding_bodies(session, ask.repo_id, hits, ask.ctx, ask.question)
+            await attach_grounding_bodies(
+                session, ask.repo_id, hits, ask.ctx, ask.question, related=related
+            )
     except Exception:
         _log.warning("get_answer: grounding body lookup failed", exc_info=True)
     top_paths = [h["target_path"] for h in hits if h.get("target_path")]
@@ -875,6 +942,7 @@ async def _user_prompt(
     blocks = (
         prelude,
         _prompt_block("Callers from the call graph", caller_lines(graph_callers.rows)),
+        _prompt_block("Tests from the stored test map", [tests] if tests else []),
         _prompt_block(
             "Bug-fix history from the index",
             [line for h in hits for line in h.get("_fix_history") or ()],
@@ -997,23 +1065,11 @@ async def _resolve_scope(ask: _Ask, scope: str | None) -> ScopeResolution:
         return ScopeResolution(_normalize_scope(scope), [], [])
 
 
-def _missing_label(scoped: ScopeResolution) -> str:
-    return ", ".join(f"{p}/" for p in scoped.missing)
-
-
 def _scope_miss_payload(ask: _Ask, scoped: ScopeResolution) -> dict:
     """The reply when no prefix of the scope holds an indexed file: nothing was
     searched, and the nearest existing directories are what to retry with."""
-    retry = (
-        f"Nearest indexed directories: {', '.join(scoped.nearest)}. "
-        "Retry with one of them, or omit scope."
-        if scoped.nearest
-        else "Omit scope to search the whole repository."
-    )
     payload = _no_answer_payload(
-        f"Scope {_missing_label(scoped)} holds no indexed file, so nothing was searched. " + retry,
-        repository=ask.repository,
-        t0=ask.t0,
+        scope_miss_note(scoped), repository=ask.repository, t0=ask.t0
     )
     if scoped.nearest:
         payload["scope_suggestions"] = scoped.nearest
@@ -1026,11 +1082,8 @@ def _with_scope_note(payload: dict, scoped: ScopeResolution) -> dict:
     Set per call, never inherited: a cached reply may carry another call's note.
     """
     payload.pop("scope_note", None)
-    if scoped.missing and scoped.scope:
-        payload["scope_note"] = (
-            f"{_missing_label(scoped)} holds no indexed file; "
-            f"searched {scope_label(scoped.scope)} only."
-        )
+    if note := scope_gap_note(scoped):
+        payload["scope_note"] = note
     return payload
 
 
@@ -1062,10 +1115,14 @@ async def _cache_and_stamp(
     reaches the cache row. A cut-off answer is not cached, so asking again
     synthesizes afresh.
     """
-    degraded = _degraded_legs(_retrieval_legs())
+    legs = _retrieval_legs()
+    degraded = _degraded_legs(legs)
     if degraded:
         payload["_retrieval_degraded"] = degraded
-    if write_cache and not cut_off:
+    # A reply whose leg timed out should not stick in the answer cache once the
+    # late build finishes and is sealed for subsequent calls.
+    timed_out = any(status == "timeout" for status in legs.values())
+    if write_cache and not cut_off and not timed_out:
         await _write_answer_cache(
             payload,
             ctx=ask.ctx,
@@ -1203,6 +1260,7 @@ async def get_answer(
     resolved_pool = retrieved.resolved_pool
     fix_history = await _named_fix_history(ask, hits)
     graph_callers = await _graph_callers(ask, retrieved)
+    tests = await _covering_tests(ask, retrieved.question_ids)
     # Impact questions the caller lookup left unanswered get the users of the
     # file the answer leads with, once that file is known.
     _neighbors = functools.partial(
@@ -1225,6 +1283,8 @@ async def get_answer(
         _with_scan_gaps(payload, retrieved.homonyms)
         if fix_history:
             payload["fix_history"] = fix_history
+        if tests:
+            payload["covering_tests"] = tests
         _with_scope_note(payload, scoped)
         if retrieved.other_repo_lines:
             payload["other_repo_lines"] = retrieved.other_repo_lines
@@ -1276,6 +1336,7 @@ async def get_answer(
             agreement_dominant=agreement_dominant,
             resolved_pool=resolved_pool,
             graph_callers=graph_callers,
+            absent_names=retrieved.homonyms.get("absent", ()),
         )
         payload = await _neighbors(payload)
         degraded_legs = _degraded_legs(_retrieval_legs())
@@ -1299,7 +1360,14 @@ async def get_answer(
             _NO_SYNTHESIS_NOTE,
         )
 
-    prompt = await _user_prompt(ask, hits, graph_callers, retrieved.other_repo_lines)
+    prompt = await _user_prompt(
+        ask,
+        hits,
+        graph_callers,
+        retrieved.other_repo_lines,
+        tests,
+        related=not await asyncio.to_thread(has_small_window, provider),
+    )
     # The episode check's git queries run while the model writes.
     episode_verdicts = _prefetch_episodes(ask, hits, fallback_targets)
     clock.mark("prepare")
@@ -1324,7 +1392,8 @@ async def get_answer(
     if grade.off_topic:
         # Nothing retrieved is worth reading for it either.
         fallback_targets = []
-    attach_graph_callers(payload, graph_callers)
+    # Prose states no unresolved calls, so its rows make no room for them.
+    attach_graph_callers(payload, graph_callers._replace(unresolved=NO_EVIDENCE.unresolved))
     await _neighbors(payload)
     if retrieved.flow_paths:
         payload["flow_path"] = [" -> ".join(p) for p in retrieved.flow_paths[:2]]
@@ -1372,18 +1441,19 @@ async def get_answer(
     include: list[str] | None = None,
     identifiers: list[str] | None = None,
 ) -> dict:
-    """Answer a how, where, or why question in one evidence-grounded call.
+    """Answer a how, where, or why question in one evidence-grounded call;
+    guess likely code names in `identifiers`.
 
     High confidence may be used directly; medium and low lead with the
     evidence to verify. `candidate_files` ranks files worth opening that
     the citations do not name.
 
     Args:
-        question: One question about one subject; split a multi-part task.
+        question: One specific question naming the behaviour, input or error; split a multi-part task.
         scope: Repository-relative path prefix; several, comma-separated, search their union.
         repo: Usually omitted.
         include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
-        identifiers: Up to 12 names you believe are involved: functions, classes, config keys.
+        identifiers: Always fill in, guesses are fine: up to 12 functions, classes, config keys.
     """
     return await _projected_get_answer(
         question=question,

@@ -1,8 +1,9 @@
 """Protobuf IDL gRPC provider dialect.
 
-Parses ``.proto`` service/rpc declarations into provider contracts. Uses a
-brace-depth counter so braces inside comments, options, or message bodies don't
-break service-block extraction.
+Parses ``.proto`` service/rpc declarations into provider contracts, over the
+file with its comments and strings blanked: nothing here is read out of a
+string, and one may hold ``/*`` or a brace (``get: "/v1/{name=users/*}"``). A
+brace-depth counter then finds where each block ends.
 
 Beyond service/method identity, this dialect also recovers the **message field
 shape** of each rpc's request and response (name, type, field number, label) and
@@ -31,6 +32,9 @@ if TYPE_CHECKING:
     from ..base import ScanContext
 
 
+_BRACE_RE = re.compile(r"[{}]")
+
+
 class ProtoMethod(NamedTuple):
     """One ``rpc`` declaration: method name + request/response message types."""
 
@@ -39,65 +43,27 @@ class ProtoMethod(NamedTuple):
     response_type: str
 
 
-def _strip_comments(content: str) -> str:
-    """Remove ``//`` and ``/* */`` comments so field/rpc regexes stay simple.
-
-    Block-comment removal preserves newlines so brace-depth walking over the
-    original is unaffected; this stripped copy is only used for line-oriented
-    field and rpc parsing.
-    """
-    content = re.sub(r"/\*.*?\*/", "", content, flags=re.DOTALL)
-    content = re.sub(r"//[^\n]*", "", content)
-    return content
-
-
-def _extract_blocks(content: str, keyword: str) -> list[tuple[str, str]]:
+def _extract_blocks(code: str, keyword: str) -> list[tuple[str, str]]:
     """Extract ``(name, body)`` pairs for every ``<keyword> Name { ... }`` block.
 
-    Uses brace-depth counting so nested braces in comments, options, or nested
-    message bodies don't break parsing. Shared by service and message parsing.
+    Shared by service and message parsing. *code* has its comments and strings
+    blanked, so every brace left is a real one. A block that does not close is
+    left out.
     """
     results: list[tuple[str, str]] = []
-    header_re = re.compile(rf"\b{keyword}\s+(\w+)\s*\{{")
-
-    for header_match in header_re.finditer(content):
-        name = header_match.group(1)
-        body_start = header_match.end()
+    for header in re.finditer(rf"\b{keyword}\s+(\w+)\s*\{{", code):
         depth = 1
-        pos = body_start
-        in_line_comment = False
-        in_block_comment = False
-        while pos < len(content) and depth > 0:
-            ch = content[pos]
-            if in_line_comment:
-                if ch == "\n":
-                    in_line_comment = False
-            elif in_block_comment:
-                if ch == "*" and pos + 1 < len(content) and content[pos + 1] == "/":
-                    in_block_comment = False
-                    pos += 1  # skip the '/'
-            elif ch == "/" and pos + 1 < len(content):
-                if content[pos + 1] == "/":
-                    in_line_comment = True
-                elif content[pos + 1] == "*":
-                    in_block_comment = True
-                    pos += 1  # skip the '*'
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-            pos += 1
-        if depth != 0:
-            continue  # incomplete/malformed block
-        body = content[body_start : pos - 1]
-        results.append((name, body))
-
+        for brace in _BRACE_RE.finditer(code, header.end()):
+            depth += 1 if brace.group() == "{" else -1
+            if depth == 0:
+                results.append((header.group(1), code[header.end() : brace.start()]))
+                break
     return results
 
 
-def _extract_service_blocks(content: str) -> list[tuple[str, str]]:
-    """Extract ``(service_name, body)`` pairs from a ``.proto`` file."""
-    return _extract_blocks(content, "service")
+def _extract_service_blocks(code: str) -> list[tuple[str, str]]:
+    """Extract ``(service_name, body)`` pairs from masked ``.proto`` source."""
+    return _extract_blocks(code, "service")
 
 
 #: A scalar/typed field: ``[label] <type> <name> = <number>;``. The type allows
@@ -119,13 +85,12 @@ _ONEOF_RE = re.compile(r"\boneof\s+\w+\s*\{([^{}]*)\}")
 
 
 def _flatten_message_body(body: str) -> str:
-    """Strip comments, drop nested message/enum blocks, unwrap oneof groups.
+    """Drop nested message/enum blocks, unwrap oneof groups.
 
     Leaves a flat body whose remaining ``;``-terminated statements are exactly
     the message's own fields (including oneof members), so the field regex never
     misattributes a nested type's fields or trips over block braces.
     """
-    body = _strip_comments(body)
     prev = ""
     while prev != body:
         prev = body
@@ -162,10 +127,10 @@ def _parse_message_fields(body: str) -> list[SchemaField]:
     return fields
 
 
-def _parse_messages(content: str) -> dict[str, list[SchemaField]]:
+def _parse_messages(code: str) -> dict[str, list[SchemaField]]:
     """Map every top-level/nested message name to its parsed fields."""
     messages: dict[str, list[SchemaField]] = {}
-    for name, body in _extract_blocks(content, "message"):
+    for name, body in _extract_blocks(code, "message"):
         messages[name] = _parse_message_fields(body)
     return messages
 
@@ -196,17 +161,16 @@ class _ParsedService(NamedTuple):
 
 
 def _parse_proto_file(
-    content: str,
+    code: str,
 ) -> tuple[str, list[_ParsedService], dict[str, list[SchemaField]]]:
-    """Parse a proto file, returning ``(package, services, messages)``."""
-    stripped = _strip_comments(content)
-    pkg_match = re.search(r"^\s*package\s+([\w.]+)\s*;", stripped, re.MULTILINE)
+    """Parse masked proto source, returning ``(package, services, messages)``."""
+    pkg_match = re.search(r"^\s*package\s+([\w.]+)\s*;", code, re.MULTILINE)
     package = pkg_match.group(1) if pkg_match else ""
 
-    messages = _parse_messages(content)
+    messages = _parse_messages(code)
 
     services: list[_ParsedService] = []
-    for svc_name, body in _extract_service_blocks(content):
+    for svc_name, body in _extract_service_blocks(code):
         full_path = f"{package}.{svc_name}" if package else svc_name
         services.append(_ParsedService(svc_name, full_path, _parse_rpcs(body)))
 
@@ -277,7 +241,7 @@ class ProtoDialect:
     def extract(self, ctx: ScanContext) -> list[Contract]:
         if ctx.suffix not in PROTO:
             return []
-        package, services, messages = _parse_proto_file(ctx.content)
+        package, services, messages = _parse_proto_file(ctx._mask(strings=True) or "")
         out: list[Contract] = []
         for svc in services:
             for method in svc.methods:

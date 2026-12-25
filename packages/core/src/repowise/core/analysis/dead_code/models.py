@@ -15,6 +15,7 @@ class DeadCodeKind(StrEnum):
     UNUSED_EXPORT = "unused_export"
     UNUSED_INTERNAL = "unused_internal"
     ZOMBIE_PACKAGE = "zombie_package"
+    UNUSED_METHOD = "unused_method"
 
 
 @dataclass
@@ -54,7 +55,8 @@ class DeadCodeFindingData:
     def is_spanned_symbol(self) -> bool:
         """A named symbol finding whose declaration lines are known."""
         return (
-            self.kind in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNUSED_INTERNAL)
+            self.kind
+            in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNUSED_INTERNAL, DeadCodeKind.UNUSED_METHOD)
             and bool(self.symbol_name)
             and self.start_line is not None
             and self.end_line is not None
@@ -87,7 +89,7 @@ class DeadCodeReport:
     #: The file paths this report is allowed to speak for, or ``None`` for
     #: "all of them". Confidence is scored from per-file git metadata, and a
     #: file with no metadata is indistinguishable from one with no commits —
-    #: it scores 0.7 with ``safe_to_delete=True`` however active it is. The
+    #: it is scored on a guess, however active it is. The
     #: incremental path can only obtain metadata for some files, so it sets
     #: this to the set it actually has, and persistence leaves every other
     #: file's stored verdict alone rather than overwriting it with a guess.

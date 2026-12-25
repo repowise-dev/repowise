@@ -44,7 +44,6 @@ const PROJECT_ACTIVITY_KEY = "@group:project-activity";
 const REF_CONTRACTS_KEY = "@group:reference:api";
 const REF_FILES_KEY = "@group:reference:files";
 const REF_INFRA_KEY = "@group:reference:infra";
-const REF_CYCLES_KEY = "@group:reference:cycles";
 // Tree expansion survives reloads (per-browser, not per-repo — paths rarely
 // collide across repos and the fallback is just the default expansion).
 //
@@ -89,7 +88,6 @@ export interface DocsTreeCopy {
   referenceApi: string;
   referenceFiles: string;
   referenceInfrastructure: string;
-  referenceCycles: string;
   projectActivity: string;
 }
 
@@ -128,7 +126,6 @@ export const DEFAULT_DOCS_TREE_COPY: DocsTreeCopy = {
   referenceApi: "API",
   referenceFiles: "Files",
   referenceInfrastructure: "Infrastructure",
-  referenceCycles: "Static import cycles",
   projectActivity: "Project activity",
 };
 
@@ -253,11 +250,17 @@ function nestSymbolsUnderFiles(
   return orphans;
 }
 
+/** Whether a page has a row. A tombstoned one documents a file that is gone,
+ *  and a stored wiki may still hold the page per import loop that older
+ *  versions wrote. */
+const isListed = (page: DocPageSummary): boolean =>
+  page.freshness_status !== "tombstone" && page.page_type !== "scc_page";
+
 function buildTree(allPages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[] {
   // A tombstoned page documents a file that no longer exists. The folder view
   // mirrors the filesystem, so it drops them too, matching the domain view
   // (buildStoredTree) rather than listing pages for files that are gone.
-  const pages = allPages.filter((p) => p.freshness_status !== "tombstone");
+  const pages = allPages.filter(isListed);
   const root: TreeNode[] = [];
 
   // ---- Onboarding folder (always at top when any slot is filled) ----
@@ -351,14 +354,8 @@ function buildTree(allPages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[] {
       if (RAW_GRAPH_ID.test(dirNode.name)) dirNode.name = displayLabel(page);
     } else {
       // File pages go into their parent directory, named by their basename.
-      // Cycle pages have a synthetic path ("scc-103") that reads as noise, so
-      // they use their derived label ("Cycle: generation/page_generator")
-      // instead, the same name the concept tree gives them.
       const parts = targetPath.split("/");
-      const fileName =
-        page.page_type === "scc_page"
-          ? displayLabel(page)
-          : (parts[parts.length - 1] ?? targetPath);
+      const fileName = parts[parts.length - 1] ?? targetPath;
 
       const fileNode: TreeNode = {
         name: fileName,
@@ -433,10 +430,12 @@ function buildTree(allPages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[] {
 //
 //   Overview                   the root, rendered first
 //   1   Getting Started        the reading path, in canonical order
+//   2   How It Works
+//   2.1   walkthroughs         the flow pages, open by default
 //   3   sections               module pages
 //   3.1   their parts          anything deeper listed flat under a part
 //   11  Supporting packages    small top-level packages, when there are many
-//   12  Walkthroughs           the flow pages
+//   12  Walkthroughs           the flow pages, when no How It Works holds them
 //       Reference              API, Files (with symbols), Infrastructure, cycles
 //       Project activity
 //
@@ -475,7 +474,7 @@ const isSpinePage = (page: DocPageSummary) => SPINE_TYPES.has(page.page_type);
 
 // The whole concept spine goes without icons.
 //
-// This started as a rule for the middle rung only: modules and cycles nested
+// This started as a rule for the middle rung only: modules nested
 // under a layer all carry the same folder glyph, so a run of them reads as a
 // column of identical icons that says nothing the indentation does not already
 // say. The same argument holds one rung up. Every onboarding chapter draws the
@@ -489,7 +488,6 @@ const isSpinePage = (page: DocPageSummary) => SPINE_TYPES.has(page.page_type);
 // distinguish one row from the next.
 const CONCEPT_CONTENT_TYPES = new Set([
   "module_page",
-  "scc_page",
   "onboarding",
   "layer_page",
   "repo_overview",
@@ -615,10 +613,6 @@ function referenceGroup(
   return { name, path: key, isDir: true, children, meta: formatNumber(pages.length) };
 }
 
-// "Static Import Cycle: " (or an older "Circular Dependency: ") and its
-// translations: the folder already says it.
-const CYCLE_PREFIX = /^[^:]{1,40}:\s*/;
-
 /** Every deterministic page in one collapsed folder, held apart from the
  *  outline, one sub-folder per kind. Files keep their directory tree, each file
  *  holding its own symbols, so a symbol is reached through its file or by
@@ -628,7 +622,7 @@ function buildReferenceFolder(pages: DocPageSummary[], copy: DocsTreeCopy): Tree
   const of = (type: string) => pages.filter((p) => p.page_type === type);
   const contracts = of("api_contract");
   const resources = resourceLabels(contracts);
-  const grouped = new Set(["api_contract", "infra_page", "scc_page"]);
+  const grouped = new Set(["api_contract", "infra_page"]);
   const files = pages.filter((p) => !grouped.has(p.page_type));
   const children = [
     referenceGroup(REF_CONTRACTS_KEY, copy.referenceApi, contracts, (p) => resources.get(p.id) ?? p.target_path),
@@ -642,9 +636,6 @@ function buildReferenceFolder(pages: DocPageSummary[], copy: DocsTreeCopy): Tree
         }
       : null,
     referenceGroup(REF_INFRA_KEY, copy.referenceInfrastructure, of("infra_page"), (p) => p.target_path),
-    referenceGroup(REF_CYCLES_KEY, copy.referenceCycles, of("scc_page"), (p) =>
-      displayLabel(p).replace(CYCLE_PREFIX, ""),
-    ),
   ].filter((node): node is TreeNode => node !== null);
   return { name: copy.codeReference, path: AUTO_ROOT_KEY, isDir: true, children };
 }
@@ -662,7 +653,7 @@ function buildStoredTree(pages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[
   // A tombstoned page documents a file that no longer exists. It keeps its row
   // and its content, but the tree deliberately has no place for it, so it must
   // be excluded here rather than treated as an unplaced page.
-  const visible = pages.filter((p) => p.freshness_status !== "tombstone");
+  const visible = pages.filter(isListed);
 
   // Two distinct surfaces. The spine is walked into the concept outline; every
   // deterministic page is set aside for the single bottom folder, so a file
@@ -732,10 +723,12 @@ function buildStoredTree(pages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[
   }
 
   const top: TreeNode[] = [];
-  // Walkthroughs and project activity are claimed before any row is built, so
-  // a chapter that parents one never nests it and each is drawn once, in its
-  // own group.
-  const flows = pagesOfType(spinePages, "flow_page");
+  // Walkthroughs sit under How It Works. The ones a wiki placed anywhere else,
+  // and project activity, are claimed before any row is built, so a chapter
+  // that parents one never nests it and each is drawn once, in its own group.
+  const flows = pagesOfType(spinePages, "flow_page").filter(
+    (p) => byId.get(p.parent_page_id ?? "")?.page_type !== "onboarding",
+  );
   const activity = spinePages.filter(isProjectActivity).sort(compareSiblings);
   for (const page of [...flows, ...activity]) reached.add(page.id);
 
@@ -769,7 +762,7 @@ function buildStoredTree(pages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[
     for (const page of lead) top.push(toNode(page, undefined, 1));
   }
 
-  // Walkthroughs follow the sections, numbered as one more section.
+  // The other walkthroughs follow the sections, numbered as one more section.
   const walkthroughs = groupRow(WALKTHROUGHS_KEY, copy.walkthroughs(flows.length), flows);
   if (walkthroughs) {
     walkthroughs.children = flows.map((page) => toNode(page, root ?? undefined, 2));
@@ -1005,7 +998,9 @@ function TreeItem({
     const row = (
       <button
         onClick={() => {
-          toggleDir(node.path);
+          // Opening a page keeps what it already shows under it; a second click folds it.
+          const opensPage = node.page && !isSelected;
+          if (!(opensPage && isExpanded)) toggleDir(node.path);
           if (node.page) onSelectPage(node.page);
         }}
         {...(node.page && node.page.title !== node.name ? { title: node.page.title } : {})}
@@ -1353,7 +1348,7 @@ export function DocsTree({
   // Count what the tree actually shows. Both views hide tombstones, so a raw
   // pages.length overstates the wiki by the number of deleted-file rows.
   const visiblePages = useMemo(
-    () => pages.filter((p) => p.freshness_status !== "tombstone"),
+    () => pages.filter(isListed),
     [pages],
   );
   const statusCounts = useMemo(() => countPageStatuses(visiblePages), [visiblePages]);

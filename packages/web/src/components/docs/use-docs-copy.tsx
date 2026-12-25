@@ -42,7 +42,6 @@ export function useDocsTreeCopy(): DocsTreeCopy {
       referenceApi: t("referenceApi"),
       referenceFiles: t("referenceFiles"),
       referenceInfrastructure: t("referenceInfrastructure"),
-      referenceCycles: t("referenceCycles"),
       projectActivity: t("projectActivity"),
     }),
     [t],

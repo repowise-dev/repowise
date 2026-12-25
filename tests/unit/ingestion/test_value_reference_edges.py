@@ -650,6 +650,56 @@ class TestTypeScriptValueReferences:
         assert _inbound(graph, "handler.ts::handler", "calls") == {"setup.ts::setup"}
         assert not _edges_of_type(graph, "references")
 
+    def test_a_getter_handed_over_is_named(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            {
+                "req.ts": "export class Req {\n  get method(): string { return 'x'; }\n}\n",
+                "send.ts": (
+                    'import { Req } from "./req";\n'
+                    "export function send(req: Req) { return { m: req.method }; }\n"
+                ),
+            },
+        )
+        graph = _build(tmp_path)
+        assert "send.ts::send" in _inbound(graph, "req.ts::Req::method", "references")
+
+    def test_a_component_handed_over_is_named(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            {
+                "Modal.svelte": "<script lang='ts'>let open = true;</script>\n<p>hi</p>\n",
+                "show.ts": (
+                    "import Dialog from './Modal.svelte';\n"
+                    "export function show() { mount(Dialog, {}); }\n"
+                ),
+            },
+        )
+        graph = _build(tmp_path)
+        assert _inbound(graph, "Modal.svelte::Modal", "references") == {"show.ts::show"}
+
+    def test_a_constant_is_named_by_a_computed_key_a_type_and_a_dynamic_import(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            {
+                "keys.ts": "export const KEY = Symbol();\nexport const ALL = 'all';\n",
+                "types.ts": (
+                    'import type { ALL, KEY } from "./keys";\n'
+                    "export interface Held { [KEY]: string }\n"
+                    "export type Named = `on${typeof ALL}`;\n"
+                ),
+                "late.ts": (
+                    'export async function late() {\n  const { ALL } = await import("./keys");\n'
+                    "  return ALL;\n}\n"
+                ),
+            },
+        )
+        graph = _build(tmp_path)
+        assert _inbound(graph, "keys.ts::KEY", "references") == {"types.ts::Held"}
+        assert _inbound(graph, "keys.ts::ALL", "references") == {"types.ts::Named", "late.ts::late"}
+
 
 class TestJavaScriptValueReferences:
     @pytest.mark.parametrize(
@@ -895,3 +945,12 @@ class TestPythonValueReferences:
         graph = _build(tmp_path)
         assert _inbound(graph, "lib.py::on_message", "calls") == {"setup.py::setup"}
         assert not _edges_of_type(graph, "references")
+
+    def test_a_class_declared_in_a_block_of_the_module(self, tmp_path: Path) -> None:
+        body = (
+            "if (!window.Observer) {\n  class Shim {}\n"
+            "  Object.defineProperty(window, 'Observer', { value: Shim });\n}\n"
+        )
+        _write(tmp_path, {"setup.ts": body})
+        graph = _build(tmp_path)
+        assert _inbound(graph, "setup.ts::Shim", "references") == {"setup.ts::__module__"}

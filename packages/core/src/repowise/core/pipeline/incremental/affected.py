@@ -10,7 +10,8 @@ changed by name. An unchanged file can only resolve differently when
   comparing with what the last build recorded;
 * it spells an identifier the edit touched, or one a re-export renames it to,
   or a file-name word of an added or removed file (type references look
-  files up by stem);
+  files up by stem). In a language whose typed reads are kept, its bases and
+  type references are compared with those names, not its text;
 * it imports a file whose default export changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
@@ -153,6 +154,7 @@ def _resolvable(parsed: Any) -> bool:
             parsed.type_mentions,
             parsed.references,
             parsed.registrars,
+            parsed.celery_names,
             parsed.schema_refs,
         )
     )
@@ -531,6 +533,10 @@ def _with_aliases(
     return out
 
 
+_MOCKED_LANGUAGES = frozenset({"typescript", "javascript"})
+
+_NAME_WORD = re.compile(r"[\w$]+")
+
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -587,6 +593,81 @@ def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[s
         if any(word in wanted for value in spelled if value for word in re.findall(r"\w+", value)):
             found.add(path)
     return found
+
+
+def _files_typed_by_name(
+    parsed_files: dict[str, Any], names: Collection[str], stems: Collection[str]
+) -> set[str]:
+    """Files that write one of *names*, or of *stems* in any case, as a base or a type reference."""
+    found: set[str] = set()
+    for path, parsed in parsed_files.items():
+        written = (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs))
+        words = {word for name in written for word in _NAME_WORD.findall(name)}
+        if not words.isdisjoint(names) or any(word.lower() in stems for word in words):
+            found.add(path)
+    return found
+
+
+def _files_under_moved_mocks(
+    parsed_files: dict[str, Any], plan: Any, known: Collection[str]
+) -> set[str]:
+    """The JavaScript and TypeScript tests, when the edit adds or removes a manual mock.
+
+    A test keeps no package call on a mocked module. The value it calls can come from
+    another file, so no name in the test tells. *known* are the files of the last build.
+    """
+    from repowise.core.code_origin import path_origin
+    from repowise.core.ingestion.call_external import manual_mocks
+
+    if not manual_mocks({*(p for p in plan.scope if p not in known), *plan.removed}):
+        return set()
+    return {
+        path
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language in _MOCKED_LANGUAGES and path_origin(path) == "test"
+    }
+
+
+def _site_words(parsed: Any) -> Iterator[str]:
+    """The words of everything *parsed* looks up by name: calls, value references, bases, types."""
+    for site in (*parsed.calls, *parsed.references):
+        while site is not None:
+            for value in (site.target_name, site.receiver_name, getattr(site, "scope_name", None)):
+                yield from _NAME_WORD.findall(value or "")
+            site = getattr(site, "receiver_call", None)
+    for name in (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs)):
+        yield from _NAME_WORD.findall(name)
+
+
+def _reached_abroad(parsed: Any, text: bytes | None, plan: Any, types: re.Pattern[bytes] | None) -> bool:
+    """Whether an edit reaches *parsed*, in a language that can call none of the edited ones.
+
+    Such a file meets a declaration only where names are counted over the whole
+    repository: a second ``Foo`` makes a lookup of ``Foo`` ambiguous whatever its
+    language, and a second ``foo.*`` file a lookup of the type by file name. A type
+    is counted wherever the source spells it, everything else at a parsed site.
+    """
+    return (
+        _spells(text, types, None)
+        or not plan.counted_names.isdisjoint(_site_words(parsed))
+        or any(w.lower() in plan.stems for t in parsed.type_refs for w in _NAME_WORD.findall(t.type_name))
+    )
+
+
+def _without_other_languages(
+    found: set[str], plan: Any, edited: Collection[str], parsed_files: dict[str, Any], source_map: dict[str, bytes]
+) -> set[str]:
+    """*found* without the files that only spell a name another language's edit touched."""
+    from repowise.core.ingestion.languages.families import can_call
+
+    languages = plan.languages | {parsed_files[p].file_info.language for p in edited if p in parsed_files}
+    types = _word_pattern(plan.counted_types)
+    return {
+        path
+        for path in found
+        if any(can_call(parsed_files[path].file_info.language, language) for language in languages)
+        or _reached_abroad(parsed_files[path], source_map.get(path), plan, types)
+    }
 
 
 def _spells(
@@ -651,18 +732,25 @@ def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
     return None
 
 
+def _files_with_reads(parsed_files: dict[str, Any], skip: Collection[str]) -> set[str]:
+    """The files outside *skip* a build saves the reads of."""
+    from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
+
+    return {
+        path
+        for path, parsed in parsed_files.items()
+        if path not in skip and parsed.file_info.language in READS_KEPT
+    }
+
+
 def _files_resting_on(
     parsed_files: dict[str, Any], packed: bytes | None, changed: Collection[tuple], skip: Collection[str]
 ) -> set[str] | None:
     """Files outside *skip* whose typed calls rest on a declaration in *changed*, or
     ``None`` when the last build did not save what one of them read."""
-    from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, readers, unpack_rows
+    from repowise.core.ingestion.type_engine.stored_reads import readers, unpack_rows
 
-    asked = {
-        path
-        for path, parsed in parsed_files.items()
-        if path not in skip and parsed.file_info.language in READS_KEPT
-    }
+    asked = _files_with_reads(parsed_files, skip)
     if not changed or not asked:
         return set()
     rows = unpack_rows(packed) if packed else {}
@@ -675,7 +763,7 @@ def _moved_imports(
     targets_of: Callable[[str], list[tuple[str, ...]]],
     resolutions: dict[str, tuple],
     parsed_files: dict[str, Any],
-) -> set[tuple[str, str, str]]:
+) -> set[tuple[str, ...]]:
     """The keys of the imports that lead elsewhere though their text is the same."""
     moved = {
         ("import", path, imp.module_path)
@@ -685,12 +773,18 @@ def _moved_imports(
         )
         if now != saved[2]
     }
-    # An edited file's saved imports cannot be told apart by their text. They only lead
-    # elsewhere when files came or went.
-    if plan.removed or any(path not in resolutions for path in plan.scope):
-        edited = [parsed_files[path] for path in plan.scope if path in parsed_files]
-        moved |= {("import", pf.file_info.path, imp.module_path) for pf in edited for imp in pf.imports}
-    return moved
+    # An edited file's saved imports cannot be told apart by their text, only the files
+    # they led to. One of them moves to a file that came, or away from one that went.
+    removed = set(plan.removed)
+    came = any(path not in resolutions for path in plan.scope)
+    for path in plan.scope if came or removed else ():
+        if path not in parsed_files:
+            continue
+        led = {t for saved in resolutions[path][1] for t in saved[2]} if path in resolutions else None
+        for imp, now in zip(parsed_files[path].imports, targets_of(path), strict=True):
+            if led is None or led & removed or not led.issuperset(now):
+                moved.add(("import", path, imp.module_path))
+    return moved | {("imports", path) for _, path, _ in moved}
 
 
 def expand_scope(
@@ -708,6 +802,8 @@ def expand_scope(
     *resolutions* must cover every file outside ``plan.scope``. *engine_reads*
     is what the same build saved of its typed calls.
     """
+    from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
+
     from .resolution_cache import GO_CONTAINER_FIELD
     from .surface import PatchPlan
     from .surface_names import _class_index, _hierarchy, _with_inherited_members
@@ -747,10 +843,18 @@ def expand_scope(
     c_files = {p: pf for p, pf in parsed_files.items() if pf.file_info.language in _C_LANGUAGES}
     others = {p: pf for p, pf in parsed_files.items() if p not in c_files}
     source_map = graph_builder._source_map
-    scope |= _files_spelling(parsed_files, source_map, names - include_only, plan.stems, scope)
+    # The calls of a file whose reads are kept are reached through those reads.
+    unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
+    kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
+    spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    edited = {*plan.scope, *rerouted}
+    scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
+    scope |= _files_typed_by_name(kept, names, plan.stems)
+    scope |= _files_under_moved_mocks(kept, plan, resolutions)
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
     scope |= _files_naming(parsed_files, plan.site_names)
+    scope |= _files_naming(unread, plan.value_members)
     changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
     if resting is None:
@@ -800,6 +904,39 @@ def files_calling_roots(
     return found
 
 
+def _files_typed_by_roots(
+    parsed_files: dict[str, Any], packed: bytes | None, roots: Collection[str], skip: Collection[str]
+) -> set[str] | None:
+    """Files outside *skip* whose typed calls rest on an import, of any file, rooted in one
+    of *roots*: a call on a value of a package's type is kept by the same rule, and
+    another file may have imported the type. ``None`` as in :func:`_files_resting_on`."""
+    from repowise.core.ingestion.call_external import module_root
+    from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
+    from repowise.core.ingestion.type_engine.stored_reads import readers, unpack_rows
+
+    asked = _files_with_reads(parsed_files, skip)
+    if not asked:
+        return set()
+    rows = unpack_rows(packed) if packed else {}
+    if not asked <= rows.keys():
+        return None
+
+    def is_rooted(key: tuple) -> bool:
+        if (importer := parsed_files.get(key[1])) is None:
+            return False
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(importer.file_info.language)
+        if ecosystem is None:
+            return False
+        # A name behind an ``export *`` asked for every import of the file.
+        modules = [key[2]] if key[0] == "import" else [i.module_path for i in importer.imports]
+        return any(module_root(ecosystem, module) in roots for module in modules)
+
+    # Each key once: thousands of files can read one barrel.
+    held = {key for row in rows.values() for key in row if key[0] in ("import", "imports")}
+    imports = {key for key in held if is_rooted(key)}
+    return readers(rows, imports) & asked
+
+
 def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: Collection[str]) -> bool:
     """Whether a call of *parsed* can go through a package import rooted in *roots*."""
     from repowise.core.ingestion.call_external import module_root
@@ -816,7 +953,9 @@ def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: 
     )
 
 
-def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
+def with_root_changes(
+    graph_builder: Any, plan: Any, resolutions: dict[str, tuple], engine_reads: bytes | None = None
+) -> Any:
     """*plan* widened to the files whose package calls a top-level name change reaches.
 
     The widened plan refreshes: those files' git rows did not change, so their
@@ -829,6 +968,10 @@ def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tupl
         return plan
     parsed_files = graph_builder._parsed_files
     widen = files_calling_roots(parsed_files, resolutions, plan.roots_changed, set(plan.scope))
+    typed = _files_typed_by_roots(parsed_files, engine_reads, plan.roots_changed, set(plan.scope))
+    if typed is None:
+        return PatchPlan(False, reason="no record of what typed calls were read from")
+    widen |= typed
     if not widen:
         return plan
     scope = set(plan.scope) | widen

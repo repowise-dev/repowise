@@ -137,3 +137,17 @@ async def test_attribution_off_leaves_provenance_unknown(tmp_path):
     evidence = await gather_evidence(root, change_set(str(root), "main...HEAD"))
     (prov,) = [i for i in evidence["items"] if i["kind"] == "provenance"]
     assert prov["status"] == "unknown" and prov["value"] is None
+
+
+async def test_a_changed_test_only_its_text_shows_is_its_own_test(async_session, tmp_path):
+    root = _repo(tmp_path)
+    path = "tests/utils.py"
+    (root / "tests").mkdir()
+    _write(root, path, "class CartTests(TestCase):\n    def test_a(self): ...\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "a test")
+    repo = await insert_repo(async_session, local_path=str(root))
+    change = change_set(str(root), "main...HEAD")
+    evidence = await gather_evidence(root, change, session=async_session, repo_id=repo.id)
+    (item,) = [i for i in evidence["items"] if i["kind"] == "reaching_tests"]
+    assert {"path": path, "tests": [path], "basis": "inferred"} in item["details"]

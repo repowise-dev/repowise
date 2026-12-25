@@ -80,18 +80,22 @@ def repo_db_path(repo_path: Path) -> Path:
     return repo_path / ".repowise" / "wiki.db"
 
 
-async def open_repo_db(repo_path: Path) -> tuple[Any, async_sessionmaker[AsyncSession]]:
+async def open_repo_db(
+    repo_path: Path, *, init: bool = True
+) -> tuple[Any, async_sessionmaker[AsyncSession]]:
     """Open a repo's ``wiki.db``, returning ``(engine, session_factory)``.
 
     SQLite creates the file if it is absent, so check :func:`repo_db_path`
     first when "never indexed" needs a different answer than "empty". The
     caller owns the engine and must dispose it. Shared with :mod:`.repo_index`,
     which needs the same connection without the search and vector stores.
+    ``init=False`` skips ``init_db``, for a store known to need no repair.
     """
     from repowise.core.persistence.database import create_engine, get_db_url, init_db
 
     engine = create_engine(get_db_url(f"sqlite:///{repo_db_path(repo_path).as_posix()}"))
-    await init_db(engine)
+    if init:
+        await init_db(engine)
     return engine, async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
@@ -611,10 +615,11 @@ class RepoRegistry:
 
         repo_path = (self._workspace_root / entry.path).resolve()
 
-        from repowise.core.persistence.search import FullTextSearch
+        from repowise.core.persistence.search import FullTextSearch, opens_unchanged
         from repowise.core.persistence.vector_store import InMemoryVectorStore
         from repowise.core.providers.embedding.base import KeylessEmbedder
 
+        unchanged = False
         if self._db_url is not None:
             engine = await self._open_shared_store()
             await self.ensure_repo_ids()
@@ -632,11 +637,15 @@ class RepoRegistry:
             db_path = repo_db_path(repo_path)
             if not db_path.exists():
                 _log.warning("No wiki.db for repo '%s' at %s", alias, db_path)
-            engine, session_factory = await open_repo_db(repo_path)
+            # A fan-out over more members than MAX_LOADED reopens each one per
+            # stage, so an open must cost little when there is nothing to repair.
+            unchanged = await asyncio.to_thread(opens_unchanged, db_path)
+            engine, session_factory = await open_repo_db(repo_path, init=not unchanged)
             fts = FullTextSearch(engine)
             owned_engine = engine
         try:
-            await fts.ensure_index()
+            if not unchanged:
+                await fts.ensure_index()
         except BaseException:
             # A timeout cancels here; don't leak the engine.
             if owned_engine is not None:

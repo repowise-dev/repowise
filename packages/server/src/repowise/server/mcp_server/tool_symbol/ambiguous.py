@@ -18,10 +18,7 @@ from repowise.server.mcp_server._references import (
     source_reference,
     symbol_identity,
 )
-from repowise.server.mcp_server._verify import (
-    check_symbol_bounds,
-    heal_symbol_row,
-)
+from repowise.server.mcp_server._verify import verify_and_heal
 
 from .text import _number_lines, _read_file_text, _slice_text
 
@@ -82,9 +79,7 @@ async def _render_ambiguous(
             not_rendered.append(entry)
             continue
 
-        check = check_symbol_bounds(row, text)
-        if check.corrected:
-            await heal_symbol_row(ctx.session_factory, row, check.start_line, check.end_line)
+        check = await verify_and_heal(ctx.session_factory, row, text)
         source, start, end, _total = _slice_text(
             text, check.start_line, check.end_line, context_lines
         )

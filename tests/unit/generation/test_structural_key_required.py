@@ -1,7 +1,7 @@
 """A structurally-keyed page must leave generation with a structural key.
 
 Two page types are keyed on what they group rather than on a path,
-``module_page`` and ``scc_page``, and the stale-page sweep
+``module_page`` and ``flow_page``, and the stale-page sweep
 finds them by that key. A keyed page that lands without one is invisible to
 the sweep: it can never be retired, so every later run strands it as a
 duplicate alongside its replacement.
@@ -60,13 +60,13 @@ def test_the_raise_names_the_page_and_why():
     The page id alone is not enough to act on — the fix differs depending on
     whether the producer lost the member list or the target path.
     """
-    page = _page("scc_page:orphan", "scc_page")
+    page = _page("flow_page:orphan", "flow_page")
 
     with pytest.raises(ValueError) as exc:
         _stamp_structural_keys([page])
 
-    assert "scc_page:orphan" in str(exc.value)
-    assert "scc_page" in str(exc.value)
+    assert "flow_page:orphan" in str(exc.value)
+    assert "flow_page" in str(exc.value)
     assert "no member list" in str(exc.value)
 
 

@@ -103,6 +103,8 @@ LIGHT = {
     "bg-surface": "#FFFFFF",
     "bg-elevated": "#F7F4F1",
     "bg-inset": "#F0EBE6",
+    "bg-overlay": "#FFFFFF", "bg-inset-on-overlay": "#F6F5F7", "bg-inset-on-surface": "#F6F5F7",
+    "bg-elevated-on-overlay": "#F6F5F7", "bg-elevated-on-surface": "#F6F5F7",
     "bg-canvas": "#F0EBE6",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#241B2C",
     "text-secondary": "#5E5360",
@@ -163,6 +165,8 @@ DARK = {
     "bg-surface": "#141416",
     "bg-elevated": "#191A1C",
     "bg-inset": "#0A0A0B",
+    "bg-overlay": "#1F1F23", "bg-inset-on-overlay": "#141417", "bg-inset-on-surface": "#1C1C1F",
+    "bg-elevated-on-overlay": "#27272B", "bg-elevated-on-surface": "#1C1C1F",
     "bg-canvas": "#0A0A0B",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#EEEAF4",
     "text-secondary": "#A79DB3",
@@ -250,6 +254,16 @@ CHECKS = [
     ("text-primary", "field-bg", 7.0, "Field value"),
     ("text-secondary", "field-bg", 4.5, "Disabled field value"),
     ("text-tertiary", "field-bg", 3.0, "Field placeholder"),
+    # Inside a floating panel a field shows the panel, and wells have their own ground.
+    ("text-tertiary", "bg-overlay", 4.5, "Field placeholder in a panel"),
+    *[
+        (fg, bg, 4.5, f"{fg} on {bg}")
+        for bg in ("bg-inset-on-overlay", "bg-inset-on-surface", "bg-elevated-on-surface")
+        for fg in ("text-secondary", "text-tertiary")
+    ],
+    # Raised rows on the overlay hold tertiary ink only as icons (3:1).
+    ("text-secondary", "bg-elevated-on-overlay", 4.5, "Secondary text on a raised row in an overlay"),
+    ("text-tertiary", "bg-elevated-on-overlay", 3.0, "Icon on a raised row in an overlay"),
     # Soft-ink copy-prompt button: its label at the hovered (strongest) fill.
     ("text-primary", "action-soft-page", 4.5, "Soft action label on page"),
     ("text-primary", "action-soft-card", 4.5, "Soft action label on card"),

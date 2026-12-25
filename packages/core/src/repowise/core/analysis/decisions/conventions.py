@@ -38,6 +38,7 @@ from repowise.core.analysis.decisions.scope import resolve_module_nodes
 from repowise.core.analysis.external_systems.links import declaration_name_candidates
 from repowise.core.ingestion.cohesion import UNIT_FANOUT_LANGUAGES
 from repowise.core.ingestion.external_systems.io_kind import classify_io_kind
+from repowise.core.ingestion.resolution_basis import supports_claim
 from repowise.core.ingestion.source_mask import mask_source
 from repowise.core.workspace.extractors.http.wrappers import symbol_body
 
@@ -218,7 +219,9 @@ def _inbound_calls(graph: nx.DiGraph, symbol_id: str, own_file: str) -> list[tup
     sites: list[tuple[str, int | None]] = []
     for caller in graph.predecessors(symbol_id):
         data = graph[caller][symbol_id]
-        if data.get("edge_type") != "calls":
+        if data.get("edge_type") != "calls" or not supports_claim(
+            data.get("resolution_origin"), caller
+        ):
             continue
         caller_file = graph.nodes[caller].get("file_path")
         if not caller_file or caller_file == own_file:

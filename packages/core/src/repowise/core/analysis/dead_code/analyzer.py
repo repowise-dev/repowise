@@ -3,8 +3,8 @@
 All analysis is graph traversal + SQL. No LLM calls. Must complete in
 < 10 seconds.
 
-The four detection passes (unreachable files, unused exports, unused
-internals, zombie packages) live as methods on this class. Constants,
+The detection passes (unreachable files, unused exports, unused internals,
+zombie packages, unused methods) live in ``passes/``. Constants,
 data models, dynamic-import markers and the symbol, decorator and
 source-scan rules live in sibling modules under this package.
 """
@@ -30,6 +30,7 @@ from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
+from ...one_file import only_this_file
 from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
@@ -104,6 +105,7 @@ from .pascal_name_uses import drop_pascal_name_uses
 from .passes.unreachable_files import UnreachableFilePass
 from .passes.unused_exports import UnusedExportPass
 from .passes.unused_internals import UnusedInternalPass
+from .passes.unused_methods import UnusedMethodPass
 from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
 from .risk_factors import (
@@ -373,8 +375,8 @@ class DeadCodeAnalyzer:
 
         *on_step* is an optional callable invoked with a stage name after
         each detector finishes (``unreachable_files``, ``unused_exports``,
-        ``unused_internals``, ``zombie_packages``). Used by the CLI to
-        advance per-stage progress; safe to pass ``None``.
+        ``unused_internals``, ``zombie_packages``, ``unused_methods``). Used by
+        the CLI to advance per-stage progress; safe to pass ``None``.
         """
         cfg = config or {}
         dynamic_patterns = cfg.get("dynamic_patterns", _DEFAULT_DYNAMIC_PATTERNS)
@@ -390,6 +392,12 @@ class DeadCodeAnalyzer:
         with token_cache(cache_dir):
             findings = self._run_passes(cfg, dynamic_patterns, whitelist, on_step)
             findings = self._settle(findings)
+            # After the settling, which reads names for the other kinds: this pass
+            # searches them itself, member by member.
+            if cfg.get("detect_unused_methods", True):
+                findings += UnusedMethodPass(self).run(dynamic_patterns, whitelist)
+                if on_step:
+                    on_step("unused_methods")
 
         min_conf = cfg.get("min_confidence", RISK_CAP_CONFIDENCE)
         hidden_below_threshold = sum(1 for f in findings if f.confidence < min_conf)
@@ -818,7 +826,9 @@ class DeadCodeAnalyzer:
             from .jsx_prop_guards import guarded_jsx_renders
 
             src = self._read_file_text(pred_file)
-            self._guard_cache[pred_file] = guarded_jsx_renders(pred_file, src) if src else []
+            self._guard_cache[pred_file] = []
+            with only_this_file("guarded JSX renders", pred_file):
+                self._guard_cache[pred_file] = guarded_jsx_renders(pred_file, src) if src else []
         return self._guard_cache[pred_file]
 
     def days_since(self, when: datetime) -> int:

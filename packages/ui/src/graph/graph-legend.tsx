@@ -422,7 +422,7 @@ export const GraphLegend = memo(function GraphLegend({
   // read; and toggling a community that is not drawn changes nothing while
   // leaving its swatch filled. Community filtering is a whole-repo grammar, so
   // the scoped key drops it and keys what is on the canvas — following
-  // `health/map/legend.tsx` and `system-map-legend.tsx`, where the key reads
+  // `health/map/legend.tsx`, where the key reads
   // the same source the marks do.
   if (scopeLabel) {
     const members = sliceCounts?.members ?? nodeCount;
@@ -524,7 +524,7 @@ export const GraphLegend = memo(function GraphLegend({
                 onClick={() => overview.onShowExternalChange(!overview.showExternal)}
                 aria-pressed={overview.showExternal}
                 aria-label={overview.showExternal ? c.hideThirdParty : c.showThirdParty}
-                className="rounded px-1 py-0.5 font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                className="rounded px-1 py-0.5 font-medium text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
               >
                 {overview.showExternal ? c.hide : c.show}
               </button>
@@ -573,7 +573,7 @@ export const GraphLegend = memo(function GraphLegend({
                 {onToggleAllCommunities && (
                   <button
                     onClick={() => onToggleAllCommunities(!allSelected)}
-                    className="shrink-0 text-[10px] font-medium text-[var(--color-accent-primary)] hover:underline"
+                    className="shrink-0 text-[10px] font-medium text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                   >
                     {allSelected ? c.deselectAll : c.selectAll}
                   </button>

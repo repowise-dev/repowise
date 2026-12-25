@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import networkx as nx
 
-from repowise.core.generation.flow_entries import program_name
+from repowise.core.entries.programs import program_name
 from repowise.core.generation.onboarding.docs import (
     doc_sections,
     doc_sources,
@@ -156,10 +156,12 @@ class TestSurface:
             "web/bin/cli.ts": ["program", "  .command('build')"],
         }
         g = _graph(files=tuple(src))
+        # The file's own docstring describes neither command.
+        g.nodes["src/acme/main.py"]["docstring"] = "Command line entry."
         out = surfaces(g, lambda p: src.get(p, []), _project(tmp_path), [])
-        assert {(c.name, c.cite) for c in out.commands} == {
-            ("acme serve", "src/acme/main.py:2"),
-            ("acme build", "web/bin/cli.ts:2"),
+        assert {(c.name, c.doc, c.cite) for c in out.commands} == {
+            ("acme serve", "", "src/acme/main.py:2"),
+            ("acme build", "", "web/bin/cli.ts:2"),
         }
 
     def test_public_api_keeps_names_the_docs_use(self, tmp_path):

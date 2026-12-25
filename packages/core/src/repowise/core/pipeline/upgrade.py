@@ -31,7 +31,8 @@ async def rehydrate_graph_builder(
     """Rebuild a :class:`GraphBuilder` from persisted rows for *repo_id*.
 
     Reads every persisted node and edge, the materialized metric snapshot and
-    the stored build units, and hands them to ``GraphBuilder.from_persisted``.
+    the stored build units, and hands them to ``GraphBuilder.from_persisted``. It
+    holds the stored routes, which flow pages are chosen from.
     The returned builder is already finalized (``_built = True``) with
     file-level metrics served from SQL: no NetworkX centrality kernel runs and
     no resolution pass fires.
@@ -60,6 +61,9 @@ async def rehydrate_graph_builder(
     builder = GraphBuilder.from_persisted(
         nodes, edges, metrics, repo_path=repo_path, build_units=units if units.units else None
     )
+    from repowise.core.pipeline.held_routes import hold_stored_routes
+
+    await hold_stored_routes(session, repo_id, builder)
     log.info(
         "upgrade.graph_rehydrated",
         repo_id=repo_id,

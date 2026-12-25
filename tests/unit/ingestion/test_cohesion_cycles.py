@@ -17,11 +17,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
-from repowise.core.analysis.health.refactoring.graph_signals import (
-    build_file_scc_index,
-    cycle_edges,
-)
+from repowise.core.analysis.health.refactoring.graph_signals import build_file_scc_index
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.cohesion import (
     COHESION_HINTS,
@@ -29,6 +27,9 @@ from repowise.core.ingestion.cohesion import (
     UNIT_FANOUT_LANGUAGES,
     is_cohesion_edge,
 )
+from repowise.core.ingestion.cycles import cycle_edges, cycle_graph
+
+pytestmark = pytest.mark.usefixtures("loops_in_every_language")
 
 
 def _builder(repo: Path) -> GraphBuilder:
@@ -55,7 +56,6 @@ def _pair_builder(**edge_attrs) -> GraphBuilder:
     b._subgraph_lock = threading.Lock()
     b._file_subgraph_cache = None
     b._symbol_subgraph_cache = None
-    b._cycle_subgraph_cache = None
     b._graph.add_node("a.go", node_type="file")
     b._graph.add_node("b.go", node_type="file")
     b._graph.add_edge("a.go", "b.go", edge_type="imports", **edge_attrs)
@@ -73,7 +73,7 @@ class TestCohesionPredicate:
         # mutual pair out of cycle detection.
         for hint in COHESION_HINTS:
             b = _pair_builder(hint_source=hint)
-            assert _cycles(b.cycle_subgraph()) == [], hint
+            assert _cycles(cycle_graph(b.graph())) == [], hint
 
     def test_real_import_is_not_cohesion(self) -> None:
         assert not is_cohesion_edge({"edge_type": "imports"})
@@ -84,7 +84,7 @@ class TestCohesionPredicate:
         # real dependency. Neither is co-membership, so neither is exempt.
         for hint in ("spec_mirror", "compile_order"):
             b = _pair_builder(hint_source=hint)
-            assert _cycles(b.cycle_subgraph()) == [{"a.go", "b.go"}], hint
+            assert _cycles(cycle_graph(b.graph())) == [{"a.go", "b.go"}], hint
 
 
 class TestPythonSiblingsAreRealDependencies:
@@ -99,7 +99,7 @@ class TestPythonSiblingsAreRealDependencies:
         (pkg / "b.py").write_text("from pkg.a import A\n\nclass B: pass\n")
         b = _builder(tmp_path)
         assert any(
-            {"pkg/a.py", "pkg/b.py"} <= c for c in _cycles(b.cycle_subgraph())
+            {"pkg/a.py", "pkg/b.py"} <= c for c in _cycles(cycle_graph(b.graph()))
         ), "a real Python circular import must still be reported"
 
 
@@ -110,14 +110,14 @@ class TestCppSameDirectoryIncludesStayDependencies:
         b = _builder(tmp_path)
         # The pairing pass makes this mutual by construction; it is one unit.
         assert b.file_subgraph().has_edge("util.h", "util.c")
-        assert _cycles(b.cycle_subgraph()) == []
+        assert _cycles(cycle_graph(b.graph())) == []
 
     def test_unrelated_same_dir_include_is_still_a_dependency(self, tmp_path: Path) -> None:
         # C's fan-out unit is a build target, not a directory: foo.c -> bar.h in
         # a flat src/ layout is a genuine, cuttable edge and must not be exempt.
         (tmp_path / "bar.h").write_text("int bar(void);\n")
         (tmp_path / "foo.c").write_text('#include "bar.h"\nint foo(void){return bar();}\n')
-        graph = _builder(tmp_path).cycle_subgraph()
+        graph = cycle_graph(_builder(tmp_path).graph())
         assert graph.has_edge("foo.c", "bar.h")
 
 
@@ -131,7 +131,6 @@ class TestCycleSubgraph:
         b._subgraph_lock = threading.Lock()
         b._file_subgraph_cache = None
         b._symbol_subgraph_cache = None
-        b._cycle_subgraph_cache = None
         b._graph.add_node("a.go", node_type="file")
         b._graph.add_node("b.go", node_type="file")
         b._graph.add_edge("a.go", "b.go", edge_type="imports", **edge_attrs)
@@ -140,12 +139,12 @@ class TestCycleSubgraph:
 
     def test_cohesion_pair_is_not_a_cycle(self) -> None:
         b = self._graph_with(hint_source=SAME_PACKAGE_HINT)
-        assert _cycles(b.cycle_subgraph()) == []
+        assert _cycles(cycle_graph(b.graph())) == []
         assert [c for c in b.strongly_connected_components() if len(c) > 1] == []
 
     def test_real_pair_is_still_a_cycle(self) -> None:
         b = self._graph_with()
-        assert _cycles(b.cycle_subgraph()) == [{"a.go", "b.go"}]
+        assert _cycles(cycle_graph(b.graph())) == [{"a.go", "b.go"}]
 
     def test_file_subgraph_keeps_cohesion_edges(self) -> None:
         # Reachability, PageRank and the degree kernels must be unaffected —
@@ -154,11 +153,11 @@ class TestCycleSubgraph:
         fs = b.file_subgraph()
         assert fs.number_of_edges() == 2
         assert fs.in_degree("a.go") == 1
-        assert b.cycle_subgraph().number_of_edges() == 0
+        assert cycle_graph(b.graph()).number_of_edges() == 0
 
 
-class TestDynamicUsesIsNotACycle:
-    """A hint match is not a resolved dependency and must not close a cycle (#2886)."""
+class TestOnlyWrittenLinksCloseACycle:
+    """A name match (#2886), framework wiring and a file loaded while running do not."""
 
     def _graph_with(self, edge_type: str) -> GraphBuilder:
         import threading
@@ -169,16 +168,18 @@ class TestDynamicUsesIsNotACycle:
         b._subgraph_lock = threading.Lock()
         b._file_subgraph_cache = None
         b._symbol_subgraph_cache = None
-        b._cycle_subgraph_cache = None
         b._graph.add_node("a.cs", node_type="file")
         b._graph.add_node("b.cs", node_type="file")
         b._graph.add_edge("a.cs", "b.cs", edge_type=edge_type)
         b._graph.add_edge("b.cs", "a.cs", edge_type=edge_type)
         return b
 
-    def test_dynamic_uses_pair_is_not_a_cycle(self) -> None:
-        b = self._graph_with("dynamic_uses")
-        assert _cycles(b.cycle_subgraph()) == []
+    @pytest.mark.parametrize(
+        "edge_type", ["dynamic_uses", "framework", "dynamic_imports", "dynamic_url_route"]
+    )
+    def test_a_pair_the_source_does_not_write_is_not_a_cycle(self, edge_type: str) -> None:
+        b = self._graph_with(edge_type)
+        assert _cycles(cycle_graph(b.graph())) == []
 
     def test_dynamic_uses_edge_stays_in_file_subgraph(self) -> None:
         # Reachability, blast radius and communities must keep seeing the
@@ -187,11 +188,11 @@ class TestDynamicUsesIsNotACycle:
         fs = b.file_subgraph()
         assert fs.number_of_edges() == 2
         assert fs.in_degree("a.cs") == 1
-        assert b.cycle_subgraph().number_of_edges() == 0
+        assert cycle_graph(b.graph()).number_of_edges() == 0
 
     def test_a_real_import_pair_is_still_a_cycle(self) -> None:
         b = self._graph_with("imports")
-        assert _cycles(b.cycle_subgraph()) == [{"a.cs", "b.cs"}]
+        assert _cycles(cycle_graph(b.graph())) == [{"a.cs", "b.cs"}]
 
 
 class TestHealthCycleDefinitionAgrees:
@@ -232,7 +233,7 @@ class TestGoSamePackageIsNotACycle:
             "func Owner(a *ACL) *User { return a.Owner }\n"
         )
         b = _builder(tmp_path)
-        assert _cycles(b.cycle_subgraph()) == []
+        assert _cycles(cycle_graph(b.graph())) == []
         # ...but they are still connected, so neither reads as an orphan.
         fs = b.file_subgraph()
         assert fs.in_degree("acl/user.go") > 0 or fs.in_degree("acl/acl.go") > 0
@@ -254,7 +255,7 @@ class TestGoSamePackageIsNotACycle:
             "func B() { _ = acl.ACL{} }\n"
         )
         b = _builder(tmp_path)
-        assert _cycles(b.cycle_subgraph()) == []
+        assert _cycles(cycle_graph(b.graph())) == []
         sibling_edges = [
             (u, v, d)
             for u, v, d in b.file_subgraph().edges(data=True)
@@ -275,7 +276,7 @@ class TestGoSamePackageIsNotACycle:
                 f"func Use() {{ _ = {other}.Name }}\n\nvar Name = \"{name}\"\n"
             )
         b = _builder(tmp_path)
-        assert _cycles(b.cycle_subgraph()) == [{"alpha/alpha.go", "beta/beta.go"}]
+        assert _cycles(cycle_graph(b.graph())) == [{"alpha/alpha.go", "beta/beta.go"}]
 
 
 class TestGoImportResolutionHonesty:
@@ -301,7 +302,7 @@ class TestGoImportResolutionHonesty:
         graph = b.graph()
         assert not graph.has_edge("helpers/general.go", "tpl/strings/strings.go")
         assert graph.has_edge("tpl/strings/strings.go", "helpers/general.go")
-        assert _cycles(b.cycle_subgraph()) == []
+        assert _cycles(cycle_graph(b.graph())) == []
 
     def test_third_party_import_does_not_match_a_local_package(self, tmp_path: Path) -> None:
         _go_pkg(tmp_path)
@@ -377,7 +378,7 @@ class TestCohesionSurvivesPersistence:
             {"node_id": "acl/user.go", "node_type": "file"},
         ]
         b = GraphBuilder.from_persisted(nodes=nodes, edges=edges, metrics={})
-        assert _cycles(b.cycle_subgraph()) == []
+        assert _cycles(cycle_graph(b.graph())) == []
         assert build_file_scc_index(b.graph()) == {}
 
     def test_rehydrated_real_cycle_is_still_reported(self) -> None:
@@ -390,7 +391,7 @@ class TestCohesionSurvivesPersistence:
             {"node_id": "b.py", "node_type": "file"},
         ]
         b = GraphBuilder.from_persisted(nodes=nodes, edges=edges, metrics={})
-        assert _cycles(b.cycle_subgraph()) == [{"a.py", "b.py"}]
+        assert _cycles(cycle_graph(b.graph())) == [{"a.py", "b.py"}]
 
 
 class TestGoLocalReplaceDirectives:
@@ -440,23 +441,12 @@ class TestGoStemFallbackPreservedWithoutModuleMetadata:
         assert graph.has_edge("main.go", "util/util.go")
 
 
-class TestCycleSubgraphCacheInvalidation:
-    def test_adding_a_file_clears_the_cached_cycle_subgraph(self, tmp_path: Path) -> None:
-        b = _pair_builder(hint_source=SAME_PACKAGE_HINT)
-        assert b.cycle_subgraph().number_of_edges() == 0
-        assert b._cycle_subgraph_cache is not None
-        b._invalidate_subgraph_caches()
-        assert b._cycle_subgraph_cache is None
-        b._invalidate_metric_caches()
-        assert b._cycle_subgraph_cache is None
-
-    def test_unpickling_an_older_builder_does_not_crash(self) -> None:
-        b = _pair_builder(hint_source=SAME_PACKAGE_HINT)
-        state = b.__getstate__()
-        state.pop("_cycle_subgraph_cache", None)  # an older build's bundle
-        revived = GraphBuilder.__new__(GraphBuilder)
-        revived.__setstate__(state)
-        assert _cycles(revived.cycle_subgraph()) == []
+def test_a_loop_added_to_a_built_graph_is_seen() -> None:
+    b = _pair_builder(hint_source=SAME_PACKAGE_HINT)
+    assert [c for c in b.strongly_connected_components() if len(c) > 1] == []
+    for u, v in (("a.go", "b.go"), ("b.go", "a.go")):
+        del b._graph[u][v]["hint_source"]
+    assert b.strongly_connected_components() == [frozenset({"a.go", "b.go"})]
 
 
 class TestGoImportSurfaceExcludesTestFiles:
@@ -500,10 +490,10 @@ class TestGoImportSurfaceExcludesTestFiles:
         assert index.files_for_import("example.com/app/store") == ("store/store.go",)
 
 
-def test_typescript_type_only_imports_excluded_from_cycle_subgraph() -> None:
+def test_typescript_type_only_imports_excluded_from_cycle_graph() -> None:
     builder = _pair_builder(type_only=True)
 
-    cycle_sub = builder.cycle_subgraph()
+    cycle_sub = cycle_graph(builder.graph())
     assert cycle_sub.number_of_edges() == 0
     assert _cycles(cycle_sub) == []
 

@@ -25,6 +25,7 @@ from repowise.core.ingestion.models import (
     NON_DEPENDENCY_EDGE_TYPES,
     SYMBOL_USE_EDGE_TYPES,
 )
+from repowise.core.ingestion.resolution_basis import is_guess, supports_claim
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 from repowise.core.persistence.crud import get_page
 from repowise.core.persistence.crud.tombstoned_pages import TOMBSTONE, file_backed_page
@@ -49,7 +50,7 @@ from repowise.server.mcp_server._helpers import (
 )
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
-from repowise.server.mcp_server._symbol_facts import shows_call_origin, symbol_card_facts
+from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server._symbol_lookup import (
     is_header_declaration,
     match_note,
@@ -653,8 +654,9 @@ def _nested_under(line: str, depth: int) -> bool:
 
 async def _symbol_user_files(
     card: CardState, sym: Any, sym_node_id: Any
-) -> tuple[set[str], set[str]]:
-    """Files that use the symbol, and its same-file callers.
+) -> tuple[set[str], set[str], set[str]]:
+    """Files that use the symbol, its same-file callers, and those of the two whose
+    every use is a guess.
 
     Keyed on the symbol's node id (a ``calls`` edge targets ``path::Name``;
     the file path would answer "who imports the file"). A positive edge
@@ -682,23 +684,26 @@ async def _symbol_user_files(
     # An id the graph no longer holds still names its file, so fall back to
     # the path half rather than dropping a real user.
     user_files: set[str] = set()
+    known: set[str] = set()
     # A same-file caller is a real use, but naming the file already being read
     # spends a capped row; ``callers`` has it at symbol grain. Counted first,
     # by the confidence floor include=["callers"] serves (a recursive call is
     # not a user), so an empty list can say so.
     same_file_users: set[str] = set()
     for source_node_id, file_path, confidence, origin in res.all():
-        if not shows_call_origin(origin, sym.file_path):
+        if not supports_claim(origin, source_node_id):
             continue
         path = file_path or file_of_symbol(source_node_id)
         user_files.add(path)
+        if not is_guess(origin, source_node_id):
+            known |= {path, source_node_id}
         if (
             path == sym.file_path
             and source_node_id != sym_node_id
             and (confidence or 0) >= _MIN_CALL_CONFIDENCE
         ):
             same_file_users.add(source_node_id)
-    return user_files, same_file_users
+    return user_files, same_file_users, (user_files | same_file_users) - known
 
 
 async def _file_ranks(card: CardState, user_files: set[str]) -> dict[str, float]:
@@ -724,15 +729,18 @@ async def _file_ranks(card: CardState, user_files: set[str]) -> dict[str, float]
 
 async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> None:
     """Files that use the symbol. The cap drops rows silently, so which survive
-    matters: rank by source-file PageRank, path breaking ties."""
+    matters: rank by source-file PageRank, path breaking ties, guesses last.
+    ``used_by_guessed`` counts the served files at the end whose every use is a guess."""
     sym_node_id = getattr(sym, "symbol_id", None) or getattr(sym, "node_id", None)
-    user_files, same_file_users = await _symbol_user_files(card, sym, sym_node_id)
+    user_files, same_file_users, guessed = await _symbol_user_files(card, sym, sym_node_id)
     user_files.discard(sym.file_path)
     # Before exclusion: an excluded user elsewhere is still a user.
     other_file_users = bool(user_files)
     best_rank = await _file_ranks(card, user_files)
     used_by = filter_path_list(
-        sorted(best_rank, key=lambda p: (-best_rank[p], p)), card.query.exclude_spec
+        # A guess after every known user, so the cap drops guesses first.
+        sorted(best_rank, key=lambda p: (p in guessed, -best_rank[p], p)),
+        card.query.exclude_spec,
     )
     target = card.target
     cap_collection(
@@ -743,11 +751,15 @@ async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> No
         card.query.collector,
         label=f"{target} :: docs.used_by beyond cap={_MAX_USED_BY}",
     )
+    if last := sum(p in guessed for p in docs.get("used_by") or ()):
+        docs["used_by_guessed"] = last
     # No users found says nothing on its own until the reader knows how much
     # of this language's call graph the resolver actually bound. Same-file
     # users make the zero a fact about other files instead.
     if not docs.get("used_by") and same_file_users and not other_file_users:
-        docs["used_by_basis"] = same_file_basis(len(same_file_users))
+        docs["used_by_basis"] = same_file_basis(
+            len(same_file_users), len(same_file_users & guessed)
+        )
     elif not docs.get("used_by"):
         docs["used_by_basis"] = await call_resolution_basis(
             card.session,

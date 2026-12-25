@@ -141,13 +141,15 @@ def _no_parse_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     parse_in_process(monkeypatch)
 
 
-def _check(tmp_path: Path, files: dict[str, str], edits: dict[str, str]) -> set[str]:
+def _check(
+    tmp_path: Path, files: dict[str, str], edits: dict[str, str], moves: str = "app/use.py"
+) -> set[str]:
     """The files the update redid, once it equals the full build and patched."""
     repo = PatchedRepo(tmp_path, files)
     plan, wrong, moved = repo.update({**files, **edits})
     assert plan.eligible, plan.reason
     assert not wrong, "\n".join(wrong)
-    assert "app/use.py" in moved, "the edit must move a file it does not touch"
+    assert moves in moved, "the edit must move a file it does not touch"
     return set(plan.scope)
 
 
@@ -266,6 +268,131 @@ def test_an_edit_reaches_what_a_text_names(tmp_path: Path, edits: dict[str, str]
     _check(tmp_path, _LOADED, edits)
 
 
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        pytest.param("def deepest():\n    return 1\n\nprint(deepest())\n", id="its own function"),
+        pytest.param("# deepest\nlabel = 'deepest'\n", id="in a text"),
+        pytest.param("def apart(row):\n    return row.deepest()\n", id="a member of an unknown type"),
+    ],
+)
+def test_a_file_that_only_spells_a_changed_name_is_not_reached(tmp_path: Path, spelled: str) -> None:
+    files = {**_CHAIN, "app/apart.py": spelled}
+    edited = {"app/deep.py": _CHAIN["app/deep.py"].replace("made = Foo()", "made = Bar()")}
+    assert "app/apart.py" not in _check(tmp_path, files, edited)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "use", "added", "uses"),
+    [
+        # The second file has another name than the type, so only the type's name leads to its user.
+        pytest.param(
+            "one/shelf.py", "two/other.py", "app/use.py",
+            "class Shelf:\n    pass\n", "class Use(Shelf):\n    pass\n",
+            id="python base",
+        ),
+        # TypeScript looks an unbound type up by file name.
+        pytest.param(
+            "one/shelf.ts", "two/shelf.ts", "app/use.ts",
+            "export class Shelf {}\n", "export class Use extends Shelf {}\n",
+            id="base",
+        ),
+        pytest.param(
+            "one/shelf.ts", "two/shelf.ts", "app/use.ts",
+            "export class Shelf {}\n", "export function use(shelf: Shelf) { return shelf; }\n",
+            id="type reference",
+        ),
+    ],
+)
+def test_a_second_type_of_a_name_reaches_who_writes_the_name(
+    tmp_path: Path, first: str, second: str, use: str, added: str, uses: str
+) -> None:
+    """A type nothing binds is looked up by name over the repository, outside the saved reads."""
+    _check(tmp_path, {first: added, use: uses}, {second: added}, moves=use)
+
+
+@pytest.mark.parametrize(
+    ("files", "edited", "old", "new"),
+    [
+        pytest.param(
+            {
+                "src/jwt.ts": "export const verify = (t: string) => t;\n",
+                "src/index.ts": "import { verify } from './jwt';\nexport const Jwt = { verify };\n",
+            },
+            "src/jwt.ts",
+            "export const",
+            "const",
+            id="typescript",
+        ),
+        pytest.param(
+            {
+                "app/jobs.py": "def work():\n    return 1\n",
+                "app/table.py": "from app.jobs import work\n\nTABLE = {'work': work}\n",
+            },
+            "app/jobs.py",
+            "work",
+            "rest",
+            id="python",
+        ),
+    ],
+)
+def test_an_edit_reaches_a_file_that_names_a_function_and_calls_nothing(
+    tmp_path: Path, files: dict[str, str], edited: str, old: str, new: str
+) -> None:
+    (user,) = files.keys() - {edited}
+    _check(tmp_path, files, {edited: files[edited].replace(old, new)}, moves=user)
+
+
+_MOCKED = {
+    "src/http.ts": "import axios from 'axios';\nexport const http = axios.create();\n",
+    "src/app.test.ts": (
+        "import axios from 'axios';\nimport { http } from './http';\n"
+        "export function t() { axios.get('/x'); http.get('/y'); }\n"
+    ),
+    "src/app.ts": "import axios from 'axios';\nexport function go() { axios.get('/x'); }\n",
+}
+
+
+def test_a_manual_mock_reaches_the_tests_and_no_other_file(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _MOCKED)
+    mock = "__mocks__/axios.ts"
+    for files in ({**_MOCKED, mock: "export default { get: () => 1 };\n"}, _MOCKED):
+        plan, wrong, _ = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert set(plan.scope) - {mock} == {"src/app.test.ts"}
+
+
+_HANDED_OVER = _files("""
+=== app/__init__.py
+=== app/one.py
+def handle():
+    return 1
+=== app/two.py
+def handle():
+    return 2
+=== app/deep.py
+from app.one import handle
+=== app/hub.py
+from app.deep import handle
+=== app/use.py
+from app.hub import handle
+
+HANDLERS = {"a": handle}
+""")
+
+
+def test_an_edit_reaches_a_file_that_only_hands_a_function_over(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _HANDED_OVER)
+    rows = unpack_rows(load_cache(tmp_path / "patched" / ".repowise").engine_reads or b"")
+    assert ("export", "app/deep.py", "handle") in rows["app/use.py"]
+    edit = {"app/deep.py": "from app.two import handle\n"}
+    plan, wrong, moved = repo.update({**_HANDED_OVER, **edit})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert "app/use.py" in moved
+
+
 def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
     repo = PatchedRepo(tmp_path, _SWITCHED)
     text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]
@@ -282,9 +409,13 @@ def test_a_row_follows_answers_that_need_each_other() -> None:
         ("value", "a.py", "x"): {("value", "a.py", "y"), ("export", "a.py", "x")},
         ("value", "a.py", "y"): {("value", "a.py", "x"), ("export", "a.py", "y"), ("scope", "~typing")},
     }.items():
-        log.reads[reader] = asked
+        log.enter(reader)
+        for key in asked:
+            log.ask(key)
+        log.leave()
     both = {("export", "a.py", "x"), ("export", "a.py", "y")}
-    assert log.leaves("a.py") == log.leaves("b.py") == both
+    for path in ("a.py", "b.py"):
+        assert sorted(log.leaves(path)) == sorted(both)
 
 
 def test_a_new_base_or_impl_reaches_who_asked_for_the_types_of_a_head() -> None:
@@ -301,7 +432,7 @@ def test_a_new_base_or_impl_reaches_who_asked_for_the_types_of_a_head() -> None:
 
 
 def test_rows_survive_packing() -> None:
-    rows = {"a.py": frozenset({("type", "A"), ("member", "a.py|A", "x")}), "b.py": frozenset()}
+    rows = {"a.py": (("type", "A"), ("member", "a.py|A", "x")), "b.py": ()}
     assert unpack_rows(pack_rows(rows)) == rows
 
 
@@ -312,7 +443,7 @@ def test_a_patch_replaces_the_rows_of_what_it_redid(tmp_path: Path) -> None:
     repo.update({**_CHAIN, "app/use.py": text})
     after = unpack_rows(load_cache(tmp_path / "patched" / ".repowise").engine_reads or b"")
 
-    assert ("export", "app/apart.py", "apart") in after["app/use.py"] - before["app/use.py"]
+    assert ("export", "app/apart.py", "apart") in set(after["app/use.py"]) - set(before["app/use.py"])
     assert {p: row for p, row in after.items() if p != "app/use.py"} == {
         p: row for p, row in before.items() if p != "app/use.py"
     }
@@ -400,3 +531,48 @@ def start(app):
 def test_a_file_that_could_not_be_lowered_is_one_the_engine_does_not_have() -> None:
     unread = SimpleNamespace(flow=None, file_info=SimpleNamespace(language="python"))
     assert ("file", "a.py") in _changed_declarations({"a.py": (unread, unread)})
+
+
+_OBJECTS = _files("""
+=== src/table.ts
+export const table = {
+    first() { return 1; },
+};
+=== src/use.ts
+import { table } from './table';
+
+export function use() { return table.first(); }
+=== src/hand.ts
+import { table } from './table';
+
+export function hand() { return table; }
+=== src/chain.ts
+import { hand } from './hand';
+
+export function chain() { return hand().second(); }
+=== src/apart.ts
+export function apart(list: Set<number>) { list.add(1); return new Map().get('first'); }
+
+export const second = 2;
+""")
+
+
+def test_a_function_of_an_object_reaches_its_callers_and_not_who_spells_its_name(
+    tmp_path: Path,
+) -> None:
+    table = _OBJECTS["src/table.ts"].replace("};", "    second() { return 2; },\n    add() {},\n};")
+    redone = _check(tmp_path, _OBJECTS, {"src/table.ts": table}, moves="src/chain.ts")
+    assert "src/apart.ts" not in redone
+
+
+def test_an_added_file_does_not_move_the_other_imports_of_an_edited_one(tmp_path: Path) -> None:
+    edits = {
+        "src/extra.ts": "export function extra() { return 1; }\n",
+        "src/hand.ts": "import { extra } from './extra';\n"
+        + _OBJECTS["src/hand.ts"]
+        + "\nfunction more() { return extra(); }\n",
+    }
+    plan, wrong, _ = PatchedRepo(tmp_path, _OBJECTS).update({**_OBJECTS, **edits})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert "src/chain.ts" not in plan.scope

@@ -51,20 +51,25 @@ def _resolve(parsed, tmp_path, import_targets):
     return edges
 
 
+def _vue(script: str) -> str:
+    """A component of only a script: its calls are resolved by the shared tiers."""
+    return f"<script>\n{script}</script>\n"
+
+
 class TestTier2bFreeCall:
     """Tier-2b: name not import-bound, but defined in an imported file."""
 
     def test_resolves_via_import_targets(self, tmp_path: Path) -> None:
-        # caller.js has no parseable import binding for `helper` (the
+        # caller.vue has no parseable import binding for `helper` (the
         # import_targets edge is supplied directly, mimicking a resolved
         # wildcard/module import), so Tier-2a misses and Tier-2b must hit.
         files = {
-            "lib.js": ("javascript", "export function helper() { return 1; }\n"),
-            "caller.js": ("javascript", "function run() { return helper(); }\n"),
+            "lib.vue": ("vue", _vue("export function helper() { return 1; }\n")),
+            "caller.vue": ("vue", _vue("function run() { return helper(); }\n")),
         }
         parsed = _parse_all(tmp_path, files)
-        edges = _resolve(parsed, tmp_path, {"caller.js": {"lib.js"}, "lib.js": set()})
-        assert ("caller.js::run", "lib.js::helper", 0.85) in edges, edges
+        edges = _resolve(parsed, tmp_path, {"caller.vue": {"lib.vue"}, "lib.vue": set()})
+        assert ("caller.vue::run", "lib.vue::helper", 0.85) in edges, edges
 
     def test_external_imports_skipped(self, tmp_path: Path) -> None:
         files = {
@@ -81,50 +86,44 @@ class TestTier2bFreeCall:
         merged index pins the winner to the lexicographically first path.)
         """
         files = {
-            "a_lib.js": ("javascript", "export function helper() { return 'a'; }\n"),
-            "z_lib.js": ("javascript", "export function helper() { return 'z'; }\n"),
-            "caller.js": ("javascript", "function run() { return helper(); }\n"),
+            "a_lib.vue": ("vue", _vue("export function helper() { return 'a'; }\n")),
+            "z_lib.vue": ("vue", _vue("export function helper() { return 'z'; }\n")),
+            "caller.vue": ("vue", _vue("function run() { return helper(); }\n")),
         }
         parsed = _parse_all(tmp_path, files)
         edges = _resolve(
             parsed,
             tmp_path,
-            {"caller.js": {"z_lib.js", "a_lib.js"}, "a_lib.js": set(), "z_lib.js": set()},
+            {"caller.vue": {"z_lib.vue", "a_lib.vue"}, "a_lib.vue": set(), "z_lib.vue": set()},
         )
         tier2b = [e for e in edges if e[2] == 0.85]
-        assert tier2b == [("caller.js::run", "a_lib.js::helper", 0.85)], edges
+        assert tier2b == [("caller.vue::run", "a_lib.vue::helper", 0.85)], edges
 
 
 class TestTier2bMemberCall:
     def test_class_method_in_imported_file(self, tmp_path: Path) -> None:
         files = {
-            "models.js": (
-                "javascript",
-                "class User { static save() { return 1; } }\n",
-            ),
-            "caller.js": (
-                "javascript",
-                "function run() { return User.save(); }\n",
-            ),
+            "models.vue": ("vue", _vue("class User { static save() { return 1; } }\n")),
+            "caller.vue": ("vue", _vue("function run() { return User.save(); }\n")),
         }
         parsed = _parse_all(tmp_path, files)
-        edges = _resolve(parsed, tmp_path, {"caller.js": {"models.js"}, "models.js": set()})
-        assert ("caller.js::run", "models.js::User::save", 0.88) in edges, edges
+        edges = _resolve(parsed, tmp_path, {"caller.vue": {"models.vue"}, "models.vue": set()})
+        assert ("caller.vue::run", "models.vue::User::save", 0.88) in edges, edges
 
     def test_shadowed_method_pair_deterministic(self, tmp_path: Path) -> None:
         files = {
-            "a_mod.js": ("javascript", "class User { static save() { return 1; } }\n"),
-            "z_mod.js": ("javascript", "class User { static save() { return 2; } }\n"),
-            "caller.js": ("javascript", "function run() { return User.save(); }\n"),
+            "a_mod.vue": ("vue", _vue("class User { static save() { return 1; } }\n")),
+            "z_mod.vue": ("vue", _vue("class User { static save() { return 2; } }\n")),
+            "caller.vue": ("vue", _vue("function run() { return User.save(); }\n")),
         }
         parsed = _parse_all(tmp_path, files)
         edges = _resolve(
             parsed,
             tmp_path,
-            {"caller.js": {"z_mod.js", "a_mod.js"}, "a_mod.js": set(), "z_mod.js": set()},
+            {"caller.vue": {"z_mod.vue", "a_mod.vue"}, "a_mod.vue": set(), "z_mod.vue": set()},
         )
         hits = [e for e in edges if e[2] == 0.88]
-        assert hits == [("caller.js::run", "a_mod.js::User::save", 0.88)], edges
+        assert hits == [("caller.vue::run", "a_mod.vue::User::save", 0.88)], edges
 
 
 class TestTraitDispatchGlobalIndex:
@@ -132,13 +131,13 @@ class TestTraitDispatchGlobalIndex:
 
     def test_resolves_without_import_edge(self, tmp_path: Path) -> None:
         files = {
-            "impls.js": ("javascript", "class Walker { static visit() { return 1; } }\n"),
-            "caller.js": ("javascript", "function run() { return Walker.visit(); }\n"),
+            "impls.vue": ("vue", _vue("class Walker { static visit() { return 1; } }\n")),
+            "caller.vue": ("vue", _vue("function run() { return Walker.visit(); }\n")),
         }
         parsed = _parse_all(tmp_path, files)
         # no import_targets edge at all — forces the global fallback
         edges = _resolve(parsed, tmp_path, {p: set() for p in parsed})
-        assert ("caller.js::run", "impls.js::Walker::visit", 0.75) in edges, edges
+        assert ("caller.vue::run", "impls.vue::Walker::visit", 0.75) in edges, edges
 
     def test_same_file_occurrence_skipped(self, tmp_path: Path) -> None:
         """The global fallback must skip the caller's own file (the same-file
@@ -146,17 +145,13 @@ class TestTraitDispatchGlobalIndex:
         files = {
             # `visit` is nested under a DIFFERENT class in caller.py, so the
             # same-file (receiver, method) lookup misses; the global index
-            # must not return caller.js's own entry for another class either.
-            "caller.js": (
-                "javascript",
-                "class Other { helper() { return 1; } }\n"
-                "function run() { return Walker.visit(); }\n",
-            ),
-            "impls.js": ("javascript", "class Walker { static visit() { return 1; } }\n"),
+            # must not return caller.vue's own entry for another class either.
+            "caller.vue": ("vue", _vue("class Other { helper() { return 1; } }\nfunction run() { return Walker.visit(); }\n")),
+            "impls.vue": ("vue", _vue("class Walker { static visit() { return 1; } }\n")),
         }
         parsed = _parse_all(tmp_path, files)
         edges = _resolve(parsed, tmp_path, {p: set() for p in parsed})
-        assert ("caller.js::run", "impls.js::Walker::visit", 0.75) in edges, edges
+        assert ("caller.vue::run", "impls.vue::Walker::visit", 0.75) in edges, edges
 
 
 class TestHeritageTier2b:

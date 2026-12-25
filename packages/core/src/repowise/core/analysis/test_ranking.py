@@ -38,7 +38,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .test_selection import Selection, is_runnable_test, selected_by_change
+from .test_selection import Selection, selected_by_change
 
 #: Tiers, strongest first. ``rest`` is a test the selection left out.
 TIERS = ("changed-test", "line", "file", "direct", "transitive", "every-subset", "rest")
@@ -98,11 +98,6 @@ class RankedTest:
             "failed_last_run": self.failed,
             "reason": self.reason,
         }
-
-
-def suite(tracked: Iterable[str], roots: Any = None) -> list[str]:
-    """Every runnable test among *tracked*, the set the selection expands scopes to."""
-    return sorted(p for p in tracked if is_runnable_test(p, roots))
 
 
 def last_failed(text: str | None) -> frozenset[str]:

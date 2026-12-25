@@ -61,8 +61,15 @@ _NODE_ATTR_KEYS = (
 # (:meth:`RehydrateMixin.restore_parse_only_attrs`); without them the
 # refactoring detectors lose the ``@Override`` / ``override`` exemptions, and
 # override dispatch the trait a Rust ``impl Trait for Type`` method answers for,
-# and dead code would judge symbols only a generator declares.
-_PARSE_ONLY_SYMBOL_ATTRS = ("decorators", "modifiers", "explicit_interface", "is_synthesized")
+# dead code would judge symbols only a generator declares, and a flow title
+# would lose the sentence it is made from.
+_PARSE_ONLY_SYMBOL_ATTRS = (
+    "decorators",
+    "modifiers",
+    "explicit_interface",
+    "is_synthesized",
+    "docstring",
+)
 
 
 def _restore_spawn_lines(graph: Any, parsed: Any) -> None:
@@ -164,8 +171,6 @@ class RehydrateMixin:
                 edge_attrs["deferred"] = True
             if edge.get("guarded"):
                 edge_attrs["guarded"] = True
-            if edge.get("module_form"):
-                edge_attrs["module_form"] = True
             graph.add_edge(source, target, **edge_attrs)
             edge_count += 1
 

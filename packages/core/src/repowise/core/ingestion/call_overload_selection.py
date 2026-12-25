@@ -18,6 +18,7 @@ from .language_data import get_builtin_types
 from .languages.receiver_types import _CPP_TYPE, external_type_name
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
+from .resolvers.cpp import _HEADER_EXTS
 from .return_types import signature_parameter_range, signature_parameters
 from .symbol_identity import (
     build_variant_set,
@@ -33,6 +34,11 @@ from .type_names import bare_type_name
 # Languages whose prototypes and bodies pair member by member, and whose
 # ``static`` (or anonymous-namespace) symbols no other translation unit sees.
 C_LINKAGE_LANGUAGES = ("c", "cpp", "objectivec")
+
+
+def is_cpp_header(path: str, language: str | None) -> bool:
+    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
+    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
 
 
 def _overload_phase(admitted: tuple[int, int | None], argument_count: int) -> int | None:
@@ -1089,9 +1095,10 @@ class OverloadSelectionMixin:
         language = self._language_of(file_path)
         if language == "cpp":
             # A class with one constructor or none: an implicit copy may still be what runs.
-            if call.target_name in self._overloaded_names or call.target_name in (
-                self._cpp_repo_type_names()
-            ):
+            names_type = call.target_name in self._cpp_repo_type_names()
+            if names_type and call.argument_types == ():
+                return call  # ``T<int>(x)`` names the class, whatever it is given.
+            if names_type or call.target_name in self._overloaded_names:
                 return replace(call, argument_types=self._cpp_arguments(file_path, call))
             return call
         if call.target_name not in self._overloaded_names:

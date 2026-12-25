@@ -17,7 +17,7 @@ from ...pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     PruneHoldError,
 )
-from .state import commit_exists, get_head_commit, read_repo_state
+from .state import commit_exists, get_head_commit, member_error, read_repo_state
 
 _log = logging.getLogger("repowise.workspace.update")
 
@@ -443,7 +443,9 @@ async def _rescan_repo_security(repo_path: Path, parsed_files: Any, source_map: 
     from ...pipeline.persist import rescan_repo_security
 
     try:
-        await rescan_repo_security(repo_path, parsed_files, source_map)
+        not_checked = await rescan_repo_security(repo_path, parsed_files, source_map)
+        if not_checked:
+            _log.warning("%s", not_checked)
     except Exception:
         _log.warning("Full security rescan failed for %s", repo_path, exc_info=True)
         return False
@@ -909,5 +911,5 @@ async def _full_index_update(
         return RepoUpdateResult(
             alias=alias,
             updated=False,
-            error=str(exc),
+            error=member_error(exc),
         )

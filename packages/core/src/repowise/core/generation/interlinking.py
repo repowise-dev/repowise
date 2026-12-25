@@ -1,8 +1,9 @@
 """Post-generation interlinking — resolve refs to wiki page IDs.
 
 After every page is generated, this module scans the markdown for
-backtick-quoted references to files / symbols and resolves them to
-``page_id``s of *other* generated pages. Resolved hits land in
+backtick-quoted references to files / symbols, and for bold names of other
+pages, and resolves them to ``page_id``s of *other* generated pages. Resolved
+hits land in
 ``page.metadata["wiki_links"]``; the reverse index is materialized as
 ``page.metadata["backlinks"]`` on each target. The frontend MDX
 preprocessor reads these maps to render anchor tags.
@@ -15,7 +16,7 @@ run on every generation.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
@@ -25,7 +26,7 @@ import structlog
 from repowise.core.analysis.decisions.rule_check import code_shaped
 from repowise.core.code_origin import path_origin
 
-from .models import GeneratedPage, compute_page_id
+from .models import MODEL_WRITTEN_PAGE_TYPES, GeneratedPage, compute_page_id
 
 log = structlog.get_logger(__name__)
 
@@ -34,6 +35,10 @@ log = structlog.get_logger(__name__)
 # qualified names. The same expression used by the hallucination
 # validator — we now repurpose it as a *resolver* instead of a *warner*.
 _BACKTICK_REF_RE = re.compile(r"(?<!`)` *([A-Za-z_/.][\w./\-]*?) *`(?!`)")
+
+# A page names another page in bold, by its title. The first branch steps over a
+# code span, whose own ``**`` (a glob, ``**kwargs``) opens no bold.
+_BOLD_REF_RE = re.compile(r"`[^`\n]*`|\*\*((?:[^*`\n]|`[^`\n]*`)+)\*\*")
 
 # Markdown code fence — content inside is verbatim source, not refs.
 _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
@@ -85,6 +90,8 @@ class LinkIndex:
     by_target: dict[str, str] = field(default_factory=dict)
     files_by_name: dict[str, str | set[str]] = field(default_factory=dict)
     files_by_symbol: dict[str, str | set[str]] = field(default_factory=dict)
+    #: Page title → the pages that have it. Only pages prose calls by title.
+    pages_by_title: dict[str, set[str]] = field(default_factory=dict)
     #: Whether the run's parsed files are in, so every source file has its name here.
     has_files: bool = False
 
@@ -101,6 +108,7 @@ class LinkIndex:
         # file path, or "file::name" on a symbol page. A document has a page per
         # section, all with its path, and a link to it opens the first.
         for page in pages:
+            idx._add_title(page.page_id, page.title)
             if not page.target_path:
                 continue
             idx.by_target.setdefault(page.target_path, page.page_id)
@@ -122,6 +130,26 @@ class LinkIndex:
 
         return idx
 
+    def _add_title(self, page_id: str, title: str) -> None:
+        # File, symbol and document titles are paths or headings, which bold
+        # prose matches by accident ("**Privacy**").
+        if title and page_id.partition(":")[0] in MODEL_WRITTEN_PAGE_TYPES:
+            self.pages_by_title.setdefault(title, set()).add(page_id)
+
+    def add_prior_titles(self, titles: Mapping[str, str]) -> None:
+        """Add the titles of stored pages. What this run wrote wins, by page and by name:
+        the stored one is an older version, or is about to be removed."""
+        taken = set(self.pages_by_title)
+        written = set().union(*self.pages_by_title.values())
+        for page_id, title in titles.items():
+            if title not in taken and page_id not in written:
+                self._add_title(page_id, title)
+
+    def resolve_title(self, title: str) -> str | None:
+        """The page called *title*; ``None`` when no page or several have that name."""
+        found = self.pages_by_title.get(title, ())
+        return next(iter(found)) if len(found) == 1 else None
+
     def add_prior_page_ids(self, prior_page_ids: Any) -> None:
         """Widen resolution with page ids persisted from prior runs.
 
@@ -134,8 +162,8 @@ class LinkIndex:
         exists, so stale prior ids are harmless as targets. The name of a file
         page counts only without parsed files: with them, a name not known yet is
         of a file that is gone, and must not make a live one ambiguous. Only
-        file-backed and symbol pages are added — other page types are not
-        path-shaped.
+        file-backed, module and symbol pages are added — other page types are
+        not path-shaped.
         """
         for pid in prior_page_ids or ():
             ptype, _, tpath = str(pid).partition(":")
@@ -146,7 +174,7 @@ class LinkIndex:
                 self.by_path.setdefault(tpath, str(pid))
                 if ptype != "file_page" or not self.has_files:
                     _add_file(self.files_by_name, _file_name(tpath), tpath)
-            elif ptype == "symbol_spotlight" and "::" in tpath:
+            elif ptype == "module_page" or (ptype == "symbol_spotlight" and "::" in tpath):
                 self.by_target.setdefault(tpath, str(pid))
 
     def resolve(self, ref: str, page_path: str = "") -> str | None:
@@ -203,11 +231,13 @@ def resolve_wiki_links(
     """Return the set of resolved wiki links for *page*.
 
     Deduplicates by ``target_page_id`` — a page that mentions
-    ``foo/bar.py`` ten times yields one link, not ten.
+    ``foo/bar.py`` ten times yields one link, not ten. A page's title gets its
+    own link beside a code reference to it: the reader matches each by its text.
+    *max_links_per_page* bounds the code references only.
     """
     text = _strip_code_fences(page.content or "")
-    seen_targets: set[str] = set()
     links: list[WikiLink] = []
+    seen_targets: set[str] = set()
     for raw_ref in _BACKTICK_REF_RE.findall(text):
         ref = raw_ref.strip()
         target = index.resolve(ref, page.target_path)
@@ -215,6 +245,8 @@ def resolve_wiki_links(
             continue
         if target in seen_targets:
             continue
+        if len(links) >= max_links_per_page:
+            break
         seen_targets.add(target)
         kind = (
             "file"
@@ -223,9 +255,25 @@ def resolve_wiki_links(
             else "symbol"
         )
         links.append(WikiLink(anchor=ref, target_page_id=target, kind=kind))
-        if len(links) >= max_links_per_page:
-            break
-    return links
+    return _title_links(text, page, index) + links
+
+
+def _title_links(text: str, page: GeneratedPage, index: LinkIndex) -> list[WikiLink]:
+    """One link per page that *page* names in bold.
+
+    A document section is the repository's own prose, so its bold words are not
+    names of wiki pages.
+    """
+    if page.page_type == "document_section":
+        return []
+    # The reader looks a name up by its rendered text, which has no backticks.
+    names = dict.fromkeys(raw.replace("`", "").strip() for raw in _BOLD_REF_RE.findall(text))
+    found = ((name, index.resolve_title(name)) for name in names)
+    return [
+        WikiLink(anchor=name, target_page_id=target, kind="page")
+        for name, target in found
+        if target and target != page.page_id
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -233,10 +281,23 @@ def resolve_wiki_links(
 # ---------------------------------------------------------------------------
 
 
+def stored_titles(prior_pages: Mapping[str, Any] | None) -> dict[str, str]:
+    """``page id -> title`` of the stored pages a new page may point at.
+
+    A removed page keeps its row, but nothing may lead to it.
+    """
+    return {
+        page_id: page.title
+        for page_id, page in (prior_pages or {}).items()
+        if page.freshness_status != "tombstone"
+    }
+
+
 def attach_wiki_links_and_backlinks(
     pages: list[GeneratedPage],
     parsed_files: Iterable[Any] | None = None,
     prior_page_ids: Any = None,
+    prior_titles: Mapping[str, str] | None = None,
 ) -> None:
     """Populate ``metadata['wiki_links']`` and ``metadata['backlinks']``.
 
@@ -246,7 +307,8 @@ def attach_wiki_links_and_backlinks(
 
     ``prior_page_ids`` widens forward-link resolution to pages persisted
     from earlier runs (see :meth:`LinkIndex.add_prior_page_ids`); without
-    it an incremental update can only link within its own diff. Backlinks
+    it an incremental update can only link within its own diff.
+    ``prior_titles`` (page id → title) does the same for names. Backlinks
     are still built for current-run pages only — a prior page's stored
     backlinks are not reachable from here and refresh on its next
     regeneration.
@@ -257,6 +319,7 @@ def attach_wiki_links_and_backlinks(
     index = LinkIndex.build(pages, parsed_files)
     index.add_prior_page_ids(prior_page_ids)
     by_id: dict[str, GeneratedPage] = {p.page_id: p for p in pages}
+    index.add_prior_titles(prior_titles or {})
 
     # First pass — resolve forward links per page.
     for page in pages:
@@ -320,6 +383,7 @@ __all__ = [
     "WikiLink",
     "attach_wiki_links_and_backlinks",
     "resolve_wiki_links",
+    "stored_titles",
 ]
 
 

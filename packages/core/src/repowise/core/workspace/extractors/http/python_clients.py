@@ -10,25 +10,33 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.python_local_refs import parse_python_module
 
 from ..langs import PYTHON
-from ..strings import PYTHON_SYNTAX, call_arguments
+from ..strings import PYTHON_SYNTAX, call_arguments, string_constants, url_on_base
 from .client_calls import ClientCallMatch, consumer_contracts
 from .dialect import METHODS
+from .python_libraries import PYTHON_HTTP_LIBRARIES
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from ..base import ScanContext
 
-_CLIENT_MODULES = {"requests", "httpx"}
+_CLIENT_MODULES = tuple(lib.module for lib in PYTHON_HTTP_LIBRARIES if lib.module_verbs)
+_ALIAS_RE = re.compile(rf"\b(?:{'|'.join(_CLIENT_MODULES)})\s+as\b")
 # Match the whole receiver so a longer identifier or an attribute never
 # counts just because its last few characters spell a client name.
 _REQUESTS_RE = re.compile(rf"(?<![.\w])(\w+)\.({METHODS})\s*\(", re.IGNORECASE)
+
+# A URL built on a name: `f"{API}/users"`, `API + "/users"`.
+_NAMED_BASE_RE = re.compile(r"""[fFrR]{1,2}["']+\{|[A-Za-z_][\w.]*\s*\+""")
 
 _LOCUST_IMPORT_RE = re.compile(r"^[ \t]*(?:from|import)[ \t]+locust\b", re.MULTILINE)
 # `self.client.get(` / `l.client.post(`: the verb and the call's opening parenthesis.
@@ -59,7 +67,7 @@ def _bindings(tree: ast.Module) -> Iterator[tuple[str, str | None]]:
 
 def _client_aliases(content: str) -> set[str]:
     """Only trust explicit module aliases with no competing binding in the file."""
-    if not re.search(r"\b(?:requests|httpx)\s+as\b", content):
+    if not _ALIAS_RE.search(content):
         return set()
     tree = parse_python_module(content)
     if tree is None:
@@ -99,14 +107,33 @@ def locust_calls(content: str) -> Iterator[ClientCallMatch]:
             )
 
 
+def _once_bound(ctx: ScanContext) -> dict[str, str]:
+    """The file's string constants whose name nothing else in it binds, a parameter included."""
+    constants = string_constants(ctx.content, PYTHON_SYNTAX, ctx._mask(strings=True))
+    tree = parse_python_module(ctx.content) if constants else None
+    if tree is None:
+        return {}
+    bound = Counter(name for name, _ in _bindings(tree))
+    return {name: rhs for name, rhs in constants.items() if bound[name] <= 1}
+
+
 class PythonClientsDialect:
     name = "python-clients"
     extensions = PYTHON
-    requires = ("requests", "httpx", "Requests", "Httpx", "REQUESTS", "HTTPX", "locust")
+    requires = (
+        *(s for m in _CLIENT_MODULES for s in (m, m.capitalize(), m.upper())),
+        "locust",
+    )
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
-        out = consumer_contracts(ctx, requests_calls(content), PYTHON_SYNTAX)
+        calls = list(requests_calls(content))
+        if any(_NAMED_BASE_RE.match(c.url) for c in calls):
+            compose = partial(
+                url_on_base, syntax=PYTHON_SYNTAX, constants=_once_bound(ctx), content=content
+            )
+            calls = [replace(c, compose=compose) for c in calls]
+        out = consumer_contracts(ctx, calls, PYTHON_SYNTAX)
         if "locust" in content:
             out += consumer_contracts(ctx, locust_calls(content), PYTHON_SYNTAX, rooted_only=True)
         return out

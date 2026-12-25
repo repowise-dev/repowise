@@ -26,13 +26,15 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.lang_helpers import swift
 from repowise.core.ingestion.models import Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
+from repowise.core.ingestion.type_engine.reads import PAIRED
 from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
 # Body-only patching is enabled only for languages covered by the resolver
@@ -65,7 +67,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go", "rust"})
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,11 @@ class PatchPlan:
     ``retyped`` are the Go types an edit declared, dropped or embedded
     differently, with the types they embed: a chain through one spells only its
     fields, which the saved field records name.
+    ``value_members`` are the functions of objects and of other functions an edit added
+    or removed: only a file without kept typed reads is reached by such a name.
+    ``languages`` are those of the files whose surface changed. A file in a language that
+    can call none of them is reached only by the names whose symbols the edit added, removed
+    or re-filed (``counted_names``, the types among them ``counted_types``).
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -120,6 +127,10 @@ class PatchPlan:
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
     retyped: frozenset[str] = frozenset()
+    value_members: frozenset[str] = frozenset()
+    languages: frozenset[str] = frozenset()
+    counted_names: frozenset[str] = frozenset()
+    counted_types: frozenset[str] = frozenset()
     widest_name: str | None = None
 
 
@@ -151,6 +162,7 @@ def parse_is_empty(parsed: Any) -> bool:
                 parsed.type_refs,
                 parsed.local_refs,
                 parsed.registrars,
+                parsed.celery_names,
                 parsed.references,
                 parsed.schema_refs,
             )
@@ -166,6 +178,8 @@ _VISIBLE_FIELDS = tuple(f.name for f in fields(Symbol) if f.name not in _BODY_FI
 
 def _symbol_key(sym: Any) -> tuple:
     """Everything another file can see of *sym*, hashable."""
+    if sym.language == "swift" and sym.signature:
+        sym = replace(sym, signature=swift.seen_by_callers(sym.signature))
     values = (getattr(sym, name) for name in _VISIBLE_FIELDS)
     return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
@@ -188,6 +202,7 @@ def surface_fingerprint(parsed: Any) -> str:
         sorted(parsed.exports),
         sorted(parsed.export_aliases.items()),
         sorted(parsed.registrars),
+        sorted(parsed.celery_names),
         sorted(
             (
                 (
@@ -448,7 +463,7 @@ def _changed_declarations(
             return None
         return unpack_header(parsed.flow)
 
-    changed: set[tuple[Any, ...]] = set()
+    changed: set[tuple[Any, ...]] = {PAIRED}
     for path, (before, after) in surface_edits.items():
         if (after or before).file_info.language in READS_KEPT:
             changed |= changed_keys(path, header(before), header(after))
@@ -508,9 +523,11 @@ def plan_patch(
     roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
         return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
-    from .surface_names import path_set_reason, surface_keys
+    from .surface_names import path_set_reason, rust_module_reason, surface_keys
 
-    reason = path_set_reason(previous_paths, parsed_files, surface_edits)
+    reason = path_set_reason(
+        previous_paths, parsed_files, surface_edits
+    ) or rust_module_reason(surface_edits)
     if reason is not None:
         return PatchPlan(False, reason=reason)
     keys = surface_keys(surface_edits, parsed_files)
@@ -529,6 +546,10 @@ def plan_patch(
         import_names=keys.import_names,
         switched=keys.switched,
         retyped=keys.retyped,
+        value_members=keys.value_members,
+        languages=keys.languages,
+        counted_names=keys.counted_names,
+        counted_types=keys.counted_types,
         roots_changed=roots_changed,
         declarations=_changed_declarations(surface_edits),
     )

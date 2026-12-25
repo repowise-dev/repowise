@@ -15,13 +15,12 @@ The shape follows what the readers were already doing:
 
     repo overview
       onboarding pages          (canonical reading order)
+        flow pages              (the walkthroughs, under How It Works)
       module pages              (reading order; stamped with their layer)
         module pages            (under the module heading their directory)
         file pages              (under the nearest module, by member or path)
         api contracts, infra pages (under the module for their directory)
           symbol spotlights     (under the file they document)
-      flow pages                (the walkthroughs, after the sections)
-      cycle pages               (stamped with the layer they belong to)
       project activity          (closes the outline)
       anything unplaced
 
@@ -30,7 +29,7 @@ Only the outline is numbered, two levels deep (see :func:`_number`).
 A rung only appears when the pages for it exist.
 
 Layers are the one grouping that is *not* a rung here. The layer is recorded
-on each module and cycle page (``layer_id`` for joining, ``layer_name`` for
+on each module page (``layer_id`` for joining, ``layer_name`` for
 display) and a reader-facing tree builds the layer rows from that, the same
 way the Onboarding folder is built from a slot stamped on its members.
 
@@ -50,7 +49,12 @@ from ..ids import is_external
 from .layers import import_balance, is_support_layer, reading_bucket
 from .models import GeneratedPage
 from .nav_titles import contextual_label, nav_label
-from .onboarding.slots import NAV_SECTION_ACTIVITY, SLOT_ACTIVE_LANDSCAPE
+from .onboarding.slots import (
+    NAV_SECTION_ACTIVITY,
+    SLOT_ACTIVE_LANDSCAPE,
+    SLOT_HOW_IT_WORKS,
+    WALKTHROUGHS_KEY,
+)
 
 
 @dataclass
@@ -80,14 +84,13 @@ _TYPE_RANK: dict[str, int] = {
     "onboarding": 0,
     "architecture_diagram": 1,
     "module_page": 2,
-    # Walkthroughs follow the sections they cross: a reader meets "what happens
-    # when you run init" after the parts it walks through have names.
+    # Under How It Works, which introduces them. A wiki without that page lists
+    # them after the sections they cross.
     "flow_page": 3,
-    "scc_page": 4,
-    "api_contract": 5,
-    "infra_page": 6,
-    "file_page": 7,
-    "symbol_spotlight": 8,
+    "api_contract": 4,
+    "infra_page": 5,
+    "file_page": 6,
+    "symbol_spotlight": 7,
 }
 
 # Onboarding slots that describe the project's recent activity rather than how
@@ -95,7 +98,7 @@ _TYPE_RANK: dict[str, int] = {
 PROJECT_ACTIVITY_SLOTS: frozenset[str] = frozenset({SLOT_ACTIVE_LANDSCAPE})
 
 # Page types that form the numbered outline. Everything else (files, symbols,
-# contracts, infra, cycles) is reference material and carries no number.
+# contracts, infra) is reference material and carries no number.
 _NUMBERED_TYPES: frozenset[str] = frozenset(
     {"onboarding", "architecture_diagram", "module_page", "flow_page"}
 )
@@ -107,8 +110,7 @@ _UNRANKED = len(_TYPE_RANK)
 _UNRANKED_READER = (2,)
 
 # Page types that sit directly under the overview whatever their files say: the
-# reading path, and the walkthroughs a reader-facing tree groups after the
-# sections.
+# reading path, and the walkthroughs when no How It Works page holds them.
 _START_HERE_TYPES: tuple[str, ...] = ("onboarding", "flow_page", "architecture_diagram")
 
 
@@ -116,7 +118,7 @@ _START_HERE_TYPES: tuple[str, ...] = ("onboarding", "flow_page", "architecture_d
 # from the provenance :func:`assign_page_tree` stamps on them, not from a
 # parent page, so nothing fails when it is missing — the page just falls out
 # of its group. :func:`measure_layer_grouping` is what makes that visible.
-GROUPED_PAGE_TYPES: frozenset[str] = frozenset({"module_page", "scc_page"})
+GROUPED_PAGE_TYPES: frozenset[str] = frozenset({"module_page"})
 
 
 @dataclass(frozen=True)
@@ -282,7 +284,7 @@ def _nearest_module(path: str, module_paths: list[str]) -> str:
 
 
 def _listed_members(page: TreeNode | GeneratedPage) -> list[str]:
-    """The files a module or cycle page records as its own."""
+    """The files a module page records as its own."""
     members = page.metadata.get("file_paths") or page.metadata.get("files") or []
     return [m for m in members if isinstance(m, str)]
 
@@ -681,16 +683,16 @@ def assign_page_tree(
         else:
             page.parent_page_id = file_parent(owner) if owner else root_id
 
-    # A cycle spans files, often across modules. Hang it off the layer its
-    # members mostly live in rather than picking one member's module.
-    for page in by_type.get("scc_page", []):
-        members = _listed_members(page)
-        scc_layer = _dominant_layer(members, layer_of_file)
-        stamp_layer(page, scc_layer)
-        page.parent_page_id = root_id
     for page_type in _START_HERE_TYPES:
         for page in by_type.get(page_type, []):
             page.parent_page_id = root_id
+    how_it_works = _how_it_works(by_type.get("onboarding", []))
+    if how_it_works is not None:
+        order = how_it_works.metadata.get(WALKTHROUGHS_KEY) or []
+        reader_rank |= {page_id: (index,) for index, page_id in enumerate(order)}
+        for page in by_type.get("flow_page", []):
+            page.parent_page_id = how_it_works.page_id
+            reader_rank.setdefault(page.page_id, (len(order),))
 
     if root is not None:
         root.parent_page_id = None
@@ -706,6 +708,13 @@ def assign_page_tree(
             page.parent_page_id = root_id if page.page_id != root_id else None
 
     _number(pages, root_id, reader_rank)
+
+
+def _how_it_works(
+    onboarding: list[GeneratedPage] | list[TreeNode],
+) -> GeneratedPage | TreeNode | None:
+    """The page the walkthroughs sit under."""
+    return next((p for p in onboarding if onboarding_slot(p) == SLOT_HOW_IT_WORKS), None)
 
 
 def _grouped_at_top(page: TreeNode | GeneratedPage, reader_rank: dict[str, tuple[int, ...]]) -> bool:
@@ -771,10 +780,11 @@ def _number(
 
     Every placed page gets a ``display_order``. Only the outline is numbered,
     and only two levels deep: the reading path and the sections ("1", "4"),
-    the parts of a section ("4.2"), and the walkthroughs as one more section
-    after the last ("12.1", "12.2"), which is how a reader-facing tree groups
-    them. Reference pages (files, symbols, contracts, infra, cycles), project
-    activity and anything deeper carry no number.
+    the parts of a section ("4.2") and the walkthroughs under How It Works
+    ("2.1"). Without that page they are one more section after the last
+    ("12.1", "12.2"), which is how a reader-facing tree groups them. Reference
+    pages (files, symbols, contracts, infra), project activity and
+    anything deeper carry no number.
     """
     children: dict[str | None, list[GeneratedPage]] = {}
     for page in pages:

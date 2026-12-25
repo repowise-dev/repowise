@@ -37,10 +37,13 @@ from __future__ import annotations
 
 import posixpath
 from collections import defaultdict
+from collections.abc import Callable, Iterable
+from functools import partial
 
 import structlog
 
 from .heritage_resolver import heritage_ancestors
+from .lang_helpers import swift
 from .lang_helpers.python import is_local
 from .languages.go_interface_satisfaction import GO_METHOD_SET_HINT
 from .symbol_identity import id_segment_name, symbol_id_arity
@@ -63,6 +66,8 @@ _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
 # Ancestors within four hops: ``heritage_ancestors`` bounds expansion, not
 # reach, so 3 reaches 4. Same depth the resolver's inherited tier uses.
 _MAX_EXPAND_DEPTH = 3
+# Past any chain of interfaces written by hand; the walk visits each one once.
+_WHOLE_CHAIN = 100
 
 # A base method answered by more implementations than this is a dispatch point
 # too broad to say anything useful about — every implementation would gain an
@@ -91,6 +96,10 @@ _GDSCRIPT_CONSTRUCTOR = "_init"
 # the C# precision audit, where four of six wrong edges were a `private` test
 # helper that happened to share a name with a `virtual` base.
 _PRIVATE_IS_NOT_DISPATCHED = frozenset({"java", "csharp", "kotlin", "swift", "cpp", "pascal"})
+
+
+_CSHARP_OVERRIDABLE = frozenset({"virtual", "abstract", "override"})
+_JAVA_NOT_OVERRIDABLE = frozenset({"final", "static"})
 
 
 def _methods_by_name(graph, type_id: str) -> dict[str, list[str]]:
@@ -168,7 +177,7 @@ def _answers_for(graph, impl: str, ancestor: str) -> bool:
     return bool(written) and bare_type_name(written) == graph.nodes[ancestor].get("name")
 
 
-def _is_constructor(name: str, type_id: str, language: str | None) -> bool:
+def is_constructor(name: str, type_id: str, language: str | None) -> bool:
     if language == "gdscript" and name == _GDSCRIPT_CONSTRUCTOR:
         return True
     return name in _CONSTRUCTOR_NAMES or name == id_segment_name(type_id.rpartition("::")[2])
@@ -185,13 +194,68 @@ def _same_overload(base: str, impl: str) -> bool:
     return base_arity is None or impl_arity is None or base_arity == impl_arity
 
 
-def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
-    """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*."""
+def _same_labels(base: dict, impl: dict) -> bool:
+    """Whether two Swift methods of one name share their argument labels, which are part of it."""
+    if impl.get("language") != "swift":
+        return True
+    listed = [swift.parameters(node.get("signature") or "") for node in (base, impl)]
+    first, second = ([p.label for p in one] if one is not None else None for one in listed)
+    return first is None or second is None or first == second
+
+
+def _listed_interfaces(graph, type_id: str, parents_of: Callable[[str], Iterable[str]]) -> set[str]:
+    """The interfaces a C# *type_id* is declared with, and all those they extend.
+
+    Followed to the end: a base class can bring one within
+    :data:`_MAX_EXPAND_DEPTH` that the type itself lists through a longer chain.
+    """
+    if graph.nodes[type_id].get("language") != "csharp":
+        return set()
+
+    def interfaces(of: str) -> list[str]:
+        return [p for p in parents_of(of) if graph.nodes[p].get("kind") == "interface"]
+
+    return heritage_ancestors(type_id, interfaces, max_expand_depth=_WHOLE_CHAIN)
+
+
+def _is_override(base: dict, impl: dict, owner: dict, lists_owner: bool) -> bool:
+    """Whether the language lets *impl* answer a call of *base*, a member of *owner*.
+
+    A C# class says it on both methods. A C# interface member is answered by the
+    type that lists the interface and by an ``override`` below it, unless the
+    member is ``sealed`` or a plain ``static`` one. A Java method is, unless it is
+    ``final`` or ``static``. Another namesake only hides the base.
+
+    Ceiling: ``new virtual`` starts a slot of its own, and an ``override`` of it
+    is still taken for one of the slot it hides.
+    """
+    modifiers = frozenset(base.get("modifiers") or ())
+    language = base.get("language")
+    if language == "java":
+        return modifiers.isdisjoint(_JAVA_NOT_OVERRIDABLE)
+    if language != "csharp":
+        return True
+    says_so = not modifiers.isdisjoint(_CSHARP_OVERRIDABLE)
+    overrides = "override" in (impl.get("modifiers") or ())
+    if owner.get("kind") != "interface":
+        return says_so and overrides
+    if "sealed" in modifiers or ("static" in modifiers and not says_so):
+        return False
+    return overrides or lists_owner
+
+
+def _may_run(graph, base: str, impl: str, ancestor: str, listed: set[str]) -> bool:
+    """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*.
+
+    *listed* are the :func:`_listed_interfaces` of the type of *impl*.
+    """
     node = graph.nodes[impl]
     return (
         impl != base
-        and not _is_constructor(node["name"], ancestor, node.get("language"))
+        and _is_override(graph.nodes[base], node, graph.nodes[ancestor], ancestor in listed)
+        and not is_constructor(node["name"], ancestor, node.get("language"))
         and _same_overload(base, impl)
+        and _same_labels(graph.nodes[base], node)
         and _answers_for(graph, impl, ancestor)
     )
 
@@ -214,12 +278,12 @@ def overridden_members(graph, member: str) -> list[str]:
             continue
         if member not in _methods_by_name(graph, owner).get(name, ()):
             continue
-        ancestors = heritage_ancestors(
-            owner, lambda t: _parents_of(graph, t), max_expand_depth=_MAX_EXPAND_DEPTH
-        )
+        parents_of = partial(_parents_of, graph)
+        ancestors = heritage_ancestors(owner, parents_of, max_expand_depth=_MAX_EXPAND_DEPTH)
+        listed = _listed_interfaces(graph, owner, parents_of)
         for ancestor in sorted(ancestors - {owner}):
             bases = _methods_by_name(graph, ancestor).get(name, ())
-            found += [base for base in bases if _may_run(graph, base, member, ancestor)]
+            found += [base for base in bases if _may_run(graph, base, member, ancestor, listed)]
     return found
 
 
@@ -286,6 +350,7 @@ def resolve_override_dispatch(
         child_methods = methods_of(child)
         if not child_methods:
             continue
+        listed = _listed_interfaces(graph, child, lambda t: sorted(parents.get(t, ())))
         # Sorted, because the walk stops expanding an anchor after its first
         # visit: which branch reaches it first decides how much of its own
         # chain is expanded, and a set's order is not stable across processes.
@@ -300,7 +365,7 @@ def resolve_override_dispatch(
                     continue
                 for base in bases:
                     candidates[base].update(
-                        impl for impl in impls if _may_run(graph, base, impl, ancestor)
+                        impl for impl in impls if _may_run(graph, base, impl, ancestor, listed)
                     )
 
     added = 0

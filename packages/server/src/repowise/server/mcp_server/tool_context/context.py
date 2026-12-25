@@ -79,6 +79,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from repowise.core.analysis.test_reachability import warm_test_reach
 from repowise.core.distill.budget import estimate_tokens
 from repowise.core.ingestion.symbol_identity import id_segment_name
 from repowise.core.persistence.database import get_session
@@ -411,6 +412,9 @@ async def _resolve_cards(
     cards |= await _package_cards(
         session, repository, [t for t in targets if is_package_target(t)], ctx, collector
     )
+    if "files" in include_set and len(targets) > 1:
+        # The targets below share this session at the same time.
+        await warm_test_reach(session, repository.id)
     gathered = await asyncio.gather(
         *[
             _resolve_one_target(
@@ -559,7 +563,6 @@ async def _component_cards(
             repository,
             targets,
             repo_root=ctx.path,
-            alias=ctx.alias,
             exclude_spec=exclude_spec,
             ownership=ownership,
         )

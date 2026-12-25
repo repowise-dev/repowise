@@ -26,6 +26,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -513,10 +514,7 @@ class GraphEdge(Base):
     guarded: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
-    # True when every load-time import along the edge is a Python module-form
-    # import (``import b``) whose name no module-level code mentions. A cycle
-    # made only of these is static only, unlikely to fail at import; it stays
-    # a cycle. Persisted for the same reason as ``type_only``.
+    # No longer written or read. The column stays until a migration drops it.
     module_form: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
@@ -1014,6 +1012,8 @@ class ChangeShape(Base):
     the "what changed" ranking reads them. Reading one costs a git diff and a
     parse of both sides, so it is kept by head sha and :data:`version`, apart
     from ``changes`` so a re-index keeps it. Written by ``changes.ranking``.
+    A window's interface compare is kept here too, ``head_sha`` holding the name
+    of its two ends (``changes.interface.Ends.key``).
     """
 
     __tablename__ = "change_shapes"
@@ -3891,6 +3891,23 @@ class ExternalCallSitesStamp(Base):
 
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), primary_key=True)
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class OpenCallsRow(Base):
+    """The calls of one file that nothing decided, as its graph node holds them.
+
+    ``version`` and ``packed`` are the record of ``ingestion.open_calls``, which alone
+    reads them. A file node without a row was not read: its calls are unknown, not none.
+    """
+
+    __tablename__ = "open_calls"
+
+    repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), primary_key=True)
+    file_path: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    packed: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+    __table_args__ = ({"sqlite_with_rowid": False},)
 
 
 class BuildUnitDep(Base):

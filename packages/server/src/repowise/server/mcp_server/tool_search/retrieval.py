@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -18,6 +17,7 @@ from repowise.server.mcp_server._answer_pipeline import (
     _RRF_K,
     _RRF_SCORE_SCALE,
     _SYMBOL_LEG_RRF_K,
+    _safe_fts_search,
     leg_ranks,
 )
 from repowise.server.mcp_server._answer_pipeline.leg_record import _record_leg, vector_leg_within
@@ -32,7 +32,6 @@ from repowise.server.mcp_server._helpers import (
     vector_search_timeout_s,
 )
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._page_paths import (
     PAGELESS_FILE,
     file_candidates,
@@ -44,6 +43,7 @@ from repowise.server.mcp_server._query_shape import (
     _fetch_limit_for,
 )
 from repowise.server.mcp_server._retrieval_rank import boost_named_paths
+from repowise.server.mcp_server._search_scope import search_scope, searched
 from repowise.server.mcp_server.tool_search_symbols import file_path_index
 
 from .concept_lift import definition_lifts, lift_named_rows
@@ -53,6 +53,7 @@ from .ranking import (
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
+    _file_ranking_data,
     _filter_by_kind,
     _minor_spotlights,
     _rescue_all_decision_window,
@@ -72,12 +73,8 @@ _log = logging.getLogger("repowise.mcp.search")
 
 
 async def _safe_fts(ctx, query: str, limit: int) -> list:
-    """FTS search, bounded and failure-swallowing (returns [] on error/timeout)."""
-    if ctx.fts is None:
-        return []
-    with contextlib.suppress(Exception):
-        return await asyncio.wait_for(ctx.fts.search(query, limit=limit), timeout=5.0)
-    return []
+    """FTS search over the call's scope; [] on error or timeout, which is recorded."""
+    return await _safe_fts_search(ctx, query, search_scope(), limit=limit)
 
 
 async def _safe_vector(ctx, query: str, limit: int) -> list:
@@ -193,10 +190,13 @@ async def _vector_leg(ctx, query: str, fetch_limit: int) -> list:
 
 
 async def _lexical_legs(ctx, query: str, fetch_limit: int) -> Sequence[list]:
+    # Each narrows inside its own search. The vector stores have no path filter,
+    # so a scope keeps only the rows of that leg's window it covers.
+    scoped = {"scope": scope} if (scope := search_scope()) else {}
     return await asyncio.gather(
         _pkg._safe_fts(ctx, query, fetch_limit),
-        _pkg._safe_symbol_search(ctx, query, pageless=True),
-        _pkg._safe_filename_search(ctx, query),
+        _pkg._safe_symbol_search(ctx, query, pageless=True, **scoped),
+        _pkg._safe_filename_search(ctx, query, **scoped),
     )
 
 
@@ -310,16 +310,18 @@ async def _search_single_repo(
     # (test demotion needs target_path to classify a test file page).
     minor: set[str] = set()
     origins: dict[str, str] = {}
+    flags = None
     if output:
         async with get_session(ctx.session_factory) as session:
             repo_id = (await _get_repo(session)).id
             page_info, tombstoned, _ = await _load_page_info(session, repo_id, output)
             path_index = await file_path_index(session, repo_id)
             minor = await _minor_spotlights(session, output, query, repo_id)
-            origins = await file_origins(session, repo_id, page_info.values())
+            _attach_paths(output, page_info)
+            flags, origins = await _file_ranking_data(session, repo_id, output)
         output = [item for item in output if item["page_id"] not in tombstoned]
-        _attach_paths(output, page_info)
         output = filter_dicts_by_key(output, "target_path", _pkg._get_exclude_spec(ctx.path))
+        output = [item for item in output if searched(item.get("target_path"))]
         boost_named_paths(
             output,
             query,
@@ -333,7 +335,7 @@ async def _search_single_repo(
     _sort_demoting_noise(output, query, minor, origins)
     output = _dedup_decisions(output)
 
-    output = _filter_by_kind(output, kind)
+    output = _filter_by_kind(output, kind, flags)
     _drop_internal_ranking_fields(output)
     # The concept pool hybrid mode and every workspace repo serve from: capped
     # here, so no mode lets document sections crowd out code.

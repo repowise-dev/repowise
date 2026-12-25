@@ -181,18 +181,6 @@ class ModulePageContext:
 
 
 @dataclass
-class SccPageContext:
-    scc_id: str
-    files: list[str]
-    cycle_description: str
-    total_symbols: int
-    member_symbols: list[dict] = field(default_factory=list)
-    # [{"file_path": str, "symbols": [{"name": str, "signature": str, "docstring": str}]}]
-    cross_imports: list[dict] = field(default_factory=list)
-    # [{"from": str, "to": str}]
-
-
-@dataclass
 class _TopFile:
     """Helper for repo overview top-files list."""
 
@@ -213,7 +201,6 @@ class RepoOverviewContext:
     circular_dependency_count: int
     # Graph intelligence enrichment
     communities: list[dict] = field(default_factory=list)
-    execution_flows: list[dict] = field(default_factory=list)
     # Phase 2: third-party dependencies + headline architectural decisions
     external_systems: list[dict] = field(default_factory=list)
     decision_records: list[dict] = field(default_factory=list)
@@ -235,6 +222,8 @@ class ApiContractContext:
     raw_content: str
     endpoints: list[str]
     schemas: list[str]
+    #: ``(METHOD /full/path, handler)`` of each route the file registers.
+    routes: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass

@@ -106,14 +106,15 @@ class PatchedRepo:
         first = build_repo_graph(self._tree, [], collect_sources=True, cache_resolutions=True)[2]
         self._seed = pickle.dumps(snapshot(first))
         self.full = graph_of(first)
-        self._start = (self.files, self._seed, self.full, self._caches())
+        self._sites = dict(first.external_call_sites)
+        self._start = (self.files, self._seed, self.full, self._sites, self._caches())
 
     def _caches(self) -> dict[Path, bytes]:
         return {p: p.read_bytes() for p in (self._tree / ".repowise").glob("*") if p.is_file()}
 
     def rewind(self) -> None:
         """Go back to the first graph, as if no update had run."""
-        files, self._seed, self.full, caches = self._start
+        files, self._seed, self.full, self._sites, caches = self._start
         self._write(files)
         for path, data in caches.items():
             path.write_bytes(data)
@@ -148,17 +149,36 @@ class PatchedRepo:
             changed_paths=changed | again,
             presence_changed=presence,
         )[2]
-        full = graph_of(build_repo_graph(self._oracle, [], collect_sources=True)[2])
+        rebuilt = build_repo_graph(self._oracle, [], collect_sources=True)[2]
+        full = graph_of(rebuilt)
         moved = moved_files(self.full, full) - changed
         wrong = differences(graph_of(updated), full)
+        # Package calls are kept beside the graph: an update replaces those of its scope.
+        plan = updated.patch_plan
+        kept = self._sites if plan.eligible else {}
+        redone = {*plan.scope, *plan.removed}
+        sites = {p: s for p, s in kept.items() if p not in redone} | updated.external_call_sites
+        expected = rebuilt.external_call_sites
+        wrong += [
+            f"package calls of {p}: {sites.get(p)} for {expected.get(p)}"
+            for p in sorted(sites.keys() | expected.keys())
+            if (sites.get(p) or []) != (expected.get(p) or [])
+        ]
+        self._sites = sites
         self._seed, self.full = pickle.dumps(snapshot(updated)), full
         return updated.patch_plan, wrong, moved
 
 
 def parse_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Parse without the worker pool, whose start costs more than a small repository."""
+    """Parse without the worker pool, whose start costs more than a small repository.
+
+    The parse function quiets structlog the first time a process runs it, which
+    is meant for a worker. Here that process is the test session, and a module
+    fixture would leave it quiet for every later test.
+    """
 
     def run(parse: Any, items: list, workers: int, results: list, **_: Any) -> None:
         results[:] = [parse(item) for item in items]
 
     monkeypatch.setattr("repowise.core.pipeline.phases.ingestion.run_with_deadline", run)
+    monkeypatch.setattr("repowise.core.worker_logging.quiet_worker_logs", lambda: None)
