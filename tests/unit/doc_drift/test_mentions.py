@@ -322,6 +322,17 @@ def test_a_link_is_not_searched(repo: Path, tmp_path: Path, held_first: None) ->
     assert tree_mentions(repo, _NAMES, _anything, {"link.py": b"load_items\n"}, _OWN) == set()
 
 
+def test_a_link_at_an_old_commit_is_not_searched(repo: Path, fewest_shared: None) -> None:
+    old = _commit(repo, {"target": b"load_items"})
+    blob = _git(repo, "rev-parse", "HEAD:target").strip()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},link.py")
+    _git(repo, "commit", "-q", "-m", "link")
+    linked = _git(repo, "rev-parse", "HEAD").strip()
+    assert _git(repo, "ls-tree", "HEAD", "link.py").startswith("120000")
+    found = commit_mentions(repo, [old, linked], ["load_items"], _anything)
+    assert found == {(sha, "load_items"): {"target"} for sha in (old, linked)}
+
+
 def test_text_read_out_of_a_document_is_not_the_file(repo: Path, held_first: None) -> None:
     _commit(repo, {"spec.docx": b"PK\0\0"})
     held = {"spec.docx": b"load_items, as the document says\n"}
@@ -354,7 +365,8 @@ def test_a_partial_clone_fetches_nothing(repo: Path, tmp_path: Path, fewest_shar
     before = _git(clone, *count)
     assert "?" in before
     assert tree_mentions(clone, _NAMES, _anything, {}, _OWN) == {"Widget"}
-    assert commit_mentions(clone, old, _NAMES, _anything) == {}
+    # By its version, git leaves out what is not here or fails; neither names a file.
+    assert not commit_mentions(clone, old, _NAMES, _anything)
     assert _git(clone, *count) == before
 
 
