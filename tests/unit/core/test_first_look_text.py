@@ -270,26 +270,13 @@ def test_a_cycle_names_the_link_that_opens_it() -> None:
     cut = {"files": 4, "cut_in": "app/ui/Crumb.tsx", "cut_import_of": "app/menus/useMenu.ts",
            "imports_only": ["useMenu"]}
     one = dataclasses.replace(plain, title_facts=cut)
-    two = dataclasses.replace(
-        plain, title_facts={**cut, "or_cut_in": "app/menus/useMenu.ts", "or_cut_import_of": "app/ui/Crumb.tsx"}
-    )
-    lead = (
-        "4 files in different folders import each other in a loop, so none can be moved or tested "
-        "without the rest. "
-    )
-    assert item_text(plain).endswith("Move what they share into a module none of them imports back.")
-    assert item_text(one) == (
-        lead + "One link opens it: `Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
-    )
     many = dataclasses.replace(plain, title_facts={**cut, "other_cuts_as_light": True})
-    assert item_text(many) == (
-        lead + "Any one of several links opens it, such as this one: "
-        "`Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
+    link = "`Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
+    assert item_text(plain) == (
+        "2 files in a loop. To open it: move what they share into a module none of them imports back."
     )
-    assert item_text(two) == (
-        lead + "Either of two links opens it: `Crumb.tsx` imports only `useMenu` from "
-        "`useMenu.ts`, or `useMenu.ts` imports `Crumb.tsx`."
-    )
+    assert item_text(one) == f"4 files in a loop. To open it: {link}"
+    assert item_text(many) == f"4 files in a loop. One way to open it: {link}"
 
 
 def test_two_files_of_one_name_are_told_apart() -> None:
@@ -304,7 +291,10 @@ def test_cycles_inside_one_folder_are_a_count() -> None:
     import dataclasses
 
     report = _report([_item("hygiene", "import_cycle", "src/a.py")])
-    lead = "1 static import cycle ties folders together that should depend one way."
+    lead = (
+        "1 static import cycle runs between folders. The files in such a loop depend on each "
+        "other, so they are harder to move or change one at a time."
+    )
     assert template_prose(report)["sections"]["hygiene"] == lead
     block = dataclasses.replace(report.sections[0], facts={"cycles_inside_folder": 6})
     counted = dataclasses.replace(report, sections=(block,))

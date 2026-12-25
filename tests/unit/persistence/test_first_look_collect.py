@@ -453,7 +453,7 @@ async def test_a_cycle_names_the_cut_its_plan_found(async_session) -> None:
     cycle = next(i for i in sections["hygiene"] if i.rule == "import_cycle")
     assert cycle.title_facts == {
         "files": 2, "cut_in": "web/a.ts", "cut_import_of": "ui/b.ts", "imports_only": ["Badge"],
-        "or_cut_in": "ui/b.ts", "or_cut_import_of": "web/a.ts",
+        "other_cuts_as_light": True,
     }
     assert cycle.link.params["path"] == cycle.locations[0].path == "web/a.ts"
 

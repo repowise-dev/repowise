@@ -80,12 +80,8 @@ def _cut_facts(plan: dict[str, Any]) -> dict[str, Any]:
         "cut_import_of": cut["to"],
         "imports_only": cut.get("names"),
         "imports_names": cut.get("name_count"),
+        "other_cuts_as_light": bool(plan.get("equal_cuts")),
     }
-    equal = plan.get("equal_cuts") or ()
-    if len(equal) == 1:
-        facts |= {"or_cut_in": equal[0]["from"], "or_cut_import_of": equal[0]["to"]}
-    elif equal:
-        facts["other_cuts_as_light"] = True
     return {k: v for k, v in facts.items() if v}
 
 

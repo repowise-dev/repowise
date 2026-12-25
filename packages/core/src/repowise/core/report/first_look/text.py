@@ -239,23 +239,16 @@ def _stale_decision(item: Item) -> str:
 
 def _cycle(item: Item) -> str:
     n = int(item.title_facts.get("files") or item.locations_total or 2)
-    return (
-        f"{_num(n)} files in different folders import each other in a loop, so none can be moved "
-        f"or tested without the rest. {_cut(item.title_facts)}"
-    )
+    return f"{_num(n)} files in a loop. {_cut(item.title_facts)}"
 
 
 def _cut(f: Mapping[str, Any]) -> str:
     """The link that opens the loop, where one is enough."""
     if not f.get("cut_in"):
-        return "Move what they share into a module none of them imports back."
+        return "To open it: move what they share into a module none of them imports back."
     names = ", ".join(code(n) for n in f.get("imports_only") or ())
-    link = _link(f["cut_in"], f["cut_import_of"], f"only {names} from " if names else "")
-    if f.get("other_cuts_as_light"):
-        return f"Any one of several links opens it, such as this one: {link}."
-    if not f.get("or_cut_in"):
-        return f"One link opens it: {link}."
-    return f"Either of two links opens it: {link}, or {_link(f['or_cut_in'], f['or_cut_import_of'])}."
+    lead = "One way to open it" if f.get("other_cuts_as_light") else "To open it"
+    return f"{lead}: {_link(f['cut_in'], f['cut_import_of'], f'only {names} from ' if names else '')}."
 
 
 def _link(importer: str, imported: str, only: str = "") -> str:
@@ -464,9 +457,10 @@ def _hygiene_intro(block: SectionBlock) -> str:
     )
     parts = []
     if cycles:
-        ties = "ties folders" if cycles == 1 else "tie folders"
+        runs = "runs" if cycles == 1 else "run"
         parts.append(
-            f"{plural(cycles, 'static import cycle')} {ties} together that should depend one way."
+            f"{plural(cycles, 'static import cycle')} {runs} between folders. The files in such a "
+            "loop depend on each other, so they are harder to move or change one at a time."
         )
     if inside:
         # Said beside another finding only: a loop inside one folder is no item.
