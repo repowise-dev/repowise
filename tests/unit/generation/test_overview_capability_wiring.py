@@ -172,7 +172,6 @@ def _run(
         pagerank={},
         betweenness={},
         community={},
-        sccs=(),
         git_meta_map=None,
         dead_code_by_file={},
         decisions_all=(),

@@ -7,11 +7,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.generation.models import compute_page_id, scc_page_slug
+from repowise.core.generation.models import compute_page_id
 from repowise.core.generation.page_generator.helpers import _is_infra_file
 from repowise.core.generation.selection.selector import (
     selected_file_keyed_paths,
@@ -113,16 +112,8 @@ class TestInfraTargets:
 
 
 class TestIncrementalStructureIds:
-    CYCLE = frozenset({"src/a.py", "src/b.py"})
-
     def _ids(self, existing=(), rendered=()):
-        builder = SimpleNamespace(strongly_connected_components=lambda: [self.CYCLE])
-        return structure_ids_for_incremental_run(_repo_files(), builder, existing, rendered)
-
-    def test_a_new_cycle_gets_a_page(self):
-        cycle_id = compute_page_id("scc_page", scc_page_slug(sorted(self.CYCLE)))
-        assert cycle_id in self._ids()
-        assert cycle_id not in self._ids(existing=[cycle_id])
+        return structure_ids_for_incremental_run(_repo_files(), existing, rendered)
 
     def test_a_changed_infra_file_is_rendered_even_when_its_page_exists(self):
         page_id = compute_page_id("infra_page", "docker/Dockerfile")

@@ -1,6 +1,6 @@
 """Tests for the stale generated-page sweep.
 
-Module and cycle pages key on clustering ordinals and member hashes
+Module and flow pages key on clustering ordinals and entry symbols
 — identities that drift between runs. A full run's output is
 authoritative for those page types: anything it did not reproduce is a
 stranded duplicate from an earlier run and must be swept.
@@ -89,13 +89,13 @@ async def test_sweep_removes_pages_absent_from_run(async_session):
 async def test_sweep_skips_types_the_run_did_not_produce(async_session):
     repo = await insert_repo(async_session)
     async_session.add(_page_row(repo.id, "module_page", "community-1"))
-    async_session.add(_page_row(repo.id, "scc_page", "scc-Data"))
+    async_session.add(_page_row(repo.id, "flow_page", "a.py::Data"))
     await async_session.flush()
 
-    # The run produced cycle pages but no module pages (e.g. the module level
+    # The run produced flow pages but no module pages (e.g. the module level
     # was skipped) — module pages must survive.
     swept = await _sweep_stale_generated_pages(
-        async_session, repo.id, [_generated("scc_page", "scc-Data")]
+        async_session, repo.id, [_generated("flow_page", "a.py::Data")]
     )
     await async_session.commit()
 
@@ -105,7 +105,7 @@ async def test_sweep_skips_types_the_run_did_not_produce(async_session):
         .scalars()
         .all()
     )
-    assert set(remaining) == {"module_page:community-1", "scc_page:scc-Data"}
+    assert set(remaining) == {"module_page:community-1", "flow_page:a.py::Data"}
 
 
 async def test_sweep_never_touches_unswept_page_types(async_session):
@@ -145,20 +145,20 @@ async def test_authoritative_type_sweeps_when_zero_produced(async_session):
     """Regression for the live mini-taskq bug.
 
     A curated full run derived modules 1:1 with layers (every module
-    ``wholeLayer``-skipped), so it emitted cycle pages and ZERO module pages
+    ``wholeLayer``-skipped), so it emitted flow pages and ZERO module pages
     while still being authoritative for ``module_page``. The pre-curated
     community module page must be swept even though the run produced none.
     """
     repo = await insert_repo(async_session)
     async_session.add(_page_row(repo.id, "module_page", "community-0"))
-    async_session.add(_page_row(repo.id, "scc_page", "scc-Data"))
+    async_session.add(_page_row(repo.id, "flow_page", "a.py::Data"))
     await async_session.flush()
 
     swept = await _sweep_stale_generated_pages(
         async_session,
         repo.id,
-        [_generated("scc_page", "scc-Data")],
-        {"module_page", "scc_page"},
+        [_generated("flow_page", "a.py::Data")],
+        {"module_page", "flow_page"},
     )
     await async_session.commit()
 
@@ -168,17 +168,17 @@ async def test_authoritative_type_sweeps_when_zero_produced(async_session):
         .scalars()
         .all()
     )
-    assert set(remaining) == {"scc_page:scc-Data"}
+    assert set(remaining) == {"flow_page:a.py::Data"}
 
 
-async def test_degraded_run_does_not_wipe_scc_pages(async_session):
+async def test_degraded_run_does_not_wipe_flow_pages(async_session):
     """A community-fallback (degraded) run is authoritative for nothing.
 
-    It produces module pages but no cycle authority, so pre-existing curated
-    cycle pages it cannot reproduce must survive — degradation honesty.
+    It produces module pages but no flow authority, so pre-existing curated
+    flow pages it cannot reproduce must survive — degradation honesty.
     """
     repo = await insert_repo(async_session)
-    async_session.add(_page_row(repo.id, "scc_page", "scc-Core"))
+    async_session.add(_page_row(repo.id, "flow_page", "a.py::Core"))
     async_session.add(_page_row(repo.id, "module_page", "community-1"))
     await async_session.flush()
 
@@ -191,7 +191,7 @@ async def test_degraded_run_does_not_wipe_scc_pages(async_session):
     await async_session.commit()
 
     # The stale community module page is swept (its type was produced), but the
-    # curated cycle page is untouched (not produced, not authoritative). The
+    # curated flow page is untouched (not produced, not authoritative). The
     # produced ``community-2`` page is upserted elsewhere, not by the sweep, so
     # it is not among the seeded rows here.
     assert swept == ["module_page:community-1"]
@@ -200,14 +200,14 @@ async def test_degraded_run_does_not_wipe_scc_pages(async_session):
         .scalars()
         .all()
     )
-    assert set(remaining) == {"scc_page:scc-Core"}
+    assert set(remaining) == {"flow_page:a.py::Core"}
 
 
 async def test_incremental_no_authority_sweeps_nothing(async_session):
     """Incremental no-KG run: generated_pages None + empty authority → no-op."""
     repo = await insert_repo(async_session)
     async_session.add(_page_row(repo.id, "module_page", "community-1"))
-    async_session.add(_page_row(repo.id, "scc_page", "scc-Core"))
+    async_session.add(_page_row(repo.id, "flow_page", "a.py::Core"))
     await async_session.flush()
 
     swept = await _sweep_stale_generated_pages(async_session, repo.id, None, set())
@@ -230,7 +230,7 @@ async def test_resumed_pages_are_not_swept(async_session):
     # the fourth, which the outage had killed.
     for ordinal in (1, 2, 3):
         async_session.add(_page_row(repo.id, "module_page", f"community-{ordinal}"))
-    async_session.add(_page_row(repo.id, "scc_page", "scc-Core"))
+    async_session.add(_page_row(repo.id, "flow_page", "a.py::Core"))
     await async_session.flush()
 
     swept = await _sweep_stale_generated_pages(
@@ -238,7 +238,7 @@ async def test_resumed_pages_are_not_swept(async_session):
         repo.id,
         [_generated("module_page", "community-4")],
         set(),
-        {f"module_page:community-{i}" for i in (1, 2, 3)} | {"scc_page:scc-Core"},
+        {f"module_page:community-{i}" for i in (1, 2, 3)} | {"flow_page:a.py::Core"},
     )
     await async_session.commit()
 
@@ -252,7 +252,7 @@ async def test_resumed_pages_are_not_swept(async_session):
         "module_page:community-1",
         "module_page:community-2",
         "module_page:community-3",
-        "scc_page:scc-Core",
+        "flow_page:a.py::Core",
     }
 
 
@@ -291,27 +291,27 @@ async def test_authoritative_empty_type_still_keeps_preserved_pages(async_sessio
     """Authority plus resume: retire the unclaimed, keep what the resume stood on.
 
     An authoritative type sweeps even when the run emitted none of it, which is
-    the one path that could still delete every cycle page on a resume. The
+    the one path that could still delete every flow page on a resume. The
     preserved set has to win there too.
     """
     repo = await insert_repo(async_session)
-    async_session.add(_page_row(repo.id, "scc_page", "scc-Core"))
-    async_session.add(_page_row(repo.id, "scc_page", "scc-Gone"))
+    async_session.add(_page_row(repo.id, "flow_page", "a.py::Core"))
+    async_session.add(_page_row(repo.id, "flow_page", "a.py::Gone"))
     await async_session.flush()
 
     swept = await _sweep_stale_generated_pages(
         async_session,
         repo.id,
         [],
-        {"scc_page"},
-        {"scc_page:scc-Core"},
+        {"flow_page"},
+        {"flow_page:a.py::Core"},
     )
     await async_session.commit()
 
-    assert swept == ["scc_page:scc-Gone"]
+    assert swept == ["flow_page:a.py::Gone"]
     remaining = (
         (await async_session.execute(select(Page.id).where(Page.repository_id == repo.id)))
         .scalars()
         .all()
     )
-    assert set(remaining) == {"scc_page:scc-Core"}
+    assert set(remaining) == {"flow_page:a.py::Core"}

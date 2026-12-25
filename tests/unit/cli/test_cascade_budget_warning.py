@@ -23,7 +23,6 @@ _ROWS = [
     ("file_page", "src/kept.py", "{}"),
     ("module_page", "src", '{"file_paths": ["src/a.py", "src/kept.py"]}'),
     ("module_page", "lib", '{"file_paths": ["lib/x.py"]}'),
-    ("scc_page", "scc-1", '{"files": ["src/b.py", "lib/x.py"]}'),
     ("repo_overview", "repo", "{}"),
     ("onboarding", "start", "{}"),
 ]
@@ -36,9 +35,9 @@ def _render(*args: object) -> str:
     return rec.export_text()
 
 
-def test_split_counts_file_and_cycle_pages_as_structural() -> None:
-    # model: the src module + overview + onboarding; structural: 2 files + 1 SCC.
-    assert split_cascade_overflow(_ROWS, ["src/a.py", "src/b.py"]) == (3, 3)
+def test_split_counts_file_pages_as_structural() -> None:
+    # model: the src module + overview + onboarding; structural: 2 files.
+    assert split_cascade_overflow(_ROWS, ["src/a.py", "src/b.py"]) == (3, 2)
 
 
 def test_warning_points_every_stale_page_at_update_full() -> None:
@@ -94,7 +93,7 @@ def test_loader_reads_the_split_from_the_store(tmp_path: Path) -> None:
         await engine.dispose()
 
     asyncio.run(build())
-    assert load_cascade_overflow_split(repo_path, ["src/a.py", "src/b.py"]) == (3, 3)
+    assert load_cascade_overflow_split(repo_path, ["src/a.py", "src/b.py"]) == (3, 2)
 
 
 def test_loader_counts_only_this_repository(

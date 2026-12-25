@@ -96,7 +96,7 @@ def _build_inputs(payload: dict):
         repo_name=payload["repo_name"],
     )
     deps_secs = time.perf_counter() - t1
-    return select_secs, kg_secs, deps_secs, len(selection.module_groups), len(selection.scc_groups), deps
+    return select_secs, kg_secs, deps_secs, len(selection.module_groups), deps
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,10 +111,10 @@ def main(argv: list[str] | None = None) -> int:
     select_samples: list[float] = []
     kg_samples: list[float] = []
     deps_samples: list[float] = []
-    module_count = scc_count = 0
+    module_count = 0
 
     for i in range(args.runs + 1):
-        select_secs, kg_secs, deps_secs, module_count, scc_count, _deps = _build_inputs(payload)
+        select_secs, kg_secs, deps_secs, module_count, _deps = _build_inputs(payload)
         # Warm-up run is discarded.
         if i == 0:
             continue
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     dep_med, dep_max, dep_min = _summary(deps_samples)
 
     print(f"repo: {repo_path}")
-    print(f"module_groups: {module_count}  scc_groups: {scc_count}")
+    print(f"module_groups: {module_count}")
     print(f"select_pages(select_all=True): median {sel_med:.2f} ms  min {sel_min:.2f} ms  max {sel_max:.2f} ms")
     print(f"load_kg_context():              median {kg_med:.2f} ms  min {kg_min:.2f} ms  max {kg_max:.2f} ms")
     print(f"build_dependencies():           median {dep_med:.2f} ms  min {dep_min:.2f} ms  max {dep_max:.2f} ms")

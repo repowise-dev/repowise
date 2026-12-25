@@ -73,9 +73,9 @@ async def defer_renderer_pages(run: UpdateRun) -> None:
 def structure_ids_to_render(run: UpdateRun, existing_ids: object) -> set[str]:
     """The whole-repo structure pages a rendering update renders by id.
 
-    The stale ones, plus the cycle, API-contract and infra pages the rebuilt
-    graph selects that the store (*existing_ids*) lacks or whose file changed,
-    plus the selected flow pages, and How It Works that lists them, where the
+    The stale ones, plus the selected API-contract and infra pages that the
+    store (*existing_ids*) lacks or whose file changed, plus the selected flow
+    pages, and How It Works that lists them, where the
     store has no visible row. The flow term lives here, not in the shared
     selector: a flow page calls the model unless the template renderer writes
     it, and the server sync renders the shared ids with a model.
@@ -86,7 +86,7 @@ def structure_ids_to_render(run: UpdateRun, existing_ids: object) -> set[str]:
     return (
         set(run.stale_deterministic_ids)
         | structure_ids_for_incremental_run(
-            run.parsed_files or [], run.graph_builder, existing_ids or (), rendered
+            run.parsed_files or [], existing_ids or (), rendered
         )
         | _unwritten_flow_ids(run)
     )

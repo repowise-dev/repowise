@@ -34,7 +34,6 @@ STRUCTURAL_TEMPLATES = [
     "api_contract.j2",
     "file_page.j2",
     "infra_page.j2",
-    "scc_page.j2",
     "symbol_spotlight.j2",
 ]
 

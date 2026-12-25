@@ -213,7 +213,6 @@ async def test_the_overview_keeps_its_value_through_post_processing(
     page = await outage_generator.generate_repo_overview(
         sample_repo_structure,
         pagerank={},
-        sccs=[],
         community={},
         repo_name="demo",
     )

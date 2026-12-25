@@ -180,15 +180,6 @@ class ModulePageContext:
         return json.dumps(self.facts, indent=1, ensure_ascii=False)
 
 
-@dataclass
-class SccPageContext:
-    scc_id: str
-    files: list[str]
-    cycle_description: str
-    total_symbols: int
-    member_symbols: list[dict] = field(default_factory=list)
-    # [{"file_path": str, "symbols": [{"name": str, "signature": str, "docstring": str}]}]
-    cross_imports: list[dict] = field(default_factory=list)
     # [{"from": str, "to": str}]
 
 

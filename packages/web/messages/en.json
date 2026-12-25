@@ -1948,7 +1948,6 @@
       "referenceApi": "API",
       "referenceFiles": "Files",
       "referenceInfrastructure": "Infrastructure",
-      "referenceCycles": "Static import cycles",
       "projectActivity": "Project activity"
     },
     "reader": {

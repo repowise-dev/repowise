@@ -91,7 +91,6 @@ async def _overview(
     return await gen.generate_repo_overview(
         sample_repo_structure,
         pagerank={},
-        sccs=[],
         community={},
         repo_name="demo",
         system_map=system_map,
@@ -255,7 +254,6 @@ async def test_overview_prompt_includes_repository_source_evidence(
     await generator.generate_repo_overview(
         sample_repo_structure,
         pagerank={},
-        sccs=[],
         community={},
         repo_name="demo",
         source_map={

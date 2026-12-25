@@ -41,7 +41,6 @@ EXPECTED_PAGE_TYPES = [
 STRUCTURAL_PAGE_TYPES = [
     "file_page",
     "symbol_spotlight",
-    "scc_page",
     "layer_page",
     "api_contract",
     "infra_page",
@@ -789,12 +788,12 @@ async def test_level_build_span_closes_when_the_build_raises(monkeypatch):
     def boom(run):
         raise RuntimeError("build failed")
 
-    monkeypatch.setattr(_levels, "build_level3_coros", boom)
+    monkeypatch.setattr(_levels, "build_level4_coros", boom)
     timings = PhaseTimings()
     with pytest.raises(RuntimeError, match="build failed"):
         await _setup_timings(timings=timings)
 
-    assert "generation.llm.build.level3" in timings.totals
+    assert "generation.llm.build.level4" in timings.totals
 
 
 @pytest.mark.parametrize(

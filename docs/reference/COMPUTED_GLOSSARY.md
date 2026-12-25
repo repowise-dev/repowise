@@ -78,7 +78,6 @@ For where these values are stored, see [the SQL store](../architecture/ARCHITECT
 | PageRank | File centrality in the import graph (self-loops, `co_changes` and `documents` edges left out). | `0.01842` |
 | Betweenness | How often a file sits on shortest paths. | `0.0067` |
 | Static import cycle | Two or more production files whose import statements, read without running the code, form a loop. Type-only imports, imports inside a function body, imports guarded by `except ImportError`, framework wiring and Rust, C++ or TypeScript links found by a type's name alone cannot close one. Go, Rust, Ruby and Swift compile or autoload a unit as a whole, so none is reported there. It runs between folders, or stays inside one. It means the files are coupled, not that importing them fails. | `src/a.py -> src/b.py -> src/a.py` |
-| SCC page group | A static import cycle that gets its own wiki page. | `scc-3` |
 
 ## Communities And Execution Flows
 
