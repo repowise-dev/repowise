@@ -20,7 +20,7 @@ from repowise.core.ingestion.special_handlers import iter_make_targets
 from .constants import ORIGIN_CONFIDENCE
 from .history import is_historical_record
 from .models import DocReference, DriftKind, DriftVerdict
-from .renderer import RendererMap, github_slug
+from .renderer import MINTLIFY, RendererMap, github_slug
 from .site_links import site_readings
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
@@ -83,6 +83,23 @@ _READER_CREATES_RE = re.compile(
 # ``settings.local.json``, ``.env.local.yml``: one machine's own copy, kept out of the repository.
 _LOCAL_COPY_RE = re.compile(r"\.local\.[a-z0-9]+$", re.I)
 
+# ``src/foo.py``: a name nobody gives a real file. Not ``bar``, a common chart folder.
+_INVENTED_NAME_RE = re.compile(r"(?:^|[/:])(?:foo|baz|qux)(?=[./]|$)|:X$")
+
+# Prose around a path or command that makes no claim about this repository.
+# "(e.g. `src/mine.py`)", "Example (`tools/mine.py`):".
+_EXAMPLE_BEFORE_RE = re.compile(
+    r"(?:\bfor (?:example|instance)\b|\be\.g\.)[^.!?)]*\Z|^\W*example\b[^.!?]*[:(]\W*\Z", re.I
+)
+# "There is no `x`", "are no longer registered in `x`": right because it is absent.
+_ABSENT_BEFORE_RE = re.compile(
+    r"\b(?:there (?:is|are) no|no longer\b[^.!?`,;:]{0,40})\s*`\Z", re.I
+)
+# "Read `x` if it exists".
+_IF_PRESENT_AFTER_RE = re.compile(
+    r"\A`?\W{0,4}if (?:it|one|that \w+|the file) (?:exists|is present)\b", re.I
+)
+
 _IMAGE_SUFFIXES = frozenset({".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"})
 
 # The same kind of phrase for a path in another repository: "run that
@@ -116,6 +133,10 @@ _SENTENCE_END_RE = re.compile(r"[!?]|\.(?![^\W_])")
 # GitHub gives it an anchor exactly as it does an ATX one; recognising only
 # ``#`` reports every inbound link to a setext heading as broken.
 _SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-{2,})\s*$")
+
+# ``<h3>Sponsors</h3>``: GitHub gives it an id as it does ``### Sponsors``.
+_HTML_HEADING_RE = re.compile(r"<h([1-6])\b[^>]*>(.+?)</h\1>", re.I)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 # Explicit anchors. A document that writes an <a id="..."> above a section is
 # declaring a link target that no heading slug reproduces, and a checker that
@@ -290,6 +311,8 @@ class RepoIndex:
                 heading(m.group(1))
             elif previous.strip() and _SETEXT_UNDERLINE_RE.match(line):
                 heading(previous)
+            for _level, text in _HTML_HEADING_RE.findall(line):
+                heading(_HTML_TAG_RE.sub("", text).strip())
             for groups in _HTML_ANCHOR_RE.findall(line):
                 value = next((g for g in groups if g), "")
                 found.add(value.strip().lower())
@@ -488,12 +511,21 @@ def candidate_paths(idx: RepoIndex, ref: DocReference, target: str) -> tuple[str
     return paths + site_readings(idx.renderers, ref.doc_path, paths[0], written)
 
 
-def _never_committed(ref: DocReference) -> str:
-    """Why nobody would expect the tree to hold the path, or ``""``."""
+def _not_a_claim(ref: DocReference) -> str:
+    """Why the document does not say this repository holds what *ref* names, or ``""``."""
     if _LOCAL_COPY_RE.search(ref.target):
         return "local-copy"
-    before = ref.context.partition(ref.raw)[0]
-    return "reader-creates" if _READER_CREATES_RE.search(before) else ""
+    if ref.kind is DriftKind.LINK:
+        return ""  # Whatever the sentence says, a link is there to be followed.
+    before, _, after = ref.context.partition(ref.raw)
+    prose = _CODE_SPAN_RE.sub(" ", before)  # A dot in a file name ends no sentence.
+    if _READER_CREATES_RE.search(before):
+        return "reader-creates"
+    if _INVENTED_NAME_RE.search(ref.target) or _EXAMPLE_BEFORE_RE.search(prose):
+        return "example"
+    if _ABSENT_BEFORE_RE.search(prose) or _IF_PRESENT_AFTER_RE.match(after):
+        return "said-to-be-absent"
+    return ""
 
 
 def _image_elsewhere(idx: RepoIndex, target: str) -> str:
@@ -538,7 +570,7 @@ def _resolve_path(idx: RepoIndex, ref: DocReference, is_guide: bool) -> Resoluti
     if _is_tool_config_path(ref.target):
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "tool-config")
 
-    if reason := _never_committed(ref):
+    if reason := _not_a_claim(ref):
         return Resolution(ref, DriftVerdict.UNCHECKABLE, reason)
 
     # Anchoring. A reference is evidence about THIS repository only when it
@@ -639,6 +671,12 @@ def _resolve_command(idx: RepoIndex, ref: DocReference) -> Resolution:
         found = name in idx.npm_scripts
     if found:
         return Resolution(ref, DriftVerdict.RESOLVED, f"{runner}-target")
+    if reason := _not_a_claim(ref):
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, reason)
+    # A Mintlify site documents a product for its users, so ``npm run dev``
+    # there is a script in the project the reader is building.
+    if runner == "npm" and idx.renderers.for_document(ref.doc_path) == MINTLIFY:
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, "reader-project")
     return Resolution(ref, DriftVerdict.MISSING, f"{runner}-target", "command_no_target")
 
 

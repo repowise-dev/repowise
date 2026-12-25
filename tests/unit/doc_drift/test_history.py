@@ -32,6 +32,9 @@ from repowise.core.analysis.doc_drift.symbols import SymbolRecheck
         "docs/versioned_docs/version-3.0/setup.md",
         "docs/docs/en/history-versions.md",
         "docs/version_log.md",
+        "docs/versioned_docs/version-0.6.x/guide.md",
+        "website/MIGRATION_PLAN.md",
+        "docs/implementation-plan.md",
         "CHANGELOG.md",
     ],
 )
@@ -45,6 +48,9 @@ def test_records_of_the_past(path: str):
         "README.md",
         "docs/guide.md",
         "docs/planning.md",
+        "docs/query-plan.md",
+        "docs/billing/plan.md",
+        "docs/1.x/setup.md",
         "docs/explanations/setup.md",
         # The current API as often as an old one.
         "docs/v2/setup.md",

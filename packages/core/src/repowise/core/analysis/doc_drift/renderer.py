@@ -180,15 +180,18 @@ def _zone_marked_by(path: str, exists: Callable[[str], bool]) -> tuple[str, str]
     # Many tools have a ``conf.py``; Sphinx's sits beside the site's first page.
     if name == "conf.py" and (exists(f"{base}index.rst") or exists(f"{base}index.md")):
         return prefix, SPHINX
-    if name == "_sidebar.md":
-        # Docsify serves the nearest folder above that holds its index.html.
-        # Shortcut: a site with no sidebar file reads as GitHub, since telling
-        # it apart means reading every index.html.
-        for depth in range(len(parts) - 1, -1, -1):
-            root = "/".join(parts[:depth])
-            if exists(f"{root}/index.html" if root else "index.html"):
-                return root, DOCSIFY
-    return None
+    root = _docsify_root(parts[:-1], exists) if name == "_sidebar.md" else None
+    return None if root is None else (root, DOCSIFY)
+
+
+def _docsify_root(folders: list[str], exists: Callable[[str], bool]) -> str | None:
+    """The nearest folder, from *folders* up, that holds the ``index.html`` Docsify serves.
+
+    Shortcut: a site with no sidebar file reads as GitHub, since telling it
+    apart means reading every ``index.html``.
+    """
+    roots = ("/".join(folders[:depth]) for depth in range(len(folders), -1, -1))
+    return next((r for r in roots if exists(f"{r}/index.html" if r else "index.html")), None)
 
 
 def _has_mdx(tracked: frozenset[str], prefix: str) -> bool:

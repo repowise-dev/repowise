@@ -33,6 +33,12 @@ _VERSION_LOG_STEM_RE = re.compile(
     r"^(?:versions?[-_]?(?:history|log)|history[-_]?versions?)$", re.I
 )
 
+# ``MIGRATION_PLAN.md``, ``implementation-plan.md``: work somebody meant to do.
+# Not ``query-plan.md`` or ``billing/plan.md``, which describe a thing.
+_PLAN_STEM_RE = re.compile(
+    r"(?:^|_)PLAN$|^(?i:design|implementation|migration|refactor(?:ing)?|rollout)[-_](?i:plan)$"
+)
+
 # Folders whose documents are records. ``plans/`` and ``design-plans/`` hold
 # what somebody intended: a path in one may be a file the plan deletes, or one
 # that was built under another name.
@@ -42,14 +48,17 @@ _RECORD_DIR_RE = re.compile(
     re.I,
 )
 
-# The docs of one release: ``3.1.4/``, ``v2.10/``, ``version-3.0/``. A bare
+# The docs of one release: ``3.1.4/``, ``v2.10/``, ``version-0.6.x/``. A bare
 # major (``v2/``) is as often the current API, so it does not count.
-_RELEASE_DIR_RE = re.compile(r"^(?:v|version[-_]?)?\d+\.\d+(?:\.\d+)*$", re.I)
+_RELEASE_DIR_RE = re.compile(r"^(?:v|version[-_]?)?\d+\.\d+(?:\.\d+)*(?:\.x)?$", re.I)
 
 # ``archive/`` is also what a package that handles archives is called, so it
 # counts only at the top of the tree or somewhere below one of these.
 _ARCHIVE_DIR_RE = re.compile(r"^_?archives?$", re.I)
 _PROSE_DIR_RE = re.compile(r"^(?:docs?|documentation|openspec|specs|notes|rfcs?|adrs?)$", re.I)
+
+_RECORD_STEMS = (HISTORICAL_STEM_RE, _VERSION_LOG_STEM_RE, _PLAN_STEM_RE, _DATE_RE)
+_RECORD_FOLDERS = (_RECORD_DIR_RE, _RELEASE_DIR_RE, _DATE_RE)
 
 
 @lru_cache(maxsize=4096)
@@ -57,13 +66,16 @@ def is_historical_record(rel_path: str) -> bool:
     """Whether the document at *rel_path* records the past, so the tree cannot refute it."""
     *folders, name = rel_path.split("/")
     stem = name.rpartition(".")[0] or name
-    if HISTORICAL_STEM_RE.match(stem) or _VERSION_LOG_STEM_RE.match(stem) or _DATE_RE.search(stem):
-        return True
-    below_prose = False
-    for depth, folder in enumerate(folders):
-        if _RECORD_DIR_RE.match(folder) or _RELEASE_DIR_RE.match(folder) or _DATE_RE.search(folder):
-            return True
-        if _ARCHIVE_DIR_RE.match(folder) and (depth == 0 or below_prose):
-            return True
-        below_prose = below_prose or bool(_PROSE_DIR_RE.match(folder))
-    return False
+    return (
+        any(pattern.search(stem) for pattern in _RECORD_STEMS)
+        or any(pattern.search(folder) for folder in folders for pattern in _RECORD_FOLDERS)
+        or _in_archive(folders)
+    )
+
+
+def _in_archive(folders: list[str]) -> bool:
+    """Whether an ``archive/`` folder among *folders* holds old documents, not a package."""
+    depth = next((i for i, folder in enumerate(folders) if _ARCHIVE_DIR_RE.match(folder)), None)
+    if depth is None:
+        return False
+    return depth == 0 or any(_PROSE_DIR_RE.match(folder) for folder in folders[:depth])

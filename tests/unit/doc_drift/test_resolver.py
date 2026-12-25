@@ -847,3 +847,52 @@ def test_a_make_target_declared_elsewhere_is_uncheckable(makefile, extra, verdic
 def test_a_command_pattern_is_not_one_target():
     refs = extract("`make image-*`, `npm run serve:[app]`, `make image`", "docs/a.md")
     assert [ref.target for ref in refs] == ["make:image"]
+
+
+@pytest.mark.parametrize(
+    ("text", "verdict"),
+    [
+        ("Add yours (e.g. `src/mine.py`).", DriftVerdict.UNCHECKABLE),
+        ("Two files, e.g. `src/app.py` and `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("For example, put it at `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("#### Example Script (`src/mine.py`):", DriftVerdict.UNCHECKABLE),
+        ("- **Example**: `src/mine.py` for rotating", DriftVerdict.UNCHECKABLE),
+        ("A change to `src/foo.py`.", DriftVerdict.UNCHECKABLE),
+        ("Read `src/mine.py` if it exists.", DriftVerdict.UNCHECKABLE),
+        ("There is no `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("They are no longer registered in `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        # Near misses that do claim the file.
+        ("See the example in `src/mine.py`.", DriftVerdict.MISSING),
+        ("Pick one, e.g. a tool. Then edit `src/mine.py`.", DriftVerdict.MISSING),
+        ("This is no longer slow, see `src/mine.py`.", DriftVerdict.MISSING),
+        ("`src/old.py` is no longer used; edit `src/mine.py`.", DriftVerdict.MISSING),
+        ("Run `src/mine.py` if the build fails.", DriftVerdict.MISSING),
+        ("The food list is `src/food.py`.", DriftVerdict.MISSING),
+    ],
+)
+def test_prose_that_does_not_claim_the_file_exists(text, verdict):
+    assert _verdicts(text, "docs/a.md", {"src/app.py"})[-1] == verdict
+
+
+def test_an_example_link_is_still_followed():
+    assert _verdicts("For example, see [b](gone.md).", "docs/a.md", {"docs/b.md"}) == [
+        DriftVerdict.MISSING
+    ]
+
+
+def test_an_npm_script_in_a_mintlify_site_is_the_readers():
+    manifests = {"package.json": '{"scripts": {"build": "x"}}', "Makefile": "all:\n\techo\n"}
+    tree = {"docs/docs.json", "docs/index.mdx", "README.md", *manifests}
+    text = "`npm run build`, `npm run dev`, `make gone`"
+    resolved, missing, reader = (
+        DriftVerdict.RESOLVED, DriftVerdict.MISSING, DriftVerdict.UNCHECKABLE,
+    )
+    assert _verdicts(text, "docs/index.mdx", tree, manifests) == [resolved, reader, missing]
+    assert _verdicts(text, "README.md", tree, manifests) == [resolved, missing, missing]
+
+
+def test_an_html_heading_declares_an_anchor():
+    text = "[a](#gold-sponsors) [b](#silver)\n\n<h3 align=\"center\">Gold <b>Sponsors</b></h3>\n"
+    idx = _index(tree=frozenset({"README.md"}), docs={"README.md": text})
+    verdicts = [resolve(idx, ref).verdict for ref in extract(text, "README.md")]
+    assert verdicts == [DriftVerdict.RESOLVED, DriftVerdict.MISSING]
