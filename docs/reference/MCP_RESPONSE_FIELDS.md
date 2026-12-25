@@ -183,7 +183,7 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 Notes:
 
 - **Not found:** when a word the question asks about is in nothing retrieved, the reply is `low` and says so, with no `citations` or `candidate_files`.
-- **`best_guesses`:** at `low` or `degraded` a row carries `functions` (up to 3 `{name, line}`), `lines` and `size_bytes` instead of an `excerpt`.
+- **`best_guesses`:** at `low` or `degraded` a row carries `functions` (up to 3 `{name, line}`), `lines` and `size_bytes` instead of an `excerpt`. The best document section among them carries `passage` instead: `{section, lines?, text}`, the part about the question in up to 450 characters. `lines` is there when the live file still holds that text, so never for an extracted PDF.
 - **`degraded`:** built from retrieval with no LLM, so `confidence` is never `high`. Keyless replies (`degraded: no-llm-provider`) cannot take `include=["evidence"]`. Read `candidate_files`.
 - **Origin unknown:** when git cannot tell, the reply is `low` and `next_action_hint` names the `git log` command to run.
 

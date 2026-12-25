@@ -595,6 +595,15 @@ def _top_two_score_ratio(hits: list[dict]) -> float:
     return float("inf") if hits else 0.0
 
 
+def _code_ranking(hits: list[dict]) -> list[dict]:
+    """*hits* as the grade reads them: without the document section kept among code.
+
+    A document sharing the question's words is no rival of the top file and no
+    evidence about the code, so it must not move the label either way.
+    """
+    return [h for h in hits if not h.get("_kept_section")]
+
+
 def _agreement_dominant(hits: list[dict], *, vector_leg_keyless: bool = False) -> bool:
     """True when the top hit is the confident pick by retriever AGREEMENT.
 
@@ -616,6 +625,7 @@ def _agreement_dominant(hits: list[dict], *, vector_leg_keyless: bool = False) -
     (two hits cannot share rank 0 in one leg), so the rule reduces to "#1 in
     both"; the gap check constrains the vector pair only.
     """
+    hits = _code_ranking(hits)
     if len(hits) < 2:
         return False
     if vector_leg_keyless:
@@ -664,6 +674,7 @@ def dominance_reason(hits: list[dict], *, agreement_dominant: bool = False) -> s
     Coverage is deliberately not a gate: natural-language questions rarely put
     every content term in one page. No hits at all is not dominance.
     """
+    hits = _code_ranking(hits)
     if not hits:
         return None
     if len(hits) < 2:
@@ -713,7 +724,8 @@ def uncovered_terms(question: str, hits: list[dict]) -> list[str]:
     """
     if not hits:
         return []
-    served = hit_stems(hits)
+    # A kept document section would change what each word weighs, and so the label.
+    served = hit_stems(_code_ranking(hits) or hits)
     return _left_out(_question_words(question), served[0], served)
 
 

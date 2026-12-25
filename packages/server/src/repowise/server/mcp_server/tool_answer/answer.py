@@ -158,6 +158,7 @@ from repowise.server.mcp_server.tool_answer.confidence import (
     _is_value_question,
     _retrieval_quality,
     dominance_reason,
+    is_dominant,
     uncovered_terms,
 )
 from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
@@ -540,7 +541,7 @@ async def _run_retrieval_pipeline(
     with contextlib.suppress(Exception):
         hits = await cover_clauses(question, hits, ctx, scope=scope, exclude_spec=exclude_spec)
     hits, flow_paths = _keep_in_scope(hits, homonyms, flow_paths, scope)
-    hits = _spread_document_sections(hits)
+    hits = _clear_code_first(_spread_document_sections(hits))
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
     # are still the best answer to "where do I look next".
     resolved_pool = list(hits)
@@ -731,6 +732,20 @@ def _agreement(hits: list[dict]) -> bool:
     )
 
 
+def _clear_code_first(hits: list[dict]) -> list[dict]:
+    """Put a leading kept section second when the code ranking has a clear first.
+
+    The label then says that file is the answer, so the reply must lead with it.
+    """
+    if (
+        len(hits) > 1
+        and hits[0].get("_kept_section")
+        and is_dominant(hits, agreement_dominant=_agreement(hits))
+    ):
+        return [hits[1], hits[0], *hits[2:]]
+    return hits
+
+
 async def _pre_synthesis_reply(
     ask: _Ask, retrieved: _Retrieved, agreement_dominant: bool, graph_callers, neighbors
 ) -> dict | None:
@@ -844,13 +859,13 @@ def _fallback_targets(hits: list[dict]) -> list[str]:
     return list(dict.fromkeys(p for p in paths if p and _is_readable_path(p)))
 
 
-async def _attach_excerpts(hits: list[dict], ctx) -> None:
+async def _attach_excerpts(hits: list[dict], ctx, question: str) -> None:
     """Page content for the top hits, before anything branches on retrieval quality.
 
     Gating it on dominance starves the confident answers of prose; the cost is
     one indexed SELECT over at most five rows.
     """
-    missing = await _attach_page_excerpts(hits, ctx)
+    missing = await _attach_page_excerpts(hits, ctx, question)
     if missing:
         _log.warning(
             "get_answer: %d of %d top hits have no page content; those hits "
@@ -1301,7 +1316,7 @@ async def get_answer(
         return _finish(early)
 
     fallback_targets = _fallback_targets(hits)
-    await _attach_excerpts(hits, ctx)
+    await _attach_excerpts(hits, ctx, question)
     # The grade takes the dominance TIER so its note quotes only the measurement made.
     dominance = dominance_reason(hits, agreement_dominant=agreement_dominant)
     gated = await _gated_reply(

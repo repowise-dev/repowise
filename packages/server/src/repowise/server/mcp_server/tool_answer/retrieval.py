@@ -20,7 +20,11 @@ from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import Page
 from repowise.core.persistence.search import strip_leading_headings
 from repowise.server.mcp_server._helpers import _get_repo
-from repowise.server.mcp_server._page_paths import PAGELESS_FILE, hit_file_path
+from repowise.server.mcp_server._page_paths import (
+    DOCUMENT_SECTION,
+    PAGELESS_FILE,
+    hit_file_path,
+)
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server._retrieval_rank import rerank_pages_first
 from repowise.server.mcp_server.tool_answer.config import (
@@ -39,6 +43,8 @@ from repowise.server.mcp_server.tool_answer.config import (
     _UI_PATH_PREFIXES,
     _UI_QUESTION_TOKENS,
 )
+from repowise.server.mcp_server.tool_answer.evidence import _repo_root
+from repowise.server.mcp_server.tool_answer.passages import best_passage, quote_section
 
 _log = logging.getLogger("repowise.mcp.answer")
 
@@ -123,9 +129,11 @@ def serialize_candidate_file_facts(hits: list[dict]) -> dict[str, dict[str, Any]
     Built from what retrieval already resolved, no extra query: the first hit
     naming a file supplies the reason, and ``functions`` takes the
     question-matched hydrated symbols first, then the indexed ``_defines``.
+    A document's row also carries the ``passage`` quoted from its best section.
     Paths with nothing to say get no entry.
     """
     facts: dict[str, dict[str, Any]] = {}
+    passages = {h.get("target_path"): h["_passage"] for h in hits if h.get("_passage")}
     seen: set[str] = set()
     for h in hits:
         path = hit_file_path(h)
@@ -147,6 +155,8 @@ def serialize_candidate_file_facts(hits: list[dict]) -> dict[str, dict[str, Any]
                 {"name": name, "line": line}
                 for name, line in list(named.items())[:_SHORTLIST_FUNCTIONS]
             ]
+        if path in passages:
+            row["passage"] = passages[path]
         if row:
             facts[path] = row
         if len(seen) >= _CANDIDATE_FILES_POOL:
@@ -274,11 +284,12 @@ async def _intersection_boost(question: str, hits: list[dict], ctx: Any = None) 
     hits.sort(key=lambda h: h["score"], reverse=True)
 
 
-async def _attach_page_excerpts(hits: list[dict], ctx: Any = None) -> int:
+async def _attach_page_excerpts(hits: list[dict], ctx: Any = None, question: str = "") -> int:
     """Attach each top hit's real page content as ``excerpt``. Mutates `hits`.
 
     Without it a consumer sees only a one-line summary beside symbol names, and
-    reconstructs rationale from the names: a confident wrong answer.
+    reconstructs rationale from the names: a confident wrong answer. A document
+    section gets its passage about *question*, which a reply can quote too.
 
     Returns the number of top hits left without page content, so a hit
     reaching synthesis with no body is visible rather than silent.
@@ -303,7 +314,7 @@ async def _attach_page_excerpts(hits: list[dict], ctx: Any = None) -> int:
                     Page.repository_id == repository.id, Page.id.in_(page_ids)
                 )
             )
-            content_by_id = {row[0]: _page_excerpt(row[1], row[2]) for row in res.all()}
+            pages = {row[0]: (row[1], row[2]) for row in res.all()}
     except Exception:
         # Never fail the answer over an excerpt fetch, but never hide it either.
         _log.warning(
@@ -315,7 +326,15 @@ async def _attach_page_excerpts(hits: list[dict], ctx: Any = None) -> int:
         return len(top)
     missing = 0
     for h in top:
-        body = content_by_id.get(h.get("page_id"), "")
+        content, digest = pages.get(h.get("page_id"), (None, None))
+        if h.get("page_type") == DOCUMENT_SECTION and content:
+            # Its digest repeats the text, so the excerpt is text alone.
+            body = best_passage(content, question, _GATED_EXCERPT_CHARS)
+            # A reply has room for one passage: the best-ranked section's.
+            if not any(o.get("_passage") for o in top):
+                await asyncio.to_thread(quote_section, h, content, question, _repo_root(ctx))
+        else:
+            body = _page_excerpt(content, digest)
         if body:
             h["excerpt"] = body
         else:

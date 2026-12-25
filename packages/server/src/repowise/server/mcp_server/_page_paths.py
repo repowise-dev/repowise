@@ -23,6 +23,10 @@ PAGELESS_FILE = "file"
 # Rows that are one whole file, with or without a page behind them.
 FILE_ROW_TYPES = ("file_page", PAGELESS_FILE)
 
+# A heading section of a document in any format: Markdown, or text an extractor
+# read out of a PDF or Office file.
+DOCUMENT_SECTION = "document_section"
+
 
 def pageless_path(page_id: str) -> str:
     """The file a pageless row's id (``file:<path>``) names."""
@@ -68,7 +72,7 @@ FILE_BACKED_PAGE_TYPES: frozenset[str] = frozenset(
         "flow_page",
         "api_contract",
         "infra_page",
-        "document_section",
+        DOCUMENT_SECTION,
     }
 )
 
