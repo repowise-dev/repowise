@@ -628,12 +628,11 @@ def _traverse_repo(
     include_nested_repos: bool,
     timings: PhaseTimings | None,
 ) -> tuple[Any, list[Any], Any, list[str]]:
-    """Walk once, build file metadata in parallel, and derive repo structure.
+    """Walk once, build file metadata, and derive repo structure.
 
     Also returns every walked path, indexed or not, relative to the repo.
     """
     import os
-    from concurrent.futures import ThreadPoolExecutor
 
     from repowise.core.ingestion import FileTraverser
 
@@ -645,10 +644,7 @@ def _traverse_repo(
     )
     with timed(timings, "rebuild.traverse"):
         all_paths = list(traverser._walk())
-        workers = min(32, max(4, (os.cpu_count() or 4) * 2))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            maybe_infos = list(pool.map(traverser._build_file_info, all_paths))
-        file_infos = [file_info for file_info in maybe_infos if file_info is not None]
+        file_infos = [info for info in traverser.describe(all_paths) if info is not None]
         repo_structure = traverser.get_repo_structure(file_infos)
     # ``_walk`` joins every path onto the root, so slicing the root off is
     # ``relative_to`` without building a Path per walked file.
