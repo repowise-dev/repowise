@@ -603,6 +603,44 @@ def is_stale(currency: str | None) -> bool:
     return currency == "needs_review"
 
 
+async def changed_scope_files(
+    session: AsyncSession, repository_id: str, records: Iterable[DecisionRecord]
+) -> dict[str, list[str]]:
+    """The governed files each of *records* counts as changed, latest change first.
+
+    Read back from the stored score (:func:`compute_staleness`: the share of
+    the scope committed to after one moment), so the names always match it and
+    no git is read: that many files, those the index no longer tracks (last in
+    the list) and then the most recently committed. A record scored another way
+    (``conventions``) or at zero names none.
+    """
+    scored = {
+        r.id: (json.loads(r.affected_files_json or "[]"), r.staleness_score or 0.0)
+        for r in records
+        if r.source != "conventions" and (r.staleness_score or 0.0) > 0.0
+    }
+    scopes = await _rule_scopes(session, repository_id, {i: f for i, (f, _) in scored.items()})
+    paths = sorted({p for scope in scopes.values() for p in scope})
+    committed: dict[str, datetime | None] = {}
+    for start in range(0, len(paths), 500):  # under SQLite's bind ceiling
+        rows = await session.execute(
+            select(GitMetadata.file_path, GitMetadata.last_commit_at).where(
+                GitMetadata.repository_id == repository_id,
+                GitMetadata.file_path.in_(paths[start : start + 500]),
+            )
+        )
+        committed.update((path, at) for path, at in rows.all())
+    out: dict[str, list[str]] = {}
+    for rid, scope in scopes.items():
+        dated = sorted(
+            (p for p in scope if committed.get(p)), key=lambda p: committed[p], reverse=True
+        )
+        gone = [p for p in scope if p not in committed]
+        changed = round(scored[rid][1] * len(scope))
+        out[rid] = [*dated[: max(changed - len(gone), 0)], *gone[:changed]]
+    return out
+
+
 async def get_stale_decisions(
     session: AsyncSession,
     repository_id: str,

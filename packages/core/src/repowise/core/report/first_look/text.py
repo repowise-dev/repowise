@@ -20,7 +20,7 @@ import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from repowise.core.analysis.actions.rules._text import code, plural
+from repowise.core.analysis.actions.rules._text import code, few, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
 from repowise.core.analysis.health.fix_first.text import basename, imports_it
@@ -232,9 +232,11 @@ def _doc_refs(item: Item) -> str:
 
 
 def _stale_decision(item: Item) -> str:
-    name = item.title_facts.get("title")
+    f = item.title_facts
+    name, files = f.get("title"), list(f.get("files") or ())
     which = f'The decision "{name}"' if name else "An accepted decision"
-    return f"{which} governs files that changed since it was accepted. Check it still holds."
+    named = f": {few(files, total=f.get('files_total'))}" if files else ""
+    return f"{which} governs files that changed since it was accepted{named}. Check it still holds."
 
 
 def _cycle(item: Item) -> str:
@@ -438,9 +440,9 @@ def _decisions_intro(block: SectionBlock) -> str:
     n = len(block.items)
     accepted = int(block.facts.get("accepted") or 0)
     head = (
-        f"{_num(n)} of the {_num(accepted)} accepted decisions"
+        f"{_num(n)} of the {_num(accepted)} decisions in force"
         if accepted >= n
-        else plural(n, "accepted decision")
+        else f"{plural(n, 'decision')} in force"
     )
     text = f"{head} to review: the files they govern changed after they were accepted."
     cap = section_cap(block.key)

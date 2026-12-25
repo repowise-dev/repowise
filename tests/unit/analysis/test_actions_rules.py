@@ -688,6 +688,17 @@ def test_stale_decision_needs_accepted_decisions() -> None:
     assert _run(hygiene.stale_decision, _facts(stale_decisions=d)).status == "not_applicable"
     (a,) = _run(hygiene.stale_decision, _facts(stale_decisions=d, accepted_decisions=1)).actions
     assert a.tier == "plan"
+    assert a.impact.startswith("Agents and reviewers")  # no files looked up, none named
+
+
+def test_stale_decision_names_a_few_changed_files_and_counts_the_rest() -> None:
+    def impact(*paths: str) -> str:
+        d = (DecisionFacts("dec1", "Use SQLite", paths),)
+        (a,) = _run(hygiene.stale_decision, _facts(stale_decisions=d, accepted_decisions=1)).actions
+        return a.impact.split(". ")[0]
+
+    assert impact("a", "b") == "Changed: `a`, `b`"
+    assert impact("a", "b", "c", "d", "e") == "Changed: `a`, `b`, `c` and 2 more"
 
 
 # ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@ from sqlalchemy import delete
 
 from repowise.core.persistence.models import (
     DeadCodeFinding,
+    DecisionRecord,
     DocDriftFinding,
     GitCommitFile,
     GraphNode,
@@ -30,7 +31,7 @@ from repowise.core.report.first_look.model import dead_code_ref, item_id, scoped
 from repowise.core.report.first_look.prompts import render_item_prompt, render_report_prompt
 from repowise.core.report.first_look.staleness import staleness
 from repowise.core.report.first_look.store import load_report, store_report
-from repowise.core.report.first_look.text import section_text
+from repowise.core.report.first_look.text import item_text, section_text
 from tests.unit.persistence.helpers import insert_repo
 
 SECRET = "Sup3rS3cretValue99"
@@ -472,3 +473,32 @@ def test_the_loop_whose_link_imports_least_leads() -> None:
     ]
     # Every loop stays ahead of the vendored-folder item, whose weight is 0.
     assert _weight(*ranked[-1]) > 0
+
+
+async def test_decisions_name_their_changed_files_and_share_one_total(async_session) -> None:
+    from repowise.core.persistence.crud.analysis.actions import load_repo_facts
+    from repowise.core.persistence.crud.authority import count_decisions_by_lane
+    from tests.unit.persistence.helpers import accept
+
+    rid = await _seed(async_session)
+    files = [f"src/gone{i}.py" for i in range(5)]
+    for did, title, score in (("d1", "Use one queue", 1.0), ("d2", "Keep it small", 0.0)):
+        record = DecisionRecord(id=did, repository_id=rid, title=title, decision=title,
+                                rationale="It keeps one order.",
+                                status="active", staleness_score=score,
+                                affected_files_json=json.dumps(files))
+        async_session.add(record)
+        await async_session.flush()
+        await accept(async_session, did)
+        record.staleness_score = score
+    await async_session.commit()
+
+    lanes = await count_decisions_by_lane(async_session, rid)
+    report = await collect_first_look(async_session, rid, now=NOW)
+    section = report.section("decisions")
+    facts = await load_repo_facts(async_session, rid)
+    assert section.facts["accepted"] == facts.accepted_decisions == lanes["in_force"] == 2
+    (item,) = section.items
+    assert (item.title_facts["files"], item.title_facts["files_total"]) == (files[:3], 5)
+    assert "`src/gone0.py`, `src/gone1.py`, `src/gone2.py` and 2 more" in item_text(item)
+    assert facts.stale_decisions[0].changed_files == tuple(files)
