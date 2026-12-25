@@ -105,7 +105,8 @@ class Workload:
     command: str = ""
     #: A CronJob's schedule.
     schedule: str = ""
-    #: Runs once and ends (a Kubernetes Job, a Procfile's ``release``).
+    #: Runs once and ends (a Kubernetes Job, a Procfile's ``release``, a Compose service
+    #: another one waits for to finish).
     once: bool = False
     ports: tuple[int, ...] = ()
     host_ports: tuple[int, ...] = ()

@@ -253,7 +253,7 @@ class _Builder:
         self._deployment = deployment
         self._services = services
         self._shipped = libraries
-        self._programs = Counter((u.repo, u.service) for u in deployment.units)
+        self._programs = Counter((u.repo, u.service) for u in deployment.units if not u.once)
         self.nodes: dict[str, _Node] = {}
         self.edges: dict[tuple[str, str, str, str], _Edge] = {}
         self._units: dict[str, list[tuple[DeployedUnit, _Node]]] = defaultdict(list)
