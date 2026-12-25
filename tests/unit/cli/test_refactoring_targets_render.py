@@ -247,11 +247,9 @@ def test_an_advisory_finding_beside_a_real_one_keeps_the_real_lead(capsys):
 def test_a_cycle_inside_one_folder_is_marked_optional_in_the_detail(capsys):
     cycle = _break_cycle()
     cycle.plan["inside_folder"] = True
-    cycle.plan["equal_cuts"] = [{"from": "x.py", "to": "y.py"}]
     _render_refactoring_targets([], [], [cycle], fmt="md")
     text = capsys.readouterr().out
     assert "(inside one folder; optional)" in text
-    assert "or x.py -> y.py" in text
 
 
 def test_an_unattached_split_with_an_unnamed_group_says_it_needs_design(capsys):

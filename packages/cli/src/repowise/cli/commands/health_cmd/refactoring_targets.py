@@ -715,7 +715,6 @@ def _plan_detail_console(p: dict) -> list[str]:
         )
         for e in cuts:
             out.append(f"    [dim]-[/dim] invert {e['from']} -> {e['to']}")
-        out.extend(f"      [dim]{cut}[/dim]" for cut in _equal_cuts(pl))
     elif kind == "split_file":
         groups = pl.get("groups", [])
         br = p.get("blast_radius") or {}
@@ -788,7 +787,6 @@ def _plan_detail_md(p: dict) -> list[str]:
         )
         for e in cuts:
             out.append(f"      - invert {e['from']} -> {e['to']}")
-        out.extend(f"        {cut}" for cut in _equal_cuts(pl))
     elif kind == "split_file":
         groups = pl.get("groups", [])
         out.append(
@@ -807,11 +805,6 @@ def _plan_detail_md(p: dict) -> list[str]:
 def _inside_note(pl: dict) -> str:
     """Marks a cycle that stays inside one folder, so its cut reads as optional."""
     return " (inside one folder; optional)" if pl.get("inside_folder") else ""
-
-
-def _equal_cuts(pl: dict) -> list[str]:
-    """The other links that open the cycle as cheaply as the one named."""
-    return [f"or {e['from']} -> {e['to']}" for e in pl.get("equal_cuts") or ()]
 
 
 def _helper_site(pl: dict) -> str:
