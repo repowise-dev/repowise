@@ -1235,8 +1235,8 @@ async def test_a_name_no_file_holds_is_said_first(tmp_path, files, missing):
 
 
 def test_a_plural_or_another_spelling_is_not_missing(tmp_path):
-    _git_repo(tmp_path, {"a.py": "class RetryPolicy: ...\nsearch_index = user_id = 1\nclass RowIndex(LogService): ...\n"})
-    asked = ["RetryPolicies", "SearchIndexes", "user_ids", "userIDs", "retry_policy", "RowIndices", "LogServices", "HTTPRetry", "RowLedger2", "RowMatrices"]
+    _git_repo(tmp_path, {"a.py": "class RetryPolicy: ...\nsearch_index = user_id = 1\nclass RowIndex(LogService): MAX_RETRY = 1\n"})
+    asked = ["RetryPolicies", "SearchIndexes", "user_ids", "userIDs", "retry_policy", "RowIndices", "LogServices", "MAX_RETRIES", "ROW_INDICES", "HTTPRetry", "RowLedger2", "RowMatrices"]
     missing = symbols_mod.names_no_file_mentions(tmp_path, asked)
     assert missing == ("HTTPRetry", "RowLedger2", "RowMatrices")
 
@@ -1279,6 +1279,7 @@ async def test_get_answer_says_the_name_it_did_not_find(setup_mcp, tmp_path, mon
         ("Where is RetryQueue implemented?", "RetryQueue", True),
         ("Where is the definition of RetryQueue?", "RetryQueue", True),
         ("Which makefile target builds RetryQueue?", "RetryQueue", False),
+        ("How do I register RetryQueue as a handler?", "RetryQueue", False),
         ("Which namespace holds RetryQueue?", "RetryQueue", True),
         ("Does `foo` call RetryQueue in `bar`?", "RetryQueue", True),
         ("What is the restored state for <REDACTED_EMAIL>?", "REDACTED_EMAIL", False),
