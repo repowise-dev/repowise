@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.code_origin import UNMAINTAINED_ORIGINS
@@ -102,15 +103,17 @@ def _still_there(listed: EntryList, graph_builder: Any, parsed_files: Sequence[A
 
     graph = graph_builder.graph()
     origins = origins_of_build(graph_builder, parsed_files)
+    root = getattr(graph_builder, "_repo_path", None)
 
     def there(entry: Entry) -> bool:
         # A route or scheduled job is where its server or hosting file declares it,
         # wherever its function is. Seeded jobs without a line fall back to their file.
         declared = entry.source.rpartition(":")[0] if entry.kind in (ROUTE, JOB) else ""
         path = declared or entry.file
-        return (
-            path in graph and entry.file in graph and origins.get(path) not in UNMAINTAINED_ORIGINS
-        )
+        # Hosting files with no ingestion language, such as wrangler.jsonc, are never in the
+        # graph; they count when they are still on disk.
+        hosting = path in graph or (root is not None and (Path(root) / path).is_file())
+        return hosting and entry.file in graph and origins.get(path) not in UNMAINTAINED_ORIGINS
 
     kept = tuple(e for e in listed.entries if there(e))
     gone = Counter(e.kind for e in listed.entries)
