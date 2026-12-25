@@ -101,6 +101,17 @@ def test_a_rust_type_reference_keeps_the_path_before_its_name(
     assert [r.qualifier for r in refs] == [qualifier]
 
 
+def test_a_rust_path_through_a_declared_module_is_a_written_link(tmp_path: Path) -> None:
+    files = {
+        "Cargo.toml": "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        "src/lib.rs": "mod config;\nmod real;\npub fn f(c: config::Config) {}\n",
+        "src/config.rs": "pub use crate::real::Config;\n",
+        "src/real.rs": "pub struct Config;\n",
+    }
+    # Without it dead code would read `mod config;` as the only link.
+    assert "hint_source" not in _graph(tmp_path, files)["src/lib.rs"]["src/config.rs"]
+
+
 _CMAKE = "add_library(app src/a.cpp src/b.cpp)\n"
 
 
@@ -110,6 +121,18 @@ def test_a_cpp_type_the_file_declares_is_never_a_sibling_s(tmp_path: Path) -> No
     graph = _graph(tmp_path, {"CMakeLists.txt": _CMAKE, **files})
     assert not graph.has_edge("src/a.cpp", "src/b.cpp")
     assert graph.nodes["src/a.cpp"]["local_type_uses"] == {"KernelArgs"}
+
+
+def test_a_cpp_forward_declaration_is_not_the_file_s_own_type(tmp_path: Path) -> None:
+    files = {
+        "CMakeLists.txt": "add_library(app src/a.cpp src/b.cpp src/c.cpp)\n",
+        "src/a.cpp": "class Widget;\nvoid use(Widget* w) {}\n",
+        "src/b.cpp": "class Widget;\nvoid other(Widget* w) {}\n",
+        "src/c.cpp": "class Widget { public: int x; };\n",
+    }
+    graph = _graph(tmp_path, files)
+    # The sibling that defines it, not the one that only announces it too.
+    assert graph.has_edge("src/a.cpp", "src/c.cpp") and not graph.has_edge("src/a.cpp", "src/b.cpp")
 
 
 def test_a_cpp_type_is_never_a_sibling_function_of_that_name(tmp_path: Path) -> None:

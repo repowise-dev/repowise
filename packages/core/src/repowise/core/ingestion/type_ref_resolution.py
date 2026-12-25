@@ -148,8 +148,16 @@ _TYPE_DECLARATION_KINDS: frozenset[str] = frozenset(
 
 
 def _own_type_names(parsed: ParsedFile) -> set[str]:
-    """The type names *parsed* declares, nested ones included."""
-    return {s.name for s in parsed.symbols if s.name and s.kind in _TYPE_DECLARATION_KINDS}
+    """The type names *parsed* declares, nested ones included.
+
+    A C++ forward declaration (``class Widget;``) is left out: it names a type
+    another file defines.
+    """
+    return {
+        s.name
+        for s in parsed.symbols
+        if s.name and s.kind in _TYPE_DECLARATION_KINDS and not s.is_declaration
+    }
 
 
 def _mark_own_name_edges(parsed: ParsedFile, graph: nx.DiGraph) -> None:
@@ -289,9 +297,8 @@ def _resolve_rust_type_refs(
         )
         if target is None or (inferred and ref.qualifier is None and bare in own_types):
             continue
-        named = not inferred or (
-            bare in defined_names.get(target, _EMPTY_NAMES)
-            and _rust_names_repo_item(ref, bare, parsed, ctx)
+        named = not inferred or _rust_writes_link(
+            ref, bare, target, parsed, ctx, bare in defined_names.get(target, _EMPTY_NAMES)
         )
         _add_or_merge_type_use_edge(graph, src=from_path, dst=target,
                                     type_name=bare, origin=ref.origin,
@@ -301,14 +308,20 @@ def _resolve_rust_type_refs(
     return emitted
 
 
-def _rust_names_repo_item(
-    ref: TypeReference, bare: str, parsed: ParsedFile, ctx: ResolverContext
+def _rust_writes_link(
+    ref: TypeReference,
+    bare: str,
+    target: str,
+    parsed: ParsedFile,
+    ctx: ResolverContext,
+    defines: bool,
 ) -> bool:
-    """Whether the file says that *ref* names something in this repository.
+    """Whether the file itself says that *ref* leads to *target*.
 
     Read off the ``use`` that binds the first word of the reference, else off
-    the path written inline (``crate::a::B``). Either may stop at a module that
-    only re-exports the type.
+    the path written inline (``crate::a::B``). Either may stop at another module
+    of this repository that only re-exports the type, so that counts when
+    *target* *defines* it.
     """
     from .resolvers.rust import resolve_rust_import
 
@@ -317,8 +330,10 @@ def _rust_names_repo_item(
     bound = {imp.resolved_file for imp in parsed.imports if first in imp.imported_names}
     if not bound and ref.qualifier:
         bound = {resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)}
+    if target in bound:
+        return True
     bound -= {None, parsed.file_info.path}
-    return any(not target.startswith("external:") for target in bound if target)
+    return defines and any(not path.startswith("external:") for path in bound if path)
 
 
 def _rust_unique_owner_index(
@@ -636,7 +651,9 @@ def _first_defining(
 def _declares_type(graph: nx.DiGraph, path: str, name: str) -> bool:
     """Whether *path* declares a type called *name*, not a function or a value."""
     return any(
-        node.get("name") == name and node.get("kind") in _TYPE_DECLARATION_KINDS
+        node.get("name") == name
+        and node.get("kind") in _TYPE_DECLARATION_KINDS
+        and not node.get("is_declaration")
         for node in (graph.nodes[s] for s in graph.successors(path))
     )
 
