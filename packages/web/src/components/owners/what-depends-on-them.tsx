@@ -10,6 +10,7 @@ import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
 import { useKnowledgeMatrix } from "./use-knowledge-matrix";
 import { useOwnershipLabels } from "./ownership-labels";
 import { contributorsHref } from "./use-contributors-url";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * "What depends on them" on a person page: the single-person off-boarding.
@@ -52,7 +53,7 @@ export function WhatDependsOnThem({ repoId, ownerKey }: { repoId: string; ownerK
       secondaryAction={
         <Link
           href={contributorsHref(base, "offboarding", [ownerKey])}
-          className="text-xs text-[var(--color-accent-primary)] hover:underline"
+          className={`text-xs ${ACTION_LINK}`}
         >
           {t("openInOffboarding")}
         </Link>

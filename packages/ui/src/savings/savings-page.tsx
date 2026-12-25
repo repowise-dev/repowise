@@ -11,6 +11,7 @@ import { SavingsChecks, type SavingsChecksProps } from "./savings-checks";
 import { SavingsJobs } from "./savings-jobs";
 import { SavingsOverTime } from "./savings-over-time";
 import { hasSavings, type SavingsView } from "./types";
+import { ACTION_LINK, INLINE_LINK } from "../shared/link-styles";
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]";
 
@@ -112,7 +113,7 @@ function HowWeCount({
   LinkComponent?: React.ElementType | undefined;
 }) {
   const A = LinkComponent ?? "a";
-  const link = "text-[var(--color-accent-primary)] hover:underline";
+  const link = INLINE_LINK;
   return (
     <details className="group mt-14 border-t border-[var(--color-border-default)] pt-4">
       <summary className="flex cursor-pointer list-none justify-between text-[15px] font-semibold text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] [&::-webkit-details-marker]:hidden">
@@ -232,7 +233,7 @@ export function SavingsNudge({
       </div>
       <div className="col-span-2 flex flex-wrap items-center gap-3 lg:col-span-1 lg:justify-end">
         {action}
-        <A href={href} className="text-xs text-[var(--color-accent-primary)] hover:underline">
+        <A href={href} className={`text-xs ${ACTION_LINK}`}>
           {linkLabel}
         </A>
         <button

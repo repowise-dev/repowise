@@ -168,7 +168,7 @@ function MapHeader({ repoId, map, loading, failed, nav, sinceMode, showTestLinks
             type="checkbox"
             checked={showTestLinks}
             onChange={(event) => onShowTestLinks(event.target.checked)}
-            className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
+            className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-control-selected)]"
           />
           {t("showTestLinks")}
         </label>

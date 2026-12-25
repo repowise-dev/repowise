@@ -228,6 +228,25 @@ describe("FirstLookReport", () => {
     expect(within(docs).getByRole("columnheader", { name: "Broken" })).toBeInTheDocument();
   });
 
+  it("labels a row about a whole file, not with its rule", () => {
+    const file = (id: string, rule: string) =>
+      item(id, "health", { rule, locations: [{ path: "web/api.ts", line: null, symbol: null }], title_facts: { ccn: 40, nloc: 900 } });
+    const base = report();
+    renderReport({
+      report: {
+        ...base,
+        sections: base.sections.map((s) =>
+          s.key === "health" ? { ...s, items: [file("fl_hot", "fragile_file"), fns[0]!] } : s,
+        ),
+      },
+    });
+    const health = document.querySelector('[data-section="health"]') as HTMLElement;
+    expect(within(health).getAllByRole("row")).toHaveLength(3); // head + the file + the function
+    expect(within(health).getAllByText("Whole file")).toHaveLength(1);
+    expect(within(health).queryByText("fragile_file")).toBeNull();
+    expect(within(health).getByText("Board0")).toBeInTheDocument();
+  });
+
   it("copies the section's prompt from its header and an item's from its row", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
@@ -357,7 +376,7 @@ describe("Code health without recorded numbers", () => {
       <FirstLookReport report={partial} hrefFor={hrefFor} overviewHref="/r/overview" loadPrompt={vi.fn()} />,
     );
     let section = document.querySelector('[data-section="health"]') as HTMLElement;
-    expect(within(section).getAllByRole("columnheader").map((c) => c.textContent)).toEqual(["File", "Max CCN"]);
+    expect(within(section).getAllByRole("columnheader").map((c) => c.textContent)).toEqual(["Function or file", "Max CCN"]);
     unmount();
 
     const bare = report();

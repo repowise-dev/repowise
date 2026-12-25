@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { Network } from "lucide-react";
 import type { ModuleNode, ModuleEdge } from "@repowise-dev/types/graph";
+import { ACTION_LINK } from "../shared/link-styles";
 
 interface ModuleMinimapProps {
   nodes: ModuleNode[];
@@ -119,7 +120,7 @@ export function ModuleMinimap({ nodes, edges, repoId, linkPrefix }: ModuleMinima
           </span>
           <a
             href={`${prefix}/architecture?view=communities`}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            className={`text-[10px] font-normal ${ACTION_LINK}`}
           >
             Full graph
           </a>

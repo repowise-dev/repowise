@@ -156,7 +156,7 @@ export function HotFunctionsPanel({
                     <a
                       href={href}
                       onClick={(e) => e.stopPropagation()}
-                      className="text-xs font-mono text-[var(--color-accent-primary)] hover:underline"
+                      className="text-xs font-mono text-[var(--color-text-primary)] hover:underline"
                       title="Open symbol page"
                     >
                       {row.function_name}

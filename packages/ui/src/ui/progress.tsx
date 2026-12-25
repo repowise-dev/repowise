@@ -26,7 +26,7 @@ export function Progress({
     >
       <ProgressPrimitive.Indicator
         className={cn(
-          "h-full w-full flex-1 bg-[var(--color-accent-primary)] transition-all duration-300",
+          "h-full w-full flex-1 bg-[var(--color-progress-fill)] transition-all duration-300",
           indicatorClassName,
         )}
         style={{ transform: `translateX(${(boundedValue ?? 0) - 100}%)` }}

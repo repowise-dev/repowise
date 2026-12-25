@@ -6,7 +6,8 @@ baseline, by item id as :func:`.staleness.compare` does) and reads each item's
 status from the stores a mark writes to (:func:`.marks.item_statuses`). An
 item the index no longer lists stays in place while a person's answer holds it
 (done, acknowledged, a false positive, snoozed), and moves to the baseline's
-``resolved`` list once nothing does. An item the baseline never had is marked
+``resolved`` list once nothing does, unless its rule only lists the head of a
+ranking (``rank.RANKED_RULES``), which says nothing about a fix. An item the baseline never had is marked
 ``new``. Prose a model wrote for the baseline is kept for every item, section
 and summary whose facts have not changed since.
 """
@@ -22,7 +23,7 @@ from typing import Any
 from .llm import describes_section
 from .marks import ItemStatus, item_statuses
 from .model import FirstLookReport, Item, SectionBlock
-from .rank import order_items, section_key, top_items
+from .rank import RANKED_RULES, order_items, section_key, top_items
 from .staleness import compare
 from .text import WRITER, item_text, template_prose
 
@@ -291,7 +292,11 @@ async def build_living(
         changed=frozenset(found.changed),
         carried=frozenset(i.id for i in carried),
         baseline=baseline,
-        resolved=tuple(i for i in dropped if statuses[i.id].status == "resolved"),
+        resolved=tuple(
+            i
+            for i in dropped
+            if statuses[i.id].status == "resolved" and i.rule not in RANKED_RULES
+        ),
         wrote_baseline=wrote,
     )
 

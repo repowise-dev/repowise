@@ -85,7 +85,7 @@ function FileRef({
   return (
     <a
       href={href}
-      className={`${base} underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline`}
+      className={`${base} underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline`}
       title={title}
     >
       {inner}
@@ -241,8 +241,8 @@ function StagedExtract({
  * tree, the move as an arrow, clone occurrences as a list, the cycle as cut
  * edges. This is the "what exactly to do" — the heart of the surface.
  */
-/** One accent for every type. See the note in `plan-before.tsx`. */
-const ACCENT = "var(--color-accent-fill)";
+/** One neutral ink for every type: these arrows and dots are not data. */
+const ACCENT = "var(--color-text-secondary)";
 
 /** Extract Helper when one site already is a function: name it, and say what
  *  each other site does (call it, or delete a copy of it). */

@@ -20,7 +20,7 @@ import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from repowise.core.analysis.actions.rules._text import code, plural
+from repowise.core.analysis.actions.rules._text import code, few, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
 from repowise.core.analysis.health.fix_first.text import basename, imports_it
@@ -167,6 +167,12 @@ def _fix(item: Item) -> str:
     return " ".join(parts)
 
 
+def _code_action(item: Item) -> str:
+    """A Do next action in its own words: the step, then the counts behind it."""
+    f = item.title_facts
+    return f"{f.get('title')}. {f.get('impact') or ''}".strip()
+
+
 def _lowest(item: Item) -> str:
     f = item.title_facts
     lines = f" over {plural(int(f['nloc']), 'line')}" if f.get("nloc") else ""
@@ -232,9 +238,11 @@ def _doc_refs(item: Item) -> str:
 
 
 def _stale_decision(item: Item) -> str:
-    name = item.title_facts.get("title")
+    f = item.title_facts
+    name, files = f.get("title"), list(f.get("files") or ())
     which = f'The decision "{name}"' if name else "An accepted decision"
-    return f"{which} governs files that changed since it was accepted. Check it still holds."
+    named = f": {few(files, total=f.get('files_total'))}" if files else ""
+    return f"{which} governs files that changed since it was accepted{named}. Check it still holds."
 
 
 def _cycle(item: Item) -> str:
@@ -292,6 +300,10 @@ ITEM_WRITERS: dict[tuple[str, str | None], ItemWriter] = {
     ("security", PUBLIC_ENV_KIND): _public_env,
     ("performance", None): _perf,
     ("health", "lowest_health_file"): _lowest,
+    **{
+        ("health", rule): _code_action
+        for rule in ("fresh_regressions", "fragile_file", "fix_concentration")
+    },
     ("health", None): _fix,
     ("tests", "fragile_measured_coverage"): _fragile,
     ("dead_code", "safe_to_delete"): _safe_exports,
@@ -368,7 +380,9 @@ def _performance_intro(block: SectionBlock) -> str:
 def _health_intro(block: SectionBlock) -> str:
     accuracy = block.facts.get("defect_accuracy")
     lead = _defect_line(accuracy) + " " if accuracy else ""
-    return lead + "Start with the Fix-first items, then the lowest-scoring files."
+    landing = any(i.rule == "fragile_file" for i in block.items)
+    first = "the files bug fixes keep landing in, then " if landing else ""
+    return lead + f"Start with {first}the Fix-first items, then the lowest-scoring files."
 
 
 def _defect_line(stat: Mapping[str, Any]) -> str:
@@ -438,9 +452,9 @@ def _decisions_intro(block: SectionBlock) -> str:
     n = len(block.items)
     accepted = int(block.facts.get("accepted") or 0)
     head = (
-        f"{_num(n)} of the {_num(accepted)} accepted decisions"
+        f"{_num(n)} of the {_num(accepted)} decisions in force"
         if accepted >= n
-        else plural(n, "accepted decision")
+        else f"{plural(n, 'decision')} in force"
     )
     text = f"{head} to review: the files they govern changed after they were accepted."
     cap = section_cap(block.key)
@@ -522,6 +536,13 @@ _START_WHY: dict[str, str] = {
     "hygiene": "part of an import cycle",
 }
 
+#: The same for a rule whose reason is not its section's.
+_START_WHY_RULE: dict[str, str] = {
+    "fragile_file": "where bug fixes keep landing",
+    "fix_concentration": "in the folder bug fixes keep landing in",
+    "fresh_regressions": "which recent commits made worse",
+}
+
 
 def _is_provider_item(item: Item) -> bool:
     """Whether every rule of *item* is a provider's key format (rotate, not check)."""
@@ -532,7 +553,7 @@ def _start_with(item: Item) -> str:
     """The summary's last sentence: the first item to do, by name and why."""
     symbol = item.title_facts.get("symbol") if item.section == "health" else None
     name = code(str(symbol)) if symbol else _file_name(item)
-    why = _START_WHY.get(item.section)
+    why = _START_WHY_RULE.get(item.rule) or _START_WHY.get(item.section)
     if item.section == "security" and not _is_provider_item(item):
         why = "which holds a hard-coded credential to check"
     if name is None:

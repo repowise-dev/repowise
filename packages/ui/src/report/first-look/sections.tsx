@@ -266,7 +266,7 @@ function FunctionTable({
             const symbol = item.locations[0]?.symbol ?? (item.title_facts.symbol as string | undefined);
             return (
               <tr key={item.id} id={item.id} data-status={item.status} className="scroll-mt-20 [break-inside:avoid]">
-                <PathCell item={item} h={h} label={<code className="font-mono">{symbol ?? item.rule}</code>} />
+                <PathCell item={item} h={h} label={symbol ? <code className="font-mono">{symbol}</code> : t.wholeFile} />
                 {columns.map(([fact]) => (
                   <td key={fact} className={cn(TD, NUM)}>
                     {num(factNumber(item, fact))}

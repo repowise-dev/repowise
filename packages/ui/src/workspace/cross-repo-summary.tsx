@@ -27,7 +27,7 @@ export function CrossRepoSummary({ crossRepo, contracts }: CrossRepoSummaryProps
       <MetricCard
         label="Co-Change Pairs"
         value={crossRepo?.co_change_count ?? 0}
-        icon={<GitMerge className="h-4 w-4 text-[var(--color-accent-primary)]" />}
+        icon={<GitMerge className="h-4 w-4 text-[var(--color-text-secondary)]" />}
       />
       <MetricCard
         label="Package Deps"

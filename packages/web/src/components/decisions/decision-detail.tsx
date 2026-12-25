@@ -95,7 +95,7 @@ function LinkedIssues({ issues }: { issues: DecisionLinkedIssue[] }) {
                 href={issue.url}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono hover:text-[var(--color-accent-primary)] hover:underline"
+                className="font-mono hover:text-[var(--color-text-primary)] hover:underline"
               >
                 {issue.key}
               </a>
