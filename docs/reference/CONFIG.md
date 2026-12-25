@@ -1148,8 +1148,8 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 repowise init --provider anthropic --model claude-haiku-5-5
 ```
 
-Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-5`
-(best balance), `claude-opus-5-5` (highest quality, higher cost).
+Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-6`
+(best balance), `claude-opus-5-6` (highest quality, higher cost).
 
 ### OpenAI (GPT)
 
