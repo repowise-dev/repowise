@@ -255,7 +255,10 @@ def run_partial_analysis(
         # what init's analyzer had and this path did not.
         _decay = git_decay_map or {}
         _dead_code_git_meta = {
-            **{path: {**row, **_decay.get(path, {})} for path, row in (stored_git_meta or {}).items()},
+            **{
+                path: {**row, **_decay.get(path, {})}
+                for path, row in (stored_git_meta or {}).items()
+            },
             **git_meta_map,
         }
         # Files the walk dropped (size, no language spec, generated). This

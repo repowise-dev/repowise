@@ -150,7 +150,6 @@ class TestStoredGitMetadataReachesTheAnalyzer:
         assert not finding.safe_to_delete
         assert finding.confidence < 0.7
 
-
     def test_an_idle_files_window_is_this_runs(self):
         """Its stored count still holds commits that have left the 90 days."""
         stored = {"pkg/orphan.py": {"commit_count_90d": 12, "age_days": 100}}
