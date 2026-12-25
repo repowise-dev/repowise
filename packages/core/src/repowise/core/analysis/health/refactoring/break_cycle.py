@@ -23,7 +23,7 @@ so one cycle yields one suggestion, not one per file.
 
 from __future__ import annotations
 
-from .graph_signals import cycle_edges
+from ....ingestion.cycles import cycle_edges
 from .models import RefactoringContext, RefactoringSuggestion
 from .registry import RefactoringDetector, register
 

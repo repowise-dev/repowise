@@ -502,12 +502,11 @@ async def get_static_only_scc_ids(
     """The ids in *sccs* (as :func:`get_scc_members` reads them) whose cycle is
     static only (:func:`~repowise.core.ingestion.cohesion.is_static_only_cycle`).
 
-    Read off the stored edges between each cycle's own files, with the same
-    edge filter the cycle pass used, so the tier always matches the stored
-    cycles.
+    Read off the stored edges between each cycle's own files, by the rule the
+    cycle pass uses (:func:`~repowise.core.ingestion.cycles.closes_cycle`).
     """
     from repowise.core.ingestion.cohesion import is_static_only_cycle
-    from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES
+    from repowise.core.ingestion.cycles import closes_cycle
 
     scc_of = {node: scc_id for scc_id, members in sccs.items() for node in members}
     edges: dict[int, list[dict]] = {scc_id: [] for scc_id in sccs}
@@ -533,7 +532,7 @@ async def get_static_only_scc_ids(
             if (
                 row.source_node_id == row.target_node_id
                 or scc_of.get(row.target_node_id) != scc_id
-                or row.edge_type in NON_CODE_EDGE_TYPES
+                or not closes_cycle(row._mapping)
             ):
                 continue
             edges[scc_id].append(dict(row._mapping))
