@@ -406,6 +406,8 @@ export interface UnmatchedConsumer {
   sites?: number;
   /** Set only when the call surely has no route; absent, it is only unmatched. */
   missing_route?: MissingRoute | null;
+  /** The HTTP path in the letter case the code writes, when the id lost it. */
+  path?: string | null;
 }
 
 /** Consumers that matched no provider; calls to outside hosts are counted apart. */

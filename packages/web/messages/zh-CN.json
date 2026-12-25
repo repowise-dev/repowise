@@ -3091,12 +3091,12 @@
       "topicRead": "已读取的主题调用",
       "topicSub": "{unresolved} 个名称无法解析，{files} 个文件使用了无提取器读取的消息 SDK"
     },
-    "reasons": {
-      "no_provider": "未找到提供方",
-      "unlinked": "未建立链接",
-      "ambiguous_provider": "多个仓库提供",
-      "unknown": "未记录原因",
-      "everyMatched": "每个消费方都匹配到了提供方"
+    "unmatched": {
+      "http": "{count, plural, other {# 个 HTTP 调用}}",
+      "data": "{count, plural, other {# 个数据表读取}}",
+      "other": "{count, plural, other {# 个其他消费方}}",
+      "outsideHosts": "未计入：{count, plural, other {# 个对外部主机的调用}}",
+      "none": "每个消费方都匹配到了提供方"
     },
     "filters": {
       "allTypes": "全部",
@@ -3167,12 +3167,13 @@
         "manifest": "在清单中声明"
       },
       "reasonTitle": {
-        "no_provider": "未找到提供方",
+        "missing_route": "未找到路由",
+        "no_provider": "无法匹配",
         "unlinked": "未建立链接",
         "internal_only": "不是跨仓库链接",
         "external_host": "不在本工作区内",
         "ambiguous_provider": "多个仓库提供该路由",
-        "unknown": "未找到提供方"
+        "unknown": "无法匹配"
       },
       "prose": {
         "unlinkedProviderWithService": "本工作区内没有任何内容解析到该契约。它可能被工作区之外的代码调用，或者被提取无法跟踪的代码调用；而来自 {repo}/{service} 内部的调用按设计就被排除在外。这两种解读都不意味着它是死代码。",
@@ -3183,7 +3184,12 @@
         "unmatchedExternalHost": "该调用发往 {host}，而它不是本工作区中的服务。发往字面外部主机的调用按设计不参与匹配，因此没有可建立的链接。如果 {host} 是你自己的服务之一，请把它的仓库加入工作区。",
         "unmatchedExternalHostGeneric": "该调用发往第三方主机，而它不是本工作区中的服务。发往字面外部主机的调用按设计不参与匹配，因此没有可建立的链接。如果该主机是你自己的服务之一，请把它的仓库加入工作区。",
         "unmatchedInternalOnly": "与该调用匹配的声明都位于同一仓库、同一服务内，因此它从未跨越边界。服务内部的调用按设计不进入链接集合：一条链接意味着两个服务互相依赖。",
-        "unmatchedNoProvider": "本工作区内没有任何内容声明 {contract}。请检查路径是否有拼写错误、端点是否被重命名或删除、该服务是否在这些仓库之外，或者路由是否以提取无法识别的方式声明。",
+        "missingRouteAt": "在 `{repo}` 的提交 {commit} 中读取到的路由都不符合此调用。",
+        "missingRoute": "在 `{repo}` 中读取到的路由都不符合此调用。",
+        "missingRouteUnused": "{found}本工作区内没有任何地方使用 `{name}`，因此它很可能是遗留代码。",
+        "missingRouteUsed": "{found}`{name}` 在 `{file}`{more, plural, =0 {} other { 以及另外 # 个文件}} 中使用，因此用户可能会遇到失败。",
+        "missingRouteTestsOnly": "{found}只有测试使用 `{name}`。",
+        "unmatchedNoProvider": "在本工作区中没有读取到 {contract} 的声明。它可能属于这些仓库之外的服务，或者以 repowise 无法读取的方式编写。路径拼写错误或端点改名看起来也是一样，因此也请检查路径。",
         "unmatchedAmbiguousProvider": "有两个或更多仓库提供该路由，而该调用的主机和基础地址都没有指明它调用的是哪一个，因此不会与其中任何一个建立链接。如需确定目标，请为其主机或基础地址添加 contracts.service_bases 条目，或添加手动链接。",
         "unmatchedUnlinked": "另一个服务中存在具有该 id 的声明，但两者之间没有建立链接。这种情况很少见，它指向匹配器的缺口，而不是代码的问题。",
         "unmatchedDefault": "该调用没有匹配到任何声明，也没有记录原因。原因来自系统图，因此尚未构建系统图的工作区只能报告数量，而无法给出解释。"

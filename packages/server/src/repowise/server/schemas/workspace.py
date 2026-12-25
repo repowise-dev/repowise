@@ -192,6 +192,8 @@ class WorkspaceContractDetail(BaseModel):
     #: system graph's diagnostics.
     #: None for providers, for linked consumers, and when no graph is built.
     unmatched_reason: str | None = None
+    #: Set only when this call surely has no route.
+    missing_route: WorkspaceMissingRoute | None = None
 
 
 class WorkspaceCoChangeEvidence(BaseModel):
@@ -431,6 +433,9 @@ class WorkspaceUnmatchedConsumer(BaseModel):
     sites: int = 1
     #: Set only when the call surely has no route; absent, it is only unmatched.
     missing_route: WorkspaceMissingRoute | None = None
+    #: The HTTP path in the letter case the code writes, when the id lost it.
+    #: Read from the contract when the row is served, not stored with it.
+    path: str | None = None
 
 
 class WorkspaceUnmatchedCounts(BaseModel):

@@ -5,7 +5,8 @@
  * diagnostics the page already holds.
  *
  * Two lists with different weights. Client calls that resolve to no provider
- * are grouped by the reason the matcher recorded, actionable reasons first and
+ * are grouped by the reason the matcher recorded, with the calls that surely
+ * have no route in a group of their own on top, then actionable reasons, all
  * open; the reasons that need nothing (a third-party host, a call inside one
  * service) start closed. Providers nothing calls are summarised per repository
  * and type rather than listed, because most of them are ordinary exported code
@@ -28,7 +29,14 @@ import {
 } from "./contract-ai-prompt";
 import { ContractIdentity } from "./contract-identity";
 import { FilePath } from "../shared/file-path";
-import { sortUnmatchedReasons, unmatchedReasonCopy, type OrphanGroup } from "./contract-facts";
+import { withInlineCode } from "../shared/inline-code";
+import {
+  missingRouteProse,
+  sortUnmatchedReasons,
+  unmatchedGroup,
+  unmatchedReasonCopy,
+  type OrphanGroup,
+} from "./contract-facts";
 import type { ContractRef } from "./contract-drawer";
 
 /** Rows an open group shows before "Show all". */
@@ -69,9 +77,10 @@ export const ContractAttention = memo(function ContractAttention({
   const groups = useMemo(() => {
     const byReason = new Map<string, UnmatchedConsumer[]>();
     for (const u of unmatched) {
-      const bucket = byReason.get(u.reason);
+      const group = unmatchedGroup(u) ?? "";
+      const bucket = byReason.get(group);
       if (bucket) bucket.push(u);
-      else byReason.set(u.reason, [u]);
+      else byReason.set(group, [u]);
     }
     return sortUnmatchedReasons(
       [...byReason.entries()].map(([reason, rows]) => ({ reason, rows, count: rows.length })),
@@ -98,7 +107,7 @@ export const ContractAttention = memo(function ContractAttention({
                 ? "Only calls to outside hosts are unmatched"
                 : `${formatNumber(unmatchedTotal)} ${unmatchedTotal === 1 ? "consumer matches" : "consumers match"} no provider`
             }
-            body="Grouped by the reason the matcher recorded. Calls to outside hosts have their own group and are not in this count. Open a row for the call site and the next step."
+            body="Calls to outside hosts have their own group and are not in this count. Open a row for the call site and the next step."
           />
           <div className="flex flex-col">
             {groups.map((g) => (
@@ -110,7 +119,7 @@ export const ContractAttention = memo(function ContractAttention({
                 onPrompt={() =>
                   setPrompt({
                     title: "AI prompt for these calls",
-                    description: `${g.count} client ${g.count === 1 ? "call" : "calls"} recorded as ${unmatchedReasonCopy(g.reason).short}, with what to verify for each.`,
+                    description: `${g.count} client ${g.count === 1 ? "call" : "calls"}: ${unmatchedReasonCopy(g.reason).short}, with what to verify for each.`,
                     build: (flavor) =>
                       buildUnmatchedConsumersAiPrompt({ reason: g.reason, rows: g.rows, flavor }),
                   })
@@ -217,9 +226,14 @@ function UnmatchedGroup({
                 }
                 className="grid w-full grid-cols-1 gap-x-4 gap-y-0.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus-ring)] md:grid-cols-[minmax(0,5fr)_minmax(0,1fr)_minmax(0,5fr)]"
               >
-                <ContractIdentity contractId={u.contract_id} />
+                <ContractIdentity contractId={u.contract_id} path={u.path} />
                 <span className="text-xs text-[var(--color-text-secondary)]">{u.repo}</span>
                 <FilePath path={u.file_path} fold />
+                {u.missing_route ? (
+                  <span className="text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] md:col-span-3">
+                    {withInlineCode(missingRouteProse(u.missing_route))}
+                  </span>
+                ) : null}
               </button>
             </li>
           ))}

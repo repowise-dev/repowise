@@ -234,7 +234,7 @@ export interface WorkspaceRepoActions {
 
 export interface WorkspaceCrossRepoAction {
   /** `changed_contract`: a change that may not break its consumers. */
-  kind: "breaking_contract" | "changed_contract";
+  kind: "breaking_contract" | "changed_contract" | "missing_route";
   title: string;
   impact: string;
   count: number;

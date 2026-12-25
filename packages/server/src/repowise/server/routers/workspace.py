@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -566,7 +567,11 @@ async def get_diagnostics(
     from repowise.core.workspace.diagnostics import ExtractionDiagnostics
 
     # Through the model, so an older artifact is served in today's shape.
-    return WorkspaceExtractionDiagnostics(**ExtractionDiagnostics.from_dict(diagnostics).to_dict())
+    served = ExtractionDiagnostics.from_dict(diagnostics).to_dict()
+    paths = reads.unmatched_paths(enricher.contracts, served["unmatched_consumers"])
+    for u in served["unmatched_consumers"]:
+        u["path"] = paths.get((u["repo"], u["file_path"], u["contract_id"]))
+    return WorkspaceExtractionDiagnostics(**served)
 
 
 # ---------------------------------------------------------------------------
@@ -707,6 +712,76 @@ async def get_test_impact(
 #: Per repository, per horizon: enough to say what leads, not a second copy of
 #: each repository's own list.
 WORKSPACE_ACTIONS_PER_REPO = 2
+#: Calls with no route that the step names, per pair of repositories.
+MISSING_ROUTES_NAMED = 3
+
+
+def _missing_route_action(
+    diagnostics: dict | None, contracts: list[dict]
+) -> WorkspaceCrossRepoAction | None:
+    """The calls that surely have no route, as one step. A call that is only
+    unmatched asks for no work and is not here."""
+    rows = [u for u in (diagnostics or {}).get("unmatched_consumers", []) if u.get("missing_route")]
+    if not rows:
+        return None
+    n = len(rows)
+    return WorkspaceCrossRepoAction(
+        kind="missing_route",
+        title=f"Check {n} call{'' if n == 1 else 's'} with no route",
+        impact=" ".join([*_missing_routes_said(rows, contracts), *_missing_route_uses_said(rows)]),
+        count=n,
+        repos=sorted({repo for u in rows for repo in (u["repo"], u["missing_route"]["repo"])}),
+    )
+
+
+def _missing_routes_said(rows: list[dict], contracts: list[dict]) -> list[str]:
+    """What each repository calls, and the repository and commit that have no route for it."""
+    paths = reads.unmatched_paths(contracts, rows)
+    # A row is one file, so a call two files make counts twice and is named once.
+    asked: dict[tuple[str, str, str], Counter[str]] = {}
+    for u in rows:
+        missing = u["missing_route"]
+        key = (u["repo"], missing["repo"], (missing.get("commit") or "")[:7])
+        method, path = u["contract_id"].split("::", 2)[1:]
+        path = paths.get((u["repo"], u["file_path"], u["contract_id"]), path)
+        asked.setdefault(key, Counter())[f"`{method} {path}`"] += 1
+    said = []
+    for (caller, target, commit), calls in asked.items():
+        at = f", read at commit {commit}" if commit else ""
+        said.append(f"`{caller}` calls {_calls_listed(calls)}. No route in `{target}` fits{at}.")
+    return said
+
+
+def _calls_listed(calls: Counter[str]) -> str:
+    """The first few calls by name, and how many more there are."""
+    named = [
+        call if files == 1 else f"{call} in {files} files"
+        for call, files in list(calls.items())[:MISSING_ROUTES_NAMED]
+    ]
+    if (more := len(calls) - MISSING_ROUTES_NAMED) > 0:
+        named.append(f"{more} more")
+    return " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
+
+
+def _missing_route_uses_said(rows: list[dict]) -> list[str]:
+    """What is proven of the use of the functions that make the calls.
+
+    ``missingRouteProse`` in the UI package says it of one call: keep the two verdicts alike.
+    """
+    n = len(rows)
+    usage = Counter(u["missing_route"].get("usage") for u in rows)
+
+    def which(count: int) -> str:
+        return f"{count} of them" if count < n else "it" if n == 1 else "them"
+
+    said = []
+    if unused := usage["unused"]:
+        end = "it is probably a leftover" if unused == 1 else "they are probably leftovers"
+        said.append(f"Nothing in this workspace uses {which(unused)}, so {end}.")
+    if used := usage["used"]:
+        end = "it" if used == 1 else "they"
+        said.append(f"Code outside tests uses {which(used)}, so {end} may fail for users.")
+    return said
 
 
 def _lead_work(horizon: dict) -> list[dict]:
@@ -823,6 +898,10 @@ async def get_workspace_actions(
                 repos=impacted,
             )
         )
+    if enricher is not None:
+        missing = _missing_route_action(enricher.get_diagnostics(), enricher.contracts)
+        if missing is not None:
+            cross_repo.append(missing)
     return WorkspaceActionsResponse(repos=repos, cross_repo=cross_repo)
 
 
