@@ -388,7 +388,9 @@ def _type_names(before: Any | None, after: Any | None) -> set[str]:
 
 
 def _declared_names(before: Any | None, after: Any | None) -> set[str]:
-    """Names of the symbols an edit added, removed or re-filed (kind, owner, body).
+    """Names of the symbols an edit added, removed or re-filed: another kind or owner, or
+    whatever else the name tiers leave a symbol out for (a property's setter, an alias,
+    a value that holds no function).
 
     A language that cannot call the edited one meets its declaration only in the
     repo-wide name tiers, which count the symbols of a name before keeping one of
@@ -396,7 +398,20 @@ def _declared_names(before: Any | None, after: Any | None) -> set[str]:
     """
     def entries(parsed: Any | None) -> set[tuple]:
         symbols = parsed.symbols if parsed is not None else ()
-        return {(s.name, s.id, str(s.kind), s.parent_name, s.is_declaration) for s in symbols}
+        return {
+            (
+                s.name,
+                s.id,
+                str(s.kind),
+                s.parent_name,
+                s.is_declaration,
+                s.alias_of,
+                s.visibility,
+                tuple(s.decorators),
+                None if str(s.kind) in ("function", "method") else s.signature,
+            )
+            for s in symbols
+        }
 
     return {entry[0] for entry in entries(before) ^ entries(after)}
 

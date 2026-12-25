@@ -950,3 +950,24 @@ def test_a_patch_reads_the_import_targets_a_full_build_does(
     assert plan.eligible, plan.reason
     assert not wrong
     assert any("build" in target.lower() and source != target.partition("::")[0] for source, target in repo.full[1])
+
+
+def test_a_property_setter_is_no_function_of_its_name_in_another_language(tmp_path: Path) -> None:
+    """The name tiers leave a setter out, so making ``fmt`` one takes a ``fmt`` away."""
+    plain = (
+        "class C:\n    @property\n    def value(self):\n        return 1\n\n"
+        "    def fmt(self, v):\n        pass\n"
+    )
+    files = {
+        "sw/use.swift": "func go() { fmt() }\n",
+        "sw/def.swift": "func fmt() {}\n",
+        "api/p.py": plain,
+    }
+    tree, seed = _index(tmp_path, files)
+    _edit(api__p_DOT_py=plain.replace("    def fmt", "    @value.setter\n    def fmt"))(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert "sw/use.swift" in patched.patch_plan.scope
+    _assert_equals_full(tree, patched, tmp_path)
