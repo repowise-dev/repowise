@@ -122,7 +122,7 @@ async def test_an_unknown_name_gets_no_statement(session, populated_db) -> None:
         ("Which tests cover the store?", False),
         ("What does the test suite check about flush_rows?", False),
         ("Which test runner runs flush_rows?", False),
-        ("Which test runs does flush_rows record?", False),
+        ("Which test runs did flush_rows record?", False),
         ("Are there tests formatting the output of flush_rows?", False),
         ("Are there tests covering flush_rows?", True),
         ("Which test runs flush_rows?", True),
