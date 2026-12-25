@@ -2132,6 +2132,10 @@
     }
   },
   "architecture": {
+    "pathFinder": {
+      "nameMatch": "name match",
+      "nameMatchHint": "Matched by name, with no import or scope to confirm it."
+    },
     "dependencies": {
       "title": "External dependencies",
       "description": "Declared third-party packages, joined to persisted import-graph evidence. Select a package to inspect declaration counts, versions, and importing files.",
