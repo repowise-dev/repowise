@@ -31,11 +31,13 @@ from repowise.core.persistence.read_snapshots import (
     refresh_snapshot,
     snapshot_key,
 )
+from repowise.core.repo_config import get_repowise_dir
 from repowise.core.test_paths import is_test_support_module
 
 from .forward import CallGraphView, files_reached_by_tests
 from .hubs import call_hub_files
 from .maps import LEGACY_CONFTEST_HINT, NEVER_RUN_SUFFIXES, ImportGraph, Need, Walk
+from .mock_facts import MockFacts
 from .mocks import MASKABLE_SUFFIXES, replaced_files
 from .model import (
     DEFAULT_CALL_DEPTH,
@@ -321,12 +323,22 @@ async def _build_test_masks(
     ).scalar_one_or_none()
     tests = [t for t in await cached_test_files(session, repo_id) if t.endswith(MASKABLE_SUFFIXES)]
     texts = await asyncio.to_thread(_read_texts, root, tests) if root else None
-    if not texts:
-        return {}, texts is not None and not tests
+    if texts is None or (tests and not texts):
+        return {}, False
+    # No test at all goes on: the last one's reading leaves the store.
     files = await _file_paths(session, repo_id)
-    # Parsing every test file is seconds of CPU on a large repository: off the
-    # event loop, so a server keeps answering other requests meanwhile.
-    return await asyncio.to_thread(replaced_files, texts, files), True
+    # The first build parses every test file, seconds of CPU on a large repository:
+    # off the event loop, so a server keeps answering other requests meanwhile.
+    return await asyncio.to_thread(_masks_from_texts, get_repowise_dir(root), texts, files), True
+
+
+def _masks_from_texts(
+    cache_dir: Path, texts: dict[str, str], files: set[str]
+) -> dict[str, frozenset[str]]:
+    facts = MockFacts(cache_dir)
+    masks = replaced_files(texts, files, facts)
+    facts.save()
+    return masks
 
 
 def _read_texts(root: str, paths: list[str]) -> dict[str, str] | None:

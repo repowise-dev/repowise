@@ -16,60 +16,52 @@ Never masks:
 from __future__ import annotations
 
 from collections.abc import Collection
-from typing import Any
+from typing import Any, NamedTuple
+
+from .mock_facts import UnreadTestError
 
 _MOCK_ANNOTATIONS = frozenset({"Mock", "MockBean", "MockitoBean"})
 _SPY_ANNOTATIONS = frozenset({"Spy", "InjectMocks"})
 
 
-def replaced_java_classes(path: str, text: str | bytes) -> frozenset[str]:
-    """The simple or qualified class names the test at *path* replaces with a mock double."""
+class JavaMocks(NamedTuple):
+    """The classes one test replaces, and what its text says about where they live."""
+
+    classes: frozenset[str]
+    package: str
+    single_imports: dict[str, str]
+    wildcard_imports: list[str]
+
+
+def java_mocks(path: str, text: str | bytes) -> JavaMocks | None:
+    """The classes the test at *path* replaces with a double, by simple or qualified name."""
     if not path.endswith(".java"):
-        return frozenset()
+        return None
     data = text.encode("utf-8", "replace") if isinstance(text, str) else text
     if b"Mock" not in data and b"mock" not in data:
-        return frozenset()
-    root = _parse(data)
-    if root is None:
-        return frozenset()
-    mocks, never, has_call_real, _, _, _ = _extract(root, data)
-    if has_call_real:
-        return frozenset()
-    never_simple = {n.rsplit(".", 1)[-1] for n in never}
-    effective = {m for m in mocks if m not in never and m.rsplit(".", 1)[-1] not in never_simple}
-    return frozenset(effective)
-
-
-def replaced_java_files(
-    path: str, text: str | bytes, java_files: Collection[str]
-) -> frozenset[str]:
-    """Repository Java files the test at *path* replaces outright."""
-    if not path.endswith(".java") or not java_files:
-        return frozenset()
-    data = text.encode("utf-8", "replace") if isinstance(text, str) else text
-    if b"Mock" not in data and b"mock" not in data:
-        return frozenset()
-    root = _parse(data)
-    if root is None:
-        return frozenset()
+        return None
+    root = _parse(path, data)
     mocks, never, has_call_real, pkg, single_imports, wildcard_imports = _extract(root, data)
-    if has_call_real or not mocks:
-        return frozenset()
-
+    if has_call_real:
+        return None
     never_simple = {n.rsplit(".", 1)[-1] for n in never}
-    effective_mocks = {
+    classes = frozenset(
         m for m in mocks if m not in never and m.rsplit(".", 1)[-1] not in never_simple
+    )
+    return JavaMocks(classes, pkg, single_imports, wildcard_imports) if classes else None
+
+
+def resolve_java_mocks(mocks: JavaMocks | None, java_files: Collection[str]) -> set[str]:
+    """The repository Java files *mocks* replaces outright."""
+    if mocks is None:
+        return set()
+    found = {
+        _resolve_class(
+            name, mocks.package, mocks.single_imports, mocks.wildcard_imports, java_files
+        )
+        for name in mocks.classes
     }
-    if not effective_mocks:
-        return frozenset()
-
-    hits: set[str] = set()
-    for cand in effective_mocks:
-        matched = _resolve_class(cand, pkg, single_imports, wildcard_imports, java_files)
-        if matched is not None:
-            hits.add(matched)
-
-    return frozenset(hits)
+    return {path for path in found if path is not None}
 
 
 def _resolve_class(
@@ -229,15 +221,15 @@ def _extract_type_name(node: Any, data: bytes) -> str | None:
     return None
 
 
-def _parse(data: bytes) -> Any:
+def _parse(path: str, data: bytes) -> Any:
     from tree_sitter import Parser
 
     from repowise.core.ingestion.parser import _get_language
 
     language = _get_language("java")
     if language is None:
-        return None
+        raise UnreadTestError(path)
     try:
         return Parser(language).parse(data).root_node
-    except (ValueError, RecursionError, MemoryError):
-        return None
+    except (ValueError, RecursionError, MemoryError) as exc:
+        raise UnreadTestError(path) from exc
