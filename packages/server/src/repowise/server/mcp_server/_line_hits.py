@@ -280,10 +280,8 @@ def _is_utf8(data: bytes) -> bool:
     return True
 
 
-def _git_paths(
-    root: Path, args: list[str], timeout: float, ok: tuple[int, ...]
-) -> list[str] | None:
-    """The NUL-separated paths a git command prints outside pruned dirs, or ``None`` on failure."""
+def _git_output(root: Path, args: list[str], timeout: float, ok: tuple[int, ...]) -> str | None:
+    """What a git command prints, or ``None`` on failure."""
     from repowise.server.mcp_server import _state
 
     if not _state.git_available():
@@ -300,10 +298,21 @@ def _git_paths(
         return None
     if proc.returncode not in ok:
         return None
-    listed = proc.stdout.decode("utf-8", errors="replace").split("\0")
-    return [
-        p for p in dict.fromkeys(listed) if p and not PRUNED_DIRS.intersection(p.split("/")[:-1])
-    ]
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def _git_paths(
+    root: Path, args: list[str], timeout: float, ok: tuple[int, ...]
+) -> list[str] | None:
+    """The NUL-separated paths a git command prints outside pruned dirs, or ``None`` on failure."""
+    printed = _git_output(root, args, timeout, ok)
+    if printed is None:
+        return None
+    return [p for p in dict.fromkeys(printed.split("\0")) if p and not _pruned(p)]
+
+
+def _pruned(path: str) -> bool:
+    return not PRUNED_DIRS.isdisjoint(path.split("/")[:-1])
 
 
 def _listed_files(root: Path) -> list[str]:
@@ -372,6 +381,40 @@ def _git_files_holding(
         return None
     untracked = _untracked_holding(root, needle, word=word, globs=globs)
     return None if untracked is None else tracked + untracked
+
+
+def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]], bool] | None:
+    """The files writing each of *names* as a whole word, from one git grep for
+    them all, and whether that read every file of the repository (it does not
+    read a submodule or a nested repository). ``None`` when it did not finish.
+    """
+    args = ["-c", "grep.fullName=false", "grep", "-zowFa", "--no-color"]
+    args += [x for n in names for x in ("-e", n)]
+    printed = _git_output(root, args, _GIT_GREP_SECONDS, (0, 1))
+    untracked = _untracked_files(root)
+    if printed is None or untracked is None:
+        return None
+    # ``path NUL match`` per line, once for every match.
+    hits = {tuple(line.split("\0", 1)) for line in printed.split("\n") if "\0" in line}
+    # As git reads them: whole words, the longest of two that start together.
+    longest = b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
+    word = re.compile(rb"(?<![A-Za-z0-9_])(?:" + longest + rb")(?![A-Za-z0-9_])")
+    deadline = time.monotonic() + _GIT_GREP_SECONDS
+    for f in untracked:
+        holds = _holds(root / f, word) if time.monotonic() <= deadline else None
+        if holds is None:
+            return None
+        if holds:
+            hits |= {(f, m.decode()) for m in word.findall((root / f).read_bytes())}
+    held: dict[str, set[str]] = {n: set() for n in names}
+    # A match can spell a shorter name too: ``Client`` in ``Client.get``.
+    spelled = {m: [n for n in names if re.search(_word_bounded(n), m)] for _f, m in hits}
+    for f, m in hits:
+        if not _pruned(f):
+            for n in spelled[m]:
+                held[n].add(f)
+    nested = (root / ".gitmodules").exists() or any(f.endswith("/") for f in untracked)
+    return held, not nested
 
 
 def _untracked_holding(

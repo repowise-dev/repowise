@@ -17,17 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.code_origin import unscored_origin
-from repowise.server.mcp_server._helpers import read_repo_file_text
 from repowise.server.mcp_server._line_hits import (
+    MAX_SCAN_SECONDS,
     _definition_rows,
     _exact_symbols,
-    _files_holding,
-    _literal,
     _order_and_filter_files,
     _scan_rank,
     _stopped_on_budget,
-    _word_bounded,
-    line_read_memo,
+    files_holding_each,
     scan_flags,
     scan_literal,
 )
@@ -43,27 +40,59 @@ _MAX_FILES = 2
 #: Characters the two fields may add together, about 60 tokens.
 _MAX_CHARS = 240
 _COPIED = frozenset({"generated", "vendored"})
+#: Files whose head is read for a generated banner; a name in more is common.
+_MAX_HEADS = 12
+# A name, a dotted name or a hyphenated key, whose ends git and the scan bound alike.
+_NAME = re.compile(r"(?:[^\W\d]|\$)(?:[\w$.\-]*\w)?")
+
+#: What :func:`find_names` returns: the files of each name, and whether every file was read.
+_Holders = tuple[dict[str, set[str]], bool]
+
+
+async def find_names(repo: str | None, names: tuple[str, ...]) -> _Holders | None:
+    """The files of the called repository holding each of *names*, or None when
+    it cannot say. Started beside retrieval, which takes longer. Never raises."""
+    from repowise.server.mcp_server._helpers import serves_no_source
+
+    words = [n for n in names if _NAME.fullmatch(n)]
+    if not words or repo == "all" or serves_no_source():
+        return None
+    try:
+        root = await _live_root(repo)
+        return root and await asyncio.to_thread(files_holding_each, root, words)
+    except Exception:
+        _log.debug("get_answer: names not looked up", exc_info=True)
+        return None
+
+
+async def _live_root(repo: str | None) -> Path | None:
+    from repowise.core.persistence.database import get_session
+    from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
+    from repowise.server.mcp_server._meta import served_root
+
+    ctx = await _resolve_repo_context(repo)
+    async with get_session(ctx.session_factory) as session:
+        served = served_root(await _get_repo(session), ctx.path)
+    return Path(served) if served else None
 
 
 async def attach_named_lines(
-    payload: dict[str, Any],
-    repo: str | None,
-    scope: str | None,
-    names: tuple[str, ...],
-    listed: list[str],
+    payload: dict[str, Any], repo: str | None, scope: str | None, lookup: asyncio.Task
 ) -> None:
     """Add ``identifiers_elsewhere`` (a line for a name only unlisted files hold)
-    and ``identifiers_not_found`` (names no file holds) to *payload*, whose
-    files are *listed*.
+    and ``identifiers_not_found`` (names no file holds) to *payload*, from
+    *lookup* (:func:`find_names`).
 
     Nothing is added for a name a listed file holds, one written in too many
-    files to point at, or one the lookup could not settle. Never raises.
+    files to point at, or a lookup still running past the scan limit. Never raises.
     """
-    words = [n for n in names if (lit := _literal(n)) and lit[1]]
-    if not words or repo == "all" or payload.get("error"):
+    if payload.get("error"):
+        return
+    await asyncio.wait({lookup}, timeout=MAX_SCAN_SECONDS)
+    if not lookup.done() or not (found := lookup.result()):
         return
     try:
-        elsewhere, missing = await _look_up(payload, repo, scope, words, listed)
+        elsewhere, missing = await _unlisted(payload, repo, scope, *found)
     except Exception:
         _log.debug("get_answer: named lines skipped", exc_info=True)
         return
@@ -87,129 +116,92 @@ async def attach_named_lines(
         payload["identifiers_not_found"] = absent
 
 
-async def _look_up(
+async def _unlisted(
     payload: dict[str, Any],
     repo: str | None,
     scope: str | None,
-    names: list[str],
-    listed: list[str],
+    held: dict[str, set[str]],
+    read_all: bool,
 ) -> tuple[dict[str, tuple[str, int]], list[str]]:
     """``({name: (path, line)}, names no file holds)``, both in the caller's order."""
     from repowise.core.evidence.ingest import load_origins
     from repowise.core.persistence.database import get_session
     from repowise.server.mcp_server._graph_files import graph_file_tests
-    from repowise.server.mcp_server._helpers import (
-        _get_repo,
-        _resolve_repo_context,
-        serves_no_source,
-    )
-    from repowise.server.mcp_server._meta import served_root
+    from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
     from repowise.server.mcp_server.tool_answer.scope import resolve_scope
 
-    if serves_no_source():
+    reply = json.dumps(payload, ensure_ascii=False)
+    held = {n: files for n, files in held.items() if not any(_names_file(reply, f) for f in files)}
+    root = await _live_root(repo) if held else None
+    if root is None:
         return {}, []
     ctx = await _resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
-        repository = await _get_repo(session)
-        served = served_root(repository, ctx.path)
-        if not served:
-            return {}, []
-        root = Path(served)
-        # Reading the few listed files settles most names without a grep.
-        names = await asyncio.to_thread(_not_in, root, listed, names)
-        if not names:
-            return {}, []
-        held = await _holders(root, names)
-        defs = {n: await _exact_symbols(session, repository.id, n, [n]) for n in held}
-        for name, nodes in defs.items():
-            # ``Owner.member`` is written apart where it is defined.
-            held[name] = sorted({*held[name], *(n.file_path for n in nodes)})
-        reply = json.dumps(payload, ensure_ascii=False)
-        open_names = {
+        repo_id = (await _get_repo(session)).id
+        defs = {n: await _exact_symbols(session, repo_id, n, [n]) for n in held}
+        # ``Owner.member`` is written apart where it is defined.
+        held = {n: files | {d.file_path for d in defs[n]} for n, files in held.items()}
+        held = {
             n: files for n, files in held.items() if not any(_names_file(reply, f) for f in files)
         }
-        if not open_names:
-            return {}, []
-        flags = await graph_file_tests(session, repository.id)
-        paths = {f for files in open_names.values() for f in files}
-        origins = await load_origins(session, repository.id, paths, test_flags=flags)
-        scoped = await resolve_scope(session, repository.id, scope, root)
+        flags = await graph_file_tests(session, repo_id)
+        paths = {f for files in held.values() for f in files}
+        origins = await load_origins(session, repo_id, paths, test_flags=flags)
+        scoped = await resolve_scope(session, repo_id, scope, root)
     missing = [
-        n for n, files in open_names.items() if not files and _is_missing(n, reply, flags, root)
+        n for n, files in held.items() if read_all and not files and _is_missing(n, reply, flags)
     ]
     if scoped.missing and scoped.scope is None:
         return {}, missing
 
     def place(name: str) -> tuple[str, int] | None:
-        files = [f for f in open_names[name] if in_scope(f, scoped.scope)]
-        best = _worth_naming(root, name, files, origins, flags)
+        files = [f for f in held[name] if in_scope(f, scoped.scope)]
+        best = _worth_naming(root, name, files, origins)
         return _line_of(root, name, best, defs[name]) if best else None
 
     with scan_flags(flags):
         # A name whose files cannot be read costs its own line only.
         places = await asyncio.gather(
-            *(asyncio.to_thread(place, n) for n in open_names), return_exceptions=True
+            *(asyncio.to_thread(place, n) for n in held), return_exceptions=True
         )
-    found = zip(open_names, places, strict=True)
+    found = zip(held, places, strict=True)
     return {n: at for n, at in found if isinstance(at, tuple)}, missing
-
-
-def _not_in(root: Path, files: list[str], names: list[str]) -> list[str]:
-    """Those of *names* that none of *files* holds as a whole word."""
-    texts = [t for f in files if (t := read_repo_file_text(root, f, allow_extracted=False))]
-    words = {n: re.compile(_word_bounded(n)) for n in names}
-    return [n for n, word in words.items() if not any(word.search(t) for t in texts)]
-
-
-async def _holders(root: Path, names: list[str]) -> dict[str, list[str]]:
-    """The files holding each name as a whole word, over the whole repository;
-    a name git could not settle in time is left out."""
-    with line_read_memo():
-        found = await asyncio.gather(
-            *(asyncio.to_thread(_files_holding, root, n, word=True) for n in names),
-            return_exceptions=True,
-        )
-    return {n: files for n, files in zip(names, found, strict=True) if isinstance(files, list)}
 
 
 def _names_file(reply: str, path: str) -> bool:
     """Whether the serialized *reply* names *path*, not a longer path ending in it."""
-    return re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])", reply) is not None
+    # After a line break the dump holds a letter: ``\\n``.
+    head = r"(?:(?<![\w./-])|(?<=\\[nrt]))"
+    return re.search(rf"{head}{re.escape(path)}(?![\w/-])", reply) is not None
 
 
-def _is_missing(name: str, reply: str, indexed: Mapping[str, bool], root: Path) -> bool:
+def _is_missing(name: str, reply: str, indexed: Mapping[str, bool]) -> bool:
     """Whether the reply should say that no file holds *name*.
 
-    Not for a plain word, a dotted name (its parts may stand apart), a name the
-    reply already speaks of or a path spells, or a repository whose submodules
-    the lookup does not read.
+    Not for a plain word, a dotted name (its parts may stand apart), or a name
+    the reply already speaks of or a path spells.
     """
     return (
         "." not in name
         and _unmistakably_code(name)
         and name not in reply
-        and not (root / ".gitmodules").exists()
         and not any(name in path for path in indexed)
     )
 
 
-def _worth_naming(
-    root: Path, name: str, files: list[str], origins: Mapping[str, str], indexed: Mapping[str, bool]
-) -> list[str]:
+def _worth_naming(root: Path, name: str, files: list[str], origins: Mapping[str, str]) -> list[str]:
     """The best kind of *files*, production before tests (a test's own name the
     other way round), without copied code; none when too many write the name."""
-    own = [
-        f
-        for f in _order_and_filter_files(root, files)[0]
-        if origins.get(f) not in _COPIED
-        # The index stores no origin for a file it skipped: its banner tells.
-        and (f in indexed or unscored_origin(f, root) not in _COPIED)
-    ]
+    own = [f for f in _order_and_filter_files(root, files)[0] if origins.get(f) not in _COPIED]
     if not own:
         return []
     ranks = {f: _scan_rank(f) for f in own}
     tests = _TEST_NAME_RE.search(name) and [f for f in own if ranks[f] == 1]
     best = tests or [f for f in own if ranks[f] == ranks[own[0]]]
+    if len(best) > _MAX_HEADS:
+        return []
+    # Not every file has a stored origin: a generated one's banner tells.
+    best = [f for f in best if unscored_origin(f, root) not in _COPIED]
     return best if len(best) <= _SPECIFIC_TOKEN_MAX_FILES else []
 
 

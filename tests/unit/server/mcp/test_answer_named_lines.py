@@ -6,13 +6,14 @@ name the lookup could not settle over the whole repository adds nothing.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from repowise.server.mcp_server import _line_hits, _state
+from repowise.server.mcp_server import _graph_files, _helpers, _line_hits, _state
 from repowise.server.mcp_server.tool_answer import named_lines
 from repowise.server.mcp_server.tool_answer.projection import projected_answer
 
@@ -109,27 +110,46 @@ async def test_two_files_at_most_and_a_bounded_size(repo):
 async def test_a_lookup_that_did_not_finish_says_nothing(repo, monkeypatch):
     names, plain = ["foldActs", "unfoldActs"], await _ask(None)
 
-    with monkeypatch.context() as m:
+    def broken(*_a, **_k):
+        raise OSError("unreadable")
+
+    async def slow(*_a, **_k):
+        await asyncio.sleep(60)
+
+    for where, what, value in [
         # git missing, or its grep past the time limit.
-        m.setattr(_line_hits, "_git_paths", lambda *_a, **_k: None)
+        (_line_hits, "_git_output", lambda *_a, **_k: None),
+        (named_lines, "files_holding_each", broken),
+        (_graph_files, "graph_file_tests", broken),
+        (_helpers, "serves_no_source", lambda: True),
+    ]:
+        with monkeypatch.context() as m:
+            m.setattr(where, what, value)
+            assert await _ask(names) == plain, what
+    with monkeypatch.context() as m:
+        m.setattr(named_lines, "MAX_SCAN_SECONDS", 0.01)
+        m.setattr("repowise.server.mcp_server.tool_answer.projection.find_names", slow)
         assert await _ask(names) == plain
-    with monkeypatch.context() as m:
-        m.setattr(_line_hits, "MAX_SCAN_SECONDS", -1)
-        assert await _ask(["foldActs"]) == plain
-    with monkeypatch.context() as m:
-        real = named_lines._files_holding
 
-        def broken(root, name, **kw):
-            if name == "unfoldActs":
-                raise OSError("unreadable")
-            return real(root, name, **kw)
 
-        m.setattr(named_lines, "_files_holding", broken)
-        out = await _ask(names)
-        assert set(_NEW) & set(out) == {"identifiers_elsewhere"}
-    with monkeypatch.context() as m:
-        m.setattr("repowise.server.mcp_server._helpers.serves_no_source", lambda: True)
-        assert await _ask(names) == plain
+async def test_a_file_that_cannot_be_read_costs_its_own_line_only(repo, monkeypatch):
+    _git(repo, {"web/other.js": "function otherActs() {}\n"})
+    real = named_lines._line_of
+
+    def line_of(root, name, files, defs):
+        if name == "otherActs":
+            raise OSError("unreadable")
+        return real(root, name, files, defs)
+
+    monkeypatch.setattr(named_lines, "_line_of", line_of)
+    out = await _ask(["otherActs", "foldActs", "unfoldActs"])
+    assert out["identifiers_elsewhere"] == {"foldActs": "web/client.js:3"}
+    assert out["identifiers_not_found"] == ["unfoldActs"]
+
+
+async def test_a_line_scan_out_of_time_places_nothing(repo, monkeypatch):
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1)
+    assert await _ask(["foldActs"]) == await _ask(None)
 
 
 async def test_a_directory_without_git_says_nothing(setup_mcp, tmp_path):
@@ -137,9 +157,45 @@ async def test_a_directory_without_git_says_nothing(setup_mcp, tmp_path):
     assert await _ask(["foldActs", "unfoldActs"]) == await _ask(None)
 
 
-async def test_submodules_keep_a_name_from_being_called_missing(repo):
-    (repo / ".gitmodules").write_text('[submodule "x"]\n', encoding="utf-8")
-    assert "identifiers_not_found" not in await _ask(["unfoldActs"])
+@pytest.mark.parametrize("nested", [False, True], ids=["submodule", "nested repository"])
+async def test_a_part_git_does_not_read_keeps_a_name_from_being_called_missing(repo, nested):
+    if nested:
+        _git(repo / "inner", {"acts.js": "function unfoldActs() {}\n"})
+    else:
+        (repo / ".gitmodules").write_text('[submodule "x"]\n', encoding="utf-8")
+    assert await _ask(["unfoldActs"]) == await _ask(None)
+
+
+async def test_a_name_with_a_sign_or_a_space_is_not_looked_up(repo):
+    assert await _ask(["max_lines=", "fold acts", "--fold_acts"]) == await _ask(None)
+
+
+async def test_a_file_the_answer_names_after_a_line_break_is_listed(repo):
+    raw = {**_WRITTEN, "answer": "Two files:\nweb/client.js folds."}
+    assert await _ask(["foldActs"], raw) == await _ask(None, raw)
+
+
+async def test_each_name_of_a_dotted_one_is_found(repo):
+    (repo / "extra.js").write_text("Acts.unfold_all()\n", encoding="utf-8")  # untracked
+    out = await _ask(["Acts.unfold_all", "unfold_all"])
+    assert out["identifiers_elsewhere"] == {
+        "Acts.unfold_all": "extra.js:1",
+        "unfold_all": "extra.js:1",
+    }
+
+
+async def test_a_kept_reply_shows_the_lines_of_the_names_of_its_own_call(repo, monkeypatch):
+    from repowise.server.mcp_server import get_answer
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+
+    monkeypatch.setattr(answer_mod, "_resolve_provider_for_answer", lambda _p: None)
+    question = "how is auth checked"
+    asked = [["foldActs"], ["unfoldActs"], None, ["foldActs"]]
+    first, second, plain, again = [await get_answer(question, identifiers=n) for n in asked]
+    assert first["identifiers_elsewhere"] == again["identifiers_elsewhere"]
+    assert second["identifiers_not_found"] == ["unfoldActs"]
+    assert "identifiers_elsewhere" not in second
+    assert not set(_NEW) & set(plain)
 
 
 async def test_a_name_outside_the_scope_is_neither_placed_nor_missing(repo):
