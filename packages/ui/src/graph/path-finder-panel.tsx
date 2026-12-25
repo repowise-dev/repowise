@@ -19,6 +19,10 @@ export interface PathFinderCopy {
   topHeading: string;
   submit: string;
   noPath: string;
+  /** Heading over a found path: how many steps it has. */
+  hops: (count: number) => string;
+  clear: string;
+  close: string;
   /** Beside a step whose link is only a guess, and what that means. */
   nameMatch: string;
   nameMatchHint: string;
@@ -31,6 +35,9 @@ const DEFAULT_COPY: PathFinderCopy = {
   topHeading: "Top files by importance",
   submit: "Find Path",
   noPath: "No path found between these nodes.",
+  hops: (count) => `${count} ${count === 1 ? "hop" : "hops"}`,
+  clear: "Clear results",
+  close: "Close",
   nameMatch: "name match",
   nameMatchHint: "Matched by name, with no import or scope to confirm it.",
 };
@@ -77,36 +84,42 @@ function NodeAutocomplete({
   describeOption,
   onSubmit,
 }: NodeAutocompleteProps) {
-  const [results, setResults] = useState<NodeSearchResult[]>([]);
+  // null until a search has answered; the top files show meanwhile.
+  const [results, setResults] = useState<NodeSearchResult[] | null>(null);
   const [topNodes, setTopNodes] = useState<NodeSearchResult[]>([]);
+  // Set by the reader only (focus, typing), so results that arrive later never open the list.
   const [showDropdown, setShowDropdown] = useState(false);
   const debounced = useDebounce(value, 250);
   const topLoaded = useRef(false);
+  // Hosts pass a new function on every render: only new text starts a search.
+  const search = useRef(searchNodes);
+  useEffect(() => {
+    search.current = searchNodes;
+  }, [searchNodes]);
 
   // Load top nodes by pagerank once for the dropdown
   useEffect(() => {
     if (topLoaded.current) return;
     topLoaded.current = true;
-    searchNodes("", 20)
+    search
+      .current("", 20)
       .then(setTopNodes)
       .catch(() => {});
-  }, [searchNodes]);
+  }, []);
 
   // Search as user types
   useEffect(() => {
-    if (!debounced.trim() || debounced.length < 2) {
-      setResults([]);
+    if (debounced.trim().length < 2) {
+      setResults(null);
       return;
     }
-    searchNodes(debounced, 12)
-      .then((r) => {
-        setResults(r);
-        setShowDropdown(r.length > 0);
-      })
+    search
+      .current(debounced, 12)
+      .then(setResults)
       .catch(() => setResults([]));
-  }, [debounced, searchNodes]);
+  }, [debounced]);
 
-  const displayResults = results.length > 0 ? results : topNodes;
+  const displayResults = results ?? topNodes;
 
   const handleSelect = useCallback(
     (nodeId: string) => {
@@ -122,7 +135,10 @@ function NodeAutocomplete({
       <input
         type="text"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setShowDropdown(true);
+        }}
         onFocus={() => setShowDropdown(true)}
         onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
         onKeyDown={(e) => {
@@ -137,7 +153,7 @@ function NodeAutocomplete({
       <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3 h-3 text-[var(--color-text-tertiary)]" />
       {showDropdown && displayResults.length > 0 && (
         <div className="absolute top-full left-0 mt-1 w-full max-h-52 overflow-auto z-[var(--z-dropdown)] rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] shadow-xl shadow-black/30 py-1">
-          {results.length === 0 && topNodes.length > 0 && (
+          {displayResults === topNodes && (
             <div className="px-3 py-1 text-[10px] text-[var(--color-text-tertiary)] uppercase tracking-wider">
               {topHeading}
             </div>
@@ -242,8 +258,8 @@ export function PathFinderPanel({
               variant="ghost"
               onClick={handleClear}
               className="h-5 w-5 p-0"
-              aria-label="Clear results"
-              title="Clear results"
+              aria-label={copy.clear}
+              title={copy.clear}
             >
               <X className="h-3 w-3" />
             </Button>
@@ -253,8 +269,8 @@ export function PathFinderPanel({
             variant="ghost"
             onClick={onClose}
             className="h-5 w-5 p-0 text-[var(--color-text-tertiary)]"
-            aria-label="Close"
-            title="Close"
+            aria-label={copy.close}
+            title={copy.close}
           >
             <X className="h-3 w-3" />
           </Button>
@@ -302,7 +318,7 @@ export function PathFinderPanel({
       {result && result.path && result.path.length > 0 && (
         <div className="rounded-lg bg-[var(--color-bg-inset)] border border-[var(--color-border-default)] p-2 space-y-1">
           <p className="text-[10px] font-medium text-[var(--color-accent-graph)] uppercase tracking-wider">
-            {result.distance} {result.distance === 1 ? "hop" : "hops"}
+            {copy.hops(result.distance)}
           </p>
           <div className="space-y-0.5 max-h-28 overflow-auto">
             {result.path.map((nodeName, i) => {

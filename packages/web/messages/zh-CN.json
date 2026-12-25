@@ -1946,6 +1946,15 @@
   },
   "architecture": {
     "pathFinder": {
+      "title": "查找路径",
+      "fromPlaceholder": "起始文件…",
+      "toPlaceholder": "目标文件…",
+      "topHeading": "最重要的文件",
+      "submit": "查找路径",
+      "noPath": "这两个节点之间没有找到路径。",
+      "hops": "{count} 跳",
+      "clear": "清除结果",
+      "close": "关闭",
       "nameMatch": "仅按名称匹配",
       "nameMatchHint": "只按名称匹配，没有导入或作用域可以佐证。"
     },

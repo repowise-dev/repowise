@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { PathFinderPanel } from "../../src/graph/path-finder-panel.js";
 
 describe("PathFinderPanel", () => {
@@ -51,5 +51,58 @@ describe("PathFinderPanel", () => {
     const row = (await screen.findByText(path[2]!)).parentElement;
     expect(screen.getAllByText("name match")).toHaveLength(1);
     expect(row?.textContent).toContain("name match");
+  });
+
+  it("opens the suggestions only while the reader is in the field, and searches once per text", async () => {
+    vi.useFakeTimers();
+    try {
+      const search = vi.fn((q: string) =>
+        Promise.resolve(q === "none" ? [] : [{ node_id: q ? "src/found.ts" : "src/top.ts", language: "typescript", symbol_count: 1 }]),
+      );
+      // A new function on every render, as the hosts pass it.
+      const panel = () => (
+        <PathFinderPanel
+          searchNodes={(q) => search(q)}
+          findPath={vi.fn().mockResolvedValue({ path: ["src/a.ts", "src/b.ts"], distance: 1, explanation: "" })}
+          onPathFound={vi.fn()}
+          onClear={vi.fn()}
+          onClose={vi.fn()}
+          initialTo="src/b.ts"
+        />
+      );
+      const settle = () => act(() => vi.advanceTimersByTimeAsync(400));
+      const option = () => screen.queryByRole("button", { name: /found\.ts/ });
+      const { rerender } = render(panel());
+      await settle();
+      expect(option()).toBeNull();
+
+      const from = screen.getByPlaceholderText("From file...");
+      fireEvent.focus(from);
+      expect(screen.getByText("Top files by importance")).toBeTruthy();
+      fireEvent.change(from, { target: { value: "src/a.ts" } });
+      await settle();
+      expect(option()).not.toBeNull();
+
+      // Nothing matches: no list, and not the top files either.
+      fireEvent.change(from, { target: { value: "none" } });
+      await settle();
+      expect(option()).toBeNull();
+      expect(screen.queryByText("Top files by importance")).toBeNull();
+
+      // Enter before the search for the new text has answered.
+      fireEvent.change(from, { target: { value: "src/aa.ts" } });
+      fireEvent.keyDown(from, { key: "Enter" });
+      await settle();
+      expect(screen.getByText("1 hop")).toBeTruthy();
+      expect(option()).toBeNull();
+
+      const searches = search.mock.calls.length;
+      rerender(panel());
+      await settle();
+      expect(option()).toBeNull();
+      expect(search.mock.calls.length).toBe(searches);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
