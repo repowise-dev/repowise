@@ -760,15 +760,25 @@ async def me(): ...
     def test_rust_poem_openapi_reads_no_route(self, tmp_path: Path, source: str) -> None:
         assert self._poem_routes(tmp_path, source) == []
 
-    def test_rust_poem_openapi_counts_the_routes_of_a_prefix_it_cannot_read(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("block", "path"),
+        [
+            pytest.param("(prefix_path = BASE)", '"/x"', id="prefix"),
+            pytest.param("", "X_PATH", id="path-not-a-literal"),
+            pytest.param("", r'"/x/:id<\\d+>"', id="path-with-an-escape"),
+        ],
+    )
+    def test_rust_poem_openapi_counts_the_routes_it_cannot_place(
+        self, tmp_path: Path, block: str, path: str
     ) -> None:
-        self._write_file(tmp_path, "src/main.rs", """
-            #[OpenApi(prefix_path = BASE)]
-            impl Api {
-                #[oai(path = "/x", method = "get")]
-                async fn x(&self) {}
-            }
+        self._write_file(tmp_path, "src/main.rs", f"""
+            #[OpenApi{block}]
+            impl Api {{
+                #[oai(path = {path}, method = "get")]
+                async fn x(&self) {{}}
+                #[oai(method = "get")]
+                async fn y(&self) {{}}
+            }}
         """)
         stats: dict[str, int] = {}
         assert HttpExtractor().extract(tmp_path, "rust-svc", stats=stats) == []

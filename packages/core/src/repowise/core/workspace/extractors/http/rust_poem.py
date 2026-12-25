@@ -31,17 +31,18 @@ _VERBS = frozenset({"get", "post", "put", "delete", "head", "options", "patch", 
 def poem_routes(content: str) -> Iterator[RouteMatch]:
     """Each route of the ``#[OpenApi]`` blocks in *content*, once per ``method``.
 
-    The path is None in a block whose ``prefix_path`` is not a literal.
+    The path is None when it, or the ``prefix_path`` of its block, cannot be read.
     """
     code = rust_code(content)
     for start, end, prefix in _blocks(content, code):
         for route in _ROUTE_RE.finditer(code, start, end):
             method = attributed(content, route.start("open"), FUNCTION_RE)
             args = attribute_args(content, route.start("paren"))
-            path = literal(dict(args).get("path"))
-            if method is None or path is None:
+            written = dict(args)
+            if method is None or "path" not in written:
                 continue
-            served = None if prefix is None else compose_prefix(prefix, path)
+            path = literal(written["path"])
+            served = None if prefix is None or path is None else compose_prefix(prefix, path)
             for verb in _verbs(args):
                 yield RouteMatch(
                     verb=verb.upper(),
