@@ -950,6 +950,29 @@ async def test_stored_test_masks_spare_a_new_process_the_test_file_reads(
     assert reads == [1]
 
 
+async def test_the_last_test_file_leaves_the_kept_readings(tmp_path, async_session, monkeypatch):
+    import repowise.core.analysis.test_reach.db as tr
+    from repowise.core.analysis.test_reach.mock_facts import MockFacts
+
+    test = tmp_path / "tests" / "test_a.py"
+    test.parent.mkdir()
+    test.write_text('from unittest.mock import patch\npatch("app.a")\n')
+    (tmp_path / ".repowise").mkdir()
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    tests = ["tests/test_a.py"]
+
+    async def test_files(*_args) -> list[str]:
+        return tests
+
+    monkeypatch.setattr(tr, "cached_test_files", test_files)
+    await tr._build_test_masks(async_session, repo.id)
+    assert MockFacts(tmp_path / ".repowise")._stored
+
+    tests.clear()
+    assert await tr._build_test_masks(async_session, repo.id) == ({}, True)
+    assert not MockFacts(tmp_path / ".repowise")._stored
+
+
 async def test_masks_a_reader_builds_are_stored_for_the_next_process(tmp_path):
     """A store whose copy predates this version (or has none) pays the build once."""
     import json
