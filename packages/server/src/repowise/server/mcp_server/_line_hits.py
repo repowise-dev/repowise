@@ -392,20 +392,11 @@ def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]
     args += [x for n in names for x in ("-e", n)]
     printed = _git_output(root, args, _GIT_GREP_SECONDS, (0, 1))
     untracked = _untracked_files(root)
-    if printed is None or untracked is None:
+    added = None if untracked is None else _matches_in(root, untracked, names)
+    if printed is None or added is None:
         return None
     # ``path NUL match`` per line, once for every match.
-    hits = {tuple(line.split("\0", 1)) for line in printed.split("\n") if "\0" in line}
-    # As git reads them: whole words, the longest of two that start together.
-    longest = b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
-    word = re.compile(rb"(?<![A-Za-z0-9_])(?:" + longest + rb")(?![A-Za-z0-9_])")
-    deadline = time.monotonic() + _GIT_GREP_SECONDS
-    for f in untracked:
-        holds = _holds(root / f, word) if time.monotonic() <= deadline else None
-        if holds is None:
-            return None
-        if holds:
-            hits |= {(f, m.decode()) for m in word.findall((root / f).read_bytes())}
+    hits = {tuple(line.split("\0", 1)) for line in printed.split("\n") if "\0" in line} | added
     held: dict[str, set[str]] = {n: set() for n in names}
     # A match can spell a shorter name too: ``Client`` in ``Client.get``.
     spelled = {
@@ -419,6 +410,23 @@ def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]
     # Another encoding spells a non-ASCII name in other bytes.
     absent = {n for n in names if n not in written and n.isascii()}
     return held, absent if absent and _reads_every_file(root, untracked) else set()
+
+
+def _matches_in(root: Path, files: list[str], names: list[str]) -> set[tuple[str, str]] | None:
+    """``(file, match)`` for each of *names* in *files*, as git grep would print
+    them: whole words, the longest of two that start together. ``None`` when one
+    could not be read in time."""
+    longest = b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
+    word = re.compile(rb"(?<![A-Za-z0-9_])(?:" + longest + rb")(?![A-Za-z0-9_])")
+    deadline = time.monotonic() + _GIT_GREP_SECONDS
+    hits: set[tuple[str, str]] = set()
+    for f in files:
+        holds = _holds(root / f, word) if time.monotonic() <= deadline else None
+        if holds is None:
+            return None
+        if holds:
+            hits |= {(f, m.decode()) for m in word.findall((root / f).read_bytes())}
+    return hits
 
 
 def _reads_every_file(root: Path, untracked: list[str]) -> bool:
