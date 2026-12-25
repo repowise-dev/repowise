@@ -152,7 +152,7 @@ describe("PathFinderPanel", () => {
     const rows = await screen.findAllByRole("listitem");
     // Full path for a screen reader; the folder that differs is in the part that never clips.
     expect(rows[1]!.querySelector(".sr-only")!.textContent).toBe(path[1]);
-    expect(rows.map((row) => row.querySelector(".shrink-\\[0\\.01\\]")!.textContent)).toEqual(["users/api", "orders/api"]);
+    expect(rows.map((row) => row.querySelector("bdi")!.textContent)).toEqual(["/users/api", "/orders/api"]);
     expect(rows[1]!.textContent).toContain("index.ts total");
   });
 

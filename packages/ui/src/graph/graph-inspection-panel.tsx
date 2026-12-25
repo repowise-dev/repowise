@@ -19,6 +19,7 @@ import {
   Activity,
   GitCommitHorizontal,
 } from "lucide-react";
+import { SlashBreaks } from "../shared/file-path";
 import { ScrollArea } from "../ui/scroll-area";
 import { languageColor } from "../lib/confidence";
 import { formatNumber } from "../lib/format";
@@ -195,11 +196,11 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
       <div className="flex items-start gap-2 px-4 py-3 border-b border-[var(--color-border-default)]">
         {headerIcon}
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-[var(--color-text-primary)] truncate">
+          <p className="text-sm font-semibold text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
             {nodeId.split("/").pop()}
           </p>
-          <p className="text-caption text-[var(--color-text-tertiary)] truncate mt-0.5" title={data.fullPath}>
-            {data.fullPath}
+          <p className="text-caption text-[var(--color-text-tertiary)] mt-0.5 [overflow-wrap:break-word]">
+            <SlashBreaks text={data.fullPath} />
           </p>
         </div>
         <button
@@ -320,7 +321,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {onViewDocs && (
           <button
             onClick={onViewDocs}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <BookOpen className="w-3 h-3" /> View Docs
           </button>
@@ -328,7 +329,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {!isMod && onViewSymbols && (
           <button
             onClick={onViewSymbols}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <Code2 className="w-3 h-3" /> Symbols
           </button>
@@ -336,7 +337,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {!isMod && healthHref && (
           <a
             href={healthHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <Activity className="w-3 h-3" /> Health
           </a>
@@ -344,7 +345,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {!isMod && historyHref && (
           <a
             href={historyHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <GitCommitHorizontal className="w-3 h-3" /> History
           </a>
@@ -352,7 +353,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {!isMod && decisionsHref && data.hasDecision && (
           <a
             href={decisionsHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <Lightbulb className="w-3 h-3" /> Decisions
           </a>
@@ -360,7 +361,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {!isMod && deadCodeHref && data.isDead && (
           <a
             href={deadCodeHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <Skull className="w-3 h-3" /> Dead code
           </a>
@@ -368,7 +369,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {onFindPath && (
           <button
             onClick={onFindPath}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <Route className="w-3 h-3" /> Find Path
           </button>
@@ -376,7 +377,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         {!isMod && onShowEgoGraph && (
           <button
             onClick={onShowEgoGraph}
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-bg-inset)] hover:bg-[var(--color-bg-surface)] border border-[var(--color-border-default)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
           >
             <Network className="w-3 h-3" /> Ego Graph
           </button>
@@ -475,7 +476,7 @@ function FileMetadata({
             <BookOpen className="w-2.5 h-2.5" /> Documented
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-bg-inset)] text-[var(--color-text-tertiary)] px-1.5 py-0.5 text-caption font-medium">
+          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-bg-elevated)] text-[var(--color-text-tertiary)] px-1.5 py-0.5 text-caption font-medium">
             <BookOpen className="w-2.5 h-2.5" /> No docs
           </span>
         )}

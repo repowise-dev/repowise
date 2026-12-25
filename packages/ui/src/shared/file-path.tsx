@@ -71,6 +71,16 @@ export function SlashBreaks({ text }: { text: string }) {
   );
 }
 
+/** A symbol name that wraps after `::` or `.` before it breaks inside a word. */
+function SymbolBreaks({ text }: { text: string }) {
+  return (text.match(/.+?(?:::|\.|$)/g) ?? []).map((part, i) => (
+    <React.Fragment key={i}>
+      {i > 0 ? <wbr /> : null}
+      {part}
+    </React.Fragment>
+  ));
+}
+
 const DIM = "text-[var(--color-text-tertiary)]";
 const ACCENT = "text-[var(--color-accent-primary)]";
 // Elements that take focus for the path. Not any `[tabindex]`: a dialog's
@@ -91,8 +101,8 @@ function LineSuffix({ line }: { line: number | string | null | undefined }) {
 }
 
 /** A directory that clips in the middle: the head gives way, the last folder stays. */
-function DirClip({ dir, trailingSlash = false, keep = 1 }: { dir: string; trailingSlash?: boolean; keep?: number }) {
-  const { head, tail } = splitDirTail(dir, keep);
+function DirClip({ dir, trailingSlash = false }: { dir: string; trailingSlash?: boolean }) {
+  const { head, tail } = splitDirTail(dir);
   const end = trailingSlash ? "/" : "";
   return (
     <>
@@ -100,6 +110,26 @@ function DirClip({ dir, trailingSlash = false, keep = 1 }: { dir: string; traili
       <span className={cn("min-w-0 shrink-[0.01] truncate", DIM)}>
         {tail}
         {end}
+      </span>
+    </>
+  );
+}
+
+/**
+ * A directory that never loses its end: the last `keep` folders hold their
+ * width, and clip at the start only when they alone are wider than the row.
+ */
+function DirStart({ dir, keep }: { dir: string; keep: number }) {
+  const { head, tail } = splitDirTail(dir, keep);
+  return (
+    <>
+      {head ? <span className={cn("min-w-0 truncate", DIM)}>{head}</span> : null}
+      {/* `rtl` puts the ellipsis at the start; `bdi` keeps the text itself in order. */}
+      <span className={cn("max-w-full shrink-0 truncate [direction:rtl]", DIM)}>
+        <bdi>
+          {head ? "/" : ""}
+          {tail}
+        </bdi>
       </span>
     </>
   );
@@ -164,12 +194,12 @@ function StackedPieces({ dir, name, chip, line, nameClass, symbol, keep }: Piece
       <span className={cn("[overflow-wrap:anywhere]", nameClass)}>
         {name}
         <LineSuffix line={line} />
-        {symbol ? <span className="text-[var(--color-text-secondary)]"> {symbol}</span> : null}
+        {symbol ? <span className="text-[var(--color-text-secondary)]"> <SymbolBreaks text={symbol} /></span> : null}
       </span>
       {dir || chip ? (
         <span className="flex min-w-0 items-baseline whitespace-nowrap text-[11px]">
           {chip ? <span className="mr-1 flex shrink-0">{chip}</span> : null}
-          {dir ? <DirClip dir={dir} keep={keep} /> : null}
+          {dir ? <DirStart dir={dir} keep={keep} /> : null}
         </span>
       ) : null}
     </span>

@@ -329,7 +329,7 @@ function DrawerBody({
           hint={
             plan.validation
               ? plan.validation.total > 0
-                ? `${formatNumber(plan.validation.total)} tests`
+                ? `${formatNumber(plan.validation.total)} ${plan.validation.total === 1 ? "test" : "tests"}`
                 : "none guarding"
               : undefined
           }
