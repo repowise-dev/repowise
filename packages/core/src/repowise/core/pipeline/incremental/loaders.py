@@ -204,7 +204,11 @@ async def load_stored_file_signals(
     try:
         from sqlalchemy import select
 
-        from repowise.core.analysis.health.neighbours import DRY_VIOLATION, StoredFile
+        from repowise.core.analysis.health.neighbours import (
+            CLONE_MARKERS,
+            DRY_VIOLATION,
+            StoredFile,
+        )
         from repowise.core.analysis.health.rows import detail_map
         from repowise.core.persistence import create_engine, create_session_factory, get_session
         from repowise.core.persistence.crud import get_repository_by_path
@@ -217,17 +221,31 @@ async def load_stored_file_signals(
                 repo = await get_repository_by_path(session, str(repo_path))
                 if repo is None:
                     return None
-                dry = await session.execute(
+                rows = await session.execute(
                     select(
-                        HealthFinding.file_path, HealthFinding.details_json, HealthFinding.status
+                        HealthFinding.file_path,
+                        HealthFinding.biomarker_type,
+                        HealthFinding.details_json,
+                        HealthFinding.line_start,
+                        HealthFinding.line_end,
+                        HealthFinding.status,
                     ).where(
                         HealthFinding.repository_id == repo.id,
-                        HealthFinding.biomarker_type == DRY_VIOLATION.name,
+                        HealthFinding.biomarker_type.in_(CLONE_MARKERS),
                         # Marked as fixed: finding it again reopens it.
                         HealthFinding.status != "resolved",
                     )
                 )
-                found = {row.file_path: (detail_map(row), row.status != "open") for row in dry}
+                dry: dict[str, tuple[dict[str, Any], bool]] = {}
+                partners: dict[str, set[str]] = {}
+                # The open row last: it is the one that says what stands now.
+                for row in sorted(rows, key=lambda row: row.status == "open"):
+                    details = detail_map(row)
+                    if row.biomarker_type != DRY_VIOLATION.name:
+                        partners.setdefault(row.file_path, set()).add(details.get("partner_file"))
+                        continue
+                    lines = {"line_start": row.line_start, "line_end": row.line_end}
+                    dry[row.file_path] = ({**details, **lines}, row.status != "open")
                 files = await session.execute(
                     select(
                         HealthFileMetric.file_path,
@@ -236,7 +254,12 @@ async def load_stored_file_signals(
                     ).where(HealthFileMetric.repository_id == repo.id)
                 )
                 return {
-                    path: StoredFile(bool(tested), pct, *found.get(path, ()))
+                    path: StoredFile(
+                        bool(tested),
+                        pct,
+                        *dry.get(path, (None, False)),
+                        frozenset(partners.get(path, ())),
+                    )
                     for path, tested, pct in files
                 }
         finally:

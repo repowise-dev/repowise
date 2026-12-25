@@ -169,7 +169,6 @@ async def _persist_neighbours(
     The rest of each file stays as stored, and its score follows from both.
     """
     from repowise.core.analysis.health.history_refresh import as_biomarker_result, replace_markers
-    from repowise.core.analysis.health.neighbours import CLONE_MARKERS
     from repowise.core.persistence.crud import (
         get_health_findings,
         get_health_metrics,
@@ -194,10 +193,7 @@ async def _persist_neighbours(
         held = findings.get(n.file_path, [])
         fresh = [as_biomarker_result(f) for f in n.findings]
         moved = replace_markers(row, held, n.markers, fresh, n.language)
-        metric = _refreshed_metric(moved, row, commit) | {"has_test_file": n.has_test_file}
-        if n.markers >= CLONE_MARKERS:
-            metric["duplication_pct"] = n.duplication_pct
-        metrics.append(metric)
+        metrics.append(_refreshed_metric(moved, row, commit) | n.columns)
         # A rewrite gives a finding a new id, so only where one moved.
         was = [as_biomarker_result(f) for f in held if f.biomarker_type in n.markers]
         if sorted(map(repr, was)) != sorted(map(repr, fresh)):
