@@ -254,6 +254,44 @@ def test_trying_a_file_again_keeps_the_other_unread_files_on_the_list() -> None:
     assert used == ["app/good.py"]
 
 
+def _read_led_to_a_failure(unread: UnreadFiles, files: list[str], bad: set[str]) -> list[str]:
+    """Each file leads to ``shared.py``, whose own turn goes well. While a file of *bad* is
+    read, the shared file fails for every one."""
+    with unread.reading("shared.py"):
+        pass
+    left = [path for path in files if path not in unread]
+    for turn in left:
+        with unread.reading(turn):
+            if bad.intersection(left):
+                path = "shared.py"
+                raise MemoryError(path)
+    return left
+
+
+def test_a_good_file_among_many_left_out_on_suspicion_comes_back() -> None:
+    files = [f"app/f{i:02}.py" for i in range(20)]
+    unread = UnreadFiles({*files, "shared.py"})
+    found = unread.read(lambda: _read_led_to_a_failure(unread, files, {"app/f03.py"}))
+    assert list(unread) == ["app/f03.py"]
+    assert found == [path for path in files if path != "app/f03.py"]
+
+
+def test_a_closing_read_that_fails_is_a_failure() -> None:
+    unread = UnreadFiles({"app/a.py"})
+    reads = 0
+
+    def read() -> str:
+        nonlocal reads
+        reads += 1
+        if reads != 2:  # only the read after the first failure goes well
+            path = "app/a.py"
+            raise MemoryError(path)
+        return "rows"
+
+    with pytest.raises(MemoryError):
+        unread.read(read)
+
+
 def test_a_call_an_unread_file_may_hold_is_not_ruled_out(monkeypatch: pytest.MonkeyPatch) -> None:
     """With every call read, the helper's table is known; a file not read may name another."""
     helper = "def wipe(client, table):\n    return client.table(table).delete().execute()\n"

@@ -87,16 +87,30 @@ class UnreadFiles:
         return turn if turn is not None and (own or at in self.failed) else at
 
     def _with_doubted_back(self, read: Callable[[], T], found: T, doubted: set[str]) -> T:
-        """*found*, read again with each of *doubted* that turns out not to fail."""
-        for path in sorted(doubted)[:_MAX_READS]:
-            self.failed.discard(path)
+        """*found*, read again with those of *doubted* that turn out not to fail.
+
+        Together they failed, so each half goes back as one and is halved again when it
+        fails. Ceiling: ``_MAX_READS`` tries; a good file among very many bad may stay out.
+        """
+        groups = _halves(sorted(doubted)) or ([sorted(doubted)] if doubted else [])
+        for _ in range(_MAX_READS):
+            if not groups:
+                break
+            group = groups.pop(0)
+            self.failed.difference_update(group)
             again = self._run(read)
-            if self._failures:
-                self.failed.add(path)
-            else:
+            if not self._failures:
                 found = again
-        # A read notes what it used as it goes: the last one must be a whole one.
-        return self._run(read) if self._failures else found
+                continue
+            self.failed.update(group)
+            groups += _halves(group)
+        if self._failures:
+            # A read notes what it used as it goes: the last one must be a whole one.
+            found = self._run(read)
+            if self._failures:
+                assert self._last is not None
+                raise self._last
+        return found
 
     def _run(self, read: Callable[[], T]) -> T:
         self._failures = []
@@ -114,6 +128,11 @@ class UnreadFiles:
         self._failures.append((turn, path))
         self._last = exc
         _log.debug("statement sites: reading %s failed", path, exc_info=exc)
+
+
+def _halves(group: list[str]) -> list[list[str]]:
+    half = len(group) // 2
+    return [group[:half], group[half:]] if half else []
 
 
 def _file_being_read(exc: Exception, paths: Container[str]) -> str | None:
