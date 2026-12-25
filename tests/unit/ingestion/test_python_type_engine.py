@@ -1636,7 +1636,7 @@ def test_a_yield_fixture_with_a_plain_return_type_types_the_test(tmp_path: Path)
             tmp_path / label,
             {
                 "conftest.py": header + conftest.format(annotation=annotation),
-                "test_a.py": "def test_a(shop):\n    «a»shop.open()\n",
+                "test_a.py": "def test_a(shop):\n    shop.«a»open()\n",
             },
         )
         assert found == {"a": "Shop.open"}, label
