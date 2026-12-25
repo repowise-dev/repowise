@@ -7,6 +7,7 @@ finished error/degrade payload) or returns None to fall through. They run in
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ from repowise.server.mcp_server._symbol_lookup import (
     symbol_id_variants,
 )
 from repowise.server.mcp_server.tool_context.preview import _file_preview_async
+from repowise.server.repo_paths import missing_path_hint, normalize_target_path
 
 
 @dataclass(frozen=True)
@@ -444,7 +446,9 @@ async def _symbol_in_known_file(q: TargetQuery) -> Resolution | None:
 async def _not_found(q: TargetQuery) -> dict[str, Any]:
     """Fuzzy path suggestions: files under a directory-like target, else by
     filename or partial path; plus the nearest symbol names. A target in a
-    submodule the index skipped says so instead."""
+    submodule the index skipped says so instead. A path another local branch
+    (or an older commit) holds carries what :func:`missing_path_hint` finds,
+    so the miss does not read as a typo."""
     target = q.target
     submodule = submodule_at(q.repository, target)
     if submodule is not None:
@@ -474,6 +478,15 @@ async def _not_found(q: TargetQuery) -> dict[str, Any]:
     miss: dict[str, Any] = {"target": target, "error": f"Target not found: '{target}'"}
     if suggestions:
         miss["suggestions"] = suggestions
+    # A miss is not always a typo: the path may live on another local branch
+    # (a worktree's, typically) or have been renamed on the served branch. Say
+    # what git knows, the same way get_risk and get_why do, off the event loop
+    # so the blocking git calls do not stall it.
+    root = str(q.repo_root) if q.repo_root else None
+    hint = await asyncio.to_thread(
+        missing_path_hint, root, normalize_target_path(target, repo_root=root)
+    )
+    miss.update(hint)
     miss.update(await _did_you_mean(q.session, q.repo_id, target, exclude_spec=q.exclude_spec))
     return miss
 
