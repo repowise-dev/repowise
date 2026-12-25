@@ -78,7 +78,7 @@ A workspace is a directory containing multiple git repositories, tied together b
 | HTTP, gRPC, socket and topic contracts | Between the services of the repo | Between services, within and across repos |
 | Database table contracts | No | Yes |
 | Package dependencies | The third-party packages it declares | Also which repo uses a package of another |
-| [What runs](#what-runs) | The **Services** view of the Knowledge Graph page, when the deploy files start connected services | The [System Map](#live-system-map) |
+| [What runs](#what-runs) | The **Services** view of the Knowledge Graph page, when parts of the repo are connected | The [System Map](#live-system-map) |
 | Rules between services (`repowise workspace check`) | No | Yes |
 | MCP | One server for the repo. `get_context` names the callers of a route, and `get_change_risk` those that lose their route in a change | One server for all repos, with callers and tests in the other repos |
 

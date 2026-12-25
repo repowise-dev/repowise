@@ -394,6 +394,10 @@ workspace member stores none of its own by default: `GET /api/repos/{repo_id}/ru
 then answers from what the workspace has stored of that repository alone, and names
 nothing of the other members.
 
+`services_first` (`run_view/access.py`) says how the repository's Knowledge Graph uses it.
+`show`: two programs of the deploy files are connected, so it opens first. `offer`: any two
+parts of the code are, so the page has a switch to it.
+
 ### Consumers
 
 | Consumer | Reads | Output |

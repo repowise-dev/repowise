@@ -16,7 +16,7 @@ vi.mock("@/lib/hooks/use-graph", () => ({ useZoomMap: at.zoomMap }));
 vi.mock("./code-map", () => ({ CodeMap: ({ switcher }: { switcher?: React.ReactNode }) => <div>code map{switcher}</div> }));
 vi.mock("./services-view", () => ({ ServicesView: ({ switcher }: { switcher: React.ReactNode }) => <div>services{switcher}</div> }));
 
-const run = (show: boolean) => ({ available: true, services_first: { show, why: "", running: 5, connections: 9 } }) as unknown as RunView;
+const run = (show: boolean, offer = show) => ({ available: true, services_first: { show, offer, why: "", running: 5, connections: 9 } }) as unknown as RunView;
 
 async function open(query = "") {
   at.query = query;
@@ -73,6 +73,37 @@ describe("the Knowledge Graph's first view", () => {
     at.run = run(true);
     await open("focus=zm:F:a.py");
     expect(at.replace.mock.calls[0]![0]).toContain("view=code");
+  });
+
+  it("opens on the code with a way to the services when the server only offers them", async () => {
+    at.run = run(false, true);
+    await open();
+    expect(screen.getByText("code map")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "viewServices" }));
+    expect(at.push.mock.calls[0]![0]).toContain("view=services");
+  });
+
+  it("goes back to the code of a repository that opens on it", async () => {
+    at.run = run(false, true);
+    await open("view=services&node=app:1");
+    expect(await screen.findByText("services")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "viewCode" }));
+    expect(at.push.mock.calls[0]![0]).not.toContain("?");
+  });
+
+  it("opens a link to a part on the services, and names that view for when it is cleared", async () => {
+    at.run = run(false, true);
+    await open("node=app:1");
+    expect(await screen.findByText("services")).toBeTruthy();
+    expect(at.replace.mock.calls[0]![0]).toContain("view=services");
+  });
+
+  it.each(["view=services", "node=app:1"])("opens %s on the code when there are no services to see", async (query) => {
+    at.run = run(false);
+    await open(query);
+    expect(screen.getByText("code map")).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(at.replace).not.toHaveBeenCalled();
   });
 
   it("keeps the place when the view that is open is clicked again", async () => {
