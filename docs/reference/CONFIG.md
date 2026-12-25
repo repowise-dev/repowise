@@ -671,8 +671,7 @@ rules:
 | `gate`, `with` | Wrap `security`, `coverage`, `doc_drift` or `health` with that command's options. |
 
 - Conditions: `attribution`, `agent_tier` (1, 2 or 3), `reaching_tests`
-  (`missing` or `present`), `contract_break`, `decision_crossed`,
-  `bus_factor_below`. No risk-score condition.
+  (`missing` or `present`), `decision_crossed`, `bus_factor_below`. No risk-score condition.
 - A rule whose evidence is missing (no index, attribution off) never fires.
 - A name, tag or criticality no component has gets a warning with the closest
   name, and does not change the exit code. Without an index, or with a catalog

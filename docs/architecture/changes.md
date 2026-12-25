@@ -161,8 +161,7 @@ unknown when a manifest could not be read, when a JSON or TOML one does not pars
 than 20 manifests were touched, since reading only some would say the rest changed nothing.
 
 A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares
-the same parses, so `contract_break` rules in a
-[change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
+the same parses.
 
 ## Summaries
 
