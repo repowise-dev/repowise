@@ -249,6 +249,13 @@ def _item_input(item: Item) -> dict[str, Any]:
     return data
 
 
+def text_facts(item: Item) -> str:
+    """What *item*'s text was written from, to compare two reports by: the model's
+    input, with the facts in full (two paths may share the basename it was sent)."""
+    facts = {k: v for k, v in item.title_facts.items() if v is not None and k not in _DROP_FACTS}
+    return json.dumps({**_item_input(item), "facts": facts}, sort_keys=True, default=str)
+
+
 def _section_input(block: SectionBlock) -> dict[str, Any]:
     shown = block.items[: section_cap(block.key)]
     data: dict[str, Any] = {"key": block.key, "counts": {"items": len(block.items)}}
@@ -583,4 +590,5 @@ __all__ = [
     "describes_section",
     "first_look_model",
     "rewrite_prose",
+    "text_facts",
 ]
