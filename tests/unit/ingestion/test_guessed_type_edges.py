@@ -74,6 +74,57 @@ def test_a_rust_type_imported_through_a_reexport_is_no_guess(tmp_path: Path) -> 
     assert "hint_source" not in edge
 
 
+_USER = {
+    "Cargo.toml": _cargo("app"),
+    "src/lib.rs": "pub mod models;\npub mod api;\n",
+    "src/models/user.rs": "use crate::api::Api;\npub struct User { a: Api }\n",
+    "src/api.rs": "use crate::models::*;\npub struct Api;\npub fn get(u: User) {}\n",
+}
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"src/models/mod.rs": "mod user;\npub use user::*;\n"},
+        {"src/models/mod.rs": "mod user;\npub use self::user::User;\n"},
+        # Two modules pass it on.
+        {
+            "src/models/mod.rs": "mod user;\nmod all;\npub use all::*;\n",
+            "src/models/all.rs": "pub use super::user::User;\n",
+        },
+        # A child sees what its parent imports for itself.
+        {
+            "src/models/mod.rs": "mod user;\npub use user::User;\n",
+            "src/lib.rs": "pub mod models;\npub mod api;\nuse models::User;\n",
+            "src/api.rs": "use super::*;\npub struct Api;\npub fn get(u: User) {}\n",
+        },
+    ],
+    ids=["glob-of-glob", "glob-of-name", "two-modules", "super"],
+)
+def test_a_rust_type_behind_a_glob_is_a_written_link(tmp_path: Path, files: dict) -> None:
+    graph = _graph(tmp_path, {**_USER, **files})
+    assert "hint_source" not in graph["src/api.rs"]["src/models/user.rs"]
+    assert any({"src/api.rs", "src/models/user.rs"} <= set(loop) for loop in file_cycles(graph))
+
+
+@pytest.mark.parametrize(
+    "use", ["use crate::prelude::Path;", "use crate::prelude::*;", "use std::path::Path;\nuse super::*;"]
+)
+def test_a_library_type_passed_on_by_a_module_is_still_a_guess(tmp_path: Path, use: str) -> None:
+    graph = _graph(
+        tmp_path,
+        {
+            "Cargo.toml": _cargo("app"),
+            "src/lib.rs": "pub mod path;\npub mod prelude;\npub mod search;\n",
+            "src/prelude.rs": "pub use std::path::Path;\n",
+            "src/path.rs": "use crate::search::Search;\npub struct Path { s: Search }\n",
+            "src/search.rs": f"{use}\npub struct Search;\npub fn run(p: &Path) {{}}\n",
+        },
+    )
+    assert graph["src/search.rs"]["src/path.rs"]["hint_source"] == INFERRED_NAME_HINT
+    assert file_cycles(graph) == []
+
+
 def test_a_type_the_rust_file_declares_is_its_own(tmp_path: Path) -> None:
     files = {
         "Cargo.toml": _cargo("app"),

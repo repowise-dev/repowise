@@ -43,14 +43,14 @@ language tag.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from .cohesion import INFERRED_NAME_HINT, OWN_TYPE_NAME_HINT, withdraw_weak_hint
-from .models import CONTAINMENT_EDGE_TYPES, TS_JS_LANGUAGES, ParsedFile, TypeReference
+from .models import CONTAINMENT_EDGE_TYPES, TS_JS_LANGUAGES, Import, ParsedFile, TypeReference
 from .resolution_containment import Failure, resolve_contained
 from .symbol_identity import file_of_symbol
 from .ts_declarations import is_declaration_file
@@ -319,9 +319,9 @@ def _rust_writes_link(
     """Whether the file itself says that *ref* leads to *target*.
 
     Read off the ``use`` that binds the first word of the reference, else off
-    the path written inline (``crate::a::B``). Either may stop at another module
-    of this repository that only re-exports the type, so that counts when
-    *target* *defines* it.
+    the path written inline (``crate::a::B``), else off the globs. Any of them
+    may stop at a module that only passes the type on, so that counts when the
+    module's own ``use`` lines lead to *target* and *target* *defines* it.
     """
     from .resolvers.rust import resolve_rust_import
 
@@ -329,14 +329,49 @@ def _rust_writes_link(
     bound = {
         imp.resolved_file
         for imp in parsed.imports
-        if any(f"{path}::".startswith(f"{name}::") for name in imp.imported_names)
+        if any(f"{path}::".startswith(f"{name}::") for name in _rust_bound_names(imp))
     }
     if not bound and ref.qualifier:
-        bound = {resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)}
+        inline = resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)
+        bound = {inline} if inline else set()
     if target in bound:
         return True
-    bound -= {None, parsed.file_info.path}
-    return defines and any(not path.startswith("external:") for path in bound if path)
+    if not defines:
+        return False
+    if not bound:
+        bound = {imp.resolved_file for imp in parsed.imports if "*" in _rust_bound_names(imp)}
+    return _rust_reaches(path, bound, target, ctx.parsed_files or {})
+
+
+def _rust_bound_names(imp: Import) -> list[str]:
+    """The names *imp* binds; ``mod child;``, stored as a wildcard, binds the module's own."""
+    return [imp.module_path] if imp.is_module_declaration else imp.imported_names
+
+
+def _rust_reaches(
+    path: str, start: Iterable[str | None], target: str, parsed_files: Mapping[str, ParsedFile]
+) -> bool:
+    """Whether the ``use`` and ``mod`` lines from *start* on carry a part of *path* to *target*.
+
+    A private ``use`` counts too: a file that names the type through one is
+    allowed to, or it would not compile.
+    """
+    files = dict.fromkeys(f for f in start if f)
+    todo = list(files)
+    while todo:
+        file = todo.pop()
+        if file == target:
+            return True
+        for imp in parsed_files[file].imports if file in parsed_files else ():
+            onward = imp.resolved_file
+            if (
+                onward
+                and onward not in files
+                and any(n == "*" or f"::{n}::" in f"::{path}::" for n in _rust_bound_names(imp))
+            ):
+                files[onward] = None
+                todo.append(onward)
+    return False
 
 
 def _rust_unique_owner_index(
