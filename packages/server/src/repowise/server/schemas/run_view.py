@@ -71,7 +71,11 @@ class RunViewEdge(BaseModel):
 
 
 class RunViewServicesFirst(BaseModel):
+    #: The view to open first.
     show: bool
+    #: Two parts of the code are connected, so there is something to see. True whenever
+    #: ``show`` is; absent on a view stored before it was worked out.
+    offer: bool = False
     why: str
     running: int
     connections: int

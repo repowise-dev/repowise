@@ -140,7 +140,9 @@ or its file page when there is none.
 A repository whose deploy files start several connected services opens on **Services**
 first: what the files start, the queues and stores between, and the outside systems, on
 the same page as the workspace System Map. **Code** switches to the canvas
-(`?view=code`). With [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block)
+(`?view=code`). A repository that opens on the canvas has the same switch when two of its
+parts are connected, such as a web app that calls a server beside it
+(`?view=services`). With [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block)
 off, the page is the canvas alone. In a workspace, each repository's page shows its
 own services only, and links to the System Map for callers in other repositories.
 

@@ -1,4 +1,4 @@
-"""What a reader does with a stored run view: open it first or not, and hide repos.
+"""What a reader does with a stored run view: open it first, offer it or not, and hide repos.
 
 Both take the stored rows alone, so a view with some repos hidden is judged on
 what is left and never tells of the rest.
@@ -17,29 +17,41 @@ Row = dict[str, Any]
 #: Node kinds that are a name several repos can write.
 SHARED = frozenset({"topic", "outside"})
 _RUNNING = frozenset({"app", "worker", "job", "gateway"})
+#: Node kinds that are code of the repos, whether or not a deploy file starts them.
+_CODE = _RUNNING | {"client"}
 _DATA_KINDS = frozenset({"writes", "reads", "uses"})
 
 
 def services_first(nodes: Iterable[Row], edges: Iterable[Row]) -> Row:
-    """Whether what runs is the view to open first, and the counts that say so.
+    """Whether what runs is the view to open first, or one to ``offer``, and the counts that say so.
 
-    It is when two programs a deploy file starts are joined: one calls the other,
-    one publishes what the other is delivered, or both use one store.
+    It opens first when two programs a deploy file starts are joined: one calls the
+    other, one publishes what the other is delivered, or both use one store. It is
+    offered when any two parts of the code are, so that their links are on a page.
     """
+    nodes = list(nodes)
     counted: dict[str, tuple[Any, ...]] = {
         n["id"]: (n["repo"], n["path"], n["detail"].get("command", ""), n["name"])
         for n in nodes
         if n["kind"] in _RUNNING and n["basis"] == "deploy_file" and n["repo"] is not None
     }
     running = len({key[:3] if key[2] else key for key in counted.values()})
-    connections = sum(1 for pair in _joined(edges) if len(pair) == 2 and pair <= counted.keys())
+    code = {n["id"] for n in nodes if n["kind"] in _CODE}
+    joined = [pair for pair in _joined(edges) if len(pair) == 2 and pair <= code]
+    connections = sum(1 for pair in joined if pair <= counted.keys())
     show = running >= 2 and connections >= 1
     # What the files say, not that it runs now.
     why = (
         f"{running or 'no'} unit{'' if running == 1 else 's'} in the deploy files, "
         f"{connections or 'no'} known connection{'' if connections == 1 else 's'}"
     )
-    return {"show": show, "why": why, "running": running, "connections": connections}
+    return {
+        "show": show,
+        "offer": bool(joined),
+        "why": why,
+        "running": running,
+        "connections": connections,
+    }
 
 
 def _joined(edges: Iterable[Row]) -> set[frozenset[str]]:

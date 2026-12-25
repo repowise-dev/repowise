@@ -162,6 +162,7 @@ def test_deploy_files_give_programs_stores_and_outside_systems(tmp_path: Path) -
     assert [e["says"] for e in call["evidence"]] == ["web sets ORDERS_URL to orders"]
     assert view["services_first"] == {
         "show": True,
+        "offer": True,
         "why": "3 units in the deploy files, 1 known connection",
         "running": 3,
         "connections": 1,
@@ -591,6 +592,30 @@ def test_copies_of_one_command_count_once(command: str, running: int) -> None:
         for name in ("a", "b")
     ]
     assert services_first(nodes, [])["running"] == running
+
+
+@pytest.mark.parametrize(
+    ("ends", "offer"),
+    [
+        (("app", "app"), True),
+        (("client", "app"), True),
+        (("app", "outside"), False),
+        (("app", "store"), False),
+        (("app", "unplaced"), False),
+    ],
+)
+def test_a_link_between_two_parts_of_the_code_offers_the_view(
+    ends: tuple[str, str], offer: bool
+) -> None:
+    """No deploy file starts them, so the view does not open first."""
+    nodes = [
+        {"id": str(i), "name": kind, "kind": kind, "basis": "runnable_code", "repo": "shop"}
+        for i, kind in enumerate(ends)
+    ]
+    nodes = [{**n, "path": n["id"], "detail": {}} for n in nodes]
+    kind = "uses" if ends[1] == "store" else "calls"
+    first = services_first(iter(nodes), [{"source": "0", "target": "1", "kind": kind}])
+    assert (first["show"], first["offer"]) == (False, offer)
 
 
 # -- a reader who may see some of the repos --------------------------------

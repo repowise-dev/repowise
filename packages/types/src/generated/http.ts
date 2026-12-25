@@ -5455,6 +5455,7 @@ export interface RunViewResponse {
 
 export interface RunViewServicesFirst {
   show: boolean;
+  offer?: boolean;
   why: string;
   running: number;
   connections: number;
