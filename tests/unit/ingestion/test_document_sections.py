@@ -728,7 +728,8 @@ async def test_sections_stay_out_of_page_listings_and_counts(tmp_path):
         await sync_document_sections_sql(session, "repo-1", tmp_path, _parsed("docs/guide.md"))
         await session.commit()
         assert await list_pages(session, "repo-1") == []
-        assert len(await list_pages(session, "repo-1", page_type="document_section")) == 2
+        sections = await list_pages(session, "repo-1", page_type="document_section")
+        assert [page.model_name for page in sections] == ["", ""]
         live = await session.scalar(select(func.count(Page.id)).where(live_page()))
     assert live == 0
     await engine.dispose()

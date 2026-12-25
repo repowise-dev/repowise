@@ -418,7 +418,6 @@ async def backfill_related(ctx: IncrementalPersist) -> None:
             ctx.session,
             ctx.repo_id,
             import_edges=file_import_edges(ctx.graph_builder),
-            git_meta_map=ctx.git_meta_map,
             pagerank=ctx.graph_builder.pagerank(),
         )
     if changed_rel:
@@ -725,8 +724,9 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.full_generation_page_ids is not None,
     ),
     Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
-    Step("Related-pages backfill", backfill_related),
     DOCUMENT_SECTIONS_STEP,
+    # After the sections, which are related pages too.
+    Step("Related-pages backfill", backfill_related),
     Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
