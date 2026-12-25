@@ -373,13 +373,20 @@ class _Builder:
             entries = own or ([lent] if lent else [])
             if image := next(filter(None, map(_store_image, entries)), None):
                 kind, product, unit = IMAGE_KINDS[image], image, None
-            elif not entries and workload.name == product:
+            elif not entries and (workload.name == product or self._runs(workload, product)):
                 unit = None
         node = self._add_store(workload, kind, product)
         if lent is not None:
             self._started_by(node, lent)
         if unit is not None:
             self._built_from(node, unit)
+
+    def _runs(self, workload: DeployedWorkload, product: str) -> bool:
+        """Whether any deploy file of the repo of *workload* runs *product* by that name."""
+        return any(
+            (w.repo, w.name) == (workload.repo, workload.name) and _store_image(w) == product
+            for w in self._names.workloads
+        )
 
     def _add_store(self, workload: DeployedWorkload, kind: str, product: str) -> _Node:
         key = "product" if kind == STORE else "broker"

@@ -1002,6 +1002,13 @@ def test_a_store_known_from_several_repos_needs_one_of_them(tmp_path: Path) -> N
             },
             {"postgres/Dockerfile": "FROM postgres:16\n"},
         ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {build: ../infra}\n",
+            },
+            {"Dockerfile": "FROM postgres:16\n"},
+        ),
     ],
 )
 def test_a_store_its_own_repo_names_needs_no_other(
