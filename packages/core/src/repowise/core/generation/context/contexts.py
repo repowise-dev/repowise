@@ -222,6 +222,8 @@ class ApiContractContext:
     raw_content: str
     endpoints: list[str]
     schemas: list[str]
+    #: ``(METHOD /full/path, handler)`` of each route the file registers.
+    routes: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass

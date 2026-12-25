@@ -23,6 +23,7 @@ from repowise.core.providers.llm.error_hints import describe_provider_error
 
 from .. import onboarding as _onboarding
 from ..agent_digest import MODULE_SIGNALS_KEY, module_signals, split_questions
+from ..api_routes import API_ROUTES_KEY, ServedRoute, routes_digest
 from ..architecture_map import SystemMap
 from ..architecture_mermaid import (
     apply_names,
@@ -438,8 +439,8 @@ class PerTypeGenerationMixin:
             page.digest = re.sub(r"\n{3,}", "\n\n", digest).strip()
             return page
 
-        if self._config.deterministic:
 
+        if self._config.deterministic:
             page = self._stub_module_page(ctx, page_target, title)
             return _stamp_concept(_with_digest(page))
         user_prompt = self._render("module_page.j2", ctx=ctx, word_budget=ctx.words)
@@ -650,13 +651,17 @@ class PerTypeGenerationMixin:
         self,
         parsed: ParsedFile,
         source_bytes: bytes,
+        routes: Sequence[ServedRoute] = (),
     ) -> GeneratedPage:
-        ctx = self._assembler.assemble_api_contract(parsed, source_bytes)
-        return self._structural_api_contract(
+        ctx = self._assembler.assemble_api_contract(parsed, source_bytes, routes)
+        page = self._structural_api_contract(
             ctx,
             parsed.file_info.path,
             structural_page_title(self._language, "api_contract", parsed.file_info.path),
         )
+        if routes:
+            page.metadata[API_ROUTES_KEY] = routes_digest(routes)
+        return page
 
     async def generate_onboarding_page(
         self,

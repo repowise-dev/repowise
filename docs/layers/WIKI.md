@@ -51,7 +51,7 @@ another is generated after it.
 
 | Level | Page type | One per | Written by |
 |-------|-----------|---------|------------|
-| 0 | `api_contract` | API spec (OpenAPI, proto, GraphQL) or FastAPI / ASP.NET route module | structure |
+| 0 | `api_contract` | API spec (OpenAPI, proto, GraphQL) or FastAPI / ASP.NET route module, with the method, full path and handler of each route it serves | structure |
 | 1 | `symbol_spotlight` | selected public symbol | structure |
 | 2 | `file_page` | eligible source file | structure |
 | 4 | `module_page` | subsystem in the concept tree | model, structure when keyless |

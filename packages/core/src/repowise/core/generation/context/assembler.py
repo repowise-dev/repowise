@@ -915,6 +915,7 @@ class ContextAssembler:
         self,
         parsed: ParsedFile,
         source_bytes: bytes,
+        routes: Sequence[tuple[str, str]] = (),
     ) -> ApiContractContext:
         """Assemble context for the api_contract template."""
         source_text = source_bytes.decode("utf-8", errors="replace")
@@ -936,6 +937,7 @@ class ContextAssembler:
             raw_content=raw_content,
             endpoints=endpoints,
             schemas=schemas,
+            routes=list(routes),
         )
 
     # ------------------------------------------------------------------

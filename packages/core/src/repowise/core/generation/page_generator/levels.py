@@ -21,6 +21,7 @@ from repowise.core.ingestion.package_roots import package_roots_from_paths
 
 from ...analysis.public_api import _Resolver, compute_public_api
 from .. import onboarding as _onboarding
+from ..api_routes import served_routes
 from ..concept_tree.grouping import package_file_counts
 from ..context_assembler import FilePageContext
 from ..models import compute_page_id
@@ -49,10 +50,15 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
         for p in run.parsed_files
         if p.file_info.is_api_contract and p.file_info.path in run.sel_api_paths
     ]
+    served = served_routes(run.graph_builder) or {}
     level0 = [
         (
             compute_page_id("api_contract", p.file_info.path),
-            gen.generate_api_contract(p, run.source_map.get(p.file_info.path, b"")),
+            gen.generate_api_contract(
+                p,
+                run.source_map.get(p.file_info.path, b""),
+                served.get(p.file_info.path, ()),
+            ),
         )
         for p in api_files
         if run._emit(compute_page_id("api_contract", p.file_info.path))
