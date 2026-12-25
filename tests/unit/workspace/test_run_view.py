@@ -664,7 +664,8 @@ def test_a_hidden_repo_leaves_no_trace(two_repos: View) -> None:
     # The compose file above the repos can name any of them, so no program or
     # store read from it is left, nor what is only listed for a link to one.
     assert view["nodes"] == [] and view["edges"] == []
-    assert view["services_first"]["running"] == 0
+    assert two_repos["services_first"]["offer"] is True
+    assert (view["services_first"]["running"], view["services_first"]["offer"]) == (0, False)
     assert repr(two_repos) == before
 
 

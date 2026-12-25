@@ -91,7 +91,7 @@ describe("the Knowledge Graph's first view", () => {
     expect(at.push.mock.calls[0]![0]).not.toContain("?");
   });
 
-  it("opens a link to a part on the services, and stays there after it is cleared", async () => {
+  it("opens a link to a part on the services, and names that view for when it is cleared", async () => {
     at.run = run(false, true);
     await open("node=app:1");
     expect(await screen.findByText("services")).toBeTruthy();

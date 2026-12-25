@@ -1,21 +1,26 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { describe, expect, it, vi } from "vitest";
 import type { RunView } from "@repowise-dev/types/workspace";
-import type { SystemPageCopy } from "@repowise-dev/ui/workspace/system-map";
+import type { SystemPageCopy, SystemPageProps } from "@repowise-dev/ui/workspace/system-map";
 import messages from "../../../../../messages/en.json";
 import { ServicesView } from "./services-view";
 
-const at = vi.hoisted(() => ({ repos: [] as { repo_id: string }[], workspace: true }));
+const at = vi.hoisted(() => ({ repos: [] as { repo_id: string }[], workspace: true, query: "", replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(at.query),
+  useRouter: () => ({ push: vi.fn(), replace: at.replace }),
 }));
 vi.mock("@/lib/api/workspace", () => ({ getWorkspace: async () => ({ is_workspace: at.workspace, repos: at.repos }) }));
 vi.mock("@repowise-dev/ui/workspace/system-map", async (original) => ({
   ...(await original<object>()),
-  SystemPage: ({ copy }: { copy: SystemPageCopy }) => <p>{`${copy.calledByNone} ${copy.kind("outside")}`}</p>,
+  SystemPage: ({ copy, onStateChange }: Pick<SystemPageProps, "onStateChange"> & { copy: SystemPageCopy }) => (
+    <>
+      <p>{`${copy.calledByNone} ${copy.kind("outside")}`}</p>
+      <button onClick={() => onStateChange({ part: null, with: null, system: null }, false)}>clear</button>
+    </>
+  ),
 }));
 
 const run = { services_first: { show: true, why: "", running: 2, connections: 1 }, nodes: [], edges: [], notes: [] } as unknown as RunView;
@@ -32,6 +37,14 @@ describe("the services of one repository", () => {
     open("member");
     expect((await screen.findByRole("link", { name: "System map" })).getAttribute("href")).toBe("/workspace/system-map");
     expect(screen.getByText("No caller found in this repository. Outside this repository")).toBeTruthy();
+  });
+
+  it("stays on the services when the open part is cleared", () => {
+    at.query = "view=services&node=app:1";
+    open("alone");
+    fireEvent.click(screen.getByRole("button", { name: "clear" }));
+    expect(at.replace.mock.calls[0]![0]).toBe("?view=services");
+    at.query = "";
   });
 
   it("does not name a system map to a repository outside the workspace", async () => {
