@@ -9,7 +9,8 @@ carry the most of the question's other words, and anchors that symbol (the
 function around the line, or the constant it defines) so it reaches synthesis.
 
 A question naming code (``in get_answer``) means that code and what it imports
-directly, so a line outside that reach is not its answer.
+directly, so a line outside that reach is not its answer. Nor is a line in
+generated or vendored code, unless the question names or asks for such code.
 """
 
 from __future__ import annotations
@@ -29,6 +30,12 @@ from repowise.server.mcp_server._code_rationale import _salient_numbers
 from repowise.server.mcp_server._flow_path import file_adjacency
 from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import is_excluded, source_for
+from repowise.server.mcp_server._named_paths import files_written_in
+from repowise.server.mcp_server._origin_rank import (
+    demoted_origins,
+    file_origins,
+    is_demoted_path,
+)
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server.tool_answer.confidence import _is_value_question
 from repowise.server.mcp_server.tool_answer.hydration import _stem_hit, _text_stems
@@ -107,6 +114,27 @@ async def _reach(
         return None
     adj = await file_adjacency(session, repo_id, exclude_spec)
     return owners | {n for o in owners for n in adj.get(o, ()) if not flags.is_test_material(n)}
+
+
+async def _of_asked_origin(
+    session,
+    repo_id: str,
+    question: str,
+    lines: list[_Line],
+    flags: FileTestFlags,
+    exclude_spec: Any,
+) -> list[_Line]:
+    """*lines* without generated and vendored files the question does not ask for.
+
+    An anchored symbol is exempt from the origin demotion that runs later, so a
+    minified bundle has to be left out here. A file the question writes out stays.
+    """
+    demoted = demoted_origins(question)
+    origins = await file_origins(session, repo_id, {ln.path for ln in lines}, test_flags=flags)
+    written = await files_written_in(session, repo_id, question, exclude_spec)
+    return [
+        ln for ln in lines if ln.path in written or not is_demoted_path(ln.path, demoted, origins)
+    ]
 
 
 async def _holders(session, repo_id: str, lines: list[_Line]) -> dict[_Line, Any]:
@@ -194,6 +222,8 @@ async def value_line_anchor_hits(
     reach = await _reach(session, repo_id, question_ids, flags, exclude_spec)
     if reach is not None:
         lines = [ln for ln in lines if ln.path in reach]
+    else:
+        lines = await _of_asked_origin(session, repo_id, question, lines, flags, exclude_spec)
     if not lines:
         return hits
     chosen = _winners(_scored(nouns, await _holders(session, repo_id, lines)))

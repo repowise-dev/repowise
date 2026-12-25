@@ -71,6 +71,75 @@ def test_a_question_without_a_value_word_is_untouched() -> None:
 
 
 @pytest.mark.parametrize(
+    ("bundle", "stored_origin", "question", "leads"),
+    [
+        ("static/editor.bundle.js", "vendored", "What is the max facet size?", "pkg/app.py"),
+        ("static/editor.min.js", None, "What is the max facet size?", "pkg/app.py"),
+        (
+            "static/editor.bundle.js",
+            "vendored",
+            "What is the max facet size in the vendored editor?",
+            "static/editor.bundle.js",
+        ),
+        (
+            "static/editor.bundle.js",
+            "vendored",
+            "What is the max facet size in static/editor.bundle.js?",
+            "static/editor.bundle.js",
+        ),
+        (
+            "static/editor.bundle.js",
+            "vendored",
+            "What is the max facet size in facetEditor?",
+            "static/editor.bundle.js",
+        ),
+    ],
+)
+async def test_a_bundle_line_does_not_set_the_value_asked_for(
+    factory, session, repo_id, tmp_path, bundle, stored_origin, question, leads
+) -> None:
+    """A bundle's line leads only when the question names the bundle or asks for such code."""
+    from repowise.core.persistence.models import GraphNode, HealthFileMetric, WikiSymbol
+
+    _git_repo(
+        tmp_path,
+        {
+            "pkg/app.py": "def settings():\n    return dict(max_facet_size=30)\n",
+            bundle: "function facetEditor() {\n  return {maxFacetSize: 9, vendored: 1};\n}\n",
+        },
+    )
+    for path, name, end, language in (
+        ("pkg/app.py", "settings", 2, "python"),
+        (bundle, "facetEditor", 3, "javascript"),
+    ):
+        session.add(GraphNode(repository_id=repo_id, node_id=path, node_type="file"))
+        session.add(
+            WikiSymbol(
+                repository_id=repo_id,
+                file_path=path,
+                symbol_id=f"{path}::{name}",
+                name=name,
+                qualified_name=name,
+                kind="function",
+                signature=name,
+                start_line=1,
+                end_line=end,
+                language=language,
+            )
+        )
+    if stored_origin:
+        session.add(
+            HealthFileMetric(repository_id=repo_id, file_path=bundle, code_origin=stored_origin)
+        )
+    await session.flush()
+    ctx = SimpleNamespace(path=str(tmp_path), session_factory=factory)
+    hits = [{"target_path": "docs.py", "score": 1.0}]
+    named = {"facetEditor"} & set(question.rstrip("?").split())
+    out = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, named, hits)
+    assert out[0]["target_path"] == leads
+
+
+@pytest.mark.parametrize(
     ("question", "expected"),
     [
         (
