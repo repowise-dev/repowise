@@ -39,6 +39,7 @@ from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
+from repowise.core.pyparse import parse_python
 from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server import _state
@@ -691,23 +692,27 @@ _OBJECT_ROOT = re.compile(r"(?<![\w$.)\]])([A-Za-z_$][\w$]*)(?:\s*\??\.\s*[A-Za-
 _ARGUMENT_BEFORE = re.compile(r"[(,]\s*$")
 _KEYWORD_AFTER = re.compile(r"\s*=(?!=)")
 _SLOT_BEFORE = re.compile(r"(?:^|[{(,])\s*$")
+# What a Python field or parameter follows, for a file that does not parse.
+_DECLARED_BEFORE = re.compile(r"(?:^|[{(,;*])\s*$")
 _SLOT_AFTER = re.compile(r"\s*:(?!:)")
 # Object roots that are the caller's own instance or class, never a module.
 _OWN_RECEIVERS = frozenset({"self", "cls", "this"})
 
 
 def _declared_slots(lines: list[str]) -> set[tuple[int, int]] | None:
-    """``(line, byte column)`` of each parameter and annotated variable; ``None`` when
-    the file does not parse. Every other ``NAME:`` of a Python file is a use: a dict
-    key, a slice bound, a format spec, the end of a header."""
+    """``(line, byte column)`` of each parameter, annotated variable and ``case``
+    capture; ``None`` when the file does not parse. Every other ``NAME:`` of a Python
+    file is a use: a dict key, a slice bound, a format spec, the end of a header."""
     try:
-        tree = ast.parse("\n".join(lines))
+        # A lone carriage return ends a line for the parser and not for *lines*.
+        tree = parse_python("\n".join(lines).replace("\r", " "))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     declared = [
         node.target if isinstance(node, ast.AnnAssign) else node
         for node in ast.walk(tree)
         if isinstance(node, ast.AnnAssign | ast.arg)
+        or (isinstance(node, ast.MatchAs) and node.pattern is None)
     ]
     return {(node.lineno, node.col_offset) for node in declared}
 
@@ -760,7 +765,7 @@ class _Foreign:
         if not self._bare:
             return True  # no import names it, so it is a slot or a local's use
         if self._slots is None:
-            self.undecided = True
+            self.undecided |= bool(_DECLARED_BEFORE.search(before))
             return False
         return (n, len(before.encode())) in self._slots
 
@@ -1770,7 +1775,7 @@ def _evidence_reasons(scan: _ScanResult, facts: _EdgeFacts) -> list[str]:
         reasons.append(f"unreadable: {', '.join(scan.unreadable[:3])}")
     if scan.unparsed:
         reasons.append(
-            f"does not parse, so a field may read as a use: {', '.join(scan.unparsed[:3])}"
+            f"does not parse as Python, so a listed line may be no use: {', '.join(scan.unparsed[:3])}"
         )
     if scan.stale:
         reasons.append(f"stale: {scan.stale} graph call lines no longer name it")

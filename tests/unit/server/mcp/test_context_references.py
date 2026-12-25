@@ -1835,6 +1835,9 @@ async def test_uses_an_importing_file_binds_itself_are_not_sites(session, repo_i
         ("ROW = {1: lambda: backend_of}", True),
         ("backend_of: str = ''", False),
         ("k = 0; backend_of: int = 1", False),
+        ("k = 1\rj = 2\nclass Row:\n    backend_of: str", False),
+        ("match MODELS:\n    case backend_of:\n        pass", False),
+        ("match MODELS:\n    case {1: x} if x is backend_of:\n        pass", True),
         ("def run(*backend_of: int):\n    pass", False),
         ("def run(**backend_of: int):\n    pass", False),
         ("class Row:\n    backend_of: str", False),
@@ -1862,6 +1865,27 @@ async def test_a_name_before_a_colon_is_a_use_unless_it_declares(
     at = 1 + next(i for i, t in enumerate(line.split("\n"), 1) if "backend_of" in t)
     sites = [s for s in _sites(out) if s[0] == "app/api.py"]
     assert sites == [("app/api.py", 1, "import"), *([("app/api.py", at, "reference")] * kept)]
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_a_use_no_field_could_be_stays_complete_in_a_file_that_does_not_parse(
+    session, repo_id, tmp_path
+):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        "from pkg.catalog import backend_of\nif x == backend_of:\n    print 'python 2'\n",
+        encoding="utf-8",
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert ("app/api.py", 2, "reference") in _sites(out)
     assert out["complete"] is True, out.get("reasons")
 
 
