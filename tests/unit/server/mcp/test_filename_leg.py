@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
+from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _graph_files
 from repowise.server.mcp_server._prose_symbols import filename_backed_pages
 
@@ -69,6 +70,7 @@ async def _seed_pageless(session, rid: str) -> None:
                 node_id=path,
                 node_type="file",
                 language=language,
+                is_test=is_test_related_path(path, language),
                 symbol_count=1,
                 created_at=_NOW,
             )

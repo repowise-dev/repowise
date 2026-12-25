@@ -104,6 +104,7 @@ from repowise.server.mcp_server._entry_trace import (
     expand_via_entry_trace as _expand_via_entry_trace,
 )
 from repowise.server.mcp_server._flow_path import expand_via_flow_path as _expand_via_flow_path
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -406,6 +407,7 @@ async def _run_retrieval_pipeline(
                     session_factory=ctx.session_factory,
                     question=question,
                     scope=scope,
+                    flags=await graph_file_tests(session, repo_id),
                 )
     # Concept anchoring: a why/value question pinning a number to a behaviour
     # anchors the file whose source comment justifies that number.

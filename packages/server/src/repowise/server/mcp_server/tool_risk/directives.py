@@ -21,8 +21,8 @@ from repowise.core.persistence.crud.authority import decision_currencies
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.decision_graph import list_conflict_edges
 from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
-from repowise.core.test_paths import is_test_path
 from repowise.core.test_runners.packages import is_js_test
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import (
@@ -514,6 +514,7 @@ class ChangeTests:
     roots: Any = None
     status: str = "selected"
     message: str = ""
+    flags: FileTestFlags = field(default_factory=FileTestFlags)
 
 
 def _tests_to_update(
@@ -567,7 +568,7 @@ def _tests_to_update(
         filter_path_list(runnable, exclude_spec),
         importers,
         filter_path_list(co_changed, exclude_spec),
-        lambda path: path not in known and is_js_test(path) and is_test_path(path),
+        lambda path: path not in known and is_js_test(path) and tests.flags.is_test(path),
     )
 
 

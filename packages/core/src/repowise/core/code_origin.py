@@ -2056,19 +2056,25 @@ def _maintained_origin(
 
 
 @lru_cache(maxsize=65536)
-def path_origin(path: str) -> CodeOrigin:
-    """:func:`code_origin` from the path alone, memoised.
+def path_origin(path: str, *, is_test: bool | None = None) -> CodeOrigin:
+    """:func:`code_origin` from the path and any stored test flag, memoised.
 
     For callers holding no file content and no stored origin. A caller holding
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
-    return code_origin(path)
+    return code_origin(path, is_test=is_test)
 
 
-def origins_of(paths: Iterable[str], stored: Mapping[str, str | None]) -> dict[str, str]:
+def origins_of(
+    paths: Iterable[str],
+    stored: Mapping[str, str | None],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
+) -> dict[str, str]:
     """Each of *paths*' ``code_origin``: its stored one in *stored*
     (``health_file_metrics.code_origin`` by path), else :func:`path_origin`."""
-    return {path: stored.get(path) or path_origin(path) for path in paths}
+    flags = test_flags or {}
+    return {path: stored.get(path) or path_origin(path, is_test=flags.get(path)) for path in paths}
 
 
 def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:
@@ -2101,20 +2107,23 @@ def owes_a_test(path: str, origin: str | None = None) -> bool:
     return (origin or path_origin(path)) == "production" and not is_migration_path(path)
 
 
-def prefer_production(paths: list[str]) -> list[str]:
+def prefer_production(
+    paths: list[str], *, test_flags: Mapping[str, bool] | None = None
+) -> list[str]:
     """The *paths* whose code ships, in order, or all of them when none does.
 
     A test helper, a vendored copy or a docs tutorial that defines a production
     name is not where that name is defined, once production code defines it too.
     """
-    return [p for p in paths if path_origin(p) == "production"] or list(paths)
+    flags = test_flags or {}
+    return [p for p in paths if path_origin(p, is_test=flags.get(p)) == "production"] or list(paths)
 
 
-def ship_rank(path: str) -> int:
+def ship_rank(path: str, *, is_test: bool | None = None) -> int:
     """Sort key for ranked lists: product code 0, other non-test code 1, tests 2.
 
     A build script, a tool or a copied library can carry a real finding, but it
     never leads a list of things to fix ahead of the code that ships.
     """
-    origin = path_origin(path)
+    origin = path_origin(path, is_test=is_test)
     return 0 if origin == "production" else 2 if origin == "test" else 1

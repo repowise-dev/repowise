@@ -41,7 +41,7 @@ from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode
 from repowise.core.repo_config import load_repo_config
 from repowise.core.support_paths import file_population, is_doc_or_config_path
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._budget import OmissionCollector, register_post_enforce
 from repowise.server.mcp_server._edit_sites import (
     _MAX_FILE_BYTES,
@@ -57,6 +57,7 @@ from repowise.server.mcp_server._edit_sites import (
 )
 from repowise.server.mcp_server._enclosing import enclosing_ranges, mark_enclosing
 from repowise.server.mcp_server._federation import Federation
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     NO_SOURCE_PREFIX,
     _get_exclude_spec,
@@ -480,9 +481,25 @@ async def prefetch_word_scans(root: Path, tokens: list[str]) -> None:
     )
 
 
+# Synchronous scans run in worker threads. Keep their repo's flags local to
+# the scan, including when a federated search reads several trees at once.
+_SCAN_FLAGS: ContextVar[FileTestFlags | None] = ContextVar("scan_flags", default=None)
+
+
+@contextlib.contextmanager
+def scan_flags(flags: FileTestFlags) -> Iterator[None]:
+    """Use the file projection for live scans within this block."""
+    token = _SCAN_FLAGS.set(flags)
+    try:
+        yield
+    finally:
+        _SCAN_FLAGS.reset(token)
+
+
 def _scan_rank(rel: str) -> int:
     """Production code first, then tests, examples, and docs or config."""
-    population = file_population(rel, is_test=is_test_related_path(rel))
+    flags = _SCAN_FLAGS.get() or FileTestFlags()
+    population = file_population(rel, is_test=flags.is_test_material(rel))
     return ("production", "test", "example", "doc").index(population)
 
 
@@ -1185,7 +1202,7 @@ def _row_order(mixed: bool) -> Any:
     order = _MIXED_KIND_ORDER if mixed else _KIND_ORDER
     return lambda r: (
         order[r["kind"]] if mixed else r["kind"] != "definition",
-        ship_rank(r["path"]),
+        ship_rank(r["path"], is_test=r.get("_is_test")),
         order[r["kind"]],
         r.get("repo") or "",
         r["path"],
@@ -1216,6 +1233,8 @@ def _serve_lines(
 ) -> None:
     """Serve *shown* as ``lines``, account for the rest of *rows*, and say
     whether the lines are every match."""
+    for row in rows:
+        row.pop("_is_test", None)
     response["lines"] = shown
     if len(shown) < len(rows):
         ids = {id(r) for r in shown}
@@ -1386,7 +1405,7 @@ def _without_tests_beside_shipped(
     out: list[list[dict[str, Any]]] = []
     cut = 0
     for group in groups:
-        ranks = [ship_rank(r["path"]) for r in group]
+        ranks = [ship_rank(r["path"], is_test=r.get("_is_test")) for r in group]
         if 0 in ranks:
             kept = [r for r, rank in zip(group, ranks, strict=True) if rank != 2]
             cut += len(group) - len(kept)
@@ -1421,10 +1440,14 @@ async def _repo_regex_rows(
 ) -> tuple[list[dict[str, Any]], list[str], bool]:
     """One repo's lines matching *pattern*, read from its live files."""
     async with get_session(ctx.session_factory) as session:
-        root = served_root(await _get_repo(session), ctx.path)
-    if serves_no_source():
-        return [], [no_source_reason()], True
-    rows, reasons = await asyncio.to_thread(_scan_listed_regex, Path(root), pattern)
+        repository = await _get_repo(session)
+        root = served_root(repository, ctx.path)
+        if serves_no_source():
+            return [], [no_source_reason()], True
+        flags = await graph_file_tests(session, repository.id)
+    with scan_flags(flags):
+        rows, reasons = await asyncio.to_thread(_scan_listed_regex, Path(root), pattern)
+    _stamp_tests(rows, flags)
     return rows, reasons, True
 
 
@@ -1482,13 +1505,28 @@ async def _repo_line_rows(
             return ([], [no_source_reason()], True) if nodes or literal else None
         root = Path(served_root(repository, ctx.path))
         # Past MAX_SYMBOLS a name is too shared for one edit set per symbol.
-        sets, names, unindexed = await _symbol_sources(session, repository.id, root, nodes, spec)
-    served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
+        flags = await graph_file_tests(session, repository.id)
+        sets, names, unindexed = await _symbol_sources(
+            session, repository.id, root, nodes, spec, flags
+        )
+    with scan_flags(flags):
+        served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
     if served is not None and unindexed:
         served = await _with_unindexed_definitions(served, root, names, unindexed)
     if served is not None and search_scope():
-        served = await _in_scope_lines(served, root, candidates)
-    return None if served is None else (*served, not sets)
+        with scan_flags(flags):
+            served = await _in_scope_lines(served, root, candidates)
+    if served is None:
+        return None
+    _stamp_tests(served[0], flags)
+    return *served, not sets
+
+
+def _stamp_tests(rows: list[dict], flags: FileTestFlags) -> None:
+    """Keep each repo's flag through the cross-repo sort, until _serve_lines."""
+    for row in rows:
+        if row["path"] in flags:
+            row["_is_test"] = flags[row["path"]]
 
 
 async def _in_scope_lines(
@@ -1517,18 +1555,23 @@ _SHARED_NAME = re.compile(r"(\d+ symbols share this name): definitions only.*")
 
 
 async def _symbol_sources(
-    session: Any, repo_id: str, root: Path, nodes: list[GraphNode], spec: Any
+    session: Any, repo_id: str, root: Path, nodes: list[GraphNode], spec: Any, flags: FileTestFlags
 ) -> tuple[list[dict[str, Any]] | None, list[str], list[str]]:
     """``(edit sets, names, unindexed files holding them)`` for *nodes*; the
     sets are ``None`` past ``MAX_SYMBOLS``. One git grep per name serves both."""
     with line_read_memo():
-        sets = None if len(nodes) > MAX_SYMBOLS else [
-            await reference_edit_set(session, repo_id, root, n, exclude_spec=spec) for n in nodes
-        ]
+        sets = (
+            None
+            if len(nodes) > MAX_SYMBOLS
+            else [
+                await reference_edit_set(session, repo_id, root, n, exclude_spec=spec, flags=flags)
+                for n in nodes
+            ]
+        )
         names = sorted({_bare_name(n) for n in nodes})
         # A name past MAX_SYMBOLS serves definitions only and already says it
         # is not every match, so it pays for no extra grep.
-        unindexed = await _unindexed_holders(session, repo_id, root, names, spec) if sets else []
+        unindexed = await _unindexed_holders(root, names, spec, flags) if sets else []
     return sets, names, unindexed
 
 
@@ -1544,7 +1587,7 @@ async def _with_unindexed_definitions(
 
 
 async def _unindexed_holders(
-    session: Any, repo_id: str, root: Path, names: list[str], spec: Any
+    root: Path, names: list[str], spec: Any, indexed: FileTestFlags
 ) -> list[str]:
     """Source files holding one of *names* that the index never parsed.
 
@@ -1562,14 +1605,6 @@ async def _unindexed_holders(
         found = await asyncio.to_thread(_files_holding, root.resolve(), name)
         held.update(found or ())
     files = sorted(f for f in held if not is_doc_or_config_path(f) and not is_excluded(f, spec))
-    indexed: set[str] = set()
-    for i in range(0, len(files), 500):
-        stmt = select(GraphNode.node_id).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_type == "file",
-            GraphNode.node_id.in_(files[i : i + 500]),
-        )
-        indexed.update((await session.execute(stmt)).scalars())
     return [f for f in files if f not in indexed]
 
 

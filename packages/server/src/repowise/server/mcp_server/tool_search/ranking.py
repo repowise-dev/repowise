@@ -7,17 +7,18 @@ from collections.abc import Container, Mapping
 
 from repowise.core.ingestion.models import VALUE_SYMBOL_KINDS
 from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_search as _pkg
 from repowise.server.mcp_server._origin_rank import (
     TEST_QUERY_RE,
     demoted_origins,
+    file_origins,
     is_demoted_row,
     is_test_query,
 )
-from repowise.server.mcp_server._page_paths import file_path_of
+from repowise.server.mcp_server._page_paths import file_path_of, hit_file_path
 from repowise.server.mcp_server._query_shape import (
     _DECISION_DOWNWEIGHT,
     _MIN_RELEVANCE_SCORE,
@@ -48,6 +49,18 @@ def _is_test_query(query: str) -> bool:
 
 
 _TEST_ORIGIN = frozenset({"test"})
+
+
+async def _file_ranking_data(
+    session, repo_id: str, output: list[dict]
+) -> tuple[FileTestFlags, dict[str, str]]:
+    """Share one batch of file flags between kind filtering and origin ranking."""
+    paths = {p for item in output if (p := hit_file_path(item))}
+    try:
+        flags = await file_test_flags(session, repo_id, paths)
+    except Exception:  # ranking degrades to the path rules, the search still answers
+        flags = FileTestFlags()
+    return flags, await file_origins(session, repo_id, paths, test_flags=flags)
 
 
 def _is_test_page(item: dict, origins: Mapping[str, str] | None = None) -> bool:
@@ -251,8 +264,7 @@ def _reserve_symbol_tail(output: list[dict], limit: int, kind: str | None) -> li
 # Path-prefix heuristics for the ``kind`` filter. We classify a hit's
 # target_path against these prefixes; if none match, the hit falls into
 # ``other`` and is dropped only when the caller asked for a specific kind.
-# Tests are not in this list: they come from ``repowise.core.test_paths``, the
-# same rules that stamped the file's ``is_test`` flag at ingestion.
+# The file node decides test status. Only unindexed paths need the path rules.
 _CONFIG_PATH_TOKENS = (
     "pyproject.toml",
     "package.json",
@@ -277,7 +289,13 @@ _CONFIG_PATH_TOKENS = (
 _BUILD_TXT_RE = re.compile(r"(?:^|/)(?:cmakelists|(?:requirements|constraints)[\w.-]*)\.txt$")
 
 
-def _classify_hit_kind(target_path: str, page_type: str) -> str:
+def _classify_hit_kind(
+    target_path: str,
+    page_type: str,
+    flags: FileTestFlags | None = None,
+    *,
+    split_tests: bool = True,
+) -> str:
     """Bucket a hit into implementation / test / config / doc by its file.
 
     A symbol page is classified by the file it documents. A document section
@@ -300,7 +318,7 @@ def _classify_hit_kind(target_path: str, page_type: str) -> str:
         return "doc"
     if any(token in path.lower() for token in _CONFIG_PATH_TOKENS):
         return "config"
-    if is_test_related_path(path):
+    if split_tests and (flags or FileTestFlags()).is_test_material(path):
         return "test"
     return "implementation"
 
@@ -309,17 +327,19 @@ _CODE_KINDS = frozenset({"implementation", "test", "config"})
 _VALID_KINDS = _CODE_KINDS | {"doc", "code"}
 
 
-def _hit_kind(item: dict) -> str:
+def _hit_kind(item: dict, flags: FileTestFlags | None = None, *, split_tests: bool = True) -> str:
     path = item.get("target_path") or item.get("path") or item.get("file") or ""
-    return _classify_hit_kind(path, item.get("page_type", ""))
+    return _classify_hit_kind(path, item.get("page_type", ""), flags, split_tests=split_tests)
 
 
-def _filter_by_kind(output: list[dict], kind: str | None) -> list[dict]:
+def _filter_by_kind(
+    output: list[dict], kind: str | None, flags: FileTestFlags | None = None
+) -> list[dict]:
     """Filter the over-fetched pool before the caller applies its result limit."""
     if not kind:
         return output
     allowed = _CODE_KINDS if kind == "code" else {kind}
-    return [item for item in output if _hit_kind(item) in allowed]
+    return [item for item in output if _hit_kind(item, flags) in allowed]
 
 
 _MAX_DOC_HITS = 2
@@ -338,7 +358,9 @@ def _cap_and_order_document_hits(
     default window. Sections over the cap stay in the ranked pool, where
     ``candidates`` reads them. Returns ``(window, ranked)``.
     """
-    if kind == "doc" or not any(_hit_kind(item) in _CODE_KINDS for item in output):
+    if kind == "doc" or not any(
+        _hit_kind(item, split_tests=False) in _CODE_KINDS for item in output
+    ):
         return output, list(output)
     head = _protected_head(output)
     taken = {id(item) for item in head}
@@ -364,5 +386,5 @@ def _protected_head(output: list[dict]) -> list[dict]:
         if item.get("page_type") == "document_section":
             continue
         head.append(item)
-        code_seen += _hit_kind(item) in _CODE_KINDS
+        code_seen += _hit_kind(item, split_tests=False) in _CODE_KINDS
     return head

@@ -54,6 +54,8 @@ async def test_first_questions_after_a_warmup_build_nothing_new(setup_mcp, cold_
 
 @pytest.mark.asyncio
 async def test_warmup_is_skipped_when_free_memory_is_short(monkeypatch):
+    # A previous session may have finished warming on a different event loop.
+    await _warmup.stop()
     monkeypatch.setattr("repowise.core.procutils.available_memory_bytes", lambda: 1)
     _warmup.start()
     try:

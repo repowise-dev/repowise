@@ -20,7 +20,7 @@ from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
-from repowise.core.test_paths import is_test_path
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._budget import cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line, import_sites
 from repowise.server.mcp_server._helpers import (
@@ -114,7 +114,7 @@ async def neighbor_evidence(
     repo_root: str | Path | None = None,
 ) -> list[dict]:
     """Rows for the files that call, start, import, load or reference *lead*, production first."""
-    if not lead or is_test_path(lead) or is_excluded(lead, exclude_spec):
+    if not lead or is_excluded(lead, exclude_spec):
         return []
     res = await session.execute(
         select(GraphNode).where(
@@ -196,8 +196,11 @@ async def neighbor_evidence(
             row["wholesale"] = True
         candidates.append(row)
 
+    flags = await file_test_flags(session, repo_id, {lead} | {r["file"] for r in candidates})
+    if flags.is_test(lead):
+        return []
     for row in candidates:
-        if is_test_path(row["file"]):
+        if flags.is_test(row["file"]):
             row["test"] = True
     candidates = filter_dicts_by_key(candidates, "file", exclude_spec)
 

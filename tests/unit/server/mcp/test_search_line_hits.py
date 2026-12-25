@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 import pytest
 
 from repowise.core.persistence.models import GraphEdge, GraphNode, Page, WikiSymbol
+from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _edit_sites, _line_hits, _meta, _state
 from repowise.server.mcp_server._budget import enforce_response_budget
 from repowise.server.mcp_server.tool_search import search_codebase
@@ -524,6 +525,7 @@ def _importer(session, rid: str, rel: str, target: str, names: str, language: st
                 node_id=rel,
                 node_type="file",
                 language=language,
+                is_test=is_test_related_path(rel, language),
                 created_at=_NOW,
             ),
             GraphEdge(
