@@ -60,7 +60,7 @@ export function GraphUnclusteredPanel({
                   <a
                     href={fileHrefFor(path)}
                     title={path}
-                    className="block truncate font-mono text-xs text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                    className="block truncate font-mono text-xs text-[var(--color-text-primary)] hover:underline"
                   >
                     {truncatePath(path)}
                   </a>

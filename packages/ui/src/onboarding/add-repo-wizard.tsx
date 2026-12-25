@@ -29,6 +29,7 @@ import {
   SelectValue,
 } from "../ui/select";
 import { formatNumber } from "../lib/format";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** Built-in wiki styles (mirrors the server's style registry). */
 export const WIKI_STYLE_OPTIONS = [
@@ -429,7 +430,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
                       {adapter.settingsHref && (
                         <a
                           href={adapter.settingsHref}
-                          className="text-[var(--color-accent-primary)] hover:underline"
+                          className={INLINE_LINK}
                         >
                           Models
                         </a>
@@ -461,7 +462,7 @@ export function AddRepoWizard({ adapter, open, onOpenChange, labels: overrides }
               <DialogTitle>Getting ready to index</DialogTitle>
             </DialogHeader>
             <div className="flex flex-col items-center gap-3 py-8">
-              <Spinner size="xl" className="text-[var(--color-accent-primary)]" />
+              <Spinner size="xl" className="text-[var(--color-text-primary)]" />
               <p className="text-sm text-[var(--color-text-secondary)]">
                 Checking the provider and sizing the repository…
               </p>

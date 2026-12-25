@@ -26,6 +26,7 @@ import { Segmented } from "../shared/segmented";
 import { ActionDrawer, type ActionDrawerProps } from "./action-drawer";
 import { OverviewSection } from "./section";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Rows shown before "Show all"; the response carries up to 20 per horizon. */
 const PREVIEW = 5;
@@ -351,7 +352,7 @@ function SetupLink({
   return (
     <A
       href={href}
-      className="rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      className="rounded-sm font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
     >
       {children} <span aria-hidden>→</span>
     </A>
@@ -529,7 +530,7 @@ export function NextActions({
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="rounded text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
           >
             {expanded ? c.showFewer : c.showAll(Math.min(rows.length, total))}
           </button>
@@ -670,7 +671,7 @@ export function ActionRow({
               className="translate-y-[-1px]"
             />
           )}
-          <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:text-[var(--color-accent-primary)]">
+          <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:underline underline-offset-2">
             {withInlineCode(action.title)}
           </p>
         </div>

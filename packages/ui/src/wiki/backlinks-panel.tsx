@@ -7,7 +7,7 @@
  */
 
 import * as React from "react";
-import { getPageTypeIcon, getPageTypeLabel } from "../lib/page-types";
+import { PageName, RailLabel, pageRefFromId } from "../docs/page-name";
 import type { Backlink } from "./wiki-links-types";
 
 export interface BacklinksPanelProps {
@@ -17,6 +17,8 @@ export interface BacklinksPanelProps {
   repoId: string;
   /** Maximum entries to show before "+N more". */
   limit?: number;
+  /** The section label, given how many pages link here. */
+  label?: ((count: number) => string) | undefined;
   /** Optional URL builder; defaults to ``/repos/{repoId}/wiki/{pageId}``. */
   buildHref?: (repoId: string, pageId: string) => string;
   /**
@@ -41,12 +43,13 @@ function defaultHref(repoId: string, pageId: string): string {
 }
 
 const LINK_CLASS =
-  "flex items-start gap-1.5 text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] transition-colors";
+  "block text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors";
 
 export function BacklinksPanel({
   backlinks,
   repoId,
   limit = DEFAULT_LIMIT,
+  label = (count) => `Linked by ${count}`,
   buildHref = defaultHref,
   renderLink,
 }: BacklinksPanelProps) {
@@ -59,28 +62,13 @@ export function BacklinksPanel({
 
   return (
     <div>
-      <p className="text-xs font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider mb-2">
-        Linked by ({backlinks.length})
-      </p>
-      <ul className="space-y-1.5">
+      <RailLabel>{label(backlinks.length)}</RailLabel>
+      <ul className="space-y-2.5">
         {visible.map((bl) => {
-          const Icon = getPageTypeIcon(bl.source_page_type);
           const href = buildHref(repoId, bl.source_page_id);
-          // The page's own name, not its kind. The kind is already the icon
-          // beside it, and a tooltip reading "File" over a list of files told
-          // the reader nothing about which page they were about to open.
           const title = bl.source_title;
           const children = (
-            <>
-              <Icon
-                aria-label={getPageTypeLabel(bl.source_page_type)}
-                className="h-3 w-3 mt-0.5 shrink-0 text-[var(--color-text-tertiary)]"
-              />
-              {/* Wraps rather than truncates, like the Related list. In a
-                  ~260px rail one-line ellipsis cut page titles at the path
-                  segment that identifies them. */}
-              <span className="min-w-0 break-words leading-snug">{bl.source_title}</span>
-            </>
+            <PageName page={pageRefFromId(bl.source_page_id, bl.source_title)} />
           );
           return (
             <li key={bl.source_page_id} className="text-xs">
@@ -96,7 +84,7 @@ export function BacklinksPanel({
         })}
       </ul>
       {extra > 0 && (
-        <p className="text-[10px] text-[var(--color-text-tertiary)] mt-1.5">
+        <p className="text-[11px] text-[var(--color-text-tertiary)] mt-2">
           + {extra} more
         </p>
       )}

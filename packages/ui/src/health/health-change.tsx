@@ -203,7 +203,7 @@ export function HealthChangeStrip({ rows, title = "Health of changed files", Lin
             >
               <span className="col-span-2 min-w-0 font-mono sm:col-span-1">
                 {row.href ? (
-                  <A href={row.href} className="min-w-0 hover:underline">
+                  <A href={row.href} className="min-w-0">
                     {path}
                   </A>
                 ) : (

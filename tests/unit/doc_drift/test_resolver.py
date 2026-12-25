@@ -235,6 +235,111 @@ def test_a_path_in_another_repository_is_uncheckable(context: str, raw: str):
     assert res.detail == "other-repository"
 
 
+def test_dotted_repository_name_does_not_end_the_sentence():
+    text = "In the acme/scanner.js repo, `src/x.py` handles it."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/x.py")
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.UNCHECKABLE
+    assert res.detail == "other-repository"
+
+
+def test_previous_wrapped_line_is_considered_for_repository_context():
+    text = "In the acme/scanner repo,\n`src/x.py` handles it."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/x.py")
+    assert ref.previous_context == "In the acme/scanner repo,"
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.UNCHECKABLE
+    assert res.detail == "other-repository"
+
+
+def test_sentence_ending_after_code_span_does_not_leak_reader_context():
+    context = "Clone your repo with `git`. Then see `src/gone.py`."
+    res = resolve(_index(), _sentence_ref(context, "src/gone.py"))
+    assert res.verdict is DriftVerdict.MISSING
+
+
+def test_repeated_path_on_previous_line_does_not_steal_current_context():
+    text = "In the acme/scanner repo, `src/x.py`.\nAlso `src/x.py` is listed."
+    refs = extract(text, "docs/guide.md")
+    ref = next(ref for ref in refs if ref.raw == "src/x.py" and ref.line == 2)
+    assert ref.previous_context == "In the acme/scanner repo, `src/x.py`."
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.MISSING
+
+
+def test_heading_does_not_become_previous_repository_context():
+    text = "## Your project setup\nSee `src/gone.py` for details."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert ref.previous_context == ""
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.MISSING
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- Your project uses Python\n- `src/gone.py` holds the entry point",
+        "- Your project uses Python\n  - `src/gone.py` holds the entry point",
+        "1. Open your project\n2. `src/gone.py` holds the entry point",
+        "Set up your project\n1) `src/gone.py` holds the entry point",
+        "\u2022 Your project uses Python\n\u2022 `src/gone.py` holds the entry point",
+        "| Config | your project |\n| Loader | `src/gone.py` |",
+        "Config | your project\nLoader | `src/gone.py`",
+        "Add this to your project:\n```py\nx = 1\n```\nThe loader is `src/gone.py`.",
+        "> Add this to your project:\n> ```py\n> x = 1\n> ```\n> The loader is `src/gone.py`.",
+        "Add this to your project:\n\nThe loader is `src/gone.py`.",
+        "Add this to your project\n> The loader is `src/gone.py`.",
+        "> Add this to your project\n\n`src/gone.py` is the loader.",
+        "> Add this to your project\n>\n> `src/gone.py` is the loader.",
+        "> - Your project uses Python\n> - `src/gone.py` holds the entry point",
+        "Your project setup\n---\n`src/gone.py` is the loader.",
+        "<summary>Your project</summary>\nThe loader is `src/gone.py`.",
+        "::: tip Your project\nThe loader is `src/gone.py`.\n:::",
+        "[^1]: Copy it into your project\n[^2]: The loader is `src/gone.py`",
+        "Config: your project  \nLoader: `src/gone.py`",
+        "Config: your project<br>\nLoader: `src/gone.py`",
+        "**Copy it into your project.** The loader is `src/gone.py`.",
+        "_Copy it into your project._ The loader is `src/gone.py`.",
+        "(Run it in your project.) The loader is `src/gone.py`.",
+        "[Run it in your project.] The loader is `src/gone.py`.",
+        '"Run it in your project." The loader is `src/gone.py`.',
+        "**Is it in your project?** The loader is `src/gone.py`.",
+        "(Run it in your project!) The loader is `src/gone.py`.",
+        "Run it in your project.[^1] The loader is `src/gone.py`.",
+        "**Copy it into your project.**\nThe loader is `src/gone.py`.",
+        "Mark your project with a ` key\nfirst. The loader is `src/gone.py`.",
+    ],
+)
+@pytest.mark.parametrize("project", ["your project", "that repository"])
+def test_another_block_or_sentence_does_not_hide_a_missing_path(text: str, project: str):
+    text = text.replace("your project", project).replace("Your project", project.capitalize())
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert resolve(_index(), ref).verdict is DriftVerdict.MISSING
+
+
+def test_a_reader_phrase_on_the_line_above_does_not_hide_a_missing_path():
+    text = "Hooks and skills you add to your agent\nare described in `src/gone.py`."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert ref.previous_context
+    assert resolve(_index(), ref).verdict is DriftVerdict.MISSING
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- In the acme/scanner repo,\n  `src/gone.py` handles it.",
+        "1. In the acme/scanner repo,\n   `src/gone.py` handles it.",
+        "> In the acme/scanner\n> repo, `src/gone.py` handles it.",
+        "See the docs. In the acme/scanner.js\nrepo, `src/gone.py` handles it.",
+    ],
+)
+def test_a_sentence_wrapped_inside_one_block_keeps_its_repository(text: str):
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    res = resolve(_index(), ref)
+    assert res.verdict is DriftVerdict.UNCHECKABLE
+    assert res.detail == "other-repository"
+
+
 @pytest.mark.parametrize(
     "context",
     [

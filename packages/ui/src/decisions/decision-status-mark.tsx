@@ -6,7 +6,7 @@ import type { DecisionStatus } from "@repowise-dev/types/decisions";
 // vocabulary fails a typecheck here instead of silently rendering grey.
 const STATUS_COLOR: Record<DecisionStatus, string> = {
   active: "var(--color-success)",
-  proposed: "var(--color-accent-primary)",
+  proposed: "var(--color-text-primary)",
   deprecated: "var(--color-error)",
   // Muted like `superseded`: a tombstone is out of the way, not an alarm.
   dismissed: "var(--color-text-tertiary)",
@@ -19,7 +19,7 @@ const STATUS_COLOR: Record<DecisionStatus, string> = {
  * Exported for the same reason `healthBandColor` is: a second surface that keeps
  * its own copy of this table is a surface that can drift from it, and this one
  * already had — a local map in the VS Code decisions panel painted `proposed`
- * `--color-info` while this one painted it accent, so one status word had two
+ * `--color-info` while this one painted it another colour, so one status word had two
  * colours depending on where you were looking.
  */
 export function decisionStatusColor(status: DecisionStatus | string): string {

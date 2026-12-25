@@ -54,6 +54,7 @@ import { EFFORT_LABEL } from "./labels";
 import { SEVERITY_LABEL, type Severity } from "./tokens";
 import type { CodeHealthAdapter } from "./code-health-adapter";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -425,7 +426,7 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
                 setHistory((h) => (h === "include" ? "exclude" : "include"));
                 setOffset(0);
               }}
-              className="text-xs text-[var(--color-text-secondary)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
+              className={`text-xs ${ACTION_LINK}`}
             >
               {history === "include" ? "Hide history signals" : "Show history signals"}
             </button>
@@ -434,7 +435,7 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
             <button
               type="button"
               onClick={clearFilters}
-              className="ml-auto text-xs text-[var(--color-text-tertiary)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
+              className={`ml-auto text-xs ${ACTION_LINK}`}
             >
               Clear filters
             </button>
