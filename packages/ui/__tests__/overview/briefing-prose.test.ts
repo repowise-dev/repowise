@@ -21,7 +21,7 @@ describe("citations", () => {
     expect(linkCitations("Done [pr-12], [pr-853, pr-850] and [x](https://e.com).")).toBe(
       "Done [pr-12](#change=pr-12), [pr-853](#change=pr-853), [pr-850](#change=pr-850) and [x](https://e.com).",
     );
-    expect(linkCitations("Run [pre-commit] first.")).toBe("Run [pre-commit] first.");
+    expect(linkCitations("Run [pre-commit] on [node-18].")).toBe("Run [pre-commit] on [node-18].");
     expect(linkCitations("[pr-12](https://x)")).toBe("[pr-12](https://x)");
     for (const code of ["`[pr-1]`", "```\n[pr-1]\n```", "~~~md\n[pr-1]\n~~~"]) expect(linkCitations(code)).toBe(code);
     expect(citedId("#change=pr-12")).toBe("pr-12");

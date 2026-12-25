@@ -73,8 +73,8 @@ export function withBreakSection(sections: BriefingSection[], title: string): Br
 
 /** The href a cited change becomes in the prose, read back by the link renderer. */
 const CITE_PREFIX = "#change=";
-/** A change id (`pr-12`, `commit-3f2a…`) always holds a digit after its kind; `pre-commit` is a word. */
-const ID = "[A-Za-z]+-(?=[A-Za-z._-]*[0-9])[0-9A-Za-z._-]+";
+/** A change id: one of the server's kinds (`_ID_PREFIX` in `changes/reconstruct.py`), then a number or sha. `node-18` is a word. */
+const ID = "(?:pr|cl|change|commit|merge)-(?=[A-Za-z._-]*[0-9])[0-9A-Za-z._-]+";
 const CITATION_TEXT = new RegExp(`^${ID}$`);
 /** One bracket of cited ids: `[pr-12]`, or several as `[pr-12, pr-13]`. */
 const ID_LIST = `\\[${ID}(?:\\s*[,;]\\s*${ID})*\\]`;
