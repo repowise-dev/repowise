@@ -688,8 +688,8 @@ class TsconfigResolver:
         if not isinstance(compiler_options, dict):
             compiler_options = {}
 
-        own_base_url_str: str | None = compiler_options.get("baseUrl")
-        if own_base_url_str is not None:
+        own_base_url_str = compiler_options.get("baseUrl")
+        if isinstance(own_base_url_str, str):
             effective_base_url: Path | None = (config_dir / own_base_url_str).resolve()
         else:
             effective_base_url = parent.base_url if parent is not None else None

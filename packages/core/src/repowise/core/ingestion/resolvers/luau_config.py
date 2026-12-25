@@ -84,7 +84,7 @@ def build_rojo_index(repo_path: Path | None) -> dict[tuple[str, ...], str]:
         data = load_json(project_file.read_text(encoding="utf-8", errors="ignore"), project_file)
     except (OSError, json.JSONDecodeError):
         return {}
-    tree = data.get("tree")
+    tree = data.get("tree") if isinstance(data, dict) else None
     if not isinstance(tree, dict):
         return {}
     out: dict[tuple[str, ...], str] = {}
@@ -160,7 +160,7 @@ def _read_luaurc(path: Path) -> dict[str, str]:
         data = load_json(text, path)
     except json.JSONDecodeError:
         return {}
-    aliases = data.get("aliases")
+    aliases = data.get("aliases") if isinstance(data, dict) else None
     if not isinstance(aliases, dict):
         return {}
     return {str(k): str(v) for k, v in aliases.items() if isinstance(v, str)}

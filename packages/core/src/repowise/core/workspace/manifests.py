@@ -482,7 +482,8 @@ def _scan_cargo(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
         return
     data = _load_toml(cargo_path)
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-        for spec in data.get(section, {}).values():
+        table = data.get(section)
+        for spec in table.values() if isinstance(table, dict) else ():
             if isinstance(spec, dict) and "path" in spec:
                 yield _path_dep(index, alias, repo_path, spec["path"], "Cargo.toml", "cargo_path")
 
@@ -493,8 +494,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     if not go_mod.is_file():
         return
     try:
-        content = go_mod.read_text(encoding="utf-8")
-    except Exception:
+        content = go_mod.read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return
     in_replace_block = False
     for line in content.splitlines():
@@ -507,8 +508,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
             continue
         if stripped.startswith("replace ") or in_replace_block:
             parts = stripped.replace("replace ", "").split("=>")
-            if len(parts) == 2:
-                target_path = parts[1].strip().split()[0]  # first token after =>
+            if len(parts) == 2 and parts[1].strip():
+                target_path = parts[1].split()[0]  # first token after =>
                 if target_path.startswith("..") or target_path.startswith("./"):
                     yield _path_dep(index, alias, repo_path, target_path, "go.mod", "go_replace")
 

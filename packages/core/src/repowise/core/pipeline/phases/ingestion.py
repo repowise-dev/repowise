@@ -606,6 +606,11 @@ async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -
             for fut in aws:
                 fut.add_done_callback(_traverse_tick)
         ordered = await asyncio.gather(*aws, return_exceptions=True)
+        for path, result in zip(all_paths, ordered, strict=True):
+            if isinstance(result, Exception):
+                logger.warning(
+                    "file_skipped", step="file walk", path=str(path), reason=str(result)
+                )
         return [r for r in ordered if r is not None and not isinstance(r, BaseException)]
     finally:
         # shutdown(wait=True) blocks; every future is already done (gather

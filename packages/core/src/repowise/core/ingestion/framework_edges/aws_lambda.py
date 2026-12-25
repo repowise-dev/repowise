@@ -87,7 +87,7 @@ def _sam_handlers(data: dict[str, Any]) -> Iterator[tuple[tuple[str, ...], str]]
     defaults = _mapping(_mapping(data.get("Globals")).get("Function"))
     for resource in _mapping(data.get("Resources")).values():
         resource = _mapping(resource)
-        if resource.get("Type") not in _FUNCTION_TYPES:
+        if _string(resource.get("Type")) not in _FUNCTION_TYPES:
             continue
         props = _mapping(resource.get("Properties"))
         code = props.get("CodeUri", props.get("Code", defaults.get("CodeUri", "")))

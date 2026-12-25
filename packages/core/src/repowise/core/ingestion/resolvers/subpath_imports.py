@@ -72,7 +72,7 @@ def _build_index(ctx: ResolverContext) -> tuple[tuple[str, dict[str, tuple[str, 
                 data = load_json(pkg_file.read_text(encoding="utf-8"), pkg_file)
             except Exception:
                 continue
-            raw = data.get("imports")
+            raw = data.get("imports") if isinstance(data, dict) else None
             if not isinstance(raw, dict):
                 continue
             aliases: dict[str, tuple[str, ...]] = {}

@@ -317,9 +317,12 @@ def _extract_file_facts(root: Node, src: bytes, sp: _Spelling | None = None) -> 
     """
     facts = _FileFacts()
 
-    def walk(node: Node) -> None:
+    # A long expression nests deeper than Python calls may.
+    pending = [root]
+    while pending:
+        node = pending.pop()
         if node.type == "block":
-            return
+            continue
         if node.type == "type_spec":
             name_node = node.child_by_field_name("name")
             type_node = node.child_by_field_name("type")
@@ -347,10 +350,7 @@ def _extract_file_facts(root: Node, src: bytes, sp: _Spelling | None = None) -> 
                     # A generic receiver's fit depends on the instantiation.
                     shape = ((_UNKNOWN,), ()) if _generic_receiver(node) else _shape(node, sp)
                     facts.concrete_shapes.setdefault(recv, {}).setdefault(mname, set()).add(shape)
-        for child in node.children:
-            walk(child)
-
-    walk(root)
+        pending.extend(reversed(node.children))
     return facts
 
 

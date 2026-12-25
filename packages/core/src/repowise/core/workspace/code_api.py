@@ -215,7 +215,8 @@ def pypi_package_dirs(data: dict[str, Any]) -> list[str]:
     dirs += [
         p.replace(".", "/") for p in strings(toml_table(data, "tool", "setuptools").get("packages"))
     ]
-    for entry in toml_table(data, "tool", "poetry").get("packages") or []:
+    poetry = toml_table(data, "tool", "poetry").get("packages")
+    for entry in poetry if isinstance(poetry, list) else ():
         include = entry.get("include") if isinstance(entry, dict) else None
         if isinstance(include, str):
             source = entry.get("from")

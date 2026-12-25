@@ -25,6 +25,8 @@ from pathlib import Path
 
 import structlog
 
+from repowise.core.one_file import only_this_file
+
 from ..workspace_members import read_toml_or_none
 
 log = structlog.get_logger(__name__)
@@ -274,7 +276,8 @@ def _build_cargo_workspace_index(ctx) -> CargoWorkspaceIndex | None:
         if data is None:
             continue
         crates.extend(_workspace_crates(root, data, repo))
-        ws_deps.extend(_parse_deps(_workspace_table(data).get("dependencies", {}), root, repo))
+        with only_this_file("cargo workspace", root / "Cargo.toml"):
+            ws_deps.extend(_parse_deps(_table(_workspace_table(data), "dependencies"), root, repo))
     crates.extend(_discover_isolated_crates(ctx, repo, tuple(crates)))
 
     if not crates:
@@ -305,24 +308,32 @@ def _rust_paths(ctx) -> Iterator[str]:
     return (p for p in getattr(ctx, "path_set", None) or () if p.endswith(".rs"))
 
 
+def _table(data: dict, key: str) -> dict:
+    """The table *key* of a manifest, empty when something else is written there."""
+    table = data.get(key)
+    return table if isinstance(table, dict) else {}
+
+
 def _workspace_table(data: dict) -> dict:
-    return data.get("workspace") or {}
+    return _table(data, "workspace")
 
 
 def _workspace_crates(root: Path, data: dict, repo: Path) -> Iterator[CargoCrate]:
     """The package of the manifest at *root* and the members it lists."""
     workspace = _workspace_table(data)
-    ws_deps = workspace.get("dependencies", {})
-    own_package = bool((data.get("package") or {}).get("name"))
+    ws_deps = _table(workspace, "dependencies")
+    own_package = bool(_table(data, "package").get("name"))
     if own_package:
-        yield _read_crate(data, data["package"]["name"], root, root, repo, ws_deps)
+        with only_this_file("cargo workspace", root / "Cargo.toml"):
+            yield _read_crate(data, data["package"]["name"], root, root, repo, ws_deps)
     for member in _member_dirs(root, workspace):
         if member == root and own_package:
             continue
         member_data = read_toml_or_none(member / "Cargo.toml") if member.is_dir() else None
-        name = ((member_data or {}).get("package") or {}).get("name")
+        name = _table(member_data or {}, "package").get("name")
         if member_data and name and member.is_relative_to(repo):
-            yield _read_crate(member_data, name, member, root, repo, ws_deps)
+            with only_this_file("cargo workspace", member / "Cargo.toml"):
+                yield _read_crate(member_data, name, member, root, repo, ws_deps)
 
 
 def _member_dirs(root: Path, workspace: dict) -> Iterator[Path]:
@@ -330,8 +341,11 @@ def _member_dirs(root: Path, workspace: dict) -> Iterator[Path]:
     members = workspace.get("members") or []
     if not isinstance(members, list):
         return
+    exclude = workspace.get("exclude")
     excluded = {
-        path for pattern in workspace.get("exclude", []) for path in _matches(root, pattern)
+        path
+        for pattern in (exclude if isinstance(exclude, list) else ())
+        for path in _matches(root, pattern)
     }
     for pattern in members:
         # A literal path is kept for a pattern that matches nothing.
@@ -343,7 +357,10 @@ def _member_dirs(root: Path, workspace: dict) -> Iterator[Path]:
 def _matches(root: Path, pattern: object) -> list[Path]:
     if not isinstance(pattern, str):
         return []
-    return [root] if pattern == "." else [p.resolve() for p in sorted(root.glob(pattern))]
+    try:
+        return [root] if pattern == "." else [p.resolve() for p in sorted(root.glob(pattern))]
+    except (NotImplementedError, ValueError):  # "/target", "": no pattern inside the workspace
+        return []
 
 
 def _literal(root: Path, pattern: object) -> list[Path]:
@@ -364,7 +381,7 @@ def _read_crate(
     lib = data.get("lib")
     lib = lib if isinstance(lib, dict) else {}
     tables = ("dependencies", "dev-dependencies", "build-dependencies")
-    dependencies = {k: v for table in tables for k, v in data.get(table, {}).items()}
+    dependencies = {k: v for table in tables for k, v in _table(data, table).items()}
     bin_paths, root_paths = _parse_entry_targets(data, rel, repo)
     return CargoCrate(
         name=str(name),
@@ -421,9 +438,10 @@ def _discover_isolated_crates(
         if data is None or not manifest_dir.is_relative_to(repo):
             continue
         rel = _relative(manifest_dir, repo)
-        if not any(_parse_entry_targets(data, rel, repo)):
-            continue
-        name = (data.get("package") or {}).get("name") or rel or "isolated"
-        ws_deps = _workspace_table(data).get("dependencies", {})
-        crates.append(_read_crate(data, name, manifest_dir, repo, repo, ws_deps))
+        with only_this_file("cargo workspace", manifest_dir / "Cargo.toml"):
+            if not any(_parse_entry_targets(data, rel, repo)):
+                continue
+            name = _table(data, "package").get("name") or rel or "isolated"
+            ws_deps = _table(_workspace_table(data), "dependencies")
+            crates.append(_read_crate(data, name, manifest_dir, repo, repo, ws_deps))
     return crates

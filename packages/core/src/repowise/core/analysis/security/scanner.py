@@ -9,6 +9,7 @@ from typing import Any
 
 from repowise.core.analysis.secret_allowlist import secret_path_allowlist
 from repowise.core.code_origin import code_origin
+from repowise.core.one_file import only_this_file
 
 from .calls import _call_findings, _is_native_declaration, _tls_verify_off_lines
 from .credentials import (
@@ -414,7 +415,9 @@ def scan_source_map(
         else:
             source_text = raw or ""
         scanned_paths.append(path)
-        findings = scan_source(path, source_text, pf.symbols, repo_root=root)
+        findings: list[dict] = []
+        with only_this_file("security scan", path):
+            findings = scan_source(path, source_text, pf.symbols, repo_root=root)
         if findings and allowlisted(path):
             findings = [f for f in findings if f["kind"] not in SECRET_KINDS]
         if findings and ignored:

@@ -53,6 +53,8 @@ class NodeDynamicHints(DynamicHintExtractor):
                 pkg_dir = pkg_file.parent
             except Exception:
                 continue
+            if not isinstance(data, dict):
+                continue
 
             # Collect entry point fields and exports strings
             candidates: list[str] = []
@@ -97,6 +99,8 @@ class NodeDynamicHints(DynamicHintExtractor):
                 tsconfig_dir = tsconfig.parent
             except Exception:
                 continue
+            if not isinstance(data, dict):
+                continue
 
             compiler_options = data.get("compilerOptions", {})
             if not isinstance(compiler_options, dict):
@@ -106,7 +110,9 @@ class NodeDynamicHints(DynamicHintExtractor):
             if not isinstance(paths, dict):
                 continue
 
-            base_url = compiler_options.get("baseUrl", ".")
+            base_url = compiler_options.get("baseUrl")
+            if not isinstance(base_url, str):
+                base_url = "."
             base_dir = (tsconfig_dir / base_url).resolve()
 
             for _alias, targets in paths.items():

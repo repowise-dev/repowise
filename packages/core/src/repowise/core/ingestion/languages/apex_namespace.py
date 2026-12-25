@@ -294,7 +294,9 @@ def _read_manifest(manifest: Path, project: str) -> _Manifest:
         packages=_names(e.get("package") for e in entries),
         # ``Base@1.2.0-0`` is a version of the package ``Base``.
         dependencies=_names(
-            d.get("package", "").partition("@")[0] for d in dependencies if isinstance(d, dict)
+            d["package"].partition("@")[0]
+            for d in dependencies
+            if isinstance(d, dict) and isinstance(d.get("package"), str)
         ),
     )
 
