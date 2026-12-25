@@ -1185,7 +1185,19 @@ class GitIndexer:
                     resolve=people,
                 )
                 continue
-            meta = decay_meta(fp, commit_index.get(fp, []), as_of_ts, cut, people)
+            try:
+                meta = decay_meta(
+                    fp,
+                    commit_index.get(fp, []),
+                    as_of_ts,
+                    cut,
+                    people,
+                    commit_limit=self.commit_limit,
+                )
+            except Exception as exc:
+                # This file keeps its stored row; the others still age.
+                logger.debug("idle_refresh_failed", path=fp, error=str(exc))
+                continue
             meta["change_entropy"] = walk.entropy.get(fp, 0.0)
             meta["co_change_partners_json"] = json.dumps(walk.partners.get(fp, []))
             meta["co_change_partner_count"] = walk.partner_count.get(fp, 0)

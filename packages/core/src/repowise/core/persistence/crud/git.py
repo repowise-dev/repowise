@@ -233,9 +233,8 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     hydrating 60k full rows to read four fields is the cost that was just taken
     out of ``backfill_related_pages``.
 
-    The values are one update-interval stale for idle files, whose time-decayed
-    windows are rewritten later in the same run, after analysis. That is
-    strictly closer to the truth than the empty dict it replaces.
+    For idle files the values are the last run's: this run's are stored after
+    analysis, so the caller lays them over these (``git_decay_map``).
 
     ``last_commit_at`` comes back tz-aware. SQLite drops the offset from
     ``DateTime(timezone=True)``, and the analyzer merges these rows with freshly

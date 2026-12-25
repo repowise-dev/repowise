@@ -253,14 +253,11 @@ def run_partial_analysis(
         # This run's freshly indexed rows win over the stored ones for the
         # files they cover; the stored rows carry every other file, which is
         # what init's analyzer had and this path did not.
-        _decay = git_decay_map or {}
-        _dead_code_git_meta = {
-            **{
-                path: {**row, **_decay.get(path, {})}
-                for path, row in (stored_git_meta or {}).items()
-            },
-            **git_meta_map,
-        }
+        _dead_code_git_meta = dict(stored_git_meta or {})
+        for _path, _row in (git_decay_map or {}).items():
+            if _path in _dead_code_git_meta:
+                _dead_code_git_meta[_path] = {**_dead_code_git_meta[_path], **_row}
+        _dead_code_git_meta.update(git_meta_map)
         # Files the walk dropped (size, no language spec, generated). This
         # report is persisted repo-wide (see below), so without them an update
         # would re-derive the verdicts init had clamped and write them back

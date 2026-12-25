@@ -75,6 +75,10 @@ __all__ = ["DECAY_REFRESH_KEYS", "blamed_size", "decay_meta", "index_file", "new
 # is not blamed. The co-change, entropy and prior-defect keys are merged onto
 # the metadata after the per-file pass, so they refresh together.
 DECAY_REFRESH_KEYS = (
+    "commit_count_total",
+    "commit_count_capped",
+    "first_commit_at",
+    "last_commit_at",
     "age_days",
     "avg_commit_size",
     "is_stable",
@@ -386,9 +390,8 @@ def index_file(
     if not commits:
         return meta
 
-    meta["commit_count_total"] = len(commits)
     authored = _authored(commits, shallow_roots)
-    meta["commit_count_capped"] = _history_capped(commits, authored, commit_limit)
+    _add_counts(meta, commits, authored, commit_limit)
 
     # Each step writes its fields in turn, so a failure keeps the fields
     # the earlier steps already wrote.
@@ -408,6 +411,16 @@ def index_file(
         logger.debug("git_indexer_partial_failure", file_path=file_path, exc_info=True)
 
     return meta
+
+
+def _add_counts(
+    meta: dict[str, Any],
+    commits: list[_CommitRec],
+    authored: list[_CommitRec],
+    commit_limit: int,
+) -> None:
+    meta["commit_count_total"] = len(commits)
+    meta["commit_count_capped"] = _history_capped(commits, authored, commit_limit)
 
 
 def _add_history(
@@ -448,6 +461,8 @@ def decay_meta(
     as_of_ts: float | None,
     shallow_roots: frozenset[str] = frozenset(),
     resolve: IdentityResolver | None = None,
+    *,
+    commit_limit: int,
 ) -> dict:
     """A code file's :data:`DECAY_REFRESH_KEYS`, as :func:`index_file` computes them.
 
@@ -456,8 +471,8 @@ def decay_meta(
     now = _window_anchor(as_of_ts)
     meta = new_meta(file_path)
     if commits:
-        meta["commit_count_total"] = len(commits)
         authored = _authored(commits, shallow_roots)
+        _add_counts(meta, commits, authored, commit_limit)
         _add_history(meta, commits, authored, now, resolve)
         meta["temporal_hotspot_score"] = _temporal_hotspot_score(authored, now)
     return meta
