@@ -725,6 +725,94 @@ class TestWrapperDetectionGates:
         (row,) = wrapper_calls(content, frozenset())
         assert (row.callee, row.method) == ("apiCall", None)
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "apiFetch('/x', { // don't cache\n  method: 'DELETE' });",
+            "apiFetch('/x', { /* don't cache */ method: 'DELETE' });",
+            "request(withQuery('/x'), { // don't cache\n  method: 'DELETE' });",
+            "apiFetch('/x', { q: s.replace(/'/g, ''), method: 'DELETE' });",
+        ],
+    )
+    def test_a_quote_in_a_comment_or_a_regex_keeps_the_verb(self, tmp_path: Path, call: str) -> None:
+        (tmp_path / "a.js").write_text(f"import {{ apiFetch }} from 'lib';\n{call}\n", encoding="utf-8")
+        [found] = HttpExtractor().extract(tmp_path, "r")
+        assert found.contract_id == "http::DELETE::/x"
+
+
+_ALL = "import axios from 'axios';\nconst base = '/all';\n"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "function f(base) { return axios.get(base + '/orders'); }",
+        "const f = (id, base: string) => axios.get(`${base}/orders`);",
+        "const f = base => axios.get(`${base}/orders`);",
+        "class A {\n  async f(base: string): Promise<void> {\n    await axios.get(base + '/orders');\n  }\n}",
+        "function f(base /* c */) { return axios.get(base + '/orders'); }",
+        "function f({ base }) { return axios.get(base + '/orders'); }",
+        "function f(cfg) {\n  var base = cfg.root;\n  return axios.get(base + '/orders');\n}",
+        "function f(cfg) {\n  const base = cfg.root;\n  return axios.get(base + '/orders');\n}",
+        "function f() {\n  const base = '/x';\n  return axios.get(base + '/orders');\n}",
+        "function f(cfg) {\n  const { base } = cfg;\n  return axios.get(base + '/orders');\n}",
+        "function f(base) {\n  const api = axios.create({ baseURL: base });\n  return api.get('/orders');\n}",
+        "class A { constructor(private base: string) { axios.get(base + '/orders'); } }",
+        "class A { constructor(@Inject(ROOT) base: string) { axios.get(base + '/orders'); } }",
+        "class A { f(@Root base: string) { axios.get(base + '/orders'); } }",
+        "const f = (done: () => void, base: string) => axios.get(base + '/orders');",
+        "function f(c) { if (c) { var base = c.x; } return axios.get(base + '/orders'); }",
+        "function f(base) { return fetch(`${base}/orders`); }",
+        "function f(base) { $.get(base + '/orders'); }",
+        "function f(base) { return apiFetch(`${base}/orders`); }",
+    ],
+)
+def test_a_parameter_or_a_local_is_not_the_constant_of_its_name(tmp_path: Path, code: str) -> None:
+    (tmp_path / "a.ts").write_text(_ALL + code + "\n", encoding="utf-8")
+    [found] = HttpExtractor().extract(tmp_path, "r")
+    assert found.contract_id == "http::GET::/orders"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "function g(base) { return base; }\nfunction f() { return axios.get(base + '/orders'); }",
+        "const g = base => base.x;\nconst f = () => axios.get(`${base}/orders`);",
+        "for (const base of xs) use(base);\naxios.get(base + '/orders');",
+        "// function f(base) {\naxios.get(base + '/orders');",
+        "class A extends withBase(base) { f() { return axios.get(base + '/orders'); } }",
+        "type Cb = (base: string) => void;\naxios.get(base + '/orders');",
+        "interface A { f(base: string): void }\naxios.get(base + '/orders');",
+        "declare function g(base: string): void;\naxios.get(base + '/orders');",
+        "const f = (g: (base: string) => void) => axios.get(base + '/orders');",
+        "const x = c ? mk(base) : { p: axios.get(base + '/orders') };",
+        "// \u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\nfunction g(base) { return base; }\naxios.get(base + '/orders');",
+    ],
+)
+def test_a_constant_is_read_where_no_function_hides_it(tmp_path: Path, code: str) -> None:
+    (tmp_path / "a.ts").write_text(_ALL + code + "\n", encoding="utf-8")
+    [found] = HttpExtractor().extract(tmp_path, "r")
+    assert found.contract_id == "http::GET::/all/orders"
+
+
+def test_scopes_of_a_long_chain_take_no_longer_with_its_depth(tmp_path: Path) -> None:
+    chain = "z" + ".then(function (base) {})" * 3000 + ";\n"
+    (tmp_path / "a.js").write_text(_ALL + chain + "axios.get(base + '/orders');\n", encoding="utf-8")
+    start = time.perf_counter()
+    [found] = HttpExtractor().extract(tmp_path, "r")
+    assert found.contract_id == "http::GET::/all/orders"
+    assert time.perf_counter() - start < 5
+
+
+def test_a_constant_declared_inside_the_function_is_the_nearer_one(tmp_path: Path) -> None:
+    code = (
+        "import axios from 'axios';\nfunction f(base) {\n  return () => {\n"
+        "    const base = '/all';\n    return axios.get(base + '/orders');\n  };\n}\n"
+    )
+    (tmp_path / "a.ts").write_text(code, encoding="utf-8")
+    [found] = HttpExtractor().extract(tmp_path, "r")
+    assert found.contract_id == "http::GET::/all/orders"
+
 
 _BASE_WITH_A_PATH = [
     ("a.js", "const API = `${HOST}/api`;\nfetch(`${API}/x`);\n"),

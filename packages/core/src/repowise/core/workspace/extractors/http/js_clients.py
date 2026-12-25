@@ -429,10 +429,17 @@ def _ajax_methods(
     return [""] if spread else [default]
 
 
-def _options_method(content: str, paren: int) -> str | None:
-    """The verb the options after the URL of the call opening at *paren* name."""
-    args = call_arguments(content, paren)
-    return method_from_options(args[1:]) if args else None
+def _options_method(content: str, paren: int, uncommented: Callable[[], str] | None) -> str | None:
+    """The verb the options after the URL of the call opening at *paren* name.
+
+    Read with the comments blanked first, as an apostrophe in one opens no string. The mask
+    can take ``//`` in JSX text for a comment, so *content* itself is read after it.
+    """
+    for text in (uncommented() if uncommented else content, content):
+        args = call_arguments(text, paren)
+        if args and (method := method_from_options(args[1:])):
+            return method
+    return None
 
 
 def _callee(content: str, start: int, end: int) -> str:
@@ -450,18 +457,24 @@ def _receiver(content: str, start: int) -> str | None:
     return receiver_name(content, dot) if dot >= 0 and content[dot] == "." else None
 
 
-def _method_after(content: str, paren: int, last_key: int) -> str | None:
+def _method_after(
+    content: str, paren: int, last_key: int, uncommented: Callable[[], str] | None
+) -> str | None:
     """:func:`_options_method`, skipped when no ``method`` key follows *paren*.
 
     *last_key* is where the file's last ``method`` starts. The options are read
     after the URL, so a call that opens past it names no verb, and the argument
     scan, the costly part of most string-argument calls, is spared.
     """
-    return _options_method(content, paren) if last_key > paren else None
+    return _options_method(content, paren, uncommented) if last_key > paren else None
 
 
 def _outer_wrapper(
-    content: str, head: re.Match[str], clients: frozenset[str], last_key: int
+    content: str,
+    head: re.Match[str],
+    clients: frozenset[str],
+    last_key: int,
+    uncommented: Callable[[], str] | None,
 ) -> tuple[re.Match[str], str | None] | None:
     """``(callee match, verb)`` of the HTTP call wrapping the call *head* names, or None.
 
@@ -482,7 +495,7 @@ def _outer_wrapper(
         return None
     # The outer call's options carry the verb when there are any:
     # `request(withQuery('/x'), { method: 'POST' })` is a POST.
-    return head2, _method_after(content, outer, last_key)
+    return head2, _method_after(content, outer, last_key, uncommented)
 
 
 def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozenset[str]) -> bool:
@@ -515,12 +528,12 @@ def wrapper_calls(
         if callee in _JQUERY_VERBS and _receiver(content, head.start(1)) in ("$", "jQuery"):
             continue  # read by `jquery_calls`
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
-        method = _method_after(content, m.start(), last_key)
+        method = _method_after(content, m.start(), last_key, uncommented)
         # Require an HTTP signal: an HTTP-ish callee name or a method option.
         if not (_HTTP_NAME_RE.search(callee) or method):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.
-            outer = _outer_wrapper(content, head, clients, last_key)
+            outer = _outer_wrapper(content, head, clients, last_key, uncommented)
             if outer is None:
                 continue
             head, method = outer

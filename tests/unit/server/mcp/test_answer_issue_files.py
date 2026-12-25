@@ -177,11 +177,13 @@ async def test_a_copy_that_does_not_ship_is_not_a_defining_file():
     from repowise.server.mcp_server.tool_search_symbols import _defining_files
 
     class _Session:
+        """The symbol rows first, then no stored test flags, so the path rules decide."""
+
         def __init__(self, rows):
-            self.rows = rows
+            self.answers = [rows]
 
         async def execute(self, _stmt):
-            rows = self.rows
+            rows = self.answers.pop() if self.answers else []
 
             class _Res:
                 def all(self):
@@ -198,3 +200,91 @@ async def test_a_copy_that_does_not_ship_is_not_a_defining_file():
     assert await _defining_files(_Session(shared), "r", ["get_context"]) == ["src/tools/context.py"]
     only_test = [("make_user", "tests/factories.py")]
     assert await _defining_files(_Session(only_test), "r", ["make_user"]) == ["tests/factories.py"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "written", ["src/auth/middleware.py", "auth\\middleware.py", "`middleware.py`"]
+)
+async def test_a_path_the_question_writes_places_its_file(setup_mcp, monkeypatch, written):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+
+    _patch_retrieval(monkeypatch, answer_mod)
+    _, hits = await _pool(answer_mod, f"How long does {written} wait before it gives up?")
+    # Below the top three: the words may still be about something else.
+    assert hits[:3] == _FAKE_FILES[:3]
+    assert "src/auth/middleware.py" in hits
+
+
+@pytest.mark.asyncio
+async def test_a_trace_keeps_its_own_file_order(setup_mcp, factory, monkeypatch):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphNode
+
+    _patch_retrieval(monkeypatch, answer_mod)
+    frames = [f"src/step{i}.py" for i in range(5)]
+    async with get_session(factory) as session:
+        session.add_all(
+            GraphNode(repository_id=setup_mcp, node_id=p, node_type="file", language="python")
+            for p in frames
+        )
+    trace = "Traceback (most recent call last):\n" + "".join(
+        f'  File "{p}", line 3, in run\n' for p in frames
+    )
+    pool, _ = await _pool(answer_mod, trace + "KeyError: 'sub'\n")
+    # The innermost frame leads, although the text writes the outermost first.
+    assert pool[:5] == frames[::-1]
+
+
+def test_written_paths_are_whole_words():
+    from repowise.server.mcp_server._named_paths import written_paths
+
+    question = "How does ./setup.py differ from oldsrc\\api\\setup.py?"
+    assert written_paths(question) == ["setup.py", "oldsrc/api/setup.py"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "stored_origin"),
+    [
+        ("tests/fixtures/app/setup.py", None),
+        ("tests/helpers/setup.py", None),
+        ("src/api/setup.py", "generated"),
+    ],
+)
+async def test_a_bare_file_name_places_only_a_production_file(
+    setup_mcp, factory, monkeypatch, path, stored_origin
+):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphNode, HealthFileMetric
+    from repowise.core.test_paths import is_test_related_path
+
+    async with get_session(factory) as session:
+        session.add(
+            GraphNode(
+                repository_id=setup_mcp,
+                node_id=path,
+                node_type="file",
+                language="python",
+                is_test=is_test_related_path(path),
+            )
+        )
+        if stored_origin:
+            session.add(
+                HealthFileMetric(
+                    repository_id=setup_mcp, file_path=path, code_origin=stored_origin
+                )
+            )
+    _patch_retrieval(monkeypatch, answer_mod)
+    bare, _ = await _pool(answer_mod, "How does the parser read setup.py files?")
+    written, _ = await _pool(answer_mod, f"How does the parser read {path}?")
+    windows = path.replace("/", "\\").upper()
+    typed, _ = await _pool(answer_mod, f"How does the parser read {windows}?")
+    partial = path.split("/", 1)[1]
+    part, _ = await _pool(answer_mod, f"How does the parser read {partial}?")
+    assert path not in bare
+    assert path in written[:5]
+    assert path in typed[:5]
+    assert path in part[:5]

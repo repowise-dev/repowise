@@ -200,10 +200,13 @@ class WorkspaceRepoActions(BaseModel):
     reason: str = ""
     #: The strongest work per horizon (act now and plan tiers only), with totals.
     horizons: dict[Literal["week", "quarter"], ActionHorizon] = Field(default_factory=dict)
+    #: The primary owner of each listed action's file, by path.
+    owners: dict[str, str] = Field(default_factory=dict)
 
 
 class WorkspaceCrossRepoAction(BaseModel):
-    kind: Literal["breaking_contract"]
+    #: ``changed_contract``: a change that may not break its consumers.
+    kind: Literal["breaking_contract", "changed_contract", "missing_route"]
     title: str
     impact: str
     count: int

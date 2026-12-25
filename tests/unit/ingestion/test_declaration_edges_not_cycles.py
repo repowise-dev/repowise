@@ -20,6 +20,7 @@ import networkx as nx
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.cohesion import MODULE_DECLARATION_HINT, OWN_TYPE_NAME_HINT
+from repowise.core.ingestion.cycles import cycle_graph
 
 
 def _build(repo: Path, files: dict[str, str]) -> GraphBuilder:
@@ -36,7 +37,7 @@ def _build(repo: Path, files: dict[str, str]) -> GraphBuilder:
 
 
 def _cycles(builder: GraphBuilder) -> list[set[str]]:
-    graph = builder.cycle_subgraph()
+    graph = cycle_graph(builder.graph())
     return [set(c) for c in nx.strongly_connected_components(graph) if len(c) > 1]
 
 

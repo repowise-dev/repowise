@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal, get_args
+from itertools import chain
+from sys import intern
+from typing import Any, Literal, get_args
 
 from .languages.registry import REGISTRY as _REGISTRY
 
@@ -308,7 +310,7 @@ class Symbol:
     alias_of: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class NamedBinding:
     """One resolved name from an import statement.
 
@@ -331,7 +333,7 @@ class NamedBinding:
     column: int | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class Import:
     """An import statement extracted from a source file."""
 
@@ -379,7 +381,7 @@ class Import:
         return [b.local_name for b in self.bindings] or list(self.imported_names)
 
 
-@dataclass
+@dataclass(slots=True)
 class GlobImport(Import):
     """A Vite ``import.meta.glob`` call: it loads every indexed file its patterns match.
 
@@ -390,7 +392,7 @@ class GlobImport(Import):
     glob_patterns: tuple[str, ...] = ()
 
 
-@dataclass
+@dataclass(slots=True)
 class CallReceiver:
     """A call expression used as the receiver of another call.
 
@@ -432,7 +434,7 @@ CPP_EXPRESSION = "="
 UNPLACED = -1
 
 
-@dataclass
+@dataclass(slots=True)
 class CallSite:
     """A function or method call extracted from a source file.
 
@@ -499,7 +501,7 @@ HeritageKind = Literal["extends", "implements", "trait_impl", "mixin", "derive"]
 HERITAGE_KIND_VALUES: frozenset[str] = frozenset(get_args(HeritageKind))
 
 
-@dataclass
+@dataclass(slots=True)
 class HeritageRelation:
     """A class/struct/impl inheritance or interface implementation relationship.
 
@@ -786,6 +788,10 @@ SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
 CALLER_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES - {"starts_job"}
 
 
+# What sets a symbol running, for "who triggers this": a call, or code that queues it.
+TRIGGER_EDGE_TYPES: frozenset[str] = frozenset({"calls", "starts_job"})
+
+
 # Symbol → symbol edges along which control can actually reach the target, for
 # the question "would running this test execute that code?". The reachability
 # view minus the two that transfer no control: `references` is a name sitting in a
@@ -850,7 +856,7 @@ def combine_load_kinds(
     return type_only, not type_only, False
 
 
-@dataclass
+@dataclass(slots=True)
 class TypeReference:
     """A non-import type reference extracted from a source file.
 
@@ -1012,3 +1018,24 @@ def symbol_id_language(parsed_files: dict[str, ParsedFile], symbol_id: str) -> s
 def compute_content_hash(source: bytes) -> str:
     """Return the SHA-256 hex digest of *source*."""
     return hashlib.sha256(source).hexdigest()
+
+
+def share_names(parsed: ParsedFile) -> None:
+    """Hold each name *parsed* writes once for the whole repository, whose files call and
+    import the same few over and over."""
+
+    def share(record: Any, *fields: str) -> None:
+        for field_ in fields:
+            text = getattr(record, field_)
+            if text is not None:
+                setattr(record, field_, intern(text))
+
+    for site in chain(parsed.calls, parsed.references):
+        share(site, "target_name", "receiver_name")
+        if site.receiver_call is not None:
+            share(site.receiver_call, "target_name", "receiver_name")
+    for held in parsed.imports:
+        share(held, "raw_statement", "module_path")
+        held.imported_names[:] = map(intern, held.imported_names)
+        for binding in held.bindings:
+            share(binding, "local_name", "exported_name")

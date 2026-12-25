@@ -69,7 +69,8 @@ def _models_schema_fingerprint(h: Any) -> None:
             continue
         if getattr(obj, "__module__", None) != models.__name__:
             continue  # skip re-exports; only fingerprint models.py's own types
-        h.update(f"dc:{name}".encode())
+        # A record with slots cannot be read from the pickle of one without.
+        h.update(f"dc:{name}:{'__slots__' in vars(obj)}".encode())
         for f in dataclasses.fields(obj):
             # ``str(f.type)`` is the annotation text (string under
             # ``from __future__ import annotations``); it changes whenever a

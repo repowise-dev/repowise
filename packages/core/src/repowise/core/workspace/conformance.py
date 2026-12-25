@@ -72,7 +72,8 @@ CONFORMANCE_FILENAME = "conformance.json"
 #: (a cycle is a smell, a denied dependency is an explicit policy breach).
 SEVERITY_VIOLATION = "violation"
 
-_MATCHER_KEYS = ("empty_matchers", "matchers_not_checked", "renamed_matchers")
+#: What a stored report says of the names in the rules.
+MATCHER_KEYS = ("empty_matchers", "matchers_not_checked", "renamed_matchers")
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +265,7 @@ class ConformanceReport:
             "violating_repos": self.violating_repos,
             "cycles_determined": self.cycles_determined,
             "evidence": self.evidence,
-            **(self.matchers or dict.fromkeys(_MATCHER_KEYS)),
+            **(self.matchers or dict.fromkeys(MATCHER_KEYS)),
         }
 
     @classmethod
@@ -285,7 +286,7 @@ class ConformanceReport:
             matchers=None
             if data.get("empty_matchers") is None
             else {
-                **{k: data.get(k) for k in _MATCHER_KEYS},
+                **{k: data.get(k) for k in MATCHER_KEYS},
                 **({"pattern_changes": data["pattern_changes"]} if "pattern_changes" in data else {}),
             },
         )

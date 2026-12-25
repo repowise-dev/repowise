@@ -30,7 +30,7 @@ from ..languages.apex_namespace import spell_apex_names
 from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
-from ..models import Import, ParsedFile, combine_load_kinds
+from ..models import Import, ParsedFile, combine_load_kinds, share_names
 from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
@@ -231,7 +231,6 @@ class GraphBuilder(
         self._subgraph_lock = threading.Lock()
         self._file_subgraph_cache: nx.DiGraph | None = None
         self._symbol_subgraph_cache: nx.DiGraph | None = None
-        self._cycle_subgraph_cache: nx.DiGraph | None = None
         self._centrality_subgraph_cache: nx.DiGraph | None = None
         # Shared import-name maps (built once per build(), injected into the
         # call + heritage resolvers; reset whenever files change).
@@ -265,7 +264,6 @@ class GraphBuilder(
         state = self.__dict__.copy()
         state["_subgraph_lock"] = None
         # restricted_view holds lambdas, which don't pickle; they rebuild lazily.
-        state["_cycle_subgraph_cache"] = None
         state["_centrality_subgraph_cache"] = None
         # Its key holds object ids, meaningless in another process.
         state["_flow_plan_cache"] = None
@@ -282,8 +280,7 @@ class GraphBuilder(
         self._subgraph_lock = threading.Lock()
         # A bundle pickled by an older build predates this cache attribute, and
         # this is an explicit cross-version process boundary — default it rather
-        # than let the first cycle_subgraph() call raise AttributeError.
-        self.__dict__.setdefault("_cycle_subgraph_cache", None)
+        # than let the first centrality_subgraph() call raise AttributeError.
         self.__dict__.setdefault("_centrality_subgraph_cache", None)
         self.__dict__.setdefault("fresh_communities", False)
         self.__dict__.setdefault("_implicit_imports", {})
@@ -318,7 +315,6 @@ class GraphBuilder(
         self.origins_read_by = {}
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
-        self._cycle_subgraph_cache = None
         self._centrality_subgraph_cache = None
         self._import_name_maps = None
 
@@ -332,7 +328,6 @@ class GraphBuilder(
         """
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
-        self._cycle_subgraph_cache = None
         self._centrality_subgraph_cache = None
 
     def release_graph(self) -> None:
@@ -427,6 +422,7 @@ class GraphBuilder(
     def add_file(self, parsed: ParsedFile) -> None:
         """Register one parsed file and its symbols in the graph."""
         path = parsed.file_info.path
+        share_names(parsed)
         self._parsed_files[path] = parsed
         self._built = False  # invalidate cached metrics
         self._context_inputs = None
