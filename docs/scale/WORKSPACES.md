@@ -22,7 +22,7 @@ Use a workspace when your project spans multiple related git repositories:
 - **Microservices** that communicate over HTTP, gRPC, or message topics
 - Any set of repos where you want to understand **cross-repo dependencies and co-change patterns**
 
-With a single repo, `repowise init` needs no workspace.
+A single repo needs no workspace. `repowise init` links the services inside it too, such as those of a monorepo ([what each one gives you](#single-repo-vs-workspace)).
 
 ---
 
@@ -71,14 +71,18 @@ A workspace is a directory containing multiple git repositories, tied together b
 
 ### Single-Repo vs Workspace
 
-| Feature | Single-Repo | Workspace |
+| Feature | Single repo | Workspace |
 |---------|-------------|-----------|
-| Per-repo docs, graph, search | Yes | Yes (for each repo) |
-| Co-change detection | Within repo | Within + across repos |
-| API contract extraction | No | Yes (HTTP, gRPC, topics, sockets, data) |
-| Package dependency mapping | No | Yes |
-| Web UI | Repo pages | Repo pages + workspace dashboard |
-| MCP | One server per repo | One server, all repos |
+| Docs, graph, search | Yes | Yes, for each repo |
+| Files that change together | Within the repo | Within and across repos |
+| HTTP, gRPC, socket and topic contracts | Between the services of the repo | Between services, within and across repos |
+| Database table contracts | No | Yes |
+| Package dependencies | The third-party packages it declares | Also which repo uses a package of another |
+| [What runs](#what-runs) | The **Services** view of the Knowledge Graph page | The [System Map](#live-system-map) |
+| Rules between services (`repowise workspace check`) | No | Yes |
+| MCP | One server for the repo. `get_context` names the callers of a route, and `get_change_risk` those that lose their route in a change | One server for all repos, with callers and tests in the other repos |
+
+In a single repo, contracts are on by default and set by [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block). When the deploy files start connected services, the Knowledge Graph page opens on them.
 
 ---
 
@@ -299,14 +303,33 @@ The same data is at `GET /api/workspace/diagnostics` and in the system graph's `
 
 ## Web UI
 
-Start the web server with `repowise serve`. In workspace mode, the web UI adds:
+Start the web server with `repowise serve`. In a workspace, the sidebar adds these pages. Each repo is listed under **Repositories** with its own pages.
 
-- **Workspace Dashboard** (`/workspace`): aggregate stats, repo rows with code health, file, hotspot and doc freshness counts (fresh pages over all pages), and a cross-repo summary
-- **System Map** (`/workspace/system-map`): the [Live System Map](#live-system-map)
-- **Contracts View** (`/workspace/contracts`): all detected contracts with provider/consumer matching, filterable by type and repo
-- **Co-Changes View** (`/workspace/co-changes`): cross-repo file pairs ranked by co-change strength
+| Page | What it shows |
+|------|---------------|
+| **Overview** (`/workspace`) | What the workspace is, what changed and what to do next ([below](#overview-and-workspace-report)) |
+| **System Map** (`/workspace/system-map`) | Services and how they connect ([below](#live-system-map)) |
+| **Conformance** (`/workspace/conformance`) | The [architecture score](#architecture-metrics), which service depends on which, broken [rules](#architecture-conformance) and cycles |
+| **Contracts** (`/workspace/contracts`) | [Breaking changes](#breaking-change-guard), then what needs attention (calls with no route first, then other unmatched calls and providers with no caller), the matched links, and every contract with search and filters |
+| **Co-Changes** (`/workspace/co-changes`) | File pairs in different repos that change together, strongest first |
+| **Workspace report** (`/workspace/report`) | The last seven days on one page, to pass on |
+| **Setup** (`/workspace/setup`) | The setup steps of each repo |
 
-The sidebar lists all workspace repos under **Repositories**. Click one for its per-repo pages.
+### Overview and Workspace report
+
+The **Overview** is the page to come back to:
+
+- **What the workspace is**, in a few sentences, beside a picture of how the repositories connect.
+- **What changed** since your last visit, or in 7 or 30 days: the work that spanned repositories, with its changes in each one.
+- **Do next**: three steps, those that reach across repositories first. **All next steps** opens the full list, and a repository's step has a prompt for your agent.
+- **Repositories**: each with its health, its changes, what it connects to, and a button when it needs an index or a sync.
+
+The **Workspace report** holds seven days of changes, the next steps with the main owner of the file, health against a week ago, and what could not be read. Copy it as a message or save it as a PDF. For the full evidence, run [`repowise report estate`](../reference/CLI_REFERENCE.md#repowise-report-estate-path).
+
+**A model writes two texts**: what the workspace is, and the work that spanned repositories. Opening either page asks the primary repo's model for the text that is missing, in one call. The text is kept in `.repowise-workspace/briefings.json` and written again when the repositories, their links or the changes in the window move.
+
+- **What the model is sent:** the names of the repositories, the first two sentences of each one's overview page, the links between them, and the titles and one-line summaries of their changes. No source code. With a local model, nothing leaves your machine.
+- **Without the text**, the Overview says which repository calls or uses which, and lists the changes of each repository. Nothing is sent when no model is configured, with `REPOWISE_OFFLINE` set, with `changes.summaries: false` in the primary repo, or when no links between repositories were found.
 
 ### Live System Map
 

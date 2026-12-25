@@ -378,15 +378,18 @@ the page links the [plugin guide](../reference/PLUGINS.md).
 These appear only when repowise is running over a multi-repo workspace. See
 [Workspaces](../scale/WORKSPACES.md) for setup.
 
-- `/workspace`: repo cards across the workspace with per-repo status.
+- `/workspace`: what the workspace is, what changed since your last visit, three
+  next steps, and each repo with its health.
 - `/workspace/system-map`: search for a service and see who calls it, what it
   calls, its data and queues, and what a change to it can affect, with the file
   and line behind each link.
-- `/workspace/conformance`: where repos diverge from the shared patterns.
+- `/workspace/conformance`: the architecture score, broken dependency rules and
+  cycles between services.
 - `/workspace/contracts`: API contracts extracted on the producer side matched
   against their consumers, so a breaking change is visible before it ships.
 - `/workspace/co-changes`: files in different repos that keep changing in the
   same window.
+- `/workspace/report`: the last seven days on one page, to copy or save as a PDF.
 
 ## Keyboard
 
