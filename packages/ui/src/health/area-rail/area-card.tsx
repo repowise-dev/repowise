@@ -19,6 +19,7 @@ import { areasNeedingAttention, mostImproved } from "../map/area-rank";
 import { AreaHeader } from "./area-header";
 import { AreaRows, FileRows, FindingRows, RailSection } from "./area-sections";
 import type { AreaRailLabels } from "./labels";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /** Where the card's secondary links go; each is optional. */
 export interface AreaLinks {
@@ -64,7 +65,7 @@ function Links({ links, labels, onNavigate }: { links: AreaLinks; labels: AreaRa
             e.preventDefault();
             onNavigate(l.href);
           }}
-          className="rounded text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
         >
           {l.label}
         </a>

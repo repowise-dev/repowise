@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { PAGE_SHELL_DESCRIPTION, PAGE_SHELL_TITLE } from "@repowise-dev/ui/shared/page-shell";
 import { cn } from "@/lib/utils/cn";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * Settings, grouped by what people manage, in this order. Privacy sits last.
@@ -161,4 +162,4 @@ export function SettingsBlock({
 }
 
 export const SETTINGS_LINK =
-  "text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]";
+  `text-xs font-medium ${INLINE_LINK}`;

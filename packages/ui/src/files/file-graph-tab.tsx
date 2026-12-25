@@ -162,7 +162,7 @@ export function FileGraphTab({
         action={
           <A
             href={`${linkPrefix}/architecture?view=files&node=${encodeURIComponent(filePath)}`}
-            className="text-sm font-medium text-[var(--color-accent-primary)] hover:underline"
+            className="text-sm font-medium text-[var(--color-text-primary)] hover:underline"
           >
             Show in the dependency graph <span aria-hidden>→</span>
           </A>
@@ -188,7 +188,7 @@ export function FileGraphTab({
         action={
           <A
             href={`${linkPrefix}/architecture?view=symbols&file=${encodeURIComponent(filePath)}`}
-            className="text-sm font-medium text-[var(--color-accent-primary)] hover:underline"
+            className="text-sm font-medium text-[var(--color-text-primary)] hover:underline"
           >
             View symbols <span aria-hidden>→</span>
           </A>

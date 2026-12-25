@@ -59,10 +59,10 @@ def test_persist_path_rebuilds_the_tree(module_name: str, description: str):
 
 def test_the_docs_update_runs_the_shared_tree_rebuild():
     """The docs update reuses the incremental index's rebuild step."""
-    from repowise.cli.commands.update_cmd.full_persist import FULL_UPDATE_STEPS
+    from repowise.cli.commands.update_cmd.full_persist import DOCS_STEPS
     from repowise.core.pipeline.incremental.persist_index import rebuild_tree
 
-    assert rebuild_tree in [step.run for step in FULL_UPDATE_STEPS]
+    assert rebuild_tree in [step.run for step in DOCS_STEPS]
 
 
 def test_the_writer_list_is_not_silently_empty():

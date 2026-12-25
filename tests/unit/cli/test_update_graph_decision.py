@@ -45,6 +45,7 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
         head="abc",
         base_ref="abc",
         full_generation=False,
+        index_ahead=None,
         wiki_rebuild=False,
         config=SimpleNamespace(git_changed=False, health_changed=False, generation_changed=False),
         renderer_changed=False,
@@ -64,4 +65,6 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
 
     command._rebuild_index(run)
 
-    assert run.state["graph_update"] == decision
+    recorded = run.state["graph_update"]
+    assert recorded.pop("built_by")
+    assert recorded == decision

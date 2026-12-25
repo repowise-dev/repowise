@@ -7,6 +7,7 @@ import { config } from "@/lib/config";
 import { hostedLink } from "@/lib/hosted";
 import type { OnboardingState } from "@/lib/api/setup";
 import { useHideOnThisMachine } from "./use-setup";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** `src=local_web_setup_card` on the link. */
 export const HOSTED_CARD_SURFACE = "setup_card";
@@ -48,7 +49,7 @@ export function HostedTeamLine({ onboarding }: { onboarding: OnboardingState }) 
           href={hostedLink(HOSTED_CARD_SURFACE)}
           target="_blank"
           rel="noopener noreferrer"
-          className="font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`font-medium ${INLINE_LINK}`}
         >
           {t("see")}
         </a>

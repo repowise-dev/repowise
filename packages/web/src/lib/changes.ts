@@ -181,3 +181,12 @@ export function healthDeltaLabels(t: (key: string) => string): HealthDeltaLabels
     stale: t("healthLabels.stale"),
   };
 }
+
+export function changeHref(repoId: string, changeId: string): string {
+  return `/repos/${repoId}/changes/${encodeURIComponent(changeId)}`;
+}
+
+/** A change id as a reader scans it: a full commit sha cut to seven characters. */
+export function shortChangeId(id: string): string {
+  return id.replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/g, "$1");
+}

@@ -12,12 +12,12 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import fields
 
-from sqlalchemy import delete, insert, select, tuple_
+from sqlalchemy import delete, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...ingestion.external_calls import EXTERNAL_CALL_SITES_VERSION, ExternalCallSite
 from ..models import ExternalCallSiteRow, ExternalCallSitesStamp
-from ._shared import _BATCH_SIZE
+from ._shared import _BATCH_SIZE, _bulk_insert
 
 _COLUMNS = tuple(f.name for f in fields(ExternalCallSite))
 
@@ -81,8 +81,7 @@ async def replace_external_call_sites(
             )
             rows.setdefault(key, row)
     values = list(rows.values())
-    for i in range(0, len(values), _BATCH_SIZE):
-        await session.execute(insert(ExternalCallSiteRow), values[i : i + _BATCH_SIZE])
+    await _bulk_insert(session, ExternalCallSiteRow, values)
     # Rows from a build that could not check every call are kept but unstamped.
     version = EXTERNAL_CALL_SITES_VERSION if complete else None
     await stamp_external_call_sites(session, repository_id, version)

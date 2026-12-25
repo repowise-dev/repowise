@@ -90,12 +90,13 @@ def test_a_base_resolved_to_the_provider_repo_keeps_its_weak_links() -> None:
     assert _links(contracts, {"BACKEND_URL": "backend"}) == [("api/provider.ts", LinkStrategy.PREFIX_STRIPPED)]
 
 
-def test_a_relative_call_its_own_service_serves_links_to_no_other() -> None:
+@pytest.mark.parametrize("client", ["fetch", "jquery"])
+def test_a_relative_call_its_own_service_serves_links_to_no_other(client: str) -> None:
     # A browser fetch to a Next.js route handler that forwards to the API.
     contracts = [
         _http("provider", "/api/v1/mindmaps", "frontend"),
         _http("provider", "/api/v1/mindmaps", "backend"),
-        _http("consumer", "/api/v1/mindmaps", "frontend", client="fetch"),
+        _http("consumer", "/api/v1/mindmaps", "frontend", client=client),
     ]
     assert _links(contracts) == []
     diag = build_diagnostics(contracts, match_contracts(contracts))

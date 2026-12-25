@@ -71,7 +71,8 @@ class DiskSource:
         limit: int,
     ) -> list[tuple[str, int, str]]:
         """Tracked text files only (``-I``), bounded by :data:`GREP_SECONDS`."""
-        args = ["git", "--no-pager", "grep", "--no-color", "-n", "-I"]
+        # A path with a non-ASCII byte prints quoted by default, a name no file has.
+        args = ["git", "--no-pager", "-c", "core.quotepath=off", "grep", "--no-color", "-n", "-I"]
         if ignore_case:
             args.append("-i")
         args += ["-E", pattern, "--", *(paths or ())]
@@ -90,7 +91,7 @@ class DiskSource:
         except (OSError, ValueError, subprocess.SubprocessError):
             return []
         out: list[tuple[str, int, str]] = []
-        for raw in proc.stdout.splitlines()[:limit]:
+        for raw in proc.stdout.split("\n")[:limit]:
             path, _, rest = raw.partition(":")
             num, _, text = rest.partition(":")
             if num.isdigit():

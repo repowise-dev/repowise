@@ -185,7 +185,7 @@ export function FilesTable({ files, fileHref, sortKey, sortDir, onSort }: FilesT
                     {/* File path */}
                     <span className="flex min-w-0 items-center gap-1.5">
                       {f.is_entry_point && (
-                        <LogIn className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent-primary)]" />
+                        <LogIn className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-secondary)]" />
                       )}
                       {f.is_test && (
                         <FlaskConical className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server import _edit_sites, _meta
 from repowise.server.mcp_server._edit_sites import edit_set_block, reference_edit_set
@@ -1210,6 +1211,121 @@ async def test_java_same_package_subclasses_are_listed_and_complete(session, rep
     assert out["complete"] is True, out.get("reasons")
 
 
+_CLI = "src/main/java/org/sp/cli"
+_TEMPLATE = (
+    "package org.sp.cli;\n\npublic class Template {\n    static class TemplateList {\n    }\n}\n"
+)
+
+
+async def _nested_type(session, repo_id, tmp_path, files, name):
+    lines = (3, 6) if name == "Template" else (4, 5)
+    node = await _seed_package(
+        session,
+        repo_id,
+        tmp_path,
+        {f"{_CLI}/Template.java": _TEMPLATE, **files},
+        "java",
+        (f"{_CLI}/Template.java", name, *lines),
+    )
+    node.name = name.split("::")[-1]
+    return node
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Template", "Template::TemplateList"])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("src/native-image/reflect.json", '[{"name": "org.sp.cli.Template$TemplateList"}]\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Template$TemplateList$Row"]\n'),
+        ("app/proguard-rules.pro", "-keep class org.sp.cli.Template$TemplateList { *; }\n"),
+        ("pom.xml", "<include>Template$TemplateList.class</include>\n"),
+        ("lib/regex.conf", "org\\.sp\\.cli\\.Template\\$TemplateList\n"),
+        ("app/loader.js", 'load("org.sp.cli.Template$TemplateList");\n'),
+    ],
+)
+async def test_a_jvm_type_a_config_names_by_its_binary_name_is_incomplete(
+    session, repo_id, tmp_path, name, path, text
+):
+    node = await _nested_type(session, repo_id, tmp_path, {path: text}, name)
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert out["reasons"] == [f"an unscanned file names it: {path}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        *(
+            ("app/rules.pro", f"-keep class org.sp.cli.Template${member} {{ *; }}\n")
+            for member in ("*", "**", "1", "$Lambda", "URI")
+        ),
+        ("app/names.json", '["org.sp.cli.Template$"]\n'),
+        ("pom.xml", "<exclude>**/Template$*.class</exclude>\n"),
+        ("pom.xml", "<exclude>Template$*.class</exclude>\n"),
+        ("build.gradle", "exclude **/Template$TemplateList.class\n"),
+    ],
+)
+async def test_a_jvm_type_before_any_binary_suffix_is_incomplete(
+    session, repo_id, tmp_path, path, text
+):
+    node = await _nested_type(session, repo_id, tmp_path, {path: text}, "Template")
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is False
+    assert out["reasons"] == [f"an unscanned file names it: {path}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Template", "Template::TemplateList"])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("bin/run.sh", 'echo "$TemplateList Template$suffix Template$HOME other$TemplateList"\n'),
+        ("bin/run.sh", 'echo "Template$TemplateList Template$Suffix $Template$TemplateList"\n'),
+        ("web/app.js", "const Template$TemplateList = 1;\n"),
+        ("web/app.js", "this.Template$TemplateList = 1;\n"),
+        ("bin/run.sh", 'cp "out/Template$Suffix" "a.Template$HOME"\n'),
+        ("web/page.php", '<?php echo "$Template Template$name", $TemplateList;\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateListing"]\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateList"]\n'),
+    ],
+)
+async def test_a_dollar_that_is_no_binary_name_leaves_a_jvm_type_complete(
+    session, repo_id, tmp_path, name, path, text
+):
+    node = await _nested_type(session, repo_id, tmp_path, {path: text}, name)
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "suffix", "text", "edited"),
+    [
+        ("Template::TemplateList", "java", "org.sp.cli.Template$TemplateList", "org.sp.cli.Template$New"),
+        ("Template::TemplateList", "kt", "org.sp.cli.Template\\$TemplateList", "org.sp.cli.Template\\$New"),
+        ("Template::TemplateList", "java", "Template$TemplateList$Row", "Template$New$Row"),
+        ("Template", "java", "org.sp.cli.Template$TemplateList", "org.sp.cli.New$TemplateList"),
+        ("Template", "kt", "org.sp.cli.Template\\$TemplateList", "org.sp.cli.New\\$TemplateList"),
+    ],
+)
+async def test_rename_to_edits_a_binary_name_in_a_jvm_string(
+    session, repo_id, tmp_path, name, suffix, text, edited
+):
+    user = f"{_CLI}/Loader.{suffix}"
+    source = 'package org.sp.cli\nclass Loader {\n  n = "%s"\n}\n'
+
+    node = await _nested_type(session, repo_id, tmp_path, {user: source % text}, name)
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="New")
+
+    edits = [e for f, row in out["files"].items() if f == user for e in row["edits"]]
+    assert [(e["line"], e["new"]) for e in edits] == [(3, f'  n = "{edited}"')]
+
+
 @pytest.mark.asyncio
 async def test_java_package_without_git_to_search_is_incomplete(session, repo_id, tmp_path):
     node = await _seed_package(
@@ -1819,6 +1935,143 @@ async def test_uses_an_importing_file_binds_itself_are_not_sites(session, repo_i
     # Only the use through the imported module is the symbol.
     assert [s for s in _sites(out) if s[0] == "app/api.py"] == [("app/api.py", 10, "reference")]
     assert out["complete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("ROW = {backend_of: 1}", True),
+        ("ROW = {'é': 1, backend_of: 2}", True),
+        ("ROW = {\n    backend_of: 1,\n}", True),
+        ("PART = MODELS[0, backend_of:2]", True),
+        ("TEXT = f'{backend_of:>10}'", True),
+        ("for x in MODELS, backend_of:\n    pass", True),
+        ("ROW = {1: lambda: backend_of}", True),
+        ("backend_of: str = ''", False),
+        ("k = 0; backend_of: int = 1", False),
+        ("k = 1\rj = 2\nclass Row:\n    backend_of: str", False),
+        ("match MODELS:\n    case backend_of:\n        pass", False),
+        ("match MODELS:\n    case int() as backend_of:\n        pass", False),
+        ("match MODELS:\n    case {1: x} if x is backend_of:\n        pass", True),
+        ("def run(*backend_of: int):\n    pass", False),
+        ("def run(**backend_of: int):\n    pass", False),
+        ("class Row:\n    backend_of: str", False),
+        ("def run(a, backend_of: str):\n    pass", False),
+        ("def run(\n    a,\n    backend_of: str,\n):\n    pass", False),
+        ("PICK = {'é': 1, 2: lambda a, backend_of: a}", False),
+        ("ROW = dict(a=1, backend_of=2)", False),
+    ],
+)
+async def test_a_name_before_a_colon_is_a_use_unless_it_declares(
+    session, repo_id, tmp_path, line, kept
+):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        f"from pkg.catalog import MODELS, backend_of\n{line}\n", encoding="utf-8"
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    at = 1 + next(i for i, t in enumerate(line.split("\n"), 1) if "backend_of" in t)
+    sites = [s for s in _sites(out) if s[0] == "app/api.py"]
+    assert sites == [("app/api.py", 1, "import"), *([("app/api.py", at, "reference")] * kept)]
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_a_use_no_field_could_be_stays_complete_in_a_file_that_does_not_parse(
+    session, repo_id, tmp_path
+):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        "from pkg.catalog import backend_of\nif x == backend_of:\n    print 'python 2'\n",
+        encoding="utf-8",
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert ("app/api.py", 2, "reference") in _sites(out)
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_a_byte_order_mark_hides_no_import_and_no_field(session, repo_id, tmp_path):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        "from pkg.catalog import backend_of\nROW = {backend_of: 1}\nclass Row:\n    backend_of: str\n",
+        encoding="utf-8-sig",
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    sites = [s for s in _sites(out) if s[0] == "app/api.py"]
+    assert sites == [("app/api.py", 1, "import"), ("app/api.py", 2, "reference")]
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body", ["print 'python 2'\nROW = {backend_of: 1}\n", "k = 1\nROW = {backend_of: 1\n"]
+)
+async def test_a_name_before_a_colon_in_a_file_that_does_not_parse_is_incomplete(
+    session, repo_id, tmp_path, body
+):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        f"from pkg.catalog import backend_of\n{body}", encoding="utf-8"
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert ("app/api.py", 3, "reference") in _sites(out)
+    assert out["complete"] is False
+    assert any("app/api.py" in reason for reason in out["reasons"])
+
+
+@pytest.mark.asyncio
+async def test_rename_to_edits_a_dict_key(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+    (tmp_path / _USER).write_text(
+        "from pkg.catalog import backend_of\nROW = {\n    backend_of: 1,\n}\n", encoding="utf-8"
+    )
+
+    out = await edit_set_block(session, repo_id, tmp_path, node, rename_to="engine_of")
+
+    assert _edits(out, _USER)[3] == ("    backend_of: 1,", "    engine_of: 1,")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["const row = { [pick]: 1 };", "const row = { pick };"])
+async def test_a_computed_or_shorthand_key_in_typescript_is_a_site(
+    session, repo_id, tmp_path, body
+):
+    files = {"web/a.ts": _PICK, "web/b.ts": f"import {{ pick }} from './a';\n{body}\n"}
+    node = await _seed_js(session, repo_id, tmp_path, files)
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert ("web/b.ts", 2, "reference") in _sites(out)
 
 
 @pytest.mark.asyncio
@@ -2886,3 +3139,22 @@ async def test_the_unscanned_check_reads_a_bounded_number_of_files(
     assert out["complete"] is False
     assert any("more unscanned files hold the name" in r for r in out["reasons"])
     assert len(bulk_reads) <= 100
+
+
+@pytest.mark.asyncio
+async def test_a_site_only_a_guess_joins_leaves_the_set_incomplete(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+    edge = await session.get(GraphEdge, "ref_edge_2")
+    edge.confidence, edge.resolution_origin = 0.75, "receiver_typed_global"
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert (_USER, 9, "call") in _sites(out)
+    assert out["complete"] is False
+    assert out["reasons"] == [f"a call {GUESS_PHRASE}"]
+
+    edge.confidence, edge.resolution_origin = 0.5, "global_unique"
+    await session.flush()
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+    assert out["reasons"] == ["low-confidence call edges", f"a call {GUESS_PHRASE}"]

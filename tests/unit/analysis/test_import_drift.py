@@ -156,6 +156,14 @@ def test_a_gained_import_resolves_to_its_file_and_a_kept_one_does_not() -> None:
     assert found.names == set() and found.dirs == set()
 
 
+def test_a_rust_path_is_read_from_the_crate_root_of_any_folder() -> None:
+    from repowise.core.ingestion.models import Import
+
+    resolve = _resolve_in({"src/main.rs", "src/api/mod.rs", "src/api/users.rs"})
+    named = Import("", "crate::api::users::list", [], False, None)
+    assert resolve(named, "src/api/mod.rs", "rust") == ("src/api/users.rs",)
+
+
 def test_a_gained_string_gives_its_words_and_a_path_its_directories() -> None:
     from repowise.core.analysis.import_drift import rewiring
 

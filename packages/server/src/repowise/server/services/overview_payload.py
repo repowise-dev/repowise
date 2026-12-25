@@ -21,6 +21,8 @@ from repowise.core.analysis.health.aggregation import (
 from repowise.core.analysis.health.grading import headline_band
 from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
+from repowise.core.entries.model import KINDS, PROGRAM, EntryList
+from repowise.core.entries.store import load_entries
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.crud.analysis.health.snapshots import HEALTH_SNAPSHOT_RETENTION
@@ -373,6 +375,44 @@ def decision_slim(d: Any) -> dict:
         "source": d.source,
         "created_at": d.created_at.isoformat() if d.created_at else None,
         "staleness_score": round(float(d.staleness_score or 0.0), 3),
+    }
+
+
+async def how_it_works(session: AsyncSession, repo_id: str) -> dict | None:
+    """The How It Works page and what starts the code; None without that page.
+
+    ``starts`` is None when this index holds no entry list, or an empty one:
+    neither says that nothing starts the code.
+    """
+    # Importing the page generator is slow; the web app starts without it.
+    from repowise.core.generation.models import compute_page_id
+    from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
+
+    page_id = compute_page_id("onboarding", target_path(SLOT_HOW_IT_WORKS))
+    found = await session.scalar(
+        select(Page.id).where(Page.repository_id == repo_id, Page.id == page_id, live_page())
+    )
+    if found is None:
+        return None
+    return {"page_id": page_id, "starts": first_starts(await load_entries(session, repo_id))}
+
+
+# With more programs than this their names say little: numbers do.
+_NAMED_PROGRAMS = 3
+
+
+def first_starts(listed: EntryList | None) -> dict | None:
+    """The names of up to three programs, and the two largest kinds of entry with their numbers."""
+    counts = {k: listed.counts[k] for k in KINDS if listed and listed.counts.get(k)}
+    if listed is None or not counts:
+        return None
+    names = {e.name: None for e in listed.entries if e.kind == PROGRAM}
+    # Two programs of one name are not told apart by it.
+    named = len(names) == counts.get(PROGRAM, 0) <= _NAMED_PROGRAMS
+    largest = sorted(counts, key=lambda k: -counts[k])[:2]
+    return {
+        "programs": list(names) if named else [],
+        "kinds": [{"kind": k, "count": n} for k, n in counts.items() if k in largest],
     }
 
 

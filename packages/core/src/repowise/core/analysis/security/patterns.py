@@ -28,7 +28,9 @@ import re
 # in reach, and an ``exec_call`` of a constant command or in a build file is low.
 # Java and C# gain SQL, command, deserialization and TLS rules read from the
 # syntax tree.
-SECURITY_SCANNER_VERSION = 11
+#
+# 12 (0.66): a file in an example folder below the root is rated as an example's.
+SECURITY_SCANNER_VERSION = 12
 
 
 def security_scanner_changed(state: dict) -> bool:

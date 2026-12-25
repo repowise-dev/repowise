@@ -46,17 +46,9 @@ zero weight (`io_in_loop`, `nested_loop_with_io`, `lock_in_loop`,
 `list_insert_zero_in_loop`), because a static read cannot tell a cold path from
 a hot one, so most of their findings are not worth acting on alone.
 
-A few shapes are deliberately quiet:
-
-- A loop that appends to one string several times is one `string_concat_in_loop`
-  finding that lists every append line. TypeScript and JavaScript never get this
-  finding, because JavaScript engines make repeated `+=` linear.
-- A TypeScript or JavaScript `includes` check against a short `const` table of
-  literals is not flagged.
-- A Python schema statement (`CREATE`, `ALTER`, `PRAGMA`) in a loop runs a fixed
-  number of times and is not an N+1.
-- An awaited call that an ESLint `no-await-in-loop` suppression covers is not
-  reported.
+Some shapes stay quiet on purpose, such as repeated `+=` in JavaScript or a
+schema statement in a loop
+([detector edge cases](../architecture/code-health.md#detector-edge-cases)).
 
 #### Across functions
 
@@ -101,33 +93,12 @@ subprocess). It also lists tests to run, found from coverage, the call graph and
 the import graph. An opportunity with a supported shared fix links to a
 `performance_fix` plan in [REFACTORING.md](REFACTORING.md).
 
-Each loop also says what it walks (query rows, a caller's collection, a
-registry, a fixed set, a directory listing or a stream) and whether it grows
-with the data or is bounded. A loop whose size the code does not show stays
-unknown and is never treated as bounded. A loop that stops at the first answer,
-or feeds each result into the next call, gets no batch advice
-(`loop_not_batchable`).
-
 ### The default queue
 
-The default queue holds production opportunities in the `plan_ready` and
-`advisory` states whose cost the code shows (`cost_proof = proven`) or a run
-measured. They are ranked by cost first, then state. A loop whose size neither
-the code nor a run shows is `cost_proof = unproven` and shows only with the
-`proof=unproven` filter.
-
-`static_cost` is the code's part alone: `grows_with_data`, `grows_by_shape`,
-`per_call_reached`, `per_call_unreached`, `bounded` or `size_unknown`. The
-dashboard shows it as the Loop size facet, and the REST list filters by it with
-`static_cost=<value>`.
-
-Each opportunity also says what runs its loop (`execution_role`: request, event
-consumer, scheduled job, startup, CLI, UI, tooling, test or unknown), and loops
-run per request rank above the rest. Roles are read for Python and
-TypeScript/JavaScript, other languages show `unknown`. The `role` filter takes
-any one role, or `all`.
-
-Everything else is counted by reason, not hidden:
+The default queue holds production causes that have a fix and whose cost the
+code or a run shows. The ones with the clearest cost come first, and loops that
+run on every request rank above the rest. What is left out is counted by reason,
+never hidden:
 
 | Reason | Left out because |
 |---|---|
@@ -141,51 +112,23 @@ Everything else is counted by reason, not hidden:
 | `cold_role` | Only startup, a CLI command, tooling, tests or client UI code run the loop, so no server pays it per request |
 | `background_unproven` | A scheduled job runs the loop and nothing shows it grows with the data. Listed under `proof=background_unproven` |
 
-To see them, widen the filter (below).
-
-Performance work also appears in [Fix first](CODE_HEALTH.md#fix-first). Of the
-static causes, only a `plan_ready` cause whose growth comes from a loop (facet
-`growth_source = loop`) can lead it. Every other cause stays on the Production
-page and is counted in Fix first as `unconfirmed_cost`.
+To see them, widen the filter ([Where it shows up](#where-it-shows-up)). A cause
+can also lead [Fix first](CODE_HEALTH.md#fix-first) when its fix is safe and the
+code shows that the cost grows with the data.
 
 ### How measured evidence creates and orders work
 
-Stored [runtime evidence](RUNTIME_EVIDENCE.md) from an entry point, load test or
-production run changes the work in five ways. Unit-test runs and benchmark
-profiles never create or keep work.
+Stored [runtime evidence](RUNTIME_EVIDENCE.md) from an entry point, a load test
+or production changes the queue:
 
-1. **A measured function becomes work.** A function a run measured above the
-   lead bar (`evidence.lead_min_share`, `evidence.lead_min_lower_bound`,
-   `evidence.lead_min_runs`) becomes a "Speed up `<function>`" item carrying
-   its [measured row](RUNTIME_EVIDENCE.md#a-measured-row): the next step, why,
-   gain (its self share of the run), callers and verify command.
-2. **A measured hotspot with a next step leads Fix first**, ahead of every
-   static item, largest self share first. One with no next step is labelled
-   `investigate` ("Look first" on the web) and is not counted in `now`.
-   `evidence add` rebuilds the queue as soon as it stores a run.
-3. **Evidence confirms a static cause** (`confirmed`) when its query counts grow
-   with the items, a run measured its loop owner, or a production statement
-   window counted its per-item statement. The `queries` facet reads `grows`
-   (confirmed), `flat` (counter-evidence) or `ran` (settles nothing).
-4. **Evidence keeps a measured cause in the queue**, overriding `cold_path` and
-   `cold_role`.
-5. **Evidence orders the queue**: confirmed first, then measured, then the rest
-   in static order. Each row's `runtime_evidence` reads `confirmed`, `measured`,
-   `counter_evidence`, `ran` or `not_exercised`.
+- A function a run measured as costly becomes a "Speed up `<function>`" item,
+  shown with its [measured row](RUNTIME_EVIDENCE.md#a-measured-row).
+- With a next step, it leads Fix first, ahead of every static item.
+- A static cause that a run confirms or measures moves up, and stays in the queue
+  even when its code looks rarely run.
 
-The full rules are in
+Unit tests and benchmarks never create or keep work. The full rules are in
 [Measured evidence in the performance queue](../architecture/runtime-evidence.md#measured-evidence-in-the-performance-queue).
-`repowise risk` and `get_change_risk` also list the measured functions a change
-edits, and `repowise evidence status --compare` says what got slower
-([Runtime Evidence](RUNTIME_EVIDENCE.md#what-got-slower-and-which-commit-did-it)).
-
-Every headline counts causes in the three scopes of the Production page: `now`
-(the default queue, worth fixing now), `production` (every open production
-cause) and `all`, plus `per_10k_loc`. The generated CLAUDE.md and AGENTS.md,
-`get_health` `kpis`, `repowise health`, `repowise status`, the Overview card and
-the Code Health page lead with `now`, and count `investigate` hotspots apart
-(`0 causes worth fixing now · 3 to investigate`). The map's performance lens
-colours a file by its causes in the default queue.
 
 ## Tuning
 

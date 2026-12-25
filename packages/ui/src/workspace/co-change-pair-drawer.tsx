@@ -20,6 +20,7 @@ import {
   type NearbyCommitPair,
 } from "./co-change-facts";
 import type { WorkspaceCoChangeEntry } from "@repowise-dev/types/workspace";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Injected link component (e.g. Next's Link); defaults to a plain anchor. */
 type LinkLike = React.ElementType<{ href: string; className?: string; children: React.ReactNode }>;
@@ -218,7 +219,7 @@ export function CoChangePairDrawer({
                       {href ? (
                         <Anchor
                           href={href}
-                          className="inline-flex items-center gap-1 font-medium text-[var(--color-accent-primary)] hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
                         >
                           <ExternalLink className="h-3 w-3" aria-hidden />
                           Open file page
@@ -260,7 +261,7 @@ export function CoChangePairDrawer({
                       {contractHref && (
                         <Anchor
                           href={contractHref(l)}
-                          className="font-medium text-[var(--color-accent-primary)] hover:underline"
+                          className={`font-medium ${ACTION_LINK}`}
                         >
                           Open contract
                         </Anchor>

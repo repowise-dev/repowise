@@ -58,7 +58,9 @@ class Journey:
 
 
 def _first_doc_line(graph: Any, node: str) -> str:
-    doc = (graph.nodes.get(node, {}) if node in graph else {}).get("docstring") or ""
+    attrs = graph.nodes.get(node, {}) if node in graph else {}
+    # A file's docstring describes the file, not each command declared in it.
+    doc = "" if attrs.get("node_type") == "file" else attrs.get("docstring") or ""
     return doc.strip().splitlines()[0].strip() if doc.strip() else ""
 
 
@@ -68,10 +70,10 @@ def _ranked(
     """Unique by public name, the ones the documentation shows in use most first."""
     unique: dict[str, Entry] = {}
     for entry in entries:
-        unique.setdefault(entry.public, entry)
-    counts = {e.public: doc_mentions(e, sections) for e in unique.values()}
-    ranked = sorted(unique.values(), key=lambda e: (-counts[e.public], e.node))
-    return [Surface(e.public, _first_doc_line(graph, e.node), entry_cite(graph, e)) for e in ranked[:limit]]
+        unique.setdefault(entry.name, entry)
+    counts = {e.name: doc_mentions(e, sections) for e in unique.values()}
+    ranked = sorted(unique.values(), key=lambda e: (-counts[e.name], e.node))
+    return [Surface(e.name, _first_doc_line(graph, e.node), entry_cite(graph, e)) for e in ranked[:limit]]
 
 
 def surfaces(

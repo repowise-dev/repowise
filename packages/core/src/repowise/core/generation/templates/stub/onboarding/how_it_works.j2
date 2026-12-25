@@ -20,7 +20,7 @@
 - **{{ w.name }}**: {% if w.does %}{{ w.does }}{{ "" if w.does.endswith("…") else "." }} {% endif %}Starts in `{{ w.start }}` (`{{ w.path }}`){% if w.calls %} and calls {% for c in w.calls %}`{{ c }}`{% if not loop.last %}{{ " and " if loop.revindex == 2 else ", " }}{% endif %}{% endfor %}{% endif %}.
 {% endfor %}
 {% else %}
-{% if ctx.entry_points %}
+{% if ctx.entry_points and not ctx.starts %}
 ## Entry points
 {% for ep in ctx.entry_points %}
 - `{{ ep }}`

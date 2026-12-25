@@ -100,7 +100,7 @@ export function ModuleHealthDetailView({
         <MetricTile
           label="Bus med"
           value={module.median_bus_factor.toFixed(1)}
-          icon={<Users className="h-3.5 w-3.5 text-[var(--color-accent-primary)]" />}
+          icon={<Users className="h-3.5 w-3.5 text-[var(--color-text-secondary)]" />}
         />
         <MetricTile
           label="Bus min"

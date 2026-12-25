@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import posixpath
 from collections.abc import Callable, Collection, Iterable
+from functools import lru_cache
 
-from ...frontend import LIBRARY
+from ...frontend import LIBRARY, TABLES_HELD
 from ...types import Type
 from .values import A_MODULE
 
@@ -47,20 +48,20 @@ class Modules:
         self._imports = imports
         #: ``(path without its ending, path)`` of the files by their module's last name.
         self._by_name: dict[str, list[tuple[str, str]]] | None = None
-        self._tables: dict[str, dict[tuple[str, str | None], tuple[str | None, str | None]]] = {}
+        self._table = lru_cache(TABLES_HELD)(self._read_table)
         #: Told which files are looked for.
         self.ask: Callable[[tuple[str, str]], None] = lambda _key: None
         #: Where a special form is a plain name.
         self.typing = frozenset({f"{LIBRARY}typing", f"{LIBRARY}builtins"})
 
-    def _table(self, path: str) -> dict[tuple[str, str | None], tuple[str | None, str | None]]:
-        held = self._tables.get(path)
-        if held is None:
-            held = self._tables[path] = {}
-            for module, resolved, bindings in self._imports(path):
-                held.setdefault((module, "*"), (resolved, resolved))
-                for name, source in bindings:
-                    held.setdefault((module, name), (source, resolved))
+    def _read_table(
+        self, path: str
+    ) -> dict[tuple[str, str | None], tuple[str | None, str | None]]:
+        held: dict[tuple[str, str | None], tuple[str | None, str | None]] = {}
+        for module, resolved, bindings in self._imports(path):
+            held.setdefault((module, "*"), (resolved, resolved))
+            for name, source in bindings:
+                held.setdefault((module, name), (source, resolved))
         return held
 
     def _module(self, source: str | None) -> Type:

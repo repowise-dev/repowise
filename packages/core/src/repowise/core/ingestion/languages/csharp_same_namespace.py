@@ -45,7 +45,9 @@ usually indicate real coupling (``Policy.Retry()`` ↔ ``Retry``).
 Emitted edges are ``imports`` edges carrying
 ``hint_source="same_namespace"`` (own namespace) or
 ``hint_source="global_using"`` (project-wide usings) so density metrics
-count them separately and any false positive is diagnosable.
+count them separately and any false positive is diagnosable. A file named
+only in comments (``<see cref="Point"/>``) is linked with ``"doc_comment"``,
+which keeps it reachable but out of cycle detection.
 """
 
 from __future__ import annotations
@@ -65,7 +67,7 @@ from ..resolvers.dotnet.namespace_map import (
 )
 from ..resolvers.dotnet.type_catalog import with_enclosing
 from ..type_names import dotted_type_segments
-from .scope_scan import FileScope, ScopeTier, add_hint_edges, emit_scope_edges
+from .scope_scan import FileScope, ScopeTier, add_hint_edges, emit_scope_edges, in_comments
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -145,7 +147,9 @@ _QUALIFIED_HINT = "qualified_name"
 #: A ``namespace X.Y`` declaration or a plain ``using X.Y;`` line: it names a
 #: namespace, never a type, though its prefix may be both. ``using static`` and
 #: an alias do name a type, so they still bind.
-_DIRECTIVE_RE = re.compile(r"[ \t]*(?:namespace|(?:global[ \t]+)?using)[ \t]+[\w.]+[ \t]*[;{\r\n]")
+_DIRECTIVE_RE = re.compile(
+    r"^[ \t]*(?:namespace|(?:global[ \t]+)?using)[ \t]+[\w.]+[ \t]*[;{\r\n]", re.MULTILINE
+)
 
 #: The ``static`` keyword of a ``using static`` directive.
 _USING_STATIC_RE = re.compile(r"\busing\s+static\s")
@@ -285,11 +289,12 @@ def _qualified_refs(
     path: str, text: str, names: _QualifiedNames, project: list[str]
 ) -> tuple[dict[str, tuple[list[str], str]], str]:
     """The files the dotted names in *text* bind to, as ``{file: (names, hint)}``,
-    and *text* with each bound name blanked.
+    and *text* with each bound name, comment, ``namespace`` line and plain
+    ``using`` line blanked.
 
-    Blanking keeps the bare-name scan from reading a bound name's last segment
-    as a type of the file's own scope. A name two files declare binds but
-    links to neither, as in the other tiers. A type of a namespace the file
+    Blanking a bound name keeps the bare-name scan from reading its last
+    segment as a type of the file's own scope. A name two files declare binds
+    but links to neither, as in the other tiers. A type of a namespace the file
     declares keeps the same-namespace hint, so the edge stays cohesion.
     """
     code = _code_text(text)
@@ -316,6 +321,8 @@ def _qualified_refs(
         spans.append((match.start(2), match.start(2) + len(".".join(segments[:used]))))
         hint = SAME_NAMESPACE_HINT if namespace in declared else _QUALIFIED_HINT
         _record(found, path, names.declarers(namespace, name), name, hint)
+    spans += [m.span() for m in _DIRECTIVE_RE.finditer(code)]
+    spans += [m.span() for m in _comments(text)]
     return found, _blank(text, spans)
 
 
@@ -359,6 +366,11 @@ def _code_text(text: str) -> str:
     if "/" not in text and '"' not in text:
         return text
     return _STRING_OR_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def _comments(text: str) -> list[re.Match[str]]:
+    """The comments of *text*, in order."""
+    return [m for m in _STRING_OR_COMMENT_RE.finditer(text) if m.group(1) is None]
 
 
 def _blank(text: str, spans: list[tuple[int, int]]) -> str:
@@ -477,4 +489,10 @@ def resolve_csharp_same_namespace_refs(
     for path, found in bound.items():
         _merge_names(graph, path, found)
         count += add_hint_edges(graph, path, found)
-    return count
+    # Last, so a comment only links a file no code of this one names.
+    return count + emit_scope_edges(
+        graph,
+        ((path, "\n".join(m.group() for m in _comments(cs_texts[path]))) for path in paths),
+        lambda path, text: in_comments(plan(path, text)),
+        skip_names=_BCL_COMMON_TYPES,
+    )

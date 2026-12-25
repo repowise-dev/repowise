@@ -368,7 +368,7 @@
           "commands": [],
           "targets": [],
           "reasons": {},
-          "prerequisite": "No test reaches this; add a characterization test for `load_rows` before the edit."
+          "prerequisite": "Check whether a test runs `load_rows`; if none does, add a characterization test before the edit."
         },
         "governed_by": [],
         "risks": []

@@ -158,14 +158,14 @@ export function DecisionConflicts({
           <div className="flex flex-col gap-1 text-sm sm:flex-row sm:items-baseline sm:gap-2">
             <Link
               href={decisionHref(c.aId)}
-              className="font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+              className="font-medium text-[var(--color-text-primary)] hover:underline"
             >
               {c.aTitle}
             </Link>
             <span className={MICRO_LABEL}>conflicts with</span>
             <Link
               href={decisionHref(c.bId)}
-              className="font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+              className="font-medium text-[var(--color-text-primary)] hover:underline"
             >
               {c.bTitle}
             </Link>
@@ -212,7 +212,7 @@ export function GovernedFiles({
             {fileHref ? (
               <Link
                 href={fileHref(f.path)}
-                className="flex min-w-0 text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                className="flex min-w-0 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
               >
                 <FilePath path={f.path} fold />
               </Link>

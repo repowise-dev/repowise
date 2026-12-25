@@ -17,102 +17,17 @@ from typing import Any
 
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
-from ....ingestion.cohesion import cannot_close_cycle
-from ....ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
-
-# File->file edge types that constitute a structural dependency cycle.
-# ``imports`` is the actionable, invertible edge; the others are carried so a
-# cycle that closes through a framework/type edge is still reported.
-#
-# This used to be a hand-written tuple, with a comment claiming ``imports`` was
-# the only file-level type the graph emits. That was wrong in both directions:
-# the tuple held a bare ``dynamic`` no producer writes, so every real
-# ``dynamic_*`` edge was invisible to cycle detection, and it carried
-# ``extends``/``implements``, which are symbol-to-symbol and cannot close a
-# file cycle. Sharing ``FILE_DEPENDENCY_EDGE_TYPES`` is what stops the next
-# file-level type from being added to one definition and not the other.
-#
-# It stays deliberately different from ``GraphBuilder.file_subgraph``, which is
-# an exclusion list (drop ``co_changes``) rather than an allowlist. Both reach
-# the same set today; the allowlist is the safer shape here because a new
-# non-dependency type defaults to "not a cycle" instead of silently closing one.
-#
-# Edge *type* is not sufficient on its own: the resolver passes synthesise
-# ``imports`` and ``type_use`` edges to express that two files are one
-# compilation unit (Go package siblings, C# partial fragments, a C++
-# header/impl pair). Those are not dependencies and must not close a cycle, so
-# both definitions additionally reject ``cannot_close_cycle``, which also drops
-# type-only and deferred imports and ``dynamic_uses`` hints. See
-# repowise.core.ingestion.cohesion.
-_CYCLE_EDGE_TYPES = FILE_DEPENDENCY_EDGE_TYPES
-
-
-def _is_cycle_edge(data: Any) -> bool:
-    """True if *data* is a file-level edge that can close a runtime cycle.
-
-    ``framework``, ``dynamic_imports`` and ``dynamic_url_route`` stay in: they
-    were not the edge types the measured false positives came from.
-    """
-    return data.get("edge_type") in _CYCLE_EDGE_TYPES and not cannot_close_cycle(data)
+from ....ingestion.cycles import file_cycles
 
 
 def build_file_scc_index(graph: Any) -> dict[str, tuple[str, ...]]:
-    """Map each file in a non-trivial dependency cycle to its sorted members.
+    """Map each file in an import loop to the loop's sorted files.
 
-    Returns ``{file_path: (member, ...)}`` covering only files that sit in a
-    strongly-connected component of size >= 2 (a real cycle). Files with no
-    cycle — the overwhelming majority — are absent. The member tuple is
-    sorted, so the canonical anchor (``members[0]``) is deterministic.
+    Files in no loop, the overwhelming majority, are absent.
     """
     if graph is None:
         return {}
-    try:
-        import networkx as nx
-    except Exception:
-        return {}
-
-    fg: nx.DiGraph = nx.DiGraph()
-    for node, data in graph.nodes(data=True):
-        if data.get("node_type", "file") in ("file", "external"):
-            fg.add_node(node)
-    for u, v, data in graph.edges(data=True):
-        if u == v:
-            continue
-        if _is_cycle_edge(data) and u in fg and v in fg:
-            fg.add_edge(u, v)
-
-    out: dict[str, tuple[str, ...]] = {}
-    for scc in nx.strongly_connected_components(fg):
-        if len(scc) < 2:
-            continue
-        members = tuple(sorted(scc))
-        for node in scc:
-            out[node] = members
-    return out
-
-
-def cycle_edges(graph: Any, members: tuple[str, ...]) -> list[tuple[str, str]]:
-    """Return the directed dependency edges *within* a cycle's member set.
-
-    Deterministic (sorted). Self-loops and edges leaving the cycle are
-    excluded — only the edges that keep the cycle strongly connected.
-    Every qualifying edge originates at a member, so walking each member's
-    out-edges covers the same set as a full-graph edge scan at a fraction
-    of the cost (this runs once per cycle-member file).
-    """
-    if graph is None:
-        return []
-    member_set = set(members)
-    edges: list[tuple[str, str]] = []
-    for u in members:
-        if u not in graph:
-            continue
-        for _u, v, data in graph.out_edges(u, data=True):
-            if u == v or v not in member_set:
-                continue
-            if _is_cycle_edge(data):
-                edges.append((u, v))
-    return sorted(set(edges))
+    return {path: members for members in file_cycles(graph) for path in members}
 
 
 def build_split_partial_types(graph: Any) -> dict[str, frozenset[str]] | None:

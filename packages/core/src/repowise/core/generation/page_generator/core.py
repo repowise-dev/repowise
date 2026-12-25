@@ -164,6 +164,9 @@ class PriorPage:
     summary: str = ""
     #: Persisted ``title``: the name other pages call this one by.
     title: str = ""
+    #: Persisted ``updated_at`` (ISO-8601 UTC): when the text was written. A
+    #: page that reuses the text keeps the date.
+    updated_at: str = ""
 
 
 class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin):
@@ -213,6 +216,9 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # ``generate_all``: a failed embed leaves semantic search without
         # them, which a run must not report as healthy.
         self.embed_failed_pages: int = 0
+        # Pages whose generation raised, so none was returned for them. Read by
+        # callers after ``generate_all``: an earlier version of one is out of date.
+        self.failed_page_ids: list[str] = []
         # The class of the first exception that failed an embed: which kind
         # of failure it was, never its message.
         self.embed_error_type: str | None = None
@@ -337,6 +343,7 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # vocabulary as its own.
         reset_house_terms()
         self.embed_failed_pages = 0
+        self.failed_page_ids = []
         self.embed_error_type = None
         self.last_job_id = None
         self.selection = None
@@ -642,6 +649,9 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # exists byte-identically.
         if response.usage.get("reused_from_prior_run"):
             page.metadata["reused_from_prior_run"] = True
+            prior = self._prior_pages.get(page.page_id)
+            if prior is not None and prior.updated_at:
+                page.updated_at = prior.updated_at
         # A first attempt was rejected and the re-ask produced this page. Feeds
         # the report's "Self-repaired pages" row, so a run says how often the
         # backstop was load-bearing instead of only how often it failed.

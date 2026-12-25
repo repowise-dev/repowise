@@ -9,6 +9,7 @@ import {
   readSeenMarker,
   readVisitMarker,
   sinceParam,
+  sinceQuery,
   SEEN_CHANGES_PREFIX,
   windowCoversVisit,
 } from "./since-marker";
@@ -166,5 +167,32 @@ describe("since marker", () => {
     // Away a month, looked at seven days: the rest is still unseen.
     expect(windowCoversVisit(marker, { kind: "7d", since: "2026-12-02T00:00:00+00:00" })).toBe(false);
     expect(windowCoversVisit(marker, { kind: "30d", since: "2026-10-30T00:00:00+00:00" })).toBe(true);
+  });
+
+  it("moves a workspace's cursor by its newest repository", () => {
+    const cursor = (at: Record<string, string>) =>
+      btoa(JSON.stringify(Object.fromEntries(Object.entries(at).map(([r, t]) => [r, `${t}~abc`]))))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+    const until = "2026-12-20T00:00:00+00:00";
+    const first = cursor({ a: "2026-12-10T00:00:00+00:00", b: "2026-12-20T00:00:00+00:00" });
+    keepSeenMarker("workspace:x", { until, cursor: first });
+    expect(afterParam(readSeenMarker("workspace:x")!)).toBe(first);
+    const older = cursor({ a: "2026-12-10T00:00:00+00:00", b: "2026-12-19T00:00:00+00:00" });
+    keepSeenMarker("workspace:x", { kind: "since", until, cursor: older });
+    expect(afterParam(readSeenMarker("workspace:x")!)).toBe(first);
+    const newer = cursor({ a: "2026-12-21T00:00:00+00:00", b: "2026-12-20T00:00:00+00:00" });
+    keepSeenMarker("workspace:x", { kind: "since", until, cursor: newer });
+    expect(afterParam(readSeenMarker("workspace:x")!)).toBe(newer);
+  });
+
+  it("asks a since window from the marker, and waits without one", () => {
+    expect(sinceQuery("7d", null)).toEqual({ window: "7d" });
+    expect(sinceQuery("since", null)).toBeNull();
+    expect(sinceQuery("since", "2026-12-09T06:59:15+00:00")).toEqual({
+      window: "since",
+      since: "2026-12-09T06:59:15.000Z",
+    });
   });
 });

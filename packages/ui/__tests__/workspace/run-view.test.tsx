@@ -6,9 +6,12 @@ import { SystemPage, WHOLE_SYSTEM, type SystemPageState } from "../../src/worksp
 import { buildRunSystemView } from "../../src/workspace/system-map/run-view";
 import { linkWords } from "../../src/workspace/system-map/link-words";
 import { SYSTEM_PAGE_COPY } from "../../src/workspace/system-map/page-copy";
-import { drawSystem } from "../../src/workspace/system-map/system-drawing";
+import { startingFilter } from "../../src/workspace/system-map/connections";
+import { drawSystem } from "../../src/workspace/system-map/draw-map";
+import { estimateText } from "../../src/workspace/system-map/text-fit";
 import { buildPartPrompt } from "../../src/workspace/system-map/part-prompt";
 import { answersFor } from "../../src/workspace/system-map/system-view";
+import { stepsUpTo, traceFrom, wentOver } from "../../src/workspace/system-map/trace";
 import type { Impact } from "../../src/workspace/system-map/use-impact";
 import { buildSearchIndex } from "../../src/workspace/system-map/search-index";
 import { RUN_GRAPH, RUN_VIEW } from "./fixtures/run-view";
@@ -22,14 +25,11 @@ describe("the prompt of one part", () => {
     return text.split("## What a change can affect\n\n")[1]!.split("\n")[0];
   };
 
-  it("says that a service was not checked, and only of a topic that it is not a service", () => {
-    expect(impactOf("orders", "none")).toBe("Not checked.");
-    expect(impactOf("audit", "none")).toBe("Worked out for services only.");
-  });
-
-  it("does not deny the links it lists when the impact is not known", () => {
-    const unknown = { impacted: [], total_impacted: 0, undetermined_targets: ["shop::src/orders"] } as unknown as CrossRepoBlastRadius;
-    expect(impactOf("orders", unknown)).toMatch(/^Cannot tell. This check does not follow/);
+  it("lists what the map traces, with the ids the tools take", () => {
+    expect(impactOf("orders", "none")).toBe("- **audit**, directly");
+    // A change to a topic is felt by whoever sends to it as well, though not by what sends to them.
+    expect(impactOf("audit", "none")).toBe("- **orders** (`shop::src/orders`), directly");
+    expect(impactOf("mailer", "none")).toMatch(/^No link followed here leads to it\. What else may depend on it was not checked/);
   });
 });
 
@@ -44,6 +44,13 @@ describe("run view model", () => {
       ["web", "cache", "none"],
       ["web", "orders", "to"],
     ]);
+  });
+
+  it("shows the lines a change to a topic goes over, both to its reader and to its sender", () => {
+    const trace = traceFrom(view, "paid", "change");
+    expect(trace.steps[1]!.sort()).toEqual(["mailer", "orders"]);
+    const over = view.links.filter((l) => wentOver([l], "change", stepsUpTo(trace, 1)));
+    expect(over.map((l) => [l.from, l.to])).toEqual([["paid", "mailer"], ["orders", "paid"]]);
   });
 
   it("drops 'direction not known' once another entry gives the direction", () => {
@@ -65,7 +72,7 @@ describe("run view model", () => {
     expect(search.resolve("shop", "libs/ui/client.ts")).toBe("web");
   });
 
-  it("draws one line for two protocols one way, and two when a message goes back", () => {
+  it("draws one line for two protocols, with both ends marked when calls run both ways", () => {
     const call = RUN_VIEW.edges.find((e) => e.source === "web" && e.kind === "calls")!;
     const socket = { ...call, id: "socket", protocol: "socket", count: 1 };
     const withSocket = (edge: typeof call) => buildRunSystemView({ ...RUN_VIEW, edges: [...RUN_VIEW.edges, edge] }, RUN_GRAPH);
@@ -77,9 +84,10 @@ describe("run view model", () => {
 
     const back = withSocket({ ...socket, source: "orders", target: "web" });
     expect(between(back).map((l) => [l.from, l.to])).toEqual([["orders", "web"], ["web", "orders"]]);
-    const { layout } = drawSystem(back, 1200)!;
-    const paths = layout.lines.filter((l) => ["orders->web", "web->orders"].includes(l.id)).map((l) => l.path);
-    expect(new Set(paths).size).toBe(2);
+    const { layout, lines } = drawSystem(back, { filter: startingFilter(back), room: 1200, measure: estimateText, copy: SYSTEM_PAGE_COPY });
+    const calls = [...lines.values()].filter((l) => l.role === "calls" && [l.from, l.to].sort().join() === "orders,web");
+    expect(calls).toHaveLength(1);
+    expect(layout.lines.find((l) => l.id === calls[0]!.id)).toMatchObject({ startArrow: true, endArrow: true });
   });
 
   it("tells two stores of one name apart by the repository that deploys them", () => {
@@ -110,6 +118,7 @@ describe("system page over a run view", () => {
   it("says which images were not placed and which unit has no deploy file", () => {
     mount();
     expect(screen.getByText("Not placed, as no code here was matched: sidecar.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Show \d+ without a connection$/ }));
     expect(screen.getByText("Service, Can run, no deploy file found")).toBeInTheDocument();
     const map = within(screen.getByRole("group", { name: "Map" }));
     expect(map.queryByRole("button", { name: /sidecar/ })).toBeNull();
@@ -129,24 +138,23 @@ describe("system page over a run view", () => {
     expect(table.queryByRole("button", { name: "sidecar" })).toBeNull();
   });
 
-  it("shows the folder of a service whose name does not say it, on its box and in the table", () => {
+  it("shows the folder of a service whose name does not say it in the table", () => {
     const nodes = RUN_VIEW.nodes.map((n) => (n.id === "orders" ? { ...n, name: "@shop/orders-api" } : n));
     render(<SystemPage runView={{ ...RUN_VIEW, nodes }} state={WHOLE_SYSTEM} onStateChange={() => {}} />);
-    const map = within(screen.getByRole("group", { name: "Map" }));
-    expect(map.getByRole("button", { name: /^@shop\/orders-api,/ })).toHaveTextContent("src/orders");
     expect(column("Services and what they use").getByText(/^Service, src\/orders/)).toBeInTheDocument();
   });
 
   it("says once which calls of a service matched nothing, on the program that answers calls", () => {
     const job = { ...RUN_VIEW.nodes.find((n) => n.id === "orders")!, id: "migrate", name: "a-migrate", kind: "job" as const };
-    const diagnostics = { unmatched_consumers: [{ repo: "shop", file_path: "src/orders/api.py", reason: "no_provider" }] } as unknown as ExtractionDiagnostics;
+    const call = (contract_id: string, reason = "no_provider", contract_type = "http") => ({ repo: "shop", file_path: "src/orders/api.py", contract_id, reason, contract_type });
+    const diagnostics = { unmatched_consumers: [call("http::GET::/a"), call("http::GET::/a"), call("data::t", "unlinked", "data"), call("topic::t", "no_provider", "topic"), call("http::GET::x.example/b", "external_host"), call("http::GET::/own", "internal_only")] } as unknown as ExtractionDiagnostics;
     const show = (part: string) =>
       render(<SystemPage graph={RUN_GRAPH} diagnostics={diagnostics} runView={{ ...RUN_VIEW, nodes: [job, ...RUN_VIEW.nodes] }} state={{ ...WHOLE_SYSTEM, part }} onStateChange={() => {}} />);
     const { unmount } = show("orders");
-    expect(screen.getByText(/1 more call matched nothing/)).toBeInTheDocument();
+    expect(screen.getByText(/^1 more call and 1 table read could not be matched in this workspace\. Not counted: 1 call to outside hosts\.$/)).toBeInTheDocument();
     unmount();
     show("migrate");
-    expect(screen.queryByText(/matched nothing/)).toBeNull();
+    expect(screen.queryByText(/could not be matched/)).toBeNull();
   });
 
   it("says on its box what a service provides", () => {
@@ -154,24 +162,24 @@ describe("system page over a run view", () => {
     render(<SystemPage runView={{ ...RUN_VIEW, nodes }} state={WHOLE_SYSTEM} onStateChange={() => {}} />);
     const map = within(screen.getByRole("group", { name: "Map" }));
     expect(map.getByRole("button", { name: /^orders,/ })).toHaveTextContent("3 routes");
-    expect(map.getByRole("button", { name: /^web,/ })).toHaveTextContent("Service");
+    expect(map.getByRole("button", { name: /^web,/ })).toHaveTextContent(/^webService$/);
   });
 
   it("answers for a unit with its stores, topics and outside systems, and asks impact by service", async () => {
     // A link from the graph's page names the service, not the unit.
     const loadImpact = mount({ part: "shop::src/orders" });
     expect(loadImpact).toHaveBeenCalledWith("shop::src/orders");
+    fireEvent.click(screen.getByRole("button", { name: "What if this changes?" }));
     expect(await column("If it changes").findByRole("button", { name: /web/ })).toBeInTheDocument();
-    expect(column("Calls").getByRole("button", { name: /api\.stripe\.com/ })).toHaveTextContent("from its configuration");
+    expect(column("Outside systems, found in code").getByRole("button", { name: /api\.stripe\.com/ })).toHaveTextContent("from its configuration");
     expect(column("Data and queues").getByRole("button", { name: /db/ })).toHaveTextContent("writes, reads");
     fireEvent.click(column("Called by").getByRole("button", { name: /web/ }));
-    expect(column("Called by").getByText("web calls orders").closest("li")).toHaveTextContent("shop/src/web/main.go:12");
+    expect(column("Called by").getByTitle("Read from shop/src/web/main.go:12")).toBeInTheDocument();
   });
 
-  it("says a topic has no reader found, and does not guess its impact", () => {
+  it("says a topic has no reader found, and asks no server about it", () => {
     const loadImpact = mount({ part: "audit" });
     expect(screen.getByText("No reader found.")).toBeInTheDocument();
-    expect(screen.getByText("Worked out for services only.")).toBeInTheDocument();
     expect(loadImpact).not.toHaveBeenCalled();
   });
 
@@ -199,36 +207,32 @@ describe("system page over a run view", () => {
 
   it("names the libraries a unit ships and where the unit was read", () => {
     mount({ part: "web" });
-    expect(screen.getByText("Ships ui.")).toBeInTheDocument();
-    expect(screen.getByText(/^Read from/)).toHaveTextContent("Read from shop/compose.yaml:3: service web builds ./src/web");
+    expect(screen.getByText("Ships ui, directly or through other packages.")).toBeInTheDocument();
+    expect(screen.getByText(/^Read from/)).toHaveTextContent(/shop\/compose\.yaml:3: service web builds \.\/src\/web$/);
     expect(screen.getByText(/Named in a deploy file/)).toBeInTheDocument();
   });
 
   it("lists an affected library without a way to open it, since nothing runs it on its own", async () => {
     mount({ part: "orders" }, { impacted: [{ id: "shop::libs/ui", name: "ui", distance: 1 }], total_impacted: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "What if this changes?" }));
     expect(await column("If it changes").findByText("ui")).toBeInTheDocument();
     expect(column("If it changes").queryByRole("button", { name: /ui/ })).toBeNull();
-  });
-
-  it("does not say a part has no connection beside the links it lists", async () => {
-    mount({ part: "orders" }, { impacted: [], total_impacted: 0, undetermined_targets: ["shop::src/orders"] });
-    expect(await column("If it changes").findByText(/does not follow the kind of link/)).toBeInTheDocument();
   });
 
   it("names a deploy file at the workspace root without a repository", () => {
     const nodes = RUN_VIEW.nodes.map((n) => (n.id === "web" ? { ...n, evidence: [{ repo: null, file: "compose.yml", line: null, says: "web builds web" }] } : n));
     render(<SystemPage runView={{ ...RUN_VIEW, nodes }} state={{ ...WHOLE_SYSTEM, part: "web" }} onStateChange={() => {}} />);
-    expect(screen.getByText(/^Read from/)).toHaveTextContent("Read from compose.yml: web builds web");
+    expect(screen.getByText(/^Read from/)).toHaveTextContent(/^Read from compose\.yml.*: web builds web$/);
   });
 
   it("explains a line without an arrow head", () => {
     mount();
-    expect(screen.getByText(/^No arrow head/)).toBeInTheDocument();
+    expect(screen.getByText(/^No arrow/)).toBeInTheDocument();
   });
 
   it("names a library by its folder when no graph is passed", () => {
     render(<SystemPage runView={RUN_VIEW} state={{ ...WHOLE_SYSTEM, part: "web" }} onStateChange={() => {}} />);
-    expect(screen.getByText("Ships libs/ui.")).toBeInTheDocument();
+    expect(screen.getByText("Ships libs/ui, directly or through other packages.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "If it changes" })).toBeNull();
   });
 });

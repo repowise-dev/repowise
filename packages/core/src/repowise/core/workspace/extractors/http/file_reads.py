@@ -69,9 +69,11 @@ ROUTE_SOURCES = (
     "ingestion/source_mask.py",
     "analysis/security/masking.py",
     "code_origin.py",
+    "config_text.py",
     "copied_code.py",
     "file_facts.py",
     "pyparse.py",
+    "rust_test_code.py",
     "support_paths.py",
     "symbol_spans.py",
     "test_paths.py",
@@ -97,7 +99,7 @@ class _Asked:
     symbols: dict[tuple[str, str], bytes] = field(default_factory=dict)
     #: ``(question, path) -> answer``: is it a file, and the digest of its bytes.
     disk: dict[tuple[str, str], bool | bytes | None] = field(default_factory=dict)
-    #: ``(importing file, specifier) -> file`` of each JS or TS import followed.
+    #: ``(importing file, specifier) -> file`` of each JS, TS or Rust import followed.
     imports: dict[tuple[str, str], str | None] = field(default_factory=dict)
     #: Something was asked that cannot be asked again.
     lost: bool = False
@@ -111,7 +113,8 @@ class FileRead:
     rows: Any = None
     #: Asked while collecting ``mounts``, before the map of them stands.
     asked_for_mounts: _Asked = field(default_factory=lambda: _Asked(False))
-    asked: _Asked = field(default_factory=lambda: _Asked(False))
+    #: Lost until ``rows`` are read: an extraction that raises first leaves none to use again.
+    asked: _Asked = field(default_factory=lambda: _Asked(False, lost=True))
 
 
 class _Mounts(Mapping[str, str]):
@@ -278,8 +281,9 @@ class World:
         if self._resolver is None:
             return None
         imp = Import("", spec, [], spec.startswith("."), None)
+        language = "rust" if rel_path.endswith(".rs") else "typescript"
         try:  # JS and TS imports resolve alike
-            found = self._resolver()(imp, rel_path, "typescript")
+            found = self._resolver()(imp, rel_path, language)
         except Exception:  # a config the resolver cannot read leaves the import unread
             return None
         # A package has a target too, ``external:react``. Of one file per platform
@@ -355,6 +359,7 @@ class FileReads(FileFacts[FileRead]):
         found = collect(world.listening(ctx, asked, self.listed))
         if asked.lost:
             found = collect(ctx)
+        asked.lost = asked.lost or ctx.failed  # as in :meth:`rows`
         self._stored.pop(key, None)
         self._fresh[key] = FileRead(found, asked_for_mounts=asked)
         return found

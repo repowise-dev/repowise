@@ -28,6 +28,7 @@ from .finding_identity import SYMBOL_INDEX_KEY, SYMBOL_KEY, SYMBOL_LINE_KEY
 from .function_blame_rollup import blame_commit_entries, commit_spans
 from .history_refresh import BLAME_MARKERS, as_biomarker_result
 from .models import HealthFileMetricData, HealthFindingData, Severity
+from .pool_jobs import ExtractMethodJob, extract_method_units
 from .reexport_only import is_reexport_only
 from .refactoring import RefactoringContext, RefactoringSuggestion, detect_refactorings
 from .scoring import attach_impacts, file_score_fields, remap_severities, score_file
@@ -142,59 +143,6 @@ class _Assessed:
 
     ctx: FileContext
     source_lines: list[str] | None
-
-
-@dataclass(frozen=True)
-class ExtractMethodJob:
-    """One file's Extract Method inputs: the detector reads only these."""
-
-    abs_path: str
-    language: str
-    file_path: str
-    source: bytes
-    findings: list[HealthFindingData]
-    #: The file's clone pairs: a COBOL span copied across programs gets no plan.
-    clones: tuple[ClonePair, ...] = ()
-
-
-def extract_method_units(dataflow: Any) -> list[Any]:
-    """What Extract Method reads for a file: the flagged functions' dataflow
-    analyses, or a COBOL file's flagged procedures, whose paragraphs share
-    WORKING-STORAGE and so need none (``refactoring.extract_paragraph``)."""
-    if dataflow.language == "cobol":
-        from .refactoring.extract_paragraph import flagged_procedures
-
-        return flagged_procedures(dataflow.abs_path, dataflow.source())
-    return dataflow.flagged_analyses()
-
-
-def run_extract_method_job(
-    job: ExtractMethodJob,
-) -> tuple[list[RefactoringSuggestion], list[dict[str, Any]]]:
-    """Extract Method for one file, runnable in any process.
-
-    Returns the detector's suggestions and every finding's details afterwards:
-    the detector records on a finding why it offered no plan, and a worker's
-    copy of the findings is not the caller's.
-    """
-    from .dataflow.facts import FileDataflow
-    from .refactoring.extract_method import ExtractMethodDetector
-
-    analyses = extract_method_units(FileDataflow(job.abs_path, job.language, job.source))
-    ctx = RefactoringContext(
-        file_path=job.file_path,
-        language=job.language,
-        nloc=0,
-        findings=job.findings,
-        function_analyses=analyses,
-        clones=list(job.clones),
-    )
-    try:
-        suggestions = ExtractMethodDetector().detect(ctx)
-    except Exception:
-        # The registry's fault isolation: a failed detector offers nothing.
-        suggestions = []
-    return suggestions, [f.details for f in job.findings]
 
 
 def _commit_entries(fcx: FileComplexity, git_meta: dict) -> list:

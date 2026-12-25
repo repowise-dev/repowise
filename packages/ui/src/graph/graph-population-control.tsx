@@ -102,7 +102,7 @@ export function GraphPopulationControl({
                   type="checkbox"
                   checked={population[row.key]}
                   onChange={(e) => onChange({ ...population, [row.key]: e.target.checked })}
-                  className="h-3.5 w-3.5 accent-[var(--color-accent-primary)]"
+                  className="h-3.5 w-3.5 accent-[var(--color-control-selected)]"
                 />
                 {c.rows[row.key]}
               </span>

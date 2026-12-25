@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.ingestion.source_text import source_text
+
+from ..cohesion import DOC_COMMENT_HINT
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -50,6 +52,14 @@ class FileScope:
     #: C# ``using`` alias. Checked before any tier, so a shadowed name never
     #: reaches an index.
     shadowed: frozenset[str] = field(default_factory=frozenset)
+
+
+def in_comments(scope: FileScope | None) -> FileScope | None:
+    """*scope* for a scan of the file's comments: the same names, linked as
+    ``doc_comment``. Run after the code's scan, it only adds files no code names."""
+    if scope is None:
+        return None
+    return replace(scope, tiers=tuple(replace(t, hint=DOC_COMMENT_HINT) for t in scope.tiers))
 
 
 def emit_scope_edges(

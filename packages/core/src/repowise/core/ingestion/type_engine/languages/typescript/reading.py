@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from ...definitions import Frame, arms, join, kept
-from ...evaluate import OUTSIDE, Answer, LimitError
+from ...evaluate import OUTSIDE, Answer, LimitError, Receiver
 from ...facts import Body, Expr, Param
 from ...frontend import LIBRARY
 from ...index import MemberInfo
-from ...types import NULL, Type
+from ...library_values import UNCERTAIN, Given, is_annotated
+from ...types import NO_IMPORT, NULL, Type
 from .operations import Argument, Operations, Shape
-from .program import Program, from_library, produced
+from .program import Program, from_library, is_static, produced
 from .values import (
     ARRAY,
     BOOLEAN,
+    FACTORIES,
     GLOBALS,
     IS,
     MISSING,
@@ -67,7 +70,8 @@ class TypeScriptReader(WrittenTypes):
         env = self._env = Frame(self.member.place, defs, Tables(*tables))
         self._ops = Operations(self._program, self)
         try:
-            return {site: self._site(expr, env) for site, expr in enumerate(sites)}
+            answers = {site: self._site(expr, env) for site, expr in enumerate(sites)}
+            return self.with_receivers(answers, sites, env)
         finally:
             # The two hold each other, and with them a body that is read once.
             self._ops = self._program.operations
@@ -209,6 +213,65 @@ class TypeScriptReader(WrittenTypes):
         if info is None:
             return () if inner[0] == "x" else None
         return () if from_library(info.home) else _symbol(info.symbol_id)
+
+    # -- What a library made -----------------------------------------------
+
+    def made_by(self, target: Any, new: bool) -> Receiver | None:
+        if target[0] == "y" and target[1] is not None and target[1][0] == "x":
+            target = target[1]
+        if target[0] != "x" or target[1].startswith(NO_IMPORT):
+            return None
+        if new:
+            return Receiver(target[1], "constructed")
+        made = FACTORIES.get(target[1].replace(".default", ""))
+        return Receiver(made, "returned") if made is not None else None
+
+    def members_of(self, t: Any) -> Type:
+        return self._ops.whole(t[1] if t[0] == "s" else t)
+
+    def reader_of(self, path: str) -> TypeScriptReader:
+        module = self.index.member(f"{path}::<module>#0")
+        assert module is not None
+        return TypeScriptReader(self._program, module)
+
+    def given_to(self, expr: Any, env: Frame) -> Given | None:
+        found = self._program.declaration_of(self._path, expr)
+        if found is not None:
+            return Given((found.id,), found.place.path, (found.decl.value,))
+        t: Any = self.read(expr[1], env) if expr[0] == "attr" else None
+        held = self._declared_as(t, expr[2]) if t is not None else ()
+        if held and "get" in held[0].decl.mods:
+            return self.returned_by(("b", held[0].id))
+        if len(held) != 1 or held[0].decl.kind != "field":
+            return None
+        if not is_static(held[0]) and not is_annotated(held[0].decl) and self.runs_another(held[0]):
+            return UNCERTAIN
+        return Given((held[0].id,), held[0].place.path, (held[0].decl.value,))
+
+    def _declared_as(self, t: Any, name: str) -> Sequence[MemberInfo]:
+        """What the nearest class of *t* that declares *name* declares as it, none where a
+        class nobody read may."""
+        static = t[0] == "y"
+        whole = self._ops.whole(t[1] if static else t)
+        for _, info, _ in self.index.ancestors(whole).chain if whole and whole[0] == "c" else ():
+            if info is None or from_library(info.home):
+                return ()
+            held = [m for m in self.index.own(info, name) if is_static(m) == static]
+            if held:
+                return held
+        return ()
+
+    def returned_by(self, function: Any) -> Given | None:
+        if function is None or function[0] != "b":
+            return None
+        info = self._program.run(self._program.member(function[1]))
+        if from_library(info.place.path) or info.decl.ret is not None or "generator" in info.decl.mods:
+            return None
+        # Ceiling: the facts do not name a method's decorators, so one that hands back
+        # something else goes unseen. Recording them needs a new parser schema.
+        if not is_static(info) and self.runs_another(info):
+            return UNCERTAIN
+        return Given((info.id,), info.place.path, (info.decl.value,))
 
     # -- Functions and objects of the body ---------------------------------
 

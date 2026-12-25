@@ -6,8 +6,9 @@ import json
 import re
 from typing import Any
 
-# Match strings first so commas inside their values are left untouched.
-_TRAILING_COMMA_RE = re.compile(r'"(?:\\.|[^"\\])*"|,\s*([}\]])')
+# Match strings first so commas inside their values are left untouched. One never closed
+# runs to the end, so no text is scanned again from each quote.
+_TRAILING_COMMA_RE = re.compile(r'"(?:\\.|[^"\\])*(?:"|\\?\Z)|,\s*([}\]])', re.DOTALL)
 
 
 def load_json_config(text: str) -> Any:

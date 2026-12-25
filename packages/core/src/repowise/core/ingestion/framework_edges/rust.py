@@ -2,9 +2,9 @@
 
 Split out of ``framework_edges.py`` (PR 3.5) — behaviour-preserving move. The
 axum ``.route(...)`` recogniser lives in ``ingestion.framework_routes``, shared
-with the contract extractor that reads the same call for its path. Actix's
-builder (``web::get().to(h)``) is a different construct from the attribute macro
-the contract side reads, so only axum overlaps.
+with the contract extractor that reads the same call for its path. The builder
+regex here also reads ``web::resource("/x").route(web::get().to(h))``, which holds
+no path in the ``.route`` call.
 """
 
 from __future__ import annotations

@@ -6,15 +6,9 @@ Two opt-in tools go further: `set_finding_status` records a triage verdict in th
 
 18 tools are registered in total. A single-repo server advertises 10 by default: exactly the canonical tools. Workspace mode adds the `list_repos` discovery utility, for 11. 7 specialist tools are opt-in where eligible. That default is what Claude Code is listed. Other clients, which load every schema up front, are listed the five core tools unless `mcp.tools` says otherwise ([Configuring the tool surface](#configuring-the-tool-surface)).
 
+Ten is a deliberate ceiling: a small set of tools is easier for an agent to choose from.
+
 This page says which tool to call and with what arguments. Response fields, the `_meta` envelope and truncation rules are in [MCP_RESPONSE_FIELDS.md](../reference/MCP_RESPONSE_FIELDS.md).
-
-## Contents
-
-- [Starting the server](#starting-the-server)
-- [Configuring the tool surface](#configuring-the-tool-surface)
-- [Reading a response](#reading-a-response)
-- [Which tool for which question](#which-tool-for-which-question)
-- [Workspace mode](#workspace-mode)
 
 **Canonical tools (default in both modes, 10)**
 [get_answer](#get_answer) &middot; [get_context](#get_context) &middot; [get_symbol](#get_symbol) &middot; [search_codebase](#search_codebase) &middot; [get_risk](#get_risk) &middot; [get_change_risk](#get_change_risk) &middot; [get_why](#get_why) &middot; [get_overview](#get_overview) &middot; [get_health](#get_health) &middot; [get_dead_code](#get_dead_code)
@@ -53,17 +47,15 @@ repowise mcp --transport sse --port 7338  # legacy SSE transport
 - **Default (single-repo):** 10 tools, exactly the canonical intelligence set.
 - **Default (workspace):** those 10 plus `list_repos`, the workspace discovery utility.
 
-Claude Code gets that default because it loads a schema only when the model asks for it. Every other client (Codex, Cursor, VS Code and Copilot, OpenCode, Windsurf, Kiro, Hermes, and any unrecognised client name in the MCP handshake) sends every schema with every request, so it gets the `core` profile unless configured.
+Claude Code loads a schema only when the model asks for that tool, so it gets the default set. Every other client sends every schema with every request, so it gets the `core` profile unless you change it.
 
 **The `core` profile** is `get_answer`, `get_context`, `get_symbol`, `search_codebase` and `get_why`, plus `list_repos` in workspace mode: about 1,400 tokens of schema against about 3,300 for the standard set.
 
-**The `lean` profile** is `get_answer`, `get_context`, `get_symbol`, `search_codebase`, `get_risk` and `get_why`, plus `list_repos` in workspace mode. It is small enough to keep every schema loaded, so with `mcp.tools: lean` (or `core`), `repowise init` skips the Claude Code tool-search recommendation.
+**The `lean` profile** is `get_answer`, `get_context`, `get_symbol`, `search_codebase`, `get_risk` and `get_why`, plus `list_repos` in workspace mode. With `mcp.tools` set to `lean` or `core`, `repowise init` skips the Claude Code tool-search recommendation.
 
-**The read tools** are `get_answer`, `get_context`, `get_symbol` and `search_codebase`: the core profile without `get_why`. They are the set always-load keeps loaded.
+**Always-load** (Claude Code, off by default): `repowise config set mcp.always_load true` keeps the four read tools (the core profile without `get_why`) loaded from the first turn, for about 2.5k more tokens a turn. Restart the agent after the change.
 
-**Always-load** (`mcp.always_load`, off by default) applies to Claude Code only. `repowise config set mcp.always_load true` keeps the four read tools loaded from the first turn, skipping the tool-search turn, for about 2.5k more tokens a turn. Restart the agent after the change.
-
-`repowise agents add` prints what each connected agent lists and the always-load state. `repowise init --progress json` carries the same per agent in `mcp_tools`, and the dashboard's Agents page shows them.
+`repowise agents add` prints what each connected agent lists, and `repowise init --progress json` carries the same in `mcp_tools`. `repowise doctor` shows each agent's profile, tool count and any `--tools` pin, and warns when an agent loads repowise under two names at once, such as the plugin beside a project `.mcp.json` entry.
 
 | Value | Lists |
 |-------|-------|
@@ -102,10 +94,10 @@ repowise mcp --tools lean                      # agent-lean profile
 repowise mcp --all                             # every tool usable in this mode
 ```
 
-- Unknown names are ignored with a warning, as are workspace-only tools outside workspace mode (no workspace graph to read).
-- The server resolves the surface when it starts. Restart it, or the agent, after a change.
-- A tool left out only by a client's default still answers if the agent calls it. One the setting removes is not served at all. Each session's server instructions name only the tools its client is listed.
-- The dashboard's Agents settings for a repository pick a profile, toggle each tool with its schema cost, and write the same setting. See [CONFIG.md](../reference/CONFIG.md#the-mcp-block).
+- Restart the server, or the agent, after a change.
+- Unknown names are ignored with a warning, as are workspace-only tools outside workspace mode.
+- A tool left out only by a client's default still answers if the agent calls it. One the setting removes is not served at all.
+- The dashboard's Agents settings write the same setting and show what each tool's schema costs. See [CONFIG.md](../reference/CONFIG.md#the-mcp-block).
 
 ---
 
@@ -170,10 +162,10 @@ Answers a how, where or why question in one call: hybrid retrieval over the wiki
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
-| `question` | string | required | The question, in plain language |
+| `question` | string | required | One specific question in plain language, naming the behaviour, input or error. Split a multi-part task |
 | `scope` | string | none | Path prefix to restrict retrieval, e.g. `"src/auth/"` |
 | `include` | list[string] | none | `evidence` (full evidence, larger budget, ignored without an LLM provider), `diagnostics` (adds `retrieval_quality`) |
-| `identifiers` | list[string] | none | Up to 12 names you believe are involved (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments` |
+| `identifiers` | list[string] | none | Fill it in on every call, guesses are fine: up to 12 code names (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments` |
 | `repo` | string | default repo | `"all"` not supported |
 
 **Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.

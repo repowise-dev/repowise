@@ -7,12 +7,16 @@ answered exactly as before.
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
+import subprocess
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server.tool_answer import callers
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
@@ -37,7 +41,7 @@ def _sym(rid, node_id, *, lines=(10, 40), kind="function", language="typescript"
     )
 
 
-def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None):
+def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None, origin=None):
     return GraphEdge(
         id=f"gc_{source}->{target}:{edge_type}",
         repository_id=rid,
@@ -45,6 +49,7 @@ def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None)
         target_node_id=target,
         edge_type=edge_type,
         confidence=confidence,
+        resolution_origin=origin,
         imported_names_json=json.dumps(names) if names is not None else None,
         created_at=_NOW,
     )
@@ -79,6 +84,7 @@ def test_caller_questions_are_recognised(question, ids):
         ("Which hashing algorithm does the app use?", set()),
         # A registration verb without a code-shaped name is a "where" question.
         ("Which file registers the global hotkey?", set()),
+        ("What starts the server?", set()),
         ("Which file registers the global hotkey? List them.", {"List"}),
     ],
 )
@@ -373,6 +379,149 @@ def test_only_a_direct_production_call_lifts_the_grade():
 
 
 @pytest.mark.asyncio
+async def test_a_job_start_is_named_as_one_and_never_as_a_call(session, populated_db):
+    rid = populated_db
+    task = "app/tasks.py::sync_users"
+    py = {"language": "python"}
+    session.add_all(
+        [
+            _sym(rid, task, **py),
+            _sym(rid, "app/views.py::save_user", lines=(8, 20), **py),
+            _sym(rid, "tests/test_tasks.py::test_queues_it", lines=(4, 9), **py),
+            _edge(rid, "app/views.py::save_user", task, edge_type="starts_job"),
+            _edge(rid, "tests/test_tasks.py::test_queues_it", task, edge_type="starts_job"),
+        ]
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(session, rid, "What triggers sync_users?", {"sync_users"}, [])
+    assert [(r["caller"].split("::")[1], r["edge_type"]) for r in ev.rows] == [
+        ("save_user", "starts_job"),
+        ("test_queues_it", "starts_job"),
+    ]
+    assert ev.graph_answered
+    assert callers.caller_sentence(ev.rows) == (
+        "From the call graph: save_user (app/views.py:8) starts sync_users as a job, "
+        "which runs separately; 1 test that queues the job."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("called", ["sync_users", "sync_teams"])
+async def test_a_function_that_calls_one_target_and_queues_another_has_both_rows(
+    session, populated_db, called
+):
+    rid = populated_db
+    names = ("sync_users", "sync_teams")
+    who = ("app/views.py::save_all", "tests/test_tasks.py::test_both")
+    session.add_all(_sym(rid, f"app/tasks.py::{n}", language="python") for n in names)
+    session.add_all(_sym(rid, w, language="python") for w in who)
+    session.add_all(
+        _edge(
+            rid,
+            w,
+            f"app/tasks.py::{n}",
+            edge_type="calls" if n == called and w == who[0] else "starts_job",
+        )
+        for w in who
+        for n in names
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(
+        session, rid, "Who triggers sync_users and sync_teams?", set(names), []
+    )
+    assert sorted(
+        (r["target"].split("::")[1], r["edge_type"]) for r in ev.rows if not r.get("test")
+    ) == sorted((n, "calls" if n == called else "starts_job") for n in names)
+    assert callers.caller_sentence(ev.rows).endswith("; 1 test that queues the job.")
+
+
+@pytest.mark.asyncio
+async def test_job_starts_of_one_target_leave_room_for_a_call_of_another(session, populated_db):
+    rid = populated_db
+    users, teams = "app/tasks.py::sync_users", "app/tasks.py::sync_teams"
+    queuing = [f"app/views.py::save_{i}" for i in range(9)]
+    session.add_all(
+        _sym(rid, s, language="python") for s in (users, teams, *queuing, "app/teams.py::merge")
+    )
+    # Who imports the caller comes after both.
+    session.add(_edge(rid, "app/urls.py", "app/teams.py", edge_type="imports", names=["merge"]))
+    session.add_all(_edge(rid, s, users, edge_type="starts_job") for s in queuing)
+    session.add(_edge(rid, "app/teams.py::merge", teams))
+    await session.flush()
+    ev = await callers.caller_evidence(
+        session, rid, "Who triggers sync_users and sync_teams?", {"sync_users", "sync_teams"}, []
+    )
+    assert [r["edge_type"] for r in ev.rows] == ["calls", *["starts_job"] * 9, "imports"]
+    assert "merge (app/teams.py" in callers.caller_sentence(ev.rows)
+
+    # Asked what queues them, the starts lead.
+    ev = await callers.caller_evidence(
+        session, rid, "What queues sync_users and sync_teams?", {"sync_users", "sync_teams"}, []
+    )
+    assert [r["edge_type"] for r in ev.rows] == [*["starts_job"] * 9, "calls", "imports"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_start_shows_its_line_and_who_imports_the_code_that_queues_it(
+    session, populated_db, tmp_path
+):
+    rid = populated_db
+    task = "app/tasks.py::sync_users"
+    py = {"language": "python"}
+    start = _edge(rid, "app/views.py::save_user", task, edge_type="starts_job")
+    start.call_lines_json = "[2]"
+    session.add_all(
+        [
+            _sym(rid, task, **py),
+            _sym(rid, "app/views.py::save_user", lines=(1, 2), **py),
+            start,
+            _edge(rid, "app/urls.py", "app/views.py", edge_type="imports", names=["save_user"]),
+        ]
+    )
+    await session.flush()
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/views.py").write_text("def save_user(u):\n    sync_users.delay(u.id)\n")
+    ev = await callers.caller_evidence(
+        session, rid, "What starts sync_users?", {"sync_users"}, [], repo_root=tmp_path
+    )
+    assert [(r["file"], r["edge_type"]) for r in ev.rows] == [
+        ("app/views.py", "starts_job"),
+        ("app/urls.py", "imports"),
+    ]
+    assert ev.rows[0]["call_line"] == 2
+    assert ev.rows[0]["text"] == "sync_users.delay(u.id)"
+
+    # The line now calls the function directly, so it is no longer evidence of a start.
+    (tmp_path / "app/views.py").write_text("def save_user(u):\n    sync_users(u.id)\n")
+    ev = await callers.caller_evidence(
+        session, rid, "What starts sync_users?", {"sync_users"}, [], repo_root=tmp_path
+    )
+    assert "call_line" not in ev.rows[0] and "text" not in ev.rows[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question", ["What starts UserStore?", "Which service queues events for UserStore?"]
+)
+async def test_a_start_question_gets_rows_only_where_a_job_is_started(
+    session, populated_db, question
+):
+    rid = populated_db
+    store = "src/store.ts::UserStore"
+    session.add_all(
+        [
+            _sym(rid, store, kind="class"),
+            _sym(rid, "src/app.ts::main"),
+            _edge(rid, "src/app.ts::main", store),
+        ]
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(session, rid, question, {"UserStore"}, [])
+    assert ev.rows == []
+    assert not callers.is_impact_question(question, {"UserStore"})
+
+
+@pytest.mark.asyncio
 async def test_unresolvable_target_yields_nothing(session, populated_db):
     rid = populated_db
     ev = await callers.caller_evidence(
@@ -549,7 +698,146 @@ async def test_other_answers_are_byte_identical(setup_mcp, factory, monkeypatch,
     monkeypatch.setattr(answer_mod, "_resolve_provider_for_answer", lambda _p: None)
 
     with_feature = await get_answer(question)
-    monkeypatch.setattr(answer_mod, "is_caller_question", lambda *_a: False)
+    monkeypatch.setattr(answer_mod, "may_ask_for_callers", lambda *_a: False)
     without = await get_answer(question)
     assert "graph_callers" not in with_feature
     assert _comparable(with_feature) == _comparable(without)
+
+
+@pytest.mark.asyncio
+async def test_a_guessed_caller_is_marked_in_its_row_and_its_sentence(session, populated_db):
+    rid = populated_db
+    session.add_all(
+        [
+            _sym(rid, "src/store.ts::flushAll"),
+            _sym(rid, "src/view.ts::save"),
+            _sym(rid, "src/job.ts::run"),
+            _edge(rid, "src/view.ts::save", "src/store.ts::flushAll", origin="import_scoped"),
+            _edge(rid, "src/job.ts::run", "src/store.ts::flushAll", confidence=0.75,
+                  origin="receiver_typed_global"),
+        ]
+    )
+    await session.flush()
+
+    rows = (await callers.caller_evidence(session, rid, "Who calls flushAll?", {"flushAll"}, [])).rows
+    assert {r["file"]: r.get("guess") for r in rows} == {"src/view.ts": None, "src/job.ts": True}
+    said = callers.caller_sentence(rows)
+    assert said.count(GUESS_PHRASE) == 1
+    assert f"run (src/job.ts:10) calls flushAll ({GUESS_PHRASE})" in said
+    # The synthesis prompt reads the same words.
+    assert "\n".join(callers.caller_lines(rows)).count(GUESS_PHRASE) == 1
+
+
+@pytest.fixture
+def unresolved_repo(tmp_path):
+    """A git repository whose untyped callers of ``Store.flush_rows`` have no edge."""
+    files = {
+        "pkg/store.py": "class Store:\n    def flush_rows(self):\n        pass\n",
+        "pkg/typed.py": "def sync(store):\n    store.flush_rows()\n",
+        "pkg/untyped.py": "from pkg.typed import sync\n\n\ndef run(app):\n    app.db().flush_rows()\n",
+        "pkg/own.py": "class Other:\n    def flush_rows(self):\n        self.x.flush_rows()\n",
+        "pkg/elsewhere.py": "def go(other):\n    other.flush_rows()\n",
+        "pkg/words.py": "ready = 1  # db.flush_rows()\nNAME = 'db.flush_rows()'\ndef flush_rows(): ...\n",
+        "pkg/store.go": "type Store interface {\n\tflush_rows() error\n}\n",
+        "src/store.cpp": "void Store::flush_rows() {}\n",
+        "web/run.ts": "export const run = (flush_rows) => [...flush_rows()]\n",
+        "deploy.yaml": "run: app.flush_rows()\n",
+        "tests/test_store.py": "def test_it(store):\n    store.flush_rows()\n",
+        "docs/store.md": "Call `store.flush_rows()`.\n",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+async def _unresolved_reply(session, rid, root, question="Who calls flush_rows?", tests=0) -> dict:
+    target, other = "pkg/store.py::Store.flush_rows", "pkg/own.py::Other.flush_rows"
+    session.add_all(
+        [
+            _sym(rid, target, lines=(2, 3), kind="method", language="python"),
+            # A kind the question cannot mean, so the target stays the only one.
+            _sym(rid, other, lines=(2, 3), kind="variable", language="python"),
+            _sym(rid, "pkg/typed.py::sync", lines=(1, 2), language="python"),
+            _edge(rid, "pkg/typed.py::sync", target),
+            _edge(rid, "pkg/elsewhere.py::go", other),
+            *(_edge(rid, f"tests/test_store.py::test_{i}", target) for i in range(tests)),
+        ]
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(session, rid, question, {"flush_rows"}, [], repo_root=root)
+    return callers.attach_graph_callers({}, ev)
+
+
+@pytest.mark.asyncio
+async def test_calls_the_graph_could_not_resolve_are_counted_never_listed(
+    session, populated_db, unresolved_repo
+):
+    """Only ``pkg/untyped.py`` counts: importing a caller does not make its own call resolved."""
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo)
+    assert reply["_graph_callers_answer"].startswith("From the call graph: sync (pkg/typed.py:")
+    assert reply["_graph_callers_answer"].endswith(
+        " 1 more production file calls this name, unresolved by the graph: "
+        'search_codebase("flush_rows").'
+    )
+    assert "pkg/untyped.py" not in {
+        r["file"] for r in reply["graph_callers"] if r["edge_type"] == "calls"
+    }
+
+
+@pytest.mark.asyncio
+async def test_unresolved_calls_take_the_place_of_test_rows(session, populated_db, unresolved_repo):
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo, tests=5)
+    assert "5 test callers" in reply["_graph_callers_answer"]
+    assert sum(bool(r.get("test")) for r in reply["graph_callers"]) == 2
+    assert reply["graph_callers_omitted"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["pkg/untyped.py", ".git"])
+async def test_nothing_unresolved_changes_nothing(session, populated_db, unresolved_repo, gone):
+    """No such call, or no git to list the files with: the reply is the graph's alone."""
+    path = unresolved_repo / gone
+    path.rename(unresolved_repo.parent / f"{unresolved_repo.name}-gone")
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo, tests=5)
+    assert "unresolved" not in reply["_graph_callers_answer"]
+    assert "graph_callers_omitted" not in reply
+
+
+@pytest.mark.asyncio
+async def test_a_failed_graph_query_leaves_no_unread_error(
+    session, populated_db, unresolved_repo, monkeypatch, caplog
+):
+    """Both the search beside the queries and a query fail: the query's error comes out,
+    the search's is a debug line that does not claim to be the cause."""
+    caplog.set_level("DEBUG", logger="repowise.mcp.answer")
+
+    def broken_search(*_args, **_kwargs):
+        raise MemoryError
+
+    async def broken_query(*_args, **_kwargs):
+        await asyncio.sleep(0.2)
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr(callers, "_files_holding", broken_search)
+    monkeypatch.setattr(callers, "_construction_edges", broken_query)
+    unread: list[dict] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
+    with pytest.raises(RuntimeError, match="no graph"):
+        await _unresolved_reply(session, populated_db, unresolved_repo)
+    gc.collect()
+    await asyncio.sleep(0)
+    assert unread == []
+    (line,) = [r for r in caplog.records if "file search beside" in r.message]
+    assert line.levelname == "DEBUG" and line.exc_info[0] is MemoryError
+    assert "has another cause" in line.message
+
+
+@pytest.mark.asyncio
+async def test_an_import_question_gets_no_count_of_calls(session, populated_db, unresolved_repo):
+    reply = await _unresolved_reply(
+        session, populated_db, unresolved_repo, "Which files import flush_rows?"
+    )
+    assert "unresolved" not in reply.get("_graph_callers_answer", "")

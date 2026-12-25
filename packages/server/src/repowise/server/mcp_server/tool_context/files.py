@@ -40,7 +40,8 @@ _BASIS = (
     "(named_tests, nearest directory first; elsewhere only if no same-named file is nearer), "
     "a test reaches it through "
     "calls or imports (reached_by), or a per-test coverage row exists "
-    "(covered_by); false when none does. type_only (only types or re-exports) and "
+    "(covered_by); false when none does. cannot_tell: only a chain of imports links a test to it, "
+    "so it may be tested. type_only (only types or re-exports) and "
     "test files need no test; test_owed false marks generated, vendored, build, tooling, "
     "docs example or migration code; new files are not indexed yet, so neither is claimed."
 )
@@ -124,6 +125,8 @@ def _row(path: str, tests: FileTests) -> dict[str, Any]:
         return {"path": path, "new": True}
     if tests.state == "not_applicable":
         return {"path": path, "test_owed": False}
+    if tests.state == "cannot_tell":
+        return {"path": path, "cannot_tell": True}
     row: dict[str, Any] = {"path": path, "has_test": tests.state == "tested"}
     if tests.state == "type_only":
         row["type_only"] = True

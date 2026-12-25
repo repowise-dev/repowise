@@ -57,17 +57,22 @@ async def rehydrate_git_meta_map(session: Any, repo_id: str) -> dict[str, dict[s
 
 
 async def stored_git_meta_for(
-    session: Any, repo_id: str, paths: list[str]
+    session: Any, repo_id: str, paths: list[str] | None
 ) -> dict[str, dict[str, Any]]:
     """The persisted git rows of *paths*, as :func:`rehydrate_git_meta_map` shapes them.
+
+    ``None`` asks for every file's.
 
     A path with no row is absent. Unlike the full rehydrate, a failed read
     raises: the caller has to tell "no history" from "could not read it".
     """
-    from repowise.core.persistence import get_git_metadata_bulk
+    from repowise.core.persistence import get_all_git_metadata, get_git_metadata_bulk
     from repowise.core.persistence.crud import git_metadata_dict
 
-    rows = await get_git_metadata_bulk(session, repo_id, paths)
+    if paths is None:
+        rows = await get_all_git_metadata(session, repo_id)
+    else:
+        rows = await get_git_metadata_bulk(session, repo_id, paths)
     return {path: git_metadata_dict(row) for path, row in rows.items()}
 
 

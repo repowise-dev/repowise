@@ -49,7 +49,8 @@ def _test_lines(verify: Mapping[str, Any]) -> str:
     if not tests:
         # The fallback covers items stored before Verify named its prerequisite.
         return verify.get("prerequisite") or (
-            "No guarding tests found. Write a test that pins the current behaviour before you change anything."
+            "No guarding tests found. Check whether a test runs this code; if none does, write one "
+            "that pins the current behaviour before you change anything."
         )
     listed = "\n".join(
         f"- `{t['path']}`" + (f": {t['reason']}" if t.get("reason") else "") for t in tests

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from ._common import LogFn, _noop_log
+from .loaders import _has_store, as_full_index_git_rows, load_stored_git_rows
 
 
 async def refresh_knowledge_graph(
@@ -20,6 +21,8 @@ async def refresh_knowledge_graph(
     *,
     prior_fingerprint: str | None,
     changed_paths: Iterable[str],
+    git_decay_map: Mapping[str, dict] | None = None,
+    exclude_patterns: list[str] | None = None,
     log: LogFn | None = None,
 ) -> Any | None:
     """Rebuild the KG skeleton + curation when the graph shape changed.
@@ -39,6 +42,10 @@ async def refresh_knowledge_graph(
     graph's shape still moves the changed files' own fields: those nodes are
     patched on the prior artifact instead (:func:`_patch_changed_file_nodes`).
 
+    *git_meta_map* holds this run's changed files. A rebuild shows every file's
+    owner and the hotspots, so it adds the stored rows; *git_decay_map* and
+    *exclude_patterns* are :func:`~.loaders.as_full_index_git_rows`'s.
+
     Returns the refreshed or patched result, or ``None`` when nothing moved
     (the persisted artifact is already current) or the rebuild failed (keep
     the prior artifact rather than export a broken one).
@@ -52,12 +59,18 @@ async def refresh_knowledge_graph(
             compute_kg_fingerprint,
             should_skip_kg_rebuild,
         )
+        from repowise.core.ingestion.languages.registry import REGISTRY
 
         kg_json_path = Path(repo_path) / ".repowise" / "knowledge-graph.json"
         new_fingerprint = compute_kg_fingerprint(graph_builder)
         if should_skip_kg_rebuild(prior_fingerprint, new_fingerprint, kg_json_path):
-            patched = _patch_changed_file_nodes(
-                kg_json_path, parsed_files, graph_builder, git_meta_map, changed_paths
+            # A manifest names programs, and no node or edge shows which.
+            patched = (
+                _REBUILD
+                if any(map(REGISTRY.is_package_manifest, changed_paths))
+                else _patch_changed_file_nodes(
+                    kg_json_path, parsed_files, graph_builder, git_meta_map, changed_paths
+                )
             )
             if patched is not _REBUILD:
                 if patched is not None:
@@ -76,6 +89,18 @@ async def refresh_knowledge_graph(
             pass  # tech stack is contextual metadata, not structural
 
         prior_kg = KnowledgeGraphResult.from_file(kg_json_path)
+        stored = await load_stored_git_rows(repo_path, None)
+        if stored is not None:
+            git_meta_map = as_full_index_git_rows(
+                repo_path,
+                {**stored, **git_meta_map},
+                git_meta_map,
+                git_decay_map or {},
+                exclude_patterns,
+            )
+        elif prior_kg is not None and _has_store(repo_path):
+            log("[yellow]Knowledge graph kept: stored git history unreadable[/yellow]")
+            return None
 
         kg = build_knowledge_graph_skeleton(
             parsed_files=parsed_files,
@@ -162,8 +187,27 @@ def _patch_changed_file_nodes(
     kg = KnowledgeGraphResult.from_file(kg_json_path)
     if kg is None:
         return None
-    fresh = _changed_file_skeleton(changed, graph_builder, git_meta_map)
-    return _splice_changed_nodes(kg, fresh, {pf.file_info.path for pf in changed})
+    from repowise.core.analysis.kg_curation import shown_programs
+
+    # Which flagged files are programs is read from their text as well.
+    flagged = any(pf.file_info.is_entry_point for pf in changed)
+    programs = shown_programs(graph_builder, parsed_files) if flagged else frozenset()
+    fresh = _changed_file_skeleton(changed, graph_builder, git_meta_map, programs)
+    patched = _splice_changed_nodes(kg, fresh, {pf.file_info.path for pf in changed})
+    if patched is not _REBUILD and flagged and _entry_points_moved(kg, parsed_files, graph_builder):
+        return _REBUILD
+    return patched
+
+
+def _entry_points_moved(kg: Any, parsed_files: list, graph_builder: Any) -> bool:
+    """Whether *kg* would show other entry points now; the tour starts at them."""
+    from repowise.core.analysis.kg_curation import _curate_entry_points, curation_enabled
+
+    if not curation_enabled():
+        return False
+    before = kg.project.get("entry_points")
+    _curate_entry_points(kg, parsed_files, graph_builder)
+    return kg.project["entry_points"] != before
 
 
 def _splice_changed_nodes(kg: Any, fresh: Any, paths: set[str]) -> Any:
@@ -185,7 +229,9 @@ def _symbol_edges(edges: list[dict] | None, node_ids: set) -> list[dict]:
     return [e for e in edges or [] if _into_symbol(e, node_ids)]
 
 
-def _changed_file_skeleton(changed: list, graph_builder: Any, git_meta_map: dict) -> Any:
+def _changed_file_skeleton(
+    changed: list, graph_builder: Any, git_meta_map: dict, programs: frozenset[str]
+) -> Any:
     """The skeleton, curated node types, barrel tags and floor for *changed* only."""
     from repowise.core.analysis.kg_curation import (
         _curate_node_types,
@@ -203,13 +249,7 @@ def _changed_file_skeleton(changed: list, graph_builder: Any, git_meta_map: dict
         git_meta_map=git_meta_map,
     )
     pf_by_path = {pf.file_info.path: pf for pf in changed}
-    manifest = frozenset(
-        path
-        for path, pf in pf_by_path.items()
-        if getattr(pf.file_info, "is_manifest_entry", False)
-        or getattr(pf.file_info, "is_application_main", False)
-    )
-    _flagged_entry_paths(fresh, pf_by_path, manifest)  # retags barrels in place
+    _flagged_entry_paths(fresh, pf_by_path, programs)  # retags barrels in place
     _curate_node_types(fresh)
     apply_summary_floor(fresh, changed)
     return fresh

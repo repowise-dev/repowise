@@ -24,6 +24,7 @@ from repowise.core.analysis.health.duplication.token_cache import (
 )
 from repowise.core.analysis.health.walk_cache import _CACHE_FILENAME as _HEALTH_WALK
 from repowise.core.analysis.knowledge_graph import KNOWLEDGE_GRAPH_FILENAME
+from repowise.core.analysis.test_reach.mock_facts import _CACHE_FILENAME as _TEST_MOCKS
 from repowise.core.ingestion.dynamic_hints.scan_cache import _CACHE_NAME as _DYNAMIC_HINT_SCANS
 from repowise.core.ingestion.framework_edges.scan_cache import _CACHE_FILENAME as _FRAMEWORK_SCAN
 from repowise.core.ingestion.git_commit_index import _DEEP_CACHE_GLOB, _WINDOW_CACHE_NAME
@@ -68,6 +69,7 @@ SEALED_FILES: tuple[str, ...] = (
     _HEALTH_WALK,
     _DEAD_CODE_TOKENS,
     _DOC_DRIFT_EXTRACT,
+    _TEST_MOCKS,
     ROUTE_READS_FILENAME,
     CALL_READS_FILENAME,
     PROBE_HITS_FILENAME,

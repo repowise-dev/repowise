@@ -184,6 +184,7 @@ def _run(
         kg_ctx=KnowledgeGraphContext(None),
         on_subphase=None,
         titled_flow_plans=lambda: [],
+        kept_titles=lambda: [],
         _emit=lambda page_id: True,
     )
 

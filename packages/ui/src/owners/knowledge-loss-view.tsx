@@ -12,6 +12,7 @@ import { ownershipLabels, type OwnershipLabels } from "./labels";
 import { OffboardingAreas } from "./offboarding-result";
 import { handoverPromptRequest } from "./prompt-requests";
 import { OwnerAvatar } from "./owner-avatar";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface KnowledgeLossViewProps {
   matrix: KnowledgeMatrix;
@@ -145,7 +146,7 @@ function QuietOwnerRow({
         <OwnerAvatar name={owner.name} size="md" />
         <div className="min-w-0 flex-1">
           {personHref ? (
-            <A href={personHref} className="font-medium text-[var(--color-text-primary)] no-underline hover:text-[var(--color-accent-primary)]">
+            <A href={personHref} className="font-medium text-[var(--color-text-primary)] no-underline hover:underline underline-offset-2">
               {owner.name}
             </A>
           ) : (
@@ -161,13 +162,13 @@ function QuietOwnerRow({
                 aria-expanded={open}
                 aria-controls={panelId}
                 onClick={() => setOpen((o) => !o)}
-                className="text-[var(--color-accent-primary)] hover:underline"
+                className={ACTION_LINK}
               >
                 {labels.lossDirectories(open, result.areas.length)}
               </button>
             )}
             {hrefForScenario && (
-              <A href={hrefForScenario(owner.key)} className="text-[var(--color-accent-primary)] hover:underline">
+              <A href={hrefForScenario(owner.key)} className={ACTION_LINK}>
                 {labels.openInOffboarding}
               </A>
             )}

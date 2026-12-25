@@ -92,6 +92,7 @@ async def test_content_hash_round_trips_through_upsert_and_load(repo_dir):
         assert entry.model_name == "mock-model"
         assert entry.content == "# Resolvers\n\nprose"
         assert entry.title == "Resolvers"  # what other pages call it by
+        assert entry.updated_at  # a page that reuses the text keeps its date
     finally:
         await engine.dispose()
 
@@ -122,6 +123,17 @@ async def test_content_hash_round_trips_through_batch_upsert(repo_dir):
             prior = await load_prior_pages(session, repo_id)
         assert prior["module_page:pkg"].content_hash == "key-batch"
         assert prior["module_page:pkg"].provider_name == "mock"
+
+        # A page that reuses its text under a changed prompt is written again,
+        # with the date the text already had.
+        written = "2026-03-04T05:06:07+00:00"
+        page = _generated("module_page:pkg", content_hash="key-batch")
+        page.updated_at, page.source_hash = written, "changed-prompt"
+        async with get_session(sf) as session:
+            await upsert_pages_from_generated(session, [page], repo_id)
+        async with get_session(sf) as session:
+            prior = await load_prior_pages(session, repo_id)
+        assert prior["module_page:pkg"].updated_at == written
     finally:
         await engine.dispose()
 

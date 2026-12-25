@@ -195,7 +195,7 @@ class CSharp:
         return placed
 
     def _only_one(
-        self, same: list[TypeInfo], targs: tuple[Type, ...], at: Place, index: Index
+        self, same: Sequence[TypeInfo], targs: tuple[Type, ...], at: Place, index: Index
     ) -> Value:
         """The type a name nothing imports still means where a single one has it: a
         build file nobody could follow may import its namespace. Beside an unread

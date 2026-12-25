@@ -11,7 +11,7 @@ picks a grammar its language tag does not, which today means ``.tsx``.
 
 Cached per file: the normalized token-kind sequence and the parallel raw
 identifier names (all the verifier ever compares), the non-blank line
-count, and the rolling-hash windows as plain tuples (``WindowHash`` is rebuilt with the file's *current*
+count, and the rolling-hash windows as plain tuples (the detector pairs them with the file's *current*
 path, which makes hits rename-proof). The minified/token-cap/window-
 budget gates in the detector stay live — they re-evaluate against the
 cached lengths, so config changes apply to cached entries too.
@@ -212,8 +212,8 @@ class DuplicationTokenCache:
         """Drop cached representations after a full scan has persisted them.
 
         Callers retain the kind lists they still need for collision
-        verification. The cache-owned window tuples are otherwise a second
-        repo-sized copy of the live ``WindowHash`` population.
+        verification, and the window tuples. The names of files too short to
+        window are otherwise held for the whole scan.
         """
         self._entries.clear()
         self._fresh.clear()

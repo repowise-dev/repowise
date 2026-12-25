@@ -12,6 +12,7 @@ curious; you don't need them to *use* repowise (start with
 | [dead-code.md](dead-code.md) | Dead-code analysis internals: the module map, the four detectors, the rules that shape confidence, what is never flagged, and the shared serving layer |
 | [change-risk.md](change-risk.md) | The change-risk model: features, offline calibration and why the score is reported as a size statistic, PR structural impact, and the public risk-scale inventory |
 | [bug-history.md](bug-history.md) | Bug-fix history internals: fix-shape classification, the `fix_events` table, the bug-magnet rollup, the inducing-commit (SZZ) work that was measured and not shipped, and the suspects ranking measurement |
+| [changes.md](changes.md) | Change Records internals: reconstruction, categories, the shape of a change, summaries, the "since you looked" briefing, REST and MCP fields, and the repo report and remediation units |
 | [decisions.md](decisions.md) | Decision capture internals: the source registry, evidence verification, confidence, currency, session mining and hook delivery |
 | [security.md](security.md) | Security signals internals: per-kind matching rules, placeholder skipping, baseline keys, and the JS/TS precision checks |
 | [test-intelligence.md](test-intelligence.md) | The inferred test tier: call and import walks, their measured precision and recall, the resolution-origin filter, and why nothing is stored |
@@ -21,7 +22,7 @@ curious; you don't need them to *use* repowise (start with
 | [language-support.md](language-support.md) | The language pipeline internals and the step-by-step recipe for adding a new language |
 | [runtime-evidence.md](runtime-evidence.md) | Runtime evidence internals: every input format, how entries join to functions, the time split, next-step and verdict rules, statement sites, routes, storage and measured accuracy |
 | [runtime-evidence-languages.md](runtime-evidence-languages.md) | Adding a language to runtime evidence: the profile frame join and the test-timing recipe in `evidence setup` |
-| [workspace.md](workspace.md) | The multi-repo workspace layer: per-repo contract extraction, matching, the system graph and its evidence state, artifacts and incremental rules, and the recipes for adding a contract dialect or a service-name source |
+| [workspace.md](workspace.md) | The multi-repo workspace layer: per-repo contract extraction, matching, the system graph and its evidence state, the run view, per-transport matching rules, artifacts and incremental rules, and the recipes for adding a contract dialect or a service-name source |
 | [forges.md](forges.md) | Git host support: the forges package, its invariants, and the recipes for adding a host or a CI system |
 | [agent-platform.md](agent-platform.md) | Agent identities, provider specs, integration targets and adapters, and the recipes for adding an agent integration or an agent CLI indexing backend |
 | [graph-algorithms.md](graph-algorithms.md) | The graph algorithms (PageRank, betweenness, Tarjan SCC, Leiden/Louvain community detection, shortest path) with the math and complexity |

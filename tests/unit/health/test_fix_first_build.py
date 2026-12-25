@@ -377,7 +377,7 @@ def test_an_unnamed_helper_is_left_out_of_titles() -> None:
 
 
 def test_an_item_no_test_reaches_says_to_pin_its_behaviour_first() -> None:
-    first = "No test reaches this; add a characterization test for `run` before the edit."
+    first = "Check whether a test runs `run`; if none does, add a characterization test before the edit."
     row = copy.deepcopy(REFACTORING[0])
     row["details"]["validation_profiles"] = [
         {"id": "validation_1", "basis": "unknown", "total": 0, "tests": [], "commands": [],

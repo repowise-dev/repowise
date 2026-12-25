@@ -433,16 +433,16 @@ def _body_nodes(method_node: Node, lmap: LanguageNodeMap) -> Iterator[tuple[Node
 
 
 def _collect_implicit_members(
-    method_node: Node, lmap: LanguageNodeMap, declared: frozenset[str]
+    names: _BodyNames, lmap: LanguageNodeMap, declared: frozenset[str]
 ) -> set[str]:
-    """Bare names in *method_node* that resolve to a declared member.
+    """Bare names in a method that resolve to a declared member.
 
     A name counts when it is in *declared* (the class's fields and methods),
     is not the member side of ``other.name``, and no parameter or local
     anywhere in the method binds it. Shadowing is method-wide rather than
     scoped, which can only drop an edge, never invent one.
     """
-    refs, bound = _body_names(method_node, lmap)
+    refs, bound = names.refs, names.bound
     if lmap.case_insensitive_names:
         canon = _canonical_names(declared)
         shadowed = {name.lower() for name in bound}
@@ -450,16 +450,42 @@ def _collect_implicit_members(
     return (refs & declared) - bound
 
 
-def _body_names(method_node: Node, lmap: LanguageNodeMap) -> tuple[set[str], set[str]]:
-    """``(referenced names, bound names)`` in *method_node*; the signature adds no references."""
+class _BodyNames(NamedTuple):
+    """What one walk of a method's body reads for the class passes."""
+
+    #: Names it references; the signature adds none.
+    refs: set[str]
+    #: Names a parameter or local binds.
+    bound: set[str]
+    #: Whether it uses the receiver as a value, not to reach a member
+    #: (``register(this)``, ``list.indexOf(this)``, ``return self``).
+    passes_self: bool
+
+
+def _body_names(method_node: Node, lmap: LanguageNodeMap) -> _BodyNames:
     refs: set[str] = set()
     bound: set[str] = set()
+    passes_self = False
+    receivers = {name.encode() for name in lmap.self_identifiers}
     for node, in_signature in _body_nodes(method_node, lmap):
         if node.type in lmap.binding_kinds:
             bound.update(_bound_names(node, lmap))
         elif node.type in lmap.identifier_kinds and not in_signature:
             refs.add(_text(node))
-    return refs, bound
+        if (
+            not passes_self
+            and not in_signature
+            and not node.child_count
+            and node.text in receivers
+        ):
+            parent = node.parent
+            # A Python ``self`` parameter declares the receiver; it does not use it.
+            passes_self = not (
+                parent is None
+                or parent.type in lmap.member_access_kinds
+                or "parameter" in parent.type
+            )
+    return _BodyNames(refs, bound, passes_self)
 
 
 def _canonical_names(declared: frozenset[str] | set[str]) -> dict[str, str]:
@@ -551,11 +577,11 @@ def _member_links(
     """
     links: dict[str, set[str]] = {}
     for decl, fields in named_decls:
-        reads = _collect_implicit_members(decl, lmap, declared) - set(fields)
+        reads = _collect_implicit_members(_body_names(decl, lmap), lmap, declared) - set(fields)
         for name in fields if reads else ():
             links.setdefault(name, set()).update(reads)
     for inner in nested:
-        reads = _collect_implicit_members(inner, lmap, declared)
+        reads = _collect_implicit_members(_body_names(inner, lmap), lmap, declared)
         for name in reads:
             links.setdefault(name, set()).update(reads - {name})
     return links
@@ -563,6 +589,7 @@ def _member_links(
 
 def _method_refs(
     node: Node,
+    names: _BodyNames,
     explicit: set[str],
     lmap: LanguageNodeMap,
     declared: frozenset[str],
@@ -571,7 +598,7 @@ def _method_refs(
     """One method's references: explicit, implicit, and what they link to."""
     if "static" in _decl_words(node):
         return set()
-    members = explicit | _collect_implicit_members(node, lmap, declared)
+    members = explicit | _collect_implicit_members(names, lmap, declared)
     for name in [m for m in members if m in links]:
         members |= links[name]
     return members
@@ -579,6 +606,7 @@ def _method_refs(
 
 def _class_member_refs(
     body: _ClassBody,
+    names: list[_BodyNames],
     method_fcs: list[FunctionComplexity],
     lmap: LanguageNodeMap,
     class_name: str,
@@ -613,8 +641,8 @@ def _class_member_refs(
         declared |= frozenset(facts.properties)
     links = _member_links(named_decls, body.nested, lmap, declared)
     per_method = [
-        _method_refs(node, members, lmap, declared, links)
-        for node, members in zip(body.methods, explicit.per_method, strict=True)
+        _method_refs(node, named, members, lmap, declared, links)
+        for node, named, members in zip(body.methods, names, explicit.per_method, strict=True)
     ]
     if facts.properties:
         per_method = [_resolve_properties(refs, facts.properties, canon) for refs in per_method]
@@ -1088,7 +1116,9 @@ def _class_complexity(
     body = body._replace(methods=[m for m in body.methods if m.id in fc_by_node_id])
     method_fcs = [fc_by_node_id[m.id] for m in body.methods]
     contract_impl = is_trait_impl(class_node, lmap)
-    refs = _class_member_refs(body, method_fcs, lmap, cname, _class_facts(class_node, lmap, language))
+    names = [_body_names(m, lmap) for m in body.methods]
+    facts = _class_facts(class_node, lmap, language)
+    refs = _class_member_refs(body, names, method_fcs, lmap, cname, facts)
     scored = not (contract_impl or generated)
     constructors = _constructor_indices(body.methods, method_fcs, lmap) if scored else frozenset()
     if scored:
@@ -1116,7 +1146,7 @@ def _class_complexity(
         nested=_is_nested(class_node, lmap),
         member_use=_member_use(method_fcs, refs, constructors) if scored else (),
         fixed_fields=_fixed_fields(body, lmap) if scored else frozenset(),
-        self_bound=_self_bound(body, method_fcs, lmap),
+        self_bound=_self_bound(body, names, method_fcs, lmap),
         pinned_methods=frozenset(
             fc.name
             for node, fc in zip(body.methods, method_fcs, strict=True)
@@ -1157,7 +1187,10 @@ def _member_use(
 
 
 def _self_bound(
-    body: _ClassBody, method_fcs: list[FunctionComplexity], lmap: LanguageNodeMap
+    body: _ClassBody,
+    names: list[_BodyNames],
+    method_fcs: list[FunctionComplexity],
+    lmap: LanguageNodeMap,
 ) -> frozenset[str]:
     """Names of the methods that name one of the class's static fields or use
     ``this`` / ``self`` as a value (``ClassComplexity.self_bound``)."""
@@ -1168,26 +1201,11 @@ def _self_bound(
                 name, is_function = _unwrap_name(target, lmap)
                 if name is not None and not is_function:
                     statics.add(_text(name))
-    bound_methods = set()
-    for node, fc in zip(body.methods, method_fcs, strict=True):
-        refs, bound = _body_names(node, lmap)
-        if (refs - bound) & statics or _passes_self(node, lmap):
-            bound_methods.add(fc.name)
-    return frozenset(bound_methods)
-
-
-def _passes_self(method_node: Node, lmap: LanguageNodeMap) -> bool:
-    """Whether the body uses the receiver as a value, not to reach a member
-    (``register(this)``, ``list.indexOf(this)``, ``return self``)."""
-    for node, in_signature in _body_nodes(method_node, lmap):
-        if in_signature or _text(node) not in lmap.self_identifiers or node.child_count:
-            continue
-        parent = node.parent
-        # A Python ``self`` parameter declares the receiver; it does not use it.
-        if parent is None or parent.type in lmap.member_access_kinds or "parameter" in parent.type:
-            continue
-        return True
-    return False
+    return frozenset(
+        fc.name
+        for named, fc in zip(names, method_fcs, strict=True)
+        if named.passes_self or (named.refs - named.bound) & statics
+    )
 
 
 def _fixed_fields(body: _ClassBody, lmap: LanguageNodeMap) -> frozenset[str]:

@@ -15,7 +15,13 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..repo_index import load_libraries_by_repo, load_services_by_repo, services_or_last
+from ..part_kinds import code_kinds
+from ..repo_index import (
+    load_libraries_by_repo,
+    load_services_by_repo,
+    load_starts_by_repo,
+    services_or_last,
+)
 from .build import build_run_view
 from .one_repo import one_repo_store
 
@@ -48,7 +54,14 @@ async def read_run_view(
     """
     services = services_or_last(services_by_repo, repos, store.contracts, named)
     libraries = await load_libraries_by_repo(repos, services)
-    return build_run_view(store, services, libraries, repos)
+    starts = await load_starts_by_repo(repos, services)
+    try:
+        shipped = {repo: set().union(*by.values()) for repo, by in libraries.items()}
+        kinds = code_kinds(store, services, shipped, starts)
+    except Exception:  # a kind only says how a part is drawn
+        _log.warning("The kinds of the parts are not known", exc_info=True)
+        kinds = {}
+    return build_run_view(store, services, libraries, repos, kinds)
 
 
 async def member_run_view(

@@ -309,10 +309,12 @@ async def test_the_limits_say_what_they_left(async_session, repo, monkeypatch):
 
 async def test_outside_packages_are_counted_by_calling_function(async_session, repo):
     await _graph(async_session, repo.id, [("a.py::f", "a.py::g", "calls", "same_file")])
-    for line, caller, kind in (
-        (1, "a.py::f", "call"),
-        (2, "a.py::f", "call"),
-        (3, "a.py::g", "type"),
+    for line, caller, kind, package in (
+        (1, "a.py::f", "call", "requests"),
+        (2, "a.py::f", "call", "requests"),
+        (3, "a.py::g", "type", "requests"),
+        # It holds only types: the call runs another library.
+        (4, "a.py::f", "call", "mypy_boto3_s3"),
     ):
         async_session.add(
             ExternalCallSiteRow(
@@ -320,12 +322,12 @@ async def test_outside_packages_are_counted_by_calling_function(async_session, r
                 file_path="a.py",
                 line=line,
                 caller_symbol_id=caller,
-                local_name="requests",
+                local_name=package,
                 symbol_path="get",
                 ecosystem="pypi",
-                module="requests",
-                package="requests",
-                external_node="external:requests",
+                module=package,
+                package=package,
+                external_node=f"external:{package}",
                 binding="module",
                 kind=kind,
             )

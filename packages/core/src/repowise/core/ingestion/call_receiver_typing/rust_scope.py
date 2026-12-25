@@ -26,10 +26,11 @@ _CRATE_ROOTS = frozenset({"lib.rs", "main.rs"})
 #: Where Cargo reads each file as a target.
 _TARGET_DIRS = frozenset({"benches", "bin", "examples", "tests"})
 _MOD_ITEM = re.compile(r"\bmod\s+(?:r#)?(\w+)\s*;$")
-_MACRO_CALL = re.compile(r"[\w:]+\s*!")
+#: Not the two that read a file as data: a test may name the file it is a module of.
+_MACRO_CALL = re.compile(r"(?!(?:[\w:]*::)?include_(?:str|bytes)\b)[\w:]+\s*!")
 
 
-def _declared_module(held: Import) -> str | None:
+def declared_module(held: Import) -> str | None:
     """The name of the module *held* declares, as a ``mod`` item or inside a macro
     (``cfg_net! { mod tcp; }``). None for any other import."""
     if held.is_module_declaration:
@@ -62,7 +63,7 @@ class RustCrates:
                 continue
             children = found[path] = {}
             for held in parsed.imports:
-                name, file = _declared_module(held), held.resolved_file
+                name, file = declared_module(held), held.resolved_file
                 if name and file in self._files and file not in children.get(name, ()):
                     children[name] = (*children.get(name, ()), file)
         return found

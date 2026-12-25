@@ -5,6 +5,8 @@ from pathlib import Path
 
 from httpx import AsyncClient
 
+from repowise.core.entries.model import PROGRAM, Entry, EntryList
+from repowise.core.entries.store import save_entries
 from repowise.core.persistence import (
     batch_upsert_graph_edges,
     batch_upsert_graph_nodes,
@@ -121,8 +123,9 @@ async def test_api_architecture_curated_fields(client: AsyncClient, app) -> None
         await upsert_kg_project_meta(
             session, repo_id,
             entry_points=["src/app.py"],
-            entry_candidates=["src/app.py", "src/db.py"],
         )
+        listed = [Entry(f, PROGRAM, f, file=f) for f in ("src/app.py", "src/db.py")]
+        await save_entries(session, repo_id, EntryList(tuple(listed)))
         await upsert_kg_node_meta(session, repo_id, [
             {"id": "src/app.py", "type": "file",
              "summary": "Curated app summary.", "tags": ["entry_point", "python"]},

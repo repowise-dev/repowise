@@ -225,7 +225,7 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     The incremental update path re-indexes git metadata for the *changed* files
     only, so the dead-code analyzer otherwise sees an empty dict for every
     unchanged file — which lands each one on the ``commit_count_90d == 0``
-    branch of the confidence ladder (0.7, ``safe_to_delete=True``) however
+    branch of the confidence ladder (0.7) however
     actively the file is committed to. This supplies the stored value instead.
 
     Deliberately four narrow columns rather than ``get_all_git_metadata``'s

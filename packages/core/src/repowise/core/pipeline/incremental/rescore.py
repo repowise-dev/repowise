@@ -6,7 +6,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import structlog
+
 from ._common import LogFn, _noop_log
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -157,7 +161,14 @@ async def rescore_health_from_store(
                 f"[yellow]{len(report.findings)} findings[/yellow]"
             )
             await _save_rescore(
-                session, repo, repo_path, graph_builder, report, coverage, stage_timings
+                session,
+                repo,
+                repo_path,
+                graph_builder,
+                parsed_files,
+                report,
+                coverage,
+                stage_timings,
             )
             # The analysis stamped each symbol's complexity; store it as init does.
             from repowise.core.pipeline.persist import persist_symbol_analysis
@@ -284,13 +295,16 @@ async def _save_rescore(
     repo: Any,
     repo_path: Any,
     graph_builder: Any,
+    parsed_files: list,
     report: Any,
     coverage: RescoreCoverage,
     stage_timings: Any,
 ) -> None:
     """Write the report with the full-index writer, then what it derives from."""
+    from repowise.core.code_origin import origins_of
     from repowise.core.persistence.crud import replace_git_function_blame_for_files
     from repowise.core.pipeline.persist import (
+        persist_entries,
         persist_graph_nodes,
         save_full_health_report,
     )
@@ -308,6 +322,7 @@ async def _save_rescore(
     # written by a step whose ordering is not guaranteed. It replaces every
     # open finding, the governance ones too, and rebuilds those before folding
     # the refactoring queue once.
+    origins_before = await _stored_origins(session, repo.id)
     with timed(stage_timings, "persist.health"):
         await save_full_health_report(
             session,
@@ -317,13 +332,62 @@ async def _save_rescore(
             repo_path=repo_path,
             refresh_governance=True,
         )
+    origins = await _stored_origins(session, repo.id)
+    # Judged as an earlier read would have, a file it had no row for by its path.
+    judged = origins_of(origins, origins_before)
+    moved = {path: origin for path, origin in origins.items() if judged[path] != origin}
+    if moved:
+        await _reread_by_origin(session, repo.id, repo_path, graph_builder, moved)
+        await persist_entries(session, repo.id, graph_builder, parsed_files)
     # Rows for the files blamed above, so the next re-score reads them.
     if report.function_blame_rows:
-        await replace_git_function_blame_for_files(
-            session, repo.id, report.function_blame_rows
-        )
+        await replace_git_function_blame_for_files(session, repo.id, report.function_blame_rows)
     if coverage.authoritative:
         await _save_reingested_coverage(session, repo, repo_path, coverage)
+
+
+async def _stored_origins(session: Any, repo_id: str) -> dict[str, str]:
+    """The stored ``code_origin`` of each scored file."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import HealthFileMetric
+
+    rows = await session.execute(
+        select(HealthFileMetric.file_path, HealthFileMetric.code_origin).where(
+            HealthFileMetric.repository_id == repo_id
+        )
+    )
+    return {path: origin for path, origin in rows if origin}
+
+
+async def _reread_by_origin(
+    session: Any, repo_id: str, repo_path: Any, graph_builder: Any, moved: dict[str, str]
+) -> None:
+    """Read the routes and the statement sites again, unless this run already read
+    them by the origins that *moved*.
+
+    Both leave out files by their stored origin, and this run may have read them
+    before the re-score wrote the new ones. A read that fails is undone alone and
+    leaves its stamp cleared, so the next update reads.
+    """
+    from repowise.core.persistence.crud.http_routes import stamp_routes_fingerprint
+    from repowise.core.persistence.crud.statement_sites import stamp_sites_fingerprint
+    from repowise.core.workspace.repo_routes import refresh_route_table
+    from repowise.core.workspace.statement_sites import refresh_statement_sites
+
+    for table, clear, refresh in (
+        ("http_routes", stamp_routes_fingerprint, refresh_route_table),
+        ("statement_sites", stamp_sites_fingerprint, refresh_statement_sites),
+    ):
+        read_by = graph_builder.origins_read_by.get(table)
+        if read_by is not None and all(read_by.get(p) == origin for p, origin in moved.items()):
+            continue
+        await clear(session, repo_id, None)
+        try:
+            async with session.begin_nested():
+                await refresh(session, repo_id, repo_path, changed_paths=())
+        except Exception as exc:
+            logger.warning("stored_table_not_refreshed", table=table, error=repr(exc))
 
 
 async def _save_reingested_coverage(

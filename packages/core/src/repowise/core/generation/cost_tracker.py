@@ -24,15 +24,18 @@ log = structlog.get_logger(__name__)
 
 _PRICING: dict[str, dict[str, float]] = {
     # Anthropic — Opus tier $5/$25, Sonnet $3/$15, Haiku $1/$5 per 1M; the 5.x
-    # Sonnets bill $2/$10 and Opus 5.5 $4/$20. The 5 and 4-x entries are the
+    # Sonnets bill $2/$10 and Opus 5.5 and 5.6 $4/$20. The 5 and 4-x entries are the
     # models the session detector surfaces from current Claude Code transcripts.
     # Opus used to be listed at $15/$75 here, which is the Opus 3 rate and
     # overstated every Opus session by 3x.
+    "claude-fable-5-2": {"input": 8.0, "output": 40.0},
+    "claude-opus-5-6": {"input": 4.0, "output": 20.0},
     "claude-opus-5-5": {"input": 4.0, "output": 20.0},
     "claude-opus-5": {"input": 5.0, "output": 25.0},
     "claude-opus-4-8": {"input": 5.0, "output": 25.0},
     "claude-opus-4-7": {"input": 5.0, "output": 25.0},
     "claude-opus-4-6": {"input": 5.0, "output": 25.0},
+    "claude-sonnet-5-6": {"input": 2.0, "output": 10.0},
     "claude-sonnet-5-5": {"input": 2.0, "output": 10.0},
     "claude-sonnet-5": {"input": 2.0, "output": 10.0},
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
@@ -51,17 +54,21 @@ _PRICING: dict[str, dict[str, float]] = {
     # indexing run ~40x.
     "gpt-5-nano": {"input": 0.05, "output": 0.40},
     "gpt-5.4-nano": {"input": 0.20, "output": 1.25},
-    # The default. Mandatory rather than cosmetic: `gpt-5.6-luna` contains
-    # neither "nano" nor "mini", so without this row ``_family_pricing``'s
-    # gpt-5 branch prices it at the flagship $2.50/$15 tier, 12.5x over on
-    # output, with no unknown-model warning to notice it by.
+    # Mandatory rather than cosmetic: `gpt-5.6-luna` contains neither "nano"
+    # nor "mini", so without this row ``_family_pricing``'s gpt-5 branch prices
+    # it at the flagship $2.50/$15 tier, 12.5x over on output, with no
+    # unknown-model warning to notice it by.
     "gpt-5.6-luna": {"input": 0.20, "output": 1.20},
     # GPT-6 has no family fallback below, so an unlisted variant takes the
     # flat fallback and warns.
     "gpt-6-luna": {"input": 0.10, "output": 0.50},
     "gpt-6-sol": {"input": 2.0, "output": 10.0},
     "gpt-6.1-sol": {"input": 2.0, "output": 10.0},
+    "gpt-6.2-sol": {"input": 2.0, "output": 10.0},
+    "gpt-6.1-terra": {"input": 1.0, "output": 5.0},
     "gpt-6-astra": {"input": 10.0, "output": 50.0},
+    "gpt-6.2-astra": {"input": 8.0, "output": 40.0},
+    "gpt-6.3-astra": {"input": 8.0, "output": 40.0},
     "gpt-4o": {"input": 2.5, "output": 10.0},
     "gpt-4o-mini": {"input": 0.15, "output": 0.6},
     # Google Gemini
@@ -157,6 +164,8 @@ def billing_kind(model: str | None) -> str:
 #: the Sonnet fallback rate, which would undercount the agent savings it earned
 #: by ~5x. Ordered longest/most-specific prefix first.
 _CLAUDE_FAMILY_PRICING: tuple[tuple[str, dict[str, float]], ...] = (
+    ("claude-fable-5-2", {"input": 8.0, "output": 40.0}),
+    ("claude-opus-5-6", {"input": 4.0, "output": 20.0}),
     ("claude-opus-5-5", {"input": 4.0, "output": 20.0}),
     ("claude-opus", {"input": 5.0, "output": 25.0}),
     ("claude-sonnet-5", {"input": 2.0, "output": 10.0}),

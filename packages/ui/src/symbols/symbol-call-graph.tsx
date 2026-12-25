@@ -44,7 +44,7 @@ const CallNode = memo(function CallNode({
 }) {
   // The origin replaces a green/amber/grey confidence dot that carried no key
   // and reached for the health ramp to say something that is not a health
-  // band. Only a name match is marked; everything else is ordinary resolution.
+  // band. Only a guess is marked, and the server decides which links are one.
   const origin = originDescriptor(entry.resolution_origin);
   const inner = (
     <div
@@ -60,7 +60,7 @@ const CallNode = memo(function CallNode({
         </span>
         {/* Not mono: this is an authored category, not a value the machine
             emitted, so it takes the ordinary face like `SeverityMark`. */}
-        {origin?.tier === "name_match" && <span className="shrink-0">name match</span>}
+        {entry.guess && <span className="shrink-0">name match</span>}
       </div>
     </div>
   );

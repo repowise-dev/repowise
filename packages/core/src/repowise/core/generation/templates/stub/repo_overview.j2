@@ -1,11 +1,8 @@
 {#- Deterministic (no-LLM) repository overview.
 
-    This is the weakest of the deterministic pages, and deliberately so. The
-    one thing the LLM version contributes that matters is the opening
-    sentence answering "what does this repository do, end-to-end?", and no
-    template can derive intent from structure. Rather than bluff, the summary
-    below states what the repo is *made of* and points at the entry points to
-    read. It is the page most worth upgrading first.
+    What the repository does, no template can derive from structure, so the page
+    opens with the README's own introduction, quoted. The summary below it
+    states what the repo is *made of* and points at the entry points to read.
 
     The line figure is the traverser's size estimate over every indexed file,
     so it says so: the Overview's "lines of code" sums the measured code lines
@@ -16,6 +13,11 @@
 **Files:** {{ ctx.total_files }} | **Lines:** about {{ '{:,}'.format(ctx.total_loc) }} across all files, estimated from size{% if ctx.is_monorepo %} | **Monorepo:** {{ ctx.packages | length }} packages{% endif %}{% if ctx.circular_dependency_count > 0 %} | **Static import cycles:** {{ ctx.circular_dependency_count }}{% endif %}
 
 ## Project Summary
+{% if introduction is defined and introduction %}
+> {{ introduction.text | replace("\n", "\n> ") }}
+>
+> From the README, `{{ introduction.cite }}`
+{% endif %}
 
 {# Sort by share, do not take the first key: language_distribution is an
    unordered dict, and taking item 0 called a 59%-Python repo a "dockerfile
@@ -43,7 +45,7 @@
 ## Architectural Clusters
 Groups of files that depend on each other far more than on the rest of the repo.
 {% for c in ctx.communities %}
-- **{{ (c.label or "Cluster " ~ c.id) | oneline(60) }}**: {{ c.size }} files (cohesion {{ c.cohesion }})
+- **{{ (c.label or "Cluster " ~ c.id) | oneline(60) }}**: {{ c.size }} files
 {% endfor %}
 {% endif %}
 
@@ -70,9 +72,9 @@ Groups of files that depend on each other far more than on the rest of the repo.
 {% endif %}
 
 {% if repo_git_summary %}
-## Codebase health signals
-- **Hotspots:** {{ repo_git_summary.hotspot_count }} files are both high-churn and high-complexity
-- **Stable core:** {{ repo_git_summary.stable_count }} files unchanged in 90+ days
+## Where the changes are
+- **Hotspots:** {{ repo_git_summary.hotspot_count }} files are among the most changed, with several commits in the last 90 days
+- **Settled:** {{ repo_git_summary.stable_count }} files with more than 10 commits, none of them in the last 90 days
 {% if repo_git_summary.top_churn_files %}- **Most changed (90d):** {% for f in repo_git_summary.top_churn_files[:3] %}`{{ f }}`{% if not loop.last %}, {% endif %}{% endfor %}
 {% endif %}
 {%- if repo_git_summary.oldest_file %}- **Oldest file:** `{{ repo_git_summary.oldest_file }}` ({{ repo_git_summary.oldest_file_age_days }} days)

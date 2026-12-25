@@ -88,5 +88,10 @@ def test_a_python_raw_string_ends_where_python_ends_it(text: str, expected: str)
     assert mask_source(text, ".py", strings=True) == expected
 
 
+def test_a_slash_in_a_character_class_does_not_end_a_regex_literal() -> None:
+    text = "s.replace(/[\\\\/]+$/, '');\nf(`${B}/a/b`);\n"
+    assert mask_source(text, ".js") == "s.replace(/        , '');\nf(`${B}/a/b`);\n"
+
+
 def test_a_regex_literal_keeps_an_escaped_line_end() -> None:
     assert mask_source("r = /a\\\nb/;\n", ".js") == "r = /  \n  ;\n"

@@ -9,6 +9,7 @@ on index-only runs.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,6 +22,12 @@ from repowise.core.analysis.knowledge_graph import (
     KnowledgeGraphResult,
     compute_kg_fingerprint,
 )
+from repowise.core.ingestion.graph import GraphBuilder
+from repowise.core.ingestion.parser import ASTParser
+from repowise.core.ingestion.traverser import FileTraverser
+from repowise.core.persistence import create_engine, create_session_factory, get_session
+from repowise.core.persistence.crud import upsert_git_metadata_bulk, upsert_repository
+from repowise.core.persistence.database import init_db, resolve_db_url
 from repowise.core.pipeline.incremental import (
     _carry_forward_kg_enrichment,
     refresh_knowledge_graph,
@@ -271,6 +278,74 @@ async def test_unchanged_shape_matches_a_rebuild_for_the_changed_file(tmp_path, 
     assert "function:src/a.py:renamed" in _a_nodes(patched)["nodes"]
 
 
+def _built(repo_path: Path):
+    traverser = FileTraverser(repo_path)
+    infos = list(traverser.traverse())
+    builder, parser, parsed = GraphBuilder(repo_path), ASTParser(), []
+    for info in infos:
+        parsed.append(parser.parse_file(info, Path(info.abs_path).read_bytes()))
+        builder.add_file(parsed[-1])
+    builder.build()
+    return parsed, builder, traverser.get_repo_structure(infos)
+
+
+async def _update_and_full(tmp_path, changed, edit):
+    """The entry points an update stores after *edit* and those of a full index."""
+
+    async def refresh(prior):
+        parsed, builder, structure = _built(tmp_path)
+        return compute_kg_fingerprint(builder), await refresh_knowledge_graph(
+            tmp_path,
+            parsed,
+            builder,
+            structure,
+            {},
+            None,
+            prior_fingerprint=prior,
+            changed_paths=[changed],
+        )
+
+    before, kg = await refresh(None)
+    _write_kg_json(tmp_path, kg.to_dict())
+    edit()
+    after, updated = await refresh(before)
+    assert after == before  # the edit does not show in the graph's shape
+    _, full = await refresh(None)
+    shown = full.project["entry_points"]
+    assert shown != kg.project["entry_points"]
+    return updated.project["entry_points"], shown
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_becomes_a_program_is_shown_as_a_rebuild_shows_it(tmp_path):
+    """The main guard moves no tag and no edge of the changed file."""
+    server = "def start():\n    print('up')\n\n\nstart()\n"
+    guard = "\n\nif __name__ == '__main__':\n    pass\n"
+    (tmp_path / "server.py").write_text(server, encoding="utf-8")
+    (tmp_path / "worker.py").write_text(f"import server\n\nprint(server){guard}", encoding="utf-8")
+
+    updated, full = await _update_and_full(
+        tmp_path,
+        "server.py",
+        lambda: (tmp_path / "server.py").write_text(server + guard, encoding="utf-8"),
+    )
+    assert updated == full
+    assert sorted(full) == ["server.py", "worker.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_script_renamed_in_the_manifest_alone_is_shown_as_a_rebuild_shows_it(tmp_path):
+    def script(module: str) -> None:
+        text = f'[project]\nname = "tool"\n[project.scripts]\ntool = "{module}:run"\n'
+        (tmp_path / "pyproject.toml").write_text(text, encoding="utf-8")
+
+    for module in ("old", "new"):
+        (tmp_path / f"{module}.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    script("old")
+    updated, full = await _update_and_full(tmp_path, "pyproject.toml", lambda: script("new"))
+    assert updated == full == ["new.py"]
+
+
 def test_carry_forward_layer_names_and_tour():
     kg = KnowledgeGraphResult(
         nodes=[{"id": "file:src/a.py", "summary": ""}],
@@ -324,3 +399,97 @@ def test_carry_forward_never_overwrites_fresh_fields():
     assert kg.layers[0]["description"] == "Fresh description."
     assert kg.nodes[0]["summary"] == "Fresh summary."
     assert kg.tour[0]["nodeId"] == "file:src/a.py"
+
+
+async def _store_git_rows(repo_path: Path, rows: list[dict]) -> None:
+    (repo_path / ".repowise").mkdir(exist_ok=True)
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await upsert_repository(session, name="r", local_path=str(repo_path))
+            await upsert_git_metadata_bulk(session, repo.id, rows)
+    finally:
+        await engine.dispose()
+
+
+def _git_row(path: str, **fields) -> dict:
+    return {
+        "file_path": path,
+        "primary_owner_name": f"owner of {path}",
+        "primary_owner_email": "o@example.com",
+        "commit_count_90d": 3,
+        "temporal_hotspot_score": 1.0,
+        **fields,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_shows_the_owners_and_hotspots_of_unchanged_files(tmp_path, monkeypatch):
+    """The run's map holds the changed files only; a full index sees every row."""
+    from repowise.core.analysis import kg_curation
+
+    hot: list[dict] = []
+    real = kg_curation._hotspot_commits
+    monkeypatch.setattr(kg_curation, "_hotspot_commits", lambda m: hot.append(real(m)) or hot[-1])
+    repo = _repo()
+    paths = [pf.file_info.path for pf in repo.parsed]
+    # src/b.py was the hotspot when the rows were stored; its commits left the window since.
+    stored = [_git_row(p, is_hotspot=p == "src/b.py") for p in paths]
+    stored[paths.index("src/main.py")]["primary_owner_name"] = ""
+    stored.append(_git_row("src/gone.py", commit_count_90d=99, temporal_hotspot_score=99.0))
+    await _store_git_rows(tmp_path, stored)
+    for path in paths:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).touch()
+    for args in (["init", "-q"], ["add", "src", "tests"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    changed = _git_row(
+        "src/a.py", primary_owner_name="bob", commit_count_90d=9, temporal_hotspot_score=50.0
+    )
+    idle = {"src/b.py": {"commit_count_90d": 0, "temporal_hotspot_score": 0.1}}
+
+    async def refresh(git_meta, decay):
+        kg = await refresh_knowledge_graph(
+            tmp_path,
+            repo.parsed,
+            repo.builder,
+            repo.repo_structure,
+            git_meta,
+            None,
+            prior_fingerprint="0000000000000000",
+            changed_paths=["src/a.py"],
+            git_decay_map=decay,
+        )
+        return {n["filePath"]: n.get("primaryOwner") for n in kg.nodes if n["id"][:5] == "file:"}
+
+    assert await refresh({"src/a.py": changed}, idle) == {
+        "src/a.py": "bob",
+        "src/b.py": "owner of src/b.py",
+        "src/main.py": "o@example.com",
+        "tests/test_a.py": "owner of tests/test_a.py",
+    }
+    assert hot == [{"src/a.py": 9}]
+    assert "is_hotspot" not in changed  # the caller's rows are stored after this
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_store_keeps_the_prior_artifact(tmp_path):
+    """Its owners would be dropped, as if the files had no history."""
+    repo = _repo()
+    _write_kg_json(tmp_path, {"nodes": [], "layers": [], "tour": []})
+    (tmp_path / ".repowise" / "wiki.db").write_bytes(b"not a database" * 100)
+
+    assert (
+        await refresh_knowledge_graph(
+            tmp_path,
+            repo.parsed,
+            repo.builder,
+            repo.repo_structure,
+            {},
+            None,
+            prior_fingerprint="0000000000000000",
+            changed_paths=["src/a.py"],
+        )
+        is None
+    )

@@ -21,6 +21,7 @@ def _result(*, analysis_persisted: bool) -> SimpleNamespace:
         repo_name="r",
         index_persisted_incrementally=True,
         analysis_persisted_incrementally=analysis_persisted,
+        graph_builder=None,
         parsed_files=[],
         file_infos=[],
         generated_pages=[],

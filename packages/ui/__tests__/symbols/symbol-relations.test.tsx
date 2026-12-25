@@ -69,6 +69,22 @@ const routeData = (
 });
 
 describe("symbol relations", () => {
+  it("marks a call as a name match when the server says it is a guess", () => {
+    const swift = { ...call("draw"), resolution_origin: "receiver_global", guess: false };
+    const { rerender } = render(<SymbolCallGraph centerName="View" callers={[swift]} callees={[]} />);
+    expect(screen.queryByText("name match")).toBeNull();
+    rerender(
+      <SymbolCallGraph centerName="View" callers={[{ ...swift, guess: true }]} callees={[]} />,
+    );
+    expect(screen.getByText("name match")).toBeInTheDocument();
+  });
+
+  it("carries the server's guess to the symbol page", () => {
+    const row = { ...call("draw"), kind: "method", start_line: 1, confidence: 0.5, guess: true };
+    render(<SymbolPage data={routeData({ in_degree: 1, callers: [row] })} repoId="r" />);
+    expect(screen.getByText("name match")).toBeInTheDocument();
+  });
+
   it("reports the true caller count, not the row cap", () => {
     // The defect this pins: the server caps rows at 40 and the heading read
     // `Called by (40)` over a symbol with 1,524 inbound edges.

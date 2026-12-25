@@ -215,12 +215,14 @@ function codeList(subjects: string[]): string {
 }
 
 /** The tests to run after the change, most direct first, each with why it is
- *  listed, then the command. With no guarding test, the instruction to add one. */
+ *  listed, then the command. With no guarding test, the instruction to look for one or add it. */
 export function verifyLines(validation: VerifyValidation, subjects: string[]): string[] {
   if (validation.tests.length === 0) {
     return validation.total > 0
       ? [`Guarding tests: ${validation.total}, but none were included in this payload.`]
-      : [`No guarding tests found: add a test for ${codeList(subjects)} before changing it.`];
+      : [
+          `No guarding tests found: check that a test runs ${codeList(subjects)}, and add one where none does, before any change.`,
+        ];
   }
   const rows = validation.tests.map((test) => {
     const reason = validation.reasons?.[test];

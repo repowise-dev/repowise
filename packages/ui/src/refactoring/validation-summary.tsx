@@ -76,7 +76,7 @@ export function ValidationSummary({ validation, fileHref }: ValidationSummaryPro
                   {href ? (
                     <a
                       href={href}
-                      className="underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                      className="underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                     >
                       {path}
                     </a>

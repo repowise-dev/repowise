@@ -23,15 +23,19 @@
  */
 
 import type {
+  EntryKind,
   OverviewAttentionAreaRow,
+  OverviewStarts,
   OverviewSummaryResponse,
 } from "@repowise-dev/types/overview";
+import type { ActionsResponse } from "@repowise-dev/types/actions";
 import type { ChangeStat } from "./change-line";
 import type { ExploreCard } from "./explore-cards";
 import type { ExploreEntry } from "./explore-list";
 import type { ReadItem } from "./reads-column";
 import type { RibbonStat } from "../stats/stat-ribbon";
 import { formatLOC, formatNumber } from "../lib/format";
+import { docsPagePath } from "../shared/entity/routes";
 
 /** Keys of the further doors {@link buildExplore} lists. */
 export type ExploreEntryKey =
@@ -63,6 +67,9 @@ export interface OverviewModelCopy {
   docsModules: (modules: number) => string;
   docsProseBar: string;
   docsIndexBar: string;
+  cardHowItWorks: string;
+  /** "Starts from api and web"; `null` when the index cannot say. */
+  howItWorksStarts: (starts: OverviewStarts | null) => string;
   cardHealth: string;
   cardOwnership: string;
   cardArchitecture: string;
@@ -74,7 +81,7 @@ export interface OverviewModelCopy {
   ownershipEmpty: string;
   /** After the sole-owned count: "of 7,747 files have a single author". */
   ownershipSole: (files: number, total: number) => string;
-  architectureModules: (modules: number, entryPoints: number) => string;
+  architectureModules: (modules: number) => string;
   decisionsEmpty: string;
   /** After the in-force count: "in force, 160 to review". */
   decisionsInForce: (toReview: number) => string;
@@ -88,7 +95,7 @@ export interface OverviewModelCopy {
   /** Further doors: the tooltip per key. */
   exploreDocs: (pages: number, modules: number) => string;
   exploreFiles: (files: number) => string;
-  exploreArchitecture: (entryPoints: number) => string;
+  exploreArchitecture: string;
   exploreCodeHealth: (findings: number) => string;
   exploreChat: string;
   exploreKnowledgeGraph: string;
@@ -98,6 +105,33 @@ export interface OverviewModelCopy {
   exploreContributors: string;
   exploreStats: string;
   exploreCosts: string;
+}
+
+const START_NOUNS: Record<EntryKind, [one: string, many: string]> = {
+  program: ["program", "programs"],
+  route: ["HTTP route", "HTTP routes"],
+  command: ["command", "commands"],
+  tool: ["agent tool", "agent tools"],
+  job: ["background job", "background jobs"],
+  consumer: ["message consumer", "message consumers"],
+  ui_page: ["UI page", "UI pages"],
+  engine_callback: ["engine callback", "engine callbacks"],
+  public_api: ["public name", "public names"],
+};
+
+/** A few programs by name, else the largest kinds by their numbers. */
+function startsFrom(starts: OverviewStarts | null): string {
+  if (!starts) return "What happens when it runs, step by step";
+  const said = starts.programs.length
+    ? starts.programs
+    : starts.kinds.map((k) => `${formatNumber(k.count)} ${plural(k.count, ...START_NOUNS[k.kind])}`);
+  return `Starts from ${new Intl.ListFormat("en").format(said)}`;
+}
+
+/** *starts* without the kinds that have no words here: a newer server may send another one. */
+function namedStarts(starts: OverviewStarts | null): OverviewStarts | null {
+  const kinds = starts?.kinds.filter((k) => k.kind in START_NOUNS) ?? [];
+  return starts && (starts.programs.length || kinds.length) ? { ...starts, kinds } : null;
 }
 
 export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
@@ -112,6 +146,8 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   docsModules: (modules) => `Across ${formatNumber(modules)} modules`,
   docsProseBar: "Pages with model-written prose",
   docsIndexBar: "Pages built from the index alone",
+  cardHowItWorks: "How it works",
+  howItWorksStarts: startsFrom,
   cardHealth: "Code health map",
   cardOwnership: "Ownership",
   cardArchitecture: "Architecture",
@@ -124,12 +160,7 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   ownershipEmpty: "Who knows each file, and what depends on them",
   ownershipSole: (files, total) =>
     `of ${formatNumber(total)} files ${plural(files, "has", "have")} a single author`,
-  // Zero entry points is left unsaid: an index can miss a program start (one
-  // from before starts were read from the source), and "0" would assert none.
-  architectureModules: (modules, entryPoints) =>
-    entryPoints
-      ? `${plural(modules, "module", "modules")}, ${formatNumber(entryPoints)} ${plural(entryPoints, "entry point", "entry points")}`
-      : plural(modules, "module", "modules"),
+  architectureModules: (modules) => plural(modules, "module", "modules"),
   decisionsEmpty: "No decisions recorded yet",
   decisionsInForce: (toReview) => `in force, ${formatNumber(toReview)} to review`,
   refactoringEmpty: "No refactoring analysis yet",
@@ -154,10 +185,7 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   },
   exploreDocs: (pages, modules) => `${formatNumber(pages)} pages across ${formatNumber(modules)} modules`,
   exploreFiles: (files) => `${formatNumber(files)} files with per-file docs, health and history`,
-  exploreArchitecture: (entryPoints) =>
-    entryPoints
-      ? `Dependency graph, layers, and ${formatNumber(entryPoints)} ${plural(entryPoints, "entry point", "entry points")}`
-      : "Dependency graph and layers",
+  exploreArchitecture: "Dependency graph and layers",
   exploreCodeHealth: (findings) =>
     `Per-file scores, ${formatNumber(findings)} open findings, coverage and refactoring targets`,
   exploreChat: "Ask this codebase a question and get an answer with its sources.",
@@ -190,6 +218,12 @@ export const INVENTORY_COPY: InventoryCopy = {
   ownershipUnit: "sole-owned files",
   ownershipDetail: "One author, no second reader",
 };
+
+/** Whether "Do next" holds something in its "Now" tier, such as a live credential.
+ *  Read from the week, the frame the list opens on: the engine puts every "Now" item there. */
+export function hasActNow(data: ActionsResponse | null | undefined): boolean {
+  return (data?.horizons.week.by_tier.act_now ?? 0) > 0;
+}
 
 /**
  * Where this host's links go.
@@ -452,7 +486,7 @@ function testsCard(
 }
 
 /**
- * The six main doors off Overview, each with one live figure read through the
+ * The main doors off Overview, each with one live figure read through the
  * function its page leads with (`summary.explore`), so the card and the page
  * agree. Keys match {@link buildExplore}'s, so the line of further doors can
  * drop the entries a card already covers.
@@ -464,8 +498,18 @@ export function buildExploreCards(
 ): ExploreCard[] {
   const c = { ...OVERVIEW_MODEL_COPY, ...copy };
   const { base, tests, coverageCommand } = resolveOverviewRoutes(routes);
-  const { stats, explore } = summary;
+  const { stats, explore, how_it_works: how } = summary;
   return [
+    ...(how
+      ? [
+          {
+            key: "how-it-works",
+            label: c.cardHowItWorks,
+            href: docsPagePath(base, how.page_id),
+            caption: c.howItWorksStarts(namedStarts(how.starts)),
+          },
+        ]
+      : []),
     { key: "code-health", label: c.cardHealth, href: `${base}/code-health`, ...healthFigure(stats, c) },
     {
       key: "contributors",
@@ -478,7 +522,7 @@ export function buildExploreCards(
       label: c.cardArchitecture,
       href: `${base}/architecture`,
       value: formatNumber(stats.module_count),
-      caption: c.architectureModules(stats.module_count, stats.entry_point_count),
+      caption: c.architectureModules(stats.module_count),
     },
     { key: "decisions", label: c.cardDecisions, href: `${base}/decisions`, ...decisionsFigure(explore, c) },
     { key: "refactoring", label: c.cardRefactoring, href: `${base}/refactoring`, ...refactoringFigure(explore, c) },
@@ -570,7 +614,7 @@ export function buildExplore(
       key: "architecture",
       label: l.architecture,
       href: `${r.base}/architecture`,
-      description: c.exploreArchitecture(stats.entry_point_count),
+      description: c.exploreArchitecture,
     },
     {
       key: "code-health",

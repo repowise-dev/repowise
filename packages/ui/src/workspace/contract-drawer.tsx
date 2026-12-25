@@ -19,6 +19,7 @@ import { ExternalLink } from "lucide-react";
 import type {
   BreakingChange,
   ContractSchema,
+  MissingRoute,
   SchemaField,
   WorkspaceContractLinkEntry,
   WorkspaceTestImpactResponse,
@@ -33,6 +34,7 @@ import {
 } from "./breaking-change-row";
 import { ContractIdentity, distinctService } from "./contract-identity";
 import { FilePath } from "../shared/file-path";
+import { withInlineCode } from "../shared/inline-code";
 import { ContractPromptButton } from "./contract-prompt-button";
 import { ContractTestsSection } from "./contract-tests-section";
 import { contractTypeLabel } from "./contract-type-label";
@@ -42,13 +44,16 @@ import {
   contractMetaEntries,
   contractMetaLabel,
   flattenSchemaFields,
+  missingRouteProse,
   providerLinkedProse,
   schemaFieldConstraints,
   unlinkedProviderProse,
   unmatchedConsumerProse,
+  unmatchedGroup,
   unmatchedReasonCopy,
   type ContractEntry,
 } from "./contract-facts";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** The identity a contract is fetched and linked by. */
 export interface ContractRef {
@@ -72,6 +77,8 @@ export interface ContractDrawerProps {
   links?: WorkspaceContractLinkEntry[];
   /** Why a consumer matched nothing, from the detail endpoint. */
   unmatchedReason?: string | null | undefined;
+  /** Set when the call surely has no route. */
+  missingRoute?: MissingRoute | null | undefined;
   /** Request and response fields, when a reader recovered them. */
   schema?: ContractSchema | null | undefined;
   /** Changes from the latest report that touch this contract id. */
@@ -97,6 +104,7 @@ export function ContractDrawer({
   error = null,
   links = [],
   unmatchedReason = null,
+  missingRoute = null,
   schema,
   breakingChanges = [],
   testImpact = null,
@@ -133,6 +141,7 @@ export function ContractDrawer({
           error={error}
           links={links}
           unmatchedReason={unmatchedReason}
+          missingRoute={missingRoute}
           schema={schema ?? null}
           breakingChanges={breakingChanges}
           testImpact={testImpact}
@@ -158,6 +167,7 @@ function Body({
   error,
   links,
   unmatchedReason,
+  missingRoute,
   schema,
   breakingChanges,
   testImpact,
@@ -172,6 +182,7 @@ function Body({
   error: string | null;
   links: WorkspaceContractLinkEntry[];
   unmatchedReason: string | null;
+  missingRoute: MissingRoute | null;
   schema: ContractSchema | null;
   breakingChanges: BreakingChange[];
   testImpact: WorkspaceTestImpactResponse | null;
@@ -200,6 +211,7 @@ function Body({
             contract={contract}
             links={links}
             unmatchedReason={unmatchedReason}
+            missingRoute={missingRoute}
             breakingChanges={breakingChanges}
           />
         </div>
@@ -219,7 +231,7 @@ function Body({
               {fileHref ? (
                 <a
                   href={fileHref}
-                  className="rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                  className="rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
                   <FilePath path={contract.file_path} line={contract.line} mode="full" accent />
                 </a>
@@ -232,7 +244,7 @@ function Body({
                 {symbolHref ? (
                   <a
                     href={symbolHref}
-                    className="font-mono text-xs text-[var(--color-accent-primary)] [overflow-wrap:anywhere] hover:underline"
+                    className="font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere] hover:underline"
                   >
                     {contract.symbol_name}
                   </a>
@@ -253,6 +265,7 @@ function Body({
           error={error}
           links={links}
           unmatchedReason={unmatchedReason}
+          missingRoute={missingRoute}
           codeLinks={codeLinks}
           onSelectContract={onSelectContract}
         />
@@ -333,7 +346,7 @@ function Body({
         <div className="sticky bottom-0 border-t border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-4 py-3">
           <a
             href={fullPageHref}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
             Open full page
@@ -351,6 +364,7 @@ function Counterparts({
   error,
   links,
   unmatchedReason,
+  missingRoute,
   codeLinks,
   onSelectContract,
 }: {
@@ -359,6 +373,7 @@ function Counterparts({
   error: string | null;
   links: WorkspaceContractLinkEntry[];
   unmatchedReason: string | null;
+  missingRoute: MissingRoute | null;
   codeLinks?: BreakingChangeLinks | undefined;
   onSelectContract?: ((ref: ContractRef) => void) | undefined;
 }) {
@@ -381,11 +396,21 @@ function Counterparts({
   }
   if (links.length === 0) {
     return (
-      <Section title={isProvider ? "No caller found" : unmatchedReasonCopy(unmatchedReason).title}>
+      <Section
+        title={
+          isProvider
+            ? "No caller found"
+            : unmatchedReasonCopy(
+                unmatchedGroup({ reason: unmatchedReason, missing_route: missingRoute }),
+              ).title
+        }
+      >
         <Quiet>
           {isProvider
             ? unlinkedProviderProse(contract)
-            : unmatchedConsumerProse(unmatchedReason, contract)}
+            : missingRoute
+              ? withInlineCode(missingRouteProse(missingRoute))
+              : unmatchedConsumerProse(unmatchedReason, contract)}
         </Quiet>
       </Section>
     );
@@ -484,7 +509,7 @@ function CounterpartRow({
       {codeHref ? (
         <a
           href={codeHref}
-          className="shrink-0 pt-0.5 text-[10px] font-medium text-[var(--color-accent-primary)] hover:underline"
+          className={`shrink-0 pt-0.5 text-[10px] font-medium ${ACTION_LINK}`}
         >
           Code
         </a>

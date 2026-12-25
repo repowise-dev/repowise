@@ -268,6 +268,8 @@ def test_a_file_the_question_rules_out_leaves_the_hits():
     # A path with a directory rules out only that file; a bare name, every file of it.
     twins = [{"target_path": "a/utils.py"}, {"target_path": "b/utils.py"}]
     assert drop_ruled_out_files(twins, "who escapes it outside b/utils.py?") == twins[:1]
+    assert drop_ruled_out_files(twins, "who escapes it outside b\\utils.py?") == twins[:1]
+    assert drop_ruled_out_files(twins, "who escapes it outside ./b/utils.py?") == twins[:1]
     assert drop_ruled_out_files(twins, "who escapes it outside utils.py?") == []
     # Prose and a dotted module path rule nothing out.
     assert drop_ruled_out_files(hits, "what runs outside the loop, besides a.b.c?") == hits

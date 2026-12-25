@@ -162,6 +162,43 @@ async def test_npm_calls_are_not_claimed(session, tmp_path):  # noqa: F811
     assert await called_advisories_in_files(session, REPO, tmp_path, ["src/app/web.ts"]) == {}
 
 
+async def test_a_call_on_a_type_of_a_types_only_package_is_not_claimed(session, tmp_path):  # noqa: F811
+    """The call runs boto3: the package that declares its types has no code."""
+    from repowise.core.persistence.models import ExternalSystem, GraphNode
+
+    await _seed_calls(session)
+    session.add_all(
+        [
+            ExternalSystem(
+                id=10, repository_id=REPO, name="mypy-boto3-dynamodb", ecosystem="pypi",
+                version="1.0.0", declared_in="pyproject.toml",
+            ),
+            GraphNode(
+                repository_id=REPO, node_id="external:mypy_boto3_dynamodb", node_type="external",
+                external_system_id=10,
+            ),
+            GraphEdge(
+                repository_id=REPO, source_node_id="src/app/util.py",
+                target_node_id="external:mypy_boto3_dynamodb", imported_names_json='["Table"]',
+                edge_type="imports",
+            ),
+        ]
+    )  # fmt: skip
+    call = _call("src/app/util.py", 6, "src/app/util.py::fetch", "mypy_boto3_dynamodb", "query")
+    await replace_external_call_sites(
+        session, REPO, {"src/app/util.py": [call]}, scope=None, live_paths=["src/app/util.py"]
+    )
+    package = {"name": "mypy-boto3-dynamodb", "version": "1.0.0", "ecosystem": "PyPI"}
+    found = {"package": package, "vulnerabilities": [{"id": "GHSA-35jh-r3h4-6jhm"}]}
+    doc = tmp_path / "types.json"
+    doc.write_text(json.dumps({"results": [{"packages": [found]}]}), encoding="utf-8")
+    await join_usage(session, REPO, tmp_path, str(doc), store=True)
+    await session.commit()
+    (row,) = await tier_advisories(session, REPO, tmp_path)
+    assert row.shown_tier == "imported"
+    assert await called_advisories_in_files(session, REPO, tmp_path, ["src/app/util.py"]) == {}
+
+
 async def _seed_maven(session, tmp_path, kinds: tuple[str, ...]) -> None:  # noqa: F811
     """A Java entry point importing a declared Spring artifact, with stored references of *kinds*."""
     from dataclasses import replace

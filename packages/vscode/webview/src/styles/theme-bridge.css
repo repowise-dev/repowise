@@ -99,6 +99,27 @@
 }
 
 /*
+ * The web app gives floating panels their own wells and fields. The editor's
+ * panels keep theirs: the page's, or the ground the dialogs here always had.
+ */
+:root:not(.dark, .native) {
+  --color-bg-inset-on-overlay: var(--color-bg-inset);
+}
+
+.panel-surface {
+  --color-bg-inset: inherit;
+}
+
+.panel-overlay,
+.panel-surface {
+  --color-bg-elevated: inherit;
+  --color-field-bg: inherit;
+  --color-field-bg-focus: inherit;
+  --color-field-border: inherit;
+  --color-field-border-hover: inherit;
+}
+
+/*
  * High contrast, both kinds. The theme runtime stamps `hc` on the root under
  * `vscode-high-contrast` and `vscode-high-contrast-light`, which previously
  * fell through to the ordinary dark and light ramps: someone who explicitly

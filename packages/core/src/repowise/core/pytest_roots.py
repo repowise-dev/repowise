@@ -38,6 +38,8 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.config_text import load_toml
+
 # The files pytest reads options from, in its own precedence order, with the
 # section that holds them (``None``: the ``[tool.pytest.ini_options]`` table, or
 # pytest 9's native ``[tool.pytest]``).
@@ -155,7 +157,7 @@ def parse_pytest_options(
         return None
     try:
         if name.endswith(".toml"):
-            return _toml_options(toml if toml is not None else tomllib.loads(text), section)
+            return _toml_options(toml if toml is not None else load_toml(text, name), section)
         parser = configparser.ConfigParser(interpolation=None)
         parser.read_string(text)
     except (tomllib.TOMLDecodeError, configparser.Error, AttributeError) as exc:
@@ -230,5 +232,5 @@ def _words(value: Any) -> tuple[str, ...]:
         except ValueError:
             items = value.split()
     else:
-        items = value
+        items = value if isinstance(value, list | tuple) else ()
     return tuple(str(v) for v in items if str(v).strip())

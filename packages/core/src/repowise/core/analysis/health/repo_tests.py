@@ -64,4 +64,7 @@ class RepoTestIndex:
     def function_tests(self) -> FunctionTests | None:
         """Each function's nearest test functions, over the whole graph."""
         index = self._execution_graph()
-        return None if index is None else function_test_map(index, self.all_test_files())
+        if index is None:
+            return None
+        nodes = None if self._graph is None else self._graph.nodes
+        return function_test_map(index, self.all_test_files(), nodes=nodes)

@@ -153,6 +153,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "in_repo_breaks",
             "measured.functions[]",
             "measured",
+            # Each row keeps its totals.
+            "health_delta.changed_symbols[].callers",
             "patch_coverage.files[]",
             "patch_coverage",
             "impacted_tests",

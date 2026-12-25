@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import codecs
 from pathlib import Path
+
+import pytest
 
 from repowise.core.ingestion.external_systems import extract_external_systems, pypi
 
@@ -132,6 +135,21 @@ def test_requirements_txt_not_in_utf8_yields_nothing(tmp_path):
     p = tmp_path / "requirements-dev.txt"
     p.write_bytes(b"# caf\xe9\npytest-benchmark\n")
     assert pypi.parse(p, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("bom", "encoding"),
+    [
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+    ],
+)
+def test_requirements_txt_with_a_bom_lists_every_package(tmp_path, bom, encoding):
+    p = tmp_path / "requirements.txt"
+    p.write_bytes(bom + "django==4.2\r\nrequests==2.31.0\r\n".encode(encoding))
+    records = pypi.parse(p, tmp_path)
+    assert [(r.name, r.version) for r in records] == [("django", "==4.2"), ("requests", "==2.31.0")]
 
 
 def test_requirements_txt(tmp_path):

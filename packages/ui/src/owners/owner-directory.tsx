@@ -10,6 +10,7 @@ import { EmptyState } from "../shared/empty-state";
 import { OverviewSection } from "../overview/section";
 import { ownershipLabels, type OwnershipLabels } from "./labels";
 import { OwnerTable, type OwnerSortKey } from "./owner-table";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export type { OwnerSortKey };
 
@@ -144,7 +145,7 @@ export function OwnerDirectory({
           type="button"
           onClick={onShowAll ?? onLoadMore}
           disabled={isValidating}
-          className="self-start text-xs text-[var(--color-accent-primary)] hover:underline disabled:text-[var(--color-text-tertiary)] disabled:no-underline"
+          className={`self-start text-xs disabled:text-[var(--color-text-tertiary)] disabled:no-underline ${ACTION_LINK}`}
         >
           {isValidating ? labels.loading : labels.showAllPeople(total, all)}
         </button>

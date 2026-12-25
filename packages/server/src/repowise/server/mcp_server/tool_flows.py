@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.persistence.crud import (
     get_graph_node,
     get_top_entry_points,
@@ -21,6 +22,7 @@ from repowise.core.persistence.crud import (
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, WikiSymbol
 from repowise.core.registry import mcp_tool_registry as mcp
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._entry_effects import effects_block
 from repowise.server.mcp_server._graph_utils import (
     bfs_trace,
@@ -61,8 +63,10 @@ async def _entry_node(
                 WikiSymbol.repository_id == repo_id, WikiSymbol.name == entry_point
             )
         )
+        candidates = res.scalars().all()
+        flags = await file_test_flags(session, repo_id, (r.file_path for r in candidates))
         rows = sorted(
-            res.scalars().all(),
+            candidates,
             key=lambda r: symbol_rank_key(
                 entry_point,
                 name=r.name,
@@ -71,6 +75,7 @@ async def _entry_node(
                 path=r.file_path,
                 language=r.language,
                 parent_name=r.parent_name,
+                is_test=flags.get(r.file_path),
             ),
         )
     for row in filter_rows_by_attr(rows, "file_path", exclude_spec):
@@ -231,9 +236,12 @@ async def get_execution_flows(
             # Which strategy produced each hop, aligned to `trace` pairwise.
             # Omitted when no hop has one, so an older index shows no field
             # rather than a list of nulls.
-            via = [hop_origins.get(pair) for pair in pairwise(trace)]
+            hops = [(source, hop_origins.get((source, to))) for source, to in pairwise(trace)]
+            via = [origin for _, origin in hops]
             if any(via):
                 flow["trace_via"] = via
+            if guessed := [i for i, (source, o) in enumerate(hops) if is_guess(o, source)]:
+                flow["guessed_hops"] = guessed
             if entry_point:
                 flow["effects"] = await effects_block(
                     session, ctx, repo_id, ep_node.node_id, max_depth, exclude_spec

@@ -46,9 +46,9 @@ def _may_serve_requests(path: str, origins: Mapping[str, str] | None) -> bool:
 
     *origins* is the content-aware ``code_origin`` the health pass already
     decided per file; a path missing from it falls back to the path-only answer.
-    An example tree at any depth is excluded too: ``code_origin`` counts only a
-    root-level one as ``docs_example``, but a nested ``examples/`` shows how to
-    use the code rather than being it.
+    An example tree at any depth is excluded too: ``code_origin`` counts a
+    singular ``example/`` or ``demo/`` as ``docs_example`` only at the root, but
+    a nested one shows how to use the code rather than being it.
     """
     origin = (origins or {}).get(path) or code_origin(path)
     return origin not in NON_SERVING_ORIGINS and not is_example_path(path)

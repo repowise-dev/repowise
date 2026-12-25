@@ -9,6 +9,7 @@ from typing import Any
 
 from repowise.core.analysis.secret_allowlist import secret_path_allowlist
 from repowise.core.code_origin import code_origin
+from repowise.core.one_file import only_this_file
 
 from .calls import _call_findings, _is_native_declaration, _tls_verify_off_lines
 from .credentials import (
@@ -390,6 +391,9 @@ def scan_source_map(
     A kind ``security.ignore_kinds`` turns off drops too, and so does a finding
     a ``repowise-security-ignore`` marker or an active entry of
     ``.repowise/security-dismissals.yaml`` silences.
+
+    A file the scan fails on is in neither: it was not checked, so what is
+    stored for it stays.
     """
     findings_by_file: dict[str, list[dict]] = {}
     scanned_paths: list[str] = []
@@ -413,8 +417,10 @@ def scan_source_map(
             source_text = raw.decode("utf-8", errors="replace")
         else:
             source_text = raw or ""
-        scanned_paths.append(path)
-        findings = scan_source(path, source_text, pf.symbols, repo_root=root)
+        findings: list[dict] = []
+        with only_this_file("security scan", path):
+            findings = scan_source(path, source_text, pf.symbols, repo_root=root)
+            scanned_paths.append(path)
         if findings and allowlisted(path):
             findings = [f for f in findings if f["kind"] not in SECRET_KINDS]
         if findings and ignored:

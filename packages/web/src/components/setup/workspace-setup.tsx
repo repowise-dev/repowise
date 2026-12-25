@@ -10,6 +10,7 @@ import { DecisionAgentHero } from "@repowise-dev/ui/decisions/decision-agent-pro
 import { getWorkspaceSetup, type WorkspaceSetupRepo } from "@/lib/api/workspace";
 import { StatusDot } from "./setup-row";
 import { ladderProgress, type LadderFacts, type SetupTone } from "./setup-rows";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** The aggregate's SWR key. */
 export const WORKSPACE_SETUP_KEY = ["workspace-setup", "page"] as const;
@@ -181,7 +182,7 @@ function WorkspaceSetupTable({ repos }: { repos: WorkspaceSetupRepo[] }) {
                   {r.repo_id ? (
                     <Link
                       href={`/repos/${encodeURIComponent(r.repo_id)}/settings/setup`}
-                      className="underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+                      className={INLINE_LINK}
                     >
                       {r.alias}
                     </Link>

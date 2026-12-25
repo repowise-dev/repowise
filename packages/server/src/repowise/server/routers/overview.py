@@ -125,6 +125,7 @@ async def overview_summary(
         ),
         "top_hotspots": await _top_hotspots(session, repo_id),
         "recent_decisions": await sections.recent_decisions(session, repo_id),
+        "how_it_works": await sections.how_it_works(session, repo_id),
         "savings": await savings,
         # The figures the explore cards and inventory share with their pages.
         "explore": await explore_counts(session, repo_id),

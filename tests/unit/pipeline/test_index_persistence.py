@@ -51,7 +51,7 @@ async def writer(tmp_path, monkeypatch):
 @pytest.mark.parametrize("outcome", ["ok", "apply", "publish"])
 async def test_writers_apply_in_order_and_publish_after_commit(writer, monkeypatch, path, outcome):
     from repowise.cli.commands.init_cmd.persistence import persist_result
-    from repowise.cli.commands.update_cmd.full_persist import FullUpdatePersist, write_full_update
+    from repowise.cli.commands.update_cmd.full_persist import IndexSave, save_index
     from repowise.cli.commands.update_cmd.persistence import _rescore_health_from_db
     from repowise.core.ingestion.change_detector import FileDiff
     from repowise.core.pipeline.full_index import index_repo_full
@@ -129,10 +129,9 @@ async def test_writers_apply_in_order_and_publish_after_commit(writer, monkeypat
         elif path == "rescore":
             await _rescore_health_from_db(writer.root, builder, parsed_files, ["gone.py"])
         else:
-            await write_full_update(
-                FullUpdatePersist(
+            await save_index(
+                IndexSave(
                     repo_path=writer.root,
-                    repo_name=writer.root.name,
                     graph_builder=builder,
                     git_meta_map={},
                     parsed_files=parsed_files,

@@ -530,3 +530,15 @@ def test_more_odd_shapes_do_not_stop_the_read(tmp_path) -> None:
     )
     assert read_django_models({"api/models.py": aliased}).models
     assert _touches(tmp_path, ["shop/apps.py"], {})
+
+
+def test_an_import_inside_a_function_is_read_however_its_name_is_spelled() -> None:
+    # Python reads the full-width letter as ``C`` (NFKC): the tree says ``C`` in both places.
+    for bound, used in (("C", "C"), ("\uff23", "C"), ("C", "\uff23")):
+        view = (
+            f"def f(p):\n    if p:\n        from api.models import Check as {bound}\n\n"
+            f"        return list({used}.objects.filter(project=p))\n\n\n"
+            "def g(p):\n    return list(C.objects.all())\n"
+        )
+        lines = [s.line for s in _sites(view) if s.file_path == "api/views.py"]
+        assert lines == [5]  # ``g`` binds no ``C``

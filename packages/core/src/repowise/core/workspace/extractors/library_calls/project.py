@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
-from .expressions import Call, Expr, Function, Module
+from .budget import Budget
+from .expressions import Call, Expr, Function, Member, Module, Name, Unread
 from .python_reader import read_python
 
 if TYPE_CHECKING:
@@ -34,7 +35,8 @@ class LibrarySite(NamedTuple):
 
 
 #: Symbol id -> the symbols at the other end of its calls, with the lines of the calls.
-_Calls = dict[str, list[tuple[str, frozenset[int]]]]
+#: None for a function that is named without a call, as one handed to a thread is.
+_Calls = dict[str, list[tuple[str, frozenset[int] | None]]]
 
 
 @dataclass
@@ -82,7 +84,7 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
                 edge.source_node_id, edge.target_node_id, edge.edge_type, edge.call_lines_json
             ).where(
                 edge.repository_id == index.repo_id,
-                edge.edge_type.in_(("calls", "extends")),
+                edge.edge_type.in_(("calls", "extends", "references")),
                 edge.target_node_id.like("%.py::%"),
             )
         )
@@ -92,12 +94,12 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
         if kind == "extends":
             stored.heirs[target.partition("::")[0]].add(source.partition("::")[0])
             continue
-        at = frozenset(json.loads(lines or "[]"))
+        at = None if kind == "references" else frozenset(json.loads(lines or "[]"))
         stored.callees[source].append((target, at))
         stored.callers[target].append((source, at))
     # Rows come in the order they were written, which an update changes.
     for ends in (*stored.callees.values(), *stored.callers.values()):
-        ends.sort(key=lambda end: (end[0], sorted(end[1])))
+        ends.sort(key=lambda end: (end[0], sorted(end[1] or ())))
     return stored
 
 
@@ -112,8 +114,8 @@ def _read(path: str, source: str) -> Module | None:
         return None
 
 
-def _on(call: Call, lines: Collection[int]) -> bool:
-    return any(call.lines[0] <= line <= call.lines[1] for line in lines)
+def _on(call: Call, lines: Collection[int] | None) -> bool:
+    return lines is not None and any(n in lines for n in range(call.lines[0], call.lines[1] + 1))
 
 
 class Project:
@@ -122,12 +124,15 @@ class Project:
     def __init__(self, sources: Mapping[str, str], index: RepoIndex, stored: StoredCalls) -> None:
         self.sources = {p: text for p, text in sources.items() if p.endswith(".py")}
         self.stored = stored
+        self.budget = Budget()
         self._index = index
         self._modules: dict[str, Module | None] = {}
         self._ids: dict[Function, str] = {}
         self._functions: dict[str, Function] = {}
         self._callees: dict[Call, list[Function]] = {}
+        self._sites: dict[str, dict[int, list[LibrarySite]]] = {}
         self._config: dict[str, list[tuple[Function, Expr]]] = {}
+        self._named_on: dict[tuple[Function, str], set[str]] = {}
 
     # -- Files and functions -----------------------------------------------
 
@@ -157,9 +162,56 @@ class Project:
         """The repo functions *call*, written in *fn*, reaches."""
         if call not in self._callees:
             ends = self.stored.callees.get(self._ids.get(fn, ""), ())
-            found = [self._function(target) for target, lines in ends if _on(call, lines)]
-            self._callees[call] = [g for g in found if g is not None and g.name == call.name]
+            self.budget.spend(len(ends) // 16)
+            found = [self._function(t) for t, lines in ends if call.handed or _on(call, lines)]
+            reached = [g for g in dict.fromkeys(found) if g is not None and g.name == call.name]
+            if call.handed and not self._is_the_only(reached, fn, call):
+                reached = []
+            self._callees[call] = reached
         return self._callees[call]
+
+    def _is_the_only(self, reached: list[Function], fn: Function, call: Call) -> bool:
+        """Whether *call*, a name that *fn* hands over, can mean nothing but the one in *reached*.
+
+        The index has no line for such a name: another ``x.load`` anywhere in *fn* may be the
+        one it stands for.
+        """
+        if len(reached) != 1:
+            return False
+        of = call.callee.of if isinstance(call.callee, Member) else None
+        if of is None:
+            return self._is_named(reached[0], fn, call.name)
+        if isinstance(of, Unread) or len(self._receivers(fn, call.name)) != 1:
+            return False
+        if reached[0].owner is None:  # `module.load`
+            return isinstance(of, Name) and self.taken(fn, of.name) is not None
+        if not isinstance(of, Name):
+            return True
+        return len(fn.assigned.get(of.name, ())) + (of.name in fn.params) < 2
+
+    def _is_named(self, reached: Function, fn: Function, name: str) -> bool:
+        """Whether a plain *name* in *fn* is a function of the repo, as *reached* is."""
+        at: Function | None = fn
+        while at is not None:
+            if name in at.params or name in at.assigned:
+                return False
+            at = at.outer
+        if reached.owner is not None and reached.owner.methods.get(name) is reached:
+            return False  # a method, which has no plain name
+        if taken := self.taken(fn, name):
+            return self.imported(fn.path, taken[0]) is not None
+        return reached.path == fn.path
+
+    def _receivers(self, fn: Function, name: str) -> set[str]:
+        """What stands in front of ``.name`` in the text of *fn*."""
+        if (fn, name) not in self._named_on:
+            lines = self.sources[fn.path].split("\n")[max(fn.start - 1, 0) : fn.end or None]
+            text = "\n".join(lines)
+            self._named_on[fn, name] = {
+                re.split(r"[^\w.]", text[max(m.start() - 100, 0) : m.start()].rstrip())[-1]
+                for m in re.finditer(rf"\.\s*{re.escape(name)}\b", text)
+            }
+        return self._named_on[fn, name]
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
         """Each call that reaches *fn*, with the function it is written in."""
@@ -170,10 +222,22 @@ class Project:
         seen: set[Call] = set()
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
+            self.budget.spend(1 + (len(caller.calls) // 16 if caller is not None else 0))
             for call in caller.calls if caller is not None and caller is not fn else ():
-                if call.name in names and call not in seen and _on(call, lines):
+                if call.name not in names or call in seen:
+                    continue
+                if fn in self.callees(caller, call) if call.handed else _on(call, lines):
                     seen.add(call)
                     yield caller, call
+
+    def sites_on(self, path: str, lines: tuple[int, int]) -> list[LibrarySite]:
+        """The library calls stored for *lines* of the file at *path*."""
+        if path not in self._sites:
+            by_line = self._sites[path] = defaultdict(list)
+            for site in self.stored.sites.get(path, ()):
+                by_line[site.line].append(site)
+        known = self._sites[path]
+        return [s for n in range(lines[0], lines[1] + 1) for s in known.get(n, ())]
 
     # -- Names --------------------------------------------
 

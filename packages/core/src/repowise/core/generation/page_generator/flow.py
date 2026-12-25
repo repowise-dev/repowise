@@ -20,18 +20,17 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from repowise.core.entries.model import KIND_LABELS
 from repowise.core.entries.source import line_reader
 
 from ..architecture_mermaid import _clean
 from ..flow_entries import doc_sections
 from ..flow_pages import FLOW_PAGE_TYPE, FlowPlan, FlowStep
-from ..flow_trace import MAX_STEPS, Implementation
+from ..flow_trace import MAX_STEPS, Implementation, reached_by_calls
 from ..models import GENERATION_LEVELS, compute_source_hash
 from ..page_sources import (
-    _SPAN_CITE_RE,
     Span,
-    _unique_file,
-    ground_span_citations,
+    ground_flow_citations,
     source_entry,
 )
 from .file_facts import first_sentence
@@ -61,6 +60,14 @@ _HOW = {
     "cleanup": "as cleanup",
 }
 _ONE_OF_SHOWN = 4
+#: How a step's relation reads before the number of the step it hangs from. A function
+#: handed over is never said to be called: whoever receives it decides that.
+_REACHED = {
+    "calls": "called by step",
+    "passes_to": "handed over as a value by step",
+    "has_method": "a method of the class in step",
+}
+_ARROW = {"calls": "-->", "passes_to": "-.->", "has_method": "---"}
 
 
 def _choice(step: FlowStep) -> str:
@@ -92,7 +99,9 @@ def _step_rows(plan: FlowPlan, graph: Any, modules: ModuleIndex) -> list[dict[st
                 "name": step.name,
                 "path": step.path,
                 "cite": _cite(step),
-                "called_by": step.parent + 1 if step.parent >= 0 else None,
+                "parent": step.parent + 1 if step.parent >= 0 else None,
+                "relation": step.relation,
+                "reached": _REACHED[step.relation],
                 "how_called": step.context,
                 "how": _HOW.get(step.context, ""),
                 "via": step.via.name if step.via else "",
@@ -138,13 +147,20 @@ def flow_context(
             row["code"] = code
         if rows:
             rows[0]["cite"] = material.root_cite
+    runs = reached_by_calls(plan.steps)
     return {
         "title": plan.title,
-        "kind": plan.kind,
+        "kind": KIND_LABELS[plan.kind],
         "public": plan.public or (rows[0]["name"] if rows else ""),
         "steps": rows,
         "at_step_limit": len(rows) >= MAX_STEPS,
-        "exits": [r for r in rows if r["how_called"] in ("early_exit", "handler")],
+        "enters_class": any(r["relation"] == "has_method" for r in rows),
+        "hands_over": any(r["relation"] == "passes_to" for r in rows),
+        "exits": [
+            r
+            for at, r in enumerate(rows)
+            if at in runs and r["how_called"] in ("early_exit", "handler")
+        ],
         "surface": material.surface if material else "",
         "docs": material.docs if material else (),
         "skipped": list(plan.skipped),
@@ -165,7 +181,7 @@ def flow_diagram(plan: FlowPlan, modules: ModuleIndex) -> str:
         lines.append(f'  S{number}["<b>{name}</b><br/><small>{file}</small>"]')
     for number, step in enumerate(plan.steps, start=1):
         if step.parent >= 0:
-            lines.append(f"  S{step.parent + 1} --> S{number}")
+            lines.append(f"  S{step.parent + 1} {_ARROW[step.relation]} S{number}")
     for number, step in enumerate(plan.steps, start=1):
         module = modules.get(step.path)
         if module:
@@ -207,28 +223,6 @@ def _citable_spans(plan: FlowPlan, material: FlowMaterial) -> dict[str, list[Spa
     return spans
 
 
-def ground_flow_citations(content: str, spans_by_file: Mapping[str, list[Span]]) -> str:
-    """Keep a citation that sits inside a step or doc span as written; ground the rest.
-
-    The excerpts number the lines a step calls from, so a narrow citation
-    (``command.py:532-564``) points at the lines that carry a paragraph's
-    claim. Snapping it out to the whole function, as the shared grounding
-    does for spans it cannot place, would make every paragraph on a long
-    step cite the same range.
-    """
-
-    def ground(match: re.Match[str]) -> str:
-        path = _unique_file(match.group(1).removeprefix("./"), spans_by_file)
-        start = int(match.group(2))
-        end = int(match.group(3) or start)
-        spans = spans_by_file.get(path or "", ())
-        if any(a <= start <= end <= b for a, b, _ in spans):
-            return f"`{path}:{start}-{end}`"
-        return ground_span_citations(match.group(0), spans_by_file)[0]
-
-    return _SPAN_CITE_RE.sub(ground, content)
-
-
 def _step_sources(plan: FlowPlan) -> list[dict[str, object]]:
     return [
         source_entry(
@@ -251,7 +245,7 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
     otherwise rewrite every flow page for the sake of a "read next" link.
     """
     steps = "|".join(
-        f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.parent}:{s.context}"
+        f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.parent}:{s.relation}:{s.context}"
         f":{s.has_body}:{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id + _cite(m) for m in s.one_of)}"
         for s in plan.steps
     )

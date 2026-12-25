@@ -12,14 +12,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, delete, insert, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...git_sha import is_full_sha, is_sha_prefix
 from ...issues.sources import DEFECT_TYPES, StoredLink
 from ..models import FixEvent, IssueLink, _now_utc
-from ._shared import _BATCH_SIZE
+from ._shared import _BATCH_SIZE, _bulk_insert
 
 if TYPE_CHECKING:
     from ...ingestion.git_indexer.prior_defects import TrackerFixes
@@ -110,8 +110,7 @@ async def _store(
         }
         for link in rows.values()
     ]
-    for chunk in _chunks(values):
-        await session.execute(insert(IssueLink), chunk)
+    await _bulk_insert(session, IssueLink, values)
     await session.flush()
 
     after = await _defect_shas(session, repository_id, touched)

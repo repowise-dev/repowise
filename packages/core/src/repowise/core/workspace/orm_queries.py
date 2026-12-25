@@ -899,7 +899,8 @@ class _Reader:
         done: set[str] = set()
         for _round in range(_MAX_ROUNDS):
             for mod in pending:
-                self._read_module(mod)
+                with self.repo.unread.reading(mod.path):
+                    self._read_module(mod)
                 done.add(mod.path)
             pending = self._caller_files(done)
             if not pending:

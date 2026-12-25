@@ -92,6 +92,12 @@ def test_no_marker_without_a_pointer_to_diff_back_to():
 # --- resolve_repair_base --------------------------------------------------
 
 
+def test_a_failure_without_a_marker_does_not_leave_the_graph_as_built():
+    new_state: dict = {"graph_update": {"mode": "full", "built_by": "this code"}}
+    record_repair_marker(new_state, {}, ["Graph edges persist"])
+    assert new_state == {"graph_update": {"mode": "full"}}
+
+
 def test_marker_widens_the_base_back_to_the_unrepaired_range(linear_repo):
     repo, shas = linear_repo
     state = {"pending_repair": {"from_commit": shas[0], "steps": ["Git persist"]}}

@@ -31,7 +31,8 @@ from ..http.paths import (
     normalize_http_path,
     strip_leading_base_expr,
 )
-from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
+from ..http.python_libraries import PYTHON_HTTP_LIBRARIES, PYTHON_VERB_MODULES
+from .budget import OutOfStepsError
 from .choices import go_together
 from .expressions import Call, Class, Expr, Function, Member, Name, Text, This
 from .project import Project, load_stored_calls
@@ -41,12 +42,13 @@ from .templates import (
     Param,
     Template,
     filled,
+    merged,
     starts_with,
     trimmed,
     url_joined,
     written_out,
 )
-from .values import Client, Frame, Library, Values
+from .values import Client, Frame, Library, Values, in_any_case
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -58,6 +60,8 @@ _T = TypeVar("_T")
 _PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
 #: Functions of a library or a client that take the verb first: ``request("GET", url)``.
 _VERB_FIRST = frozenset({"request", "stream", "build_request"})
+#: Extraction stat: the library calls of a repo left out because one of its files takes too many steps.
+LIBRARY_CALLS_CUT_STAT = "library_calls_cut_short"
 #: ``meta`` key: how many callers above the library call the contract sits.
 HOPS_KEY = "hops"
 _MAX_HOPS = 9
@@ -75,6 +79,11 @@ _GLUED_HOST_RE = re.compile(r"https?://[^/${}]*[.:][^/${}]*\w\$\{", re.IGNORECAS
 _QUERY_NAME_RE = re.compile(r"^(q|qs|args|suffix|search|filters?)$|query|param", re.IGNORECASE)
 _HOLE_RE = re.compile(r"\$\{([^}]*)\}")
 _GLUED_RE = re.compile(r"(?<=[^/])(?:\$\{[^}]*\})+$")
+_VERB_MODULE = f"(?:{'|'.join(sorted(PYTHON_VERB_MODULES))})"
+# A library function that is not called where it is named, or picked by its verb.
+_HELD_RE = re.compile(
+    rf"\b{_VERB_MODULE}\.(?:{'|'.join(sorted(VERBS))})\b(?!\s*\()|\bgetattr\(\s*{_VERB_MODULE}\s*,"
+)
 # The port after a host that is a hole: ``${host}:${port}/users``, ``${host}:8080/users``.
 _HOLE_PORT_RE = re.compile(r"^((?:https?://)?\$\{\w+\}):(?:\$\{\w+\}|\d+)(?=/|\$|$)")
 
@@ -86,7 +95,8 @@ class ResolvedCall:
     *contract* sits where the path is written, and is None when no path is
     known. *caller_id* is the symbol around that place and *lines* the call
     there. *library_symbol* and *sink* (file, line) are the library call
-    itself, *hops* functions further down.
+    itself, *hops* functions further down. *cut_short*: a file of the
+    repo takes more steps than :data:`.budget.MAX_FILE_STEPS`, so none of the repo's is resolved.
     """
 
     contract: Contract | None
@@ -96,6 +106,7 @@ class ResolvedCall:
     lines: tuple[int, int]
     caller_id: str | None
     hops: int
+    cut_short: bool = False
 
 
 async def resolve_library_calls(
@@ -171,6 +182,8 @@ class _Sink(NamedTuple):
     base: Template = ()
     #: Where the base is written.
     base_at: tuple[Expr, Frame] | None = None
+    #: The library functions it can be, where it is held in a variable: ``requests.get``.
+    verbs: tuple[Template, ...] = ()
 
 
 class _Request(NamedTuple):
@@ -216,16 +229,34 @@ class _Resolver:
         self._alias = repo_alias
         self._project = project
         self._values = Values(project)
+        self._budget = project.budget
+        #: Calls of a library function that is held in a variable, with their URL and verbs.
+        self._handled: dict[Call, tuple[Expr, tuple[Template, ...]]] = {}
+        self._holders: set[str] = set()
+        #: What :meth:`_constructed` found: each request of a client asks for the same fields.
+        self._fields: dict[tuple[Param, Class | None, int], Template] = {}
 
     def resolve(self) -> Iterator[ResolvedCall]:
-        """Every request once. One that can carry several verbs has an unknown one."""
-        found = _well_slashed(list(dict.fromkeys(self._requests())))
+        """Every request once. One that can carry several verbs has an unknown one.
+
+        None at all when one file runs out of steps. What a line sends is settled from all that
+        it reaches, in any file, so a part of the repo could show a wrong path or verb.
+        """
+        try:
+            self._read_held_functions()
+            found = _well_slashed(list(dict.fromkeys(self._requests())))
+        except OutOfStepsError as cut:
+            _log.warning("No library call is resolved: those of %s take too many steps", cut)
+            yield from self._cut_short()
+            return
         methods: dict[tuple[Function, Call, str], set[str]] = defaultdict(set)
-        for _, _, request in found:
+        for sink, _, request in found:
+            if sink.verbs and _is_no_verb(request.verb):
+                continue  # a callback that is given the URL too, as `log(url)` is
             methods[request.fn, request.call, _url(request.url)].add(request.method)
         seen: set[tuple[object, ...]] = set()
         for sink, at, request in found:
-            method, *others = methods[request.fn, request.call, _url(request.url)]
+            method, *others = methods[request.fn, request.call, _url(request.url)] or {"*"}
             made = partial(self._contract, request, sink, "*" if others else method)
             contract = self._or_skip(made, request.fn, request.call.lines[0], None)
             leads = (contract.contract_id, contract.meta.get("host")) if contract else None
@@ -243,10 +274,19 @@ class _Resolver:
                 hops=request.hops,
             )
 
+    def _cut_short(self) -> Iterator[ResolvedCall]:
+        """Every library call that the index stores for the files read, unresolved."""
+        for path, sites in self._project.stored.sites.items():
+            for site in sites if path in self._project.sources else ():
+                sink, lines = (path, site.line), (site.line, site.line)
+                yield ResolvedCall(None, site.symbol, sink, path, lines, None, 0, cut_short=True)
+
     def _or_skip(self, read: Callable[[], _T], fn: Function, line: int, other: _T) -> _T:
         """What *read* gives, or *other* when it fails: one odd call costs no other call."""
         try:
             return read()
+        except OutOfStepsError:
+            raise
         except Exception:
             _log.warning("Reading the library call at %s:%d failed", fn.path, line, exc_info=True)
             self._values.forget()
@@ -255,6 +295,7 @@ class _Resolver:
     def _requests(self) -> Iterator[_Found]:
         """Each library call with where it is, and its request at each place that writes it."""
         for path in sorted(self._files()):
+            self._budget.start(path)
             module = self._project.module(path)
             for fn in (module.top, *module.functions) if module is not None else ():
                 for call in fn.calls:
@@ -269,12 +310,14 @@ class _Resolver:
         A class shares one by extending theirs, a function by calling one that returns it.
         """
         found: set[str] = set()
-        waiting = list(self._project.stored.sites)
+        # In a fixed order: what two files share is paid for by the one that is read first.
+        waiting = sorted({*self._project.stored.sites, *self._holders})
         while waiting:
             path = waiting.pop()
             if path not in found:
                 found.add(path)
-                waiting += self._project.stored.heirs.get(path, ())
+                self._budget.start(path)
+                waiting += sorted(self._project.stored.heirs.get(path, ()))
                 module = self._project.module(path)
                 for fn in module.functions if module is not None else ():
                     if self._or_skip(partial(self._returns_a_client, fn), fn, fn.start, False):
@@ -285,10 +328,59 @@ class _Resolver:
         returned = [v for r in fn.returns for v in self._values.read(r.value, Frame(fn, r.line))]
         return any(isinstance(v, Client) for v in returned)
 
+    # -- Library functions held in a variable --------------------------------
+
+    def _read_held_functions(self) -> None:
+        """Find the calls of ``send`` in ``send = getattr(requests, verb)`` and ``def f(send, url)``."""
+        for path in sorted(p for p, text in self._project.sources.items() if _HELD_RE.search(text)):
+            self._budget.start(path)
+            module = self._project.module(path)
+            for fn in (module.top, *module.functions) if module is not None else ():
+                for call in fn.calls:
+                    self._or_skip(partial(self._read_held_at, fn, call), fn, call.lines[0], None)
+
+    def _read_held_at(self, fn: Function, call: Call) -> None:
+        self._read_held(fn, call)
+        for param, taker in self._takers(fn, call):
+            self._budget.spend(len(taker.calls) // 16)
+            for inner in taker.calls:
+                if inner.callee == Name(param):
+                    self._read_held(taker, inner)
+
+    def _read_held(self, fn: Function, call: Call) -> None:
+        """Record *call*, written in *fn*, when its callee is a variable with library functions."""
+        called = isinstance(call.callee, Member) and not call.handed
+        if called or call in self._handled or self._library_function(fn, call):
+            return
+        senders = self._values.senders(call.callee, Frame(fn, call.lines[0]))
+        if isinstance(call.callee, Member):  # `submit(self.load, ...)` hands over a method
+            senders = [s for s in senders if starts_with(s)]
+        url = call.keywords.get("url") or (call.args[0] if call.args else None)
+        if senders and url is not None:
+            self._holders.add(fn.path)
+            self._handled[call] = url, tuple(senders)
+
+    def _takers(self, fn: Function, call: Call) -> Iterator[tuple[str, Function]]:
+        """The parameters *call* gives a library function, with whose they are."""
+        given = [*call.args, *call.keywords.values()]
+        if not any(isinstance(x, (Member, Call, Name)) for x in given):
+            return
+        frame = Frame(fn, call.lines[0])
+        for taker in self._project.callees(fn, call):
+            for name, value in taker.bind(call).items():
+                if isinstance(value, (Member, Call, Name)) and any(
+                    starts_with(sender) for sender in self._values.senders(value, frame)
+                ):
+                    yield name, taker
+
     # -- Which calls -------------------------------------------------------
 
     def _sinks(self, fn: Function, call: Call) -> Iterator[_Sink]:
         """*call* as a request, once for each client and base its receiver can have."""
+        if call in self._handled:
+            url, verbs = self._handled[call]
+            yield _Sink("", Text("*"), url, verbs=verbs)
+            return
         verb, url = _verb_and_url(call, self._called(fn, call))
         if verb is None or url is None:
             return
@@ -324,10 +416,9 @@ class _Resolver:
 
         Two calls can share a line, so the callee has to read as the row's name too.
         """
-        for site in self._project.stored.sites.get(fn.path, ()):
+        for site in self._project.sites_on(fn.path, call.lines):
             library, _, name = site.symbol.rpartition(".")
-            on_line = call.lines[0] <= site.line <= call.lines[1]
-            if on_line and library in _PACKAGES and name == self._called(fn, call):
+            if library in _PACKAGES and name == self._called(fn, call):
                 callee = self._values.read(call.callee, Frame(fn, call.lines[0]))
                 if Library(site.symbol) in callee:
                     return site.symbol
@@ -342,12 +433,12 @@ class _Resolver:
             both = [sink.base_at, (sink.url, frame)] if sink.base_at is not None else []
             if both and len(urls) > 1 and go_together(self._project, both):
                 urls = [(UNSETTLED,)]
-            for verb in self._values.texts(sink.verb, frame):
+            for verb in sink.verbs or self._values.texts(sink.verb, frame):
                 for url in urls:
                     joins = sink.symbol.startswith("aiohttp.")
                     start = _Request(verb, sink.base, url, fn, call, fn.owner, joins)
                     for request in self._climb(start):
-                        yield sink, request
+                        yield _named(sink, request) if sink.verbs else (sink, request)
 
     def _climb(self, start: _Request) -> Iterator[_Request]:
         """*start* where its path is written: at its call, or in the callers that pass it.
@@ -357,6 +448,7 @@ class _Resolver:
         waiting, climbed = deque([(start, frozenset({start.call}))]), 0
         seen: set[_Request] = set()
         while waiting:
+            self._budget.spend()
             request, passed = waiting.popleft()
             if (known := request._replace(hops=0)) in seen:
                 continue
@@ -398,9 +490,15 @@ class _Resolver:
             on = call.callee.of if isinstance(call.callee, Member) else None
             on = This() if isinstance(on, This) else on  # the same object through `super()`
             given = Member(on, param.name) if on is not None else None
+        frame = Frame(caller, call.lines[0])
+        if param.called:  # any other function sends no request that is known
+            if given is None:
+                given, frame = param.fn.params.get(param.name), Frame(param.fn)
+            senders = self._values.senders(given, frame) if given is not None else []
+            return senders or [(UNSETTLED,)]
         if given is None:
             return self._default(param)
-        texts = self._values.texts(given, Frame(caller, call.lines[0]))
+        texts = self._values.texts(given, frame)
         return list(dict.fromkeys(param.given(t) for t in texts))
 
     def _default(self, param: Param) -> list[Template]:
@@ -468,6 +566,12 @@ class _Resolver:
 
     def _constructed(self, p: Param, this: Class | None, hops: int) -> Template:
         """The one text that every construction of *this* gives *p*, else a hole."""
+        key = p, this, hops
+        if key not in self._fields:
+            self._fields[key] = self._read_constructed(p, this, hops)
+        return self._fields[key]
+
+    def _read_constructed(self, p: Param, this: Class | None, hops: int) -> Template:
         texts = {t for g, call in self._constructions(p, this) for t in self._passed(p, g, call)}
         texts = texts or set(self._default(p))
         if hops:
@@ -490,7 +594,9 @@ class _Resolver:
     def _contract(self, request: _Request, sink: _Sink, method: str) -> Contract | None:
         url, path = _url(request.url), request.fn.path
         setting, base = _default_base(request.url)
-        if UNSETTLED in request.url or not _URL_RE.match(url) or re.search(r"\s", url):
+        if UNSETTLED in request.url or (sink.verbs and _is_no_verb(request.verb)):
+            return None
+        if not _URL_RE.match(url) or re.search(r"\s", url):
             return None
         if _GLUED_HOST_RE.match(url):
             return None
@@ -519,7 +625,8 @@ def _verb_and_url(call: Call, name: str) -> tuple[Expr | None, Expr | None]:
     at = 1 if name in _VERB_FIRST else 0
     url = call.keywords.get("url") or (call.args[at] if len(call.args) > at else None)
     if at:
-        return call.keywords.get("method") or (call.args[0] if call.args else Text("*")), url
+        verb = call.keywords.get("method") or (call.args[0] if call.args else Text("*"))
+        return in_any_case(verb), url
     return Text(name) if name in VERBS else None, url
 
 
@@ -551,6 +658,21 @@ def _adds_an_unknown(url: str) -> bool:
     glued = _GLUED_RE.search(path.partition("?")[0].rstrip("/"))
     names = _HOLE_RE.findall(glued.group()) if glued else []
     return not all(_QUERY_NAME_RE.search(name) for name in names)
+
+
+def _named(sink: _Sink, request: _Request) -> tuple[_Sink, _Request]:
+    """*sink* and *request* with the library and the verb of the function that is held."""
+    library, _, verb = starts_with(request.verb).partition(".")
+    left = merged((verb, *request.verb[1 if library else 0 :]))
+    return sink._replace(symbol=f"{library or 'requests'}.request"), request._replace(verb=left)
+
+
+def _is_no_verb(held: Template) -> bool:
+    """Whether *held* is a function that no caller names, or none that sends a request."""
+    match held:
+        case (str() as verb,):
+            return verb.lower() not in VERBS
+    return UNSETTLED in held or any(isinstance(p, Param) and p.called for p in held)
 
 
 def _on_base(base: Template, url: Template, *, joins: bool) -> Template:
@@ -594,4 +716,9 @@ def _names_a_path(url: Template) -> bool:
     return not is_unusable_consumer_path(normalize_http_path(path))
 
 
-__all__ = ["ResolvedCall", "resolve_library_calls", "with_resolved_calls"]
+__all__ = [
+    "LIBRARY_CALLS_CUT_STAT",
+    "ResolvedCall",
+    "resolve_library_calls",
+    "with_resolved_calls",
+]

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -21,22 +21,29 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..calls import FileStrings, receiver_name
-from ..langs import JS_EXTENSION_RE, JS_TS
+from ..langs import JS_COMPONENTS, JS_EXTENSION_RE, JS_TS
 from ..strings import (
     ENV_READ_RE,
     JS_SYNTAX,
+    Arg,
     call_arguments,
     inline_names,
+    js_local_value,
     literal_span,
     match_paren,
+    resolve_string,
+    select_argument,
+    split_top_level,
     string_constants,
 )
 from .angular import environment_mounts
 from .client_calls import (
+    TS_CAST_RE,
     ClientCallMatch,
     consumer_contracts,
     is_rooted_url,
     join_base,
+    method_from_argument,
     method_from_options,
 )
 from .commonjs import exports_mounts
@@ -49,7 +56,12 @@ from .node_clients import (
     client_calls,
     client_mounts,
 )
-from .thin_wrappers import thin_wrapper_calls, thin_wrapper_mounts
+from .thin_wrappers import (
+    METHOD_ENTRY_RE,
+    imported_constants,
+    thin_wrapper_calls,
+    thin_wrapper_mounts,
+)
 from .url_builders import settle_url_builders, url_builder_mounts
 from .wrappers import GENERIC_ARGS
 
@@ -62,6 +74,8 @@ if TYPE_CHECKING:
 _FETCH_RE = re.compile(
     r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""",
 )
+# What follows a literal joined to something, a comment between them or not.
+_JOINED_RE = re.compile(r"\s*(?:\+|/[/*])")
 _HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
 _URL_PROP_RE = re.compile(r"""(?<![\w$.])url\s*(?::\s*|(?=[,}\n]|$))""")
 _METHOD_PROP_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
@@ -242,22 +256,190 @@ def _enclosing_paren(content: str, before: int) -> int:
     return -1
 
 
+def _url_argument(
+    content: str, m: re.Match[str], uncommented: Callable[[], str] | None = None
+) -> str:
+    """The URL whose first literal *m* captured, one joined from parts as the template it
+    equals (``"/orders/" + id`` is `` `/orders/${id}` ``), ``""`` when a part is not settled.
+
+    *uncommented* gives *content* with its comments blanked, when they are not yet.
+    """
+    literal = literal_span(content, m, 1)
+    if _JOINED_RE.match(content, m.start(1) - 1 + len(literal)) is None:
+        return literal
+    source = uncommented() if uncommented else content
+    args = call_arguments(source, content.index("(", m.start()))
+    if not args:
+        return ""
+    parts = split_top_level(args[0], "+")
+    if len(parts) == 1:
+        return literal
+    url: list[str] = []
+    for part in parts:
+        # Read as a later part of a join, where a name is a value and not a base.
+        text = resolve_string(f"'' + {part}", JS_SYNTAX)
+        if text is None:
+            return ""
+        url.append(text)
+        if "?" in _outside_holes(text):
+            break  # the path is complete
+    return f"`{''.join(url)}`"
+
+
+def _outside_holes(text: str) -> str:
+    """Template *text* without its ``${...}``, braces nested in them included."""
+    while (shorter := re.sub(r"\$?\{[^{}]*\}", "", text)) != text:
+        text = shorter
+    return text
+
+
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
-    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET."""
+    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET.
+
+    A choice of two verbs is two calls, and a method the file does not settle
+    gives ``""``, which is not a GET.
+    """
     for m in _FETCH_RE.finditer(content):
-        yield ClientCallMatch(
-            client="fetch",
-            url=literal_span(content, m, 1),
-            offset=m.start(),
-            callee="fetch",
-            method=_options_method(content, content.index("(", m.start())),
-        )
+        url = _url_argument(content, m)
+        for method in fetch_methods(content, m.start()):
+            yield ClientCallMatch(
+                client="fetch",
+                url=url,
+                offset=m.start(),
+                callee="fetch",
+                method=method,
+            )
 
 
-def _options_method(content: str, paren: int) -> str | None:
-    """The verb the options after the URL of the call opening at *paren* name."""
-    args = call_arguments(content, paren)
-    return method_from_options(args[1:]) if args else None
+_BLOCK_COMMENT_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
+_TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
+
+
+def fetch_methods(content: str, start: int) -> list[str | None]:
+    """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
+    and ``[""]`` when the file does not settle the one they name.
+
+    Options handed on whole (``(init) => fetch("/api/orders", init)``) name none: a GET unless
+    a caller says otherwise, as for a wrapper with a route of its own.
+    """
+    args = call_arguments(content, content.index("(", start)) or []
+    options = _written_options(content, args[1:2], start)
+    value = _option_value(options, "method")
+    if value is None:
+        written = not options or options[0].startswith("{")
+        # `on ? { method: 'POST' } : undefined`
+        return [None] if written or METHOD_ENTRY_RE.search(options[0]) is None else [""]
+    return _verbs_of(content, value, start)
+
+
+def _written_options(content: str, args: list[str], start: int) -> list[str]:
+    """The options argument *args* holds, a local name (``const init = {...}``) as its value."""
+    options = [TS_CAST_RE.sub("", a).strip() for a in args]
+    if options and options[0].isidentifier():
+        options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
+    return options
+
+
+def _option_value(options: list[str], key: str) -> str | None:
+    """What the options object gives *key*, which is itself for a shorthand (``{ method, body }``)."""
+    value = next(iter(select_argument(options, Arg(keys=(key,)))), None)
+    if value is None and key in (e.strip() for e in _option_entries(options)):
+        return key
+    return value
+
+
+def _option_entries(options: list[str]) -> list[str]:
+    return split_top_level(options[0].strip()[1:-1], ",") if options else []
+
+
+def _verbs_of(content: str, value: str, start: int) -> list[str | None]:
+    """The verbs a method entry's *value* gives the call at *start*, ``[""]`` when unsettled."""
+    value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
+    if value.isidentifier():
+        value = js_local_value(content, value, start) or value
+    if "${" not in value:
+        value = value.replace("`", "'")
+    both = _TWO_WAY_RE.fullmatch(value)
+    verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
+    return [*dict.fromkeys(verbs)] if all(verbs) else [""]
+
+
+_JQUERY_VERBS = ("ajax", "get", "getJSON", "post")
+_JQUERY_RE = re.compile(rf"(?<![\w$.])(?:\$|jQuery)\s*\.\s*({'|'.join(_JQUERY_VERBS)})\s*\(")
+
+
+def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
+    """``$.ajax({ url, type })``, ``$.ajax(url, { method })``, ``$.get(url)``, ``$.getJSON(url)``
+    and ``$.post(url)`` in *content*, its comments blanked."""
+    default = "" if _sets_a_default_verb(content) else None
+    for m in _JQUERY_RE.finditer(content):
+        args = call_arguments(content, m.end() - 1)
+        if not args:
+            continue
+        verb = m.group(1)
+        url, options = args[0].strip(), args[1:2]
+        if url.startswith("{"):
+            options = args[:1]
+            url = (_option_value(options, "url") or "").strip()
+        url = _settled_url(content, url, m.start())
+        methods: list[str | None] = ["POST" if verb == "post" else "GET"]
+        if verb == "ajax":
+            methods = _ajax_methods(content, options, m.start(), default)
+        for method in methods if url else ():
+            yield ClientCallMatch(
+                client="jquery",
+                url=url,
+                offset=m.start(),
+                callee=verb,
+                method="GET" if method is None else method,
+            )
+
+
+def _settled_url(content: str, url: str, start: int) -> str:
+    """The *url* expression of the call at *start* as a template, so that the file's constants
+    and the imported ones fill it; ``""`` for a name with no value there, such as a parameter."""
+    if re.fullmatch(r"[\w$]+", url):
+        url = js_local_value(content, url, start) or ""
+    text = resolve_string(url, JS_SYNTAX)
+    return url if text is None else f"`{text}`"
+
+
+def _sets_a_default_verb(content: str) -> bool:
+    """Whether an ``$.ajaxSetup`` may name the verb of a call that has none of its own."""
+    for m in re.finditer(r"\bajaxSetup\s*\(", content):
+        setup = call_arguments(content, m.end() - 1) or []
+        written = bool(setup) and setup[0].strip().startswith("{")
+        if not written or _option_value(setup, "method") or _option_value(setup, "type"):
+            return True
+    return False
+
+
+def _ajax_methods(
+    content: str, args: list[str], start: int, default: str | None
+) -> list[str | None]:
+    """The verbs the settings of the ``$.ajax`` at *start* name, *default* when they name none
+    and ``[""]`` when they are not all written there."""
+    options = _written_options(content, args, start)
+    if options and not options[0].startswith("{"):
+        return [""]  # `$.extend(...)`, a parameter
+    value = _option_value(options, "method") or _option_value(options, "type")  # jQuery's order
+    if value is not None:
+        return _verbs_of(content, value, start)
+    spread = any(e.strip().startswith("...") for e in _option_entries(options))
+    return [""] if spread else [default]
+
+
+def _options_method(content: str, paren: int, uncommented: Callable[[], str] | None) -> str | None:
+    """The verb the options after the URL of the call opening at *paren* name.
+
+    Read with the comments blanked first, as an apostrophe in one opens no string. The mask
+    can take ``//`` in JSX text for a comment, so *content* itself is read after it.
+    """
+    for text in (uncommented() if uncommented else content, content):
+        args = call_arguments(text, paren)
+        if args and (method := method_from_options(args[1:])):
+            return method
+    return None
 
 
 def _callee(content: str, start: int, end: int) -> str:
@@ -275,18 +457,24 @@ def _receiver(content: str, start: int) -> str | None:
     return receiver_name(content, dot) if dot >= 0 and content[dot] == "." else None
 
 
-def _method_after(content: str, paren: int, last_key: int) -> str | None:
+def _method_after(
+    content: str, paren: int, last_key: int, uncommented: Callable[[], str] | None
+) -> str | None:
     """:func:`_options_method`, skipped when no ``method`` key follows *paren*.
 
     *last_key* is where the file's last ``method`` starts. The options are read
     after the URL, so a call that opens past it names no verb, and the argument
     scan, the costly part of most string-argument calls, is spared.
     """
-    return _options_method(content, paren) if last_key > paren else None
+    return _options_method(content, paren, uncommented) if last_key > paren else None
 
 
 def _outer_wrapper(
-    content: str, head: re.Match[str], clients: frozenset[str], last_key: int
+    content: str,
+    head: re.Match[str],
+    clients: frozenset[str],
+    last_key: int,
+    uncommented: Callable[[], str] | None,
 ) -> tuple[re.Match[str], str | None] | None:
     """``(callee match, verb)`` of the HTTP call wrapping the call *head* names, or None.
 
@@ -307,7 +495,7 @@ def _outer_wrapper(
         return None
     # The outer call's options carry the verb when there are any:
     # `request(withQuery('/x'), { method: 'POST' })` is a POST.
-    return head2, _method_after(content, outer, last_key)
+    return head2, _method_after(content, outer, last_key, uncommented)
 
 
 def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozenset[str]) -> bool:
@@ -320,7 +508,9 @@ def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozense
     return not (clients and _receiver(content, head.start(1)) in clients)
 
 
-def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallMatch]:
+def wrapper_calls(
+    content: str, clients: frozenset[str], uncommented: Callable[[], str] | None = None
+) -> Iterator[ClientCallMatch]:
     """``fetchJSON(`${BASE}/path`, { method: "POST" })`` and its relatives.
 
     *clients* are the client names the file calls, read with their base elsewhere.
@@ -335,13 +525,15 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
             continue
         if clients and _receiver(content, head.start(1)) in clients:
             continue  # `http.post(url, { method })`, a client's own verb
+        if callee in _JQUERY_VERBS and _receiver(content, head.start(1)) in ("$", "jQuery"):
+            continue  # read by `jquery_calls`
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
-        method = _method_after(content, m.start(), last_key)
+        method = _method_after(content, m.start(), last_key, uncommented)
         # Require an HTTP signal: an HTTP-ish callee name or a method option.
         if not (_HTTP_NAME_RE.search(callee) or method):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.
-            outer = _outer_wrapper(content, head, clients, last_key)
+            outer = _outer_wrapper(content, head, clients, last_key, uncommented)
             if outer is None:
                 continue
             head, method = outer
@@ -357,7 +549,7 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
         # is, and `apiPost`/`apiDelete` carry it.
         yield ClientCallMatch(
             client="wrapper",
-            url=literal_span(content, m, 1),
+            url=_url_argument(content, m, uncommented),
             offset=head.start(),
             callee=callee,
             method=method,
@@ -436,25 +628,27 @@ def _mounted_wrapper_prefixes(
 def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientCallMatch]:
     """*matches* with the bases their URLs leave out composed back on.
 
-    Two places hold a base a call does not spell: a class field the URL reads
-    (`` `${this.baseUrl}/x` ``, set once to a constant), and a wrapper this
-    file defines that puts a prefix before its path argument (``apiRequest(path)``
+    Three places hold a base a call does not spell: a constant the file imports
+    (`` `${API}/x` ``), a class field the URL reads (`` `${this.baseUrl}/x` ``,
+    set once to a constant), and a wrapper this file defines that puts a prefix before
+    its path argument (``apiRequest(path)``
     building `` `/api/resume${path}` ``). A call whose base is one of those but
     does not resolve is dropped and counted as unresolved, never matched on its
     path alone. A field read from the environment stays the host placeholder.
     """
     content = ctx.content
     callees = {m.callee for m in matches if m.client == "wrapper"}
-    if not callees and not any("this." in m.url for m in matches):
+    imported = imported_constants(ctx) if callees or any("${" in m.url for m in matches) else {}
+    if not callees and not imported and not any("this." in m.url for m in matches):
         return matches
-    strings = FileStrings(content, JS_SYNTAX)
+    strings = FileStrings(content, JS_SYNTAX, settled=dict(imported))
     settle_url_builders(ctx, _imports(content), strings)
     fields = FieldScope(strings)
     prefixes = wrapper_prefixes(content, callees, strings, fields)
     _mounted_wrapper_prefixes(ctx, callees, prefixes)
     out: list[ClientCallMatch] = []
     for m in matches:
-        settled: dict[str, str] = {}
+        settled = imported
         if "this." in m.url:
             fields.enter(m.offset)
             text = strings.text(m.url)
@@ -470,7 +664,8 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
             ctx.note_unresolved(m.offset)
             continue
         unquoted = m.url[1:-1] if len(m.url) >= 2 and m.url[0] in "'\"`" else m.url
-        if not is_rooted_url(unquoted) and not prefix:
+        reads_base = m.client == "wrapper" or "this." in m.url
+        if reads_base and not prefix and not is_rooted_url(unquoted):
             continue
         if settled or prefix:
             m = replace(m, compose=partial(_compose, settled, prefix))
@@ -664,12 +859,12 @@ def wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
 
 class JsClientsDialect:
     name = "js-clients"
-    extensions = JS_TS
+    extensions = JS_TS | frozenset(JS_COMPONENTS)
     # Next to no JS file lacks one of these: the URL literal a fetch or a
     # wrapper reads, the import a client library or an imported instance needs,
     # or the export an environment module is. Recorded as the dialect's
     # ceiling: this gate is the extension, near enough.
-    requires = ("fetch", "'/", '"/', "`/", "${", "http", "axios", "import", "require", "export")
+    requires = ("fetch", "'/", '"/', "`/", "${", "$.", "jQuery", "http", "axios", "import", "require", "export")
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
         return (
@@ -684,18 +879,31 @@ class JsClientsDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
-        from_clients, clients = client_calls(ctx)
+        thin = ctx.once(thin_wrapper_calls)
+        from_clients, clients = client_calls(ctx, thin.answered)
         # A client named like `apifetch` is read with its base above, not as `fetch`.
         fetches = [
             m
-            for m in fetch_calls(content)
-            if _callee(content, m.offset, m.offset + 5) not in clients
+            for m in fetch_calls(ctx.uncommented if ctx.has_any(("fetch",)) else "")
+            if m.offset not in thin.answered
+            and _callee(content, m.offset, m.offset + 5) not in clients
+        ]
+        if ctx.has_any(("$.", "jQuery")) and _JQUERY_RE.search(content):
+            fetches += jquery_calls(ctx.uncommented)
+        for m in fetches:
+            if m.method == "":
+                ctx.note_unresolved(m.offset)
+        fetches = [m for m in fetches if m.method != ""]
+        wrapped = [
+            m
+            for m in wrapper_calls(content, clients, lambda: ctx.uncommented)
+            if m.offset not in thin.answered
         ]
         matches = factory_bases(
             ctx,
             with_bases(
                 ctx,
-                [*fetches, *http_resource_calls(content), *wrapper_calls(content, clients)],
+                [*fetches, *http_resource_calls(content), *wrapped],
             ),
         )
         # A `${BASE}` interpolation folds when the file binds BASE to a constant.
@@ -704,4 +912,4 @@ class JsClientsDialect:
         )
         found = from_clients + consumer_contracts(ctx, matches, JS_SYNTAX, constants=constants)
         seen = {(c.line, c.contract_id) for c in found}
-        return found + [c for c in thin_wrapper_calls(ctx) if (c.line, c.contract_id) not in seen]
+        return found + [c for c in thin.contracts if (c.line, c.contract_id) not in seen]

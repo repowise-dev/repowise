@@ -496,9 +496,12 @@ class Operations:
     def _takes(self, wanted: Type, arg: Argument) -> bool | None:
         if wanted is None:
             return None
-        if arg.constant is not None and any(_takes_text(arm, arg.constant) for arm in arms(wanted)):
-            return True
-            return self.assignable(STRING, wanted) if all(a and a[0] != "l" for a in arms(wanted)) else False
+        if arg.constant is not None:
+            held = arms(wanted)
+            if any(_takes_text(arm, arg.constant) for arm in held):
+                return True
+            if held and all(_holds_no_text(arm, arg.constant) for arm in held):
+                return False
         if arg.contextual:
             given = arg.type if arg.type is not None and arg.type[0] in ("g", "b", "f") else None
             return self.assignable(given, wanted) if given is not None else None
@@ -797,6 +800,14 @@ def _takes_text(wanted: Any, constant: str) -> bool:
     if wanted is None or wanted[0] == "v" or wanted == STRING:
         return True
     return bool(wanted[0] == "l" and wanted[1] == STRING and constant in wanted[2])
+
+
+def _holds_no_text(wanted: Any, constant: str) -> bool:
+    """Whether *wanted* is values written out, none of them the text *constant*. One text
+    can be written in several ways with a backslash."""
+    if wanted is None or wanted[0] != "l":
+        return False
+    return not any("\\" in text for text in (constant, *wanted[2]))
 
 
 def _all(fits: Iterable[bool | None]) -> bool | None:

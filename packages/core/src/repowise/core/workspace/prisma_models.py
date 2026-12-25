@@ -24,6 +24,8 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 
+from .unread_files import UnreadFiles
+
 _BLOCK_RE = re.compile(
     r"^[ \t]*(model|view|enum|type|datasource|generator)[ \t]+(\w+)[ \t]*\{", re.M
 )
@@ -118,6 +120,10 @@ class PrismaSchema:
     #: ``previewFeatures`` holds ``relationJoins``: relation loads may join into the parent's statement.
     relation_joins: bool = False
     files: tuple[str, ...] = ()
+    #: :meth:`reach` by model name: hundreds of calls ask for the same few models.
+    _reached: dict[str, list[tuple[str | None, str | None, frozenset[str]]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def model(self, name: str) -> PrismaModel | None:
         return self.models.get(name)
@@ -173,6 +179,11 @@ class PrismaSchema:
         statements on. The key columns are a table's ids and foreign keys (a
         nested write reads those); a table None is one two files declare
         differently (any table)."""
+        if model.name not in self._reached:
+            self._reached[model.name] = self._reach(model)
+        return self._reached[model.name]
+
+    def _reach(self, model: PrismaModel) -> list[tuple[str | None, str | None, frozenset[str]]]:
         seen: set[str] = set()
         out: dict[str | None, tuple[str | None, frozenset[str]]] = {}
         todo = [model]
@@ -353,43 +364,56 @@ def _scalar_field(name: str, ftype: str, is_list: bool, optional: bool, rest: st
     )
 
 
-def read_prisma_schema(texts: Mapping[str, str]) -> PrismaSchema | None:
+def read_prisma_schema(texts: Mapping[str, str], unread: UnreadFiles) -> PrismaSchema | None:
     """The models of every ``.prisma`` file in *texts* (``rel path -> source``);
-    None when no file declares a model."""
+    None when no file declares a model. Of the files of *unread* only the names count."""
     files = {p: _strip_comments(t) for p, t in texts.items() if p.lower().endswith(".prisma")}
     if not any("model" in t for t in files.values()):
         return None
     out = PrismaSchema(files=tuple(sorted(files)))
-    types, names = _read_settings(out, files)
+    types, names = _read_settings(out, files, unread)
     for path, text in sorted(files.items()):
-        for kind, name, body, line in _blocks(text):
-            if kind not in ("model", "view"):
-                continue
-            model = _read_model(name, body, path, line, frozenset(types), frozenset(names))
-            if model is not None:
-                _add_model(out, name, model)
+        if path in unread:
+            continue
+        with unread.reading(path):
+            for kind, name, body, line in _blocks(text):
+                if kind not in ("model", "view"):
+                    continue
+                model = _read_model(name, body, path, line, frozenset(types), frozenset(names))
+                if model is not None:
+                    _add_model(out, name, model)
     return out if out.models else None
 
 
-def _read_settings(out: PrismaSchema, files: Mapping[str, str]) -> tuple[set[str], set[str]]:
+def _read_settings(
+    out: PrismaSchema, files: Mapping[str, str], unread: UnreadFiles
+) -> tuple[set[str], set[str]]:
     """The composite type and model names *files* declare; the datasource's
     ``relationMode`` and the generator's ``relationJoins`` go on *out*."""
     types: set[str] = set()
     names: set[str] = set()
-    for text in files.values():
-        for kind, name, body, _line in _blocks(text):
-            if kind == "type":
-                types.add(name)
-            elif kind in ("model", "view"):
-                names.add(name)
-            elif kind == "datasource":
-                settings = dict(_SETTING_RE.findall(body))
-                out.emulated_relations |= settings.get("relationMode", "").strip('"') == "prisma"
-            elif kind == "generator":
-                out.relation_joins |= "relationJoins" in dict(_SETTING_RE.findall(body)).get(
-                    "previewFeatures", ""
-                )
+    for path, text in files.items():
+        if path in unread:
+            found = _BLOCK_RE.findall(text)
+            types.update(name for kind, name in found if kind == "type")
+            names.update(name for kind, name in found if kind in ("model", "view"))
+            _add_settings(out, text)
+            continue
+        with unread.reading(path):
+            for kind, name, body, _line in _blocks(text):
+                if kind == "type":
+                    types.add(name)
+                elif kind in ("model", "view"):
+                    names.add(name)
+                elif kind in ("datasource", "generator"):
+                    _add_settings(out, body)
     return types, names
+
+
+def _add_settings(out: PrismaSchema, body: str) -> None:
+    for key, value in _SETTING_RE.findall(body):
+        out.emulated_relations |= key == "relationMode" and value.strip('"') == "prisma"
+        out.relation_joins |= key == "previewFeatures" and "relationJoins" in value
 
 
 def _add_model(out: PrismaSchema, name: str, model: PrismaModel) -> None:

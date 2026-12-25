@@ -173,13 +173,87 @@ def _strip_comments(text: str, lang: str | None) -> str:
     return "".join(out)
 
 
+#: A Java or Kotlin annotation (``@Nonnull``, ``@Size(max = 2)``): no call site sees it.
+_JVM_ANNOTATION = re.compile(r"@(?!interface\b)[\w.:]+(?:\((?:[^()]|\([^()]*\))*\))?\s*")
+#: A C# attribute (``[NotNull]``, ``[Range(0, 1)]``), which opens a signature or a parameter.
+_CS_ATTRIBUTE = re.compile(r"(?:(?<=[(,])\s*|^\s*)(?:\[[A-Za-z][\w.]*(?:\([^\]]*\))?\]\s*)+")
+#: ``string?``: on a reference type the mark is a compiler hint, on a value type another type.
+_CS_NULLABLE = re.compile(r"(?P<type>[\w>\]]+)\?(?=[\s,>)\[\]]|$)")
+_CS_VALUE_TYPES = frozenset(
+    [
+        "bool",
+        "byte",
+        "sbyte",
+        "short",
+        "ushort",
+        "int",
+        "uint",
+        "long",
+        "ulong",
+        "nint",
+        "nuint",
+        "char",
+        "float",
+        "double",
+        "decimal",
+        "DateTime",
+        "DateTimeOffset",
+        "DateOnly",
+        "TimeOnly",
+        "TimeSpan",
+        "Guid",
+        "Half",
+        "Int128",
+        "UInt128",
+        "BigInteger",
+        "CancellationToken",
+        "KeyValuePair",
+    ]
+)
+
+#: The framework's names for the C# keywords: ``Write(Int32 n)`` is ``Write(int n)``.
+_CS_ALIASES = {
+    "Boolean": "bool", "Byte": "byte", "SByte": "sbyte", "Int16": "short", "UInt16": "ushort",
+    "Int32": "int", "UInt32": "uint", "Int64": "long", "UInt64": "ulong", "Char": "char",
+    "Single": "float", "Double": "double", "Decimal": "decimal", "String": "string",
+    "Object": "object",
+}  # fmt: skip
+_CS_ALIAS = re.compile(rf"(?<![\w.])(?:System\.)?({'|'.join(_CS_ALIASES)})(?=[\[\]?,>)\s]|$)")
+
 #: Go's ``any`` is an alias of ``interface{}`` (Go 1.18), so a rewrite between them is no change.
 _GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
 
 
 def _normalize(signature: str, lang: str | None) -> str:
     text = re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
-    return _GO_EMPTY_INTERFACE.sub("any", text) if lang == "go" else text
+    if lang == "go":
+        return _GO_EMPTY_INTERFACE.sub("any", text)
+    if lang in ("java", "kotlin", "csharp"):  # ``Map<K,V>`` is ``Map<K, V>``
+        text = re.sub(r"\s*,\s*", ", ", text)
+    if lang in ("java", "kotlin"):
+        return _JVM_ANNOTATION.sub("", text)
+    if lang == "csharp":
+        text = _CS_ALIAS.sub(lambda m: _CS_ALIASES[m[1]], _CS_ATTRIBUTE.sub("", text))
+        return _CS_NULLABLE.sub(_without_hint, text)
+    return text
+
+
+def _without_hint(m: re.Match[str]) -> str:
+    """A C# nullable mark kept only where it names another type: ``int?``, or
+    ``KeyValuePair<K, V>?`` by the name its type arguments follow.
+
+    CEILING: a struct or enum outside :data:`_CS_VALUE_TYPES` reads as a
+    reference type, so ``Color`` becoming ``Color?`` is missed; the text does
+    not say which it is, and most such marks are nullable hints being added.
+    """
+    name = m["type"]
+    if name.endswith(">"):
+        depth, at = 0, m.end("type")
+        while at and (depth or at == m.end("type")):
+            at -= 1
+            depth += {">": 1, "<": -1}.get(m.string[at], 0)
+        name = re.split(r"[^\w]", m.string[:at])[-1]
+    return m.group() if name in _CS_VALUE_TYPES else m["type"]
 
 
 def _top_level_mask(text: str, lang: str | None) -> list[bool] | None:
@@ -597,6 +671,14 @@ def _passability(params: list[_Param], lang: str | None) -> list[_Param]:
 # ---------------------------------------------------------------------------
 
 
+#: ``Card = memo(Inner)``: what the call returns takes the parameters, not the call's
+#: arguments, so no claim is made, not even on a function written inside the call
+#: (``forwardRef`` adds a parameter of its own). ``f = (a) => ..`` and ``f = function (a) ..`` do state theirs.
+_WRAPPED = re.compile(
+    r"[\w$]+\s*(?::[^=(]*)?=[\s(]*(?!(?:async|function)\b)[A-Za-z_$][\w$.]*\s*[(<]"
+)
+
+
 def classify_signature_change(
     before: str, after: str, language: str | None = None, kind: str | None = None
 ) -> SignatureEffect:
@@ -610,6 +692,9 @@ def classify_signature_change(
     lhs, rhs = _normalize(before, lang), _normalize(after, lang)
     if lhs == rhs:
         return SignatureEffect(EFFECT_NONE, "only whitespace or comments changed")
+
+    if lang in ("javascript", "typescript") and (_WRAPPED.match(lhs) or _WRAPPED.match(rhs)):
+        return SignatureEffect(EFFECT_NONE, "a wrapped function does not state its parameters")
 
     # ``async`` is a real contract: a caller that did not await now gets a
     # coroutine, and one that did now awaits a plain value.
@@ -780,8 +865,30 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
         notes.add(EFFECT_BREAKING, f"changed {what} from `{old}` to `{new}`")
 
 
+#: A bounded Java wildcard, which accepts the bare type argument and more.
+_WILDCARD = re.compile(r"\? (?:extends|super) ")
+
+
+def _outer_wildcards(text: str) -> tuple[str, dict[int, str]]:
+    """A Java type without the wildcards of its own type arguments, and ``{where
+    one stood in it: the wildcard}``. One deeper down stays:
+    ``List<List<String>>`` is no ``List<List<? extends String>>``."""
+    out, last, found = "", 0, {}
+    for m in _WILDCARD.finditer(text):
+        before = text[: m.start()]
+        if before.count("<") - before.count(">") == 1:
+            out += text[last : m.start()]
+            found[len(out)], last = m.group(), m.end()
+    return out + text[last:], found
+
+
 def _widens(narrow: str, wide: str, lang: str | None) -> bool:
-    """Whether every member of the union *narrow* is a member of the union *wide*."""
+    """Whether every member of the union *narrow* is a member of the union
+    *wide*, or Java's *wide* is *narrow* with more wildcards for its type arguments."""
+    if lang == "java":
+        (bare, had), (same, has) = _outer_wildcards(narrow), _outer_wildcards(wide)
+        if bare == same:
+            return len(has) > len(had) and had.items() <= has.items()
     lhs, rhs = _split(narrow, lang, seps="|"), _split(wide, lang, seps="|")
     return lhs is not None and rhs is not None and set(lhs) < set(rhs)
 

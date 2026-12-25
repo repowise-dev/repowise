@@ -27,6 +27,8 @@ from typing import Any
 
 from repowise.core.analysis.health.mocks.lexicon import MockDialect, mock_dialect
 
+from .mock_facts import UnreadTestError
+
 JS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 
 # Nodes a closed factory may hold beyond calls, functions and ``undefined``:
@@ -70,8 +72,6 @@ def replaced_specifiers(path: str, text: str | bytes) -> frozenset[str]:
     if not any(f".{m}(".encode() in data for m in methods):
         return frozenset()
     root = _parse(path, data)
-    if root is None:
-        return frozenset()
     runners, namespaces = _runner_bindings(root, dialect)
     if not runners and not namespaces:
         return frozenset()
@@ -101,11 +101,11 @@ def _parse(path: str, data: bytes) -> Any:
     tag = "typescript" if path.lower().endswith((".ts", ".tsx", ".mts", ".cts")) else "javascript"
     language = _get_language(grammar_tag_for(tag, path))
     if language is None:
-        return None
+        raise UnreadTestError(path)
     try:
         return Parser(language).parse(data).root_node
-    except (ValueError, RecursionError, MemoryError):
-        return None
+    except (ValueError, RecursionError, MemoryError) as exc:
+        raise UnreadTestError(path) from exc
 
 
 def _calls(root: Any) -> list[Any]:

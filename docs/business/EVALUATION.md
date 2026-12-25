@@ -17,7 +17,7 @@ repowise serve                    # local dashboard and MCP server
 ```
 
 `--no-prose` makes no model calls. Indexing time and memory by repository size are in
-[BENCHMARKS.md](../BENCHMARKS.md#scale).
+[How we measured](../BENCHMARKS_METHODS.md#method-build).
 
 ## 2. Check what it says about code you know
 
@@ -25,6 +25,11 @@ Open the dashboard and look at Code Health, Fix first and Dead code, or run
 `repowise next` and `repowise dead-code`. After indexing, Repowise reports how many of
 its lowest-scoring files had bug fixes in your own recent history, which tells you
 whether the health score holds on your code.
+
+Then connect your agent and ask it about the same code. Claude Code is connected by
+`init`. For another one, run `repowise agents add --target=<id> --yes` with an id from
+[the agent list](../agent/INTEGRATIONS.md). Published results, with their method, are in
+[BENCHMARKS.md](../BENCHMARKS.md).
 
 ## 3. Name your components
 

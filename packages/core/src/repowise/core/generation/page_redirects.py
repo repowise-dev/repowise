@@ -74,6 +74,9 @@ SUPERSEDED_TO_REPO_WIDE: dict[str, str] = {
     # built from provenance stamped on their members.  A row is not a page, so
     # an inbound link to a retired layer page lands on the overview.
     "layer_page": "repo_overview",
+    # A page per import loop repeated what the refactoring plan and the first
+    # look say with the link to cut, and most loops stay inside one folder.
+    "scc_page": "repo_overview",
 }
 
 # Retired page id → the page type of the *one* repo-wide page that took over.

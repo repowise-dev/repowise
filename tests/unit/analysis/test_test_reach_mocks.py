@@ -60,12 +60,15 @@ def test_each_patch_form_names_the_binding_it_replaces(source: str, expected: se
         # The file imports the module itself, so another test in it may run it.
         'import app.helpers\nfrom unittest.mock import patch\npatch("app.helpers")\n',
         'from app.helpers import run\nfrom unittest.mock import patch\npatch("app.helpers")\n',
-        # Unparseable.
-        'from unittest.mock import patch\npatch("app.helpers"\n',
     ],
 )
 def test_anything_unproven_replaces_nothing(source: str) -> None:
     assert replaced_modules(_T, source) == frozenset()
+
+
+def test_a_test_that_does_not_parse_replaces_nothing() -> None:
+    source = 'from unittest.mock import patch\npatch("app.helpers"\n'
+    assert replaced_files({_T: source}, {"app/helpers.py"}) == {}
 
 
 def test_only_python_test_files_are_read() -> None:
@@ -125,6 +128,27 @@ def test_a_masked_tier_falls_through_to_a_test_that_runs_the_file() -> None:
     assert rows["src/a.py"].state == "reached"
     assert rows["src/a.py"].reached.tests == ["tests/test_c.py"]
     assert rows["src/a.py"].reached.via == "import-graph"
+
+
+def test_a_helper_shared_with_a_replacing_test_still_reaches() -> None:
+    # The replacing test imports the helper too. It stays a test, so the helper
+    # is still one only tests import.
+    g = _graph(
+        {},
+        imports=(
+            ("tests/test_mock.py", "src/a.py"),
+            ("tests/test_mock.py", "tests/support.py"),
+            ("tests/test_run.py", "tests/support.py"),
+            ("tests/support.py", "src/a.py"),
+        ),
+    )
+    for test in ("tests/test_mock.py", "tests/test_run.py"):
+        g.add_node(test, node_type="file", is_test=True)
+    for path in ("tests/support.py", "src/a.py"):
+        g.add_node(path, node_type="file", is_test=False)
+    masks = {"tests/test_mock.py": {"src/a.py"}}
+    row = reach_states(build_walk_maps(g), ["src/a.py"], masks=masks)["src/a.py"]
+    assert (row.state, row.reached.tests) == ("reached", ["tests/test_run.py"])
 
 
 def test_a_replacing_test_is_dropped_from_a_tier_another_test_answers() -> None:

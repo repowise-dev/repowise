@@ -98,7 +98,7 @@ async def test_base_method_in_excluded_file_is_no_interface_hop(session, repo_id
     assert [base for _, base in pairs] == ["src/base.py::B.run"]
 
     node = SimpleNamespace(node_id="src/impl.py", file_path="src/impl.py")
-    _, by_file = await _file_inbound_calls(session, repo_id, node, spec)
+    _, by_file, _ = await _file_inbound_calls(session, repo_id, node, spec)
     assert by_file == {"src/other.py": 1}
 
 

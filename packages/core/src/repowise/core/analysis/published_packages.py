@@ -56,7 +56,6 @@ What counts as published, per ecosystem:
 
 from __future__ import annotations
 
-import json
 import posixpath
 import re
 import shlex
@@ -69,6 +68,7 @@ from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.config_text import load_json, load_toml
 from repowise.core.fsutils import repo_relative
 
 if TYPE_CHECKING:
@@ -454,7 +454,9 @@ def _closing_paren(text: str, start: int) -> int:
 def _nuke_solution(root: Path) -> str | None:
     """The solution a Nuke build names in ``.nuke/parameters.json``, or None."""
     try:
-        solution = json.loads(_read(root / _NUKE_PARAMETERS) or "{}").get("Solution")
+        solution = load_json(_read(root / _NUKE_PARAMETERS) or "{}", _NUKE_PARAMETERS).get(
+            "Solution"
+        )
     except (ValueError, AttributeError):
         return None
     return solution if isinstance(solution, str) and solution else None
@@ -613,7 +615,9 @@ def _packed_library(project: Any, rel: str, root: Path, cache: dict) -> bool:
     if project.sdk.lower().startswith(_UNPACKED_SDKS) or _tool_or_template(project, shared):
         return False
     try:
-        if is_test_project_csproj(project.path.read_text(encoding="utf-8-sig", errors="replace")):
+        if is_test_project_csproj(
+            project.path.read_text(encoding="utf-8-sig", errors="replace"), str(project.path)
+        ):
             return False
     except OSError:
         return False
@@ -653,10 +657,10 @@ def _dirs_with(facts: BuildFacts, name: str) -> list[str]:
     return sorted(d for d, names in facts.tree.items() if name in names)
 
 
-def _toml(text: str | None) -> dict[str, Any]:
+def _toml(text: str | None, source: str) -> dict[str, Any]:
     try:
-        data = tomllib.loads(text or "")
-    except (tomllib.TOMLDecodeError, ValueError):
+        data = load_toml(text or "", source)
+    except tomllib.TOMLDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -790,7 +794,7 @@ def cargo_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every crate dir, mapped to its name when it ships a library target."""
     out: dict[str, str | None] = {}
     for rel_dir in _dirs_with(facts, "Cargo.toml"):
-        data = _toml(facts.read(rel_dir, "Cargo.toml"))
+        data = _toml(facts.read(rel_dir, "Cargo.toml"), posixpath.join(rel_dir, "Cargo.toml"))
         package = data.get("package")
         if not isinstance(package, dict):
             continue  # a virtual workspace manifest is no crate
@@ -1327,7 +1331,7 @@ def python_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every ``pyproject.toml`` dir, with the packages it ships mapped to its name."""
     out: dict[str, str | None] = {}
     for rel_dir in _dirs_with(facts, "pyproject.toml"):
-        data = _toml(facts.read(rel_dir, "pyproject.toml"))
+        data = _toml(facts.read(rel_dir, "pyproject.toml"), posixpath.join(rel_dir, "pyproject.toml"))
         out[rel_dir] = None
         name = _python_distribution(data, facts.tree.get(rel_dir, frozenset()))
         if name is None:
@@ -1360,7 +1364,9 @@ def npm_published(facts: BuildFacts) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     for rel_dir in _dirs_with(facts, "package.json"):
         try:
-            data = json.loads(facts.read(rel_dir, "package.json") or "")
+            data = load_json(
+                facts.read(rel_dir, "package.json") or "", posixpath.join(rel_dir, "package.json")
+            )
         except ValueError:
             continue
         name = data.get("name") if isinstance(data, dict) else None

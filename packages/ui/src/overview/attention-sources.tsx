@@ -41,7 +41,7 @@ export function AttentionSources({
           href={attentionSourceHref(source, prefix)}
           className="group text-[11px] text-[var(--color-text-tertiary)] no-underline"
         >
-          <span className="font-mono font-semibold tabular-nums text-[var(--color-text-secondary)] transition-colors group-hover:text-[var(--color-accent-primary)]">
+          <span className="font-mono font-semibold tabular-nums text-[var(--color-text-secondary)] transition-colors group-hover:text-[var(--color-text-primary)]">
             {formatNumber(count)}
           </span>{" "}
           <span className="group-hover:underline">{attentionSourceLabel(source)}</span>

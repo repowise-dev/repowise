@@ -9,7 +9,7 @@ describe("Input", () => {
     expect(field.className).toContain("bg-[var(--color-field-bg)]");
     expect(field.className).toContain("border-[var(--color-field-border)]");
     expect(field.className).toContain("hover:border-[var(--color-field-border-hover)]");
-    expect(field.className).toContain("focus-visible:bg-[var(--color-bg-surface)]");
+    expect(field.className).toContain("focus-visible:bg-[var(--color-field-bg-focus,var(--color-bg-surface))]");
     expect(field.className).toContain("focus-visible:ring-[var(--color-focus-ring)]");
   });
 

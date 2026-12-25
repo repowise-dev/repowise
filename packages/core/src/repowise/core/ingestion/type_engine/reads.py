@@ -22,6 +22,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("names", type key)``             the names of all members the type itself declares
 ``("declaring", name)``             the types of the repo that declare a member of that name
 ``("callable", name)``              whether the repo has a function or type of that name
+``PAIRED``                         a symbol of the same name in another file, see below
 ``("sig", member id)``             a member's resolved signature, an answer
 ``("param", member id, position)`` one parameter's type, an answer
 ``("written", member id)``         its written return type, an answer
@@ -43,9 +44,24 @@ from typing import Any
 
 from .frontend import LIBRARY
 
+#: Asked by an answer that rests on symbols beside the headers: the like of a symbol in the
+#: file another build reads, the body of a function that is only declared. What it is
+#: depends on the symbols and imports of all files, so any edit that others see changes it.
+PAIRED = ("paired", "")
+
 Key = tuple[Any, ...]
+
+#: The kinds of key that are a declaration and no answer.
+_DECLARED = frozenset(
+    ["type", "scope", "impl", "derived", "ns", "project", "export", "exporting", "member", "names", "declaring", "callable", "ext", "import", "imports", "file"]
+)
+
 #: A file's path, or the key of a cached answer.
 Reader = str | Key
+
+
+def _of_library(key: Key) -> bool:
+    return key[0] in _DECLARED and key[1].startswith(LIBRARY)
 
 
 class ReadLog:
@@ -54,6 +70,8 @@ class ReadLog:
         self.reads: dict[Reader, tuple[Key, ...]] = {}
         self._reader: Reader = ""
         self._reading: set[Key] = set()
+        #: Each key once, for the rows that share it.
+        self._shared: dict[Key, Key] = {}
         self._outer: list[tuple[Reader, set[Key]]] = []
 
     def ask(self, key: Key) -> None:
@@ -65,9 +83,14 @@ class ReadLog:
         self._reader, self._reading = reader, set()
 
     def leave(self) -> None:
+        """Keep what the reader asked, without the declarations of the library: they only
+        change with the engine."""
         # A reader that is asked again while it reads has left some already.
         self._reading.update(self.reads.get(self._reader, ()))
-        self.reads[self._reader] = tuple(self._reading)
+        one = self._shared
+        self.reads[self._reader] = tuple(
+            [one.setdefault(key, key) for key in self._reading if not _of_library(key)]
+        )
         self._reader, self._reading = self._outer.pop()
 
     def reach(self, changed: Iterable[Key]) -> set[str]:
@@ -89,7 +112,7 @@ class ReadLog:
 
     def leaves(self, file: str) -> tuple[Key, ...]:
         """The declarations the answers of *file* rest on, each once, through every cached
-        answer. The library's own are left out: they only change with the engine."""
+        answer."""
         # Answers can need each other in a circle, so each file follows them afresh.
         seen: set[Key] = set()
         found: list[Key] = []
@@ -101,7 +124,7 @@ class ReadLog:
                 seen.add(key)
                 if key in self.reads:
                     pending.append(key)
-                elif not str(key[1]).startswith(LIBRARY):
+                else:
                     found.append(key)
         return tuple(found)
 

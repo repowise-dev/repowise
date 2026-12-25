@@ -67,6 +67,19 @@ export function TestsReachingList({
     );
   }
 
+  if (data?.cannot_tell) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        {heading ? <Heading>Tests reaching this file</Heading> : null}
+        <p className="max-w-[62ch] text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+          The graph cannot tell. No test calls into this file or imports it, but a
+          longer chain of imports leads here from one, so it may be tested. A
+          coverage report answers it.
+        </p>
+      </div>
+    );
+  }
+
   // A file no test reaches is the honest answer, not an error, and it is the
   // one the reader most needs: it is the whole left column of the chart.
   if (!data || !data.reached || data.tests.length === 0) {
@@ -74,8 +87,8 @@ export function TestsReachingList({
       <div className="flex flex-col gap-1.5">
         {heading ? <Heading>Tests reaching this file</Heading> : null}
         <p className="max-w-[62ch] text-[13px] leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-          No test reaches this file through the graph: none calls into it or
-          imports it, directly or through any chain of imports.
+          No test reaches this file through the graph: none calls into it,
+          imports it or is named for it.
           That is a floor, not a verdict. Code a framework invokes, such as a
           route handler, a CLI command or a plugin registry, and names looked up
           at run time are invisible to it.
@@ -106,7 +119,7 @@ export function TestsReachingList({
               <button
                 type="button"
                 onClick={() => onSelect(t)}
-                className="w-full truncate py-1.5 text-left font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
+                className="w-full truncate py-1.5 text-left font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)]"
                 title={t}
               >
                 {t}
@@ -142,6 +155,7 @@ const TIER_LABEL: Record<ReachedVia, string> = {
   "call-graph": "call graph",
   "import-graph": "import graph",
   "indirect-import": "indirect import",
+  "name-match": "file name",
   "mocked-only": "only tests that replace it",
 };
 
@@ -156,8 +170,11 @@ function viaSentence(via: ReachedVia | null): string {
   if (via === "mocked-only") {
     return "reach this file only to replace it with a double, so none of them runs its code.";
   }
+  if (via === "name-match") {
+    return "named for this file. The graph finds no call or direct import from there to here.";
+  }
   if (via === "indirect-import") {
-    return "import a file that imports this one: a test helper, a package entry file, or a longer import chain. None imports or calls it directly, so they load it without necessarily running any of it.";
+    return "import a file that imports this one: a test helper or a package entry file. None imports or calls it directly, so they load it without necessarily running any of it.";
   }
   return "run into this file: their calls reach code defined here, within three hops.";
 }

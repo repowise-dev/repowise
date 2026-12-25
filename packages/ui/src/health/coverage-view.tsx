@@ -50,7 +50,7 @@ import {
   type UntestedHotspotEntry,
 } from "./untested-hotspot-warning";
 import { RiskCoverageScatter } from "./risk-coverage-scatter";
-import { InferredTestsView } from "./inferred-tests-view";
+import { InferredTestsView, isGap } from "./inferred-tests-view";
 import {
   buildCoverageBatchAiPrompt,
   type CoverageFilePromptInput,
@@ -587,7 +587,9 @@ function CoverageGap({
 }) {
   const map = data.inferred as InferredTestMap;
   const measured = map.measured_file_count ?? 0;
-  const unreached = map.files.filter((f) => !f.reached);
+  const unreached = map.files.filter(isGap);
+  const unknown = map.files_cannot_tell ?? 0;
+  const allReached = map.files_reached === map.files_total;
   const paths = data.summary.report_paths;
   const missed = paths ? paths.unmatched + paths.ambiguous : 0;
 
@@ -596,7 +598,7 @@ function CoverageGap({
       title="Files the report didn't cover"
       description={
         map.files_total > 0
-          ? `Your coverage report named ${formatNumber(measured)} files. The dependency graph answers for the other ${formatNumber(map.files_total)}: ${formatNumber(map.files_reached)} are reached by a test, and it finds no test for ${formatNumber(map.files_not_reached)}. Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
+          ? `Your coverage report named ${formatNumber(measured)} files. The dependency graph answers for the other ${formatNumber(map.files_total)}: ${formatNumber(map.files_reached)} are reached by a test, and it finds no test for ${formatNumber(map.files_not_reached)}.${unknown > 0 ? ` For ${formatNumber(unknown)} it cannot tell.` : ""} Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
           : "The dependency graph could not answer for the files the coverage report left out."
       }
     >
@@ -637,8 +639,20 @@ function CoverageGap({
             map.files_total > 0 ? (
               <EmptyState
                 tone="positive"
-                title="Every file is reached"
-                description="The graph found a test that reaches every file the coverage report didn't name."
+                title={
+                  allReached
+                    ? "Every file is reached"
+                    : map.files_not_reached > 0
+                      ? "No gap in this list"
+                      : "No gap found"
+                }
+                description={
+                  allReached
+                    ? "The graph found a test that reaches every file the coverage report didn't name."
+                    : map.files_not_reached > 0
+                      ? "None among the files listed here."
+                      : "The graph found no file it can say has no test."
+                }
               />
             ) : (
               <EmptyState size="compact" title="No other files to check" />

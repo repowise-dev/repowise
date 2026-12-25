@@ -562,6 +562,25 @@ async def test_an_overflow_is_retried_once_with_the_emergency_request(store):
     assert emergency[0]["content"] == "big question"
 
 
+async def test_a_reply_to_the_emergency_request_is_not_replayed_with_its_blocks(store):
+    """Its thinking blocks belong to the shortened history, not to the next full one."""
+    blocks = ChatStreamEvent(type="assistant_content", content_blocks=[{"type": "thinking"}])
+    provider = ScriptedProvider(
+        [
+            [_tool("t1", "get_risk"), blocks],
+            ProviderError("test", "prompt is too long: 300000 tokens > 200000 maximum"),
+            [_tool("t2", "get_risk"), blocks],
+            [_text("done")],
+        ]
+    )
+    session = await _open(store, provider)
+
+    await session.send("q")
+
+    replies = [m for m in provider.calls[3]["messages"] if m["role"] == "assistant"]
+    assert ["provider_content" in m for m in replies] == [True, False]
+
+
 async def test_a_second_overflow_fails_with_a_plain_message(store):
     overflow = ProviderError("test", "context_length_exceeded")
     session = await _open(store, ScriptedProvider([overflow, overflow]))
@@ -639,6 +658,27 @@ def test_a_request_over_budget_sheds_its_oldest_whole_rounds(monkeypatch):
     assert messages[0] == base[0]
     ids = [m["tool_call_id"] for m in messages if m["role"] == "tool"]
     assert ids == ["t2", "t3"]
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+def test_shedding_a_round_drops_provider_blocks_tied_to_it(monkeypatch, emergency):
+    """Claude's thinking blocks are refused once an earlier message is gone."""
+    base = [{"role": "user", "content": "q"}]
+    rounds = [
+        [
+            {"role": "assistant", "tool_calls": [{"id": f"t{i}"}], "provider_content": [{"i": i}]},
+            {"role": "tool", "tool_call_id": f"t{i}", "content": "r" * 900},
+        ]
+        for i in range(4)
+    ]
+    whole = compose_request(base, rounds)
+    assert sum("provider_content" in m for m in whole) == 4
+
+    monkeypatch.setattr("repowise.server.chat_context.REQUEST_CHAR_BUDGET", 2_500)
+    messages = compose_request(base, rounds, emergency=emergency)
+
+    assert len(messages) < len(whole)
+    assert not any("provider_content" in m for m in messages)
 
 
 # ---------------------------------------------------------------------------

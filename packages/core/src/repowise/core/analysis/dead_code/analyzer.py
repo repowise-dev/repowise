@@ -30,6 +30,7 @@ from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
+from ...one_file import only_this_file
 from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
@@ -825,7 +826,9 @@ class DeadCodeAnalyzer:
             from .jsx_prop_guards import guarded_jsx_renders
 
             src = self._read_file_text(pred_file)
-            self._guard_cache[pred_file] = guarded_jsx_renders(pred_file, src) if src else []
+            self._guard_cache[pred_file] = []
+            with only_this_file("guarded JSX renders", pred_file):
+                self._guard_cache[pred_file] = guarded_jsx_renders(pred_file, src) if src else []
         return self._guard_cache[pred_file]
 
     def days_since(self, when: datetime) -> int:

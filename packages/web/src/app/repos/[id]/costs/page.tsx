@@ -38,6 +38,7 @@ import {
   rememberDismissed,
   type SavingsNudgeId,
 } from "./savings-nudge";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** Where the accounting and the benchmark are written down. */
 const METHODOLOGY_HREF =
@@ -153,7 +154,7 @@ export default function CostsPage() {
           emptyActions={
             <>
               {agentRow && <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={() => nudge.open(agentRow)} />}
-              <Link href={setupHref(id)} className="text-xs text-[var(--color-accent-primary)] hover:underline">
+              <Link href={setupHref(id)} className={`text-xs ${ACTION_LINK}`}>
                 {t("openSetup")}
               </Link>
             </>

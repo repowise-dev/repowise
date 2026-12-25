@@ -35,10 +35,11 @@ from repowise.core.workspace.origins import ContractOrigin
 from repowise.core.workspace.sql_text import opens_statement, reads_as_sql
 
 from ..base import ScanContext, line_at
-from ..langs import CPP, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY
+from ..langs import CPP, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY, RUST
 from ..strings import match_paren, split_top_level
-from .dialect import build_table_consumer
+from .dialect import dedup_consumers
 from .names import split_qualified, strip_quotes
+from .rust_literals import RustUses, rust_literals
 
 if TYPE_CHECKING:
     from sqlglot import Tokenizer
@@ -726,10 +727,12 @@ def _jpql_positions(content: str) -> tuple[list[int], list[int]]:
     return named, [m.start() for m in _JPQL_QUERY_RE.finditer(content)]
 
 
-def _candidate_literals(content: str, cpp: bool) -> Iterator[tuple[str, int]]:
+def _candidate_literals(content: str, suffix: str) -> Iterator[tuple[str, int]]:
     """``(text, offset)`` of each string literal. C/C++ joins adjacent literals and reads
     MySQL ``REPLACE INTO`` as ``INSERT INTO``."""
-    if cpp:
+    if suffix in RUST:
+        return rust_literals(content)
+    if suffix in CPP:
         return (
             (_CPP_REPLACE_INTO_RE.sub(r"\1INSERT", s, count=1) if "REPLACE" in s else s, start)
             for s, start in _cpp_literals(content)
@@ -763,7 +766,7 @@ class SqlStringsDialect:
     """Consumers from SQL literals in app code (all supported app languages)."""
 
     name = "sql-strings"
-    extensions = PYTHON | JS_TS | JAVA | KOTLIN | GO | CSHARP | RUBY | PHP | CPP
+    extensions = PYTHON | JS_TS | JAVA | KOTLIN | GO | CSHARP | RUBY | PHP | CPP | RUST
     # A SQL literal holds one of the verbs `_SQL_VERB_RE` reads, in some case.
     requires = tuple(
         spelling
@@ -777,46 +780,44 @@ class SqlStringsDialect:
         return _cpp_might_have_sql(ctx.content) if ctx.suffix in CPP else ctx.has_any(cls.requires)
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        out: list[Contract] = []
-        seen: set[str] = set()
-        for literal, line in self._sql_literals(ctx.content, ctx.suffix):
-            for table_raw, verb in self._tables_in(literal):
-                if (
-                    table_raw.lower().strip('"`[]') in _SQL_KEYWORDS
-                    or (ctx.suffix in CPP and _DYNAMIC_TABLE in table_raw.lower())
-                    or (ctx.suffix in _DOLLAR_NAMES and _DOLLAR_NAME_RE.search(table_raw))
-                ):
-                    continue
-                key = table_raw.lower()
-                if key in seen:
-                    continue
-                seen.add(key)
-                contract = build_table_consumer(
-                    ctx,
-                    table_raw=table_raw,
-                    verb=verb,
-                    client=self.name,
-                    line=line,
-                    origin=ContractOrigin.SQL_STRING,
-                )
-                if contract is not None:
-                    out.append(contract)
-        return out
+        found = [
+            (table_raw, verb, line)
+            for literal, lines in self._sql_literals(ctx)
+            for table_raw, verb in self._tables_in(literal)
+            for line in lines
+            if not (
+                table_raw.lower().strip('"`[]') in _SQL_KEYWORDS
+                or (ctx.suffix in CPP and _DYNAMIC_TABLE in table_raw.lower())
+                or (ctx.suffix in _DOLLAR_NAMES and _DOLLAR_NAME_RE.search(table_raw))
+            )
+        ]
+        found.sort(key=lambda use: use[2])  # a constant is read below the line it is written on
+        return dedup_consumers(
+            ctx, self.name, found, origin=ContractOrigin.SQL_STRING, per_verb=False
+        )
 
     @classmethod
-    def _sql_literals(cls, content: str, suffix: str = "") -> list[tuple[str, int]]:
-        """``(literal, line)`` for each SQL-looking string literal in *content*."""
+    def _sql_literals(cls, ctx: ScanContext) -> list[tuple[str, list[int]]]:
+        """``(literal, lines that use it)`` for each SQL-looking literal outside a comment."""
+        content, suffix = ctx.content, ctx.suffix
         cpp = suffix in CPP
         jpql = _jpql_positions(content) if suffix in _JVM_EXTENSIONS else None
-        literals: list[tuple[str, int]] = []
-        for s, start in _candidate_literals(content, cpp):
+        rust: RustUses | None = None
+        literals: list[tuple[str, list[int]]] = []
+        for s, start in _candidate_literals(content, suffix):
             if not _looks_like_sql(s, cpp):
+                continue
+            if suffix in RUST:
+                rust = rust or RustUses(content)
+                literals.append((s, rust.lines(start)))
+                continue
+            if ctx.in_comment(start):
                 continue
             if cpp:
                 s = _cpp_sql(s)
             if jpql is not None and _is_jpql(content, start, *jpql):
                 continue
-            literals.append((s, line_at(content, start)))
+            literals.append((s, [line_at(content, start)]))
         return literals
 
     def _tables_in(self, literal: str) -> list[tuple[str, str]]:

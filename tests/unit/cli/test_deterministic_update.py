@@ -100,7 +100,7 @@ def test_exact_structural_refresh_uses_full_context_without_model(
         graph_builder=object(),
         repo_structure=object(),
         git_meta_map={},
-        page_ids={"scc_page:scc-current"},
+        page_ids={"flow_page:a.py::run"},
         cfg={},
         concurrency=2,
         degraded=[],
@@ -112,7 +112,7 @@ def test_exact_structural_refresh_uses_full_context_without_model(
     assert captured["config"]["file_pages_only"] is False
     assert captured["parsed"] == parsed
     assert captured["source"] == source
-    assert captured["only_page_ids"] == {"scc_page:scc-current"}
+    assert captured["only_page_ids"] == {"flow_page:a.py::run"}
 
 
 _LANDSCAPE = "onboarding:onboarding/active_landscape"
@@ -122,11 +122,11 @@ _LANDSCAPE = "onboarding:onboarding/active_landscape"
     ("stored", "rendered", "expect_git", "expect_retired", "expect_degraded"),
     [
         # Rendered from every file's stored git row, so the page counts the whole repo.
-        ({"a.py": "row", "b.py": "row"}, "page", {"a.py": "row", "b.py": "row"}, None, 0),
+        ({"a.py": {}, "b.py": {}}, "page", {"a.py", "b.py"}, None, 0),
         # The gate fails: the code no longer yields the page, so it leaves the store.
-        ({"a.py": "row"}, "none", {"a.py": "row"}, {_LANDSCAPE}, 0),
+        ({"a.py": {}}, "none", {"a.py"}, {_LANDSCAPE}, 0),
         # A render that raised retires nothing.
-        ({"a.py": "row"}, "raise", {"a.py": "row"}, None, 1),
+        ({"a.py": {}}, "raise", {"a.py"}, None, 1),
         # No stored history: the page is not rendered at all and stays stale.
         (None, "page", None, None, 1),
     ],
@@ -159,7 +159,7 @@ def test_a_model_free_onboarding_refresh(
             pass
 
         async def generate_all(self, *_a, git_meta_map=None, **_k):
-            seen["git"] = git_meta_map
+            seen["git"] = set(git_meta_map)
             if rendered == "raise":
                 raise RuntimeError("boom")
             return [SimpleNamespace(page_id=_LANDSCAPE)] if rendered == "page" else []
@@ -177,6 +177,7 @@ def test_a_model_free_onboarding_refresh(
     monkeypatch.setattr(deterministic, "with_stored_git_meta", lambda *_a: stored)
     monkeypatch.setattr(catch_up, "_retire", _retire)
 
+    (tmp_path / "b.py").touch()
     degraded: list[str] = []
     regenerate_deterministic_page_ids(
         repo_path=tmp_path,
@@ -221,7 +222,6 @@ def test_deterministic_refresh_preserves_saved_file_page_choice(
                     betweenness=betweenness,
                     community=community,
                     community_info=None,
-                    sccs=[],
                     git_meta_map=None,
                     config=self.config,
                 )

@@ -55,7 +55,7 @@ export function CommitRows({
             href={hrefFor(c.sha)}
             className="group flex items-baseline gap-2.5 py-2 text-xs no-underline"
           >
-            <span className="shrink-0 font-mono text-[10px] text-[var(--color-accent-primary)]">
+            <span className="shrink-0 font-mono text-[10px] text-[var(--color-text-tertiary)]">
               {c.short_sha}
             </span>
             <span className="min-w-0 flex-1 truncate text-[var(--color-text-secondary)] group-hover:text-[var(--color-text-primary)]">

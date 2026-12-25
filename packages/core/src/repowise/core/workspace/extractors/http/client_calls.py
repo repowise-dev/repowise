@@ -22,7 +22,15 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import line_at
-from ..strings import Arg, StringSyntax, literal_span, resolve_string, select_argument, url_on_base
+from ..js_scopes import constants_at
+from ..strings import (
+    Arg,
+    StringSyntax,
+    literal_span,
+    resolve_string,
+    select_argument,
+    url_on_base,
+)
 from .dialect import build_consumer_contract, method_from_callee
 
 if TYPE_CHECKING:
@@ -158,11 +166,12 @@ def consumer_contracts(
     for m in matches:
         if ctx.in_comment(m.offset):
             continue
-        url = resolve_string(m.url, syntax, constants)
+        here = constants_at(constants or {}, ctx.content, m.offset, syntax)
+        url = resolve_string(m.url, syntax, here)
         if url is None or (path_only and "/" not in url):
             continue  # judged on what the call itself names, before a base joins it
-        if constants:
-            url = url_on_base(url, syntax, constants, ctx.content)
+        if here:
+            url = url_on_base(url, syntax, here, ctx.content)
         if m.compose is not None:
             url = m.compose(url)
         if rooted_only and not is_rooted_url(url):

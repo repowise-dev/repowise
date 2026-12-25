@@ -6,6 +6,7 @@ import os
 from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import db_configured, read_state, run_async
+from repowise.core.damaged_index import damaged_index
 from repowise.core.fsutils import directory_bytes
 
 from .._types import DoctorCheck, _check
@@ -205,7 +206,10 @@ def _database_rows(ctx: CheckContext) -> list[DoctorCheck]:
         ctx.page_count = run_async(_count_pages(ctx.repo_path))
         ctx.db_ok = True
     except Exception as e:
-        return [_check("Database", False, str(e), check_id="database")]
+        # The steps sit in the detail too: the table prints no fix.
+        damage = damaged_index(e)
+        detail, fix = (" ".join(damage), damage[1]) if damage else (str(e), None)
+        return [_check("Database", False, detail, check_id="database", fix=fix)]
     return [_check("Database", True, f"{ctx.page_count} pages", check_id="database")]
 
 

@@ -1167,7 +1167,7 @@ async def test_a_map_measured_before_the_base_matches_by_moved_line(
     )
     await async_session.commit()
 
-    out = await collect(async_session, repo.id, str(tmp_path), change)
+    out = await collect(async_session, repo.id, str(tmp_path), change, known_tests=())
     assert not out["map_current"]
     assert set(out["covered"]) == {"tests/test_foo.py::test_b|run"}
     assert out["matched_by_file"] == []
@@ -1256,7 +1256,7 @@ async def test_a_module_level_change_is_answered_by_the_tests_reading_its_names(
         )
     await async_session.commit()
 
-    out = await collect(async_session, repo.id, str(tmp_path), change)
+    out = await collect(async_session, repo.id, str(tmp_path), change, known_tests=())
     assert out["map_current"]
     assert out["function_covered"] == []
     assert out["module_covered"] == {
@@ -1276,4 +1276,5 @@ async def test_a_module_level_change_is_answered_by_the_tests_reading_its_names(
     )
     _git(tmp_path, "commit", "-qam", "call")
     called = change_set(str(tmp_path), f"{base}..HEAD")
-    assert (await collect(async_session, repo.id, str(tmp_path), called))["module_covered"] == {}
+    out = await collect(async_session, repo.id, str(tmp_path), called, known_tests=())
+    assert out["module_covered"] == {}

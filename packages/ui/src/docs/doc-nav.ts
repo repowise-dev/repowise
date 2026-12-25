@@ -112,8 +112,8 @@ export function computeDocNav(page: DocPageSummary, pages: DocPageSummary[]): Do
     return { breadcrumbs: [{ label: page.title }] };
   }
 
-  // A layer or cycle hanging off the root carries a synthetic target_path
-  // ("layer:ui", "scc-103") rather than a directory trail. Splitting it would
+  // A layer hanging off the root carries a synthetic target_path
+  // ("layer:ui") rather than a directory trail. Splitting it would
   // show that raw id as a crumb; use the same clean label the tree does. The
   // pageId is the current page's own, so the reader renders it as plain text
   // (it only links crumbs whose pageId differs from the page).

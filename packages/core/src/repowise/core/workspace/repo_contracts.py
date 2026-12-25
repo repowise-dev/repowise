@@ -435,6 +435,10 @@ class _Relevance:
             return True  # moves what the walk sees
         if name == "go.mod" and ".go" in self.extensions:
             return True  # says which directory an import, and so a route's handler, is in
+        if name == "composer.json" and ".php" in self.extensions:
+            return True  # the same, for a class
+        if name == "Cargo.toml" and ".rs" in self.extensions:
+            return True  # the same, for a crate, and so for the prefix a router is nested at
         parents = tuple(p.lower() for p in path.parts[:-1])
         return any(source.gates(name, parents) for source in SOURCES)
 

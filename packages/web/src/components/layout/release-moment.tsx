@@ -14,6 +14,7 @@ import {
   type UpgradeMoment,
 } from "@/lib/release-moment";
 import { WhatsNewModal } from "./whats-new-modal";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * The once-per-version "you just upgraded" moment: the What's new dialog for a
@@ -135,7 +136,7 @@ function UpdatedNote({
         <button
           type="button"
           onClick={onOpen}
-          className="text-[var(--color-accent-primary)] underline-offset-2 hover:underline"
+          className={INLINE_LINK}
         >
           {t("seeWhatChanged")}
         </button>

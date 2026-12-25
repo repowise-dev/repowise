@@ -1,8 +1,9 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
 import { BellOff, Check, PanelRight, X } from "lucide-react";
 import { toast } from "sonner";
+import { withInlineCode } from "../shared/inline-code";
 import {
   ACTION_TIER_LABELS,
   ACTION_TIER_ORDER,
@@ -25,6 +26,7 @@ import { Segmented } from "../shared/segmented";
 import { ActionDrawer, type ActionDrawerProps } from "./action-drawer";
 import { OverviewSection } from "./section";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Rows shown before "Show all"; the response carries up to 20 per horizon. */
 const PREVIEW = 5;
@@ -196,18 +198,7 @@ export function useActionPrompt(): {
   return { openActionPrompt, promptModal };
 }
 
-/** Split a title on backticks so paths and symbols set in mono. */
-export function renderActionTitle(title: string): ReactNode {
-  return title.split("`").map((part, i) =>
-    i % 2 === 1 ? (
-      <code key={i} className="font-mono text-[0.85em] [overflow-wrap:anywhere]">
-        {part}
-      </code>
-    ) : (
-      <Fragment key={i}>{part}</Fragment>
-    ),
-  );
-}
+export { withInlineCode as renderActionTitle };
 
 // en-US grouping, as the server writes `{n:,}`, so a local sentence reads the same.
 function plural(n: number, noun: string): string {
@@ -361,7 +352,7 @@ function SetupLink({
   return (
     <A
       href={href}
-      className="rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      className="rounded-sm font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
     >
       {children} <span aria-hidden>→</span>
     </A>
@@ -539,7 +530,7 @@ export function NextActions({
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="rounded text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
           >
             {expanded ? c.showFewer : c.showAll(Math.min(rows.length, total))}
           </button>
@@ -583,7 +574,7 @@ export function NextActions({
         loadPrompt={loadPrompt}
         showCliCommands={showCliCommands}
         LinkComponent={LinkComponent}
-        renderTitle={renderActionTitle}
+        renderTitle={withInlineCode}
       />
       {promptModal}
     </OverviewSection>
@@ -680,8 +671,8 @@ export function ActionRow({
               className="translate-y-[-1px]"
             />
           )}
-          <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:text-[var(--color-accent-primary)]">
-            {renderActionTitle(action.title)}
+          <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:underline underline-offset-2">
+            {withInlineCode(action.title)}
           </p>
         </div>
         {location ? (
@@ -692,7 +683,7 @@ export function ActionRow({
         {/* One line of impact; the figures behind it (gain, finding, size,
             severity) live in the drawer the row opens, so the list stays a scan. */}
         <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
-          {renderActionTitle(action.impact)}
+          {withInlineCode(action.impact)}
         </p>
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">

@@ -107,7 +107,7 @@ export function PathRef({ path, href, nameOnly = false }: { path: string; href: 
   return (
     <span className="flex min-w-0 items-center">
       {href ? (
-        <a href={href} className="min-w-0 hover:underline">
+        <a href={href} className="min-w-0">
           {label}
         </a>
       ) : (

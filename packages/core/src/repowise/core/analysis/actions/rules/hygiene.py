@@ -12,7 +12,7 @@ from repowise.core.support_paths import DOC_EXTENSIONS
 from ..context import HISTORY_TOO_SHORT, RepoContext
 from ..facts import RepoFacts
 from ..model import Action, ActionCommand, ActionDetail, RuleOutcome, WhyFact, fingerprint
-from ._text import code, plural
+from ._text import code, few, plural
 
 # ---------------------------------------------------------------------------
 # Secrets
@@ -333,7 +333,8 @@ def stale_decision(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
             # The evidence is commits to its files, not a broken rule, so the
             # row asks for a review and claims nothing more.
             title=f"Review the decision “{d.title}”: the files it governs changed since it was recorded or last accepted",
-            impact="Agents and reviewers still follow it, and nobody has checked it against those changes.",
+            impact=(f"Changed: {few(d.changed_files)}. " if d.changed_files else "")
+            + "Agents and reviewers still follow it, and nobody has checked it against those changes.",
             why=(WhyFact("status", "Accepted, its files changed since"),),
             target_kind="decision",
             target_path=d.id,

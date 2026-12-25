@@ -18,6 +18,7 @@ from httpx import AsyncClient
 
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphEdge, GraphNode, WikiSymbol
+from repowise.server.schemas import CallerCalleeEntry
 from tests.unit.server.conftest import create_test_repo
 
 _FILE = "src/app/service.py"
@@ -216,3 +217,25 @@ async def test_symbol_detail_carries_the_origin(client: AsyncClient, app) -> Non
 
     assert [c["resolution_origin"] for c in graph["callers"]] == ["same_file"]
     assert [c["resolution_origin"] for c in graph["callees"]] == ["import_scoped"]
+
+
+@pytest.mark.parametrize(
+    ("caller", "origin", "guess"),
+    [
+        ("src/a.py::run", "receiver_global", True),
+        ("Sources/A.swift::A::run", "receiver_global", False),
+        ("Sources/A.swift::A::run", "global_unique", True),
+        ("src/a.py::run", "import_scoped", False),
+        ("src/a.py::run", None, False),
+    ],
+)
+def test_a_row_says_whether_its_link_is_a_guess(caller, origin, guess) -> None:
+    edge = GraphEdge(
+        source_node_id=caller,
+        target_node_id=_LEAF,
+        edge_type="calls",
+        confidence=0.5,
+        resolution_origin=origin,
+    )
+    for node_id in (caller, _LEAF):  # the caller decides, whichever end the row names
+        assert CallerCalleeEntry.from_edge(edge, node_id=node_id, node_map={}).guess is guess

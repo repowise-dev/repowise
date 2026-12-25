@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from repowise.core.config_text import load_xml
+
 from .models import FileInfo, ParsedFile, SchemaReference, Symbol
 from .symbol_identity import make_symbol_id
 
@@ -112,10 +114,10 @@ def _stage_step_flows(stage: ET.Element) -> list[str]:
     ]
 
 
-def read_flow(source: bytes) -> FlowRefs | None:
+def read_flow(source: bytes, path: str) -> FlowRefs | None:
     """The names *source* reaches, or None when it is not a well-formed ``<Flow>``."""
     try:
-        root = ET.fromstring(source)
+        root = load_xml(source, path)
     except ET.ParseError:
         return None
     if _local(root.tag) != "Flow":
@@ -140,7 +142,7 @@ def _signature(name: str, refs: FlowRefs) -> str:
 
 def parse_flow_file(file_info: FileInfo, source: bytes) -> ParsedFile:
     """One function-kind symbol for the flow, named by its API name."""
-    refs = read_flow(source)
+    refs = read_flow(source, file_info.path)
     if refs is None:
         return ParsedFile(
             file_info=file_info,

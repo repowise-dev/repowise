@@ -22,6 +22,9 @@ import pytest
 from repowise.server.mcp_server import _answer_pipeline as pipeline
 from repowise.server.mcp_server._helpers import _EMBED_TIMEOUT_ENV, _VECTOR_TIMEOUT_ENV
 
+# Read at import, before the test setup lifts it.
+_USER_LEG_TIMEOUT_S = pipeline._LEG_TIMEOUT_S
+
 
 class _Store:
     """A vector store whose embed call never returns in time."""
@@ -112,8 +115,17 @@ async def test_an_absent_backend_is_recorded_rather_than_passed_over():
 
 
 @pytest.mark.asyncio
-async def test_a_slow_full_text_leg_is_named_too():
+async def test_a_slow_full_text_leg_is_named_too(monkeypatch):
+    """Runs against the limit a user gets."""
+    assert _USER_LEG_TIMEOUT_S == 5.0
+    monkeypatch.setattr(pipeline, "_LEG_TIMEOUT_S", _USER_LEG_TIMEOUT_S)
     await pipeline._safe_fts_search(_Ctx(fts=_Fts(hangs=True)), "q")
+    assert pipeline.retrieval_legs()["fts"] == "timeout"
+
+
+def test_one_repo_that_answered_does_not_hide_one_that_did_not():
+    for outcome in ("ok", "timeout", "ok", "keyless"):
+        pipeline._record_leg("fts", outcome)
     assert pipeline.retrieval_legs()["fts"] == "timeout"
 
 

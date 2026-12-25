@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from itertools import pairwise
@@ -236,9 +236,10 @@ _TEMPLATE_INTERP_RE = re.compile(r"\$\{([^{}]+)\}")
 # Dropped from an interpolated expression (``settings.base.rstrip('/')``) so a
 # base-token reader sees the attribute, not ``rstrip``.
 _TRAILING_CALL_RE = re.compile(r"\.\s*\w+\s*\([^()]*\)\s*$")
-# A dotted name converted to text by a no-argument method: `id.toString()`, `name.strip()`.
+# A dotted name converted to text: `id.toString()`, `name.strip()`, `encodeURIComponent(id)`.
 _CONVERSION_RE = re.compile(
     NAME_RE.pattern + r"\.\s*(?:toString|trim|toLowerCase|toUpperCase|strip|lower|upper)\s*\(\s*\)"
+    r"|encodeURIComponent\s*\(\s*" + NAME_RE.pattern + r"\s*\)"
 )
 
 
@@ -664,16 +665,24 @@ def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], conte
     So does one with a hole glued on (``${API}${path}``): a wrapper, whose path is its caller's.
     """
     m = _LEADING_NAME_RE.match(url)
-    raw = _lookup(m.group(1), constants, syntax) if m else None
-    text = resolve_string(raw, syntax, constants) if raw else None
-    base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
-    if base is None or m.group(1).lstrip("$") in _rebound_names(content):
+    base = base_with_path(m.group(1), syntax, constants, content) if m else None
+    if base is None:
         return url
     rest = url[m.end() :]
     if rest.startswith("${"):
         return url
     path = base["path"].rstrip("/") if rest.startswith("/") else base["path"]
     return (base["literal"] or m.group()) + path + rest
+
+
+def base_with_path(
+    name: str, syntax: StringSyntax, constants: dict[str, str], content: str
+) -> re.Match[str] | None:
+    """The ``host``, its ``literal`` and the ``path`` of the base *content* assigns *name*."""
+    raw = _lookup(name, constants, syntax)
+    text = resolve_string(raw, syntax, constants) if raw else None
+    base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
+    return None if base is None or name.lstrip("$") in _rebound_names(content) else base
 
 
 def string_constants(
@@ -735,6 +744,13 @@ def string_constants(
 class _Constants(dict[str, str]):
     # How many entries are settings or conditions, counted once per file for `_literal_text`.
     settings = 0
+
+
+def visible_constants(constants: dict[str, str], hidden: Collection[str]) -> dict[str, str]:
+    """*constants* without the names of *hidden* and their members."""
+    out = _Constants((k, v) for k, v in constants.items() if k.partition(".")[0] not in hidden)
+    out.settings = sum(_setting_entry(text, JS_SYNTAX) for text in out.values())
+    return out
 
 
 def _setting_entry(rhs: str, syntax: StringSyntax, ends: bool = True) -> bool:
@@ -1098,7 +1114,7 @@ _JS_LOCAL_WINDOW = 2_000
 
 @cache
 def _js_declaration_re(name: str) -> re.Pattern[str]:
-    return re.compile(rf"(?:var|let|const)\s+{re.escape(name)}\s*=(?![=>])")
+    return re.compile(rf"(?:var|let|const)\s+{re.escape(name)}\s*(?::[^=;\n]{{1,200}})?=(?![=>])")
 
 
 @cache
@@ -1157,6 +1173,8 @@ def js_local_value(content: str, name: str, pos: int) -> str | None:
     if not statement.endswith(";") and not _ends_statement(content, decl.end(), ends[0]):
         return None  # the expression goes on past the line
     rhs = split_top_level(statement, ",")[0].strip().rstrip(";").strip()
+    if len(split_top_level(rhs, ";")) > 1:
+        return None  # another statement on the same line, which may change it
     if _block_end(content, ends[0], pos) < pos:
         return None  # the declaring block closed before the use
     if _js_rebinding_re(name).search(content, ends[0], pos):
@@ -1787,4 +1805,5 @@ __all__ = [
     "syntax_for_suffix",
     "unescape_backslashes",
     "url_on_base",
+    "visible_constants",
 ]

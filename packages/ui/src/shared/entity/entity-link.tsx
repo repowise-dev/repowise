@@ -73,7 +73,7 @@ export const EntityLink = React.forwardRef<HTMLAnchorElement, EntityLinkProps>(
         data-entity-kind={kind}
         data-entity-id={id}
         className={cn(
-          "transition-colors text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)]",
+          "transition-colors text-[var(--color-text-primary)] hover:underline hover:decoration-solid underline-offset-2",
           variant === "inline" && "underline decoration-dotted underline-offset-2",
           variant === "monospace" &&
             "font-mono text-[12px] underline decoration-dotted underline-offset-2",

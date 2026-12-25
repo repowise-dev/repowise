@@ -147,7 +147,7 @@ def test_report_names_the_skipped_files() -> None:
         )
 
     to_parse = [(0, (fi("ok.sql"), b""), ""), (1, (fi("slow.sql"), b""), "")]
-    assert report_parse_failures(to_parse, ["parsed", ("x", "syntax")]) is None
+    assert report_parse_failures(to_parse, ["parsed", "parsed"]) is None
     message = report_parse_failures(
         to_parse, ["parsed", ParseTimeoutError("parse timed out after 60s")]
     )

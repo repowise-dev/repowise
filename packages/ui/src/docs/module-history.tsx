@@ -6,6 +6,7 @@
  */
 
 import { cn } from "../lib/cn";
+import { RailLabel } from "./page-name";
 
 interface ModuleSignals {
   files?: number;
@@ -45,9 +46,9 @@ function Row({
   return (
     <div className="flex items-baseline justify-between gap-3">
       <span className="shrink-0 text-[var(--color-text-tertiary)]">{label}</span>
-      {/* The visible value truncates; the full one stays readable to assistive tech. */}
+      {/* A long name wraps; the full value stays readable to assistive tech. */}
       <span
-        className={cn("min-w-0 truncate text-right tabular-nums", mono && "font-mono")}
+        className={cn("min-w-0 text-right tabular-nums [overflow-wrap:anywhere]", mono && "font-mono")}
         title={full}
         aria-hidden
       >
@@ -66,9 +67,7 @@ export function ModuleHistory({ metadata }: { metadata: Record<string, unknown> 
   const coChange = s.co_changes?.[0];
   return (
     <div>
-      <p className="mb-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        History
-      </p>
+      <RailLabel>History</RailLabel>
       <div className="space-y-1 text-xs text-[var(--color-text-secondary)]">
         {owner && (
           <Row

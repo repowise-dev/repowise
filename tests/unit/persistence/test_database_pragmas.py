@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DatabaseError
 
 from repowise.core.persistence import create_engine, init_db
 from repowise.core.persistence.database import (
@@ -564,3 +566,19 @@ async def test_planner_stats_postgresql_swallows_dbapi_error() -> None:
     # Must complete cleanly without raising
     engine: Any = _Engine()
     await refresh_planner_stats(engine)
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_store_leaves_no_connection_open(tmp_path: Path) -> None:
+    """Each try held a thread and, on Windows, a handle that blocks replacing the file."""
+    path = tmp_path / "wiki.db"
+    path.write_bytes(b"not a database " * 500)
+    before = threading.active_count()
+    for _ in range(3):
+        engine = create_engine(f"sqlite+aiosqlite:///{path}")
+        with pytest.raises(DatabaseError):
+            await _read_pragma(engine, "journal_mode")
+        await engine.dispose()
+    await asyncio.sleep(0.2)
+    assert threading.active_count() <= before + 1  # the loop's own worker, not one per try
+    path.unlink()

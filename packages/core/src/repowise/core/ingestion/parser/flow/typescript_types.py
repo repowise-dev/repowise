@@ -104,7 +104,8 @@ class TypeReader:
         if inner.type in ("null", "undefined"):
             return ("null",)
         kind = _LITERALS.get(inner.type)
-        return ("tlit", kind, text(inner).strip("'\"")) if kind is not None else UNREAD
+        written = literal_text(inner) if kind == "string" else text(inner)
+        return ("tlit", kind, written) if kind is not None else UNREAD
 
     def _type_undefined(self, _node: Any) -> Expr:
         return ("null",)

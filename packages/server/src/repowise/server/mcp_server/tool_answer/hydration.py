@@ -11,8 +11,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from repowise.core.analysis.symbol_body import crowded_long_lines
 from repowise.core.persistence.models import WikiSymbol
 from repowise.server.mcp_server._page_paths import FILE_ROW_TYPES, hit_file_path
 from repowise.server.mcp_server._query_terms import content_terms, split_humps
@@ -33,6 +34,7 @@ from repowise.server.mcp_server.tool_answer.config import (
     _STOPWORDS,
     _SYNTH_FULL_BODY_MAX_SYMBOLS,
     _SYNTH_FULL_SOURCE_LINES,
+    _WHOLE_CONSTANT_MAX_LINES,
 )
 from repowise.server.mcp_server.tool_answer.source import (
     _read_repo_text,
@@ -112,10 +114,15 @@ def _symbol_relevance(entry: dict, terms: set[str]) -> int:
 
     Reads only what hydration already loaded, so it adds no I/O to the call.
     """
-    if not terms:
+    name, signature = entry.get("name") or "", entry.get("signature") or ""
+    docstring = (entry.get("docstring") or "")[:_RELEVANCE_DOC_CHARS]
+    # A stem hit shares the term's first four characters, so most symbols score
+    # zero without being tokenized.
+    text = f"{name} {signature} {docstring}".lower()
+    if not any(term[:4] in text for term in terms):
         return 0
-    name_tokens = _text_stems(entry.get("name") or "")
-    sig_tokens = _text_stems(entry.get("signature") or "")
+    name_tokens = _text_stems(name)
+    sig_tokens = _text_stems(signature)
     # Docstrings are the bulk of the text to tokenize and the weakest signal, so
     # they are only read once a term has missed the name and the signature.
     doc_tokens: set[str] | None = None
@@ -127,9 +134,7 @@ def _symbol_relevance(entry: dict, terms: set[str]) -> int:
             score += _RELEVANCE_SIG_WEIGHT
         else:
             if doc_tokens is None:
-                doc_tokens = _text_stems(
-                    (entry.get("docstring") or "")[:_RELEVANCE_DOC_CHARS]
-                )
+                doc_tokens = _text_stems(docstring)
             if _stem_hit(term, doc_tokens):
                 score += _RELEVANCE_DOC_WEIGHT
     return score
@@ -155,6 +160,7 @@ async def _hydrate_candidate_defines(
     repo_id: str,
     hits: list[dict],
     question_ids: set[str] | None = None,
+    question: str = "",
 ) -> None:
     """Mutate *hits* in place: attach ``_defines`` to the candidate-pool files.
 
@@ -165,10 +171,12 @@ async def _hydrate_candidate_defines(
     most ``_DEFINES_MAX_FILES`` paths; names and start lines only (bodies live
     elsewhere); line numbers are index-recorded, not verified, a navigation hint.
 
-    Order within a file: question-named symbols, then declaration kind, then
-    position. Private names are dropped unless the question named them.
+    Order within a file: question-named symbols, then relevance to *question*
+    (:func:`_symbol_relevance`), then declaration kind, then position. Private
+    names and inline tests are dropped unless the question named them.
     """
     qids = {q.lower() for q in (question_ids or set())}
+    terms = {_stem(t) for t in content_terms(question)}
 
     paths = _candidate_paths(hits)
     if not paths:
@@ -180,24 +188,20 @@ async def _hydrate_candidate_defines(
             WikiSymbol.name,
             WikiSymbol.kind,
             WikiSymbol.start_line,
+            WikiSymbol.end_line,
+            WikiSymbol.signature,
+            func.substr(WikiSymbol.docstring, 1, _RELEVANCE_DOC_CHARS).label("docstring"),
         ).where(
             WikiSymbol.repository_id == repo_id,
             WikiSymbol.file_path.in_(paths),
+            func.lower(WikiSymbol.kind).in_([*_DEFINE_KIND_RANK, "module"]),
         )
     )
 
-    by_file: dict[str, list[tuple[int, int, str, int]]] = {}
-    for file_path, name, kind, start_line in res.all():
-        rank = _DEFINE_KIND_RANK.get((kind or "").lower())
-        if rank is None or not name:
-            continue
-        matched = name.lower() in qids
-        if not matched and name.startswith("_"):
-            continue
-        by_file.setdefault(file_path, []).append(
-            (0 if matched else 1, rank, name, start_line or 0)
-        )
-    defines = {path: _pick_defines(rows) for path, rows in by_file.items()}
+    by_file: dict[str, list[Any]] = {}
+    for row in res.all():
+        by_file.setdefault(row.file_path, []).append(row)
+    defines = {path: _pick_defines(rows, qids, terms) for path, rows in by_file.items()}
 
     for h in hits:
         p = hit_file_path(h)
@@ -220,12 +224,54 @@ def _candidate_paths(hits: list[dict]) -> list[str]:
     return paths
 
 
-def _pick_defines(rows: list[tuple[int, int, str, int]]) -> list[tuple[str, int]]:
-    """The first ``_DEFINES_PER_CANDIDATE`` distinct names, best-ranked first."""
-    rows.sort(key=lambda r: (r[0], r[1], r[3]))
+# A name the question writes out goes before any relevance score.
+_NAMED_RELEVANCE = 1_000_000
+
+
+def _inline_test_ranges(rows: list[Any]) -> list[range]:
+    """The lines of a Rust file's unit tests, by convention in ``mod tests``.
+
+    Told by the stored name: ``rust_test_line_ranges`` needs each file's source.
+    """
+    return [
+        range(r.start_line or 0, (r.end_line or 0) + 1)
+        for r in rows
+        if r.kind == "module" and r.name == "tests" and r.file_path.endswith(".rs")
+    ]
+
+
+def _rank_defines(
+    rows: list[Any], qids: set[str], terms: set[str]
+) -> list[tuple[int, int, int, str]]:
+    """The names of one file as sorted ``(-relevance, kind rank, start line, name)``."""
+    tests = _inline_test_ranges(rows)
+    ranked: list[tuple[int, int, int, str]] = []
+    for r in rows:
+        kind_rank = _DEFINE_KIND_RANK.get((r.kind or "").lower())
+        if kind_rank is None or not r.name:
+            continue
+        named = r.name.lower() in qids
+        start = r.start_line or 0
+        in_tests = any(start in t for t in tests)
+        if not named and (in_tests or r.name.startswith("_")):
+            continue
+        entry = {"name": r.name, "signature": r.signature, "docstring": r.docstring}
+        relevance = _NAMED_RELEVANCE if named else _symbol_relevance(entry, terms)
+        ranked.append((-relevance, kind_rank, start, r.name))
+    return sorted(ranked)
+
+
+def _pick_defines(rows: list[Any], qids: set[str], terms: set[str]) -> list[tuple[str, int]]:
+    """The first ``_DEFINES_PER_CANDIDATE`` distinct names of one file, best-ranked first."""
+    ranked = _rank_defines(rows, qids, terms)
+    # Beside a name that scores like a signature hit, the names that score nothing
+    # are filler. One docstring word is too weak for that: it only orders them.
+    about = bool(ranked) and -ranked[0][0] >= _RELEVANCE_SIG_WEIGHT
     picked: list[tuple[str, int]] = []
     taken: set[str] = set()
-    for _m, _r, name, start in rows:
+    for relevance, _kind, start, name in ranked:
+        if about and not relevance:
+            break
         if name in taken:
             continue
         taken.add(name)
@@ -276,12 +322,20 @@ async def _hydrate_symbols_for_hits(
     # One live read per hydrated file, shared by the bounds gate and the
     # signature/body slices. None when unreadable (missing/outside root).
     text_cache: dict[str, str | None] = {}
-    for row in res.scalars().all():
-        if row.file_path not in text_cache:
-            text_cache[row.file_path] = _read_repo_text(repo_root, row.file_path)
+    # Lines of a minified bundle: each holds many symbols, so none has a signature there.
+    crowded: dict[str, frozenset[int]] = {}
+    rows = res.scalars().all()
+    for row in rows:
+        path = row.file_path
+        if path not in text_cache:
+            text_cache[path] = _read_repo_text(repo_root, path)
+            crowded[path] = crowded_long_lines(
+                (text_cache[path] or "").encode("utf-8", errors="replace"),
+                (r.start_line for r in rows if r.file_path == path),
+            )
         entry = await _symbol_entry(
             row,
-            text_cache[row.file_path],
+            None if row.start_line in crowded[path] else text_cache[path],
             repo_root,
             session_factory,
             qids_lower,
@@ -298,6 +352,7 @@ async def _hydrate_symbols_for_hits(
         text = text_cache.get(path)
         _attach_relevant_excerpts(kept, repo_root, path, text)
         _deepen_matched_excerpts(kept, repo_root, path, text)
+        _attach_whole_constants(kept, repo_root, path, text)
         # Sort final slice by start_line for natural reading order.
         kept.sort(key=lambda s: s["start_line"])
         h["symbols"] = kept
@@ -411,6 +466,22 @@ def _attach_relevant_excerpts(
         if src:
             s["source_excerpt"] = src
             bodied += 1
+
+
+def _attach_whole_constants(
+    kept: list[dict], repo_root: Path | None, path: str, text: str | None
+) -> None:
+    """Show each listed short multi-line constant whole, not its opening line."""
+    for s in kept:
+        if s.get("source_excerpt") or not s["_verified"]:
+            continue
+        if s["kind"] not in ("constant", "variable"):
+            continue
+        end = s.get("end_line") or 0
+        if 1 < end - s["start_line"] + 1 <= _WHOLE_CONSTANT_MAX_LINES and (
+            src := _read_symbol_source(repo_root, path, s["start_line"], end, text=text)
+        ):
+            s["source_excerpt"] = src
 
 
 def _deepen_matched_excerpts(

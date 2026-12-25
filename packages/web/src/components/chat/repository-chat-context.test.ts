@@ -74,6 +74,13 @@ describe("getRepositoryChatContext", () => {
     });
   });
 
+  it("does not take the Doc drift view for a page", () => {
+    expect(getRepositoryChatContext("/repos/r1/docs/drift")).toEqual({
+      kind: "documentation",
+      label: "Doc drift",
+    });
+  });
+
   it("grounds architecture chat in the selected node, focus, or module", () => {
     expect(
       getRepositoryChatContext(

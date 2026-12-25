@@ -50,12 +50,12 @@ def _repo_with_three_commits(tmp_path: Path) -> tuple[Path, str, str, str]:
     return repo, c0, c1, c2
 
 
-def _invoke_update(repo: Path) -> str:
+def _invoke_update(repo: Path, *options: str) -> str:
     from click.testing import CliRunner
 
     from repowise.cli.main import cli
 
-    result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
+    result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace", *options])
     assert result.exit_code == 0, result.output
     return result.output
 

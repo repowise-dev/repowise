@@ -40,6 +40,7 @@ framework application (``entry_candidacy.boots_application``) and
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
 from typing import Any
@@ -297,3 +298,22 @@ def orientation_entry_points_view(paths: Iterable[str]) -> list[str]:
         and path_origin(p) == "production"
     ]
     return runtime or paths
+
+
+#: The overview's own summary line, as its keyless template writes it.
+_OVERVIEW_ENTRIES = re.compile(
+    r"^`[^`\n]+` is [^\n]*?\bcodebase of \d+ files[^\n]*? Execution starts at "
+    r"(`[^`\n]+`(?:, `[^`\n]+`)*)(?: and (\d+) other entry points?)?\.",
+    re.MULTILINE,
+)
+
+
+def overview_names(content: str, entry_points: Iterable[str]) -> bool:
+    """Whether an overview written without a model names some of *entry_points* and counts the rest.
+
+    Their order is left out: it follows the import graph.
+    """
+    said = _OVERVIEW_ENTRIES.search(content)
+    named = said[1][1:-1].split("`, `") if said else []
+    now = set(entry_points)
+    return now.issuperset(named) and len(now) == len(named) + int((said and said[2]) or 0)

@@ -426,3 +426,34 @@ def test_a_gateway_first_named_by_a_rename_reads_like_a_first_run(mono: Path) ->
     [link] = _store(mono)["service_links"]
     assert (link["consumer_service"], link["provider_service"]) == ("front-door", "web")
     assert not _run(mono).extracted
+
+
+def test_a_renamed_crate_moves_its_routes_like_a_first_run(mono: Path) -> None:
+    crate = mono / "users" / "Cargo.toml"
+    for rel, text in {
+        "Cargo.toml": '[workspace]\nmembers = ["app", "users"]\n',
+        "app/Cargo.toml": '[package]\nname = "app"\n',
+        "app/src/main.rs": 'fn app() -> Router { Router::new().nest("/api", users::router()) }\n',
+        "users/Cargo.toml": '[package]\nname = "user-routes"\n',
+        "users/src/lib.rs": 'pub fn router() -> Router { Router::new().route("/me", get(me)) }\n',
+    }.items():
+        (mono / rel).parent.mkdir(parents=True, exist_ok=True)
+        (mono / rel).write_text(text)
+    _commit(mono, "crates")
+
+    def routes() -> set[str]:
+        return {
+            c["contract_id"] for c in _store(mono)["contracts"] if c["file_path"].endswith(".rs")
+        }
+
+    _run(mono)
+    assert routes() == {"http::GET::/me"}
+    crate.write_text('[package]\nname = "users"\n')
+    _commit(mono, "rename")
+    assert _run(mono).extracted
+    assert routes() == {"http::GET::/api/me"}
+    updated = _store(mono)["contracts"]
+
+    repo_contracts_path(mono).unlink()
+    _run(mono)
+    assert _store(mono)["contracts"] == updated

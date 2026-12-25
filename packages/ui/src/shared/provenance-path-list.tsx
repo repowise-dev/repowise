@@ -70,7 +70,7 @@ export function ProvenancePathList({
                       <a
                         href={href}
                         title={node}
-                        className="break-all font-mono text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                        className="break-all font-mono text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                       >
                         {name}
                       </a>

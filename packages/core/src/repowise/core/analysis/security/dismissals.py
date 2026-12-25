@@ -43,6 +43,8 @@ from typing import Any
 
 import yaml
 
+from repowise.core.config_text import load_yaml
+
 from .fingerprint import row_fingerprint
 from .paths import is_provider_key
 from .patterns import SECRET_KINDS
@@ -459,10 +461,10 @@ def load_dismissals(repo_root: Path | str) -> tuple[list[Dismissal], str]:
     path = dismissals_path(repo_root)
     if not path.is_file():
         return [], ""
-    raw = path.read_text(encoding="utf-8")
     try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+        raw = path.read_text(encoding="utf-8")
+        data = load_yaml(raw, path)
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
         raise DismissalsError(f"{path} is not valid YAML: {exc}") from exc
     if data is None:
         return [], raw

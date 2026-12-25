@@ -428,6 +428,11 @@ def read_update_lock(repo_path: Path) -> dict[str, Any] | None:
     return _read_lock_at(update_lock_path(repo_path))
 
 
+def read_workspace_update_lock(workspace_root: Path) -> dict[str, Any] | None:
+    """:func:`read_update_lock` for the lock a workspace update holds."""
+    return _read_lock_at(workspace_update_lock_path(workspace_root))
+
+
 def lock_age_seconds(payload: dict[str, Any] | None) -> float | None:
     """Wall-clock age of a lock payload, or ``None`` when it cannot be told.
 

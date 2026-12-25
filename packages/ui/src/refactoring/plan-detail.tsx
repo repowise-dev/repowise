@@ -9,6 +9,8 @@ import { ProvenancePathList } from "../shared/provenance-path-list";
 import {
   blastFiles,
   cutEdges,
+  equalCuts,
+  isInsideFolder,
   cycleMembers,
   extractClassGroups,
   extractHelperDetail,
@@ -83,7 +85,7 @@ function FileRef({
   return (
     <a
       href={href}
-      className={`${base} underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline`}
+      className={`${base} underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline`}
       title={title}
     >
       {inner}
@@ -239,8 +241,8 @@ function StagedExtract({
  * tree, the move as an arrow, clone occurrences as a list, the cycle as cut
  * edges. This is the "what exactly to do" — the heart of the surface.
  */
-/** One accent for every type. See the note in `plan-before.tsx`. */
-const ACCENT = "var(--color-accent-fill)";
+/** One neutral ink for every type: these arrows and dots are not data. */
+const ACCENT = "var(--color-text-secondary)";
 
 /** Extract Helper when one site already is a function: name it, and say what
  *  each other site does (call it, or delete a copy of it). */
@@ -595,12 +597,14 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
   if (plan.refactoring_type === "break_cycle") {
     const members = cycleMembers(plan);
     const edges = cutEdges(plan);
+    const equal = equalCuts(plan);
     return (
       <div className="space-y-3">
         {hideIntro ? null : (
           <p className="text-xs text-[var(--color-text-tertiary)]">
             {members.length} files import each other in a cycle. Cut {edges.length} edge
             {edges.length === 1 ? "" : "s"} to break it.
+            {isInsideFolder(plan) ? " They stay inside one folder, so this is optional." : ""}
           </p>
         )}
         <div className="space-y-2 rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
@@ -609,12 +613,23 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
           </div>
           {edges.map((e, i) => (
             <div key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <Scissors className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
-              <FileRef path={e.from} fileHref={fileHref} className="flex" />
+              <Scissors className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
+              <FileRef path={e.from} label={shortFile(e.from)} fileHref={fileHref} className="break-words" />
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
-              <FileRef path={e.to} fileHref={fileHref} className="flex" />
+              <FileRef path={e.to} label={shortFile(e.to)} fileHref={fileHref} className="break-words" />
+              {e.names.length > 0 ? (
+                <span className="text-2xs text-[var(--color-text-tertiary)]">
+                  imports only <code>{e.names.join(", ")}</code>
+                </span>
+              ) : null}
             </div>
           ))}
+          {equal.length > 0 ? (
+            <div className="break-words text-2xs leading-relaxed text-[var(--color-text-tertiary)]">
+              As good a cut:{" "}
+              {equal.map((e) => `${shortFile(e.from)} → ${shortFile(e.to)}`).join(", ")}
+            </div>
+          ) : null}
           {members.length > 0 ? (
             <div className="break-words pt-1 text-2xs leading-relaxed text-[var(--color-text-tertiary)]">
               Cycle: {members.map(shortFile).join(" → ")}

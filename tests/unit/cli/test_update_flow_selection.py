@@ -56,10 +56,10 @@ def _write_package(root: Path, pkg: str, helpers: int) -> None:
     )
 
 
-def _index(repo: Path):
+def _index(repo: Path, **options):
     from repowise.core.pipeline.orchestrator import run_pipeline
 
-    return asyncio.run(run_pipeline(repo, generate_docs=False))
+    return asyncio.run(run_pipeline(repo, generate_docs=False, **options))
 
 
 def _render(
@@ -78,6 +78,22 @@ def _render(
         degraded=degraded,
         prior_page_ids=prior,
     )
+
+
+async def _store_entries(repo: Path, index) -> None:
+    from repowise.core.entries.collect import entries_of_run
+    from repowise.core.entries.store import save_entries
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+
+    engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            row = await get_repository_by_path(session, str(repo))
+            listed = entries_of_run(index.graph_builder, index.parsed_files)
+            await save_entries(session, row.id, listed)
+    finally:
+        await engine.dispose()
 
 
 async def _store(
@@ -222,7 +238,7 @@ def test_one_update_renders_the_new_entry_and_retires_the_dropped_one(repo: Path
     # The dropped page went stale with its step file, so the update asks for it.
     wanted = structure_ids_to_render(_run(repo, index, stale={_flow_id("charlie")}), stored)
     # The server sync renders these ids with a model client: no flow id there.
-    shared = structure_ids_for_incremental_run(index.parsed_files, index.graph_builder, stored, [])
+    shared = structure_ids_for_incremental_run(index.parsed_files, stored, [])
     assert _flow_id("echo") in wanted
     assert _flow_id("echo") not in shared
     degraded: list[str] = []
@@ -263,6 +279,117 @@ def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) 
     asyncio.run(_edit_page(repo, _HOW, provider_name="mock", freshness_status="fresh"))
     assert queued(after, "echo/entry.py") == set()
     assert asyncio.run(_freshness(repo, _HOW)) == "stale"
+
+
+def test_a_new_command_is_listed_and_a_run_without_routes_keeps_the_list(repo: Path) -> None:
+    from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
+    from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
+
+    commands = repo / "tools.py"
+    commands.write_text("import click\n\n\n@click.command()\ndef sync():\n    return 1\n")
+    index = _index(repo)
+
+    def queued(index) -> set[str]:
+        run = _run(repo, index)
+        run.file_diffs = [SimpleNamespace(path="tools.py", old_path=None)]
+        stale_flow_pages(run)
+        assert run.degraded == []
+        return run.stale_deterministic_ids & {_HOW}
+
+    assert queued(index) == {_HOW}
+    (page,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert "## What starts this code" in page.content and "sync` in `tools.py`" in page.content
+    asyncio.run(_store(repo, index, [page]))
+    assert queued(index) == set()
+
+    index.graph_builder.held_routes = None
+    assert queued(index) == set()
+    (kept,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert kept.content == page.content
+
+
+@pytest.mark.parametrize("routes_held", [True, False])
+def test_an_excluded_file_starts_nothing_after_the_update(
+    repo: Path, monkeypatch, routes_held: bool
+) -> None:
+    from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
+    from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
+
+    command = "import click\n\n\n@click.command()\ndef {}():\n    return 1\n"
+    (repo / "tools.py").write_text(command.format("sync"))
+    (repo / "secret.py").write_text(command.format("secret"))
+    index = _index(repo)
+    (page,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert "secret.py" in page.content and "tools.py" in page.content
+    asyncio.run(_store(repo, index, [page]))
+    asyncio.run(_store_entries(repo, index))
+
+    after = _index(repo, exclude_patterns=["secret.py"])
+    run = _run(repo, after)
+    run.file_diffs = [SimpleNamespace(path="secret.py", old_path=None)]
+    if not routes_held:
+        from repowise.core.pipeline import held_routes
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("no read")
+
+        after.graph_builder.held_routes = None
+        monkeypatch.setattr(held_routes, "_read", broken)
+        asyncio.run(
+            held_routes.hold_routes_of_update(
+                repo, run.file_diffs, after.graph_builder, after.parsed_files, {}
+            )
+        )
+        assert after.graph_builder.held_routes is None
+    stale_flow_pages(run)
+    assert run.degraded == [] and _HOW in run.stale_deterministic_ids
+    (page,) = _render(repo, after, {_HOW}, [], load_prior_page_ids(repo))
+    assert "secret.py" not in page.content and "tools.py" in page.content
+
+
+def test_a_graph_read_back_from_the_store_lists_the_same_starts(repo: Path) -> None:
+    """``restyle`` and ``update --full`` write the page without parsing into a new graph."""
+    from repowise.cli.commands.init_cmd.persistence import persist_result
+    from repowise.cli.commands.upgrade_flow import _reparse
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.pipeline import rehydrate_graph_builder
+
+    command = "import click\n\n\n@click.command()\ndef {}():\n    return 1\n"
+    (repo / "tools.py").write_text(command.format("sync"))
+    # Below a license the banner does not keep the file out of the index.
+    banner = "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\n\n"
+    (repo / "client.py").write_text(banner + command.format("gen"))
+    (repo / "external" / "zed").mkdir(parents=True)
+    (repo / "external" / "zed" / "LICENSE").write_text("MIT License\n\nCopyright (c) 2020 Zed\n")
+    (repo / "external" / "zed" / "main.c").write_text("int main(void) {\n  return 0;\n}\n")
+    index = _index(repo)
+    assert "client.py" in {f.file_info.path for f in index.parsed_files}
+    (page,) = _render(repo, index, {_HOW}, [])
+    assert "sync` in `tools.py`" in page.content
+    assert "client.py" not in page.content and "main.c" not in page.content
+
+    async def read_back():
+        await persist_result(index, repo)
+        engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                row = await get_repository_by_path(session, str(repo))
+                return await rehydrate_graph_builder(session, row.id, repo)
+        finally:
+            await engine.dispose()
+
+    builder = asyncio.run(read_back())
+    parsed_files, source_map, structure = _reparse(repo, [])
+    again = SimpleNamespace(
+        graph_builder=builder,
+        parsed_files=parsed_files,
+        source_map=source_map,
+        repo_structure=structure,
+        git_meta_map=index.git_meta_map,
+    )
+    (restyled,) = _render(repo, again, {_HOW}, [])
+    assert restyled.content == page.content
 
 
 def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None:

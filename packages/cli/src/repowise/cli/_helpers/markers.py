@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
-from repowise.cli._helpers.git import as_commit_id
+from repowise.cli._helpers.git import as_commit_id, get_head_commit
 from repowise.cli._helpers.paths import ensure_repowise_dir, get_repowise_dir
 
 # ---------------------------------------------------------------------------
@@ -123,6 +124,21 @@ def read_update_pending(repo_path: Path) -> str | None:
     return head or None
 
 
+def update_pending_since(repo_path: Path, since: float) -> bool:
+    """Whether the pending marker was written at or after *since* (``time.time()``)."""
+    try:
+        # A file's time comes from a coarser clock, a few milliseconds behind.
+        return _update_pending_path(repo_path).stat().st_mtime >= since - 0.1
+    except OSError:
+        return False
+
+
+def touch_update_pending(repo_path: Path) -> None:
+    """Date the pending marker now, whatever commit it names; no marker is made."""
+    with contextlib.suppress(OSError):
+        os.utime(_update_pending_path(repo_path))
+
+
 def clear_update_pending(repo_path: Path) -> None:
     """Drop the pending marker once the rolled-forward update has consumed it."""
     with contextlib.suppress(OSError):
@@ -132,12 +148,13 @@ def clear_update_pending(repo_path: Path) -> None:
 def _pending_commit_still_ahead(
     repo_path: Path, pending_head: str, indexed_head: str | None
 ) -> bool:
-    """True only when ``pending_head`` is a resolvable commit strictly ahead of
-    ``indexed_head`` — a newer commit the index has not caught up to yet.
+    """Whether the index still has to catch up to ``pending_head``.
 
-    Equal commits, ancestors of ``indexed_head``, and commits that no longer
-    resolve (rebased or gc'd away) all return ``False``, so the caller clears
-    them instead of leaving the marker behind forever.
+    It does when ``pending_head`` is strictly ahead of ``indexed_head``, or is
+    the checked-out commit: after an amend or a rebase the indexed one is no
+    ancestor. Equal commits, older ones and ones that no longer resolve return
+    ``False``, so the caller clears them instead of leaving the marker behind
+    forever.
     """
     if not indexed_head or pending_head == indexed_head:
         return False
@@ -147,17 +164,25 @@ def _pending_commit_still_ahead(
         return False
     try:
         # ``indexed_head`` is an ancestor of ``pending_head`` => pending is
-        # newer than what we indexed and worth keeping. A non-zero exit
-        # (including an unresolvable pending commit) means "not ahead".
+        # newer than what we indexed and worth keeping.
         result = subprocess.run(
             ["git", "merge-base", "--is-ancestor", "--end-of-options", indexed_head, pending_head],
             cwd=str(repo_path),
             capture_output=True,
             timeout=10,
         )
-        return result.returncode == 0
+        return result.returncode == 0 or pending_head == get_head_commit(repo_path)
     except Exception:
         return False
+
+
+def pending_commit_ahead(repo_path: Path, indexed_head: str | None) -> str | None:
+    """The commit ``.update.pending`` names when it is newer than *indexed_head*, else None."""
+    pending_head = read_update_pending(repo_path)
+    if pending_head is None:
+        return None
+    ahead = _pending_commit_still_ahead(repo_path, pending_head, indexed_head)
+    return pending_head if ahead else None
 
 
 def consume_update_pending(repo_path: Path, indexed_head: str | None) -> None:
@@ -166,15 +191,16 @@ def consume_update_pending(repo_path: Path, indexed_head: str | None) -> None:
     A bailed update writes the latest HEAD to ``.update.pending`` (see
     :func:`write_update_pending`) so the in-flight update can tell more commits
     landed. The update that actually holds the lock calls this when it
-    finishes: the marker is obsolete unless it points to a commit strictly
-    *ahead* of the one just indexed. The previous consumer only cleared on an
+    finishes: the marker is obsolete unless it points to a commit the index
+    still has to catch up to. The previous consumer only cleared on an
     exact ``pending == head`` match, so once HEAD advanced past the pending
     commit (or that commit was rebased away) the marker leaked indefinitely.
     """
     pending_head = read_update_pending(repo_path)
-    if pending_head is None:
+    if pending_head is None or _pending_commit_still_ahead(repo_path, pending_head, indexed_head):
         return
-    if not _pending_commit_still_ahead(repo_path, pending_head, indexed_head):
+    # A commit turned away while git answered has replaced it: that one is waiting.
+    if read_update_pending(repo_path) == pending_head:
         clear_update_pending(repo_path)
 
 

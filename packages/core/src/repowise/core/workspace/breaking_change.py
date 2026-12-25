@@ -46,6 +46,7 @@ from repowise.core.workspace.contracts import (
     ContractStore,
     normalize_contract_id,
 )
+from repowise.core.workspace.origins import LinkStrategy
 
 _log = logging.getLogger("repowise.workspace.breaking_change")
 
@@ -102,6 +103,8 @@ class ImpactedConsumer:
     #: one. ``symbol`` is a display label ("axios:GET /v1/orders"); this is what
     #: an agent can pass to ``get_symbol`` / ``get_context``.
     symbol_id: str | None = None
+    #: The two repos only name a table alike, which shows no use of the other's.
+    same_name: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -115,6 +118,8 @@ class ImpactedConsumer:
         }
         if self.symbol_id is not None:
             d["symbol_id"] = self.symbol_id
+        if self.same_name:
+            d["same_name"] = True
         return d
 
     @classmethod
@@ -128,6 +133,7 @@ class ImpactedConsumer:
             match_type=data.get("match_type", "exact"),
             confidence=data.get("confidence", 0.0),
             symbol_id=data.get("symbol_id"),
+            same_name=data.get("same_name", False),
         )
 
 
@@ -927,28 +933,27 @@ def _resolve_impacted(
     which still record who used to call it. De-duplicated by consumer node+file.
     """
     links = current_links.get(norm_id) or previous_links.get(norm_id) or []
-    seen: set[tuple[str, str]] = set()
-    consumers: list[ImpactedConsumer] = []
+    seen: dict[tuple[str, str], ImpactedConsumer] = {}
     for lk in links:
         node_id = _node_id(lk.consumer_repo, lk.consumer_service)
         key = (node_id, lk.consumer_file)
-        if key in seen:
+        same_name = lk.strategy == LinkStrategy.SHARED_TABLE
+        # The first link speaks for the file, unless it only names a table
+        # alike and a later one shows use.
+        if key in seen and (same_name or not seen[key].same_name):
             continue
-        seen.add(key)
-        consumers.append(
-            ImpactedConsumer(
-                repo=lk.consumer_repo,
-                service=lk.consumer_service,
-                node_id=node_id,
-                file=lk.consumer_file,
-                symbol=lk.consumer_symbol,
-                symbol_id=lk.consumer_symbol_id,
-                match_type=lk.match_type,
-                confidence=lk.confidence,
-            )
+        seen[key] = ImpactedConsumer(
+            repo=lk.consumer_repo,
+            service=lk.consumer_service,
+            node_id=node_id,
+            file=lk.consumer_file,
+            symbol=lk.consumer_symbol,
+            symbol_id=lk.consumer_symbol_id,
+            match_type=lk.match_type,
+            confidence=lk.confidence,
+            same_name=same_name,
         )
-    consumers.sort(key=lambda c: (-c.confidence, c.node_id, c.file))
-    return consumers
+    return sorted(seen.values(), key=lambda c: (-c.confidence, c.node_id, c.file))
 
 
 def consumers_outside_service(change: BreakingChange) -> list[ImpactedConsumer]:

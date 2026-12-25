@@ -15,7 +15,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { StatGrid, StatTile } from "../shared/stat-grid";
 import { scoreBadgeClass } from "../health/tokens";
-import { formatRelativeTimeOrNull, formatTopPercentile } from "../lib/format";
+import { formatRelativeTimeOrNull, formatTopPercentile, topPercent } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 import { cn } from "../lib/cn";
 import { SymbolCallGraph } from "./symbol-call-graph";
@@ -153,7 +153,7 @@ export function SymbolDetailBody({
             </p>
             <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-4">
               {graph.pagerank_percentile != null && (
-                <Metric label="PageRank" value={`Top ${100 - graph.pagerank_percentile}%`} />
+                <Metric label="PageRank" value={`Top ${topPercent(graph.pagerank_percentile)}%`} />
               )}
               {graph.betweenness_percentile != null &&
                 (graph.betweenness_scored === false ? (
@@ -162,7 +162,7 @@ export function SymbolDetailBody({
                   // genuinely peripheral.
                   <Metric label="Betweenness" value="Not scored yet" />
                 ) : (
-                  <Metric label="Betweenness" value={`Top ${100 - graph.betweenness_percentile}%`} />
+                  <Metric label="Betweenness" value={`Top ${topPercent(graph.betweenness_percentile)}%`} />
                 ))}
               <Metric label="Degree" value={`${graph.in_degree} in · ${graph.out_degree} out`} />
               {graph.community_label && (
@@ -367,7 +367,7 @@ export function SymbolDetailBody({
           <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
             Parent file
           </span>
-          <a href={fileTo} className="min-w-0 hover:underline">
+          <a href={fileTo} className="min-w-0">
             <FilePath path={data.identity.file_path} mode="full" accent />
           </a>
           {data.file_context?.health_score != null && (

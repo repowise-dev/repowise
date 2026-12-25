@@ -256,6 +256,8 @@ export interface GraphPath {
   path: string[];
   distance: number;
   explanation: string;
+  /** Positions of the steps (0 is from the first node to the second) that are only a guess. Absent without one. */
+  guessed_hops?: number[];
   visual_context?: unknown;
 }
 
@@ -362,6 +364,8 @@ export interface CallerCalleeEntry {
   confidence: number;
   /** Absent on an index built before origins were stamped. */
   resolution_origin?: ResolutionOriginWire | null;
+  /** Matched by name alone, so the row says so. Absent from an older server. */
+  guess?: boolean;
 }
 
 export interface CallersCallees {

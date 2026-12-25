@@ -149,7 +149,6 @@ def _run(*, repo_path: Path | None) -> SimpleNamespace:
         pagerank={},
         betweenness={},
         community={},
-        sccs=(),
         git_meta_map=None,
         dead_code_by_file={},
         decisions_all=(),
@@ -161,6 +160,7 @@ def _run(*, repo_path: Path | None) -> SimpleNamespace:
         kg_ctx=None,
         on_subphase=None,
         titled_flow_plans=lambda: [],
+        kept_titles=lambda: [],
         _emit=lambda page_id: True,
     )
 

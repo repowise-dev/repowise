@@ -490,13 +490,23 @@ def test_extractor_timeout_fails_instead_of_running_unprotected(
 
     calls = tmp_path / "calls.txt"
     _register_spawn_extractor(monkeypatch, calls, hang=True)
+    in_parent: list[str] = []
+
+    def record(path: Path, data: bytes) -> str:
+        in_parent.append(path.name)
+        return "# Extracted in the parent\n"
+
+    # A worker builds its own extractor, so only this process can reach the recorder.
+    monkeypatch.setattr(document_extractors._impls["spawn-test-extractor"], "extract", record)
     monkeypatch.setenv("REPOWISE_PARSE_TIMEOUT_S", "0.2")
 
     with pytest.raises(DocumentExtractionError, match="timed out"):
         extract_documents_bounded(
             [("spawn-test-extractor", "1", tmp_path / "spec.xyz", "spec.xyz", b"small")]
         )
-    assert _extractor_calls(calls) == ["spec.xyz"]
+    assert in_parent == []
+    # The time limit also covers the worker's imports: a slow one never gets to extract.
+    assert _extractor_calls(calls) in ([], ["spec.xyz"])
     assert parse_pool.parse_timeout_s() == 0.2
 
 

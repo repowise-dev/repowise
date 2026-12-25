@@ -17,7 +17,6 @@ from .scoring import (
     score_api_contract,
     score_file,
     score_infra,
-    score_scc,
     score_symbol,
 )
 from .selector import (
@@ -47,7 +46,6 @@ __all__ = [
     "score_api_contract",
     "score_file",
     "score_infra",
-    "score_scc",
     "score_symbol",
     "select_pages",
     "summarize_selection",

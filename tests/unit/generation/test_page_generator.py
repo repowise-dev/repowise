@@ -41,7 +41,6 @@ EXPECTED_PAGE_TYPES = [
 STRUCTURAL_PAGE_TYPES = [
     "file_page",
     "symbol_spotlight",
-    "scc_page",
     "layer_page",
     "api_contract",
     "infra_page",
@@ -772,7 +771,7 @@ async def test_level_builds_are_timed_inside_generation_llm(monkeypatch):
     totals = await _setup_timings()
 
     builds = {k: v for k, v in totals.items() if k.startswith("generation.llm.")}
-    assert set(builds) == {f"generation.llm.build.level{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8)}
+    assert set(builds) == {f"generation.llm.build.level{n}" for n in (1, 2, 4, 5, 6, 7, 8)}
     assert builds["generation.llm.build.level2"] >= 0.19
     # The builds, the levels they feed and the finalize pass are disjoint parts
     # of generation.llm, so together they fit inside it (each total is rounded
@@ -786,15 +785,15 @@ async def test_level_builds_are_timed_inside_generation_llm(monkeypatch):
 async def test_level_build_span_closes_when_the_build_raises(monkeypatch):
     from repowise.core.generation.page_generator import levels as _levels
 
-    def boom(run):
+    def boom(run, wave):
         raise RuntimeError("build failed")
 
-    monkeypatch.setattr(_levels, "build_level3_coros", boom)
+    monkeypatch.setattr(_levels, "build_level4_coros", boom)
     timings = PhaseTimings()
     with pytest.raises(RuntimeError, match="build failed"):
         await _setup_timings(timings=timings)
 
-    assert "generation.llm.build.level3" in timings.totals
+    assert "generation.llm.build.level4" in timings.totals
 
 
 @pytest.mark.parametrize(

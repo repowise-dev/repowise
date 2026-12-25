@@ -82,6 +82,7 @@ from repowise.core.evidence.statement_join import Clauses, StatementSite
 
 from .go_queries import PREFILTER_RE as _SQL_RE
 from .go_queries import _Flow, _formatted, _sent_text, _site, sql_file_sites
+from .unread_files import UnreadFiles
 
 SUFFIX = ".java"
 #: Build files whose dependencies say which libraries the code runs with.
@@ -281,9 +282,14 @@ class _Guard:
 class _Reader:
     """Literal SQL of the Java files of one repo."""
 
-    def __init__(self, texts: Mapping[str, str]) -> None:
+    def __init__(self, texts: Mapping[str, str], unread: UnreadFiles) -> None:
         self.texts = texts
-        self.files = [_File(p, t) for p, t in sorted(texts.items()) if PREFILTER_RE.search(t)]
+        self.unread = unread
+        self.files: list[_File] = []
+        for path, text in sorted(texts.items()):
+            if path not in unread and PREFILTER_RE.search(text):
+                with unread.reading(path):
+                    self.files.append(_File(path, text))
         self.by_path = {f.path: f for f in self.files}
         #: Superclass names resolved: a new class of one of them may shadow it.
         self.looked_up: set[str] = set()
@@ -295,9 +301,10 @@ class _Reader:
         #: (file path, class node id, name) -> the ``static final`` text it holds.
         self.constants: dict[tuple[str, int, str], _Constant] = {}
         for file in self.files:
-            for node in file.walk():
-                if node.type in ("field_declaration", "constant_declaration"):
-                    self._constant(file, node)
+            with unread.reading(file.path):
+                for node in file.walk():
+                    if node.type in ("field_declaration", "constant_declaration"):
+                        self._constant(file, node)
         self.names = {name for _path, _cls, name in self.constants}
         #: Constant name -> the Java files that spell it.
         self.spelled: dict[str, set[str]] = {}
@@ -377,10 +384,11 @@ class _Reader:
     def sites(self, guard: _Guard) -> list[StatementSite]:
         out: list[StatementSite] = []
         for file in self.files:
-            for node in file.walk():
-                if node.type in _TEXTS and _outermost(file, node):
-                    out.extend(self._sites_at(file, node))
-            out.extend(self._query_sites(file))
+            with self.unread.reading(file.path):
+                for node in file.walk():
+                    if node.type in _TEXTS and _outermost(file, node):
+                        out.extend(self._sites_at(file, node))
+                out.extend(self._query_sites(file))
         out.extend(self._open_constants())
         return [replace(s, via="open") if guard.opens(s) else s for s in out]
 
@@ -390,11 +398,13 @@ class _Reader:
         out = []
         for (path, _cls, name), const in self.constants.items():
             elsewhere = not const.private and len(self.spelled.get(name, ())) > 1
-            mentions = len(re.findall(rf"\b{re.escape(name)}\b", const.file.text(const.file.root)))
-            if elsewhere or not const.reads or len(const.reads) < mentions - 1:
-                site = _site(path, self.text_of(const.file, const.value), _line(const.value))
-                if site is not None:
-                    out.append(replace(site, via="open"))
+            with self.unread.reading(path):
+                text = const.file.text(const.file.root)
+                mentions = len(re.findall(rf"\b{re.escape(name)}\b", text))
+                if elsewhere or not const.reads or len(const.reads) < mentions - 1:
+                    site = _site(path, self.text_of(const.file, const.value), _line(const.value))
+                    if site is not None:
+                        out.append(replace(site, via="open"))
         return out
 
     def _sites_at(self, file: _File, node: Any) -> list[StatementSite]:
@@ -640,7 +650,7 @@ class _Reader:
         if name:
             self.looked_up.add(name.rsplit(".", 1)[-1])
         paths = self.classes.get(name.rsplit(".", 1)[-1], ()) if name else ()
-        if len(paths) != 1:
+        if len(paths) != 1 or next(iter(paths)) in self.unread:
             return None
         found = self._parsed(next(iter(paths)))
         if not _refers_to(file, name or "", found):
@@ -1212,7 +1222,7 @@ def _grows_itself(file: _File, right: Any, name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _guard(texts: Mapping[str, str], read: set[str]) -> _Guard:
+def _guard(texts: Mapping[str, str], read: set[str], unread: UnreadFiles) -> _Guard:
     """The tables a library of the repo may send statements on (module
     docstring). *read* gains the files that decided it."""
     guard = _Guard()
@@ -1228,7 +1238,7 @@ def _guard(texts: Mapping[str, str], read: set[str]) -> _Guard:
         elif path.endswith(SUFFIX):
             _guard_java(path, text, guard, read)
     if guard.jpa and not guard.all_open:
-        _entity_tables(texts, guard)
+        _entity_tables(texts, guard, unread)
     return guard
 
 
@@ -1281,28 +1291,32 @@ def _simple_inserts(text: str, guard: _Guard) -> None:
     guard.inserts.update(_bare(n) for n in named)
 
 
-def _entity_tables(texts: Mapping[str, str], guard: _Guard) -> None:
+def _entity_tables(texts: Mapping[str, str], guard: _Guard, unread: UnreadFiles) -> None:
     """Every table the repo's JPA mapping names (module docstring)."""
     guard.tables |= _HIBERNATE_TABLES
     entities = 0
     for path, text in texts.items():
         if not path.endswith(SUFFIX) or not MAPS_RE.search(text):
             continue
-        file = _File(path, text)
-        for node in file.walk():
-            if node.type not in ("annotation", "marker_annotation"):
-                continue
-            name = _annotation_name(file, node)
-            if name == "Entity":
-                entities += 1
-            names = _mapped_names(file, node, name)
-            if names is None:
-                guard.all_open = True
-                return
-            for base in names:
-                variants = _variants(base)
-                guard.tables |= variants
-                guard.prefixes |= {v + "_" for v in variants}
+        if path in unread:
+            guard.all_open = True  # the tables it maps are not known
+            return
+        with unread.reading(path):
+            file = _File(path, text)
+            for node in file.walk():
+                if node.type not in ("annotation", "marker_annotation"):
+                    continue
+                name = _annotation_name(file, node)
+                if name == "Entity":
+                    entities += 1
+                names = _mapped_names(file, node, name)
+                if names is None:
+                    guard.all_open = True
+                    return
+                for base in names:
+                    variants = _variants(base)
+                    guard.tables |= variants
+                    guard.prefixes |= {v + "_" for v in variants}
     if not entities:
         guard.all_open = True  # JPA with no entity here: they come from elsewhere
 
@@ -1343,12 +1357,12 @@ def _variants(name: str) -> set[str]:
 
 
 def read_java_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str], inputs: dict[str, list[str]] | None, unread: UnreadFiles
 ) -> list[StatementSite]:
     """Every literal SQL site of the Java files of *texts* (``rel path ->
     source``), and each statement of a ``.sql`` file, in a repo with a Java
     build file. Pure; no ``symbol_id`` attached. *inputs*, when given, gains
-    the files read."""
+    the files read. The files of *unread* are left out."""
     roots = _roots(texts)
     java = {p: t for p, t in texts.items() if p.endswith(SUFFIX)}
     if not roots:
@@ -1358,11 +1372,13 @@ def read_java_sites(
             inputs["java"] = ["repo"]  # a first Java file is read on the next refresh
         return []
     read: set[str] = set()
-    guard = _guard(texts, read)
-    reader = _Reader(java)
+    guard = _guard(texts, read, unread)
+    reader = _Reader(java, unread)
     out = reader.sites(guard)
-    sql = [p for p in sorted(texts) if _classpath_sql(p, roots)]
-    out.extend(site for path in sql for site in sql_file_sites(path, texts[path]))
+    sql = [p for p in sorted(texts) if _classpath_sql(p, roots) and p not in unread]
+    for path in sql:
+        with unread.reading(path):
+            out.extend(sql_file_sites(path, texts[path]))
     if inputs is not None:
         manifests = [p for p in texts if posixpath.basename(p) in MANIFESTS]
         _note_inputs(inputs, {*read, *reader.by_path, *sql, *manifests}, reader)
