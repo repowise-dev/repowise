@@ -349,6 +349,8 @@ async def run_pipeline(
         await run_generation_phase(run)
         await trace_execution_flows(run)
     finally:
+        if run.clone_scan is not None:
+            run.clone_scan.stop()
         if checkpointer is not None:
             await checkpointer.aclose()
     return _build_result(run)
