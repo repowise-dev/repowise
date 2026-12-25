@@ -4,16 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from repowise.core.ingestion import FileTraverser
+from repowise.core.ingestion import traverser as traverser_module
 from repowise.core.workspace import repo_contracts
+from repowise.core.workspace.config import ContractConfig
+from repowise.core.workspace.extractors import HttpExtractor, base
 from repowise.core.workspace.repo_contracts import (
+    WalkedTree,
     repo_contracts_path,
     run_repo_contract_extraction,
 )
@@ -387,7 +395,9 @@ def test_a_renamed_package_moves_the_gateways_target(mono: Path) -> None:
     gateway, api = mono / "gateway", mono / "services" / "api"
     gateway.mkdir()
     (gateway / "package.json").write_text('{"name": "gateway"}\n')
-    (gateway / "appsettings.json").write_text(json.dumps(_YARP).replace("http://web", "http://catalog"))
+    (gateway / "appsettings.json").write_text(
+        json.dumps(_YARP).replace("http://web", "http://catalog")
+    )
     (api / "go.mod").write_text("module example.com/api\n")
     (api / "main.go").write_text("package main\n")
     (api / "pyproject.toml").write_text('[project]\nname = "catalog"\n')
@@ -457,3 +467,428 @@ def test_a_renamed_crate_moves_its_routes_like_a_first_run(mono: Path) -> None:
     repo_contracts_path(mono).unlink()
     _run(mono)
     assert _store(mono)["contracts"] == updated
+
+
+def _walked(repo: Path) -> WalkedTree:
+    """What an update that starts a while after the last write walks."""
+    then = time.time() - 60
+    for path in repo.rglob("*"):
+        if path.is_file() and ".git" not in path.parts:
+            os.utime(path, (then, then))
+    traverser = FileTraverser(repo)
+    files = {info.path: Path(info.abs_path).read_bytes() for info in traverser.traverse()}
+    return WalkedTree(files, traverser.stats.listed)
+
+
+def _run_walked(
+    repo: Path, walked: WalkedTree, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict, bool]:
+    """The rows a run handed *walked* stores, and whether it walked for itself after all."""
+    walks: list[Path] = []
+    real = base.iter_source_files
+
+    def spy(root: Path, *args, **kwargs):
+        walks.append(root)
+        return real(root, *args, **kwargs)
+
+    repo_contracts_path(repo).unlink(missing_ok=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(base, "iter_source_files", spy)
+        asyncio.run(run_repo_contract_extraction(repo, walked))
+    return _rows(repo), bool(walks)
+
+
+def _rows(repo: Path) -> dict:
+    store = _store(repo)
+    store.pop("generated_at")
+    for stamp in store["repo_provenance"].values():
+        stamp.pop("extracted_at")
+    return store
+
+
+def _first_run(repo: Path) -> dict:
+    repo_contracts_path(repo).unlink(missing_ok=True)
+    _run(repo)
+    return _rows(repo)
+
+
+def test_the_files_an_update_walked_give_the_rows_of_a_walk(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = mono / "services" / "api" / "app.py"
+    app.write_text(_ROUTE.replace("/users/", "/people/"))
+    (mono / "web" / "src" / "more.ts").write_text(_CALL.replace("/users/", "/people/"))
+    (mono / "big.py").write_text(_ROUTE + "# pad\n" * 1_500_000)  # over the walk's limit
+    _commit(mono)
+    walked = _walked(mono)
+    assert "big.py" not in walked.files
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert not own_walk
+    assert rows == _first_run(mono)
+    assert any("people" in c["contract_id"] for c in rows["contracts"])
+
+
+def test_table_contracts_are_read_with_a_walk(mono: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # They take larger SQL dumps than an index does. A single repo does not read them today.
+    monkeypatch.setattr(repo_contracts, "repo_contract_config", ContractConfig)
+    table = "CREATE TABLE people (id INT);\n"
+    (mono / "dump.sql").write_text(table + "INSERT INTO people VALUES (1);\n" * 30_000)
+    _commit(mono)
+
+    rows, own_walk = _run_walked(mono, _walked(mono), monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert any(c["file_path"] == "dump.sql" for c in rows["contracts"])
+
+
+def test_a_walked_file_without_bytes_is_read_from_disk(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walked = _walked(mono)
+    walked = replace(walked, files={**walked.files, "services/api/app.py": None})
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert not own_walk
+    assert rows == _first_run(mono)
+    assert any(c["file_path"] == "services/api/app.py" for c in rows["contracts"])
+
+
+def test_held_files_give_the_rows_of_a_walk_when_an_extractor_raises(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second pass, file by file, reads the held files too."""
+    bad = "services/api/bad.py"
+    (mono / bad).write_text(_ROUTE.replace("/users/", "/people/"))
+    _commit(mono)
+    walked = _walked(mono)
+    walked = replace(walked, files={**walked.files, "services/api/app.py": None})
+    passes: list[int] = []
+    real = HttpExtractor.extract
+
+    def extract(self, root, alias, exclude, files, **kwargs):
+        passes.append(len(files))
+        if any(path == bad for path, _suffix, _text in files):
+            raise ValueError(bad)
+        return real(self, root, alias, exclude, files, **kwargs)
+
+    monkeypatch.setattr(HttpExtractor, "extract", extract)
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+    held_passes = passes.copy()
+    passes.clear()
+
+    assert not own_walk
+    assert rows == _first_run(mono)
+    assert held_passes == passes
+    assert 1 in passes
+    assert {c["file_path"] for c in rows["contracts"]} == {
+        "services/api/app.py",
+        "web/src/api.ts",
+    }
+    assert rows["contract_links"]
+
+
+@pytest.mark.parametrize(
+    "change", ["edited", "edited_same_size", "reverted", "added", "deleted", "renamed", "committed"]
+)
+def test_a_tree_that_moved_after_the_walk_is_walked_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    app = mono / "services" / "api" / "app.py"
+    if change == "reverted":
+        app.write_text(_ROUTE.replace("/users/", "/dirty/"))
+    walked = _walked(mono)
+    if change == "edited":
+        app.write_text(_ROUTE.replace("/users/", "/members/"))
+    elif change == "edited_same_size":
+        app.write_text(_ROUTE.replace("/users/", "/actor/"))
+    elif change == "reverted":
+        app.write_text(_ROUTE)
+    elif change == "added":
+        app = app.with_name("late.py")
+        app.write_text(_ROUTE.replace("/users/", "/late/"))
+    elif change == "deleted":
+        app.unlink()
+    elif change == "renamed":
+        app = app.rename(app.with_name("moved.py"))
+    else:
+        app.write_text(_ROUTE.replace("/users/", "/members/"))
+        _commit(mono, "during the update")
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    # Stamped as the tree it was read from, so the next run has nothing to redo.
+    assert not _run(mono).extracted
+
+
+@pytest.mark.parametrize("change", ["written", "emptied", "removed", "removed_untracked"])
+def test_an_ignore_file_that_moved_after_the_walk_is_walked_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    ignore = mono / ".repowiseIgnore"
+    if change != "written":
+        ignore.write_text("services/\n")
+    if change in ("emptied", "removed"):
+        _commit(mono, "ignore the services")
+    walked = _walked(mono)
+    assert ("services/api/app.py" in walked.files) == (change == "written")
+    if change.startswith("removed"):
+        ignore.unlink()
+    else:
+        ignore.write_text("services/\n" if change == "written" else "")
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    listed = any(c["file_path"] == "services/api/app.py" for c in rows["contracts"])
+    assert listed == (change != "written")
+
+
+def test_a_deleted_file_restored_after_the_walk_is_walked_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = mono / "services" / "api" / "app.py"
+    app.unlink()
+    walked = _walked(mono)
+    _git(mono, "checkout", "--", "services/api/app.py")
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert any(c["file_path"] == "services/api/app.py" for c in rows["contracts"])
+
+
+def test_an_older_folder_moved_in_after_the_walk_is_walked_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    late = tmp_path / "late"
+    late.mkdir()
+    (late / "app.py").write_text(_ROUTE.replace("/users/", "/late/"))
+    walked = _walked(mono)
+    late.rename(mono / "services" / "late")  # the file inside keeps its times
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert any("late" in c["contract_id"] for c in rows["contracts"])
+
+
+@pytest.mark.parametrize("when", ["edited", "untracked", "no git"])
+def test_uncommitted_work_needs_no_second_walk(
+    mono: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    app = mono / "services" / "api" / "app.py"
+    app = app.with_name("extra.py") if when == "untracked" else app
+    app.write_text(_ROUTE.replace("/users/", "/people/"))
+    if when == "no git":
+        (mono / ".git").rename(mono.parent / "git-away")
+
+    rows, own_walk = _run_walked(mono, _walked(mono), monkeypatch)
+
+    assert not own_walk
+    assert rows == _first_run(mono)
+    assert any("people" in c["contract_id"] for c in rows["contracts"])
+
+
+@pytest.mark.parametrize("then", ["kept", "deleted"])
+def test_a_file_written_right_before_the_walk_is_not_taken_from_it(
+    mono: Path, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """A second write in the same time step of the file system leaves the same time."""
+    late = mono / "services" / "api" / "late.py"
+    _walked(mono)
+    late.write_text(_ROUTE.replace("/users/", "/late/"))
+    traverser = FileTraverser(mono)
+    files = {info.path: Path(info.abs_path).read_bytes() for info in traverser.traverse()}
+    assert traverser.stats.listed is None
+    if then == "deleted":
+        late.unlink()
+
+    walked = WalkedTree(files, traverser.stats.listed)
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert any("late" in c["contract_id"] for c in rows["contracts"]) == (then == "kept")
+
+
+def test_a_file_that_could_not_be_read_during_the_walk_is_read_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = mono / "services" / "api" / "made.py"
+    made.write_text("# Code generated by x. DO NOT EDIT.\n" + _ROUTE)
+    _walked(mono)
+
+    def locked(path, *args, **kwargs):
+        if Path(path) == made:
+            raise PermissionError(path)
+        return open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(traverser_module, "open", locked, raising=False)
+        traverser = FileTraverser(mono)
+        paths = [info.path for info in traverser.traverse()]
+    assert "services/api/made.py" in paths  # its banner was not seen
+    files = {path: (mono / path).read_bytes() for path in paths}
+
+    walked = WalkedTree(files, traverser.stats.listed)
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+
+
+def test_a_file_that_told_nothing_during_the_walk_and_the_check_is_read_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = mono / "services" / "api" / "app.py"
+    _walked(mono)
+    real_stat, real_listing = Path.stat, FileTraverser.listing
+
+    def locked(path: Path, **kwargs):
+        if path == app:
+            raise PermissionError(path)
+        return real_stat(path, **kwargs)
+
+    def listing_while_locked(self: FileTraverser) -> int | None:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "stat", locked)
+            return real_listing(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", locked)
+        traverser = FileTraverser(mono)
+        files = {i.path: Path(i.abs_path).read_bytes() for i in traverser.traverse()}
+    assert files
+    assert "services/api/app.py" not in files
+    monkeypatch.setattr(FileTraverser, "listing", listing_while_locked)
+
+    rows, own_walk = _run_walked(mono, WalkedTree(files, traverser.stats.listed), monkeypatch)
+
+    assert own_walk
+    assert any(c["file_path"] == "services/api/app.py" for c in rows["contracts"])
+
+
+def test_an_ignore_file_that_came_and_went_during_the_walk_is_noticed(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _walked(mono)
+    ignore = mono / ".repowiseIgnore"
+    ignore.write_text("services/\n")
+    traverser = FileTraverser(mono)
+    ignore.unlink()
+    files = {info.path: Path(info.abs_path).read_bytes() for info in traverser.traverse()}
+    assert files
+    assert not any(path.startswith("services/") for path in files)
+
+    walked = WalkedTree(files, traverser.stats.listed)
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert any(c["file_path"] == "services/api/app.py" for c in rows["contracts"])
+
+
+@pytest.mark.parametrize("change", ["added", "deleted"])
+def test_an_output_folder_that_changes_its_nature_is_walked_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A hand-written script right inside ``dist/`` makes the walk enter it."""
+    script = mono / "dist" / "run.sh"
+    (mono / "dist" / "src").mkdir(parents=True)
+    (mono / "dist" / "src" / "late.py").write_text(_ROUTE.replace("/users/", "/late/"))
+    if change == "deleted":
+        script.write_text("#!/bin/sh\necho hi\n")
+    _git(mono, "add", "-Af")
+    _git(mono, "commit", "-qm", "dist")
+    walked = _walked(mono)
+    if change == "added":
+        script.write_text("#!/bin/sh\necho hi\n")
+    else:
+        script.unlink()
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert any("late" in c["contract_id"] for c in rows["contracts"]) == (change == "added")
+
+
+def test_a_folder_that_became_a_repository_of_its_own_is_walked_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walked = _walked(mono)
+    _git(mono / "services" / "api", "init", "-q")
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert not any(c["file_path"] == "services/api/app.py" for c in rows["contracts"])
+
+
+@pytest.mark.parametrize("seen", ["another text", "no file"])
+def test_a_file_put_back_as_it_was_is_not_taken_from_the_walk(
+    mono: Path, monkeypatch: pytest.MonkeyPatch, seen: str
+) -> None:
+    """The tree is the same before the walk and after it: only the write time tells."""
+    app = mono / "services" / "api" / "app.py"
+    walked = _walked(mono)
+    files = {path: raw for path, raw in walked.files.items() if path != "services/api/app.py"}
+    if seen == "another text":
+        files["services/api/app.py"] = _ROUTE.replace("/users/", "/other/").encode()
+    app.write_bytes(app.read_bytes())
+
+    rows, own_walk = _run_walked(mono, replace(walked, files=files), monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+
+
+def test_an_ignored_file_that_is_no_longer_tracked_is_walked_again(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git tracks it, so the ignore rule does not hold until it is taken off the index."""
+    (mono / ".gitignore").write_text("app.py\n")
+    _commit(mono)
+    walked = _walked(mono)
+    assert "services/api/app.py" in walked.files
+    _git(mono, "rm", "--cached", "-q", "services/api/app.py")
+
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+
+    assert own_walk
+    assert rows == _first_run(mono)
+    assert not any(c["file_path"] == "services/api/app.py" for c in rows["contracts"])
+
+
+def test_an_edit_to_repowise_ignore_re_extracts(mono: Path) -> None:
+    _run(mono)
+    (mono / ".repowiseIgnore").write_text("services/\n")
+    assert _run(mono).extracted
+    assert not _run(mono).extracted
+
+
+def test_the_agent_config_repowise_writes_after_the_walk_is_not_a_change(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walked = _walked(mono)
+    config = mono / ".mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"repowise": {"command": "repowise"}}}))
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+    assert not own_walk
+    assert rows == _first_run(mono)
+
+    # With an entry of the user's, it is one of the repository's files.
+    config.write_text(json.dumps({"mcpServers": {"repowise": {}, "mine": {}}}))
+    rows, own_walk = _run_walked(mono, walked, monkeypatch)
+    assert own_walk
+    assert rows == _first_run(mono)
