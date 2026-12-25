@@ -240,10 +240,13 @@ def _labelled_commits(root: Path, base: str, head: str) -> list[dict[str, Any]] 
 
 
 async def _reaching_tests(session: Any, repo_id: str, root: Path, change: Any) -> dict[str, Any]:
-    from repowise.core.analysis.test_collection import collect
+    from repowise.core.analysis.test_collection import collect, read_checkout
 
     label = "Reaching tests"
-    out = await collect(session, repo_id, root, change)
+    # Git and file reads: off the event loop.
+    checkout = await asyncio.to_thread(read_checkout, root, change.head)
+    known, _unreadable = await asyncio.to_thread(lambda: checkout.tests)
+    out = await collect(session, repo_id, root, change, known_tests=known)
     if out.get("index_problem") or out.get("graph_error"):
         return _unknown("reaching_tests", label, str(out.get("index_problem") or out["graph_error"]))
     # A file nothing knows a test for is a known absence only when a current,

@@ -11,6 +11,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from repowise.cli.helpers import (
     consume_update_pending,
     read_update_pending,
@@ -103,6 +105,81 @@ def test_core_clear_stale_update_pending_matches_cli(tmp_path: Path) -> None:
     write_update_pending(repo, c2)  # ahead of head -> kept
     clear_stale_update_pending(repo, c0)
     assert read_update_pending(repo) == c2
+
+
+def test_a_marker_replaced_while_it_is_checked_is_kept(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli._helpers import markers
+
+    repo, c0, c1, c2 = _repo_with_three_commits(tmp_path)
+    write_update_pending(repo, c0)
+
+    def check(*_args) -> bool:
+        write_update_pending(repo, c2)
+        return False
+
+    monkeypatch.setattr(markers, "_pending_commit_still_ahead", check)
+    consume_update_pending(repo, c1)
+    assert read_update_pending(repo) == c2
+
+
+def test_core_keeps_a_marker_replaced_while_it_is_checked(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.workspace.update import clear_stale_update_pending, state
+
+    repo, c0, c1, c2 = _repo_with_three_commits(tmp_path)
+    write_update_pending(repo, c0)
+    run_git = state.run_git
+
+    def check(args, *rest, **kwargs):
+        if args[0] == "merge-base":
+            write_update_pending(repo, c2)
+        return run_git(args, *rest, **kwargs)
+
+    monkeypatch.setattr(state, "run_git", check)
+    clear_stale_update_pending(repo, c1)
+    assert read_update_pending(repo) == c2
+
+
+def _consumers() -> list:
+    from repowise.core.workspace.update import clear_stale_update_pending
+
+    return [consume_update_pending, clear_stale_update_pending]
+
+
+@pytest.mark.parametrize("consume", _consumers())
+def test_an_amended_commit_is_still_waiting(tmp_path: Path, consume) -> None:
+    repo, _c0, _c1, c2 = _repo_with_three_commits(tmp_path)
+    _git(repo, "commit", "--amend", "-m", "c2 again")
+    amended = _git(repo, "rev-parse", "HEAD")
+    write_update_pending(repo, amended)
+
+    consume(repo, c2)  # c2 is no ancestor of the commit that replaced it
+    assert read_update_pending(repo) == amended
+    consume(repo, amended)
+    assert read_update_pending(repo) is None
+
+
+@pytest.mark.parametrize("consume", _consumers())
+def test_a_pending_commit_that_is_not_checked_out_goes_by_its_ancestry(
+    tmp_path: Path, consume
+) -> None:
+    repo, c0, c1, c2 = _repo_with_three_commits(tmp_path)
+    main = _git(repo, "branch", "--show-current")
+    _git(repo, "checkout", "-q", "-b", "side", c1)
+    _git(repo, "commit", "--allow-empty", "-m", "side")
+    side = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", main)
+
+    write_update_pending(repo, side)  # another branch, left again
+    consume(repo, c2)
+    assert read_update_pending(repo) is None
+
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    merge = _git(repo, "rev-parse", "HEAD")
+    write_update_pending(repo, side)  # ahead of what is indexed, HEAD is the merge
+    consume(repo, c0)
+    assert read_update_pending(repo) == side
+    consume(repo, merge)
+    assert read_update_pending(repo) is None
 
 
 def test_real_update_clears_stale_marker(tmp_path: Path) -> None:

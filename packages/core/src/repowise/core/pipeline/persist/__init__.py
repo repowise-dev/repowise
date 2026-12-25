@@ -99,7 +99,6 @@ from .sweeps import (
     _sweep_stale_generated_pages,
     _symbol_names_by_file,
     clear_template_model_names,
-    sweep_absent_cycle_pages,
     sweep_absent_symbol_spotlights,
     sweep_deselected_file_keyed_pages,
     sweep_deselected_flow_pages,
@@ -115,6 +114,7 @@ from .tombstones import (
     TOMBSTONE_RETENTION,
     _log,
     mark_page_ids_stale,
+    mark_pages_pending,
     mark_stale_pages,
     mark_tombstone_pages,
     reconcile_full_index_scope,
@@ -168,6 +168,42 @@ async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
         )
     except Exception as exc:  # a derived table never fails an index
         logger.warning("route_table_not_written", error=repr(exc))
+
+
+async def persist_entries(
+    session: Any, repo_id: str, graph_builder: Any, parsed_files: Any
+) -> None:
+    """Store where the code is started from (:mod:`repowise.core.entries`).
+
+    After the routes: the list joins the stored ones, not those held, which the
+    store may have refused. When they could not be read, the last list stays.
+    Best-effort, like the route table.
+    """
+    from repowise.core.entries.collect import entries_of_build
+    from repowise.core.entries.source import file_paths
+    from repowise.core.entries.store import save_entries
+    from repowise.core.persistence.crud.http_routes import (
+        list_http_routes,
+        stored_routes_fingerprint,
+    )
+
+    try:
+        if graph_builder is None:
+            return
+        parsed = parsed_files or getattr(graph_builder, "_parsed_files", None)
+        if not parsed and file_paths(graph_builder.graph()):
+            return  # a graph with no parse in hand does not know every program
+        if await stored_routes_fingerprint(session, repo_id) is None:
+            return
+        routes = await list_http_routes(session, repo_id)
+        held = getattr(graph_builder, "held_routes", None)
+        if held is not None and set(held.routes) == set(routes):
+            routes = held.routes  # the list is already collected over these
+        listed = entries_of_build(graph_builder, parsed_files or (), routes)
+        async with session.begin_nested():
+            await save_entries(session, repo_id, listed)
+    except Exception as exc:  # a derived list never fails an index
+        logger.warning("entry_list_not_written", error=repr(exc))
 
 
 async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> None:
@@ -249,6 +285,7 @@ async def persist_pipeline_result(
     *,
     replace_full_git_history: bool = False,
     scan_commit_health: bool = True,
+    progress: Any | None = None,
 ) -> list[str]:
     """Persist all outputs from a :class:`PipelineResult` into the database.
 
@@ -271,6 +308,8 @@ async def persist_pipeline_result(
         A caller whose store outlives the run passes ``False`` and calls
         ``commit_health.refresh_commit_health_after_update(..., background=True)``
         after commit, so the scan neither holds the write lock nor the caller.
+    progress:
+        Told of the files the security scan failed on.
 
     Returns
     -------
@@ -311,7 +350,7 @@ async def persist_pipeline_result(
         current_health_paths=current_health_file_paths,
     )
 
-    symbol_count = await persist_ingestion(result, session, repo_id)
+    symbol_count = await persist_ingestion(result, session, repo_id, progress=progress)
     await _record_unindexed_submodules(result, session, repo_id)
     # Before the git rows: their fix flags and the change categories read them.
     await _store_fetched_issue_links(result, session, repo_id)
@@ -334,6 +373,7 @@ async def persist_pipeline_result(
         await persist_git(result, session, repo_id)
     await persist_analysis(result, session, repo_id)
     await persist_routes(result, session, repo_id)
+    await persist_entries(session, repo_id, result.graph_builder, result.parsed_files)
     await persist_statement_sites(result, session, repo_id)
     await persist_generation(result, session, repo_id)
 
@@ -343,7 +383,7 @@ async def persist_pipeline_result(
     if scan_commit_health:
         await _refresh_commit_health(result, session, repo_id)
 
-    # Sweep structurally-keyed generated pages (module/layer/scc) that this
+    # Sweep structurally-keyed generated pages (module/layer/flow) that this
     # run did not reproduce — their ids drift between runs, so without the
     # sweep every re-index strands the previous set as duplicates. Full runs
     # only, same rule as _prune_stale_file_rows.

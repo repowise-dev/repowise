@@ -17,6 +17,8 @@ from xml.etree import ElementTree as ET
 
 import structlog
 
+from repowise.core.config_text import load_xml
+
 from ..resolvers.dotnet.msbuild import (
     BUILD_PROPS,
     CENTRAL_PACKAGES,
@@ -80,7 +82,7 @@ def _parse(manifest_path: Path, repo_root: Path, cache: SharedProps) -> list[Ext
 
 def _packages_config(manifest_path: Path, declared_in: str) -> list[ExternalSystemRecord]:
     try:
-        root = ET.parse(manifest_path).getroot()
+        root = load_xml(manifest_path.read_bytes(), manifest_path)
     except (OSError, ET.ParseError):
         return []
     records: list[ExternalSystemRecord] = []

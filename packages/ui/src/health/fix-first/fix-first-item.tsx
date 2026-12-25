@@ -303,7 +303,7 @@ export function FixVerify({ item }: { item: Pick<FixItem, "verify"> }) {
         <p className="mt-1.5 text-xs text-[var(--color-text-secondary)]">
           {/* The fallback covers items stored before Verify named its prerequisite. */}
           {prerequisite ??
-            "No guarding tests found. Write one that pins the current behaviour before changing it."}
+            "No guarding tests found. Check whether a test runs this code; if none does, write one that pins the current behaviour before changing it."}
         </p>
       ) : (
         <>

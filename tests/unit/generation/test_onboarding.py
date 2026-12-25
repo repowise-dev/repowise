@@ -149,7 +149,6 @@ def _signals(
         pagerank=pr,
         betweenness={p: 0.0 for p in paths},
         community=com,
-        sccs=(),
         git_meta_map=git_meta,
         dead_code_by_file={},
         decisions_all=decisions,
@@ -793,9 +792,10 @@ def test_how_it_works_without_a_model_names_each_walkthrough() -> None:
     assert "looks like" not in page  # nothing recognised is nothing to say
 
 
-def test_how_it_works_leaves_the_ways_an_operation_ends_early_out_of_its_calls() -> None:
+@pytest.mark.parametrize("context", ["early_exit", "handler", "cleanup"])
+def test_how_it_works_leaves_calls_beside_the_main_path_out(context: str) -> None:
     plan = _plan(_INIT)
-    exits = tuple(replace(s, context="early_exit") if s.name == "parse" else s for s in plan.steps)
+    exits = tuple(replace(s, context=context) if s.name == "parse" else s for s in plan.steps)
     ctx = _how_it_works(_signals(files=[_file("cli/main.py")], plans=(replace(plan, steps=exits),)))
     assert ctx.walkthroughs[0].calls == ["analyze", "save"]
 
@@ -924,6 +924,69 @@ async def test_onboarding_prompt_includes_configured_source_evidence() -> None:
     assert provenance["estimated_tokens"] <= 8000
     assert provenance["included"] == [{"path": "docs/ARCHITECTURE.md", "truncated": False}]
     assert provenance["skipped"] == []
+
+
+async def test_a_model_written_how_it_works_ends_with_what_starts_the_code_once() -> None:
+    from repowise.core.entries.model import CLI, Entry, EntryList
+    from repowise.core.generation.onboarding.starts import (
+        start_groups,
+        starts_section,
+        with_starts,
+    )
+
+    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
+    assert spec is not None
+    path = "src/cli/__main__.py"
+
+    def signals(name: str) -> OnboardingSignals:
+        listed = EntryList((Entry(f"{path}::x", CLI, name, file=path),), {CLI: 1})
+        base = _signals(files=[_file(path, is_entry_point=True)], entry_points=[path])
+        return replace(base, starts=tuple(start_groups(listed)))
+
+    config = GenerationConfig()
+    provider = MockProvider()
+    generator = PageGenerator(provider, ContextAssembler(config), config)
+    page = await generator.generate_onboarding_page(spec, signals("app old"), next_title="Tests")
+    assert page is not None and provider.calls
+    assert page.content.count("## What starts this code") == 1
+    assert page.content.index("`app old`") < page.content.index("Next: **Tests**")
+
+    # The stored text is used again when nothing the model was told changed.
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, page.content)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals("app new"), next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert again.content == page.content.replace("app old", "app new")
+
+    # The list of pages to read next is still the last thing the model wrote.
+    read_next = "## Where next\n\n" + "".join(f"- **{t}**: read it.\n" for t in ("A", "Gone", "B"))
+    stored = with_starts(read_next, starts_section(signals("app old").starts, "r"))
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, stored)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    now = replace(signals("app new"), page_titles=("A", "B"))
+    again = await generator.generate_onboarding_page(spec, now, next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert "**A**" in again.content and "**Gone**" not in again.content
+    assert again.content.count("## What starts this code") == 1
+
+
+async def test_another_page_keeps_a_section_of_the_same_name() -> None:
+    spec = onboarding.get_spec(SLOT_GETTING_STARTED)
+    assert spec is not None
+    provider = MockProvider()
+    config = GenerationConfig()
+    pytest_dep = {"name": "pytest", "ecosystem": "pypi", "is_dev_dep": True}
+    signals = _signals(files=[_file("src/a.py")], external_systems=(pytest_dep,))
+    first = await PageGenerator(
+        provider, ContextAssembler(config), config
+    ).generate_onboarding_page(spec, signals)
+    assert first is not None
+    text = "## Setup\n\nInstall it.\n\n## What starts this code\n\nRun the server.\n"
+    prior = {first.page_id: PriorPage(first.source_hash, first.model_name, text)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals)
+    assert again is not None and len(provider.calls) == 1
+    assert "Run the server." in again.content
 
 
 async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence() -> None:

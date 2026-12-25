@@ -84,6 +84,7 @@ class _Harness:
             repo_name="r",
             index_persisted_incrementally=index_done,
             generated_pages=[SimpleNamespace(metadata={}, page_id="file_page:src/a.py")],
+            graph_builder=None,
             parsed_files=[],
             health_report=None,
             vector_store=self.store,

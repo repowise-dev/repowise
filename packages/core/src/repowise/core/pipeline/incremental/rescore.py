@@ -161,7 +161,14 @@ async def rescore_health_from_store(
                 f"[yellow]{len(report.findings)} findings[/yellow]"
             )
             await _save_rescore(
-                session, repo, repo_path, graph_builder, report, coverage, stage_timings
+                session,
+                repo,
+                repo_path,
+                graph_builder,
+                parsed_files,
+                report,
+                coverage,
+                stage_timings,
             )
             # The analysis stamped each symbol's complexity; store it as init does.
             from repowise.core.pipeline.persist import persist_symbol_analysis
@@ -288,6 +295,7 @@ async def _save_rescore(
     repo: Any,
     repo_path: Any,
     graph_builder: Any,
+    parsed_files: list,
     report: Any,
     coverage: RescoreCoverage,
     stage_timings: Any,
@@ -296,6 +304,7 @@ async def _save_rescore(
     from repowise.core.code_origin import origins_of
     from repowise.core.persistence.crud import replace_git_function_blame_for_files
     from repowise.core.pipeline.persist import (
+        persist_entries,
         persist_graph_nodes,
         save_full_health_report,
     )
@@ -329,11 +338,10 @@ async def _save_rescore(
     moved = {path: origin for path, origin in origins.items() if judged[path] != origin}
     if moved:
         await _reread_by_origin(session, repo.id, repo_path, graph_builder, moved)
+        await persist_entries(session, repo.id, graph_builder, parsed_files)
     # Rows for the files blamed above, so the next re-score reads them.
     if report.function_blame_rows:
-        await replace_git_function_blame_for_files(
-            session, repo.id, report.function_blame_rows
-        )
+        await replace_git_function_blame_for_files(session, repo.id, report.function_blame_rows)
     if coverage.authoritative:
         await _save_reingested_coverage(session, repo, repo_path, coverage)
 

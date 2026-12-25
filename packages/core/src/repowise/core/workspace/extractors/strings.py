@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from itertools import pairwise
@@ -236,9 +236,10 @@ _TEMPLATE_INTERP_RE = re.compile(r"\$\{([^{}]+)\}")
 # Dropped from an interpolated expression (``settings.base.rstrip('/')``) so a
 # base-token reader sees the attribute, not ``rstrip``.
 _TRAILING_CALL_RE = re.compile(r"\.\s*\w+\s*\([^()]*\)\s*$")
-# A dotted name converted to text by a no-argument method: `id.toString()`, `name.strip()`.
+# A dotted name converted to text: `id.toString()`, `name.strip()`, `encodeURIComponent(id)`.
 _CONVERSION_RE = re.compile(
     NAME_RE.pattern + r"\.\s*(?:toString|trim|toLowerCase|toUpperCase|strip|lower|upper)\s*\(\s*\)"
+    r"|encodeURIComponent\s*\(\s*" + NAME_RE.pattern + r"\s*\)"
 )
 
 
@@ -745,6 +746,13 @@ class _Constants(dict[str, str]):
     settings = 0
 
 
+def visible_constants(constants: dict[str, str], hidden: Collection[str]) -> dict[str, str]:
+    """*constants* without the names of *hidden* and their members."""
+    out = _Constants((k, v) for k, v in constants.items() if k.partition(".")[0] not in hidden)
+    out.settings = sum(_setting_entry(text, JS_SYNTAX) for text in out.values())
+    return out
+
+
 def _setting_entry(rhs: str, syntax: StringSyntax, ends: bool = True) -> bool:
     # A setting, or a condition on a name, resolves only where its key is settled.
     return ends and syntax is JS_SYNTAX and bool(setting_text(rhs) or fallback(rhs, syntax, {}))
@@ -1165,6 +1173,8 @@ def js_local_value(content: str, name: str, pos: int) -> str | None:
     if not statement.endswith(";") and not _ends_statement(content, decl.end(), ends[0]):
         return None  # the expression goes on past the line
     rhs = split_top_level(statement, ",")[0].strip().rstrip(";").strip()
+    if len(split_top_level(rhs, ";")) > 1:
+        return None  # another statement on the same line, which may change it
     if _block_end(content, ends[0], pos) < pos:
         return None  # the declaring block closed before the use
     if _js_rebinding_re(name).search(content, ends[0], pos):
@@ -1795,4 +1805,5 @@ __all__ = [
     "syntax_for_suffix",
     "unescape_backslashes",
     "url_on_base",
+    "visible_constants",
 ]

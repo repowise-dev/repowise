@@ -45,7 +45,6 @@ const OVERVIEW_HIDE = [
   ...CONTRIBUTOR_HIDE,
   "public api",
   "source",
-  "symbols defined in the cycle",
   "dependencies (modules this imports)",
   "dependents (modules that import this)",
 ];

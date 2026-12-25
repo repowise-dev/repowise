@@ -14,13 +14,13 @@ sibling repo by package *name*, not only by a relative path.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json, load_xml
 from repowise.core.ingestion.composer import (
     COMPOSER_JSON,
     ComposerManifest,
@@ -125,7 +125,7 @@ class _ManifestIndex:
 
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return load_json(path.read_text(encoding="utf-8"), path)
     except (OSError, ValueError):
         return None
 
@@ -207,7 +207,7 @@ def _walk_project_manifests(
                 if any(part.lower() in _CSPROJ_SKIP_DIRS_LOWER for part in relative_dirs):
                     continue
                 try:
-                    index.trees[path] = ET.parse(path)
+                    index.trees[path] = ET.ElementTree(load_xml(path.read_bytes(), path))
                 except (ET.ParseError, OSError):
                     continue
                 csprojects.append(path)
@@ -482,7 +482,8 @@ def _scan_cargo(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
         return
     data = _load_toml(cargo_path)
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-        for spec in data.get(section, {}).values():
+        table = data.get(section)
+        for spec in table.values() if isinstance(table, dict) else ():
             if isinstance(spec, dict) and "path" in spec:
                 yield _path_dep(index, alias, repo_path, spec["path"], "Cargo.toml", "cargo_path")
 
@@ -493,8 +494,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     if not go_mod.is_file():
         return
     try:
-        content = go_mod.read_text(encoding="utf-8")
-    except Exception:
+        content = go_mod.read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return
     in_replace_block = False
     for line in content.splitlines():
@@ -507,8 +508,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
             continue
         if stripped.startswith("replace ") or in_replace_block:
             parts = stripped.replace("replace ", "").split("=>")
-            if len(parts) == 2:
-                target_path = parts[1].strip().split()[0]  # first token after =>
+            if len(parts) == 2 and parts[1].strip():
+                target_path = parts[1].split()[0]  # first token after =>
                 if target_path.startswith("..") or target_path.startswith("./"):
                     yield _path_dep(index, alias, repo_path, target_path, "go.mod", "go_replace")
 

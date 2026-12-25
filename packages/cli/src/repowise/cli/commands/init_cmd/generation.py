@@ -145,7 +145,6 @@ _PAGE_TYPE_LABELS: tuple[tuple[str, str, str], ...] = (
     ("file_page", "File pages", "file"),
     ("api_contract", "API contract pages", "API"),
     ("symbol_spotlight", "Symbol spotlights", "symbol"),
-    ("scc_page", "Dependency cycle pages", "cycle"),
     ("infra_page", "Infrastructure pages", "infra"),
 )
 

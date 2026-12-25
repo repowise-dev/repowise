@@ -22,7 +22,7 @@ async def test_full_generation_tombstones_unselected_pages(tmp_path: Path) -> No
             ("file_page:kept.py", "file_page", "kept.py", "fresh"),
             ("file_page:old.py", "file_page", "old.py", "stale"),
             ("module_page:old", "module_page", "old", "stale"),
-            ("scc_page:old", "scc_page", "old", "stale"),
+            ("flow_page:old", "flow_page", "old", "stale"),
         ):
             await upsert_page(
                 session,
@@ -48,7 +48,7 @@ async def test_full_generation_tombstones_unselected_pages(tmp_path: Path) -> No
     assert set(retired) == {
         "file_page:old.py",
         "module_page:old",
-        "scc_page:old",
+        "flow_page:old",
     }
     async with get_session(session_factory) as session:
         rows = (
@@ -60,6 +60,6 @@ async def test_full_generation_tombstones_unselected_pages(tmp_path: Path) -> No
         "file_page:kept.py": "fresh",
         "file_page:old.py": "tombstone",
         "module_page:old": "tombstone",
-        "scc_page:old": "tombstone",
+        "flow_page:old": "tombstone",
     }
     await engine.dispose()

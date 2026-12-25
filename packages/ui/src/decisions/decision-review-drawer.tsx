@@ -93,7 +93,7 @@ export function DecisionReviewDrawer({
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
           className={cn(
-            "fixed right-0 top-0 z-50 flex h-full w-full max-w-[560px] flex-col",
+            "panel-overlay fixed right-0 top-0 z-50 flex h-full w-full max-w-[560px] flex-col",
             "border-l border-[var(--color-border-default)] bg-[var(--color-bg-overlay)] shadow-2xl",
             "data-[state=open]:animate-in data-[state=closed]:animate-out",
             "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",

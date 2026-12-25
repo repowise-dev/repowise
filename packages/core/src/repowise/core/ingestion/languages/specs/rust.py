@@ -20,6 +20,7 @@ _PRELUDE_TYPES = frozenset(
 SPEC = LanguageSpec(
     tag="rust",
     display_name="Rust",
+    file_loops_ordinary=True,
     import_support="full",
     entry_stems=("mod",),
     # Cargo conventions: src/bin/ holds extra binaries; workspace binary
@@ -35,6 +36,8 @@ SPEC = LanguageSpec(
     manifest_files=("Cargo.toml",),
     lock_files=("Cargo.lock",),
     generated_suffixes=(".generated.rs", ".pb.rs", ".flatbuffers_generated.rs"),
+    # ``parser_tests.rs`` beside ``parser.rs``, declared with ``#[cfg(test)] mod``.
+    test_camel_suffixes=("_tests",),
     blocked_dirs=("target",),
     builtin_calls=frozenset(
         {

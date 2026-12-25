@@ -23,6 +23,7 @@ from repowise.core.providers.llm.error_hints import describe_provider_error
 
 from .. import onboarding as _onboarding
 from ..agent_digest import MODULE_SIGNALS_KEY, module_signals, split_questions
+from ..api_routes import API_ROUTES_KEY, ServedRoute, routes_digest
 from ..architecture_map import SystemMap
 from ..architecture_mermaid import (
     apply_names,
@@ -45,6 +46,7 @@ from ..models import (
     compute_source_hash,
 )
 from ..nav_titles import NAV_TITLE_KEY, split_nav_title
+from ..onboarding.starts import with_starts
 from ..overview_tables import (
     Capability,
     build_capability_table,
@@ -437,8 +439,8 @@ class PerTypeGenerationMixin:
             page.digest = re.sub(r"\n{3,}", "\n\n", digest).strip()
             return page
 
-        if self._config.deterministic:
 
+        if self._config.deterministic:
             page = self._stub_module_page(ctx, page_target, title)
             return _stamp_concept(_with_digest(page))
         user_prompt = self._render("module_page.j2", ctx=ctx, word_budget=ctx.words)
@@ -503,32 +505,6 @@ class PerTypeGenerationMixin:
             page.content, CONNECTIONS_HEADING, connections_markdown(ctx.facts or {})
         )
         return _stamp_concept(_with_digest(page))
-
-    async def generate_scc_page(
-        self,
-        scc_id: str,
-        scc_files: list[str],
-        file_contexts: list[FilePageContext],
-        title: str | None = None,
-    ) -> GeneratedPage:
-        from ..concept_tree.naming import scc_where
-
-        ctx = self._assembler.assemble_scc_page(scc_id, scc_files, file_contexts)
-        members = sorted(scc_files)
-        # Titled by where the cycle is, not by the hash of its member list. The
-        # id keeps the hash, so nothing is redirected and no link breaks; only
-        # the words a reader and a search see change.
-        #
-        # The caller names the whole set at once, because uniqueness is a
-        # property of the set. This fallback is for a caller that has one
-        # cycle and no set — the name is still better than the hash, and the
-        # collision it cannot see is one two identical names would have had.
-        if not title:
-            where = scc_where(members)
-            title = structural_page_title(self._language, "scc_page", where or scc_id)
-        page = self._structural_scc_page(ctx, scc_id, title)
-        page.metadata["file_paths"] = members
-        return page
 
     async def generate_repo_overview(
         self,
@@ -675,13 +651,17 @@ class PerTypeGenerationMixin:
         self,
         parsed: ParsedFile,
         source_bytes: bytes,
+        routes: Sequence[ServedRoute] = (),
     ) -> GeneratedPage:
-        ctx = self._assembler.assemble_api_contract(parsed, source_bytes)
-        return self._structural_api_contract(
+        ctx = self._assembler.assemble_api_contract(parsed, source_bytes, routes)
+        page = self._structural_api_contract(
             ctx,
             parsed.file_info.path,
             structural_page_title(self._language, "api_contract", parsed.file_info.path),
         )
+        if routes:
+            page.metadata[API_ROUTES_KEY] = routes_digest(routes)
+        return page
 
     async def generate_onboarding_page(
         self,
@@ -703,6 +683,8 @@ class PerTypeGenerationMixin:
         page = await self._onboarding_page(spec, signals, ctx)
         if page is not None and hasattr(ctx, "page_metadata"):
             page.metadata.update(ctx.page_metadata())
+        if page is not None and hasattr(ctx, "finish"):
+            page.content = ctx.finish(page.content)
         if page is not None and (next_title or "\nNext: **" in page.content):
             page.content = _onboarding.with_next_link(page.content, next_title)
         return page
@@ -792,8 +774,12 @@ class PerTypeGenerationMixin:
             stub = self._stub_onboarding_page(spec, ctx, target)
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
+        own = response.content
+        if hasattr(ctx, "finish"):
+            # Not the model's, and it would hide the reading list a stored page ends with.
+            own = with_starts(own, "")
         written = check_written(
-            response.content,
+            own,
             user_prompt,
             evidence.included,
             signals.page_titles,

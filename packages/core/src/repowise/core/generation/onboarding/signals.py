@@ -36,7 +36,6 @@ class OnboardingSignals:
     pagerank: dict[str, float]
     betweenness: dict[str, float]
     community: dict[str, int]
-    sccs: tuple[Any, ...]
     git_meta_map: dict[str, dict] | None = None
     dead_code_by_file: dict[str, list[dict]] = field(default_factory=dict)
     decisions_all: tuple[dict, ...] = ()
@@ -68,6 +67,8 @@ class OnboardingSignals:
     # What a user types or calls (``surface.Surfaces``), read once per run.
     # ``None`` when the run did not build it; subkinds treat that as empty.
     surfaces: Any = None
+    # What starts the code, by kind (``starts.StartGroup``).
+    starts: tuple[Any, ...] = ()
     # Titles of the stored pages a page of this run may name.
     page_titles: tuple[str, ...] = ()
 

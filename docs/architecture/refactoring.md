@@ -17,12 +17,64 @@ pass (`HealthAnalyzer` in `analysis/health/engine.py`) on data already computed.
 | `extract_method.py` | Intra-procedural dataflow (CFG, def/use, reaching definitions, liveness) over functions already flagged `large_method`, `brain_method` or `complex_method`. Spans must be single-exit and statement-bounded; the behavior-preservation gate suppresses what it cannot prove. |
 | `extract_helper.py` | Rabin-Karp clone pairs, clustered transitively; the helper site is the community centroid of the involved files. |
 | `move_method.py` | Jaccard distance between a method's entity set and each class; fires only when a foreign class is clearly nearer and draws more of its calls. |
-| `break_cycle.py` | Import-graph SCCs (one repo-wide index per pass); greedy minimum feedback arc set picks the cut edges. |
+| `break_cycle.py` | Import-graph SCCs (one repo-wide index per pass); the lightest single import where one opens the cycle, else a greedy minimum feedback arc set. |
 | `split_file.py` | Community detection (Leiden via the shared graph helpers) over a weighted intra-file symbol graph of calls, shared helpers, shared imports and co-change; emitted only above a modularity gate. |
 | `performance_fix.py` | Wraps causal performance opportunities that have a supported shared intervention. |
 
 The methods follow published work: Fokaefs-Tsantalis class splitting, Bavota
 feature-envy distance, MFAS for cycles, Newman modularity for decomposition.
+
+### Extract Class rules
+
+- A class that extends another class is never split: its methods may use
+  inherited members (a controller's `ModelState`, a web component's
+  `this.template`) that the cohesion graph cannot see. Java, Apex, TypeScript,
+  JavaScript, C# and Kotlin read the heritage clause. C# tells a base class from
+  an interface by the `I` prefix convention.
+- A class nested in another, a class another class in the repository extends, and
+  a class under 200 lines are left alone too.
+- A plan keeps the largest group in place and moves each other group of at least
+  three methods and 30 lines. A group does not move when it calls a member the
+  class does not declare, or holds a bound method: an override or overridable
+  method, a `synchronized` one, a protocol method (`__len__`, `toString`, a
+  property accessor), one that names a static field of the class or passes
+  `this` on, or one a framework finds by an annotation, attribute or decorator
+  (a route, a transaction boundary).
+- A god class whose methods all share a few injected dependencies is split by
+  responsibility. A group moves when it owns two or more fields, shares only
+  fields fixed at construction (`final`, `readonly`, `val`) and calls nothing
+  that stays.
+
+### Move Method rules
+
+- A target is proposed only when the method is handed an instance of it as a
+  parameter, and that parameter becomes the instance after the move.
+- The method may call nothing of its own class or its ancestors, name none of its
+  static fields and not pass `this` on.
+- A nullable, `ref`/`out`, variadic, union-typed or untyped parameter (plain
+  Python or JavaScript) never qualifies.
+- A class reached through a static call or a lookup, or a utility class named
+  `Util` or `Helper` anywhere in its name, is never a target.
+
+### Split File rules
+
+A split is suggested only when the groups are clearly separable. Python and
+TypeScript splits usually need a re-export shim, flagged as `shim_required`.
+
+### What is held back
+
+- Plans on Java, C#, C and C++ files are served as a preview: listed and counted
+  like any other, each with the measurement behind it (`preview` on a REST row,
+  `_meta.preview` on `get_health`, a dim line in the CLI list).
+- A gated language is left out unless the caller passes `include_unverified`, and
+  counted in `gated`. Plans on test files are held back on every plan surface and
+  counted in `gated` under `test`.
+- A plan led by Move Method or Extract Class stays in the full list but is kept
+  out of Fix first and the default scope until that kind passes a per-language
+  review.
+- A suggested helper or file name is `null` when nothing in the code anchors one,
+  and a Split File or Extract Class plan with an unnamed group is held as
+  `needs_design`. Code only moves within a language family.
 
 ## Extract Method gates
 
@@ -160,6 +212,12 @@ type-only, and an import inside a function body is deferred (it runs on first
 call, the usual way to break a cycle on purpose). Neither closes a cycle. Only
 a plain `TYPE_CHECKING` or `module.TYPE_CHECKING` condition counts; a negated
 or aliased flag is read as a runtime import.
+
+Where one import opens the cycle, the plan names the one that brings in the
+fewest names (`names`, up to three, else `name_count`) and lists up to three others as light
+under `equal_cuts`, on the plan's detail only. A whole-module import (`import pkg.config`, `import * as api`) comes last. A
+cycle that stays inside one folder, or a folder and its sub-folder, carries
+`inside_folder` and low confidence: the plan is optional.
 
 ## Test commands
 

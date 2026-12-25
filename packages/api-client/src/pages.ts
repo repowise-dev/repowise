@@ -88,9 +88,8 @@ export async function listAllPages(
 
 /**
  * Page types whose row in a *list* is drawn from something a summary doesn't
- * carry: an onboarding slot lives in metadata, and a cycle page's label is
- * parsed out of its body. There are a couple of dozen such pages against
- * thousands of files, so they are fetched in full and merged in.
+ * carry: an onboarding slot lives in metadata. There are a couple of dozen such
+ * pages against thousands of files, so they are fetched in full and merged in.
  *
  * The overview is here for the same reason it is worth having early anyway:
  * it is the page a reader opens on, and Present reads its guided tour.
@@ -99,7 +98,6 @@ const TREE_HYDRATED_TYPES = [
   "repo_overview",
   "architecture_diagram",
   "onboarding",
-  "scc_page",
 ] as const;
 
 /**

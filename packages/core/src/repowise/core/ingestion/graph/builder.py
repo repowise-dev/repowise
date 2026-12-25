@@ -23,14 +23,14 @@ from ..cohesion import (
     MODULE_DECLARATION_HINT,
     SAME_PACKAGE_HINT,
     UNIT_FANOUT_LANGUAGES,
-    withdraw_declaration_hint,
+    withdraw_weak_hint,
 )
 from ..external_calls import ExternalCallSite
 from ..languages.apex_namespace import spell_apex_names
 from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
-from ..models import Import, ParsedFile, combine_load_kinds
+from ..models import Import, ParsedFile, combine_load_kinds, share_names
 from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
@@ -70,22 +70,11 @@ def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
     """Fold one more import into an edge's ``type_only`` / ``deferred`` /
     ``guarded`` marks, by :func:`~repowise.core.ingestion.models.combine_load_kinds`
     (one unguarded load-time import makes the edge a runtime one). ``deferred``
-    and ``guarded`` are stored only when true.
-
-    ``module_form`` holds while every load-time import along the edge is one:
-    a runtime import replaces the lazy imports' mark, a lazy one leaves a
-    runtime edge's mark alone."""
+    and ``guarded`` are stored only when true."""
     edge = (bool(data.get("type_only")), bool(data.get("deferred")), bool(data.get("guarded")))
     kind = (imp.type_only, imp.deferred, imp.guarded)
-    module_form = bool(data.get("module_form"))
-    if not any(kind):
-        module_form = imp.module_form and (module_form or any(edge))
-    elif any(edge):
-        module_form = module_form and imp.module_form
     data["type_only"], *lazy = combine_load_kinds(edge, kind)
-    for key, value in zip(
-        ("deferred", "guarded", "module_form"), (*lazy, module_form), strict=True
-    ):
+    for key, value in zip(("deferred", "guarded"), lazy, strict=True):
         if value:
             data[key] = True
         else:
@@ -213,8 +202,12 @@ class GraphBuilder(
         self._execution_flow_cache: Any | None = None
         # (key, parsed files, plans) of ``flow_pages.plans_for_index``.
         self._flow_plan_cache: tuple[Any, ...] | None = None
+        # What ``entries.collect`` read of this graph: name -> (key, value).
+        self._entry_cache: dict[str, tuple[Any, ...]] = {}
         # The run's routes (``pipeline.held_routes``), read against this graph.
         self.held_routes: Any | None = None
+        # The last run's entry list, held by a run without routes.
+        self.stored_entries: Any | None = None
         # Why the run holds none, for its log line.
         self.routes_not_held: str | None = None
         # The code origins this run's stored routes and statement sites were read
@@ -227,7 +220,6 @@ class GraphBuilder(
         self._subgraph_lock = threading.Lock()
         self._file_subgraph_cache: nx.DiGraph | None = None
         self._symbol_subgraph_cache: nx.DiGraph | None = None
-        self._cycle_subgraph_cache: nx.DiGraph | None = None
         self._centrality_subgraph_cache: nx.DiGraph | None = None
         # Shared import-name maps (built once per build(), injected into the
         # call + heritage resolvers; reset whenever files change).
@@ -261,10 +253,10 @@ class GraphBuilder(
         state = self.__dict__.copy()
         state["_subgraph_lock"] = None
         # restricted_view holds lambdas, which don't pickle; they rebuild lazily.
-        state["_cycle_subgraph_cache"] = None
         state["_centrality_subgraph_cache"] = None
         # Its key holds object ids, meaningless in another process.
         state["_flow_plan_cache"] = None
+        state["_entry_cache"] = {}
         # Held for the run that read them only.
         state["held_routes"] = None
         state["origins_read_by"] = {}
@@ -277,13 +269,13 @@ class GraphBuilder(
         self._subgraph_lock = threading.Lock()
         # A bundle pickled by an older build predates this cache attribute, and
         # this is an explicit cross-version process boundary — default it rather
-        # than let the first cycle_subgraph() call raise AttributeError.
-        self.__dict__.setdefault("_cycle_subgraph_cache", None)
+        # than let the first centrality_subgraph() call raise AttributeError.
         self.__dict__.setdefault("_centrality_subgraph_cache", None)
         self.__dict__.setdefault("fresh_communities", False)
         self.__dict__.setdefault("_implicit_imports", {})
         self.__dict__.setdefault("held_routes", None)
         self.__dict__.setdefault("routes_not_held", None)
+        self.__dict__.setdefault("_entry_cache", {})
         self.__dict__.setdefault("origins_read_by", {})
 
     def set_tsconfig_resolver(self, resolver: Any) -> None:
@@ -306,12 +298,12 @@ class GraphBuilder(
         # Set when a kernel fell back to an empty answer; see ``metric_memo``.
         self._metric_failed = False
         self._flow_plan_cache = None
+        self._entry_cache = {}
         self.held_routes = None
         self.routes_not_held = None
         self.origins_read_by = {}
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
-        self._cycle_subgraph_cache = None
         self._centrality_subgraph_cache = None
         self._import_name_maps = None
 
@@ -325,7 +317,6 @@ class GraphBuilder(
         """
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
-        self._cycle_subgraph_cache = None
         self._centrality_subgraph_cache = None
 
     def release_graph(self) -> None:
@@ -420,6 +411,7 @@ class GraphBuilder(
     def add_file(self, parsed: ParsedFile) -> None:
         """Register one parsed file and its symbols in the graph."""
         path = parsed.file_info.path
+        share_names(parsed)
         self._parsed_files[path] = parsed
         self._built = False  # invalidate cached metrics
         self._context_inputs = None
@@ -802,7 +794,7 @@ class GraphBuilder(
             merged = list(dict.fromkeys(existing + imp.imported_names))
             self._graph[path][target]["imported_names"] = merged
             if not imp.is_module_declaration:
-                withdraw_declaration_hint(self._graph[path][target])
+                withdraw_weak_hint(self._graph[path][target])
             _merge_load_kind(self._graph[path][target], imp)
             return
         edge_attrs: dict[str, Any] = {
@@ -814,8 +806,6 @@ class GraphBuilder(
             edge_attrs["deferred"] = True
         if imp.guarded:
             edge_attrs["guarded"] = True
-        if imp.module_form:
-            edge_attrs["module_form"] = True
         # ``external:`` targets are excluded before the
         # directory test, not after: an external node id has no
         # directory, and a single-segment one such as

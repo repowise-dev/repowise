@@ -129,7 +129,8 @@ log = structlog.get_logger(__name__)
 # tooling, and shared JVM and Robot Framework test helpers as test.
 #
 # v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
-# at any depth, and a component's ``demo`` folder, as examples.
+# at any depth, and a component's ``demo`` folder, as examples, and a Rust
+# ``*_tests.rs`` file as test.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
@@ -641,7 +642,7 @@ class HealthAnalyzer:
             _log_duplication_diagnostics(report)
             return report
         except Exception as exc:
-            log.debug("health_duplication_failed", error=str(exc))
+            log.warning("health_duplication_failed", error=str(exc))
             return DuplicationReport()
 
     def _duplication_off(self, run: _RunConfig) -> bool:

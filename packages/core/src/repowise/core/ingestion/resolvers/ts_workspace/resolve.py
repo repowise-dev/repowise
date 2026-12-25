@@ -7,10 +7,11 @@ probe, so they only fill a specifier that resolved to nothing.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from repowise.core.config_text import load_json
 
 from ...ts_declarations import is_declaration_file
 from .builds import _built_source, get_checked_in_builds
@@ -28,7 +29,7 @@ def _read_sub_package_manifest(repo_path: Path, sub_dir_posix: str) -> dict[str,
     if not manifest.is_file():
         return None
     try:
-        data = json.loads(manifest.read_text(encoding="utf-8", errors="ignore"))
+        data = load_json(manifest.read_text(encoding="utf-8", errors="ignore"), manifest)
     except Exception:
         return None
     return data if isinstance(data, dict) else None
