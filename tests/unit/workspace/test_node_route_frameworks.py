@@ -604,6 +604,12 @@ class TestNextPagesApi:
             "  const { method } = rq;\n  if (method === 'PATCH') rs.end();\n};\n"
             "export default handler;\n"
         )] == ["PATCH"]
+        # A handler exported through a wrapper keeps its own parameter name.
+        assert [v for v, _ in next_pages_api_verbs(
+            "async function handler(rq, rs) {\n"
+            "  const { method } = rq;\n  if (method === 'PUT') rs.json({});\n}\n"
+            "export default withSessionRoute(handler);\n"
+        )] == ["PUT"]
         # Only the cases of the switch on the method count.
         assert [v for v, _ in next_pages_api_verbs(
             "export default function h(request, response) {\n"

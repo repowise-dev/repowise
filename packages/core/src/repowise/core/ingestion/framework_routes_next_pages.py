@@ -45,11 +45,13 @@ _INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 _ASSIGNED_RE = re.compile(r"\s*=(?!=)\s*(?P<source>[\w$]+)\s*(?:;|$)", re.MULTILINE)
 # The default-exported handler's first parameter, which names the request:
 # `export default function h(req, res)`, `export default async (req, res) =>`,
-# or `export default handler` naming a function or arrow the file binds.
+# `export default handler` naming a function or arrow the file binds, or that
+# name wrapped in calls (`export default withSessionRoute(handler)`).
 _EXPORTED_HANDLER_RE = re.compile(
     r"^[^\S\n]*(?:export\s+default|module\.exports\s*=)\s*(?:async\s+)?"
     r"(?:function\b\s*[\w$]*\s*\(\s*(?P<fn>[\w$]+)|\(\s*(?P<arrow>[\w$]+)"
-    r"|(?P<name>[A-Za-z_$][\w$]*)\s*;?[^\S\n]*$)",
+    r"|(?P<name>[A-Za-z_$][\w$]*)\s*;?[^\S\n]*$"
+    r"|(?:[\w$.]+\s*\(\s*)+(?P<wrapped>[A-Za-z_$][\w$]*)\s*[,)])",
     re.MULTILINE,
 )
 _REQUEST_NAMES = frozenset({"req", "request"})
@@ -128,7 +130,7 @@ def _handler_request(content: str) -> set[str]:
         return set()
     if m.group("fn") or m.group("arrow"):
         return {m.group("fn") or m.group("arrow")}
-    name = re.escape(m.group("name"))
+    name = re.escape(m.group("name") or m.group("wrapped"))
     bound = re.search(
         rf"\bfunction\s+{name}\s*\(\s*(?P<p>[\w$]+)"
         rf"|\b(?:const|let|var)\s+{name}\b[^=\n]*=\s*(?:async\s+)?"
