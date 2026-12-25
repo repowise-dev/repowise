@@ -109,17 +109,24 @@ def _http_links(
 ) -> tuple[list[tuple[str, str]], set[str]]:
     """``(calling file, route file)`` pairs between containers, and the route files."""
     from repowise.core.workspace.extractors import HttpExtractor
+    from repowise.core.workspace.extractors.base import decoded_source
     from repowise.core.workspace.matching import match_contracts
+    from repowise.core.workspace.repo_routes import shared_mounts
 
     owner = assign_containers(services, files)
     suffixes = HttpExtractor.source_extensions()
     sources = [
-        (path, suffix, run.source_map[path].decode("utf-8", errors="replace"))
+        (path, suffix, decoded_source(run.source_map[path]))
         for path in files
         if path in run.source_map and (suffix := Path(path).suffix) in suffixes
     ]
+    root = Path(run.repo_path or ".").resolve()
+    held = getattr(run.graph_builder, "held_routes", None)
     try:
-        contracts = HttpExtractor().extract(Path(run.repo_path or "."), files=sources)
+        route_reads, call_reads = shared_mounts(root, held) if run.repo_path else (None, None)
+        contracts = HttpExtractor().extract(
+            root, root.name, files=sources, route_reads=route_reads, call_reads=call_reads
+        )
     except Exception as exc:
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))

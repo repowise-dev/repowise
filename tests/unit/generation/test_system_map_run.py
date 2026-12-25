@@ -8,6 +8,8 @@ import networkx as nx
 
 from repowise.core.build_units.model import BuildUnitIndex
 from repowise.core.generation.page_generator.system_map import build_run_system_map
+from repowise.core.workspace.extractors.http.file_reads import CallReads
+from repowise.core.workspace.repo_routes import HeldRoutes
 from tests.unit._build_units import units_at
 
 
@@ -78,3 +80,19 @@ def test_tooling_and_generated_files_are_not_boxes():
 def test_a_repository_of_shipped_code_draws_every_part():
     paths = _paths(dict(_SHIPPED), _SHIPPED_EDGES, ["cli/tool/main.py"])
     assert {"cli", "core", "api"} <= paths
+
+
+def test_the_map_shares_what_each_file_mounts_with_the_contracts(tmp_path):
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text("contracts:\n  in_repo: true\n")
+    calls = CallReads(tmp_path / ".repowise")
+    files = {
+        "api/app.py": 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/users")\ndef f(): ...\n',
+        "cli/client.ts": "fetch('/users');\n",
+    }
+    run = _run(files, [], ["cli/client.ts"])
+    run.repo_path = str(tmp_path)
+    run.graph_builder.held_routes = HeldRoutes((), "", calls=calls)
+    build_run_system_map(run)
+    assert {key[1] for key in calls._fresh} == set(files)
+    assert not any(read.rows for read in calls._fresh.values())

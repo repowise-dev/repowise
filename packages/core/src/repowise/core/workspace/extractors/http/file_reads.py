@@ -90,7 +90,8 @@ class _Asked:
     """The questions one file's extraction asked, and what it was told."""
 
     #: Whether there was a symbol table to ask. Without one no question is heard.
-    indexed: bool
+    #: None where the reader is never handed one, as when mounts are collected.
+    indexed: bool | None
     #: ``key -> value``; None for a key nothing declares.
     mounts: dict[str, str | None] = field(default_factory=dict)
     #: The digest of the whole map, when it was listed.
@@ -112,7 +113,7 @@ class FileRead:
     mounts: list[dict[str, str]]
     rows: Any = None
     #: Asked while collecting ``mounts``, before the map of them stands.
-    asked_for_mounts: _Asked = field(default_factory=lambda: _Asked(False))
+    asked_for_mounts: _Asked = field(default_factory=lambda: _Asked(None))
     #: Lost until ``rows`` are read: an extraction that raises first leaves none to use again.
     asked: _Asked = field(default_factory=lambda: _Asked(False, lost=True))
 
@@ -313,7 +314,7 @@ class World:
         """Whether every question in *asked* gets the same answer now."""
         return (
             not asked.lost
-            and asked.indexed == (self.index is not None)
+            and asked.indexed in (None, self.index is not None)
             and all(self.disk(*key) == was for key, was in asked.disk.items())
             and all(self.mounts.get(key) == was for key, was in asked.mounts.items())
             and all(self.imported_file(*key) == was for key, was in asked.imports.items())
@@ -347,6 +348,11 @@ class FileReads(FileFacts[FileRead]):
         if self._reuse:
             super()._load(path)
 
+    def held(self, ctx: ScanContext) -> FileRead | None:
+        """What this run or the last one read of *ctx*'s file, its answers not checked."""
+        key = _key(ctx)
+        return self._fresh.get(key) or self._stored.get(key)
+
     def mounts(
         self, ctx: ScanContext, world: World, collect: Callable[[ScanContext], list[dict[str, str]]]
     ) -> list[dict[str, str]]:
@@ -355,7 +361,7 @@ class FileReads(FileFacts[FileRead]):
         kept = self._stored.get(key)
         if kept is not None and world.still_says(kept.asked_for_mounts, self.listed):
             return kept.mounts
-        asked = _Asked(world.index is not None)
+        asked = _Asked(None)
         found = collect(world.listening(ctx, asked, self.listed))
         if asked.lost:
             found = collect(ctx)
@@ -398,9 +404,34 @@ class CallReads(FileReads):
     listed = "all"
 
 
-def _key(ctx: ScanContext) -> tuple[str, str, bytes]:
+class MountsOnly:
+    """*reads* for a second reader of the same run, over fewer files and with no index.
+
+    It shares what each file mounts, and extracts its rows itself. A file *reads*
+    has not seen is added to it, without rows; nothing there is replaced.
+    """
+
+    def __init__(self, reads: FileReads) -> None:
+        self._reads = reads
+
+    def mounts(
+        self, ctx: ScanContext, world: World, collect: Callable[[ScanContext], list[dict[str, str]]]
+    ) -> list[dict[str, str]]:
+        kept = self._reads.held(ctx)
+        if kept is None:
+            return self._reads.mounts(ctx, world, collect)
+        if world.still_says(kept.asked_for_mounts, self._reads.listed):
+            return kept.mounts
+        return collect(ctx)
+
+    def rows(self, ctx: ScanContext, world: World, extract: Callable[[ScanContext], T]) -> T:
+        return extract(ctx)
+
+
+def _key(ctx: ScanContext) -> tuple[str, str, str, bytes]:
     # The alias stands in every row, and a checkout can be moved or copied with its store.
-    return ctx.repo_alias, ctx.rel_path, _digest(ctx.content)
+    # A component is read as ``.ts`` by one reader and as itself by another.
+    return ctx.repo_alias, ctx.rel_path, ctx.suffix, _digest(ctx.content)
 
 
 __all__ = [
@@ -410,6 +441,7 @@ __all__ = [
     "CallReads",
     "FileRead",
     "FileReads",
+    "MountsOnly",
     "RouteReads",
     "World",
 ]

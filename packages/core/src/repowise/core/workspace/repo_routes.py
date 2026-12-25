@@ -35,7 +35,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_r
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
-    from repowise.core.workspace.extractors.http.file_reads import RouteReads
+    from repowise.core.workspace.extractors.http.file_reads import CallReads, MountsOnly, RouteReads
     from repowise.core.workspace.repo_index import RepoIndex
 
 _log = logging.getLogger("repowise.workspace.repo_routes")
@@ -79,6 +79,9 @@ class HeldRoutes:
     fingerprint: str
     #: What the read leaves for the repo's contracts, saved with the rows.
     reads: RouteReads | None = None
+    #: What each file mounts for its client calls, saved with *reads* for the repo's contracts:
+    #: filled by whoever reads the calls of this run first. None when an earlier run left some.
+    calls: CallReads | None = None
     #: False when an update found nothing that can move a route, and these are the stored rows.
     fresh: bool = True
     #: :meth:`RepoIndex.fingerprint` of the index a run read against.
@@ -227,6 +230,35 @@ def _reads_for_contracts(repo_path: Path, *, reuse: bool) -> RouteReads | None:
     )
 
 
+def _calls_for_contracts(repo_path: Path) -> CallReads | None:
+    """Where a full index leaves what it reads of the client calls, when the repo's contracts
+    will read them next and no earlier run left them more."""
+    from .config import in_repo_contracts_on
+    from .extractors.http.file_reads import CallReads
+
+    cache_dir = repo_path / ".repowise"
+    if not in_repo_contracts_on(repo_path) or (cache_dir / CallReads.filename).exists():
+        return None
+    return CallReads(cache_dir)
+
+
+def shared_mounts(
+    repo_path: Path, held: HeldRoutes | None
+) -> tuple[MountsOnly, MountsOnly] | tuple[None, None]:
+    """The route and call mounts of each file as this run read them, or else the last one,
+    for another read of the same files; nothing for a repo that keeps no contracts."""
+    from .config import in_repo_contracts_on
+    from .extractors.http.file_reads import CallReads, MountsOnly, RouteReads
+
+    if not in_repo_contracts_on(repo_path):
+        return None, None
+    cache_dir = repo_path / ".repowise"
+    return (
+        MountsOnly((held and held.reads) or RouteReads(cache_dir)),
+        MountsOnly((held and held.calls) or CallReads(cache_dir)),
+    )
+
+
 async def update_skips(
     session: Any, repo_id: str, fingerprint: str, changed_paths: Iterable[str]
 ) -> bool:
@@ -345,6 +377,8 @@ async def refresh_route_table(
             return None
         if read.reads is not None:
             await asyncio.to_thread(read.reads.save)
+        if read.calls is not None:
+            await asyncio.to_thread(read.calls.save)
     except Exception as exc:
         _log.warning("route table not refreshed: %r", exc)
         async with session.begin_nested():
@@ -371,5 +405,6 @@ __all__ = [
     "routes_fingerprint",
     "routes_from_contracts",
     "routes_relevant",
+    "shared_mounts",
     "update_skips",
 ]
