@@ -8,22 +8,23 @@ that holds it, so past a few commits it is given each content once.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import stat
 import string
 import tempfile
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+import time
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .suggest import git_run
 
 _GIT_TIMEOUT_SECONDS = 60
 #: Git alone is quicker for fewer names than this.
-_MIN_HELD_NAMES = 400
+_MIN_HELD_NAMES = 200
 #: At fewer commits than this, reading a shared file again is quicker than listing changes.
-_MIN_SHARED_COMMITS = 10
+_MIN_SHARED_COMMITS = 8
 #: Bytes split into words at once.
 _SLICE_BYTES = 4 << 20
 #: Where git looks for the NUL byte of a binary file.
@@ -74,43 +75,59 @@ def commit_mentions(
     if not shas:
         return {}
     asked = set(names)
+    ends = time.monotonic() + _GIT_TIMEOUT_SECONDS
+    found = None
     if len(shas) >= _MIN_SHARED_COMMITS:
-        shared = _shared_mentions(root, shas, asked, wanted)
-        if shared is not None:
-            return shared
-    lines = _grep(root, sorted(asked), *shas)
+        # No room for the scratch repository: git can still read each commit.
+        with contextlib.suppress(OSError):
+            found = _shared_mentions(root, shas, asked, wanted, ends)
+    if found is None:
+        found = _each_commit_mentions(root, shas, asked, wanted, ends)
+    if found is None:
+        return None
+    return {key: {_shown(path) for path in paths} for key, paths in found.items()}
+
+
+def _each_commit_mentions(
+    root: Path, shas: Sequence[str], names: set[str], wanted: Callable[[str], bool], ends: float
+) -> dict[tuple[str, str], set[str]] | None:
+    lines = _grep(root, sorted(names), *shas, ends=ends)
     if lines is None:
         return None
     out: dict[tuple[str, str], set[str]] = {}
     for location, text in lines:
         sha, _, path = location.partition(":")
         if wanted(path):
-            for name in asked.intersection(_WORD_RE.findall(text)):
+            for name in names.intersection(_WORD_RE.findall(text)):
                 out.setdefault((sha, name), set()).add(path)
     return out
 
 
 def _shared_mentions(
-    root: Path, shas: Sequence[str], names: set[str], wanted: Callable[[str], bool]
+    root: Path, shas: Sequence[str], names: set[str], wanted: Callable[[str], bool], ends: float
 ) -> dict[tuple[str, str], set[str]] | None:
-    """:func:`commit_mentions`, reading a file once for all the commits that share it."""
+    """What :func:`_each_commit_mentions` finds, reading a file once for all commits that share it."""
     trees = _trees(root, shas, wanted)
     if trees is None:
         return None
     (first, _), *later = trees
-    begun = commit_mentions(root, [first], names, wanted)
-    hits = _blob_mentions(root, [row for _, rows in later for row in rows], names)
-    if begun is None or hits is None:
+    out = _each_commit_mentions(root, [first], names, wanted, ends)
+    if out is None:
+        return None
+    hits = _blob_mentions(root, [row for _, rows in later for row in rows], names, ends)
+    if hits is None:
         return None
     # What each path mentions at the commit at hand.
     here: dict[str, set[str]] = {}
-    for (_, name), paths in begun.items():
+    for (_, name), paths in out.items():
         for path in paths:
             here.setdefault(path, set()).add(name)
-    out = dict(begun)
     for sha, rows in later:
         for path, blob in rows:
-            here[path] = hits.get((path, blob), set()) if blob else set()
+            if blob and (path, blob) in hits:
+                here[path] = hits[path, blob]
+            else:
+                here.pop(path, None)
         for path, found in here.items():
             for name in found:
                 out.setdefault((sha, name), set()).add(path)
@@ -131,7 +148,7 @@ def _held_mentions(
     ignored = _git(root, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
     if listed is None or ignored is None:
         return set()
-    seen = set(os.fsdecode(listed).split("\0")).difference(os.fsdecode(ignored).split("\0"))
+    seen = set(_text(listed).split("\0")).difference(_text(ignored).split("\0"))
     files = [path for path in paths if path in seen]
     binary = _binary_by_attribute(root, files)
     if binary is None:
@@ -170,7 +187,7 @@ def _named_in(data: bytes, names: set[bytes]) -> set[bytes]:
 
 
 def _blob_mentions(
-    root: Path, rows: Iterable[tuple[str, str | None]], names: set[str]
+    root: Path, rows: Iterable[tuple[str, str | None]], names: set[str], ends: float
 ) -> dict[tuple[str, str], set[str]] | None:
     """The *names* each ``(path, blob)`` mentions, reading a blob once."""
     # By path: versions of one file lie together in git's storage.
@@ -182,28 +199,56 @@ def _blob_mentions(
     as_text = [pair for pair in pairs if binary.get(pair[0]) is False]
     undecided = [pair for pair in pairs if pair[0] not in binary]
     out: dict[tuple[str, str], set[str]] = {}
-    with _scratch_repository(root) as scratch:
+    with tempfile.TemporaryDirectory(prefix="repowise-", ignore_cleanup_errors=True) as made:
+        scratch = Path(made)
+        if not _borrow_objects(root, scratch):
+            return None
         for group, options in ((undecided, ("-I",)), (as_text, ("-a",))):
-            hits = _listed_mentions(scratch, list({b: None for _, b in group}), names, options)
+            blobs = list({blob: None for _, blob in group})
+            hits = _listed_mentions(scratch, blobs, names, options, ends)
             if hits is None:
                 return None
             out.update({pair: hits[pair[1]] for pair in group if pair[1] in hits})
     return out
 
 
+def _borrow_objects(root: Path, scratch: Path) -> bool:
+    """Make *scratch* an empty repository that reads the objects of the one at *root*."""
+    objects = _git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    kind = _git(root, "rev-parse", "--show-object-format")
+    replaced = _git(root, "for-each-ref", "--count=1", "refs/replace")
+    if objects is None or kind is None or replaced != b"":
+        return False
+    options = ("--bare", "--template=", f"--object-format={kind.decode('ascii').strip()}")
+    if _git(scratch, "init", "-q", *options, ".", env=_own_env()) is None:
+        return False
+    info = scratch / "objects" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "alternates").write_bytes(objects.rstrip(b"\r\n") + b"\n")
+    return True
+
+
+def _own_env() -> dict[str, str]:
+    """This process's environment without what points git elsewhere or sets it up."""
+    own = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    nowhere = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    return {**own, **nowhere, "GIT_ATTR_NOSYSTEM": "1", "XDG_CONFIG_HOME": os.devnull}
+
+
 def _listed_mentions(
-    scratch: Path | None, blobs: Sequence[str], names: set[str], options: Sequence[str]
+    scratch: Path, blobs: Sequence[str], names: set[str], options: Sequence[str], ends: float
 ) -> dict[str, set[str]] | None:
     """The *names* each of *blobs* mentions, by one ``git grep`` over a tree of them all."""
     if not blobs:
         return {}
-    if scratch is None:
-        return None
     rows = "".join(f"100644 blob {blob}\t{at:08}\n" for at, blob in enumerate(blobs))
-    tree = _git(scratch, "mktree", "--missing", stdin=rows.encode("ascii"))
+    env = _own_env()
+    # Fails on a blob that is not there, which the grep would pass over.
+    tree = _git(scratch, "mktree", stdin=rows.encode("ascii"), env=env)
     if tree is None:
         return None
-    lines = _grep(scratch, sorted(names), tree.decode("ascii").strip(), options=options)
+    where = tree.decode("ascii").strip()
+    lines = _grep(scratch, sorted(names), where, options=options, ends=ends, env=env)
     if lines is None:
         return None
     hits: dict[str, set[str]] = {}
@@ -213,41 +258,27 @@ def _listed_mentions(
     return hits
 
 
-@contextmanager
-def _scratch_repository(root: Path) -> Iterator[Path | None]:
-    """An empty repository beside the user's that reads its objects; ``None`` when git failed."""
-    with tempfile.TemporaryDirectory(prefix="repowise-", ignore_cleanup_errors=True) as made:
-        scratch = Path(made)
-        objects = _git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-        kind = _git(root, "rev-parse", "--show-object-format")
-        if objects is None or kind is None:
-            yield None
-            return
-        options = ("--bare", "--template=", f"--object-format={kind.decode('ascii').strip()}")
-        if _git(scratch, "init", "-q", *options, ".") is None:
-            yield None
-            return
-        info = scratch / "objects" / "info"
-        info.mkdir(exist_ok=True)
-        (info / "alternates").write_bytes(objects.rstrip(b"\r\n") + b"\n")
-        yield scratch
-
-
 def _grep(
     root: Path,
     names: Sequence[str],
     *where: str,
     options: Sequence[str] = ("-I",),
-    pathspec_magic: bool = False,
+    ends: float | None = None,
+    **run,
 ) -> list[tuple[str, str]] | None:
-    """``(location, line)`` for every line mentioning one of *names* as a word; ``None`` on failure."""
+    """``(location, line)`` for every line mentioning one of *names* as a word.
+
+    ``None`` when git failed or was not done when the clock *ends*.
+    """
     # One alternation on one line: git tries each ``-f`` line as a separate
     # pattern, so a line per name costs a pass per name.
     alternation = "|".join(re.escape(n) for n in names)
     pattern = f"(^|[^A-Za-z0-9_])({alternation})([^A-Za-z0-9_]|$)\n".encode()
+    left = _GIT_TIMEOUT_SECONDS if ends is None else ends - time.monotonic()
+    if left <= 0:
+        return None
     ran = git_run(
-        root, "grep", "-E", *options, "-z", "-f", "-", *where,
-        stdin=pattern, timeout=_GIT_TIMEOUT_SECONDS, pathspec_magic=pathspec_magic,
+        root, "grep", "-E", *options, "-z", "-f", "-", *where, stdin=pattern, timeout=left, **run
     )
     if ran is None or ran[0] not in (0, 1):
         return None
@@ -255,8 +286,8 @@ def _grep(
     return [(loc, text) for loc, sep, text in (ln.partition("\0") for ln in lines) if sep]
 
 
-def _git(root: Path, *args: str, **options) -> bytes | None:
-    ran = git_run(root, *args, timeout=_GIT_TIMEOUT_SECONDS, **options)
+def _git(root: Path, *args: str, **run) -> bytes | None:
+    ran = git_run(root, *args, timeout=_GIT_TIMEOUT_SECONDS, **run)
     return ran[1] if ran is not None and ran[0] == 0 else None
 
 
@@ -264,17 +295,20 @@ def _binary_by_attribute(root: Path, paths: Sequence[str]) -> dict[str, bool] | 
     """Whether each path is binary, for those ``.gitattributes`` decides."""
     if not paths:
         return {}
-    stdin = os.fsencode("".join(f"{path}\0" for path in paths))
-    raw = _git(root, "check-attr", "-z", "--stdin", "diff", stdin=stdin)
+    # ``git grep`` reads the attribute files on disk only, not those in the index.
+    env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tempfile.gettempdir(), "repowise-none")}
+    stdin = "".join(f"{path}\0" for path in paths).encode("utf-8", "surrogateescape")
+    raw = _git(root, "check-attr", "-z", "--stdin", "diff", stdin=stdin, env=env)
     if raw is None:
         return None
-    fields = os.fsdecode(raw).split("\0")
-    of = dict(zip(fields[0::3], fields[2::3], strict=False))
+    fields = _text(raw).split("\0")
+    # Exits 1 when no driver says so.
+    drivers = _git(root, "config", "-z", "--type=bool", "--get-regexp", r"^diff\..*\.binary$")
     says = {"set": False, "unset": True}
-    for driver in set(of.values()) - {"unspecified", "set", "unset"}:
-        setting = _git(root, "config", "--type=bool", "--get", f"diff.{driver}.binary")
-        if setting is not None:
-            says[driver] = setting.strip() == b"true"
+    for setting in _text(drivers or b"").split("\0"):
+        key, _, value = setting.partition("\n")
+        says[key.removeprefix("diff.").removesuffix(".binary")] = value == "true"
+    of = dict(zip(fields[0::3], fields[2::3], strict=False))
     return {path: says[value] for path, value in of.items() if value in says}
 
 
@@ -321,4 +355,9 @@ def _parse_changes(raw: str, wanted: Callable[[str], bool]) -> list[tuple[str, _
 
 
 def _text(raw: bytes) -> str:
-    return raw.decode("utf-8", errors="replace")
+    # Keeps two paths that are no UTF-8 apart.
+    return raw.decode("utf-8", errors="surrogateescape")
+
+
+def _shown(path: str) -> str:
+    return path.encode("utf-8", "surrogateescape").decode("utf-8", errors="replace")

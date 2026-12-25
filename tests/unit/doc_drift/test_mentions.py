@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -192,6 +193,75 @@ def test_a_file_many_commits_share_is_read_once(
     assert _git(repo, "count-objects", "-v") == objects  # nothing written to the repository
 
 
+def test_nothing_is_written_to_a_repository_the_environment_names(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Git sets these for the hooks it runs.
+    monkeypatch.setattr(mentions, "_MIN_SHARED_COMMITS", 2)
+    shas = [_commit(repo, {"a.py": b"Widget\n%d\n" % at}) for at in range(3)]
+    before = _git(repo, "count-objects", "-v")
+    config = (repo / ".git" / "config").read_bytes()
+    with monkeypatch.context() as hook:
+        hook.setenv("GIT_DIR", str(repo / ".git"))
+        hook.setenv("GIT_WORK_TREE", str(repo))
+        hook.setenv("GIT_INDEX_FILE", str(repo / ".git" / "index"))
+        found = commit_mentions(repo, shas, ["Widget"], _anything)
+    assert found == {(sha, "Widget"): {"a.py"} for sha in shas}
+    assert _git(repo, "count-objects", "-v") == before
+    assert (repo / ".git" / "config").read_bytes() == config
+
+
+@pytest.mark.parametrize("name", ["_borrow_objects", "_listed_mentions", "_trees"])
+@pytest.mark.parametrize("error", [None, OSError("no space left")])
+def test_without_the_scratch_repository_git_reads_each_commit(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, name: str, error: OSError | None
+) -> None:
+    monkeypatch.setattr(mentions, "_MIN_SHARED_COMMITS", 2)
+    shas = [_commit(repo, {"a.py": b"Widget\n%d\n" % at}) for at in range(3)]
+
+    def failing(*_args, **_kwargs):
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(mentions, name, failing)
+    found = commit_mentions(repo, shas, ["Widget"], _anything)
+    assert found == {(sha, "Widget"): {"a.py"} for sha in shas}
+
+
+def test_all_the_ways_together_wait_no_longer_than_one_grep(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mentions, "_MIN_SHARED_COMMITS", 2)
+    shas = [_commit(repo, {"a.py": b"Widget\n%d\n" % at}) for at in range(3)]
+    clock = [0.0]
+    monkeypatch.setattr(mentions, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    allowed: list[float] = []
+    run = mentions.git_run
+
+    def slow(root: Path, *args: str, **options):
+        if args[0] != "grep":
+            return run(root, *args, **options)
+        allowed.append(options["timeout"])
+        clock[0] += options["timeout"]
+        return None
+
+    monkeypatch.setattr(mentions, "git_run", slow)
+    assert commit_mentions(repo, shas, ["Widget"], _anything) is None
+    assert allowed == [60]
+
+
+def test_attributes_come_from_the_files_on_disk_only(repo: Path) -> None:
+    shas = [_commit(repo, _FILES)]
+    shas += [_commit(repo, {"attr/hidden.gen.py": b"load_items %d\n" % at}) for at in range(9)]
+    (repo / ".gitattributes").unlink()
+    expected = {
+        (sha, "load_items"): {path.partition(":")[2] for path in _grepped(repo, "load_items", sha)}
+        for sha in shas
+    }
+    assert commit_mentions(repo, shas, ["load_items"], _anything) == expected
+    assert "attr/hidden.gen.py" in expected[shas[0], "load_items"]
+
+
 def test_a_subdirectory_is_searched_by_its_own_paths(repo: Path, fewest_shared: None) -> None:
     shas = [_commit(repo, _FILES), _commit(repo, {"kinds/empty.py": b"Widget\n"})]
     below = repo / "kinds"
@@ -236,9 +306,7 @@ def test_git_is_asked_only_for_the_names_left(
     assert asked == [sorted(set(_NAMES) - {"load_items"})]
 
 
-def test_a_partial_clone_fetches_nothing(
-    repo: Path, tmp_path: Path, fewest_shared: None
-) -> None:
+def test_a_partial_clone_fetches_nothing(repo: Path, tmp_path: Path, fewest_shared: None) -> None:
     old = [_commit(repo, {"a.py": body}) for body in (b"load_items\n", b"loadItems\n")]
     _commit(repo, {"a.py": b"Widget\n"})
     _git(repo, "config", "uploadpack.allowFilter", "true")
