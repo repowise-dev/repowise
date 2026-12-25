@@ -255,6 +255,7 @@ class DocDriftAnalyzer:
             root=self._repo_root,
             symbol_names=self._symbols.names,
             rename_lookup=self._rename_lookup,
+            contents=self._source_map,
         ):
             if outcome is not None:  # ``None``: not a symbol reference
                 tally.record(*outcome)
