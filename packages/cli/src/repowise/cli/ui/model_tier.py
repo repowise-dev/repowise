@@ -8,8 +8,8 @@ import re
 # family name is a flagship one, so `gpt-5.4-nano` is not mistaken for `gpt-5`.
 _BUDGET_MODEL_TOKENS = (
     "nano",
-    # OpenAI's 5.6 budget tier carries no cheap-tier word in its name, and
-    # `gpt-5` matches it as flagship. Without this, accepting the default
+    # OpenAI's budget tier since 5.6 carries no cheap-tier word in its name, and
+    # `gpt-5` or `gpt-6` matches it as flagship. Without this, accepting the default
     # printed a note advising the user to switch to a cheaper model than the
     # one they were already on.
     "luna",
