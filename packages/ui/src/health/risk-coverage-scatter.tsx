@@ -184,7 +184,7 @@ export function RiskCoverageScatter({
     return (
       <p className="text-sm text-[var(--color-text-tertiary)]">
         {inferred
-          ? "No file carries both a health score and a place in the dependency graph yet, so there is nothing to plot."
+          ? "The graph has no clear answer yet for any file with a health score, so there is nothing to plot."
           : "No file carries both a health score and a coverage figure yet, so there is nothing to plot."}
       </p>
     );

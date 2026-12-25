@@ -109,9 +109,11 @@ The reverse walks are written once and run over the stored graph or an in-memory
 
 ### Reach states
 
-`reach_states` types each file ([the six states](../layers/TEST_INTELLIGENCE.md#reach-states)).
-A file is `unreached` only when the call walk, the helper and barrel hop and the whole
-import closure all miss it. A test the change adds or edits that is named for the file or
+`reach_states` types each file ([the states](../layers/TEST_INTELLIGENCE.md#reach-states)).
+A file is `unreached` only when the call walk, the helper and barrel hop, the test names
+and the whole import closure all miss it. The closure alone makes it `cannot_tell`:
+importing a module runs its body, not its functions. In Java a class loads when it
+is used, so there the closure counts for nothing and the file is `unreached`. A test the change adds or edits that is named for the file or
 imports it counts as reaching it, as do the file's inline tests (Rust `#[cfg(test)]`, a
 Go `_test.go` beside it).
 

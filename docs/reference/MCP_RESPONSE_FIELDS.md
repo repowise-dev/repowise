@@ -17,7 +17,7 @@ Use this page to read what a repowise MCP tool returned and pick your next call.
 
 ## The `_meta` envelope
 
-Every response carries `_meta`. A field is present only when it carries a signal, so absence means "nothing to report", never an error. The same rule holds across the payload. Empty strings, empty lists, `null` and a `false` status flag (`*_degraded`, `*_truncated`, `*_capped`, `*_partial`) are not sent. A `false` that is itself the answer (`test_gap`, `is_hotspot`, `verified`, `complete`) stays.
+Every response carries `_meta`. A field is present only when it carries a signal, so absence means "nothing to report", never an error. The same rule holds across the payload. Empty strings, empty lists, `null` and a `false` status flag (`*_degraded`, `*_truncated`, `*_capped`, `*_partial`) are not sent. A `false` that is itself the answer (`test_gap`, whose absence means the graph cannot tell, `is_hotspot`, `verified`, `complete`) stays.
 
 Routine responses carry a lean envelope. `get_overview` (called once per session) carries the whole one. `REPOWISE_MCP_DEBUG_META=1` restores it on every tool, plus `tokens_saved` and `replaced_tokens`. It is read per call, so no restart is needed.
 
@@ -272,8 +272,8 @@ Lists outside Python, TypeScript and JavaScript are never complete. In a set ove
 
 On a directory or module card: every indexed file under it, recursively, code files first, then other files, then tests, with the test evidence `get_risk` reads for its test gaps.
 
-- `total`, `complete`, `listed_counts` (`tested`, `untested`, `type_only`, `test`, `not_code`), `rows`, `basis`. Over 100 files, the first 100 with `complete: false`, `omitted` and a `hint`. Name a subdirectory for the rest. On a file or symbol target the block is `files_basis: "directory targets only"`.
-- A code row is `{path, has_test}` plus `named_tests`, `reached_by` (tests reaching it through calls or imports) and `covered_by` (from `repowise coverage add`). `has_test: false` means none of the three exists. `type_only: true` marks a types-only file that needs no test.
+- `total`, `complete`, `listed_counts` (`tested`, `cannot_tell`, `untested`, `type_only`, `test`, `not_code`), `rows`, `basis`. Over 100 files, the first 100 with `complete: false`, `omitted` and a `hint`. Name a subdirectory for the rest. On a file or symbol target the block is `files_basis: "directory targets only"`.
+- A code row is `{path, has_test}` plus `named_tests`, `reached_by` (tests reaching it through calls or imports) and `covered_by` (from `repowise coverage add`). `has_test: false` means none of the three exists. `cannot_tell: true` replaces it when only a longer chain of imports links a test to the file, so it may be tested. `type_only: true` marks a types-only file that needs no test.
 - A test file is `{path, is_test: true}`, a non-code file `{path, code: false}`. `note` appears when the index holds no test files, so `has_test: false` is not evidence there.
 
 ### suspects
