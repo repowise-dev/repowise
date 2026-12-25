@@ -430,13 +430,15 @@ def _matches_in(root: Path, files: list[str], names: list[str]) -> set[tuple[str
 
 
 def _reads_every_file(root: Path, untracked: list[str]) -> bool:
-    """Whether git grep and *untracked* cover the repository: it has no submodule,
-    nested repository or file a sparse checkout left out, and git does not
-    ignore *root* itself."""
-    if (root / ".gitmodules").exists() or any(f.endswith("/") for f in untracked):
+    """Whether git grep and *untracked* cover the repository: *root* is its top
+    folder, and it has no submodule, nested repository or file a sparse checkout
+    left out."""
+    if not (root / ".git").exists() or (root / ".gitmodules").exists():
+        return False
+    if any(f.endswith("/") for f in untracked):
         return False
     tracked = _git_output(root, ["ls-files", "-tz"], _GIT_GREP_SECONDS, (0,))
-    return bool(tracked or (tracked is not None and untracked)) and "\0S " not in f"\0{tracked}"
+    return tracked is not None and "\0S " not in f"\0{tracked}"
 
 
 def _untracked_holding(

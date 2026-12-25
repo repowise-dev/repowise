@@ -173,9 +173,9 @@ async def test_a_sparse_checkout_calls_no_name_missing(repo):
     assert out["identifiers_elsewhere"] and "identifiers_not_found" not in out
 
 
-async def test_a_folder_git_ignores_calls_no_name_missing(repo, monkeypatch):
-    # The served folder has no repository of its own and the one above ignores it.
-    _git(repo, {".gitignore": "served/\n", "served/client.js": "function foldActs() {}\n"})
+@pytest.mark.parametrize("ignored", ["served/", ""], ids=["ignored", "tracked"])
+async def test_a_folder_inside_a_repository_calls_no_name_missing(repo, monkeypatch, ignored):
+    _git(repo, {".gitignore": ignored, "served/client.js": "function servedActs() {}\n"})
 
     async def served(_repo):
         return repo / "served"
