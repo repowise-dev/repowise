@@ -59,14 +59,16 @@ export function TableOfContents({
     // never intersect.
     const update = (event?: Event) => {
       const line = window.innerHeight * 0.3;
-      const seen = new Map<string, number>();
+      // Looked up once per pass, not kept: the page text can re-render.
+      const onPage = new Map<string, Element[]>();
+      for (const el of document.querySelectorAll("h1[id], h2[id], h3[id]")) {
+        onPage.set(el.id, [...(onPage.get(el.id) ?? []), el]);
+      }
       let current = 0;
       let last: Element | undefined;
       headings.forEach(({ id }, index) => {
         // Repeated headings share an id; the n-th entry is the n-th element.
-        const nth = seen.get(id) ?? 0;
-        seen.set(id, nth + 1);
-        const el = document.querySelectorAll(`[id="${id}"]`)[nth];
+        const el = onPage.get(id)?.shift();
         if (!el) return;
         last = el;
         if (el.getBoundingClientRect().top <= line) current = index;
