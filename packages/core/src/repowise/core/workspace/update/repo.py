@@ -319,6 +319,8 @@ async def _incremental_repo_update(
             dead_code_report,
             prior_fingerprint=(state.get("knowledge_graph") or {}).get("fingerprint"),
             changed_paths=[fd.path for fd in file_diffs],
+            git_decay_map=git_decay_map,
+            exclude_patterns=merged_excludes,
             log=_log.info,
         )
 

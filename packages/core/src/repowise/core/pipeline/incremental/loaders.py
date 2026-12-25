@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,60 @@ async def load_stored_git_meta(
     except Exception as exc:
         log(f"[yellow]Stored git metadata unavailable for dead-code scoring: {exc}[/yellow]")
         return None
+
+
+async def load_stored_git_rows(
+    repo_path: Any, paths: list[str] | None
+) -> dict[str, dict[str, Any]] | None:
+    """The whole stored git rows of *paths* (``None``: every file's); ``None`` when unreadable."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.pipeline.resume.rehydrate import stored_git_meta_for
+
+    if not _has_store(repo_path):
+        return None
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            return None if repo is None else await stored_git_meta_for(session, repo.id, paths)
+    except (SQLAlchemyError, OSError):
+        return None
+    finally:
+        await engine.dispose()
+
+
+def as_full_index_git_rows(
+    repo_path: Any,
+    rows: Mapping[str, dict],
+    fresh: Collection[str],
+    git_decay_map: Mapping[str, dict],
+    exclude_patterns: list[str] | None,
+) -> dict[str, dict]:
+    """*rows* as a full index has them: this run's for the *fresh* paths, stored for the rest.
+
+    An update indexes git for its changed files only, and the store still holds the
+    rows of files removed or excluded since.
+    *git_decay_map* holds what this run found of the idle files, whose commits leave
+    the 90 days unseen. Hotspots are ranked again over all of them: a fresh row has
+    no rank yet.
+    """
+    from repowise.core.ingestion.git_indexer import GitIndexer, compute_percentiles
+
+    indexed = GitIndexer(repo_path, exclude_patterns=exclude_patterns).with_row(
+        rows.keys() - set(fresh)
+    )
+    # Copies: the caller's rows are stored after this.
+    out = {
+        path: {**meta, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
+        for path, meta in rows.items()
+        if path in fresh or path in indexed
+    }
+    compute_percentiles(list(out.values()))
+    return out
 
 
 async def load_stored_performance_callers(

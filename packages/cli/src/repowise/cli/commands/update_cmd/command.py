@@ -2278,6 +2278,8 @@ def _refresh_knowledge_graph_stage(run: UpdateRun) -> None:
                 run.dead_code_report,
                 prior_fingerprint,
                 [fd.path for fd in run.file_diffs],
+                run.git_decay_map,
+                run.exclude_patterns,
             )
     if run.knowledge_graph_result is None:
         return

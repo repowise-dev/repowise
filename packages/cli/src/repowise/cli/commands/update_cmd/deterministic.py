@@ -264,30 +264,13 @@ def repo_wide_git_meta(
     git_decay_map: dict[str, dict],
     exclude_patterns: list[str] | None,
 ) -> dict | None:
-    """Every file's git row as a full index has it; ``None`` when the store is unreadable.
-
-    An update indexes git for its changed files only; the rest come from the store,
-    which still holds the rows of files removed or excluded since.
-    *git_decay_map* holds what this run found of the idle files, whose commits leave
-    the 90 days unseen. Hotspots are ranked again over all of them: a fresh row has
-    no rank yet.
-    """
-    from repowise.core.ingestion.git_indexer import GitIndexer, compute_percentiles
+    """Every file's git row as a full index has it; ``None`` when the store is unreadable."""
+    from repowise.core.pipeline.incremental import as_full_index_git_rows
 
     full = with_stored_git_meta(repo_path, git_meta_map, None)
     if full is None:
         return None
-    stored = GitIndexer(repo_path, exclude_patterns=exclude_patterns).with_row(
-        full.keys() - git_meta_map.keys()
-    )
-    # Copies: the caller's rows are stored after this.
-    rows = {
-        path: {**meta, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
-        for path, meta in full.items()
-        if path in git_meta_map or path in stored
-    }
-    compute_percentiles(list(rows.values()))
-    return rows
+    return as_full_index_git_rows(repo_path, full, git_meta_map, git_decay_map, exclude_patterns)
 
 
 def _with_repo_wide_git(
@@ -690,27 +673,10 @@ def with_stored_git_meta(
     missing = None if paths is None else [p for p in dict.fromkeys(paths) if p not in git_meta_map]
     if missing == []:
         return git_meta_map
-    stored = run_async(_load_git_meta(repo_path, missing))
+    from repowise.core.pipeline.incremental import load_stored_git_rows
+
+    stored = run_async(load_stored_git_rows(repo_path, missing))
     return None if stored is None else {**stored, **git_meta_map}
-
-
-async def _load_git_meta(repo_path: Path, paths: list[str] | None) -> dict[str, dict] | None:
-    from sqlalchemy.exc import SQLAlchemyError
-
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-    from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.pipeline.resume.rehydrate import stored_git_meta_for
-
-    engine = create_engine(get_db_url_for_repo(repo_path))
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            return None if repo is None else await stored_git_meta_for(session, repo.id, paths)
-    except (SQLAlchemyError, OSError):
-        return None
-    finally:
-        await engine.dispose()
 
 
 def load_spotlight_render_keys(repo_path: Path) -> dict[str, list[str]]:
