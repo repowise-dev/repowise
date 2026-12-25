@@ -47,6 +47,7 @@ from repowise.server.mcp_server.tool_answer.confidence import (
     hit_stems,
     lead_leaves_retrieval,
     names_without_evidence,
+    question_hits,
 )
 from repowise.server.mcp_server.tool_answer.config import _BODY_NOTE, _RATIONALE_NOTE
 from repowise.server.mcp_server.tool_answer.evidence import (
@@ -148,7 +149,9 @@ async def _degraded_payload(
     signals. ``confidence`` is graded by :func:`_degraded_confidence` from
     ``retrieval_quality`` and whether retrieval backs the file ``answer`` leads with.
     """
-    retrieval_quality = _retrieval_quality(hits, agreement_dominant, question)
+    # What the caller's names placed is shown, but never lifts the grade.
+    own_hits = question_hits(hits)
+    retrieval_quality = _retrieval_quality(own_hits, agreement_dominant, question)
     repo_root = _repo_root(ctx)
     # A named body that leaves out the rest of the question is served as
     # evidence, never as the answer the payload leads with.
@@ -157,7 +160,7 @@ async def _degraded_payload(
         body_candidates,
         repo_root,
         question=question,
-        hits=hits,
+        hits=own_hits,
     )
     # Inlined bodies are citations in the ordinary sense.
     citations = list(dict.fromkeys(b["path"] for b in symbol_bodies))
@@ -193,14 +196,16 @@ async def _degraded_payload(
         lead = best_guesses[0]["file"]
     else:
         lead = next((r.get("path") for r in code_rationale[:1] if can_lead_answer(r)), None)
-    lead_outside_top = lead_leaves_retrieval(hits, lead)
+    lead_outside_top = lead_leaves_retrieval(own_hits, lead)
     body_answered = (
         served_named_body
         and not lead_outside_top
-        and _lead_answers_by_name(question, question_ids, symbol_bodies, body_candidates, hits)
+        and _lead_answers_by_name(question, question_ids, symbol_bodies, body_candidates, own_hits)
     )
     absent = names_without_evidence(
-        [n for n in absent_names if asks_about_name(question, n)], hits, symbol_bodies
+        [n for n in absent_names if asks_about_name(question, n)],
+        own_hits,
+        symbol_bodies,
     )
     if absent:
         absent = await asyncio.to_thread(names_no_file_mentions, repo_root, absent)

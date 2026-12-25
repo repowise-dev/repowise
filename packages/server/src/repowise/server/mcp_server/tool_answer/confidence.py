@@ -722,6 +722,18 @@ def uncovered_terms(question: str, hits: list[dict]) -> list[str]:
     return _left_out(_question_words(question), served[0], served)
 
 
+def question_hits(hits: list[dict]) -> list[dict]:
+    """*hits* as the question alone retrieved them, before the caller's names
+    placed a file. What rates that retrieval reads these, so nothing a placed
+    file shows can raise the rating."""
+    return next((h["_question_hits"] for h in hits if "_question_hits" in h), hits)
+
+
+def placed_hits(hits: list[dict]) -> list[dict]:
+    """The rows of *hits* the caller's names placed or moved."""
+    return [h for h in hits if "_question_hits" in h]
+
+
 def hit_stems(hits: list[dict]) -> list[set[str]]:
     """Each hit's served text as stems, the population coverage weighs words over.
 
@@ -859,6 +871,7 @@ def _retrieval_quality(
     dominant per :func:`is_dominant`, or a top hit that leaves out most of what
     *question* asks (:func:`uncovered_terms`; pass *uncovered* when already computed).
     """
+    hits = question_hits(hits)
     top_score = _confidence_score(hits[0]) if hits else 0.0
     dominant_grade = is_dominant(hits, agreement_dominant=agreement_dominant)
     if uncovered is None:

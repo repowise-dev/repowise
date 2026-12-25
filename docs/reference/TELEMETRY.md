@@ -517,6 +517,7 @@ it did.
 | `coverage` | The top hit leaves out more of the question than it covers. |
 | `agreement_floor` | Only the retrievers agreeing vouched for the answer, on a modest top score. |
 | `non_dominant_ceiling` | No page led and nothing else earned high. |
+| `caller_names` | The answer leans on a file added for a name in `identifiers`, and grades lower on what the question itself found. |
 | `synthesis_failed` | The model call gave no answer (see `synthesis_failure`). |
 | `graph_answered` | With no model, the answer leads with graph edges. |
 | `lead_off_top` | With no model, the answer leads with a file outside the top hits. |

@@ -148,9 +148,12 @@ from repowise.server.mcp_server.tool_answer.callers import (
     is_impact_question,
     may_ask_for_callers,
 )
-from repowise.server.mcp_server.tool_answer.citations import answer_files
+from repowise.server.mcp_server.tool_answer.citations import AnswerFiles, answer_files
 from repowise.server.mcp_server.tool_answer.clauses import cover_clauses
-from repowise.server.mcp_server.tool_answer.concept_names import concept_defining_files
+from repowise.server.mcp_server.tool_answer.concept_names import (
+    caller_named_files,
+    concept_defining_files,
+)
 from repowise.server.mcp_server.tool_answer.confidence import (
     _agreement_dominant,
     _Grade,
@@ -158,6 +161,8 @@ from repowise.server.mcp_server.tool_answer.confidence import (
     _is_value_question,
     _retrieval_quality,
     dominance_reason,
+    placed_hits,
+    question_hits,
     uncovered_terms,
 )
 from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
@@ -199,6 +204,7 @@ from repowise.server.mcp_server.tool_answer.fix_history import (
     named_file_fix_history,
 )
 from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+from repowise.server.mcp_server.tool_answer.hydration import _enrich_paths
 from repowise.server.mcp_server.tool_answer.measured import route_verbs
 from repowise.server.mcp_server.tool_answer.neighbors import (
     attach_graph_neighbors,
@@ -233,6 +239,7 @@ from repowise.server.mcp_server.tool_answer.scope import (
     scope_miss_note,
 )
 from repowise.server.mcp_server.tool_answer.symbols import (
+    _SERVED_HITS,
     _anchor_symbol_hits,
     _concept_anchor_hits,
     _extract_question_identifiers,
@@ -241,6 +248,7 @@ from repowise.server.mcp_server.tool_answer.symbols import (
     _hydrate_symbols_for_hits,
     drop_ruled_out_files,
     lead_with_files,
+    place_caller_files,
     place_named_files,
     role_named_symbols,
 )
@@ -303,6 +311,8 @@ class _Retrieved(NamedTuple):
     other_repo_lines: list[dict]
     # The normalized ``scope`` the question was asked under.
     scope: str | None = None
+    # The ranking before the caller's names placed a file in it.
+    own_pool: list[dict] | None = None
 
 
 def _split_in_scope(split: dict[str, list[str]], scope: str) -> dict[str, list[str]]:
@@ -354,6 +364,30 @@ def _keep_in_scope(
     )
 
 
+async def _files_named_by_caller(
+    ctx, repo_id, identifiers: tuple[str, ...], exclude_spec, scope: str | None
+) -> list[str]:
+    """:func:`caller_named_files`; none without names or when the lookup fails."""
+    if not identifiers:
+        return []
+    try:
+        async with get_session(ctx.session_factory) as session:
+            return await caller_named_files(
+                session, repo_id, identifiers, exclude_spec, scope=scope
+            )
+    except Exception:
+        _log.warning("get_answer: looking up the passed names failed", exc_info=True)
+        return []
+
+
+def _hydration_views(hits: list[dict]) -> list[list[dict]]:
+    """The question's own rows, which the grade reads. Only the top file rows
+    are enriched, so the served ones join when a placed row is among those."""
+    enriched = _enrich_paths(hits)
+    shown = any(h.get("target_path") in enriched for h in placed_hits(hits))
+    return [question_hits(hits), hits] if shown else [question_hits(hits)]
+
+
 @timed_stage("retrieve")
 async def _run_retrieval_pipeline(
     question: str, ctx, *, scope: str | None, exclude_spec, repo_id, identifiers=()
@@ -367,6 +401,9 @@ async def _run_retrieval_pipeline(
     # Live git greps: run beside retrieval rather than after it.
     documents = asyncio.create_task(
         find_documents(question, _repo_root(ctx), ctx, scope=scope, exclude_spec=exclude_spec)
+    )
+    pinned = asyncio.create_task(
+        _files_named_by_caller(ctx, repo_id, identifiers, exclude_spec, scope)
     )
     # Passed only when given, so a call without them retrieves as it always did.
     named = {"identifiers": identifiers} if identifiers else {}
@@ -490,8 +527,9 @@ async def _run_retrieval_pipeline(
     try:
         issue = await issue_files(ctx, question)
         trace_files = set(issue.traced)
+        asked = {*issue.traced, *issue.named}
     except Exception:
-        trace_files = set()
+        trace_files, asked = set(), set()
         _log.warning("get_answer: issue file lookup failed", exc_info=True)
     else:
 
@@ -536,31 +574,36 @@ async def _run_retrieval_pipeline(
         ]
         if written:
             hits = place_named_files(hits, written)
+            asked.update(written)
     hits = drop_ruled_out_files(hits, question)
     # A compound question gets each later clause's best file into the top five.
     with contextlib.suppress(Exception):
         hits = await cover_clauses(question, hits, ctx, scope=scope, exclude_spec=exclude_spec)
     hits, flow_paths = _keep_in_scope(hits, homonyms, flow_paths, scope)
     hits = _spread_document_sections(hits)
+    own_pool = hits
+    if named_files := await pinned:
+        hits = drop_ruled_out_files(place_caller_files(hits, named_files, asked), question)
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
     # are still the best answer to "where do I look next".
     resolved_pool = list(hits)
-    hits = hits[:5]
+    hits = hits[:_SERVED_HITS]
 
     # Question-aware symbol hydration: matching symbols get a body excerpt.
     if hits:
         with contextlib.suppress(Exception):
             async with get_session(ctx.session_factory) as session:
-                await _hydrate_symbols_for_hits(
-                    session, repo_id, hits, ctx, question_ids=question_ids, question=question
-                )
+                for view in _hydration_views(hits):
+                    await _hydrate_symbols_for_hits(
+                        session, repo_id, view, ctx, question_ids=question_ids, question=question
+                    )
                 # Against `resolved_pool`: the point is the files below the cap.
                 # A missing `_defines` costs a `defines` key, never an answer.
                 await _hydrate_candidate_defines(
                     session, repo_id, resolved_pool, question_ids=question_ids, question=question
                 )
     return _Retrieved(
-        hits, resolved_pool, question_ids, homonyms, flow_paths, docs.other_repo_lines, scope
+        hits, resolved_pool, question_ids, homonyms, flow_paths, docs.other_repo_lines, scope, own_pool
     )
 
 
@@ -760,7 +803,7 @@ async def _pre_synthesis_reply(
         ask.repository,
         ask.t0,
         _retrieval_quality(hits, agreement_dominant, ask.question),
-        hits,
+        question_hits(hits),
     )
     if union_payload is not None:
         return await neighbors(attach_graph_callers(union_payload, graph_callers))
@@ -889,7 +932,9 @@ async def _gated_reply(
     # No second gate on question shape: relational failures already show as low
     # dominance, and a shape gate over-fires on dominant relational questions.
     if _is_value_question(ask.question) and retrieved.question_ids:
-        extraction = _extract_value_answer(hits, retrieved.question_ids, ask.question)
+        extraction = _extract_value_answer(
+            question_hits(hits), retrieved.question_ids, ask.question
+        )
         if extraction is not None:
             return build_value_payload(
                 extraction=extraction,
@@ -966,22 +1011,81 @@ def _prompt_block(title: str, lines: list[str]) -> str:
     return f"{title}:\n" + "\n".join(f"- {line}" for line in lines) if lines else ""
 
 
-async def _graded_payload(
+class _Graded(NamedTuple):
+    """A synthesized answer read against one list of hits."""
+
+    grade: _Grade
+    cited: AnswerFiles
+    symbol_bodies: list[dict]
+    served_named_body: bool
+    # What the top hit leaves out of the question, among the question's own hits.
+    uncovered: list[str]
+    # Said when the label was lowered to the one the answer gets without names.
+    cap_note: str = ""
+
+
+_LABEL_RANK = {"low": 0, "medium": 1, "high": 2}
+
+
+def _grade_synthesized(
     ask: _Ask,
     retrieved: _Retrieved,
     answer_text: str,
     fallback_targets: list[str],
-    agreement_dominant: bool,
     dominance,
     stop_reason: str | None = None,
-) -> tuple[dict, _Grade, list[str]]:
-    """Grade the synthesized answer and build its payload: ``(payload, grade, citations)``."""
-    hits = retrieved.hits
-    cited = answer_files(
-        answer_text, hits, retrieved.resolved_pool, fallback_targets, _repo_root(ask.ctx)
+) -> _Graded:
+    """Grade *answer_text* on the hits served, never above its grade without names.
+
+    The model writes from the hits served, so their grade says what the answer
+    states without support. A file the caller's names placed must not lift the
+    label, though: the same answer is graded again on what the question alone
+    retrieved, exactly as if no name had been passed, and only a lower label is
+    taken from there. Its findings are about hits the model did not write from.
+    """
+    grade_on = functools.partial(
+        _grade_on, ask, retrieved, answer_text, dominance=dominance, stop_reason=stop_reason
     )
-    citations = cited.citations
-    quotes = [q for q in build_quotes(hits, answer_text) if q["path"] not in cited.ruled_out]
+    served = grade_on(retrieved.hits, retrieved.resolved_pool, fallback_targets)
+    own_pool = retrieved.own_pool
+    # The whole ranking, not the rows served: a file placed below them still
+    # takes part in what a file name in the answer resolves to.
+    if own_pool is None or own_pool == retrieved.resolved_pool:
+        return served
+    own = own_pool[:_SERVED_HITS]
+    alone = grade_on(own, own_pool, _fallback_targets(own))
+    # "Not found in this repository" needs both to say so: a placed file can have
+    # pushed out the row that holds the question's word.
+    off_topic = served.grade.off_topic if alone.grade.off_topic else ()
+    served = served._replace(
+        uncovered=alone.uncovered, grade=served.grade._replace(off_topic=off_topic)
+    )
+    label = alone.grade.confidence
+    if _LABEL_RANK[label] >= _LABEL_RANK[served.grade.confidence]:
+        return served
+    return served._replace(
+        grade=served.grade._replace(
+            confidence=label, high_reason=None, grade_reason="caller_names"
+        ),
+        cap_note=(
+            f"{label.capitalize()} confidence: a file was added for a name in `identifiers`, "
+            "and what the question itself found supports this answer less. Check the cited files."
+        ),
+    )
+
+
+def _grade_on(
+    ask: _Ask,
+    retrieved: _Retrieved,
+    answer_text: str,
+    hits: list[dict],
+    pool: list[dict],
+    fallback_targets: list[str],
+    *,
+    dominance,
+    stop_reason: str | None,
+) -> _Graded:
+    cited = answer_files(answer_text, hits, pool, fallback_targets, _repo_root(ask.ctx))
     # ``served_named_body``: the question-named symbol's live body is inlined and
     # carries what was asked, so the response is content-grounded even when
     # synthesis hedges.
@@ -998,7 +1102,7 @@ async def _graded_payload(
         question_ids=retrieved.question_ids,
         answer_text=answer_text,
         hits=hits,
-        citations=citations,
+        citations=cited.citations,
         symbol_bodies=symbol_bodies,
         served_named_body=served_named_body,
         dominance=dominance,
@@ -1009,6 +1113,25 @@ async def _graded_payload(
         split_names=retrieved.homonyms.get("split"),
         stop_reason=stop_reason,
     )
+    return _Graded(grade, cited, symbol_bodies, served_named_body, uncovered)
+
+
+async def _graded_payload(
+    ask: _Ask,
+    retrieved: _Retrieved,
+    answer_text: str,
+    fallback_targets: list[str],
+    agreement_dominant: bool,
+    dominance,
+    stop_reason: str | None = None,
+) -> tuple[dict, _Grade, list[str]]:
+    """Grade the synthesized answer and build its payload: ``(payload, grade, citations)``."""
+    hits = retrieved.hits
+    grade, cited, symbol_bodies, served_named_body, uncovered, cap_note = _grade_synthesized(
+        ask, retrieved, answer_text, fallback_targets, dominance, stop_reason
+    )
+    citations = cited.citations
+    quotes = [q for q in build_quotes(hits, answer_text) if q["path"] not in cited.ruled_out]
     if retrieved.scope and grade.split_names:
         grade = grade._replace(split_names=_split_in_scope(grade.split_names, retrieved.scope))
     note_grade_reason(grade.grade_reason)
@@ -1030,6 +1153,12 @@ async def _graded_payload(
         repository=ask.repository,
         exclude_spec=ask.exclude_spec,
     )
+    if cap_note:
+        # First, since a finding on the served hits can name the label it held.
+        served_note = payload.get("note")
+        payload["note"] = (
+            f"{cap_note} Judged on every file shown: {served_note}" if served_note else cap_note
+        )
     return payload, grade, citations
 
 
@@ -1272,7 +1401,7 @@ async def get_answer(
         exclude_spec=exclude_spec,
     )
     # Above the early returns: they rate retrieval too.
-    agreement_dominant = _agreement(hits)
+    agreement_dominant = _agreement(question_hits(hits))
 
     def _finish(payload: dict, *, keep: bool = False, candidates: bool = True) -> dict:
         if wants_origin(question):
@@ -1309,9 +1438,11 @@ async def get_answer(
         return _finish(early)
 
     fallback_targets = _fallback_targets(hits)
-    await _attach_excerpts(hits, ctx)
+    await _attach_excerpts(question_hits(hits), ctx)
+    if placed := placed_hits(hits):
+        await _attach_excerpts(placed, ctx)
     # The grade takes the dominance TIER so its note quotes only the measurement made.
-    dominance = dominance_reason(hits, agreement_dominant=agreement_dominant)
+    dominance = dominance_reason(question_hits(hits), agreement_dominant=agreement_dominant)
     gated = await _gated_reply(
         ask, retrieved, dominance, fallback_targets, graph_callers, _neighbors
     )

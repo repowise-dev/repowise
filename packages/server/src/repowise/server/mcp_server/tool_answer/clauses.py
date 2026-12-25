@@ -20,7 +20,7 @@ from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._page_paths import hit_file_path
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server.tool_answer.retrieval import _rerank_by_coverage
-from repowise.server.mcp_server.tool_answer.symbols import place_named_files
+from repowise.server.mcp_server.tool_answer.symbols import _SERVED_HITS, place_named_files
 
 _QUESTION_WORDS = r"(?:how|what|where|why|which|when|who|does|do|did|is|are|can|will|should)\b"
 # A clause starts at a question word after "?", ";", ", and", " and" or ",".
@@ -31,8 +31,6 @@ _CLAUSE_BREAK = re.compile(
 _MAX_CLAUSES = 3
 # A clause needs this many content words to be retrieved on its own.
 _MIN_CLAUSE_TERMS = 2
-# Hits synthesis reads: a clause file below them reached no answer.
-_SERVED = 5
 
 
 def split_clauses(question: str) -> list[str]:
@@ -72,7 +70,7 @@ async def cover_clauses(
             clause_of.setdefault(top["target_path"], clause)
     out = place_named_files(hits, list(found), found)
     # Marked after placing: the hit a clause names may be one already served.
-    for h in out[:_SERVED]:
+    for h in out[:_SERVED_HITS]:
         if (clause := clause_of.get(h.get("target_path"))) is not None:
             h["_clause"] = clause
     return out

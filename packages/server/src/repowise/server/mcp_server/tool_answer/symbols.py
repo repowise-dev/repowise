@@ -1040,16 +1040,21 @@ def drop_ruled_out_files(hits: list[dict], question: str) -> list[dict]:
 # A file defining a named identifier is a milder signal than a trace frame: it
 # joins just below the top three, and stays put when it already ranks there.
 _NAMED_FILE_SLOT = 3
+# Hits synthesis reads: a file below them reached no answer.
+_SERVED_HITS = 5
 
 
 def place_named_files(
-    hits: list[dict], paths: list[str], found: dict[str, dict] | None = None
+    hits: list[dict],
+    paths: list[str],
+    found: dict[str, dict] | None = None,
+    *,
+    slot: int = _NAMED_FILE_SLOT,
 ) -> list[dict]:
     """``hits`` with each of ``paths`` outside the top three moved (or, when no
     hit carries it, inserted as its ``found`` hit or else its file page) to just
     below them, in order, scored level with the hit above."""
     out = list(hits)
-    slot = _NAMED_FILE_SLOT
     for path in paths:
         idx = next((i for i, h in enumerate(out) if h.get("target_path") == path), None)
         if idx is not None and idx < slot:
@@ -1061,6 +1066,41 @@ def place_named_files(
         out.insert(pos, hit)
         slot = pos + 1
     return out
+
+
+def place_caller_files(
+    hits: list[dict], paths: list[str], asked: Collection[str] = ()
+) -> list[dict]:
+    """:func:`place_named_files` for files the caller's own names pin down.
+
+    They go below the files the question itself named (*asked*) or a clause of it
+    found, never ahead of them. A file ranked by one of its symbols moves as that
+    row. A row placed among the served five carries the five it changed
+    (``_question_hits``), so confidence is still read from what the question
+    alone retrieved (``question_hits``). A question that found nothing stays so.
+    """
+    if not hits:
+        return hits
+    kept = [
+        i for i, h in enumerate(hits[:_SERVED_HITS]) if h.get("_clause") or _row_file(h) in asked
+    ]
+    slot = max(_NAMED_FILE_SLOT, *(i + 1 for i in kept)) if kept else _NAMED_FILE_SLOT
+    row_of: dict[str, str] = {}
+    for h in hits:
+        row_of.setdefault(_row_file(h), h.get("target_path") or "")
+    # Copied where a row may move: placing rescores it, and the original stays
+    # as the question ranked it.
+    rows = hits[:slot] + [dict(h) if _row_file(h) in paths else h for h in hits[slot:]]
+    out = place_named_files(rows, [row_of.get(p, p) for p in paths], slot=slot)
+    before = hits[:_SERVED_HITS]
+    for h in out[:_SERVED_HITS]:
+        if not any(h is b for b in before):
+            h["_question_hits"] = before
+    return out
+
+
+def _row_file(hit: dict) -> str:
+    return (hit.get("target_path") or "").split("::", 1)[0]
 
 
 def _new_hit(path: str, found: dict[str, dict] | None) -> dict:
