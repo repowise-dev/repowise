@@ -28,12 +28,14 @@ import json
 import logging
 import os
 import posixpath
+import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
+from repowise.core.analysis.git_cli import run_git
 from repowise.core.build_units.names import assign_names
 from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.code_origin import CodeOrigin, code_origin
@@ -392,7 +394,8 @@ def service_names_fingerprint(
 ) -> str:
     """What the map depends on when every repo is clean: each repo's HEAD and
     services, the workspace root's gated files, the registered sources, and the
-    fields of an entry, so a map stored with other fields is built again."""
+    fields of an entry and the folders the walk leaves out, so a map stored by
+    another rule is built again."""
     root_files: list[tuple[str, int, int]] = []
     if workspace_root is not None:
         try:
@@ -406,6 +409,7 @@ def service_names_fingerprint(
         sorted(heads.items()),
         root_files,
         [s.name for s in SOURCES],
+        _FOLDERS_READ,
         [
             f.name
             for row in (ServiceName, GatewayRoute, DeployedWorkload, BuiltImage)
@@ -469,10 +473,39 @@ def _claims_in(
     return out, failed
 
 
+#: Which folders the walk reads. Reword it when that changes: stored maps are built again.
+_FOLDERS_READ = "not ignored by git"
+
+
+def _ignored_folders(root: Path) -> set[str]:
+    """The folders git ignores as a whole under *root*, relative to it; none when git cannot say.
+
+    A folder of scratch copies or build output holds no config of this system. One git
+    tracks a file in, or whose files are ignored one by one (``deploy/.env``), is not among them.
+    """
+    listing = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]
+    try:
+        result = run_git(listing, root)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    listed = result.stdout.split("\0") if result.returncode == 0 else []
+    if "./" in listed:  # a member in a folder that the repository around it ignores
+        return set()
+    # Git names a folder without other files too, and then each ignored file in it.
+    looked_into = {posixpath.dirname(path.rstrip("/")) for path in listed}
+    return {path[:-1] for path in listed if path.endswith("/")} - looked_into
+
+
 def _walk(alias: str, root: Path, out: _Reading) -> None:
     code_folders: set[str] = set()
     images: list[tuple[str, Image]] = []
-    for dirpath, _dirs, filenames in walk_repo(root, prune_dirs=_PRUNE):
+    ignored = _ignored_folders(root)
+    folders = walk_repo(
+        root,
+        prune_dirs=_PRUNE,
+        prune=lambda path: path.relative_to(root).as_posix() in ignored,
+    )
+    for dirpath, _dirs, filenames in folders:
         rel_dir = dirpath.relative_to(root)
         parents = tuple(p.lower() for p in rel_dir.parts)
         if any(name.endswith(_CODE_SUFFIXES) for name in filenames):
