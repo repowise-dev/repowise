@@ -63,6 +63,8 @@ const NOT_COUNTED_NONE = "(dependency version changes and references to folders 
 
 const ENGLISH = {
   mainChanges: () => "Main changes",
+  largestChanges: () => "Largest changes",
+  changeSize: (v) => `${plural(v, "production line", "production lines")} in ${v.name}`,
   measuredFacts: () => "Measured facts",
   storyChanges: (v) => plural(v, "change", "changes"),
   storyFiles: () => "Mostly in",
@@ -77,6 +79,7 @@ const ENGLISH = {
   mightBreakNone: () => "Nothing measured removes or breaks a public declaration.",
   breakCount: (v) => `${plural(v, "possible interface change", "possible interface changes")}.`,
   breakCountSoFar: (v) => `${plural(v, "possible interface change", "possible interface changes")} found so far.`,
+  outsideComponents: () => "Outside any component",
   breakGroupOther: () => "Not confirmed, or in other components",
   breakMoreGroups: (v) => `Show ${v.count} more`,
   coverageChecked: (v) => `Checked ${v.checked} of ${v.eligible} changes for interface breaks.`,
@@ -87,6 +90,7 @@ const ENGLISH = {
   noneFoundChecked: (v) => `None found in the ${v.checked} checked.`,
   notCheckedYet: () => "Not checked yet. The changes are still being read.",
   notChecked: () => "No change was checked for interface breaks.",
+  notCheckedWhy: (v) => `No change was checked for interface breaks: ${v.reason}.`,
   mightBreakRemovedFrom: () => "removed from",
   mightBreakChangedIn: () => "changed incompatibly in",
   mightBreakSignatureIn: () => "signature changed in",
@@ -150,13 +154,21 @@ export const briefingEnglish: BriefingText = (key, values = {}) => (ENGLISH[key]
 /** Only the conventional-commit types: "Python: drop 3.8" keeps its first word. */
 const CONVENTIONAL_PREFIX = /^(feat|fix|chore|docs|refactor|perf|test|build|ci|style|revert)(\([^)]*\))?!?:\s+/i;
 
-/** A conventional-commit prefix (`feat(report): `) is the author's filing, not the reader's news. */
+/**
+ * A conventional-commit prefix (`feat(report): `) is the author's filing, not
+ * the reader's news. What follows starts the line, so a plain first word gets
+ * its capital; a name (`useCache`, `max_size`) stays as written.
+ */
 export function displayTitle(title: string): string {
-  return title.replace(CONVENTIONAL_PREFIX, "");
+  const rest = title.replace(CONVENTIONAL_PREFIX, "");
+  return rest === title ? title : rest.replace(/^[a-z]+(?=\s|$)/, (word) => word[0]!.toUpperCase() + word.slice(1));
 }
 
-export function componentName(theme: { component: string; title?: string | null }): string {
-  return theme.title || theme.component;
+/** The server's name for code no component holds (`ranking.OUTSIDE`): said in words, never as a component. */
+const OUTSIDE = "(outside components)";
+
+export function componentName(theme: { component: string; title?: string | null }, text: BriefingText): string {
+  return theme.component === OUTSIDE ? text("outsideComponents") : theme.title || theme.component;
 }
 
 /** What a change is called: the headline when a model wrote one, else its title. */
@@ -169,21 +181,24 @@ export function refFor(b: Briefing, id: string): string | null {
   return b.refs?.[id] ?? null;
 }
 
-/** The window's top changes when it has no story: the next one of each component in turn, without repeats. */
-export function topChanges(b: Briefing, limit: number): { change: BriefingChangeRef; component: string }[] {
-  const seen = new Set<string>();
-  const out: { change: BriefingChangeRef; component: string }[] = [];
-  for (let before = -1; out.length > before; ) {
-    before = out.length;
-    for (const theme of b.themes) {
-      const change = theme.changes.find((ch) => !seen.has(ch.id));
-      if (!change) continue;
-      seen.add(change.id);
-      out.push({ change, component: componentName(theme) });
-      if (out.length === limit) return out;
+export interface TopChange {
+  change: BriefingChangeRef;
+  theme: Briefing["themes"][number];
+  /** Production lines the change touched in that component; 0 when not known. */
+  lines: number;
+}
+
+/** The window's largest changes, once each, by the production lines in the component they changed most. */
+export function topChanges(b: Briefing, limit: number): TopChange[] {
+  const largest = new Map<string, TopChange>();
+  for (const theme of b.themes) {
+    for (const change of theme.changes) {
+      const lines = change.production_lines ?? 0;
+      const known = largest.get(change.id);
+      if (!known || lines > known.lines) largest.set(change.id, { change, theme, lines });
     }
   }
-  return out;
+  return [...largest.values()].sort((x, y) => y.lines - x.lines).slice(0, limit);
 }
 
 /** The signal counts a component lists, in the order the server weighs them. */
@@ -239,7 +254,11 @@ export function noBreaksText(b: Briefing, text: BriefingText): string {
   const cov = apiCoverage(b);
   if (!cov) return text("noneFound");
   // Nothing compared yet is not "none found": say it is not checked, and why.
-  if (cov.checked === 0 && !cov.complete) return text(b.coverage.structure_pending > 0 ? "notCheckedYet" : "notChecked");
+  if (cov.checked === 0 && !cov.complete) {
+    if (b.coverage.structure_pending > 0) return text("notCheckedYet");
+    const reason = b.coverage.api_reason;
+    return reason ? text("notCheckedWhy", { reason }) : text("notChecked");
+  }
   return cov.complete ? text("mightBreakNone") : text("noneFoundChecked", { checked: formatNumber(cov.checked) });
 }
 
@@ -289,22 +308,37 @@ export function breakVerb(row: BreakRow, text: BriefingText): string {
 }
 
 export interface BreakGroup {
-  /** The component's name, or null for the breaks no count places in one. */
+  /** The component's id and name, or null for the breaks no count places in one. */
+  component: string | null;
   name: string | null;
   count: number;
   rows: BreakRow[];
 }
 
-/** Breaks per component as `[component, count]`: the server's groups, else the best an older server says. */
-function breakCounts(b: Briefing, rows: BreakRow[]): Map<string, number> {
-  if (b.might_break_groups?.length) return new Map(b.might_break_groups.map((g) => [g.component, g.count]));
+/** Breaks counted per component, and which rows those counts include. */
+interface BreakCounts {
+  counts: Map<string, number>;
+  counted: (row: BreakRow) => boolean;
+}
+
+/** The server's groups, else the best an older server says. */
+function breakCounts(b: Briefing, rows: BreakRow[]): BreakCounts {
+  const every = () => true;
+  if (b.might_break_groups?.length) {
+    return { counts: new Map(b.might_break_groups.map((g) => [g.component, g.count])), counted: every };
+  }
   // Every row is here, so counting them is exact.
   if (rows.length >= breakTotal(b)) {
     const counts = new Map<string, number>();
     for (const { component } of rows) if (component) counts.set(component, (counts.get(component) ?? 0) + 1);
-    return counts;
+    return { counts, counted: every };
   }
-  return new Map(b.themes.filter((t) => (t.signals.breaking ?? 0) > 0).map((t) => [t.component, t.signals.breaking!]));
+  // A component's `breaking` signal counts its measured breaks only.
+  const breaking = b.themes.filter((t) => (t.signals.breaking ?? 0) > 0);
+  return {
+    counts: new Map(breaking.map((t) => [t.component, t.signals.breaking!])),
+    counted: (row) => certaintyOf(row) === "measured",
+  };
 }
 
 /**
@@ -314,19 +348,21 @@ function breakCounts(b: Briefing, rows: BreakRow[]): Map<string, number> {
  */
 export function breakGroups(b: Briefing): BreakGroup[] {
   const rows = b.might_break as BreakRow[];
-  const counts = breakCounts(b, rows);
-  const names = new Map([...b.themes, ...(b.might_break_groups ?? [])].map((c) => [c.component, componentName(c)]));
+  const { counts, counted } = breakCounts(b, rows);
+  counts.delete(OUTSIDE);
+  const titles = new Map([...b.themes, ...(b.might_break_groups ?? [])].map((c) => [c.component, c.title]));
+  const placed = (row: BreakRow) => !!row.component && counts.has(row.component) && counted(row);
   const groups: BreakGroup[] = [...counts]
     .sort((x, y) => y[1] - x[1])
     .map(([component, count]) => ({
-      name: names.get(component) ?? component,
+      component,
+      name: titles.get(component) || component,
       count,
-      rows: rows.filter((row) => row.component === component),
+      rows: rows.filter((row) => row.component === component && placed(row)),
     }));
-  const rest = breakTotal(b) - groups.reduce((sum, g) => sum + g.count, 0);
-  if (rest > 0) {
-    groups.push({ name: null, count: rest, rows: rows.filter((row) => !row.component || !counts.has(row.component)) });
-  }
+  const others = rows.filter((row) => !placed(row));
+  const rest = Math.max(breakTotal(b) - groups.reduce((sum, g) => sum + g.count, 0), others.length);
+  if (rest > 0) groups.push({ component: null, name: null, count: rest, rows: others });
   return groups;
 }
 

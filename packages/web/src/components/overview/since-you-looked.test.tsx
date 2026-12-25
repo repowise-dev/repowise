@@ -94,7 +94,7 @@ describe("SinceYouLooked", () => {
     expect(mocks.hook).toHaveBeenLastCalledWith("r1", "7d", "plain", null);
     // Numbers first: changes, components, possible breaks, then the dates.
     expect(screen.getByText(/^12 changes · 3 components · 1 possible break · 7 days up to/)).toBeTruthy();
-    // Without stories, the top changes lead; the components and their counts wait behind Explore.
+    // Without stories, the main changes lead; the components and their counts wait behind Explore.
     expect(screen.getByRole("heading", { name: "Main changes" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Core" }).getAttribute("href")).toBe("/repos/r1/knowledge-graph?since=true&window=7d&component=core");
     expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 removed or changed public declaration")).toBeTruthy();

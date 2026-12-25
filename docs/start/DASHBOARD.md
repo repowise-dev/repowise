@@ -48,7 +48,7 @@ box and **Do next**, its top three items each with a "Copy prompt" button.
 
 Under the snapshot, **Since you looked** says what changed. It opens on the
 repository model's summary once it is written. Without one it shows up to three
-groups of related changes, or the top changes, then what might break per
+groups of related changes, or the largest changes, then what might break per
 component with how many changes were checked. The components that changed most
 and the shape of the code are folded under **Explore by component**
 (see [Since you looked](../layers/CHANGES.md#since-you-looked)). Pick the

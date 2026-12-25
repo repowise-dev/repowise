@@ -3107,6 +3107,10 @@
       "explore": "Explore by component",
       "exploreHint": "{shown} of {total} components, most changed first",
       "breakCountSoFar": "{count, plural, one {# possible interface change} other {# possible interface changes}} found so far.",
+      "largestChanges": "Largest changes",
+      "changeSize": "{count, plural, one {# production line} other {# production lines}} in {name}",
+      "notCheckedWhy": "No change was checked for interface breaks: {reason}.",
+      "outsideComponents": "Outside any component",
       "breakGroupOther": "Not confirmed, or in other components",
       "breakMoreGroups": "Show {count} more",
       "summaryBreaksSoFar": "{count, plural, one {# possible break} other {# possible breaks}} so far"

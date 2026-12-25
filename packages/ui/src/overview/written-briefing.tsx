@@ -28,6 +28,7 @@ import {
   MeasuredBriefing,
   MeasuredFacts,
   useBriefingView,
+  useRefLabel,
   type BriefingView,
 } from "./change-briefing";
 import { componentName, shapeText } from "./change-briefing-model";
@@ -72,10 +73,15 @@ export function ChangeBriefing({ sheet, offer, ...view }: ChangeBriefingProps) {
  * text, so a link in it is not ours.
  */
 const renderLink: MarkdownLinkRenderer = (href, children) => {
-  // A citation the model wrote as its own link (`[pr-12](https://…)`) is still a citation.
-  if (!isCitationText(children)) return <>{children}</>;
-  return <ChangeRef id={citedId(href) ?? children} />;
+  const id = citedId(href);
+  if (id) return <ChangeRef id={id} />;
+  return isCitationText(children) ? <LinkedCitation text={children} /> : <>{children}</>;
 };
+
+/** A citation the model wrote as its own link (`[pr-12](https://…)`); words that only look like one (`pre-commit`) stay. */
+function LinkedCitation({ text }: { text: string }) {
+  return useRefLabel()(text) ? <ChangeRef id={text} /> : <>{text}</>;
+}
 
 function Written({ prose, sheet }: { prose: string; sheet: BriefingSheetState }) {
   const { text } = useBriefingView();
@@ -235,9 +241,9 @@ function BriefingSheet({
 
 function SheetSection({ section }: { section: BriefingSection }) {
   const { briefing, text } = useBriefingView();
-  // The server writes these two sections from the same facts: say them once, from the facts.
+  // Said once, from the facts. The server's own shape section says more than the counts, so it stands where there is one.
   if (section.kind === "break") return <BriefingBreaks />;
-  if (section.kind === "shape") {
+  if (section.kind === "shape" && !section.body) {
     return <p className="m-0 text-xs tabular-nums leading-relaxed text-[var(--color-text-secondary)]">{shapeText(briefing, text)}</p>;
   }
   return (
@@ -262,7 +268,7 @@ function DocsLine() {
       {pages.length > 0 && <span className="text-[var(--color-text-tertiary)]">{text("readInWiki")}</span>}
       {pages.map(({ theme, href }) => (
         <LinkComponent key={theme.component} href={href} className={link}>
-          {componentName(theme)}
+          {componentName(theme, text)}
         </LinkComponent>
       ))}
       {links.map && (

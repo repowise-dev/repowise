@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeBriefing, type BriefingLinks } from "../../src/overview/index.js";
-import { breakGroups, displayTitle, topChanges, type Briefing } from "../../src/overview/change-briefing-model.js";
+import { breakGroups, displayTitle, type Briefing } from "../../src/overview/change-briefing-model.js";
 
 const change = (n: number, title = `feat(core): change ${n}`) => ({ id: `pr-${n}`, title, ref: `#${n}` });
 const theme = (component: string, ids: number[], signals: Record<string, number> = {}) => ({
@@ -81,24 +81,39 @@ describe("main changes", () => {
     expect(within(main).getByText("Resolve calls by type")).toBeTruthy();
     expect(within(main).getByText("12 changes under packages/core/resolve")).toBeTruthy();
     expect(within(main).getByText("12 changes").closest("summary")).toBeTruthy();
-    expect(within(main).getByRole("link", { name: /^resolve C# calls/, hidden: true }).getAttribute("href")).toBe("https://forge/pr-1");
+    expect(within(main).getByRole("link", { name: /^Resolve C# calls/, hidden: true }).getAttribute("href")).toBe("https://forge/pr-1");
     // A change with nowhere to go is its words, not a dead link.
     expect(within(main).getByText("Go calls").closest("a")).toBeNull();
     expect(within(main).getByText(/2 of 12 listed here\./)).toBeTruthy();
-    expect(within(main).queryByText("change 3")).toBeNull();
+    expect(within(main).queryByText("Change 3")).toBeNull();
   });
 
-  it("falls back to each component's top changes, once each", () => {
+  it("leads with the largest changes when there is no story, once each and with their size", () => {
+    const sized = (component: string, lines: Record<number, number>) => ({
+      ...theme(component, []),
+      changes: Object.entries(lines).map(([n, production_lines]) => ({ ...change(Number(n)), production_lines })),
+    });
+    const themes = [sized("core", { 1: 40, 2: 300 }), sized("ui", { 1: 900, 3: 5, 4: 1 })];
     for (const stories of [undefined, null, []]) {
-      const { unmount } = show(briefing({ stories }));
-      expect(within(section("Main changes")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-        "change 1#1core",
-        "change 3#3@acme/ui",
-        "change 2#2core",
+      const { unmount } = show(briefing({ stories, themes }));
+      const main = section("Largest changes");
+      expect(within(main).getAllByRole("listitem").map((li) => [...li.children].map((p) => p.textContent))).toEqual([
+        ["Change 1#1", "900 production lines in @acme/ui"],
+        ["Change 2#2", "300 production lines in core"],
+        ["Change 3#3", "5 production lines in @acme/ui"],
       ]);
+      expect(within(main).getByRole("link", { name: /See all changes/ }).getAttribute("href")).toBe("/changes");
       unmount();
     }
-    expect(topChanges(briefing(), 1).map((t) => t.change.id)).toEqual(["pr-1"]);
+  });
+
+  it("keeps the server's order when no change has a size", () => {
+    show(briefing());
+    expect(within(section("Main changes")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Change 1#1core",
+      "Change 2#2core",
+      "Change 3#3@acme/ui",
+    ]);
   });
 
   it("puts the host's offer to write it up first", () => {
@@ -155,6 +170,24 @@ describe("what might break", () => {
     ]);
   });
 
+  it("leaves rows a count does not include out of its group", () => {
+    const b = briefing({
+      themes: [theme("ui", [2], { breaking: 30 })],
+      might_break: [row("ui", "A"), row("ui", "B", "uncertain"), row("(outside components)", "C")],
+      might_break_total: 50,
+    });
+    expect(breakGroups(b).map((g) => [g.name, g.count, g.rows.map((r) => r.symbol)])).toEqual([
+      ["@acme/ui", 30, ["A"]],
+      [null, 20, ["B", "C"]],
+    ]);
+  });
+
+  it("says why nothing was checked", () => {
+    const coverage = { ...briefing().coverage, api_checked: 0, complete: false, api_reason: "the repository has no index" };
+    show(briefing({ coverage }));
+    expect(screen.getByText("No change was checked for interface breaks: the repository has no index.")).toBeTruthy();
+  });
+
   it("folds the components past the first four", () => {
     const groups = [9, 8, 7, 6, 5, 4].map((count, i) => ({ component: `c${i}`, title: null, count }));
     show(briefing({ might_break_total: 39, might_break_groups: groups }));
@@ -172,8 +205,22 @@ describe("what might break", () => {
 });
 
 describe("explore", () => {
+  it("says when a component lists only its first changes, and names what no component holds", () => {
+    show(briefing({ themes: [{ ...theme("core", [1, 2]), more_changes: 7 }, theme("(outside components)", [3])] }));
+    const explore = screen.getByText("Explore by component").closest("details")!;
+    expect(explore.textContent).toContain("2 of 9 listed here.");
+    expect(explore.textContent).toContain("Outside any component");
+    expect(document.body.textContent).not.toContain("(outside components)");
+  });
+
+  it("leaves the way to the changes open when no component holds them", () => {
+    show(briefing({ themes: [] }));
+    expect(screen.getAllByRole("link", { name: /See all changes/, hidden: true })[0]!.closest("details")).toBeNull();
+  });
+
   it("keeps the component counts and the code's shape folded, with a way to every change", () => {
-    show(briefing({ themes: [theme("core", [1], { lines: 1200, changes: 1 })] }));
+    const stories = [{ title: "Core", change_count: 1, changes: [change(1)] }];
+    show(briefing({ stories, themes: [theme("core", [1], { lines: 1200, changes: 1 })] }));
     const explore = screen.getByText("Explore by component").closest("details")!;
     expect(explore.open).toBe(false);
     expect(explore.textContent).toContain("1 of 9 components, most changed first");
@@ -207,10 +254,25 @@ describe("the written briefing", () => {
   });
 });
 
+describe("links in the prose", () => {
+  it("keep their words unless they cite a known change", () => {
+    show(
+      briefing({
+        prose_status: "ready",
+        prose: "## The short version\nRun [pre-commit](https://pre-commit.com) after [pr-1](https://x) with `[pr-1]`.",
+        refs: { "pr-1": "#1" },
+      }),
+    );
+    expect(screen.getByText(/^Run/).textContent).toBe("Run pre-commit after #1 with [pr-1].");
+    expect(screen.queryByRole("link", { name: "pre-commit" })).toBeNull();
+  });
+});
+
 describe("change titles", () => {
   it("drop a conventional-commit prefix and keep any other first word", () => {
-    expect(displayTitle("feat(report): remediation units")).toBe("remediation units");
-    expect(displayTitle("fix!: stop the shake")).toBe("stop the shake");
+    expect(displayTitle("feat(report): remediation units")).toBe("Remediation units");
+    expect(displayTitle("fix!: stop the shake")).toBe("Stop the shake");
+    expect(displayTitle("fix: useCache leaks")).toBe("useCache leaks");
     expect(displayTitle("Python: drop 3.8 support")).toBe("Python: drop 3.8 support");
   });
 });

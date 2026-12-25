@@ -844,7 +844,7 @@ deps, contract links, and contract count.
 ## `overview/written-briefing` — `ChangeBriefing`
 
 The body of the "What changed" card. A written briefing leads when there is
-one; otherwise up to three stories (or the top changes), what might break per
+one; otherwise up to three stories (or the largest changes), what might break per
 component, and the rest behind one disclosure. The host keeps the window
 controls, notes, polling and routes.
 

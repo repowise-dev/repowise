@@ -6,7 +6,7 @@
  * being prepared, the data and the routes; this owns what the reader sees.
  *
  * A written briefing leads when there is one, with the measured facts behind
- * a disclosure. Without one: up to three stories (or the top changes), what
+ * a disclosure. Without one: up to three stories (or the largest changes), what
  * might break per component, and everything else behind Explore.
  */
 
@@ -34,6 +34,7 @@ import {
   type BriefingChangeRef,
   type BriefingStory,
   type BriefingText,
+  type TopChange,
 } from "./change-briefing-model";
 
 /** Where the card's links lead in this host. */
@@ -103,7 +104,7 @@ const HAIRLINE = "border-t border-[var(--color-border-default)]";
 
 /** The measured body: stories first, then what might break, then the rest on request. */
 export function MeasuredBriefing({ offer }: { offer?: React.ReactNode }) {
-  const { text } = useBriefingView();
+  const { briefing, text } = useBriefingView();
   return (
     <div className="flex max-w-[80ch] flex-col gap-6">
       {offer}
@@ -115,7 +116,8 @@ export function MeasuredBriefing({ offer }: { offer?: React.ReactNode }) {
       <Disclosure label={text("explore")} hint={<ExploreHint />} className={cn(HAIRLINE, "pt-3")}>
         <ComponentList />
         <ShapeOfTheCode />
-        <AllChangesLink />
+        {/* Without stories it already stands open, under the largest changes. */}
+        {!!briefing.stories?.length && <AllChangesLink />}
       </Disclosure>
     </div>
   );
@@ -123,12 +125,12 @@ export function MeasuredBriefing({ offer }: { offer?: React.ReactNode }) {
 
 /** Behind a written briefing: the changes and components it was written from. Its own rows already lead to breaks and shape. */
 export function MeasuredFacts() {
-  const { text } = useBriefingView();
+  const { briefing, text } = useBriefingView();
   return (
     <Disclosure label={text("measuredFacts")} hint={<ExploreHint />}>
       <MainChanges />
       <ComponentList />
-      <AllChangesLink />
+      {!!briefing.stories?.length && <AllChangesLink />}
     </Disclosure>
   );
 }
@@ -173,33 +175,63 @@ function Chevron() {
   );
 }
 
-const TOP_CHANGES = 5;
+const TOP_CHANGES = 3;
+const ENTRY = cn(HAIRLINE, "py-3 first:border-t-0 first:pt-0 last:pb-0");
+const ENTRY_TITLE = cn(WRAP, "m-0 text-[15px] font-medium leading-snug text-[var(--color-text-primary)]");
+const ENTRY_WHY = cn(WRAP, "m-0 text-xs leading-relaxed tabular-nums text-[var(--color-text-secondary)]");
 
-/** The stories, or the window's top changes when no honest story was found. */
+/** The stories, or the window's largest changes when it has none, in the same shape. */
 function MainChanges() {
-  const { briefing, text } = useBriefingView();
-  const stories = briefing.stories ?? [];
-  const top = stories.length ? [] : topChanges(briefing, TOP_CHANGES);
-  if (!stories.length && !top.length) return null;
+  const { briefing } = useBriefingView();
+  return briefing.stories?.length ? <Stories stories={briefing.stories} /> : <LargestChanges />;
+}
+
+function Stories({ stories }: { stories: BriefingStory[] }) {
+  const { text } = useBriefingView();
   return (
     <section className="flex flex-col gap-2">
       <h3 className={BRIEFING_LABEL}>{text("mainChanges")}</h3>
       <ul className={ROWS}>
         {stories.map((story) => (
-          <li key={story.changes[0]?.id ?? story.title} className={cn(HAIRLINE, "py-3 first:border-t-0 first:pt-0 last:pb-0")}>
+          <li key={story.changes[0]?.id ?? story.title} className={ENTRY}>
             <Story story={story} />
-          </li>
-        ))}
-        {top.map(({ change, component }) => (
-          <li key={change.id} className={cn(HAIRLINE, WRAP, "py-2 text-sm first:border-t-0 first:pt-0 last:pb-0")}>
-            <ChangeLink change={change} className="text-[var(--color-text-primary)]" />
-            {/* In a repository of one component its name says nothing. */}
-            {briefing.themes.length > 1 && <span className="ml-2 text-xs text-[var(--color-text-tertiary)]">{component}</span>}
           </li>
         ))}
       </ul>
     </section>
   );
+}
+
+function LargestChanges() {
+  const { briefing, text } = useBriefingView();
+  if (!briefing.window.changes) return null;
+  const top = topChanges(briefing, TOP_CHANGES);
+  if (!top.length) return <AllChangesLink />;
+  return (
+    <section className="flex flex-col gap-3">
+      <h3 className={BRIEFING_LABEL}>{text(top[0]!.lines > 0 ? "largestChanges" : "mainChanges")}</h3>
+      <ul className={ROWS}>
+        {top.map((entry) => (
+          <li key={entry.change.id} className={cn(ENTRY, "flex flex-col gap-1")}>
+            <p className={ENTRY_TITLE}>
+              <ChangeLink change={entry.change} className="text-[var(--color-text-primary)]" />
+            </p>
+            <ChangeSize {...entry} />
+          </li>
+        ))}
+      </ul>
+      <AllChangesLink />
+    </section>
+  );
+}
+
+/** How large a change was and where. In a repository of one component its name says nothing. */
+function ChangeSize({ theme, lines }: TopChange) {
+  const { briefing, text } = useBriefingView();
+  const name = briefing.themes.length > 1 ? componentName(theme, text) : "";
+  const size = name ? text("changeSize", { count: lines, name }) : text("signals.lines", { count: lines });
+  const line = lines > 0 ? size : name;
+  return line ? <p className={ENTRY_WHY}>{line}</p> : null;
 }
 
 function Story({ story }: { story: BriefingStory }) {
@@ -208,8 +240,8 @@ function Story({ story }: { story: BriefingStory }) {
   const paths = story.paths ?? [];
   return (
     <div className="flex flex-col gap-1">
-      <p className={cn(WRAP, "m-0 text-[15px] font-medium leading-snug text-[var(--color-text-primary)]")}>{story.title}</p>
-      {story.why && <p className={cn(WRAP, "m-0 text-xs leading-relaxed text-[var(--color-text-secondary)]")}>{story.why}</p>}
+      <p className={ENTRY_TITLE}>{story.title}</p>
+      {story.why && <p className={ENTRY_WHY}>{story.why}</p>}
       {listed > 0 && (
         <Disclosure label={text("storyChanges", { count: story.change_count })}>
           <ChangeRows changes={story.changes} />
@@ -223,20 +255,20 @@ function Story({ story }: { story: BriefingStory }) {
               ))}
             </p>
           )}
-          <Unlisted shown={listed} total={story.change_count} />
+          <Unlisted shown={listed} total={story.change_count} link />
         </Disclosure>
       )}
     </div>
   );
 }
 
-/** For a capped list: how much of it is here, with the way to the rest. */
-function Unlisted({ shown, total }: { shown: number; total: number }) {
+/** For a capped list: how much of it is here, with the way to the rest where none stands nearby. */
+function Unlisted({ shown, total, link }: { shown: number; total: number; link?: boolean }) {
   const { text } = useBriefingView();
   if (shown >= total) return null;
   return (
     <p className="m-0 flex flex-wrap gap-x-2 text-xs text-[var(--color-text-tertiary)]">
-      {text("listedOf", { shown: formatNumber(shown), total: formatNumber(total) })} <AllChangesLink />
+      {text("listedOf", { shown: formatNumber(shown), total: formatNumber(total) })} {link && <AllChangesLink />}
     </p>
   );
 }
@@ -277,7 +309,7 @@ function ToChange({
   );
 }
 
-function useRefLabel() {
+export function useRefLabel() {
   const { briefing, links } = useBriefingView();
   return (id: string, stored?: string | null) => stored ?? refFor(briefing, id) ?? links.refLabel?.(id) ?? null;
 }
@@ -329,7 +361,7 @@ export function BriefingBreaks() {
   const rows = (from: BreakGroup[]) => (
     <ul className={ROWS}>
       {from.map((group) => (
-        <li key={group.name ?? ""} className={HAIRLINE}>
+        <li key={group.component ?? ""} className={HAIRLINE}>
           <BreakGroupRow group={group} />
         </li>
       ))}
@@ -364,7 +396,7 @@ function BreakGroupRow({ group }: { group: BreakGroup }) {
       </summary>
       <div className="flex flex-col gap-2 pb-3 pl-5">
         <BreakRows rows={group.rows} />
-        <Unlisted shown={group.rows.length} total={group.count} />
+        <Unlisted shown={group.rows.length} total={group.count} link />
       </div>
     </details>
   );
@@ -421,7 +453,7 @@ function ComponentList() {
   return (
     <ul className={cn(ROWS, "gap-4")}>
       {briefing.themes.map((theme) => {
-        const name = componentName(theme);
+        const name = componentName(theme, text);
         const docs = links.docs(theme.root);
         const door = links.component?.(theme.component) ?? docs;
         return (
@@ -446,6 +478,7 @@ function ComponentList() {
             </p>
             <p className="m-0 text-xs tabular-nums text-[var(--color-text-tertiary)]">{signalsText(theme.signals, text)}</p>
             <ChangeRows changes={theme.changes} />
+            <Unlisted shown={theme.changes.length} total={theme.changes.length + (theme.more_changes ?? 0)} />
           </li>
         );
       })}

@@ -53,6 +53,7 @@ describe("a section's preview", () => {
       "The cache is off by default. (+1 more)",
     );
     expect(gist("The work in [pr-1] is large. The queue drains twice as fast [pr-2].")).toBe("The queue drains twice as fast.");
+    expect(gist("The rule about [pr-1] changed. Old names still work.")).toBe("Old names still work.");
     expect(gist("Worth a look:\n[pr-1] renames the store. Old names still work.")).toBe("Old names still work.");
   });
 

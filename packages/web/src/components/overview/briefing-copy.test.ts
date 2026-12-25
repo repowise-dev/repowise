@@ -6,7 +6,7 @@ import zhCN from "../../../messages/zh-CN.json";
 
 const words = (locale: string, messages: typeof en) =>
   createTranslator({ locale, messages, namespace: "overview.since" }) as unknown as BriefingText;
-const values = (count: number) => ({ count, shown: "7", total: "9", checked: "3", eligible: "8", partial: "2", read: "4", name: "core" });
+const values = (count: number) => ({ count, shown: "7", total: "9", checked: "3", eligible: "8", partial: "2", read: "4", name: "core", reason: "why" });
 
 it("the shared card's English is this app's English, one and many", () => {
   const t = words("en", en);

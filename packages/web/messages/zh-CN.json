@@ -2920,6 +2920,10 @@
       "explore": "按组件查看",
       "exploreHint": "{total} 个组件中的 {shown} 个，变更最多的在前",
       "breakCountSoFar": "目前发现 {count} 处可能的接口变化。",
+      "largestChanges": "最大的变更",
+      "changeSize": "{name} 中的 {count, plural, other {# 行生产代码}}",
+      "notCheckedWhy": "没有任何变更检查过接口破坏：{reason}。",
+      "outsideComponents": "不属于任何组件",
       "breakGroupOther": "未确认，或位于其他组件",
       "breakMoreGroups": "再显示 {count} 项",
       "summaryBreaksSoFar": "目前 {count} 处可能的破坏"

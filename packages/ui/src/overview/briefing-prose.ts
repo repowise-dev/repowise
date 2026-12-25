@@ -84,20 +84,27 @@ const CITATION_RUN = `${CITATION}(?:\\s*(?:[,;]\\s*)?(?:(?:and|or|&)\\s+)?${CITA
 const CITED_ASIDE = `\\s*\\((?:see\\s+)?${CITATION_RUN}\\)`;
 /** Words before a citation that need it to finish the phrase: "Notable ones: [pr-1]", "the work in [pr-2]". */
 const NEEDS_WHAT_FOLLOWS =
-  /(?:^|[:,;(\u2013\u2014-]|(?:^|\s)(?:a|an|and|as|by|for|from|in|including|into|like|of|on|or|see|than|the|through|to|via|with))$/i;
+  /(?:^|[:,;(\u2013\u2014-]|(?:^|\s)(?:a|about|after|against|among|an|and|are|as|before|between|but|by|for|from|in|including|into|is|like|of|on|or|over|per|see|since|than|the|through|to|under|until|via|was|were|with|within|without))$/i;
 
 /** The ids one bracket cites, in order. */
 function idsIn(list: string): string[] {
   return list.slice(1, list.indexOf("]")).split(/\s*[,;]\s*/);
 }
 
-/** The prose with each cited change id (`[pr-12]`, `[pr-12, pr-13]`) turned into a link `citedId` reads back. */
+/** Fenced blocks and code spans, captured so `split` keeps them. */
+const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
+
+/** The prose with each cited change id (`[pr-12]`, `[pr-12, pr-13]`) outside code turned into a link `citedId` reads back. */
 export function linkCitations(prose: string): string {
-  return prose.replace(new RegExp(`${ID_LIST}(?!\\()`, "g"), (list) =>
+  const link = (list: string) =>
     idsIn(list)
       .map((id) => `[${id}](${CITE_PREFIX}${encodeURIComponent(id)})`)
-      .join(", "),
-  );
+      .join(", ");
+  // `split` puts the code at the odd places.
+  return prose
+    .split(CODE)
+    .map((part, i) => (i % 2 ? part : part.replace(new RegExp(`${ID_LIST}(?!\\()`, "g"), link)))
+    .join("");
 }
 
 /** The change id a prose link cites, or null for any other link. */
