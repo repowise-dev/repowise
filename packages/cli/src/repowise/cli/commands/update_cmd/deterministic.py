@@ -99,7 +99,13 @@ async def _load_prior_page_ids(
             }
             # How It Works keeps what starts the code for a run that cannot list it.
             content_paths = content_paths | {target_path(SLOT_HOW_IT_WORKS)}
-            wanted = [pid for pid, tp, *_ in rows if (tp or "").split("::", 1)[0] in content_paths]
+            wanted = [
+                pid
+                for pid, tp, *_ in rows
+                if (tp or "").split("::", 1)[0] in content_paths
+                # Their metadata says which routes they list.
+                or pid.startswith("api_contract:")
+            ]
             prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
     except Exception:

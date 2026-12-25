@@ -9,7 +9,7 @@ emitted.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -20,6 +20,7 @@ from repowise.core.ingestion.package_roots import package_manifest_names, packag
 from repowise.core.ingestion.symbol_use import NO_SYMBOL_USE, SymbolUse
 
 from ..api_contract_detector import detect_code_api_contracts
+from ..api_routes import pages_with_moved_routes
 from ..concept_tree.grouping import ConceptGroup, group_files
 from ..concept_tree.naming import (
     _humanise,
@@ -1032,8 +1033,9 @@ def selected_file_keyed_paths(parsed_files: Iterable[Any]) -> dict[str, set[str]
 
 def structure_ids_for_incremental_run(
     parsed_files: Iterable[Any],
-    existing_ids: Iterable[str],
+    prior_pages: Mapping[str, Any],
     rendered_paths: Iterable[str],
+    graph_builder: Any = None,
 ) -> set[str]:
     """Structure-only page ids an incremental run renders by id.
 
@@ -1041,14 +1043,16 @@ def structure_ids_for_incremental_run(
     API contracts included) and stops below the level that holds infrastructure.
     So a selected API contract or infra page the store lacks is rendered by id,
     as is the infra page of a file that changed: otherwise an edited
-    Dockerfile's page never moves.
+    Dockerfile's page never moves. So is an API contract page whose routes
+    moved in another file, a router's prefix say.
     """
     rendered = set(rendered_paths)
     selected = selected_file_keyed_paths(parsed_files)
     wanted = {compute_page_id("api_contract", p) for p in selected["api_contract"] - rendered}
     wanted |= {compute_page_id("infra_page", p) for p in selected["infra_page"]}
     changed_infra = {compute_page_id("infra_page", p) for p in selected["infra_page"] & rendered}
-    return (wanted - set(existing_ids)) | changed_infra
+    moved = pages_with_moved_routes(graph_builder, selected["api_contract"] - rendered, prior_pages)
+    return (wanted - set(prior_pages)) | changed_infra | moved
 
 
 def _folder_rules(inputs: SelectionInputs) -> tuple[tuple[str, float], ...]:

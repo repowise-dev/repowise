@@ -157,7 +157,7 @@ async def _render_structure_pages(
     from repowise.core.generation.selection.selector import structure_ids_for_incremental_run
 
     page_ids = stale_ids | structure_ids_for_incremental_run(
-        result.parsed_files, prior_pages, rendered_paths
+        result.parsed_files, prior_pages, rendered_paths, result.graph_builder
     )
     if not page_ids:
         return []

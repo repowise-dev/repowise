@@ -143,6 +143,13 @@ ENGLISH_LABELS: dict[str, str] = {
         "the parsed symbols, so it reflects what the file *declares*; request and "
         "response semantics are not derivable from structure alone."
     ),
+    "api_routes_overview": (
+        "`{path}` serves {route_count} {route_word} and declares {schema_count} {schema_word}. "
+        "Each route is listed with its full path and, where it has a name, the function "
+        "that handles it."
+    ),
+    "route_singular": "route",
+    "route_plural": "routes",
     "callable_singular": "callable",
     "callable_plural": "callables",
     "type_singular": "type",
@@ -260,6 +267,13 @@ LOCALIZED_LABELS: dict[str, dict[str, str]] = {
             "Anfrage- und Antwortsemantik lassen sich nicht allein aus der Struktur "
             "ableiten."
         ),
+        "api_routes_overview": (
+            "`{path}` bedient {route_count} {route_word} und deklariert {schema_count} "
+            "{schema_word}. Zu jeder Route stehen ihr vollständiger Pfad und, sofern "
+            "sie einen Namen hat, die Funktion, die sie bearbeitet."
+        ),
+        "route_singular": "Route",
+        "route_plural": "Routen",
         "callable_singular": "aufrufbare Operation",
         "callable_plural": "aufrufbare Operationen",
         "type_singular": "Typ",
