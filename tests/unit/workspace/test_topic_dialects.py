@@ -683,6 +683,132 @@ class TestAws:
         assert _extract(tmp_path, "bot.ts", "bot.sendMessage(chatId, 'hello');\n") == []
 
 
+class TestAwsJava:
+    """AWS SDK v2 request builders and Spring Cloud AWS: the shapes of issue #8074."""
+
+    _SQS = "import software.amazon.awssdk.services.sqs.model.*;\n"
+    _SNS = "import software.amazon.awssdk.services.sns.model.*;\n"
+    _SPRING = (
+        "import io.awspring.cloud.sqs.annotation.SqsListener;\n"
+        "import io.awspring.cloud.sqs.operations.SqsTemplate;\n"
+    )
+    _URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/orders"
+
+    @staticmethod
+    def _rows(contracts) -> set[tuple[str, str, str, str]]:
+        return {(c.role, c.contract_id, c.meta["broker"], c.meta["kind"]) for c in contracts}
+
+    def test_a_sender_and_its_listener(self, tmp_path: Path) -> None:
+        (tmp_path / "OrderSender.java").write_text(
+            self._SQS + "class OrderSender {\n"
+            "    void send(SqsClient sqs, String body) {\n"
+            "        sqs.sendMessage(SendMessageRequest.builder()\n"
+            f'            .queueUrl("{self._URL}")\n'
+            "            .messageBody(body)\n"
+            "            .build());\n    }\n}\n",
+            encoding="utf-8",
+        )
+        rows = _extract(
+            tmp_path,
+            "OrderListener.java",
+            self._SPRING + 'class L {\n    @SqsListener("orders")\n    void on(String b) {}\n}\n',
+        )
+        assert self._rows(rows) == {
+            ("provider", "topic::orders", "sqs", "queue"),
+            ("consumer", "topic::orders", "sqs", "queue"),
+        }
+        assert {c.origin for c in rows} == {ContractOrigin.CLIENT_CALL}
+
+    def test_batch_send_and_receive_builders_fold_a_constant(self, tmp_path: Path) -> None:
+        src = self._SQS + (
+            f'private static final String URL = "{self._URL}";\n'
+            "SendMessageBatchRequest.builder().entries(entries).queueUrl(URL).build();\n"
+            "ReceiveMessageRequest.builder().maxNumberOfMessages(10).queueUrl(URL).build();\n"
+        )
+        assert self._rows(_extract(tmp_path, "Q.java", src)) == {
+            ("provider", "topic::orders", "sqs", "queue"),
+            ("consumer", "topic::orders", "sqs", "queue"),
+        }
+
+    def test_sns_builders(self, tmp_path: Path) -> None:
+        arn = "arn:aws:sns:eu-west-1:123456789012:orders"
+        src = self._SNS + (
+            f'sns.publish(PublishRequest.builder().message(m).topicArn("{arn}").build());\n'
+            f'sns.subscribe(SubscribeRequest.builder().protocol("sqs").topicArn("{arn}").build());\n'
+        )
+        assert self._rows(_extract(tmp_path, "T.java", src)) == {
+            ("provider", "topic::orders", "sns", "topic"),
+            ("consumer", "topic::orders", "sns", "topic"),
+        }
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            '@SqsListener({"orders", "refunds"})',
+            '@SqsListener(value = {"orders", "refunds"}, id = "main")',
+            '@SqsListener(id = "main", queueNames = {"orders", "refunds"})',
+            f'@SqsListener({{"{_URL}", "arn:aws:sqs:eu-west-1:123:refunds"}})',
+        ],
+    )
+    def test_a_listener_reads_every_queue_of_a_list(self, tmp_path: Path, annotation: str) -> None:
+        rows = _extract(tmp_path, "L.java", f"{self._SPRING}{annotation}\nvoid on(String b) {{}}\n")
+        assert sorted((c.role, c.contract_id) for c in rows) == [
+            ("consumer", "topic::orders"),
+            ("consumer", "topic::refunds"),
+        ]
+
+    def test_a_template_under_any_name(self, tmp_path: Path) -> None:
+        src = self._SPRING + (
+            "class S {\n    private final SqsTemplate queues;\n"
+            '    void a(Order o) { queues.send("orders", o); }\n'
+            '    void b() { queues.receive("refunds", Refund.class); }\n}\n'
+        )
+        assert self._rows(_extract(tmp_path, "S.java", src)) == {
+            ("provider", "topic::orders", "sqs", "queue"),
+            ("consumer", "topic::refunds", "sqs", "queue"),
+        }
+
+    def test_kotlin(self, tmp_path: Path) -> None:
+        src = self._SPRING + (
+            "class S(private val queues: SqsTemplate) {\n"
+            '    @SqsListener("refunds")\n    fun on(b: String) {}\n'
+            '    fun a(o: Order) = queues.send("orders", o)\n}\n'
+        )
+        assert self._rows(_extract(tmp_path, "S.kt", src)) == {
+            ("provider", "topic::orders", "sqs", "queue"),
+            ("consumer", "topic::refunds", "sqs", "queue"),
+        }
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "SendMessageRequest.builder().messageBody(body).build();",
+            "SendMessageRequest.builder().queueUrl(queueUrl).build();",
+            'SendMessageRequest.builder().queueUrl(System.getenv("QUEUE_URL")).build();',
+            '// SendMessageRequest.builder().queueUrl("https://sqs.x/1/orders").build();',
+            '@SqsListener("${app.queue}")',
+            '@SqsListener("${app.queue:orders}")',
+            '@SqsListener("${app.queue:https://sqs.x/1/orders}")',
+            "@SqsListener(\"#{'orders'}\")",
+            '@SqsListener(id = "orders")',
+            '// @SqsListener("orders")',
+            'SqsTemplate t; void a() { t.send("orders"); }',
+            'SqsTemplate t; void a() { t.send(to -> to.queue("orders").payload(o)); }',
+            'SqsTemplate t; void a() { t.receive(f -> f.queue("orders"), Order.class); }',
+            "SqsTemplate t; void a() { t.send(queue, o); }",
+        ],
+    )
+    def test_a_name_the_file_does_not_settle_is_skipped(self, tmp_path: Path, code: str) -> None:
+        assert _extract(tmp_path, "S.java", f"{self._SQS}{self._SPRING}{code}\n") == []
+
+    def test_nothing_without_the_library(self, tmp_path: Path) -> None:
+        src = (
+            'SendMessageRequest.builder().queueUrl("https://sqs.x/1/orders").build();\n'
+            'mail.send("orders", o);\n'
+        )
+        assert _extract(tmp_path, "S.java", src) == []
+
+
 class TestRedis:
     _IMPORT = "import Redis from 'ioredis';\n"
 
