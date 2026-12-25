@@ -128,6 +128,9 @@ class DeadFacts:
 class DecisionFacts:
     id: str
     title: str
+    #: The files it governs that changed since, latest first; empty when the
+    #: caller did not look them up.
+    changed_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +183,7 @@ class RepoFacts:
     drift: tuple[DriftFacts, ...] = ()
     dead: tuple[DeadFacts, ...] = ()
     stale_decisions: tuple[DecisionFacts, ...] = ()
+    #: Decisions in force (``count_decisions_by_lane``'s ``in_force``).
     accepted_decisions: int = 0
     #: Last commit per author identity key, for "their main author has gone quiet".
     author_last_commit: Mapping[str, datetime] = field(default_factory=dict)
