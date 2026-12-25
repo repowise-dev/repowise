@@ -56,6 +56,17 @@ class LivingReport:
             return "resolved"
         return "changed" if item_id in self.changed else None
 
+    @property
+    def resolved_reason(self) -> str | None:
+        """Why the resolved items left: ``reclassified`` when the index is still at the
+        baseline's commit (the analysis changed, the code did not), ``code_changed``
+        when the commit moved, ``None`` when either commit is unknown."""
+        before = self.baseline.stamp.commit if self.baseline is not None else None
+        now = self.report.stamp.commit
+        if not before or not now:
+            return None
+        return "reclassified" if before == now else "code_changed"
+
     def to_json(self) -> dict[str, Any]:
         data = self.report.to_json()
         for section in data["sections"]:
@@ -73,6 +84,7 @@ class LivingReport:
                     **i.to_json(),
                     **ItemStatus("resolved").to_json(),
                     "change": "resolved",
+                    "reason": self.resolved_reason,
                     "text": texts.get(i.id) or item_text(i),
                 }
                 for i in self.resolved

@@ -103,6 +103,22 @@ _STATUS_LABELS = {
     "resolved": "resolved",
 }
 
+_NO_LONGER_LISTED = "no longer listed (same commit)"
+
+#: Why a baseline item left (:attr:`.living.LivingReport.resolved_reason`), as an item's note.
+_LEFT_BECAUSE = {"reclassified": "reclassified, same commit", "code_changed": "the code has changed"}
+
+
+def _resolved(doc: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+    return (doc.get("baseline") or {}).get("resolved") or ()
+
+
+def _reclassified(doc: Mapping[str, Any]) -> bool:
+    """Whether every baseline item that left did so at the baseline's own commit,
+    where "resolved" would read as a fix though nothing changed."""
+    resolved = _resolved(doc)
+    return bool(resolved) and all(i.get("reason") == "reclassified" for i in resolved)
+
 
 def status_text(item: Mapping[str, Any]) -> str | None:
     """``acknowledged: <reason>``, ``snoozed until 2026-12-04``; ``None`` while open."""
@@ -132,7 +148,7 @@ def progress_text(doc: Mapping[str, Any]) -> str | None:
     baseline = doc.get("baseline") or {}
     if not baseline.get("stamp"):
         return None
-    counts: dict[str, int] = {"resolved": len(baseline.get("resolved") or ())}
+    counts: dict[str, int] = {"resolved": len(_resolved(doc))}
     new = 0
     for section in doc.get("sections") or ():
         for item in section.get("items") or ():
@@ -141,7 +157,8 @@ def progress_text(doc: Mapping[str, Any]) -> str | None:
                 counts[status] = counts.get(status, 0) + 1
             new += item.get("change") == "new"
     counts["new"] = new
-    parts = [f"{n:,} {_STATUS_LABELS.get(k, k)}" for k, n in counts.items() if n]
+    labels = {**_STATUS_LABELS, "resolved": _NO_LONGER_LISTED} if _reclassified(doc) else _STATUS_LABELS
+    parts = [f"{n:,} {labels.get(k, k)}" for k, n in counts.items() if n]
     if not parts:
         return None
     commit = (baseline["stamp"].get("commit") or "")[:8] or "an unknown commit"
@@ -308,14 +325,20 @@ def render_first_look_markdown(doc: dict[str, Any]) -> str:
 
 def _md_resolved(doc: Mapping[str, Any]) -> list[str]:
     """Baseline items the index no longer finds, as the report wrote them."""
-    resolved = (doc.get("baseline") or {}).get("resolved") or ()
+    resolved = _resolved(doc)
     if not resolved:
         return []
-    out = ["", "## Resolved since the first look", ""]
+    title = "No longer listed since the first look (same commit)" if _reclassified(doc) else "Resolved since the first look"
+    out = ["", f"## {title}", ""]
     for item in resolved:
         loc = (item.get("locations") or [{}])[0]
         at = f"{loc['path']}:{loc['line']}" if loc.get("line") else loc.get("path")
-        out.append(f"- {_one(item.get('text') or '')}" + (f" ({_code(at)})" if at else ""))
+        because = _LEFT_BECAUSE.get(item.get("reason") or "")
+        out.append(
+            f"- {_one(item.get('text') or '')}"
+            + (f" ({_code(at)})" if at else "")
+            + (f" — {because}" if because else "")
+        )
     return out
 
 

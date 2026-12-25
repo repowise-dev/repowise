@@ -13,6 +13,7 @@ from repowise.core.persistence.models import (
     GitCommitFile,
     HealthFileMetric,
     PerformanceOpportunity,
+    Repository,
 )
 from repowise.core.report.first_look.living import build_living
 from repowise.core.report.first_look.marks import mark_item
@@ -89,9 +90,63 @@ async def test_statuses_new_and_resolved_against_the_stored_report(async_session
     md = render_first_look_markdown(doc)
     assert "<details>" not in md
     assert "acknowledged: plugin API" in md and "  done · " in md
-    assert "## Resolved since the first look" in md
-    assert "1 resolved, 1 done, 1 acknowledged, 1 new." in md
+    # The commit did not move, so the dropped item is reclassified, not resolved.
+    assert "## No longer listed since the first look (same commit)" in md
+    assert "1 no longer listed (same commit), 1 done, 1 acknowledged, 1 new." in md
     assert SECRET not in md
+
+
+async def _drop_perf_item(async_session, rid, tmp_path) -> dict:
+    """The living report after the analysis stops listing the performance item."""
+    await build_living(async_session, rid, tmp_path, store_missing=True)
+    await async_session.execute(
+        delete(PerformanceOpportunity).where(PerformanceOpportunity.opportunity_id == "perf1")
+    )
+    await async_session.commit()
+    return await render_document(async_session, rid, await build_living(async_session, rid, tmp_path), prompts=False)
+
+
+async def test_an_item_dropped_at_the_same_commit_reads_as_reclassified(async_session, tmp_path) -> None:
+    rid = await _seed(async_session)
+    doc = await _drop_perf_item(async_session, rid, tmp_path)
+
+    (dropped,) = doc["baseline"]["resolved"]
+    assert dropped["reason"] == "reclassified"
+    md = render_first_look_markdown(doc)
+    assert "Since the first look at cccccccc: 1 no longer listed (same commit)." in md
+    assert "## No longer listed since the first look (same commit)" in md
+    assert "Resolved since" not in md and " resolved." not in md
+    assert "— reclassified, same commit" in md
+
+
+async def test_an_item_dropped_after_a_new_commit_is_resolved_with_the_code_changed(
+    async_session, tmp_path
+) -> None:
+    rid = await _seed(async_session)
+    await build_living(async_session, rid, tmp_path, store_missing=True)
+    (await async_session.get(Repository, rid)).head_commit = "d" * 40
+    await async_session.commit()
+    doc = await _drop_perf_item(async_session, rid, tmp_path)
+
+    (dropped,) = doc["baseline"]["resolved"]
+    assert dropped["reason"] == "code_changed"
+    md = render_first_look_markdown(doc)
+    assert "Since the first look at cccccccc: 1 resolved." in md
+    assert "## Resolved since the first look" in md
+    assert "— the code has changed" in md and "same commit" not in md
+
+
+async def test_an_item_dropped_with_no_known_commit_says_nothing_of_why(async_session, tmp_path) -> None:
+    rid = await _seed(async_session)
+    (await async_session.get(Repository, rid)).head_commit = None
+    await async_session.commit()
+    doc = await _drop_perf_item(async_session, rid, tmp_path)
+
+    (dropped,) = doc["baseline"]["resolved"]
+    assert dropped["reason"] is None
+    md = render_first_look_markdown(doc)
+    assert "an unknown commit: 1 resolved." in md and "## Resolved since the first look" in md
+    assert "same commit" not in md and "the code has changed" not in md
 
 
 async def test_a_models_text_is_kept_where_its_facts_still_hold(async_session, tmp_path) -> None:
