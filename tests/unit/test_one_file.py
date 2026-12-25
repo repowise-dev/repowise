@@ -143,10 +143,11 @@ def test_a_tsconfig_of_another_shape_keeps_the_other_aliases(tmp_path: Path, bad
     "bad",
     [
         {"bad/package.json": "[]"},
+        {"bad/package.json": '{"main": "./a\\u0000b"}'},
         {"bad/tsconfig.json": "[]"},
         {"bad/tsconfig.json": '{"compilerOptions": {"baseUrl": null, "paths": {"@/*": ["src/*"]}}}'},
     ],
-    ids=["package", "tsconfig", "base-url"],
+    ids=["package", "nul-path", "tsconfig", "base-url"],
 )
 def test_a_node_manifest_of_another_shape_keeps_the_other_hints(
     tmp_path: Path, bad: dict[str, str]

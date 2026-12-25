@@ -594,6 +594,8 @@ def _collect_windows(
                 )
                 read = True
             if not read:
+                if content_keys is not None:
+                    content_keys[path] = ""  # as unreadable: the next run tries it again
                 diag.skipped_unreadable += 1
                 continue
             if entry is None:
