@@ -8,7 +8,7 @@ import networkx as nx
 import pytest
 
 from repowise.core.entries.declared import declared_entries
-from repowise.core.entries.model import CLI, KIND_LABELS, TOOL, Entry
+from repowise.core.entries.model import CLI, KIND_LABELS, ROUTE, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
 from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
@@ -303,6 +303,17 @@ def test_a_command_is_named_after_the_script_that_reaches_it():
     scripts = {"acme-admin": "acme/admin", "acme-cli": "acme/cli"}
     (plan,) = _declared_plans(g, program="acme-admin", scripts=scripts)
     assert plan.public == "acme-cli init"
+
+
+def test_the_reuse_subject_follows_a_mount_outside_the_walk():
+    from repowise.core.generation.page_generator.flow import _subject
+
+    graph = _traced_graph()
+    (plan,) = select_flow_plans(graph, read=_read)
+    route = replace(plan, kind=ROUTE, public="GET /v1/orders")
+    material = build_material(route, graph, _read, ())
+    moved = replace(route, public="GET /v2/orders")
+    assert _subject(route, {}, material) != _subject(moved, {}, material)
 
 
 def test_the_reuse_subject_ignores_other_walkthroughs_but_follows_the_docs():

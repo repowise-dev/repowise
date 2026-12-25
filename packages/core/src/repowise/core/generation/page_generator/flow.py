@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
-from repowise.core.entries.model import KIND_LABELS
+from repowise.core.entries.model import KIND_LABELS, ROUTE
 from repowise.core.entries.source import line_reader
 
 from ..architecture_mermaid import _clean
@@ -250,6 +250,9 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
         for s in plan.steps
     )
     extra = "\x00".join([material.surface, *(d.text for d in material.docs)])
+    if plan.kind == ROUTE:
+        # A mount can rename the route from a file outside the walk.
+        extra += "\x00" + plan.public
     digest = hashlib.sha256(extra.encode()).hexdigest()[:16]
     return f"{plan.entry_id}|{steps}|{files_digest(plan.files, source_map)}|{digest}"
 

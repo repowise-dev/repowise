@@ -213,6 +213,75 @@ class TestHttpExtractor:
         assert "http::GET::/repos/{param}" in ids
         assert "http::GET::/users/me" in ids
 
+    def test_fastapi_factory_and_module_routers_keep_separate_mounts(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+import fastapi
+app = fastapi.FastAPI()
+router = fastapi.APIRouter(prefix="/api")
+@router.get("/status")
+def status(): ...
+app.include_router(router, prefix="/v1")
+
+def mount_admin():
+    router = fastapi.APIRouter(prefix="/admin")
+    @router.get("/status")
+    def admin_status(): ...
+    app.include_router(router, prefix="/v2")
+
+mount_admin()
+""")
+        providers = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"]
+        assert sorted(providers) == ["http::GET::/v1/api/status", "http::GET::/v2/admin/status"]
+
+    def test_fastapi_incomplete_file_keeps_a_route_when_bindings_agree(self, tmp_path: Path) -> None:
+        # A repeated name triggers scope resolution, but the unfinished function
+        # prevents a whole-file parse. Both constructors still have the same prefix.
+        self._write_file(tmp_path, "api.py", """
+if debug:
+    router = APIRouter(prefix="/api", tags=["debug"])
+else:
+    router = APIRouter(prefix="/api")
+
+@router.get("/status")
+def status(): ...
+
+def unfinished(
+""")
+        providers = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"]
+        assert providers == ["http::GET::/api/status"]
+
+    def test_fastapi_local_app_does_not_mount_under_an_unrelated_router(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+from fastapi import APIRouter, FastAPI
+api = APIRouter(prefix="/other")
+items = APIRouter(prefix="/items")
+@items.get("/list")
+def list_items(): ...
+
+def create_app():
+    api = FastAPI()
+    api.include_router(items, prefix="/v1")
+    return api
+""")
+        providers = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"]
+        assert providers == ["http::GET::/v1/items/list"]
+
+    def test_fastapi_sole_factory_router_can_be_mounted_by_name(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+from fastapi import APIRouter, FastAPI
+def make_router():
+    router = APIRouter(prefix="/api")
+    @router.get("/status")
+    def status(): ...
+    return router
+
+router = make_router()
+app = FastAPI()
+app.include_router(router, prefix="/v1")
+""")
+        providers = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"]
+        assert providers == ["http::GET::/v1/api/status"]
+
     def test_fastapi_dependency_paren_in_args(self, tmp_path: Path) -> None:
         # A nested call in the constructor args must not truncate the prefix scan.
         self._write_file(tmp_path, "routers/secure.py", """
@@ -233,13 +302,96 @@ class TestHttpExtractor:
         providers = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider"]
         assert providers == []
 
-    def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path) -> None:
-        # include_router(items_router, prefix="/api") in main.py mounts a router
-        # defined in another file under that prefix.
-        self._write_file(tmp_path, "app/main.py", """
+    def test_fastapi_reads_only_the_calls_own_prefix_keyword(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "routes.py", '''
+import fastapi; users: fastapi.APIRouter = fastapi.APIRouter(
+    # prefix="/old",
+    dependencies=[Depends(check(prefix="/inner"))],
+    prefix="/users",
+)
+@users.get("/me")
+def me(): ...
+app = fastapi.FastAPI(openapi_prefix="/docs")
+app.include_router(users, dependencies=[Depends(check(prefix="/nested"))], prefix="/v1")
+example = 'app.include_router(users, prefix="/demo")'
+@app.get("/health")
+def health(): ...
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/v1/users/me", "http::GET::/health"}
+
+    def test_fastapi_unreadable_prefixes_never_use_a_partial_literal(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "routes.py", '''
+router = APIRouter(prefix="/base/" + tenant)
+@router.get("/status")
+def status(): ...
+app.include_router(router, prefix="/api/" + version)
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/status"}
+
+    def test_fastapi_example_in_docstring_cannot_supply_a_mount(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "routes.py", '''
+"""
+PREFIX = "/docs"
+"""
+from conf import PREFIX
+router = APIRouter(prefix="/items")
+@router.get("/status")
+def status(): ...
+app.include_router(router, prefix=PREFIX)
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/items/status"}
+
+    @pytest.mark.parametrize(
+        ("mounts", "expected"),
+        [
+            ('app.include_router(router=router, prefix="/v1")', "/v1/items/status"),
+            (
+                'app.include_router(router=router, prefix="/v1")\n'
+                'app.include_router(router, prefix="/v2")',
+                "/items/status",
+            ),
+            ('app.include_router(router, prefix="/unfinished"', "/items/status"),
+            ('app.include_router(router, prefix="/invalid", tags=)', "/items/status"),
+        ],
+        ids=["keyword", "mixed-ambiguous", "unclosed", "invalid"],
+    )
+    def test_fastapi_mount_keeps_the_readable_path(
+        self, tmp_path: Path, mounts: str, expected: str
+    ) -> None:
+        self._write_file(tmp_path, "routes.py", f'''
+router = APIRouter(prefix="/items")
+@router.get("/status")
+def status(): ...
+app = FastAPI()
+{mounts}
+''')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {f"http::GET::{expected}"}
+
+    @pytest.mark.parametrize("binding", [
+        'try: items = APIRouter(prefix="/items")\nexcept Exception: raise',
+        'if disabled: raise RuntimeError\nelse: items = APIRouter(prefix="/items")',
+        'items: APIRouter = APIRouter(prefix="/items")',
+    ])
+    def test_fastapi_one_line_suite_or_annotation(self, tmp_path: Path, binding: str) -> None:
+        self._write_file(tmp_path, "routes.py", f'{binding}\n@items.get("/status")\ndef status(): ...')
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "provider"}
+        assert ids == {"http::GET::/items/status"}
+
+    @pytest.mark.parametrize("mount", [
+        'app.include_router(items_router, prefix="/api")',
+        'app.include_router(prefix="/api", router=items.items_router)',
+    ])
+    def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path, mount: str) -> None:
+        # Both call forms mount the same router defined in a different file.
+        self._write_file(tmp_path, "app/main.py", f"""
+            from . import items
             from .items import items_router
             app = FastAPI()
-            app.include_router(items_router, prefix="/api")
+            {mount}
         """)
         self._write_file(tmp_path, "app/items.py", """
             items_router = APIRouter(prefix="/items")

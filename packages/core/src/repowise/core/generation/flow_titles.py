@@ -28,12 +28,32 @@ _TITLE_CHARS = 72
 _NOT_PROSE = re.compile(r"[*\[\]<>{}|@=]|\b_\w+_\b|^\W|^\w+:")
 
 
+_ROUTE_PREFIX = "How a request to "
+
+
+def changed_route_pages(entries: Iterable[Entry], kept: Mapping[str, str]) -> set[str]:
+    """A mount can move outside the walk, even costing a route its selected slot."""
+    previous = {
+        pid: title
+        for pid, title in kept.items()
+        if pid.startswith("flow_page:") and title.startswith(_ROUTE_PREFIX)
+    }
+    for entry in entries:
+        if entry.kind == ROUTE:
+            pid = f"flow_page:{entry.node}"
+            title = previous.get(pid, "")
+            current = public_title(entry)
+            if current and (title == current or title.startswith(current + " (")):
+                del previous[pid]
+    return set(previous)
+
+
 def public_title(entry: Entry) -> str | None:
     """The title a declared entry reads by: what the user types or calls."""
     if entry.kind == TOOL:
         return f"How the {entry.name} tool answers a call"
     if entry.kind == ROUTE:
-        return f"How a request to {entry.name} is handled"
+        return f"{_ROUTE_PREFIX}{entry.name} is handled"
     if entry.kind in (PROGRAM, CLI, API):
         return f"How {entry.name} works"
     return None

@@ -153,7 +153,9 @@ SERVICES_FP_KEY = "services_fp"
 # A Compose service's settings are filled from the ``.env`` beside its file.
 # In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
 # file's constant of its name, and a comment does not hide a call's verb.
-CONTRACTS_VERSION = 21
+# Version 22 resolves FastAPI prefixes and mounts in the active router scope
+# and reads only complete route literals.
+CONTRACTS_VERSION = 22
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans

@@ -280,8 +280,9 @@ def _graph_operations(
     *kept* are the titles of the pages this update does not write, *how_it_works*
     the stored metadata of that page.
     """
+    from repowise.core.entries.collect import entries_of_run
     from repowise.core.generation.flow_pages import flow_pages_of_files, plans_for_index
-    from repowise.core.generation.flow_titles import titled
+    from repowise.core.generation.flow_titles import changed_route_pages, titled
     from repowise.core.generation.onboarding.starts import run_starts
     from repowise.core.generation.onboarding.subkinds.how_it_works import (
         walkthrough_digest,
@@ -294,6 +295,10 @@ def _graph_operations(
     starts = run_starts(run.graph_builder, run.parsed_files or [], how_it_works, called)
     pages_of = flow_pages_of_files(plans)
     reached = {page_id for path in changed for page_id in pages_of.get(path, ())}
+    if kept and any(path.endswith(".py") for path in changed):
+        listed = entries_of_run(run.graph_builder, run.parsed_files or [])
+        if listed is not None:
+            reached.update(changed_route_pages(listed.entries, kept))
     titles = {plan.page_id: plan.title for plan in plans}
     return reached, titles, walkthrough_digest(rows, starts)
 
