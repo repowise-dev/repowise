@@ -552,7 +552,7 @@ async def _run_retrieval_pipeline(
                 # Against `resolved_pool`: the point is the files below the cap.
                 # A missing `_defines` costs a `defines` key, never an answer.
                 await _hydrate_candidate_defines(
-                    session, repo_id, resolved_pool, question_ids=question_ids
+                    session, repo_id, resolved_pool, question_ids=question_ids, question=question
                 )
     return _Retrieved(
         hits, resolved_pool, question_ids, homonyms, flow_paths, docs.other_repo_lines, scope

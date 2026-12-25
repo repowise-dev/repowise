@@ -63,7 +63,11 @@ from repowise.server.mcp_server.tool_answer.retrieval import (
     serialize_hits as _serialize_hits,
 )
 from repowise.server.mcp_server.tool_answer.symbols import names_no_file_mentions
-from repowise.server.mcp_server.tool_answer.withheld import withheld_range
+from repowise.server.mcp_server.tool_answer.withheld import (
+    cut_body_step,
+    whole_body_step,
+    withheld_range,
+)
 
 _log = logging.getLogger("repowise.mcp.answer")
 
@@ -454,10 +458,7 @@ async def _degraded_next_action(symbol_bodies: list[dict], ctx, repository, excl
     """
     cut = next((b for b in symbol_bodies if b.get("continuation")), None)
     if cut is None:
-        return (
-            f"Read the {symbol_bodies[0]['name']} body in symbol_bodies: it is the "
-            "full live source, so no follow-up call is needed."
-        )
+        return whole_body_step(symbol_bodies[0])
     hint_id = await _first_resolvable_id(
         [
             s["symbol_id"]
@@ -473,7 +474,4 @@ async def _degraded_next_action(symbol_bodies: list[dict], ctx, repository, excl
         # A symbol outside the cut has no range here; it keeps its lookup.
         step = f"read {at}" if at else f"call get_symbol id='{hint_id}'"
         return f"{cut['name']} was served through line {cut['lines'][1]}; {step} for the withheld body."
-    return (
-        f"{cut['name']} was served through line {cut['lines'][1]}; read "
-        f"{cut['continuation']} for the rest of it."
-    )
+    return cut_body_step(cut)
