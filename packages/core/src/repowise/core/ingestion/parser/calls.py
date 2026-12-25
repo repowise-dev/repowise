@@ -764,16 +764,38 @@ _OWN_METHODS = frozenset({"perl", "python", "typescript", "javascript"})
 _KEEPS_UNNAMED = frozenset({"typescript", "javascript"})
 
 
+#: The one-word types of C++, whose names nothing else can have.
+_CPP_TYPE_WORDS = frozenset(
+    b"bool char char8_t char16_t char32_t wchar_t int float double void".split()
+)
+
+
+def _cpp_built_in_type(argument: Node) -> bool:
+    """Is a template's *argument* a type the language itself has, and no value (``int(b)``)?"""
+    if argument.type != "type_descriptor":
+        return False
+    named = argument.child_by_field_name("type")
+    around = argument.child_by_field_name("declarator")
+    if named is None or (around is not None and around.type == "abstract_function_declarator"):
+        return False
+    return named.type == "sized_type_specifier" or named.text in _CPP_TYPE_WORDS
+
+
 def _cpp_reads_as_comparison(target_node: Node) -> bool:
     """Is ``f<..>(x)`` written ``a < b > (c)`` or ``a < b && c > (d)``?
 
-    The grammar has no names to tell the two apart. A template's ``<`` follows its name.
+    The grammar has no names to tell the two apart. A template's ``<`` follows its name,
+    and nothing is compared with a built-in type (``f <int>(x)``).
     """
     named = target_node.parent
     if named is None or named.type != "template_function":
         return False
     arguments = named.child_by_field_name("arguments")
-    if arguments is None or arguments.start_byte != target_node.end_byte:
+    if arguments is None:
+        return True
+    if any(map(_cpp_built_in_type, arguments.named_children)):
+        return False
+    if arguments.start_byte != target_node.end_byte:
         return True
     return any(
         child.type == "binary_expression"

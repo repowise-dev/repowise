@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
+from .budget import Budget
 from .expressions import Call, Expr, Function, Member, Module, Name, Unread
 from .python_reader import read_python
 
@@ -114,7 +115,7 @@ def _read(path: str, source: str) -> Module | None:
 
 
 def _on(call: Call, lines: Collection[int] | None) -> bool:
-    return any(call.lines[0] <= line <= call.lines[1] for line in lines or ())
+    return lines is not None and any(n in lines for n in range(call.lines[0], call.lines[1] + 1))
 
 
 class Project:
@@ -123,11 +124,13 @@ class Project:
     def __init__(self, sources: Mapping[str, str], index: RepoIndex, stored: StoredCalls) -> None:
         self.sources = {p: text for p, text in sources.items() if p.endswith(".py")}
         self.stored = stored
+        self.budget = Budget()
         self._index = index
         self._modules: dict[str, Module | None] = {}
         self._ids: dict[Function, str] = {}
         self._functions: dict[str, Function] = {}
         self._callees: dict[Call, list[Function]] = {}
+        self._sites: dict[str, dict[int, list[LibrarySite]]] = {}
         self._config: dict[str, list[tuple[Function, Expr]]] = {}
         self._named_on: dict[tuple[Function, str], set[str]] = {}
 
@@ -159,6 +162,7 @@ class Project:
         """The repo functions *call*, written in *fn*, reaches."""
         if call not in self._callees:
             ends = self.stored.callees.get(self._ids.get(fn, ""), ())
+            self.budget.spend(len(ends) // 16)
             found = [self._function(t) for t, lines in ends if call.handed or _on(call, lines)]
             reached = [g for g in dict.fromkeys(found) if g is not None and g.name == call.name]
             if call.handed and not self._is_the_only(reached, fn, call):
@@ -218,12 +222,22 @@ class Project:
         seen: set[Call] = set()
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
+            self.budget.spend(1 + (len(caller.calls) // 16 if caller is not None else 0))
             for call in caller.calls if caller is not None and caller is not fn else ():
                 if call.name not in names or call in seen:
                     continue
                 if fn in self.callees(caller, call) if call.handed else _on(call, lines):
                     seen.add(call)
                     yield caller, call
+
+    def sites_on(self, path: str, lines: tuple[int, int]) -> list[LibrarySite]:
+        """The library calls stored for *lines* of the file at *path*."""
+        if path not in self._sites:
+            by_line = self._sites[path] = defaultdict(list)
+            for site in self.stored.sites.get(path, ()):
+                by_line[site.line].append(site)
+        known = self._sites[path]
+        return [s for n in range(lines[0], lines[1] + 1) for s in known.get(n, ())]
 
     # -- Names --------------------------------------------
 

@@ -141,7 +141,7 @@ export function GraphCanvasShell({
               // above `--z-modal`, and an open rail would paint over any dialog
               // under `lg` (above `lg` it is `lg:static` and z-index stops
               // applying). See `packages/ui/__tests__/z-layering.test.ts`.
-              "absolute inset-x-0 bottom-0 z-[var(--z-sidebar)] flex max-h-[70%] flex-col overflow-hidden",
+              "panel-surface absolute inset-x-0 bottom-0 z-[var(--z-sidebar)] flex max-h-[70%] flex-col overflow-hidden",
               "rounded-t-xl border-t border-[var(--color-border-default)] bg-[var(--color-bg-surface)] shadow-xl shadow-black/20",
               // `h-0 min-h-full`: fill the row without contributing to its
               // height, so a tall panel scrolls instead of stretching the canvas.

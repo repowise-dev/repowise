@@ -9,7 +9,7 @@ were no pages on that path to touch.
 Re-rendering costs nothing (no provider, no tokens), so the changed files'
 pages are re-rendered on every update, the same set the LLM path would
 regenerate. The work is deliberately narrow compared with
-``_persist_full_update``: no decision extraction, no decision evolution, no KG
+``full_persist.save_docs``: no decision extraction, no decision evolution, no KG
 enrichment. All three are prompting, and this path has no model.
 """
 
@@ -777,8 +777,8 @@ def split_cascade_overflow(rows: list[Any], skipped_paths: list[str]) -> tuple[i
     """``(model_pages, structural_pages)`` that budget-skipped files decay.
 
     ``rows`` are ``(page_type, target_path, metadata_json)``. Mirrors the
-    ``none`` cascade the persist step applies: each file's page, the module,
-    flow and SCC pages that cover it, and the repo-wide pages. A model-free
+    ``none`` cascade the persist step applies: each file's page, the module
+    and flow pages that cover it, and the repo-wide pages. A model-free
     page counts as structural (``is_model_written``).
     """
     import json
@@ -837,7 +837,6 @@ async def _load_cascade_overflow_split(
                             "file_page",
                             "module_page",
                             "flow_page",
-                            "scc_page",
                             *_REPO_WIDE_MODEL_TYPES,
                         ]
                     ),

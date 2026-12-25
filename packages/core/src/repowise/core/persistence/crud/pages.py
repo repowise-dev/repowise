@@ -1028,15 +1028,6 @@ async def get_stale_pages(
 #: repository deterministic targets are handled separately below by exact id.
 _FILE_SCOPED_PAGE_TYPES = frozenset({"file_page", "symbol_spotlight"})
 
-# Deterministic pages that describe the complete repository rather than one
-# file.  A scoped file render cannot refresh these, but update already rebuilds
-# the complete graph and can render an exact id from that view without a model.
-# Keep this deliberately narrow: module/overview/onboarding pages are
-# model-written (bar the ``is_model_free`` ones) and belong to
-# ``repowise generate --stale``; layer pages are
-# retired and swept independently.
-_UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES = frozenset({"scc_page"})
-
 # Model-written whole-repository pages an update re-renders only while they are
 # still the keyless rendering: refreshing one costs no tokens and writes over
 # no prose. Once a model has written one it waits for ``generate --stale``,
@@ -1069,7 +1060,6 @@ async def get_stale_update_targets(
             Page.page_type.in_(
                 sorted(
                     _FILE_SCOPED_PAGE_TYPES
-                    | _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES
                     | _UPDATE_WIDE_STUB_PAGE_TYPES
                     | MODEL_FREE_PAGE_TYPES
                 )
@@ -1087,9 +1077,6 @@ async def get_stale_update_targets(
         if page_type in _UPDATE_WIDE_STUB_PAGE_TYPES:
             if provider_name == "template":
                 deterministic_ids.add(page_id)
-            continue
-        if page_type in _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES:
-            deterministic_ids.add(page_id)
             continue
         file_path = (target_path or "").split("::", 1)[0]
         if file_path:

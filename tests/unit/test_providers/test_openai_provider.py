@@ -12,7 +12,8 @@ import pytest
 pytest.importorskip("openai", reason="openai SDK not installed")
 
 from repowise.core.providers.llm.base import GeneratedResponse, ProviderError, RateLimitError
-from repowise.core.providers.llm.openai import OpenAIProvider
+from repowise.core.providers.llm.openai import OpenAIProvider, _openai_chat_tool_kwargs
+from repowise.core.providers.llm.specs import PROVIDER_SPECS
 
 # ---------------------------------------------------------------------------
 # Construction
@@ -26,7 +27,7 @@ def test_provider_name():
 
 def test_default_model_is_luna():
     p = OpenAIProvider(api_key="sk-test")
-    assert p.model_name == "gpt-5.6-luna"
+    assert p.model_name == "gpt-6-luna"
 
 
 def test_api_key_from_env(monkeypatch):
@@ -69,16 +70,17 @@ def test_gpt56_family_ladder_drops_minimal_and_max():
     exactly these five. `minimal` is gone from 5.6 entirely, and offering it
     fails only on a real call, which is what this pins.
     """
-    for model in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-luna", "gpt-6-sol"):
+    for model in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra"):
         assert OpenAIProvider(
             api_key="sk-test",
             model=model,
         ).supported_reasoning_modes() == ("auto", "none", "low", "medium", "high", "xhigh")
-    # gpt-6.1 also drops `none` (verified live on gpt-6.1-sol, 2026-10-15).
-    assert OpenAIProvider(
-        api_key="sk-test",
-        model="gpt-6.1-sol",
-    ).supported_reasoning_modes() == ("auto", "low", "medium", "high", "xhigh")
+    # Astra and the later Sols refuse `none`, so an untested later id is not offered it.
+    for model in ("gpt-6.1", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.3-astra"):
+        assert OpenAIProvider(
+            api_key="sk-test",
+            model=model,
+        ).supported_reasoning_modes() == ("auto", "low", "medium", "high", "xhigh")
 
     # The generic gpt-5 branch is a prefix of gpt-5.6 and must not win.
     assert (
@@ -183,7 +185,7 @@ def test_available_model_options_falls_back_to_configured_model(monkeypatch):
 
     options = OpenAIProvider(api_key="sk-test").available_model_options()
 
-    assert options[0].model == "gpt-5.6-luna"
+    assert options[0].model == "gpt-6-luna"
     assert options[0].recommended is True
     assert options[0].source == "fallback"
 
@@ -495,6 +497,7 @@ class _EmptyChatStream:
         "openai/gpt-5.6-sol-2026-08-01",
         "gpt-6-luna",
         "gpt-6-sol",
+        "gpt-6.1-terra",
     ],
 )
 async def test_stream_chat_disables_gpt_5_6_reasoning_with_function_tools(model):
@@ -530,6 +533,12 @@ async def test_stream_chat_disables_gpt_5_6_reasoning_with_function_tools(model)
     assert events == []
     assert captured_kwargs[0]["reasoning_effort"] == "none"
     assert captured_kwargs[0]["tools"][0]["function"]["name"] == "get_overview"
+
+
+def test_every_listed_openai_model_can_chat_with_tools():
+    """Chat sends function tools, which Chat Completions takes only at effort `none`."""
+    for model in PROVIDER_SPECS["openai"].models:
+        assert _openai_chat_tool_kwargs(model, has_tools=True) == {"reasoning_effort": "none"}
 
 
 @pytest.mark.parametrize("model", ["gpt-5.6", "gpt-5.6-terra", "gpt-5.6-luna"])

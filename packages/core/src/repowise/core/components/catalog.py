@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from repowise.core.config_text import load_yaml_all
 from repowise.core.empty_matchers import Renaming
 
 COMPONENTS_FILE = ".repowise/components.yaml"
@@ -201,7 +202,7 @@ def catalog_digest(repo_root: Path | str) -> str:
 def parse_into(catalog: Catalog, text: str, source: str) -> None:
     """Add the entities of one multi-document YAML file to *catalog*."""
     try:
-        documents = [d for d in yaml.safe_load_all(text) if d is not None]
+        documents = [d for d in load_yaml_all(text, source) if d is not None]
     except yaml.YAMLError as exc:
         catalog.issues.append(CatalogIssue("error", f"invalid YAML: {exc}", source))
         return

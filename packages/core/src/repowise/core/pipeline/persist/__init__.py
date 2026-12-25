@@ -99,7 +99,6 @@ from .sweeps import (
     _sweep_stale_generated_pages,
     _symbol_names_by_file,
     clear_template_model_names,
-    sweep_absent_cycle_pages,
     sweep_absent_symbol_spotlights,
     sweep_deselected_file_keyed_pages,
     sweep_deselected_flow_pages,
@@ -115,6 +114,7 @@ from .tombstones import (
     TOMBSTONE_RETENTION,
     _log,
     mark_page_ids_stale,
+    mark_pages_pending,
     mark_stale_pages,
     mark_tombstone_pages,
     reconcile_full_index_scope,
@@ -380,7 +380,7 @@ async def persist_pipeline_result(
     if scan_commit_health:
         await _refresh_commit_health(result, session, repo_id)
 
-    # Sweep structurally-keyed generated pages (module/layer/scc) that this
+    # Sweep structurally-keyed generated pages (module/layer/flow) that this
     # run did not reproduce — their ids drift between runs, so without the
     # sweep every re-index strands the previous set as duplicates. Full runs
     # only, same rule as _prune_stale_file_rows.

@@ -671,8 +671,7 @@ rules:
 | `gate`, `with` | Wrap `security`, `coverage`, `doc_drift` or `health` with that command's options. |
 
 - Conditions: `attribution`, `agent_tier` (1, 2 or 3), `reaching_tests`
-  (`missing` or `present`), `contract_break`, `decision_crossed`,
-  `bus_factor_below`. No risk-score condition.
+  (`missing` or `present`), `decision_crossed`, `bus_factor_below`. No risk-score condition.
 - A rule whose evidence is missing (no index, attribution off) never fires.
 - A name, tag or criticality no component has gets a warning with the closest
   name, and does not change the exit code. Without an index, or with a catalog
@@ -1149,14 +1148,14 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 repowise init --provider anthropic --model claude-haiku-5-5
 ```
 
-Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-5`
-(best balance), `claude-opus-5-5` (highest quality, higher cost).
+Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-6`
+(best balance), `claude-opus-5-6` (highest quality, higher cost).
 
 ### OpenAI (GPT)
 
 ```bash
 export OPENAI_API_KEY="sk-..."
-repowise init --provider openai --model gpt-5.6-luna
+repowise init --provider openai --model gpt-6-luna
 ```
 
 An OpenAI-compatible Qwen3 endpoint on vLLM or SGLang:
@@ -1914,7 +1913,8 @@ conformance:
 
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
 never to behavioral co-change. A `source` or `target` that matches no service
-gets a warning with the closest name, and does not change the exit code. One
+gets a warning with the closest name, on the Conformance view too, and does not
+change the exit code. One
 that uses a service's folder name from 0.65 still applies to
 that service, with the new name in the warning
 ([more](../scale/WORKSPACES.md#architecture-conformance)). While the last workspace update left a repo unread, no name is called missing and the

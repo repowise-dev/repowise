@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
+from repowise.core.config_text import load_json
 from repowise.core.ingestion.special_handlers import iter_make_targets
 
 from .constants import ORIGIN_CONFIDENCE
@@ -316,7 +317,7 @@ def _scan_manifests(manifest_text: dict[str, str]) -> tuple[frozenset[str], froz
             make_targets.update(target for target, _ in iter_make_targets(text))
         elif name == "package.json":
             try:
-                scripts = json.loads(text).get("scripts") or {}
+                scripts = load_json(text, rel).get("scripts") or {}
             except (json.JSONDecodeError, AttributeError, TypeError):
                 continue
             if isinstance(scripts, dict):

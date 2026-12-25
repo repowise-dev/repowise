@@ -24,9 +24,11 @@ import stat
 import subprocess
 import threading
 import time
-from collections import Counter
-from collections.abc import Callable, Container, Iterator, Sequence
+from collections import Counter, deque
+from collections.abc import Callable, Container, Generator, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +41,7 @@ from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode
 from repowise.core.repo_config import load_repo_config
 from repowise.core.support_paths import file_population, is_doc_or_config_path
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._budget import OmissionCollector, register_post_enforce
 from repowise.server.mcp_server._edit_sites import (
     _MAX_FILE_BYTES,
@@ -55,6 +57,7 @@ from repowise.server.mcp_server._edit_sites import (
 )
 from repowise.server.mcp_server._enclosing import enclosing_ranges, mark_enclosing
 from repowise.server.mcp_server._federation import Federation
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     NO_SOURCE_PREFIX,
     _get_exclude_spec,
@@ -96,6 +99,11 @@ MAX_SCAN_FILES = 20_000
 MAX_SCAN_BYTES = 32_000_000
 # Wall-clock ceiling on the literal scan; past it the lines are marked incomplete.
 MAX_SCAN_SECONDS = 0.5
+# Files a scan reads at once, and how many it reads before their turn. Opening a
+# file can take longer than matching it (a virus scanner on access), so read one
+# after another they spend the whole time budget.
+_SCAN_READERS = 8
+_READ_AHEAD = 16
 # Past this git grep is abandoned for the Python scan.
 _GIT_GREP_SECONDS = 5.0
 _SNIFF_BYTES = 8192
@@ -473,9 +481,25 @@ async def prefetch_word_scans(root: Path, tokens: list[str]) -> None:
     )
 
 
+# Synchronous scans run in worker threads. Keep their repo's flags local to
+# the scan, including when a federated search reads several trees at once.
+_SCAN_FLAGS: ContextVar[FileTestFlags | None] = ContextVar("scan_flags", default=None)
+
+
+@contextlib.contextmanager
+def scan_flags(flags: FileTestFlags) -> Iterator[None]:
+    """Use the file projection for live scans within this block."""
+    token = _SCAN_FLAGS.set(flags)
+    try:
+        yield
+    finally:
+        _SCAN_FLAGS.reset(token)
+
+
 def _scan_rank(rel: str) -> int:
     """Production code first, then tests, examples, and docs or config."""
-    population = file_population(rel, is_test=is_test_related_path(rel))
+    flags = _SCAN_FLAGS.get() or FileTestFlags()
+    population = file_population(rel, is_test=flags.is_test_material(rel))
     return ("production", "test", "example", "doc").index(population)
 
 
@@ -838,25 +862,53 @@ def _scan(
     ``None`` reads every file's text. *per_line* searches each line on its own
     (a regex query), skipping over-long lines."""
     run = _ScanRun(root, pattern, definition, raw, per_line)
-    for i, rel in enumerate(files):
-        if i >= MAX_SCAN_FILES:
-            run.reasons.append(f"over {MAX_SCAN_FILES} files")
-            break
-        found = run.read(rel) if time.monotonic() <= run.deadline else _STOP_TIME
-        if found is _STOP_TIME:
-            run.reasons.append(
-                f"time budget: scanned {i} of {len(files)} files{_unscanned(files[i:])}"
-            )
-            break
-        if found is _STOP_BYTES:
-            run.reasons.append(
-                f"over {MAX_SCAN_BYTES // 1_000_000} MB: scanned {i} of {len(files)}"
-                f" files, source first{_unscanned(files[i:])}"
-            )
-            break
-        if found is not None:
-            run.serve(rel, *found)
+    with contextlib.closing(_read_ahead(root, files[:MAX_SCAN_FILES])) as loads:
+        for i, (rel, load) in enumerate(loads):
+            found = run.read(rel, load) if time.monotonic() <= run.deadline else _STOP_TIME
+            if found is _STOP_TIME:
+                run.reasons.append(
+                    f"time budget: scanned {i} of {len(files)} files{_unscanned(files[i:])}"
+                )
+                return run.finish()
+            if found is _STOP_BYTES:
+                run.reasons.append(
+                    f"over {MAX_SCAN_BYTES // 1_000_000} MB: scanned {i} of {len(files)}"
+                    f" files, source first{_unscanned(files[i:])}"
+                )
+                return run.finish()
+            if found is not None:
+                run.serve(rel, *found)
+    if len(files) > MAX_SCAN_FILES:
+        run.reasons.append(f"over {MAX_SCAN_FILES} files")
     return run.finish()
+
+
+def _load(root: Path, rel: str) -> tuple[int, bytes | None]:
+    """*rel*'s size and bytes; no bytes past the whole-read cap."""
+    if not _inside(rel):
+        raise PermissionError(rel)  # never opened; :meth:`_ScanRun.read` reports it
+    with open(root / rel, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        return size, None if size > _MAX_FILE_BYTES else fh.read()
+
+
+def _read_ahead(
+    root: Path, files: list[str]
+) -> Generator[tuple[str, Future[tuple[int, bytes | None]]]]:
+    """Each file with its pending :func:`_load`, in order, a few read at once."""
+    queue = iter(files)
+    waiting: deque[tuple[str, Future[tuple[int, bytes | None]]]] = deque()
+    pool = ThreadPoolExecutor(_SCAN_READERS, thread_name_prefix="scan")
+    try:
+        while True:
+            for rel in islice(queue, _READ_AHEAD - len(waiting)):
+                waiting.append((rel, pool.submit(_load, root, rel)))
+            if not waiting:
+                return
+            yield waiting.popleft()
+    finally:
+        # A stopped scan does not wait for a slow file it no longer needs.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 # What :meth:`_ScanRun.read` returns when the scan must stop at a file.
@@ -889,7 +941,7 @@ class _ScanRun:
         self.undecodable = self.binary_hits = self.long_lines = 0
         self.per_line = per_line
 
-    def read(self, rel: str) -> Any:
+    def read(self, rel: str, load: Future[tuple[int, bytes | None]]) -> Any:
         """``(lines, streamed)`` matching in *rel*, ``None`` to skip it, or a stop marker."""
         from repowise.core.ingestion.document_extractors import is_extracted_document
 
@@ -897,14 +949,13 @@ class _ScanRun:
             self.unreadable.append(rel)
             return None
         try:
-            with open(self.root / rel, "rb") as fh:
-                size = os.fstat(fh.fileno()).st_size
-                if size > _MAX_FILE_BYTES:
+            size, data = load.result()
+            if data is None:
+                with open(self.root / rel, "rb") as fh:
                     return self._read_large(rel, fh, size)
-                if self.scanned + size > MAX_SCAN_BYTES:
-                    return _STOP_BYTES
-                self.scanned += size
-                data = fh.read()
+            if self.scanned + size > MAX_SCAN_BYTES:
+                return _STOP_BYTES
+            self.scanned += size
         except FileNotFoundError:
             return None  # deleted since indexing: nothing to match
         except OSError:
@@ -1151,7 +1202,7 @@ def _row_order(mixed: bool) -> Any:
     order = _MIXED_KIND_ORDER if mixed else _KIND_ORDER
     return lambda r: (
         order[r["kind"]] if mixed else r["kind"] != "definition",
-        ship_rank(r["path"]),
+        ship_rank(r["path"], is_test=r.get("_is_test")),
         order[r["kind"]],
         r.get("repo") or "",
         r["path"],
@@ -1182,6 +1233,8 @@ def _serve_lines(
 ) -> None:
     """Serve *shown* as ``lines``, account for the rest of *rows*, and say
     whether the lines are every match."""
+    for row in rows:
+        row.pop("_is_test", None)
     response["lines"] = shown
     if len(shown) < len(rows):
         ids = {id(r) for r in shown}
@@ -1337,6 +1390,9 @@ async def _alternation_groups(
     return ctx, rows, groups, reasons, literal_scan
 
 
+_ALL_BUT_TESTS = "every match outside tests is here, "
+
+
 def _without_tests_beside_shipped(
     groups: list[list[dict[str, Any]]], reasons: list[str]
 ) -> list[list[dict[str, Any]]]:
@@ -1349,14 +1405,16 @@ def _without_tests_beside_shipped(
     out: list[list[dict[str, Any]]] = []
     cut = 0
     for group in groups:
-        ranks = [ship_rank(r["path"]) for r in group]
+        ranks = [ship_rank(r["path"], is_test=r.get("_is_test")) for r in group]
         if 0 in ranks:
             kept = [r for r, rank in zip(group, ranks, strict=True) if rank != 2]
             cut += len(group) - len(kept)
             group = kept
         out.append(group)
     if cut:
-        reasons.append(f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them")
+        # With nothing else missing, say so: an agent reading code need not search again.
+        lead = "" if reasons else _ALL_BUT_TESTS
+        reasons.append(f"{lead}{cut} test lines left out: lines_omitted counts them")
     return out
 
 
@@ -1382,10 +1440,14 @@ async def _repo_regex_rows(
 ) -> tuple[list[dict[str, Any]], list[str], bool]:
     """One repo's lines matching *pattern*, read from its live files."""
     async with get_session(ctx.session_factory) as session:
-        root = served_root(await _get_repo(session), ctx.path)
-    if serves_no_source():
-        return [], [no_source_reason()], True
-    rows, reasons = await asyncio.to_thread(_scan_listed_regex, Path(root), pattern)
+        repository = await _get_repo(session)
+        root = served_root(repository, ctx.path)
+        if serves_no_source():
+            return [], [no_source_reason()], True
+        flags = await graph_file_tests(session, repository.id)
+    with scan_flags(flags):
+        rows, reasons = await asyncio.to_thread(_scan_listed_regex, Path(root), pattern)
+    _stamp_tests(rows, flags)
     return rows, reasons, True
 
 
@@ -1443,13 +1505,28 @@ async def _repo_line_rows(
             return ([], [no_source_reason()], True) if nodes or literal else None
         root = Path(served_root(repository, ctx.path))
         # Past MAX_SYMBOLS a name is too shared for one edit set per symbol.
-        sets, names, unindexed = await _symbol_sources(session, repository.id, root, nodes, spec)
-    served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
+        flags = await graph_file_tests(session, repository.id)
+        sets, names, unindexed = await _symbol_sources(
+            session, repository.id, root, nodes, spec, flags
+        )
+    with scan_flags(flags):
+        served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
     if served is not None and unindexed:
         served = await _with_unindexed_definitions(served, root, names, unindexed)
     if served is not None and search_scope():
-        served = await _in_scope_lines(served, root, candidates)
-    return None if served is None else (*served, not sets)
+        with scan_flags(flags):
+            served = await _in_scope_lines(served, root, candidates)
+    if served is None:
+        return None
+    _stamp_tests(served[0], flags)
+    return *served, not sets
+
+
+def _stamp_tests(rows: list[dict], flags: FileTestFlags) -> None:
+    """Keep each repo's flag through the cross-repo sort, until _serve_lines."""
+    for row in rows:
+        if row["path"] in flags:
+            row["_is_test"] = flags[row["path"]]
 
 
 async def _in_scope_lines(
@@ -1478,18 +1555,23 @@ _SHARED_NAME = re.compile(r"(\d+ symbols share this name): definitions only.*")
 
 
 async def _symbol_sources(
-    session: Any, repo_id: str, root: Path, nodes: list[GraphNode], spec: Any
+    session: Any, repo_id: str, root: Path, nodes: list[GraphNode], spec: Any, flags: FileTestFlags
 ) -> tuple[list[dict[str, Any]] | None, list[str], list[str]]:
     """``(edit sets, names, unindexed files holding them)`` for *nodes*; the
     sets are ``None`` past ``MAX_SYMBOLS``. One git grep per name serves both."""
     with line_read_memo():
-        sets = None if len(nodes) > MAX_SYMBOLS else [
-            await reference_edit_set(session, repo_id, root, n, exclude_spec=spec) for n in nodes
-        ]
+        sets = (
+            None
+            if len(nodes) > MAX_SYMBOLS
+            else [
+                await reference_edit_set(session, repo_id, root, n, exclude_spec=spec, flags=flags)
+                for n in nodes
+            ]
+        )
         names = sorted({_bare_name(n) for n in nodes})
         # A name past MAX_SYMBOLS serves definitions only and already says it
         # is not every match, so it pays for no extra grep.
-        unindexed = await _unindexed_holders(session, repo_id, root, names, spec) if sets else []
+        unindexed = await _unindexed_holders(root, names, spec, flags) if sets else []
     return sets, names, unindexed
 
 
@@ -1505,7 +1587,7 @@ async def _with_unindexed_definitions(
 
 
 async def _unindexed_holders(
-    session: Any, repo_id: str, root: Path, names: list[str], spec: Any
+    root: Path, names: list[str], spec: Any, indexed: FileTestFlags
 ) -> list[str]:
     """Source files holding one of *names* that the index never parsed.
 
@@ -1523,14 +1605,6 @@ async def _unindexed_holders(
         found = await asyncio.to_thread(_files_holding, root.resolve(), name)
         held.update(found or ())
     files = sorted(f for f in held if not is_doc_or_config_path(f) and not is_excluded(f, spec))
-    indexed: set[str] = set()
-    for i in range(0, len(files), 500):
-        stmt = select(GraphNode.node_id).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_type == "file",
-            GraphNode.node_id.in_(files[i : i + 500]),
-        )
-        indexed.update((await session.execute(stmt)).scalars())
     return [f for f in files if f not in indexed]
 
 
@@ -1675,7 +1749,10 @@ def _lines_after_budget(result: dict[str, Any]) -> None:
         return
     result["complete"] = False
     reasons = result.get("reasons") if isinstance(result.get("reasons"), list) else []
-    result["reasons"] = [*reasons, "lines cut to fit the response budget"]
+    result["reasons"] = [
+        *(r.removeprefix(_ALL_BUT_TESTS) for r in reasons),
+        "lines cut to fit the response budget",
+    ]
 
 
 register_post_enforce("search_codebase", _lines_after_budget)

@@ -105,9 +105,9 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | from environment |
-| `--model` | Model (e.g. `claude-sonnet-5-5`). | provider default |
+| `--model` | Model (e.g. `claude-sonnet-5-6`). | provider default |
 | `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`. | auto-detect |
-| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
+| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
 | `--docs` | Deprecated hidden alias: `llm` = `--prose`, `deterministic` = `--no-prose`. | |
 | `--mode` | `standard`, or `fast` for very large repos (graph and essential git only, no model docs). Upgrade later with `update --full`. | `standard` |
@@ -1696,8 +1696,8 @@ repowise report estate --format html --out estate.html
 A section reads `unresolved` when its evidence is insufficient.
 
 Outside a workspace it exits 1. A member with no index, an index from an older repowise, or an unreadable index is
-listed as such. The local server returns the same document at `GET /api/workspace/estate`, and the web UI shows it on
-the workspace **Estate report** page.
+listed as such. The local server returns the same document at `GET /api/workspace/estate`. The web UI's **Workspace
+report** page is a shorter one, to read at a glance and pass on: health, the last seven days and what to do next.
 
 ---
 

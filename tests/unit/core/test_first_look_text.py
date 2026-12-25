@@ -11,7 +11,6 @@ from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET
 from repowise.core.analysis.health.fix_first.model import FixKind
 from repowise.core.report.first_look import rank
 from repowise.core.report.first_look.model import (
-    SECTION_CAP,
     FirstLookReport,
     Item,
     Link,
@@ -21,6 +20,7 @@ from repowise.core.report.first_look.model import (
     Stamp,
     file_link,
     item_id,
+    section_cap,
 )
 from repowise.core.report.first_look.render import (
     render_first_look_html,
@@ -203,7 +203,7 @@ def test_header_and_summary_print_one_health_figure() -> None:
 
 
 def test_markdown_caps_a_section_and_groups_dead_code_by_file() -> None:
-    items = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(SECTION_CAP + 3)]
+    items = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(section_cap("hygiene") + 3)]
     dead = _item("dead_code", "safe_to_delete", "src/dead.py")
     report = with_prose(_report([*items, dead]))
     doc = {**report.to_json(), "prompts": {}, "app_url": None}
@@ -263,25 +263,43 @@ def test_stored_prose_keeps_its_text_and_gaps_read_the_template() -> None:
     assert prose["items"][item.id] == item_text(item)
 
 
-def test_a_static_only_cycle_is_labelled_in_its_text_and_the_section_count() -> None:
+def test_a_cycle_names_the_link_that_opens_it() -> None:
     import dataclasses
 
     plain = _item("hygiene", "import_cycle", "src/a.py")
-    static = dataclasses.replace(
-        _item("hygiene", "import_cycle", "src/b.py"),
-        title_facts={"files": 2, "static_only": True},
+    cut = {"files": 4, "cut_in": "app/ui/Crumb.tsx", "cut_import_of": "app/menus/useMenu.ts",
+           "imports_only": ["useMenu"]}
+    one = dataclasses.replace(plain, title_facts=cut)
+    many = dataclasses.replace(plain, title_facts={**cut, "other_cuts_as_light": True})
+    link = "`Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
+    assert item_text(plain) == (
+        "2 files in a loop. To open it: move what they share into a module none of them imports back."
     )
-    assert "static only" not in item_text(plain)
-    assert item_text(static).startswith(
-        "Import cycle between 2 files, static only: unlikely to fail at import."
+    assert item_text(one) == f"4 files in a loop. To open it: {link}"
+    assert item_text(many) == f"4 files in a loop. One way to open it: {link}"
+
+
+def test_two_files_of_one_name_are_told_apart() -> None:
+    import dataclasses
+
+    cut = {"files": 2, "cut_in": "web/api/index.ts", "cut_import_of": "web/ui/index.ts"}
+    item = dataclasses.replace(_item("hygiene", "import_cycle", "a.ts"), title_facts=cut)
+    assert item_text(item).endswith("`api/index.ts` imports `ui/index.ts`.")
+
+
+def test_cycles_inside_one_folder_are_a_count() -> None:
+    import dataclasses
+
+    report = _report([_item("hygiene", "import_cycle", "src/a.py")])
+    lead = (
+        "1 static import cycle runs between folders. The files in such a loop depend on each "
+        "other, so they are harder to move or change one at a time."
     )
-    intro = template_prose(_report([plain, static]))["sections"]["hygiene"]
-    assert intro == (
-        "2 static import cycles, 1 of them static only, tie modules together that should "
-        "depend one way."
-    )
-    assert template_prose(_report([plain]))["sections"]["hygiene"] == (
-        "1 static import cycle ties modules together that should depend one way."
+    assert template_prose(report)["sections"]["hygiene"] == lead
+    block = dataclasses.replace(report.sections[0], facts={"cycles_inside_folder": 6})
+    counted = dataclasses.replace(report, sections=(block,))
+    assert template_prose(counted)["sections"]["hygiene"] == (
+        f"{lead} 6 more stay inside one folder."
     )
 
 
@@ -352,7 +370,7 @@ def test_decisions_list_five_and_count_the_rest() -> None:
 
     items = [_item("decisions", "stale_decision", f"docs/adr{n}.md") for n in range(8)]
     report = with_prose(_report(items, {"decisions": {"accepted": 20}}))
-    assert section_cap("decisions") == 5 and section_cap("hygiene") == SECTION_CAP
+    assert section_cap("decisions") == 5 and section_cap("hygiene") == 10
     assert report.prose["sections"]["decisions"] == (
         "8 of the 20 accepted decisions to review: the files they govern changed after they "
         "were accepted. Check that each still holds, these 5 first."
@@ -383,7 +401,6 @@ def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
 
 
 def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() -> None:
-    from repowise.core.report.first_look.model import section_cap
     from repowise.core.report.first_look.prompts import render_report_prompt
 
     cap = section_cap("hygiene")

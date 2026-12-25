@@ -56,7 +56,6 @@ def test_unwritten_does_not_pull_written_module_pages_through_the_cascade() -> N
     ]
     deps = build_page_dependencies(
         module_groups=[_MG("src", ("src/a.py",)), _MG("lib", ("lib/b.py",))],
-        scc_groups=[],
         repo_wide_ids=("repo_overview:demo",),
     )
     plan = resolve_scope(

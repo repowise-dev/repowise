@@ -361,6 +361,36 @@ export function run(kit: Kit) {
     }  # fmt: skip
 
 
+def test_a_written_text_rules_out_the_overloads_for_other_texts(one) -> None:
+    found = one("""
+class Div { fold() {} }
+class Link { open() {} }
+class Any { stay() {} }
+type Tag = 'div' | 'span';
+declare function make(tag: Tag): Div;
+declare function make(tag: 'a'): Link;
+declare function wide(tag: 'a' | Any): Link;
+declare function wide(tag: string): Any;
+declare function late(tag: 'a'): Link;
+declare function late(tag: string): Any;
+declare function mixed(tag: 'a' | 1): Link;
+declare function mixed(tag: string): Any;
+declare function quoted(tag: 'say "hi"' | "it's"): Link;
+declare function quoted(tag: string): Any;
+export function run(tag: string) {
+  mixed('b').«no_number»stay(); quoted('say "hi"').«inner_quotes»open();
+  quoted('it\\'s').«escaped»open();
+  make('div').«first»fold(); make('a').«second»open();
+  wide('div').«not_all_texts»stay(); late('b').«any_text»stay(); late(tag).«no_text»stay();
+}
+""")
+    assert found == {
+        "first": "Div.fold", "second": "Link.open", "not_all_texts": "?receiver",
+        "any_text": "Any.stay", "no_number": "Any.stay",
+        "inner_quotes": "Link.open", "escaped": "?receiver", "no_text": "?receiver",
+    }  # fmt: skip
+
+
 def test_what_nobody_can_tell_stays_unknown(many) -> None:
     found = many("""
 === lib.ts

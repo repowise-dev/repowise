@@ -39,7 +39,6 @@ from .contexts import (
     InfraPageContext,
     ModulePageContext,
     RepoOverviewContext,
-    SccPageContext,
     SymbolSpotlightContext,
     _TopFile,
 )
@@ -822,43 +821,6 @@ class ContextAssembler:
             coupled_modules,
             bugfix_total,
             most_fixed_file,
-        )
-
-    # ------------------------------------------------------------------
-    # SCC page
-    # ------------------------------------------------------------------
-
-    def assemble_scc_page(
-        self,
-        scc_id: str,
-        scc_files: list[str],
-        file_contexts: list[FilePageContext],
-    ) -> SccPageContext:
-        """Assemble context for the scc_page template."""
-        cycle_parts = " → ".join(scc_files)
-        cycle_description = f"Static import cycle: {cycle_parts}"
-        total_symbols = sum(len(fc.symbols) for fc in file_contexts)
-
-        scc_set = set(scc_files)
-        member_symbols = []
-        for fc in file_contexts:
-            pub = [s for s in fc.symbols if s.get("visibility") == "public"][:5]
-            member_symbols.append({"file_path": fc.file_path, "symbols": pub})
-
-        cross_imports = [
-            {"from": fc.file_path, "to": dep}
-            for fc in file_contexts
-            for dep in fc.dependencies
-            if dep in scc_set and dep != fc.file_path
-        ]
-
-        return SccPageContext(
-            scc_id=scc_id,
-            files=scc_files,
-            cycle_description=cycle_description,
-            total_symbols=total_symbols,
-            member_symbols=member_symbols,
-            cross_imports=cross_imports,
         )
 
     # ------------------------------------------------------------------

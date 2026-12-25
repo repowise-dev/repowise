@@ -2696,6 +2696,10 @@ factory per operation),
 and the JSON row names those callers in `constructed_by`, only when it
 has one.
 
+A caller the call graph joins to the function by name alone, and that the run did not
+measure either, is a guess. Guesses are listed last, `guessed_callers` counts them, and the
+text says `12 callers (3 matched by name with no import or scope to confirm it)`.
+
 #### Tests
 
 Up to 3. With a stored per-test map that has the function's file,

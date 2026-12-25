@@ -22,7 +22,7 @@ Use a workspace when your project spans multiple related git repositories:
 - **Microservices** that communicate over HTTP, gRPC, or message topics
 - Any set of repos where you want to understand **cross-repo dependencies and co-change patterns**
 
-With a single repo, `repowise init` needs no workspace.
+A single repo needs no workspace. `repowise init` links the services inside it too, such as those of a monorepo ([what each one gives you](#single-repo-vs-workspace)).
 
 ---
 
@@ -71,14 +71,18 @@ A workspace is a directory containing multiple git repositories, tied together b
 
 ### Single-Repo vs Workspace
 
-| Feature | Single-Repo | Workspace |
+| Feature | Single repo | Workspace |
 |---------|-------------|-----------|
-| Per-repo docs, graph, search | Yes | Yes (for each repo) |
-| Co-change detection | Within repo | Within + across repos |
-| API contract extraction | No | Yes (HTTP, gRPC, topics, sockets, data) |
-| Package dependency mapping | No | Yes |
-| Web UI | Repo pages | Repo pages + workspace dashboard |
-| MCP | One server per repo | One server, all repos |
+| Docs, graph, search | Yes | Yes, for each repo |
+| Files that change together | Within the repo | Within and across repos |
+| HTTP, gRPC, socket and topic contracts | Between the services of the repo | Between services, within and across repos |
+| Database table contracts | No | Yes |
+| Package dependencies | The third-party packages it declares | Also which repo uses a package of another |
+| [What runs](#what-runs) | The **Services** view of the Knowledge Graph page, when parts of the repo are connected | The [System Map](#live-system-map) |
+| Rules between services (`repowise workspace check`) | No | Yes |
+| MCP | One server for the repo. `get_context` names the callers of a route, and `get_change_risk` those that lose their route in a change | One server for all repos, with callers and tests in the other repos |
+
+In a single repo, contracts are on by default and set by [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block).
 
 ---
 
@@ -227,6 +231,8 @@ The system graph is one map of your services and the links between them. Every c
 | `package` | `build` | A code or package dependency |
 | `co_change` | `history` | Files that change together. Kept apart from the rest, so "these change together" never reads as "these call each other" |
 
+A dependency between two packages of the same repo is not an edge. The graph lists these apart, in `declared_packages`: what each manifest declares, with both packages and their folders. They do not change the architecture score, cycles, dependency rules or blast radius.
+
 Each edge also carries a match type (`exact`, `candidate`, `manual` or `inferred`), a confidence and pointers to its evidence.
 
 **Large estates are grouped.** Past 40 services, the map groups them by shared alias prefix (`ordering.api`, `ordering.worker`), then by how they call each other. Set a group yourself with a repo tag: `tags: [group:checkout]`.
@@ -280,11 +286,12 @@ repowise workspace diagnostics --repo api     # limit to one repo
 The report covers:
 
 - **Provider / consumer counts** per repo, by contract type.
-- **Unmatched consumers**, grouped by reason:
+- **Unmatched consumers**, one row per file, contract id and reason (`sites` says how many places in the file make the call). `unmatched_counts` holds the figure the CLI, the Contracts page and the estate report all show: `total`, split `by_type` (`http` calls, `data` table reads), with calls to `outside_hosts` counted apart. By reason:
   - `no_provider`: no provider anywhere declares a matching route, service, topic or table.
   - `unlinked`: a provider with a matching id exists in another service, but no link formed. Worth inspecting.
   - `external_host`: the call targets a third-party host that is not a workspace service.
   - `ambiguous_provider`: two or more repos serve the route and nothing names one. Add a `contracts.service_bases` entry for its host or base, or a `manual_links` entry.
+- **Calls with no route** (`missing_route` on an unmatched row). An unmatched call is not proof of a mistake, so this is set only when every fact agrees: the calls beside it reach one repo, all of that repo's routes were read, none could answer the call under any method, and the last word of the path is written nowhere in that repo's code. It names the repo and the commit it was compared with, the function that makes the call, and whether anything uses that function (`unused`, `used`, `tests_only`, or `unknown` when it cannot be proven). Every other call stays unmatched with nothing more said. The Contracts page lists these calls first, and the workspace's **Do next** has one step for them.
 - **In-service consumers** (`in_service_consumers`, reason `internal_only`): the only matching provider is in the same repo and service. They are served, so they are counted apart.
 - **Orphan providers**: endpoints no repo consumes.
 - **Weak links**: matched links below the confidence threshold.
@@ -296,24 +303,49 @@ The same data is at `GET /api/workspace/diagnostics` and in the system graph's `
 
 ## Web UI
 
-Start the web server with `repowise serve`. In workspace mode, the web UI adds:
+Start the web server with `repowise serve`. In a workspace, the sidebar adds these pages. Each repo is listed under **Repositories** with its own pages.
 
-- **Workspace Dashboard** (`/workspace`): aggregate stats, repo rows with code health, file, hotspot and doc freshness counts (fresh pages over all pages), and a cross-repo summary
-- **System Map** (`/workspace/system-map`): the [Live System Map](#live-system-map)
-- **Contracts View** (`/workspace/contracts`): all detected contracts with provider/consumer matching, filterable by type and repo
-- **Co-Changes View** (`/workspace/co-changes`): cross-repo file pairs ranked by co-change strength
+| Page | What it shows |
+|------|---------------|
+| **Overview** (`/workspace`) | What the workspace is, what changed and what to do next ([below](#overview-and-workspace-report)) |
+| **System Map** (`/workspace/system-map`) | Services and how they connect ([below](#live-system-map)) |
+| **Conformance** (`/workspace/conformance`) | The [architecture score](#architecture-metrics), which service depends on which, broken [rules](#architecture-conformance) and cycles |
+| **Contracts** (`/workspace/contracts`) | [Breaking changes](#breaking-change-guard), then what needs attention (calls with no route first, then other unmatched calls and providers with no caller), the matched links, and every contract with search and filters |
+| **Co-Changes** (`/workspace/co-changes`) | File pairs in different repos that change together, strongest first |
+| **Workspace report** (`/workspace/report`) | The last seven days on one page, to pass on |
+| **Setup** (`/workspace/setup`) | The setup steps of each repo |
 
-The sidebar lists all workspace repos under **Repositories**. Click one for its per-repo pages.
+### Overview and Workspace report
+
+The **Overview** is the page to come back to:
+
+- **What the workspace is**, in a few sentences, beside a picture of how the repositories connect.
+- **What changed** since your last visit, or in 7 or 30 days: the work that spanned repositories, with its changes in each one.
+- **Do next**: three steps, those that reach across repositories first. **All next steps** opens the full list, and a repository's step has a prompt for your agent.
+- **Repositories**: each with its health, its changes, what it connects to, and a button when it needs an index or a sync.
+
+The **Workspace report** holds seven days of changes, the next steps with the main owner of the file, health against a week ago, and what could not be read. Copy it as a message or save it as a PDF. For the full evidence, run [`repowise report estate`](../reference/CLI_REFERENCE.md#repowise-report-estate-path).
+
+**A model writes two texts**: what the workspace is, and the work that spanned repositories. Opening either page asks the primary repo's model for the text that is missing, in one call. The text is kept in `.repowise-workspace/briefings.json` and reused. The first is written again when the repositories or their links change, the second also when the changes in the window do.
+
+- **What the model is sent** for them: the names of the repositories, the first two sentences of each one's overview page, the links between them, and the titles and one-line summaries of their changes. No source code.
+- **Without the text**, the Overview says which repository calls or uses which, and shows how many changes each repository has, with the newest one for the first five. No text is asked for when the primary repo has no model configured, with `REPOWISE_OFFLINE` set, with `changes.summaries: false` in the primary repo, or when no links between repositories were found.
+- **Each repo's change summaries are separate.** They read excerpts of diffs and follow that repo's own [`changes.summaries`](../reference/CONFIG.md). They run after an update, and these pages can start them when one of a repo's newest 50 changes has none.
+
+When every repo's model is local, all of this stays on your machine.
 
 ### Live System Map
 
 The System Map answers what a service is connected to and what a change to it can affect. It reads the [system graph](#system-graph), so it is current as of the last update.
 
 - **Search** (`/` or Ctrl/Cmd+K) finds a service, a system or a route, and opens it.
-- **The drawing** shows services as boxes, with a line from each caller to what it calls. A message runs from its publisher to its reader. A dashed line is a likely match to check. Package imports and co-changes are not drawn: imports are listed in words, co-changes have their own page.
-- **Too large to read?** When the services do not fit at a readable size, the page lists systems, most used first. Open one to see its direct neighbours. A `group:` tag, a shared name family or links decide which services form a system.
-- **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
-- **A table** of every service, with or without links.
+- **The map** stands in bands. Of the connected services, those no caller was found for are at the top, titled **Front** when a web app or a gateway stands there, then the services they reach, then data and queues. A part says what kind it is under its name. A message runs from its publisher to its reader, and the key under the map explains the lines, such as the dash of a likely match to check.
+- **Filters** above the map turn kinds of parts and kinds of links on and off. Package links, equal table names and shared history start hidden, except that package links show when no call, message or data link joins the parts. One of these with more than 200 lines is not drawn, and the panel of each part still lists it.
+- **The panel of the selected part** lists **Called by**, **Calls**, **Data and queues** and what else links to it. Open a row for each route with the file and line of the call and of the code that serves it. The part and its files link to the pages of their own repository. It also says how many files of the repository could not be read.
+- **What if this changes?** walks the [blast radius](#cross-repo-blast-radius) step by step, and **Follow a request** walks the calls, messages and data links onward. Steps can be missing, because not every connection is found.
+- **Outside systems** are a folded row of names near the foot of the map, with several hosts of one company as one name. With many of them, **Show all** opens the row, and each becomes a part. They are the ones whose address was found in code: one used only through its own package can be missing.
+- **Too large to read?** With more than 80 linked parts or 200 links, the page lists systems, most used first. Open one to see its direct neighbours. A `group:` tag, a shared name family or links decide which services form a system.
+- **A table** of the services, those with a link first. A long one starts short, with a button for the rest.
 
 When the run view finds at least two connected services, the map shows what your deploy files start instead: services, workers and jobs, the topics and stores between them, and the outside systems they call. It is read from files, not from a live system. A link worded as likely could belong to another program on the same folder.
 
@@ -334,7 +366,7 @@ Use it three ways:
 
 - **REST**: `GET /api/workspace/blast-radius?target=<node-id-or-repo>&max_depth=3&include_behavioral=true`. `target` is a node id (`repo` or `repo::service/path`) or a repo alias (all its services).
 - **MCP**: the opt-in `get_blast_radius` tool (workspace mode, `mcp.tools: ["+get_blast_radius"]`). The `get_risk` PR-mode directive also adds `will_break_consumers` and `missing_cross_repo_cochanges`.
-- **System Map**: select a service and read **If it changes**. It follows structural edges only.
+- **System Map**: select a service and press **What if this changes?** It follows structural edges only.
 
 ---
 
@@ -456,7 +488,7 @@ Even with no rules, conformance reports **circular dependencies** among services
 
 - **REST**: `GET /api/workspace/conformance` returns the latest report (filter by `repo`).
 - **MCP**: the opt-in `get_conformance` tool (`mcp.tools: ["+get_conformance"]`, see [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_conformance)). Without it, the `get_risk` PR-mode directive still adds `conformance_violations` and `dependency_cycles` for the diff's repo.
-- **Conformance view**: a dependency-structure matrix (DSM) of services, with violations ringed red and cycles amber, plus lists of each.
+- **Conformance view**: a dependency-structure matrix (DSM) of services, with violations ringed red and cycles amber, plus lists of each. It also lists the rules that match no service or use a service's earlier name.
 
 ---
 
@@ -543,6 +575,7 @@ my-workspace/
     run_view.json                  # What the deploy files start and what it talks to
     breaking_changes.json          # Breaking provider changes vs the last index
     conformance.json               # Architecture rule violations + dependency cycles
+    briefings.json                 # Text a model wrote about the workspace
     workspace.db                   # Workspace store: symbol and path index, components,
                                    # recent changes, per-repo health and freshness
   .claude/

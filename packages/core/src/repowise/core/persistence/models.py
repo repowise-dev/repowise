@@ -1015,6 +1015,8 @@ class ChangeShape(Base):
     the "what changed" ranking reads them. Reading one costs a git diff and a
     parse of both sides, so it is kept by head sha and :data:`version`, apart
     from ``changes`` so a re-index keeps it. Written by ``changes.ranking``.
+    A window's interface compare is kept here too, ``head_sha`` holding the name
+    of its two ends (``changes.interface.Ends.key``).
     """
 
     __tablename__ = "change_shapes"

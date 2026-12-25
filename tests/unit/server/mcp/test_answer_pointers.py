@@ -196,7 +196,11 @@ def test_the_chain_entry_is_the_helper_the_question_names():
 
 # -- anchors: where each code name the reply writes is defined --------------
 
-from repowise.server.mcp_server.tool_answer.pointers import _unplaced, anchor_names  # noqa: E402
+from repowise.server.mcp_server.tool_answer.pointers import (  # noqa: E402
+    _reply_texts,
+    _unplaced,
+    anchor_names,
+)
 
 PY = """import os
 
@@ -387,3 +391,14 @@ def test_anchor_names_places_by_a_given_locator_without_reading_files():
         anchor_names(_unplaced("`load_config`"), rows, {"a.py"}, set(), no_read, lambda r: None)
         == {}
     )
+
+
+def test_a_generated_reason_needs_no_anchors_beside_listed_definitions():
+    listed = [{"name": "run", "line": 9}]
+    generated, written = "Defines `Alpha` and `Beta`.", "Opens the `Store`."
+    guesses = [
+        {"file": "a.py", "why_relevant": generated, "functions": listed},
+        {"file": "b.py", "why_relevant": written, "functions": listed},
+        {"file": "c.py", "why_relevant": generated},
+    ]
+    assert _reply_texts({"best_guesses": guesses}) == [written, generated]

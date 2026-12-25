@@ -92,7 +92,7 @@ export function truncationFigures(graph: {
 }
 
 const linkClass =
-  "shrink-0 font-medium text-[var(--color-accent-primary)] hover:underline";
+  "shrink-0 font-medium text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline";
 
 export function GraphTruncationBanner({
   shown,

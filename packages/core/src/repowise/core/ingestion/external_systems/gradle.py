@@ -36,6 +36,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from repowise.core.config_text import load_toml
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
@@ -182,7 +184,7 @@ def _catalog_text(repo_root: Path) -> tuple[str, dict]:
     """``gradle/libs.versions.toml``'s text and parsed tables; empty when absent or unreadable."""
     try:
         text = (repo_root / _CATALOG).read_text(encoding="utf-8")
-        return text, tomllib.loads(text)
+        return text, load_toml(text, repo_root / _CATALOG)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return "", {}
 

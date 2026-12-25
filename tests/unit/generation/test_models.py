@@ -61,11 +61,6 @@ def test_compute_page_id_normal():
     assert pid == "file_page:python_pkg/calculator.py"
 
 
-def test_compute_page_id_scc():
-    pid = compute_page_id("scc_page", "scc-0")
-    assert pid == "scc_page:scc-0"
-
-
 # ---------------------------------------------------------------------------
 # GeneratedPage.total_tokens
 # ---------------------------------------------------------------------------

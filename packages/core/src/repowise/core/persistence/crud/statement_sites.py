@@ -92,13 +92,15 @@ async def stamp_sites_fingerprint(
     await session.flush()
 
 
-async def list_statement_sites(session: AsyncSession, repository_id: str) -> list[StatementSite]:
-    """The repository's stored statement sites, in the order they were read."""
-    result = await session.execute(
-        select(StatementSiteRow)
-        .where(StatementSiteRow.repository_id == repository_id)
-        .order_by(StatementSiteRow.ordinal)
-    )
+async def list_statement_sites(
+    session: AsyncSession, repository_id: str, files: Collection[str] | None = None
+) -> list[StatementSite]:
+    """The repository's stored statement sites (only those in *files*, when given),
+    in the order they were read."""
+    rows = select(StatementSiteRow).where(StatementSiteRow.repository_id == repository_id)
+    if files is not None:
+        rows = rows.where(StatementSiteRow.file_path.in_(files))
+    result = await session.execute(rows.order_by(StatementSiteRow.ordinal))
     return [
         StatementSite(
             file_path=row.file_path,

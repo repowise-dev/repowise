@@ -51,10 +51,12 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `contracts.py` | `run_contract_extraction`, `ContractStore`, reuse and fingerprints, `CONTRACTS_VERSION` |
 | `manifests.py`, `maven_dependencies.py`, `cross_repo.py` | Package dependencies by ecosystem, cross-repo co-change, the overlay |
 | `system_graph.py` | `build_system_graph`, `SystemGraph.adjacency()` |
+| `part_kinds.py` | What kind of part each service, program and store is |
 | `run_view/` | What runs and what it talks to: `build.py` makes the view, `access.py` decides when it opens first and what a reader of some repos sees |
 | `graph_evidence.py` | `measured` / `partial` / `insufficient` for one graph |
 | `network_probe.py` | Counts files that call out but yielded no consumer contract |
 | `diagnostics.py` | Per-repo counts, unmatched reasons, coverage |
+| `missing_routes.py`, `missing_route_evidence.py` | Which unmatched HTTP calls surely have no route: the first picks them from stored facts, the second reads the checkout and the index to confirm each |
 | `cycles.py`, `conformance.py`, `architecture_metrics.py`, `blast_radius.py`, `breaking_change.py`, `test_impact.py` | The views over the graph and the links |
 | `reads.py` | Read projections shared by REST and MCP |
 | `store.py` | `workspace.db`, a derived lookup store rebuilt from each repo's `wiki.db` |
@@ -225,7 +227,9 @@ links are appended after it.
    `binding_pass` (`binding_routed`); data `shared_table_pass` (`shared_table`) and
    `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
    bare `table` provider when exactly one repo declares it). In the exact pass and
-   both of these, `data.own_schema_first` keeps a repo that creates a table to its own.
+   both of these, `data.own_schema_first` keeps a repo that creates a table to its own,
+   and a repo that creates most of the tables one of its services models to every table
+   that service declares.
    Within a repo, `SchemaScripts` (`matching/schemas.py`) takes the exact and model
    links to another database's schema script, and to a model on that database, away.
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic
@@ -270,6 +274,15 @@ between one pair stay separate, so a caller can tell an `event` leg
 shape (parallel edges kept, `impact` flips direction, `behavioral` adds co-change
 both ways).
 
+`SystemGraph.declared_packages` holds what the packages inside one repo declare of
+each other, one row per pair, with the folder, name and service id of both and the
+manifest that says it. The rows are not edges, and no walk, score, rule or grouping
+reads them. `source` and `target` are None where the graph has no node for the package:
+the rows add none. They come from the stored build units through
+`load_package_dependencies` (`build_units/services.py`), which also decides what a
+service ships in the run view, so an npm dependency counts only when shipped code
+imports it. A repo that cannot be read keeps its last rows.
+
 #### Service names
 
 A service is named by `RepoServices.name_of` ([build units](build-units.md#services)):
@@ -298,6 +311,34 @@ file goes to the package of its language.
 | `family` | `runtime` (http, grpc, socket, event), `data` (db), `build` (package) or `history` (co-change) |
 | `confidence`, `weight` | How sure the link is, and how many contracts, dependencies or co-changes it aggregates |
 | `contract_refs` | Pointers to its evidence |
+
+### Part kinds
+
+`part_kinds.py` owns the list of kinds and the rules. A system-graph node's `kind` and a
+run-view node's `part_kind` hold the same words. A kind is set when its evidence stands
+alone. Where evidence is missing or says two things, code stays a `service` and a store a
+`store`. A folder's name is never evidence.
+
+The system graph's kind of a service comes from its own repository alone, so no kind is
+known from a repository its reader may not see. Where another repository speaks against
+it, the part stays a `service`. A gateway to programs of other
+repositories, or a worker another repository deploys, is a `service` there and has its
+kind in the run view, which hides what a reader may not see.
+
+| Kind | Evidence |
+|---|---|
+| `frontend` | A page framework loads its pages, or a web page starts its code, and no server in another language is in the same service |
+| `cli` | An installed command (a manifest's script, or a Go program) that declares commands, and no route, tool, topic or container |
+| `gateway` | Its configuration forwards paths to two or more known services |
+| `worker` | It reads a topic and is deployed with no port, or a deploy file without a port calls it a worker |
+| `job` | A deploy file gives it a schedule |
+| `library` | Another service of its repository ships it, and nothing starts it |
+| `plugin` | Its manifest registers it with a host: `engines.vscode`, or Python entry points with no command |
+| `database`, `cache`, `search`, `queue` | The product of the store's image. A cache that a job queue is told to use, for its jobs or their results, is a `store` |
+| `external` | A system outside the workspace |
+
+What starts the code comes from the index's entry list. An index without one leaves its
+services at `service` until the repository is indexed or updated again, with no model call.
 
 ### Run view
 
@@ -334,13 +375,15 @@ What it leaves out:
 How the System Map words it:
 
 - The map uses the run view when it finds at least two connected services.
+- When it does not, the map shows the system graph's services with the outside systems of the
+  run view in one folded row, each linked to the service whose code calls it.
 - A line without an arrow head means the configuration names a store but not which way the
   data goes.
 - A call opens to the file and line it was read from, on both sides when the code that
   serves it was found.
 - A service no deploy file starts says "Can run, no deploy file found", and an image no code
   was matched to is named as "Not placed" under the map.
-- When nothing was found to or from a service, **If it changes** says it cannot tell instead
+- When nothing was found to or from a service, **What if this changes?** says it cannot tell instead
   of counting zero.
 - Links made for the earlier map open the same service or system when it is on this one, and
   the page says so when it is not.
@@ -350,6 +393,10 @@ unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off.
 workspace member stores none of its own by default: `GET /api/repos/{repo_id}/run-view`
 then answers from what the workspace has stored of that repository alone, and names
 nothing of the other members.
+
+`services_first` (`run_view/access.py`) says how the repository's Knowledge Graph uses it.
+`show`: two programs of the deploy files are connected, so it opens first. `offer`: any two
+parts of the code are, so the page has a switch to it.
 
 ### Consumers
 
@@ -437,6 +484,7 @@ Everything lives in `.repowise-workspace/`:
 | `breaking_changes.json` | Provider breaks since the previous store | `generated_at` |
 | `conformance.json` | Violations, cycles, `evidence` | |
 | `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with, and the version of each format it wrote. Either one changed: the next update runs the analysis with no repo changed | `WorkspaceConfig.analysis_fingerprint()`, `update/phases.py::_analysis_stamp` |
+| `briefings.json` | The model's text for `GET /api/workspace/briefing`: the last 20 overviews, and 20 windows of each kind. Deleting it costs a model call to write again | `PROMPT_VERSION` in `workspace/briefing.py` |
 | `member_refresh.json` | One digest per member repo | `update_cmd/member_refresh.py::member_fingerprint` |
 | `workspace.db` | Path and symbol lookup, components, recent changes, health, freshness, the per-repo figures `GET /api/workspace` and `/graph` serve | Each repo's `state.json`; the figures also by `wiki.db` stat, read live when it moved; safe to delete |
 
@@ -729,7 +777,7 @@ A message is routed by its .NET type, so its contract id is `topic::<namespace>:
 - A Fastify, Koa or hapi plugin mounted at two different prefixes is left out. A Go group handed to a package-level register function (`articles.Register(v1.Group("/articles"))`) serves that function's routes under the group, at both prefixes when registered under two. A group from `g.Use(mw)` serves under `g`. Once indexed, a Go register function called only where another copy is imported (a duplicate router package nothing mounts) registers no routes.
 - An Express router handed to a module's exported function (`require('./routes/users')(api)`) serves that function's routes under the router's mount. A function handed routers at two prefixes keeps its in-function paths.
 - Laravel `routes/api.php` serves under `/api` unless `bootstrap/app.php` (`apiPrefix`) or a route provider says otherwise. `Route::resource` / `apiResource` expand into their routes.
-- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix. Each may be a constant of the file or one it imports by a relative path (`js_constants.py`). When one is not settled, such as a prefix read from the environment, the app's routes are left out and counted.
+- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix. Each may be a constant of the file or one it imports, by a relative path or an alias of the `tsconfig.json` (`js_constants.py`). When one is not settled, such as a prefix read from the environment, the app's routes are left out and counted.
 - ASP.NET: a controller with no `[Route]` serves under its nearest base class's (in any file), and `[controller]`, `[action]` and `[area]` are replaced per action. Azure Functions `[HttpTrigger]` routes default to the function name when no `Route` is set.
 - Javalin: `app.get`, v7 `config.routes` and `ApiBuilder` paths. Feign `@FeignClient` with Spring MVC annotations reads its `name` as the host.
 - Client bases: an axios, ky, got or ofetch instance's `baseURL` / `prefixUrl`, also from another file. Angular `HttpClient` on any receiver typed or injected as `HttpClient`, with `environment.apiUrl` folded from `src/environments/` (an interceptor's base is not read). Node `request` with a URL or options object in a local, and a base from a required `module.exports = { ... }` module, a member that reads one environment variable taking the variable (`commonjs.py` states when it does not). C# `HttpClient` takes the `BaseAddress` its typed (`AddHttpClient<T>`), named (`CreateClient("name")`) or Refit (`AddRefitClient<T>`, `RestService.For<T>`) registration sets in the same repo, none when a type is registered twice with different bases. C# also reads URLs in locals and `const` / `readonly` fields, `new Uri(base, path)` and `CombineUri`, and wrapper methods whose body sends a string parameter. Apache HttpClient reads a base passed to a helper's constructor in another file.
@@ -760,6 +808,7 @@ A `requests`, `httpx` or `aiohttp` call is also resolved through the index (`ext
 - A URL that takes more than 16 values, or that only exists at run time, is not resolved this way. Neither is one that starts with the `url` of a record (`f"{repo['url']}/forks"`) when the code writes an address with a path into it, as that path would be missing. Such a call keeps only what its own line shows.
 - A call that can send several verbs has the method `*`, except a library function that is picked from a table by a key the caller writes: that call is not read.
 - A setting read with a default (`os.getenv("API_URL", "http://localhost:8000/api")`) takes the default's path, unless a deploy file sets another address on the program the call is in.
+- The work for one file is limited. When a file reaches the limit, no call of its repo is resolved this way, as a part of them could show a wrong path. The log names the file, and `library_calls_cut_short` in the extraction stats counts the library calls left out, one inside a shared helper once.
 
 ### Service-name sources and gateways
 
@@ -787,7 +836,7 @@ The service-name reading also says which programs the workspace runs, what code 
 - A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
 - A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
 - A file that cannot be opened, is over 512 KB or that a reader fails on is skipped, and the other files are still read. The run view counts such files in a note (`unread_files`). A file that is no valid YAML or JSON says nothing and is not counted.
-- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
+- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file. `build`, `image`, `ports` and `expose` take the file as it is on disk. `environment` takes it as committed, so every checkout gives the same connections, and only the host of an address is kept.
 
 ### System-graph groups
 
@@ -796,6 +845,10 @@ Groups form only past 40 services (`grouping.MIN_SERVICES_TO_GROUP`) and when at
 ### Diagnostics coverage
 
 HTTP coverage is calls resolved over calls located, plus one per file making a network call no dialect read (counted once per file). Files classed as tooling or build (`scripts/`, `.github/`, migrations, build configs) are left out of the probe, and a call from one that linked nothing is left out of every count. `http_link_coverage` uses the same denominator. Unmatched table reads collapse to one line per repo, and an orphan table declared in a model and a migration lists the second file under `other_files`.
+
+### Calls with no route
+
+`system_graph.py::run_system_graph_build` runs `mark_missing_routes` over the whole workspace on every update, after the diagnostics. It is not scoped to the repos that changed, because a route added in one repo clears a claim about a call in another. The stored facts leave few calls to ask about, and only those cost a `git grep`. When git or an index cannot answer, nothing is said.
 
 ## Limits
 

@@ -146,7 +146,6 @@ def _onboarding_entry_points(slot: str) -> list[str]:
         pagerank={},
         betweenness={},
         community={},
-        sccs=(),
         git_meta_map={},
         dead_code_by_file={},
         decisions_all=(),

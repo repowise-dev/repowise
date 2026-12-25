@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from ....symbol_identity import file_of_symbol
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo
+from ...reads import PAIRED
 
 Scope = tuple[str, str | None]
 Item = tuple[Any, ...] | None
@@ -71,6 +72,8 @@ class Modules:
     def __init__(self, index: Index, crates: Crates) -> None:
         self._index = index
         self._crates = crates
+        # Kept without who asked: an update after an edit that moves a module reads all
+        # Rust files again (``rust_module_reason``).
         self._parents: dict[str, Scope | None] = {}
         self._twins: dict[str, tuple[str, ...]] = {}
 
@@ -171,6 +174,7 @@ class Modules:
             twins = self.twins(path) if path != at[0] else ()
             if twins and all(path != around[0] for around in self._ancestors(at)):
                 named = ((twin, twin + symbol[len(path) :]) for twin in twins)
+                self._index.log.ask(PAIRED)
                 found |= dict.fromkeys(s for twin, s in named if self._crates.has_symbol(twin, s))
         return tuple(found)
 
@@ -344,7 +348,10 @@ class Modules:
 
     def _variant(self, key: str, name: str) -> Item:
         info = self._index.types.get(key)
-        if info is None or info.kind != "enum":
+        if info is None:
+            return None
+        self._index.log.ask(info.asked)
+        if info.kind != "enum":
             return None
         held = next((m for m in self._index.own(info, name) if m.decl.kind == "variant"), None)
         return ("variant", held.id) if held is not None else None
