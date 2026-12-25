@@ -361,15 +361,7 @@ async def _attach(
             break
         if failed[row.file_path] == max_misfits:
             continue
-        first, last = row.start_line or 0, row.end_line or 0
-        if shown.carries(row.file_path, first, last):
-            continue
-        # A related class around a shown method would show the method twice.
-        if (
-            reason == "related"
-            and row.kind not in _CALLABLE_KINDS
-            and shown.within(row.file_path, first, last)
-        ):
+        if _repeats(row, reason, shown):
             continue
         # A body has at least a character a line: no read for one that cannot fit.
         if min(_span(row), _SYNTH_FULL_SOURCE_LINES) > chars:
@@ -389,6 +381,16 @@ async def _attach(
         chars -= len(body["source"])
         attached += 1
         misfits = 0
+
+
+def _repeats(row: Any, reason: str, shown: _Spans) -> bool:
+    """Whether the prompt already carries what *row* would add."""
+    first, last = row.start_line or 0, row.end_line or 0
+    if shown.carries(row.file_path, first, last):
+        return True
+    # A related class around a shown method would show the method twice.
+    encloses = reason == "related" and row.kind not in _CALLABLE_KINDS
+    return encloses and shown.within(row.file_path, first, last)
 
 
 class _Spans:

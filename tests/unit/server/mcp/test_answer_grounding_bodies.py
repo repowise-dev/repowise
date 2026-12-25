@@ -486,3 +486,13 @@ def test_only_a_model_that_names_its_window_counts_as_small() -> None:
     assert has_small_window(SimpleNamespace(context_window=lambda: 16_384))
     assert not has_small_window(SimpleNamespace(context_window=lambda: None))
     assert not has_small_window(SimpleNamespace())
+
+
+@pytest.mark.parametrize("error", [ConnectionError, AttributeError])
+def test_a_window_that_cannot_be_read_counts_as_small(error) -> None:
+    class _Provider:
+        @property
+        def context_window(self):
+            raise error("no answer")
+
+    assert has_small_window(_Provider())
