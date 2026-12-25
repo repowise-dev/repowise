@@ -376,7 +376,7 @@ describe("Code health without recorded numbers", () => {
       <FirstLookReport report={partial} hrefFor={hrefFor} overviewHref="/r/overview" loadPrompt={vi.fn()} />,
     );
     let section = document.querySelector('[data-section="health"]') as HTMLElement;
-    expect(within(section).getAllByRole("columnheader").map((c) => c.textContent)).toEqual(["File", "Max CCN"]);
+    expect(within(section).getAllByRole("columnheader").map((c) => c.textContent)).toEqual(["Function or file", "Max CCN"]);
     unmount();
 
     const bare = report();
