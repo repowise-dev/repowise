@@ -100,6 +100,8 @@ _JVM = ("java", "kotlin", "scala", "groovy")
 _JVM_EXTENSIONS = REGISTRY.extensions_for(_JVM)
 # Where a binary name stands without its package too: a build file's test list.
 _BARE_BINARY_NAME_EXTENSIONS = _JVM_EXTENSIONS | {".xml"}
+# Folders that hold a file of any package, or of none.
+_SOURCE_ROOTS = frozenset({"", "src", *_JVM})
 _JVM_TYPE_KINDS = frozenset({"class", "interface", "enum", "record", "object", "trait"})
 _PACKAGE_LINE = re.compile(r"^\s*package\s+([\w.]+)")
 _JVM_NAME = re.compile(r'^\s*@file\s*:\s*JvmName\s*\(\s*"(\w+)"')
@@ -258,29 +260,29 @@ def _spelling(node: GraphNode) -> _Spelling:
     binary name (``pkg.Outer$Inner``, ``pkg.Outer$*``), which reflection configs,
     shrinker rules and ``Class.forName`` write.
 
-    A nested type is read only behind its own outer type. Outside JVM source the
-    outer type must follow its package, since ``Outer$name`` is a variable in a
-    shell or PHP string; in JVM source, where Kotlin has such strings, a bare one
-    must stand before a name shaped like a type, a wildcard or a number.
+    A nested type is read only behind its own outer type. ``Outer$name`` is also a
+    variable in a shell or PHP string and a name in JavaScript, so outside JVM
+    source the outer type must follow its package, read as the folder it is in, or
+    a wildcard. In JVM source, where Kotlin has such strings, a bare one must stand
+    before a name shaped like a type, a wildcard or a number.
     """
     name = _bare_name(node)
     word = _word(name)
-    if node.kind not in _JVM_TYPE_KINDS or PurePosixPath(node.file_path).suffix not in _JVM_EXTENSIONS:
+    path = PurePosixPath(node.file_path)
+    if node.kind not in _JVM_TYPE_KINDS or path.suffix not in _JVM_EXTENSIONS:
         return _Spelling(word, word)
     n = re.escape(name)
-    # Kotlin strings and regexes escape the dollar.
-    dollar, shaped = r"\\{0,2}\$", r"(?:[A-Z]\w*[a-z]|\*|\d)"
-    other = [
-        word.pattern,
-        rf"(?<=\.){n}(?={dollar}[\w*$\"'])",
-        rf"(?<=[\w*]/){n}(?={dollar}{shaped})",
-    ]
-    source = [rf"(?<![\w$]){n}(?={dollar}{shaped})"]
+    # Kotlin strings and regexes escape the dollar, regexes the dot too.
+    package = r"\w" if path.parent.name in _SOURCE_ROOTS else rf"\b{re.escape(path.parent.name)}"
+    after = [before + dot for before in (package, r"\*") for dot in (r"[./]", r"\\\.")]
+    dollar = r"\\{0,2}\$"
+    other = [word.pattern, *(rf"(?<={a}){n}(?={dollar}[\w*$\"'])" for a in after)]
+    source = [rf"(?<![\w$]){n}(?={dollar}(?:[A-Z]\w*[a-z]|\*|\d))"]
     owners = node.node_id.split("::")[1:-1]
     if owners:
         owner = re.escape(id_segment_name(owners[-1]))
         for dollar in (r"\$", r"\\\$", r"\\\\\$"):
-            other += [rf"(?<={before}{owner}{dollar}){n}(?!\w)" for before in (r"[./]", r"\w\$")]
+            other += [rf"(?<={a}{owner}{dollar}){n}(?!\w)" for a in (*after, r"\w\$")]
             source.append(rf"(?<=\b{owner}{dollar}){n}(?!\w)")
     return _Spelling(re.compile("|".join(other + source)), re.compile("|".join(other)))
 

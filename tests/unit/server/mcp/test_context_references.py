@@ -1286,6 +1286,8 @@ async def test_a_jvm_type_before_any_binary_suffix_is_incomplete(
         ("bin/run.sh", 'echo "$TemplateList Template$suffix Template$HOME other$TemplateList"\n'),
         ("bin/run.sh", 'echo "Template$TemplateList Template$Suffix $Template$TemplateList"\n'),
         ("web/app.js", "const Template$TemplateList = 1;\n"),
+        ("web/app.js", "this.Template$TemplateList = 1;\n"),
+        ("bin/run.sh", 'cp "out/Template$Suffix" "a.Template$HOME"\n'),
         ("web/page.php", '<?php echo "$Template Template$name", $TemplateList;\n'),
         ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateListing"]\n'),
         ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateList"]\n'),
