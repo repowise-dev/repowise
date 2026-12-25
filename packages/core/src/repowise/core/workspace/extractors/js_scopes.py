@@ -73,7 +73,7 @@ _TYPES = frozenset(
 #: A name where a parameter, a pattern or a variable may stand. ``${base}`` is a use.
 #: Without ``const``: a second ``const`` of the name already retires the constant.
 _LIKE_A_BINDING_RE = re.compile(
-    r"(?:(?:(?<!\$)\{|[(),\[:]|\.\.\.|\*/|@[\w$.]+|"
+    r"(?:(?:(?<!\$)\{|[(),\[:]|\.\.\.|\*/|@[\w$.]+(?![\w$.])|"
     r"\b(?:let|var|private|public|protected|readonly))\s*"
     r"(?P<name>[A-Za-z_$][\w$]*)(?=\s*(?:[,)}\]:=?;]|/[/*]|$))"
     r"|(?<![\w$.])(?P<arrow>[A-Za-z_$][\w$]*)\s*=>|\bfor\b[^(\n]{0,10}\(\s*\w+\s+(?P<each>[\w$]+))",

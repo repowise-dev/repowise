@@ -753,6 +753,8 @@ _ALL = "import axios from 'axios';\nconst base = '/all';\n"
         "function f(base /* c */) { return axios.get(base + '/orders'); }",
         "function f({ base }) { return axios.get(base + '/orders'); }",
         "function f(cfg) {\n  var base = cfg.root;\n  return axios.get(base + '/orders');\n}",
+        "function f(cfg) {\n  const base = cfg.root;\n  return axios.get(base + '/orders');\n}",
+        "function f() {\n  const base = '/x';\n  return axios.get(base + '/orders');\n}",
         "function f(cfg) {\n  const { base } = cfg;\n  return axios.get(base + '/orders');\n}",
         "function f(base) {\n  const api = axios.create({ baseURL: base });\n  return api.get('/orders');\n}",
         "class A { constructor(private base: string) { axios.get(base + '/orders'); } }",
