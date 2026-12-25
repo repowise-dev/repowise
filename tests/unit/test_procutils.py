@@ -180,10 +180,12 @@ class TestAvailableMemory:
 
     def test_a_group_the_container_cannot_see_leaves_its_own_mount(self, tmp_path):
         membership = tmp_path / "self"
-        self._group(tmp_path, self.V2, 1000, 700)
+        mount = tmp_path / "mount"
+        self._group(mount, self.V2, 1000, 700)
+        self._group(tmp_path / "other", self.V2, 1000, 999)
         for path in ("/docker/0123", "/../other"):
             membership.write_text(f"0::{path}\n")
-            assert procutils._container_memory_left(tmp_path, membership) == 300
+            assert procutils._container_memory_left(mount, membership) == 300
 
     def test_a_file_that_cannot_be_read_is_unknown(self, tmp_path):
         none = tmp_path / "none"

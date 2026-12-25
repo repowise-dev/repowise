@@ -377,7 +377,7 @@ def ancestor_chain(pid: int | None = None, max_depth: int = 12) -> list[ProcInfo
 
 
 def available_memory_bytes() -> int | None:
-    """Best-effort available physical memory without an optional dependency."""
+    """Memory this process may still take, best effort: free on the machine, within its limits."""
     if os.name == "nt":
         try:
             import ctypes
@@ -421,17 +421,11 @@ def _proc_mem_available(meminfo: Path = Path("/proc/meminfo")) -> int | None:
     return None
 
 
-# Mount folder, then limit, usage, statistics and the statistic for cache the
-# kernel can drop, of a memory control group: v2, then v1.
+# Mount folder, then limit, usage and the statistic for file cache not recently
+# used, of a memory control group: v2, then v1.
 _MEMORY_GROUPS = (
-    ("", "memory.max", "memory.current", "memory.stat", "inactive_file"),
-    (
-        "memory",
-        "memory.limit_in_bytes",
-        "memory.usage_in_bytes",
-        "memory.stat",
-        "total_inactive_file",
-    ),
+    ("", "memory.max", "memory.current", "inactive_file"),
+    ("memory", "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"),
 )
 
 
@@ -459,10 +453,15 @@ def _container_memory_left(
     return min((n for n in left if n is not None), default=None)
 
 
-def _group_memory_left(
-    group: Path, limit: str, usage: str, stat: str, cache_key: str
-) -> int | None:
+def _group_memory_left(group: Path, limit: str, usage: str, cache_key: str) -> int | None:
     """The limit of one group less its use, dropping cache first; None without a limit."""
+    # Cache before usage: what is read into the cache in between counts as used.
+    cache = 0
+    with contextlib.suppress(OSError, ValueError):
+        for line in (group / "memory.stat").read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(" ")
+            if key == cache_key:
+                cache = int(value)
     try:
         allowed = int((group / limit).read_text(encoding="ascii"))  # "max" is no limit
         if allowed >= 1 << 60:  # v1 spells "no limit" as a huge number
@@ -470,12 +469,6 @@ def _group_memory_left(
         used = int((group / usage).read_text(encoding="ascii"))
     except (OSError, ValueError):
         return None
-    cache = 0
-    with contextlib.suppress(OSError, ValueError):
-        for line in (group / stat).read_text(encoding="ascii").splitlines():
-            key, _, value = line.partition(" ")
-            if key == cache_key:
-                cache = int(value)
     return max(0, allowed - max(0, used - cache))
 
 
