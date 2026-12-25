@@ -172,6 +172,23 @@ async def save_health_findings(
     await _insert_keeping_triage(session, repository_id, findings, scope)
 
 
+async def _stored_as_is(
+    session: AsyncSession, repository_id: str, findings: list[Any], scope: list[Any]
+) -> bool:
+    """Whether *scope* already holds exactly *findings*, all untriaged.
+
+    An update asks on every run, and a rewrite would give each row a new id and age.
+    """
+    rows = (await session.execute(select(HealthFinding).where(*scope))).scalars().all()
+    if len(rows) != len(findings) or any(row.status != "open" for row in rows):
+        return False
+    fresh = [_health_finding_row_kwargs(f, repository_id) for f in findings]
+    columns = sorted({name for values in fresh for name in values} - _NOT_REFRESHED)
+    return sorted(repr([values.get(c) for c in columns]) for values in fresh) == sorted(
+        repr([getattr(row, c) for c in columns]) for row in rows
+    )
+
+
 async def replace_governance_findings(
     session: AsyncSession,
     repository_id: str,
@@ -197,13 +214,15 @@ async def replace_governance_findings(
     ``save_health_findings`` are untouched.
 
     Accepts ``HealthFindingData`` dataclasses or plain dicts (same protocol
-    as ``save_health_findings``).
+    as ``save_health_findings``). Rows that already say the same stay as they are.
     """
     # Delete existing open governance findings for this repo only.
     scope = [
         HealthFinding.repository_id == repository_id,
         HealthFinding.biomarker_type.in_(list(GOVERNANCE_BIOMARKERS)),
     ]
+    if await _stored_as_is(session, repository_id, findings, scope):
+        return
     await _delete_open(session, scope)
     await _insert_keeping_triage(session, repository_id, findings, scope)
 

@@ -104,6 +104,25 @@ async def test_replace_governance_findings_idempotent(async_session):
     assert len(rows) == 1
 
 
+async def test_a_governance_run_that_found_the_same_keeps_the_rows(async_session):
+    repo = await insert_repo(async_session, local_path="/tmp/gov-same")
+
+    async def ids(findings) -> dict[str, str]:
+        await replace_governance_findings(async_session, repo.id, findings)
+        rows = await async_session.execute(
+            select(HealthFinding.file_path, HealthFinding.id).where(
+                HealthFinding.repository_id == repo.id
+            )
+        )
+        return dict(rows.tuples().all())
+
+    first = await ids([_gov_finding("src/x.py"), _gov_finding("src/y.py")])
+    assert await ids([_gov_finding("src/y.py"), _gov_finding("src/x.py")]) == first
+
+    cooled = await ids([_gov_finding("src/y.py")])
+    assert set(cooled) == {"src/y.py"}
+
+
 # ---------------------------------------------------------------------------
 # Isolation: structural findings are untouched
 # ---------------------------------------------------------------------------
