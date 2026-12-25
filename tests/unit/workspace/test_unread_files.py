@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,15 @@ LONG_ARGUMENT = (
     + ")\n"
 )
 LONG_CHAIN = PLAIN + "\n\ndef long(s):\n    return s.query(U)" + ".filter(1)" * 5000 + ".all()\n"
+
+
+@pytest.fixture(autouse=True)
+def _default_recursion_limit() -> Iterator[None]:
+    """Another test in this process may have raised it (the type engine does)."""
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    yield
+    sys.setrecursionlimit(before)
 
 
 def _fail_in(monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, when: Callable) -> None:
