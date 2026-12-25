@@ -56,7 +56,7 @@ neither fits a rung: SQL gets symbols and health markers but no call graph, and
 shell gets symbols, `source` edges and complexity but no dead-code claims.
 Cross-repo contracts (HTTP routes, gRPC, queues, sockets, database tables) are
 listed per language and framework in
-[WORKSPACES.md](../scale/WORKSPACES.md#api-contract-extraction).
+[WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md#what-is-read).
 
 ## What the pipeline gives each tier
 
