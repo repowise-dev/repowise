@@ -3,8 +3,8 @@
 ``_declared`` lists the default tools cheaply; the code that answers them takes
 seconds to import. A stdio server answers ``initialize`` first, then loads that
 code in one worker thread (:func:`start`) while it lists the tools. A call waits
-for the load (:func:`ready`) without holding the event loop. Every other host loads it before it serves, as
-``ensure_surface`` does unless told to defer.
+for the load (:func:`ready`) without holding the event loop. Every other host
+loads it before it serves, as ``ensure_surface`` does unless told to defer.
 """
 
 from __future__ import annotations
@@ -26,6 +26,9 @@ _deferred: list[str] = []
 _failed: dict[str, str] = {}
 _loading: asyncio.Future[None] | None = None
 _stopping = threading.Event()
+#: Held by the loader. A session opened while a stopped one is still inside an
+#: import waits for it here, not on the event loop.
+_one_loader = threading.Lock()
 
 
 class ToolImportError(Exception):
@@ -57,9 +60,10 @@ def defer(tool: str) -> None:
 
 
 def _load() -> None:
-    while _deferred and not _stopping.is_set():
-        with contextlib.suppress(ToolImportError):  # logged, and raised by each call
-            answering(_deferred.pop(0))
+    with _one_loader:
+        while _deferred and not _stopping.is_set():
+            with contextlib.suppress(ToolImportError):  # logged, and raised by each call
+                answering(_deferred.pop(0))
 
 
 def start() -> None:

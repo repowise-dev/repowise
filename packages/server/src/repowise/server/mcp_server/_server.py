@@ -874,7 +874,7 @@ class _RepowiseMCP(FastMCP):
         from repowise.server.mcp_server import _tool_loading, _warmup
 
         _warmup.call_started()
-        # First, so this thread imports nothing while the worker thread does.
+        # Before the imports below: one the worker is running would hold this thread.
         await _tool_loading.ready()
 
         from repowise.server.mcp_server import _argument_shapes, _tool_selection

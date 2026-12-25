@@ -210,6 +210,28 @@ async def test_stop_ends_the_load_after_the_import_in_flight(loading, monkeypatc
     assert loaded == ["get_answer"]
 
 
+async def test_a_session_opened_during_a_stopped_load_waits_for_it(loading, monkeypatch):
+    started, release, loaded = threading.Event(), threading.Event(), []
+
+    def slow(tool):
+        started.set()
+        release.wait(30)
+        loaded.append(tool)
+
+    monkeypatch.setattr(loading, "answering", slow)
+    loading.defer("get_answer")
+    loading.defer("get_symbol")
+    loading.start()
+    await asyncio.to_thread(started.wait, 30)
+    loading.stop()
+    second = asyncio.create_task(loading.ready())
+    await asyncio.sleep(0.2)
+    assert not second.done() and loaded == []
+    release.set()
+    await asyncio.wait_for(second, 30)
+    assert loaded == ["get_answer", "get_symbol"]
+
+
 async def test_a_session_that_ends_in_an_error_stops_the_load(monkeypatch):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
@@ -239,6 +261,8 @@ real = _tool_loading._load
 def slow():
     time.sleep(2)
     real()
+    with open("not_loaded", "w") as left:
+        left.write(" ".join(_tool_loading._deferred))
 _tool_loading._load = slow
 sys.argv = ["repowise", "mcp", sys.argv[1], "--no-workspace"]
 cli()
@@ -295,8 +319,9 @@ def test_a_server_still_loading_answers_a_ping_before_an_earlier_call(tmp_path):
 
 def test_a_client_that_leaves_during_the_load_leaves_no_process(tmp_path):
     server = _slow_server(tmp_path)
-    server.stdin.write(_frames(*_HANDSHAKE))
+    server.stdin.write(_frames(*_HANDSHAKE, {"id": 2, "method": "ping"}))
     server.stdin.flush()
-    assert json.loads(server.stdout.readline())["id"] == 1
+    assert [json.loads(server.stdout.readline())["id"] for _ in range(2)] == [1, 2]
     server.stdin.close()
     assert server.wait(60) == 0
+    assert "get_answer" in (tmp_path / "not_loaded").read_text()
