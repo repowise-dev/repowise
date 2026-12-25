@@ -12,6 +12,7 @@ from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entries.model import (
     API,
     FUNCTION,
+    JOB,
     KIND_LABELS,
     KINDS,
     PROGRAM,
@@ -103,8 +104,9 @@ def _still_there(listed: EntryList, graph_builder: Any, parsed_files: Sequence[A
     origins = origins_of_build(graph_builder, parsed_files)
 
     def there(entry: Entry) -> bool:
-        # A route is where the server registers it, wherever its function is.
-        declared = entry.source.rpartition(":")[0] if entry.kind == ROUTE else ""
+        # A route or scheduled job is where its server or hosting file declares it,
+        # wherever its function is. Seeded jobs without a line fall back to their file.
+        declared = entry.source.rpartition(":")[0] if entry.kind in (ROUTE, JOB) else ""
         path = declared or entry.file
         return (
             path in graph and entry.file in graph and origins.get(path) not in UNMAINTAINED_ORIGINS

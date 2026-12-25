@@ -16,7 +16,9 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
+from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.ingestion.workspace_members import parse_toml_or_none
 from repowise.core.workspace.service_names.json_config import load_json_config
@@ -39,23 +41,34 @@ def scheduled_jobs(
     routes: Iterable[Route],
     read: LineReader,
     repo_root: Path | str | None = None,
+    services: RepoServices = NO_SERVICES,
 ) -> Iterator[Entry]:
     """Jobs ``vercel.json`` and Wrangler files declare, one per cron target."""
     rows = tuple(routes)
+    configs = _config_paths(graph, repo_root)
+    # Every project boundary, also of hosting files left out of the list, owns its routes.
+    boundaries = _project_folders(configs, services)
     paths = [
         path
-        for path in _config_paths(graph, repo_root)
+        for path in configs
         if not is_excluded_execution_path(path, is_test=graph.nodes.get(path, {}).get("is_test"))
     ]
-    owners = frozenset(
-        posixpath.dirname(path) for path in paths if PurePosixPath(path).name == _VERCEL
-    )
     for path in paths:
         name = PurePosixPath(path).name
         if name == _VERCEL:
-            yield from _vercel_jobs(path, graph, rows, read, owners)
+            yield from _vercel_jobs(path, graph, rows, read, boundaries)
         else:
             yield from _wrangler_jobs(path, graph, read, toml=name == _WRANGLER_TOML)
+
+
+def _project_folders(configs: list[str], services: RepoServices) -> frozenset[str]:
+    """Folders that root a project: each ``vercel.json`` folder and each service."""
+    folders = {
+        posixpath.dirname(path) for path in configs if PurePosixPath(path).name == _VERCEL
+    }
+    for path in services.paths:
+        folders.add(posixpath.dirname(path) if REGISTRY.is_package_manifest(path) else path)
+    return frozenset(folders)
 
 
 def _config_paths(graph: Any, repo_root: Path | str | None) -> list[str]:
@@ -196,7 +209,7 @@ def _main_path(folder: str, main: str) -> str | None:
 def _locate(lines: list[str], quoted: str, raw: str, at: int) -> tuple[int, int]:
     """The line of the declaration at or after *at*, and where to search next."""
     found = _next_line(lines, quoted, at) or _next_line(lines, raw, 0)
-    return found, found or at
+    return found, (found - 1 if found else at)
 
 
 def _next_line(lines: list[str], value: str, start: int) -> int:

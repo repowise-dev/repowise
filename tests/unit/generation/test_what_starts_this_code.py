@@ -252,6 +252,21 @@ def test_a_route_goes_with_the_file_that_registers_it() -> None:
     assert run_starts(run, [], metadata, []) == []
 
 
+def test_a_scheduled_job_goes_with_the_file_that_declares_it(tmp_path) -> None:
+    (tmp_path / "vercel.json").write_text('{"crons": []}\n')
+    (tmp_path / "gen.py").write_text("# AUTO-GENERATED FILE. DO NOT EDIT.\n\nx = 1\n")
+    entry = Entry("gen.py::handler", JOB, "0 5 * * *", source="vercel.json:3", file="gen.py")
+    listed = _listed(entry)
+    parsed = [
+        SimpleNamespace(file_info=SimpleNamespace(path=p, is_test=False))
+        for p in ("vercel.json", "gen.py")
+    ]
+    run = _holding("vercel.json", "gen.py")
+    run.stored_entries, run._repo_path = listed, tmp_path
+    metadata = {STARTS_KEY: stored_starts(start_groups(listed))}
+    assert run_starts(run, parsed, metadata, []) == start_groups(listed)
+
+
 def test_a_file_that_became_generated_starts_nothing(tmp_path) -> None:
     (tmp_path / "gen.py").write_text("# AUTO-GENERATED FILE. DO NOT EDIT.\n\nx = 1\n")
     (tmp_path / "own.py").write_text("x = 1\n")

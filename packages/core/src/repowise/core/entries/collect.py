@@ -99,7 +99,7 @@ def collect_entries(
         ),
         *text_commands(_command_files(graph), read, program, named),
         *_seeded(graph),
-        *scheduled_jobs(graph, routes, read, repo_root=repo_root),
+        *scheduled_jobs(graph, routes, read, repo_root=repo_root, services=services),
         *(e for e in ui_pages(graph, services) if not _excluded(graph, e.node)),
     ]
     unique: dict[tuple[Any, ...], Entry] = {}

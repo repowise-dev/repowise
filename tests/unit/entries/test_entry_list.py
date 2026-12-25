@@ -15,11 +15,13 @@ from sqlalchemy import select
 
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
+from repowise.core.build_units.services import RepoServices
 from repowise.core.code_origin import _has_license_file, _is_project_dir, _linguist_rules
-from repowise.core.entries.collect import entries_of_run
+from repowise.core.entries.collect import collect_entries, entries_of_run
 from repowise.core.entries.model import Entry, EntryList
 from repowise.core.entries.pages import page_url
 from repowise.core.entries.rules import is_test_symbol
+from repowise.core.entries.source import line_reader
 from repowise.core.entries.store import dump_entries, load_entries, parse_entries
 from repowise.core.generation.flow_pages import plans_for_index
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -622,6 +624,69 @@ def test_a_scheduled_job_seed_in_a_vendored_file_is_not_listed(tmp_path: Path) -
     }
     builder, parsed = _build(tmp_path, files)
     assert [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"] == []
+
+
+def test_a_root_vercel_cron_does_not_join_another_services_route(tmp_path: Path) -> None:
+    files = {
+        "vercel.json": '{"crons": [{"path": "/api/cleanup", "schedule": "0 1 * * *"}]}',
+        "apps/api/package.json": '{"name": "api"}\n',
+        "apps/api/pages/api/cleanup.ts": "export default function handler() {}\n",
+    }
+    route = Route(
+        "GET",
+        "/api/cleanup",
+        "next-pages",
+        "apps/api/pages/api/cleanup.ts",
+        1,
+        "apps/api/pages/api/cleanup.ts::handler",
+    )
+    builder, parsed = _build(tmp_path, files, [route])
+    entries = collect_entries(
+        builder.graph(),
+        files=[p.file_info for p in parsed],
+        routes=[route],
+        read=line_reader(tmp_path, None),
+        repo_root=tmp_path,
+        services=RepoServices.from_paths(["apps/api/package.json"]),
+    ).entries
+    assert [e for e in entries if e.kind == "job"] == []
+
+
+def test_an_excluded_projects_vercel_file_still_owns_its_routes(tmp_path: Path) -> None:
+    files = {
+        "vercel.json": '{"crons": [{"path": "/api/cleanup", "schedule": "0 1 * * *"}]}',
+        "examples/demo/vercel.json": (
+            '{"crons": [{"path": "/api/cleanup", "schedule": "0 2 * * *"}]}'
+        ),
+        "examples/demo/pages/api/cleanup.ts": "export default function handler() {}\n",
+    }
+    route = Route(
+        "GET",
+        "/api/cleanup",
+        "next-pages",
+        "examples/demo/pages/api/cleanup.ts",
+        1,
+        "examples/demo/pages/api/cleanup.ts::handler",
+    )
+    builder, parsed = _build(tmp_path, files, [route])
+    entries = entries_of_run(builder, parsed).entries
+    assert [e for e in entries if e.kind == "job"] == []
+
+
+def test_two_wrangler_crons_on_one_line_do_not_reuse_an_earlier_line(tmp_path: Path) -> None:
+    files = {
+        "worker/index.ts": "export async function scheduled() {\n  return null\n}\n",
+        "worker/wrangler.toml": (
+            'name = "worker"\n# 0 8 * * 1 runs daily\nmain = "index.ts"\n'
+            '[triggers]\ncrons = ["0 7 * * 1", "0 8 * * 1"]\n'
+        ),
+    }
+    builder, parsed = _build(tmp_path, files)
+    jobs = [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"]
+    assert [(e.name, e.source) for e in jobs] == [
+        ("0 7 * * 1", "worker/wrangler.toml:5"),
+        ("0 8 * * 1", "worker/wrangler.toml:5"),
+    ]
 
 
 def test_a_wrangler_jsonc_cron_joins_its_scheduled_handler(tmp_path: Path) -> None:
