@@ -54,23 +54,6 @@ def _read_symbol_source(
     return body
 
 
-def with_statement(body: str | None, start_line: int, anchor: dict) -> str | None:
-    """*body* with its minified line cut to the part that sets the asked value.
-
-    ``_statement`` is the ``(line, part)`` the value stage found (value_lines.py);
-    a body without that line is returned as it is, a missing body is the part.
-    """
-    if not (statement := anchor.get("_statement")):
-        return body
-    line, part = statement
-    if not body:
-        return f"... {part} ..."
-    lines = body.split("\n")
-    if 0 <= line - start_line < len(lines):
-        lines[line - start_line] = f"... {part} ..."
-    return "\n".join(lines)
-
-
 # Where a signature stops when it does not end in a Python colon: after the
 # closing paren of the parameter list (with an optional return annotation), at a
 # trailing brace, or at a semicolon (an abstract/interface member).

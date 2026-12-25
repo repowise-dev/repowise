@@ -51,10 +51,6 @@ _MAX_LINES = 4000
 # Counted in characters, not bytes: up to this length every line is read whole.
 _MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
 _NEAR_CHARS = 200
-# Shown after the number, never counted: the next text can be another statement.
-_AFTER_CHARS = 200
-# Statements of one minified line that tie are shown together, up to this many.
-_MAX_SHOWN = 3
 # A line must carry this many of the question's other words, counting its
 # enclosing function's name: one shared word is a coincidence in a large repo.
 _MIN_EVIDENCE = 2
@@ -102,44 +98,20 @@ def _possible(nouns: list[str], text: str) -> int:
     return sum(n[:4] in low for n in nouns)
 
 
-def _statements(
-    nouns: list[str], words: list[str], text: str, holder: set[str]
-) -> list[slice]:
-    """Where a minified line sets a number, up to that number, best ones only: those
-    that add the most question words to *holder*, then carry the most themselves.
+def _minified_evidence(nouns: list[str], words: list[str], text: str) -> set[str]:
+    """The most *nouns* found close before one number that a minified line sets.
     Every repeat but the spaces is bounded, so the search stays linear in the line."""
     assigns = re.compile(
-        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s*"
-        rf"(?::[^=]{{0,120}}?)??[:=]\s*-?[0-9][0-9A-Za-z_.]{{0,20}}"
-        r"(?:(?<=[eE])[+-][0-9]{1,4})?",
+        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s*(?::[^=]{{0,120}}?)??[:=]\s*-?[0-9]",
         re.IGNORECASE,
     )
-    wanted = [n for n in nouns if n not in holder]
-    best, top = [], (-1, -1)
+    best: set[str] = set()
     for m in assigns.finditer(text):
-        at = slice(max(0, m.start() - _NEAR_CHARS), m.end())
-        part = text[at]
+        part = text[max(0, m.start() - _NEAR_CHARS) : m.end()]
         # Most parts cannot better the best so far, and are never split.
-        ceiling = (len(holder) + _possible(wanted, part), _possible(nouns, part))
-        if ceiling < top or (ceiling == top and len(best) == _MAX_SHOWN):
-            continue
-        found = _evidence(nouns, part)
-        rank = (len(found | holder), len(found))
-        if rank > top:
-            best, top = [], rank
-        if rank == top and len(best) < _MAX_SHOWN:
-            best.append(at)
+        if _possible(nouns, part) > len(best):
+            best = max(best, _evidence(nouns, part), key=len)
     return best
-
-
-def _far_statement(words: list[str], text: str) -> list[slice]:
-    """The name and the number of a minified line when they are too far apart for
-    :func:`_statements`: the first name that is set, and the next number after it."""
-    word = "|".join(words)
-    name = re.search(rf"(?:{word})[A-Za-z_]{{0,80}}['\"]?\s*:", text, re.IGNORECASE)
-    name = name or re.search(word, text, re.IGNORECASE)
-    number = name and re.compile(r"[:=]\s*-?[0-9]").search(text, name.end() - 1)
-    return [slice(max(0, m.start() - _NEAR_CHARS), m.end()) for m in (name, number) if m]
 
 
 async def _reach(
@@ -220,39 +192,17 @@ def _asked_value(question: str) -> tuple[list[str], list[str]]:
 def _scored(
     nouns: list[str], words: list[str], holders: dict[_Line, Any]
 ) -> list[tuple[int, int, _Line, Any]]:
-    """Lines whose text and holder name carry enough question words, scored.
-    A minified line counts by its best statement, not by all its text."""
+    """Lines whose text and holder name carry enough question words, scored."""
     out = []
     for ln, holder in holders.items():
         found = _evidence(nouns, holder.name or "")
-        text = ln.text
-        if len(text) > _MINIFIED_LINE:
-            enough = len(found) + _possible(nouns, text) >= _MIN_EVIDENCE
-            best = _statements(nouns, words, text, found) if enough else []
-            text = text[best[0]] if best else ""
-        found |= _evidence(nouns, text)
+        if len(ln.text) <= _MINIFIED_LINE:
+            found |= _evidence(nouns, ln.text)
+        elif rest := [n for n in nouns if n not in found]:
+            found |= _minified_evidence(rest, words, ln.text)
         if len(found) >= _MIN_EVIDENCE:
             out.append((len(found), len(_evidence(nouns, ln.path)), ln, holder))
     return out
-
-
-def _attach_statements(
-    hits: list[dict], nouns: list[str], words: list[str], scored: list[tuple[int, int, _Line, Any]]
-) -> None:
-    """Note on each anchor led by a minified line which part of it to show."""
-    lead: dict[str, tuple[_Line, Any]] = {}
-    for _, _, ln, holder in scored:
-        lead.setdefault(ln.path, (ln, holder))
-    for h in hits:
-        ln, holder = lead.get(h.get("target_path") or "", (None, None))
-        if ln is None or len(ln.text) <= _MINIFIED_LINE:
-            continue
-        best = _statements(nouns, words, ln.text, _evidence(nouns, holder.name or ""))
-        best = best or _far_statement(words, ln.text)
-        parts = [ln.text[at.start : at.stop + _AFTER_CHARS] for at in best]
-        for s in h.get("_anchor_symbols") or []:
-            if parts and s["name"] == holder.name:
-                s["_statement"] = (ln.line, " ... ".join(parts))
 
 
 async def value_line_anchor_hits(
@@ -281,12 +231,10 @@ async def value_line_anchor_hits(
         lines = [ln for ln in lines if ln.path in reach]
     if not lines:
         return hits
-    scored = _scored(nouns, words, await _holders(session, repo_id, lines))
-    chosen = _winners(scored)
+    chosen = _winners(_scored(nouns, words, await _holders(session, repo_id, lines)))
     if not chosen:
         return hits
     verified = def_verifier(ctx.session_factory, Path(str(root)))
     await _anchor_chosen_symbols(hits, chosen, verified)
-    _attach_statements(hits, nouns, words, scored)
     hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
     return hits

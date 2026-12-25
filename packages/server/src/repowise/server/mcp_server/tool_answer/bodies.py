@@ -18,7 +18,6 @@ from repowise.server.mcp_server.tool_answer.config import (
     _INLINE_BODY_MAX_LINES,
     _INLINE_BODY_MAX_SYMBOLS,
 )
-from repowise.server.mcp_server.tool_answer.source import with_statement
 from repowise.server.mcp_server.tool_answer.symbols import (
     _read_repo_text,
     _read_symbol_source,
@@ -149,7 +148,6 @@ def _build_symbol_bodies(
         ) or s.get("source_excerpt")
         if not body:
             continue
-        whole, body = body, with_statement(body, start, s)
         verified = False
         if text is not None:
             file_lines = text.splitlines()
@@ -165,15 +163,11 @@ def _build_symbol_bodies(
             "lines": [start, end_served],
             "source": body,
         }
-        if verified and body == whole:
+        if verified:
             entry["verified"] = True
         attach_truncation_contract(
             entry, indexed_end=sym_end, end_served=end_served, repo_root=repo_root
         )
-        if body != whole:
-            line = s["_statement"][0]
-            entry["truncated"] = True
-            entry.setdefault("continuation", f"{path}:{line}-{line}")
         symbol_bodies.append(entry)
         seen.add((path, name))
         if tier == 0 and not body_leaves_out(question, {**s, "source": body}, served_stems):
@@ -188,8 +182,7 @@ def build_quotes(hits: list[dict], answer_text: str) -> list[dict]:
     publish a cited claim without any verification Read — the quote IS the
     verification. Requires a name long enough that substring containment is
     meaningful: a 1-2 char constant (``T``, ``e``) would "appear" in almost any
-    answer and attach an irrelevant quote. A minified line is quoted by its
-    parts, with ``...`` where text is left out (:func:`with_statement`).
+    answer and attach an irrelevant quote.
     """
     quotes: list[dict] = []
     for h in hits[:_ENRICH_TOP_N_HITS]:

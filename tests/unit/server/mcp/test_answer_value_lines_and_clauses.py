@@ -11,12 +11,6 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.server.mcp_server.tool_answer import clauses, value_lines
-from repowise.server.mcp_server.tool_answer.bodies import (
-    _build_symbol_bodies,
-    _gather_body_candidates,
-)
-from repowise.server.mcp_server.tool_answer.hydration import _hydrate_symbols_for_hits
-from repowise.server.mcp_server.tool_answer.projection import _cut_body
 
 
 def _git_repo(tmp_path, files: dict[str, str]):
@@ -83,11 +77,11 @@ def _one_line(value: str) -> str:
     return f"function f() {{ {_PAD} {value}; {_PAD} }}\n"
 
 
-async def _led(factory, session, repo_id, tmp_path, app, path, text, name="f") -> list[dict]:
+async def _led(factory, session, repo_id, tmp_path, app, path, text) -> list[dict]:
     from repowise.core.persistence.models import WikiSymbol
 
     _git_repo(tmp_path, {"pkg/app.py": app, path: text})
-    rows = (("pkg/app.py", "settings", 2), (path, name, text.count("\n")))
+    rows = (("pkg/app.py", "settings", 2), (path, "f", text.count("\n")))
     for file_path, name, end in rows:
         session.add(
             WikiSymbol(
@@ -108,8 +102,6 @@ async def _led(factory, session, repo_id, tmp_path, app, path, text, name="f") -
     hits = [{"target_path": "docs.py", "score": 1.0}]
     question = "What is the max facet size of the editor?"
     hits = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, set(), hits)
-    hits[0].setdefault("page_type", "file_page")
-    await _hydrate_symbols_for_hits(session, repo_id, hits, ctx=ctx, question=question)
     return hits
 
 
@@ -138,89 +130,16 @@ async def test_a_minified_line_counts_the_words_beside_its_number(
         "return {maxFacetSize: 9000}",
         "maxFacetSize: number = 9000",
         '"maxFacetSize": {"type": "integer", "default": 9000}',
-        '"maxFacetSize": {"minimum": 1, "description": "' + "x" * 95 + '", "default": 9000}',
         "return {maxDepth: 9, maxFacetSize: 9000}",
         f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
         f"maxFacetSize = {' ' * 200}9000",
-        # Another number beside as many of the words does not hide this one.
-        f"maxFacetSize = 1; {_PAD} return {{maxFacetSize: 9000}}",
     ],
-    ids=["plain", "annotated", "nested", "nested-after", "second", "name-before", "aligned", "tie"],
+    ids=["plain", "annotated", "nested", "second", "name-before", "aligned"],
 )
-async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
-    factory, session, repo_id, tmp_path, value
-) -> None:
+def test_the_words_beside_a_number_of_a_minified_line_count(value) -> None:
     text = _one_line(f"maxDepth = 1; {_PAD} {value}; {_PAD} maxAge = 2")
-    hits = await _led(factory, session, repo_id, tmp_path, _NO_VALUE, _GENERATED, text)
-    bodies, _ = _build_symbol_bodies(_gather_body_candidates(hits, "`f` sets it"), tmp_path)
-    for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
-        assert "9000" in shown
-        assert "acet" in shown
-        assert len(shown) < 1500
-    assert bodies[0]["truncated"] is True
-    assert bodies[0]["continuation"] == f"{_GENERATED}:1-1"
-    assert "verified" not in bodies[0]
-
-
-def test_tied_statements_are_all_shown_and_an_exponent_is_kept() -> None:
-    text = f"maxFacetSize=1e-6; {_PAD} minFacetSize=1; {_PAD} maxDepth=4"
-    parts = value_lines._statements(["facet", "size"], ["max", "min"], text, set())
-    parts = [text[at] for at in parts]
-    assert [p.rsplit(";", 1)[-1].strip() for p in parts] == ["maxFacetSize=1e-6", "minFacetSize=1"]
-
-
-@pytest.mark.parametrize(
-    ("chars", "lines", "continuation"), [(20, [1, 2], "f.js:3-4"), (500, [1, 4], "f.js:2-2")]
-)
-def test_a_body_with_a_cut_line_stays_marked_when_the_reply_shortens_it(
-    chars, lines, continuation
-) -> None:
-    source = "a = 1\n... b = 2 ...\nc = 3\nd = 4"
-    entry = {"path": "f.js", "name": "f", "lines": [1, 4], "source": source}
-    entry |= {"truncated": True, "continuation": "f.js:2-2"}
-    _cut_body(entry, chars, None)
-    assert (entry["lines"], entry["truncated"]) == (lines, True)
-    assert entry["continuation"] == continuation
-
-
-def test_the_words_beside_a_number_count_when_the_function_name_has_them_too() -> None:
-    text = f"editorFacet(){{maxDepth=1; {_PAD} maxFacetSize=9000}}"
-    parts = value_lines._statements(["facet", "size"], ["max"], text, {"facet", "size"})
-    assert [text[at].endswith("maxFacetSize=9000") for at in parts] == [True]
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        f'"maxFacetSize": {{"description": "{"x" * 300}", "default": 9000}}',
-        f"maxFacetSize{'_' * 90} = 9000",
-    ],
-    ids=["far-number", "long-name"],
-)
-async def test_a_minified_line_found_by_its_function_name_is_not_served_whole(
-    factory, session, repo_id, tmp_path, value
-) -> None:
-    text = _one_line(value).replace("function f(", "function editorFacetSize(")
-    hits = await _led(
-        factory, session, repo_id, tmp_path, _NO_VALUE, _GENERATED, text, name="editorFacetSize"
-    )
-    assert hits[0]["target_path"] == _GENERATED
-    bodies, _ = _build_symbol_bodies(_gather_body_candidates(hits, "`editorFacetSize`"), tmp_path)
-    for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
-        assert "maxFacetSize" in shown
-        assert "9000" in shown
-        assert len(shown) < 1500
-
-
-def test_a_line_capped_body_with_a_cut_line_resumes_after_the_served_lines(tmp_path) -> None:
-    lines = ["function f() {", f"  {_PAD} maxFacetSize = 9000;", *["  a();"] * 200, "}"]
-    (tmp_path / "f.js").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    symbol = {"name": "f", "start_line": 1, "end_line": len(lines)}
-    symbol["_statement"] = (2, "maxFacetSize = 9000;")
-    bodies, _ = _build_symbol_bodies([(0, 0, 1, "f.js", symbol)], tmp_path)
-    served = bodies[0]["lines"][1]
-    assert served < len(lines)
-    assert bodies[0]["continuation"] == f"f.js:{served + 1}-{len(lines)}"
+    found = value_lines._minified_evidence(["facet", "size", "editor"], ["max"], text)
+    assert found == {"facet", "size"}
 
 
 @pytest.mark.parametrize(
@@ -230,7 +149,7 @@ def test_a_line_capped_body_with_a_cut_line_resumes_after_the_served_lines(tmp_p
 )
 def test_a_long_line_without_a_number_is_searched_in_linear_time(text) -> None:
     started = time.perf_counter()
-    assert value_lines._statements(["facet"], ["max"], text, set()) == []
+    assert value_lines._minified_evidence(["facet"], ["max"], text) == set()
     assert time.perf_counter() - started < 5
 
 
