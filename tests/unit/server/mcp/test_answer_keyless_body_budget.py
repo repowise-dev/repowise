@@ -10,7 +10,7 @@ import pytest
 
 from repowise.server.mcp_server.tool_answer import projection
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
-from repowise.server.mcp_server.tool_answer.withheld import whole_body_step
+from repowise.server.mcp_server.tool_answer.withheld import cut_body_step, whole_body_step
 
 _BUDGET = projection._KEYLESS_BODY_CHARS
 
@@ -225,37 +225,29 @@ def test_a_whole_body_the_budget_cuts_is_no_longer_called_the_full_source(tmp_pa
     )
 
 
-@pytest.mark.parametrize("hinted_is_cut", [False, True])
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("counts", [(10, 200), (110, 110)])
 def test_the_hint_follows_its_own_body_not_one_of_the_same_name(
-    tmp_path: Path, hinted_is_cut: bool
+    tmp_path: Path, counts: tuple[int, int], first: int
 ) -> None:
-    """``run`` in two files, one whole and one cut: the hint is about the first body."""
+    """``run`` in two files, the second cut and the first whole or cut too."""
     rows = []
-    for name, count in (("whole.ts", 10), ("cut.ts", 200)):
-        lines = [f"  step{i}();" for i in range(1, count + 1)]
-        (tmp_path / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
-        rows.append(
-            {
-                "symbol_id": f"{name}::run",
-                "path": name,
-                "name": "run",
-                "lines": [1, count],
-                "source": "\n".join(lines),
-            }
-        )
-    first = rows[hinted_is_cut]
+    for path, count in zip(("a.ts", "b.ts"), counts, strict=True):
+        lines = [f"  step({i:09});" for i in range(1, count + 1)]
+        (tmp_path / path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        body = {"path": path, "name": "run", "lines": [1, count], "source": "\n".join(lines)}
+        rows.append(body)
     raw = _raw(tmp_path)
-    raw["symbol_bodies"] = [first, rows[not hinted_is_cut]]
-    raw["next_action_hint"] = whole_body_step(first)
-    # The short body ranks first and fits; the long one is cut wherever it stood.
-    raw["best_guesses"] = [{"file": "whole.ts"}]
+    raw["symbol_bodies"] = [rows[first], rows[1 - first]]
+    raw["next_action_hint"] = whole_body_step(rows[first])
+    raw["best_guesses"] = [{"file": "a.ts"}]
 
     out = project_answer_payload(raw, question="which file runs", repo_root=tmp_path)
     served = {row["path"]: row for row in out["symbol_bodies"]}
+    assert ["continuation" in served[p] for p in ("a.ts", "b.ts")] == [counts[0] > 10, True]
 
-    assert "continuation" not in served["whole.ts"]
-    assert "continuation" in served["cut.ts"]
-    if hinted_is_cut:
-        assert f"read {served['cut.ts']['continuation']} for" in out["next_action_hint"]
+    hinted = served[rows[first]["path"]]
+    if "continuation" in hinted:
+        assert out["next_action_hint"] == cut_body_step(hinted)
     else:
-        assert out["next_action_hint"] == whole_body_step(first)
+        assert out["next_action_hint"] == whole_body_step(hinted)

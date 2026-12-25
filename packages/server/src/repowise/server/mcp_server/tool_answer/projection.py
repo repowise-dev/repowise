@@ -799,7 +799,7 @@ def _point_guidance_at_cuts(
     for row, served, continuation in cuts:
         if row is first and hint == whole_body_step(row) and row.get("continuation"):
             hint = cut_body_step(row)
-            continue
+            break
         hint = hint.replace(served, f"{row['name']} was served through line {row['lines'][1]};")
         if continuation and row.get("continuation"):
             # The hint names the range as ``read <path>:<a>-<b>``; a longer path
