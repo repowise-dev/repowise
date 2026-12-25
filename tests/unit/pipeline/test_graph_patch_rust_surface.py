@@ -329,6 +329,47 @@ def test_a_definition_of_a_foreign_function_reaches_its_callers(
         assert moved == {"src/user.rs"}
 
 
+_DEFINED = '#[no_mangle]\npub extern "C" fn helper() -> i32 { 1 }\n'
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "edited"),
+    [
+        pytest.param(
+            _DEFINED, _DEFINED, "use crate::ffi::Other;\n" + _DEFINED, id="the one that imports it"
+        ),
+        pytest.param(
+            "use crate::ffi::Other;\n" + _DEFINED,
+            _DEFINED,
+            "use crate::ffi::Other;\n" + _DEFINED,
+            id="a second one that imports it",
+        ),
+        pytest.param(
+            "",
+            f'#[cfg(target_os = "linux")]\n{_DEFINED}#[cfg(target_os = "macos")]\n{_DEFINED}',
+            "".join(f'#[cfg(target_os = "{s}")]\n{_DEFINED}' for s in ("linux", "macos", "windows")),
+            id="one more build",
+        ),
+    ],
+)
+def test_which_definition_a_foreign_function_means(
+    first: str, second: str, edited: str, tmp_path: Path
+) -> None:
+    start = {
+        **_FOREIGN,
+        "src/lib.rs": "pub mod ffi;\npub mod more;\npub mod one;\npub mod user;\n",
+        "src/ffi.rs": "pub struct Other;\n" + _FOREIGN["src/ffi.rs"],
+        "src/one.rs": first,
+        "src/more.rs": second,
+    }
+    repo = PatchedRepo(tmp_path, start)
+    for files in ({**start, "src/more.rs": edited}, start):
+        plan, wrong, moved = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert moved == {"src/user.rs"}
+
+
 def test_a_field_added_reaches_who_already_reads_it(tmp_path: Path) -> None:
     start = {
         **_REPO,
