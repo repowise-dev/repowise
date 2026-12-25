@@ -141,6 +141,9 @@ class FastApiDialect:
                 # lives in its file and is not composed here.
                 parent = _router_identity(ctx, receiver, imports) or ""
             add_mounts(out, declare_module_mount(_NAMESPACE, target, prefix, parent))
+        # A sub-application mounts on an app as well as on a router, so the
+        # in-file parents here include `FastAPI()` bindings.
+        apps: dict[str, str] | None = None
         for m in code_matches(ctx, _MOUNT_RE):
             args = balanced_args(ctx.content, m.end() - 1)
             args_m = _MOUNT_ARGS_RE.match(args) or _MOUNT_KW_REVERSED_RE.match(args)
@@ -148,12 +151,13 @@ class FastApiDialect:
                 continue
             if imports is None:
                 imports = _python_imports(ctx.content)
-                own = router_bindings(ctx, imports, "APIRouter")
+            if apps is None:
+                apps = router_bindings(ctx, imports, "APIRouter|FastAPI")
             target = _router_identity(ctx, args_m.group("app"), imports)
             if target is None:
                 continue
             receiver = m.group(1)
-            if receiver in own:
+            if receiver in apps:
                 parent = _router_key(ctx.rel_path, receiver)
             elif receiver in imports:
                 # Mounted on an app another module defines: that app's own
