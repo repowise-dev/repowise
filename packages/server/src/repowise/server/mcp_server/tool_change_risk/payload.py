@@ -36,7 +36,7 @@ _SHED_ORDER = response_budget_shed_order("get_change_risk")
 
 #: Per-field units and calibration. Identical on every call, so it is opt-in.
 #: ``diagnostics`` carries the raw model mechanics; ``findings`` lifts the
-#: top-findings cap and lists the changed symbols. Both are projections,
+#: top-findings cap and lists the changed symbols with their callers. Both are projections,
 #: recoverable by an exact call.
 #: ``evidence`` adds the change's evidence checklist, the record ``repowise
 #: changes show`` and the REST change detail serve. ``tests`` adds why each
