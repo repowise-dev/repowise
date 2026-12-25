@@ -20,6 +20,7 @@ from repowise.core.analysis.health.refactoring.break_cycle import (
     BreakCycleDetector,
     _greedy_mfas,
 )
+from repowise.core.analysis.health.refactoring.render import list_plan
 
 
 def _import_graph(edges: list[tuple[str, str]]) -> nx.DiGraph:
@@ -86,6 +87,23 @@ def test_a_name_an_index_file_passes_on_counts():
     assert s.plan["cut_edges"][0]["names"] == ["run"]
 
 
+def test_a_name_behind_an_export_star_counts():
+    app, index, impl = "app/main.ts", "core/index.ts", "core/impl/run.ts"
+    g = _named_graph({(index, impl): ["*"], (impl, app): ["a", "b"]})
+    g.add_node(f"{impl}::run", name="run", node_type="symbol")
+    g.add_edge(impl, f"{impl}::run", edge_type="defines")
+    g.add_edge(app, index, edge_type="imports", imported_names=["run"])
+    (s,) = _detect(g, app)
+    assert s.plan["cut_edges"] == [{"from": app, "to": index, "names": ["run"]}]
+
+
+def test_a_ring_of_equal_links_lists_three_more_on_the_detail_only():
+    ring = [f"p{i}/m.py" for i in range(9)]
+    (s,) = _detect(_import_graph(list(zip(ring, ring[1:] + ring[:1], strict=True))), ring[0])
+    assert len(s.plan["equal_cuts"]) == 3
+    assert "equal_cuts" not in list_plan(s.plan)
+
+
 def test_the_single_cut_that_imports_the_fewest_names_is_taken():
     menu, docs, crumb = "app/menus/useMenu.ts", "app/actions/documents.ts", "app/ui/Crumb.ts"
     g = _named_graph(
@@ -101,7 +119,7 @@ def test_a_whole_module_import_is_never_the_light_link():
     a, b = "api/a.py", "core/b.py"
     for unknown in ([], ["*"]):
         (s,) = _detect(_named_graph({(a, b): unknown, (b, a): list("wxyz")}), a)
-        assert s.plan["cut_edges"] == [{"from": b, "to": a}]  # four names are too many to list
+        assert s.plan["cut_edges"] == [{"from": b, "to": a, "name_count": 4}]  # too many to list
         assert "equal_cuts" not in s.plan
 
 

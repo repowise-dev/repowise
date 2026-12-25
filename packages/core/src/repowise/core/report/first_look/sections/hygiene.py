@@ -53,8 +53,8 @@ def _weight(files: int, cut: dict[str, Any]) -> float:
     One name is the same work in any loop, and it opens more in a larger one.
     A link the plan lists no names for follows, and a loop no single link opens is last.
     """
-    names = (len(cut.get("imports_only") or ()) or 100) if cut else 1_000
-    return min(files, 999) - names * 1_000.0
+    names = len(cut.get("imports_only") or ()) or cut.get("imports_names") or 900
+    return min(files, 999) + (1_000 - min(names, 900) if cut else 0) * 1_000.0
 
 
 async def _cuts(ctx: FirstLookContext) -> dict[tuple[str, ...], dict[str, Any]]:
@@ -75,10 +75,17 @@ async def _cuts(ctx: FirstLookContext) -> dict[tuple[str, ...], dict[str, Any]]:
 def _cut_facts(plan: dict[str, Any]) -> dict[str, Any]:
     """Flat, since the item's prompt lists each fact on a line of its own."""
     (cut,) = plan["cut_edges"]
-    facts = {"cut_in": cut["from"], "cut_import_of": cut["to"], "imports_only": cut.get("names")}
+    facts = {
+        "cut_in": cut["from"],
+        "cut_import_of": cut["to"],
+        "imports_only": cut.get("names"),
+        "imports_names": cut.get("name_count"),
+    }
     equal = plan.get("equal_cuts") or ()
     if len(equal) == 1:
         facts |= {"or_cut_in": equal[0]["from"], "or_cut_import_of": equal[0]["to"]}
+    elif equal:
+        facts["other_cuts_as_light"] = True
     return {k: v for k, v in facts.items() if v}
 
 

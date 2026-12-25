@@ -41,6 +41,8 @@ _MAX_CUT_EDGES = 4
 
 # A link is worth naming by what it imports while the names are this few.
 _MAX_NAMES_SHOWN = 3
+# Other links as light as the one named: a hint, not the whole ring.
+_MAX_EQUAL_CUTS = 3
 _INSIDE_LABEL = "inside one folder"
 
 
@@ -108,18 +110,27 @@ def _basename(path: str) -> str:
 def _cut_edge(graph: Any, u: str, v: str) -> dict[str, Any]:
     """The link as the plan stores it, with what it imports when that is a short list."""
     names = _names(graph, u, v)
-    named = {"names": names} if 0 < len(names) <= _MAX_NAMES_SHOWN else {}
+    named: dict[str, Any] = {}
+    if len(names) > _MAX_NAMES_SHOWN:
+        named = {"name_count": len(names)}
+    elif names:
+        named = {"names": names}
     return {"from": u, "to": v, **named}
 
 
 def _offered(graph: Any, path: str) -> set[str]:
-    """The names *path* defines or passes on from a file it imports."""
+    """The names *path* defines or passes on, ``export * from`` followed to its files."""
     offered: set[str] = set()
-    for _, target, data in graph.out_edges(path, data=True):
-        if data.get("edge_type") == "defines":
-            offered.add(graph.nodes[target].get("name"))
-        else:
-            offered.update(data.get("imported_names") or ())
+    files = [path]
+    for file in files:  # grows while it runs
+        for _, target, data in graph.out_edges(file, data=True):
+            if data.get("edge_type") == "defines":
+                offered.add(graph.nodes[target].get("name"))
+                continue
+            names = data.get("imported_names") or ()
+            offered.update(names)
+            if "*" in names and target not in files:
+                files.append(target)
     return offered
 
 
@@ -186,7 +197,9 @@ class BreakCycleDetector(RefactoringDetector):
             "cut_edges": [_cut_edge(ctx.graph, u, v) for u, v in cut],
         }
         if len(lightest) > 1:
-            plan["equal_cuts"] = [{"from": u, "to": v} for u, v in lightest[1:]]
+            plan["equal_cuts"] = [
+                {"from": u, "to": v} for u, v in lightest[1 : _MAX_EQUAL_CUTS + 1]
+            ]
         evidence: dict[str, Any] = {
             "cycle_size": size,
             "edge_count": len(edges),

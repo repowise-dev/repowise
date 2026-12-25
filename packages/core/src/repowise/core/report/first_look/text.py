@@ -251,6 +251,8 @@ def _cut(f: Mapping[str, Any]) -> str:
         return "Move what they share into a module none of them imports back."
     names = ", ".join(code(n) for n in f.get("imports_only") or ())
     link = _link(f["cut_in"], f["cut_import_of"], f"only {names} from " if names else "")
+    if f.get("other_cuts_as_light"):
+        return f"Any one of several links opens it, such as this one: {link}."
     if not f.get("or_cut_in"):
         return f"One link opens it: {link}."
     return f"Either of two links opens it: {link}, or {_link(f['or_cut_in'], f['or_cut_import_of'])}."

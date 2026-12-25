@@ -214,8 +214,8 @@ a plain `TYPE_CHECKING` or `module.TYPE_CHECKING` condition counts; a negated
 or aliased flag is read as a runtime import.
 
 Where one import opens the cycle, the plan names the one that brings in the
-fewest names (`names`, up to three) and lists any other as light under
-`equal_cuts`. A whole-module import (`import pkg.config`, `import * as api`) comes last. A
+fewest names (`names`, up to three, else `name_count`) and lists up to three others as light
+under `equal_cuts`, on the plan's detail only. A whole-module import (`import pkg.config`, `import * as api`) comes last. A
 cycle that stays inside one folder, or a folder and its sub-folder, carries
 `inside_folder` and low confidence: the plan is optional.
 

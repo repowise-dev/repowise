@@ -281,6 +281,11 @@ def test_a_cycle_names_the_link_that_opens_it() -> None:
     assert item_text(one) == (
         lead + "One link opens it: `Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
     )
+    many = dataclasses.replace(plain, title_facts={**cut, "other_cuts_as_light": True})
+    assert item_text(many) == (
+        lead + "Any one of several links opens it, such as this one: "
+        "`Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
+    )
     assert item_text(two) == (
         lead + "Either of two links opens it: `Crumb.tsx` imports only `useMenu` from "
         "`useMenu.ts`, or `useMenu.ts` imports `Crumb.tsx`."

@@ -461,9 +461,14 @@ async def test_a_cycle_names_the_cut_its_plan_found(async_session) -> None:
 def test_the_loop_whose_link_imports_least_leads() -> None:
     from repowise.core.report.first_look.sections.hygiene import _weight
 
-    one_name, whole_module, no_single_link = {"cut_in": "a", "imports_only": ["x"]}, {"cut_in": "a"}, {}
+    one_name, seven_names = {"cut_in": "a", "imports_only": ["x"]}, {"cut_in": "a", "imports_names": 7}
+    whole_module, no_single_link = {"cut_in": "a"}, {}
     ranked = sorted(
-        [(2, no_single_link), (2, whole_module), (9, one_name), (3, one_name)],
+        [(2, no_single_link), (2, whole_module), (2, seven_names), (9, one_name), (3, one_name)],
         key=lambda loop: -_weight(*loop),
     )
-    assert ranked == [(9, one_name), (3, one_name), (2, whole_module), (2, no_single_link)]
+    assert ranked == [
+        (9, one_name), (3, one_name), (2, seven_names), (2, whole_module), (2, no_single_link)
+    ]
+    # Every loop stays ahead of the vendored-folder item, whose weight is 0.
+    assert _weight(*ranked[-1]) > 0
