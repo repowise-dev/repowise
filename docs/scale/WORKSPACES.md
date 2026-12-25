@@ -329,10 +329,10 @@ The **Workspace report** holds seven days of changes, the next steps with the ma
 **A model writes two texts**: what the workspace is, and the work that spanned repositories. Opening either page asks the primary repo's model for the text that is missing, in one call. The text is kept in `.repowise-workspace/briefings.json` and reused. The first is written again when the repositories or their links change, the second also when the changes in the window do.
 
 - **What the model is sent** for them: the names of the repositories, the first two sentences of each one's overview page, the links between them, and the titles and one-line summaries of their changes. No source code.
-- **Without the text**, the Overview says which repository calls or uses which, and shows how many changes each repository has, with the newest one. No text is asked for when the primary repo has no model configured, with `REPOWISE_OFFLINE` set, with `changes.summaries: false` in the primary repo, or when no links between repositories were found.
-- **Each repo's change summaries are separate.** They read excerpts of diffs and follow that repo's own [`changes.summaries`](../reference/CONFIG.md). When none were written yet, listing a repo's changes on these pages can start them.
+- **Without the text**, the Overview says which repository calls or uses which, and shows how many changes each repository has, with the newest one for the first five. No text is asked for when the primary repo has no model configured, with `REPOWISE_OFFLINE` set, with `changes.summaries: false` in the primary repo, or when no links between repositories were found.
+- **Each repo's change summaries are separate.** They read excerpts of diffs and follow that repo's own [`changes.summaries`](../reference/CONFIG.md). They run after an update, and these pages can start them when one of a repo's newest 50 changes has none.
 
-With a local model, all of this stays on your machine.
+When every repo's model is local, all of this stays on your machine.
 
 ### Live System Map
 
