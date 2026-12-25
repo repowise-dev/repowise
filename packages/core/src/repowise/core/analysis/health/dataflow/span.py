@@ -18,23 +18,37 @@ if TYPE_CHECKING:
     from ..complexity.languages import LanguageNodeMap
 
 
-def span_statements(
-    fn_node: Node | None, start: int, end: int, lmap: LanguageNodeMap
-) -> list[Node]:
-    """The block statements of *fn_node* spanning lines *start*..*end*, or ``[]``
-    when no block cuts there (the span the slicer produced always does)."""
-    if fn_node is None:
+class FunctionSpans:
+    """The statements any line span of one function covers.
+
+    A long function has a thousand candidate spans, each read several times,
+    so its blocks are walked once here and kept by the line a statement starts on.
+    """
+
+    def __init__(self, fn_node: Node | None, lmap: LanguageNodeMap) -> None:
+        self.fn_node = fn_node
+        self.lmap = lmap
+        #: Line -> per block, its statements and the first one starting there.
+        self._starts: dict[int, list[tuple[list[Node], int]]] = {}
+        if fn_node is None:
+            return
+        scope_kinds = lmap.function_kinds | lmap.lambda_kinds
+        for block, _loop in all_blocks(fn_node, lmap.block_kinds, scope_kinds, lmap.loop_kinds):
+            stmts = block.named_children
+            line = 0
+            for i, stmt in enumerate(stmts):
+                if stmt.start_point[0] + 1 != line:
+                    line = stmt.start_point[0] + 1
+                    self._starts.setdefault(line, []).append((stmts, i))
+
+    def statements(self, start: int, end: int) -> list[Node]:
+        """The block statements spanning lines *start*..*end*, or ``[]`` when no
+        block cuts there (the span the slicer produced always does)."""
+        for stmts, first in self._starts.get(start, ()):
+            for last in range(first, len(stmts)):
+                if stmts[last].end_point[0] + 1 == end:
+                    return stmts[first : last + 1]
         return []
-    scope_kinds = lmap.function_kinds | lmap.lambda_kinds
-    for block, _loop in all_blocks(fn_node, lmap.block_kinds, scope_kinds, lmap.loop_kinds):
-        stmts = block.named_children
-        first = next((i for i, s in enumerate(stmts) if s.start_point[0] + 1 == start), None)
-        if first is None:
-            continue
-        for last in range(first, len(stmts)):
-            if stmts[last].end_point[0] + 1 == end:
-                return stmts[first : last + 1]
-    return []
 
 
 def section_heads(stmts: list[Node]) -> list[tuple[Node, list[str]]]:
