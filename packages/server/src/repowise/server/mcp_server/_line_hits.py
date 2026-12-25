@@ -317,9 +317,9 @@ def _listed_files(root: Path) -> list[str]:
     ]
 
 
-# One line search's git grep answers, so the edit set's grep of a name also
-# serves the unindexed-definition lookup. Set only inside one repo's line
-# read, so no answer outlives it.
+# Git grep answers, so the edit set's grep of a name also
+# serves the unindexed-definition lookup. Set for one line read or one tool
+# call, so no answer outlives it.
 _HOLDING_MEMO: ContextVar[dict[tuple[Any, ...], list[str] | None] | None] = ContextVar(
     "_holding_memo", default=None
 )

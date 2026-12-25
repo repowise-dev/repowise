@@ -10,7 +10,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.diff_risk.markers import HASH_COMMENT_LANGUAGES
 from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
 from repowise.core.evidence.ingest import load_origins
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -83,6 +82,9 @@ def _count_member_callers(root: Path, paths: set[str], name: str) -> int:
     ``...name(`` spreads a bare call.
     Ceiling: a comment style the masker does not know (Lua's ``--``) counts.
     """
+    # Imported here: its package loads networkx, which the web app starts without.
+    from repowise.core.analysis.diff_risk.markers import HASH_COMMENT_LANGUAGES
+
     call = re.compile(rf"(?:(?<!\.)\.|->)\s*{re.escape(name)}\s*\(")
     count = 0
     for path in paths:

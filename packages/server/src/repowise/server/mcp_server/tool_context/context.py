@@ -100,7 +100,7 @@ from repowise.server.mcp_server._helpers import (
     drop_echoed_target,
     resolve_enum_argument,
 )
-from repowise.server.mcp_server._line_hits import _IDENTIFIER
+from repowise.server.mcp_server._line_hits import _IDENTIFIER, line_read_memo
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import completeness_line as _completeness_line
 from repowise.server.mcp_server._meta import served_root
@@ -415,25 +415,27 @@ async def _resolve_cards(
     if "files" in include_set and len(targets) > 1:
         # The targets below share this session at the same time.
         await warm_test_reach(session, repository.id)
-    gathered = await asyncio.gather(
-        *[
-            _resolve_one_target(
-                session,
-                repository,
-                t,
-                include_set,
-                compact,
-                exclude_spec=exclude_spec,
-                repo_root=ctx.path,
-                collector=collector,
-                as_of_ts=as_of_ts,
-                rename_to=rename_to,
-            )
-            for t in targets
-            if t not in cards
-        ],
-        return_exceptions=True,
-    )
+    # The targets' git searches share one untracked listing.
+    with line_read_memo():
+        gathered = await asyncio.gather(
+            *[
+                _resolve_one_target(
+                    session,
+                    repository,
+                    t,
+                    include_set,
+                    compact,
+                    exclude_spec=exclude_spec,
+                    repo_root=ctx.path,
+                    collector=collector,
+                    as_of_ts=as_of_ts,
+                    rename_to=rename_to,
+                )
+                for t in targets
+                if t not in cards
+            ],
+            return_exceptions=True,
+        )
     rest = iter(gathered)
     return [cards[t] if t in cards else next(rest) for t in targets]
 

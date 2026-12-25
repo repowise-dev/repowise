@@ -37,7 +37,11 @@ from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_
 from repowise.server.mcp_server._graph_files import graph_file_tests, keep_projected_edge
 from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
-from repowise.server.mcp_server._line_hits import _files_holding
+from repowise.server.mcp_server._line_hits import (
+    _files_holding,
+    _untracked_files,
+    line_read_memo,
+)
 from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._query_shape import _unmistakably_code
 from repowise.server.mcp_server._tool_selection import tool_listed
@@ -147,6 +151,8 @@ class _CallGraphRun:
     construction_rows: list[dict[str, Any]] = field(default_factory=list)
     #: Test callers served, where the rest are only counted.
     tests_listed: int = 0
+    #: The search for the name's files, running beside the graph reads.
+    holding: asyncio.Task[list[str] | None] | None = None
 
     def wants(self, direction: str) -> bool:
         return self.want_callers if direction == "in" else self.want_callees
@@ -197,49 +203,56 @@ async def _resolve_call_graph(
         repo_root=repo_root,
     )
 
-    # Totals per edge type and direction come first: they say which relation
-    # kinds exist, so nothing is fetched speculatively, and the rows are cut by
-    # the same rule.
-    row_counts_in = (
-        await _count_neighbors_by_edge_type(session, repo_id, node.node_id, inbound=True)
-        if want_callers
-        else {}
-    )
-    row_counts_out = (
-        await _count_neighbors_by_edge_type(session, repo_id, node.node_id, inbound=False)
-        if want_callees
-        else {}
-    )
-    edges_by_type = await _fetch_edges_by_type(run, row_counts_in, row_counts_out)
-    # Hydrated once for every edge type: the neighbour lookup is the expensive half.
-    run.node_map = await get_graph_nodes_by_ids(
-        session,
-        repo_id,
-        list(
-            {
-                e.source_node_id if e.target_node_id == node.node_id else e.target_node_id
-                for edges in edges_by_type.values()
-                for e in edges
-            }
-        ),
-    )
+    try:
+        # Totals per edge type and direction come first: they say which relation
+        # kinds exist, so nothing is fetched speculatively, and the rows are cut by
+        # the same rule.
+        row_counts_in = (
+            await _count_neighbors_by_edge_type(session, repo_id, node.node_id, inbound=True)
+            if want_callers
+            else {}
+        )
+        row_counts_out = (
+            await _count_neighbors_by_edge_type(session, repo_id, node.node_id, inbound=False)
+            if want_callees
+            else {}
+        )
+        if row_counts_in.get("calls") and _asks_unresolved(run):
+            run.holding = asyncio.create_task(_files_with_name(Path(repo_root), node.name))
+        edges_by_type = await _fetch_edges_by_type(run, row_counts_in, row_counts_out)
+        # Hydrated once for every edge type: the neighbour lookup is the expensive half.
+        run.node_map = await get_graph_nodes_by_ids(
+            session,
+            repo_id,
+            list(
+                {
+                    e.source_node_id if e.target_node_id == node.node_id else e.target_node_id
+                    for edges in edges_by_type.values()
+                    for e in edges
+                }
+            ),
+        )
 
-    # ``dispatches_to`` lands only on ``has_method`` members, which are all
-    # ``kind == "method"``, as is a constructor; anything else skips the read.
-    if want_callers and node.kind == "method":
-        run.interface_rows = await _interface_rows(run)
-        run.construction_rows = await _construction_rows(run)
+        # ``dispatches_to`` lands only on ``has_method`` members, which are all
+        # ``kind == "method"``, as is a constructor; anything else skips the read.
+        if want_callers and node.kind == "method":
+            run.interface_rows = await _interface_rows(run)
+            run.construction_rows = await _construction_rows(run)
 
-    relations = await _serve_edges(run, edges_by_type)
+        relations = await _serve_edges(run, edges_by_type)
 
-    # An omitted key reads as "not asked for" rather than "none".
-    if want_callers:
-        result_data.setdefault("callers", [])
-    if want_callees:
-        result_data.setdefault("callees", [])
-    await _attach_empty_bases(run)
-    await _attach_unresolved(run)
-    _attach_relations(run, relations, row_counts_in)
+        # An omitted key reads as "not asked for" rather than "none".
+        if want_callers:
+            result_data.setdefault("callers", [])
+        if want_callees:
+            result_data.setdefault("callees", [])
+        await _attach_empty_bases(run)
+        await _attach_unresolved(run)
+        _attach_relations(run, relations, row_counts_in)
+    finally:
+        # Not awaited when every caller is excluded or a read failed.
+        if run.holding is not None:
+            run.holding.cancel()
 
 
 async def _serve_edges(
@@ -672,19 +685,36 @@ async def _attach_empty_bases(run: _CallGraphRun) -> None:
             result_data["callers_basis"]["build_variant"] = variant
 
 
+def _asks_unresolved(run: _CallGraphRun) -> bool:
+    """Whether unresolved calls of the symbol's name are worth counting.
+
+    A one-word name (``get``, ``connect``) is not: most calls of it are another symbol's.
+    """
+    return (
+        run.want_callers
+        and run.repo_root is not None
+        and run.node.kind in ("function", "method")
+        and _unmistakably_code(run.node.name)
+    )
+
+
+async def _files_with_name(root: Path, name: str) -> list[str] | None:
+    """The files holding *name*, its grep and the untracked listing side by side."""
+    with line_read_memo():
+        _listed, files = await asyncio.gather(
+            asyncio.to_thread(_untracked_files, root),
+            asyncio.to_thread(_files_holding, root, name, word=True),
+        )
+    return files
+
+
 async def _attach_unresolved(run: _CallGraphRun) -> None:
     """Say beside listed callers that other production files call the name, unresolved.
 
-    An empty list has its basis (:func:`_attach_empty_bases`). A one-word name
-    (``get``, ``connect``) is skipped: most calls of it are another symbol's.
+    An empty list has its basis (:func:`_attach_empty_bases`).
     """
     callers, name = run.result_data.get("callers"), run.node.name
-    if (
-        not callers
-        or run.repo_root is None
-        or run.node.kind not in ("function", "method")
-        or not _unmistakably_code(name)
-    ):
+    if not callers or not _asks_unresolved(run):
         return
     root = Path(run.repo_root)
     files = await unresolved_files(
@@ -692,7 +722,7 @@ async def _attach_unresolved(run: _CallGraphRun) -> None:
         run.repository.id,
         root,
         name,
-        await asyncio.to_thread(_files_holding, root, name, word=True),
+        await (run.holding or _files_with_name(root, name)),
         run.exclude_spec,
         await graph_file_tests(run.session, run.repository.id),
     )
