@@ -29,6 +29,8 @@ from repowise.core.ingestion.cohesion import (
 )
 from repowise.core.ingestion.cycles import cycle_edges, cycle_graph
 
+pytestmark = pytest.mark.usefixtures("loops_in_every_language")
+
 
 def _builder(repo: Path) -> GraphBuilder:
     traverser = FileTraverser(repo)

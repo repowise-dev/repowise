@@ -630,7 +630,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `kpis` | Averages and worst-file pointers |
 | `kpis.band`, `kpis.analysed_share` | Band (`null` under half analysed). Scored share when some are left out |
 | `unanalysed_file_count` | Files with no health dialect, unscored and excluded |
-| `import_cycles` | Stored import cycles in scope (`total`) and `static_only`, Python cycles unlikely to fail at import |
+| `import_cycles` | Stored import cycles of production files in scope (`total`) and `static_only`, Python cycles unlikely to fail at import |
 | `gap_analysis` | Recovery to 8.0: points, files below, `files_to_reach_target`, `files_for_half_gap`, `weighted_gap_points`, `weighted_gross_gap_points`. `target_met: true` once the average reaches 8.0 |
 | `worst_files`, `test_worst_files` | Lowest raw scores, production and test |
 | `high_leverage_files` | By `weighted_deficit`, with `share_of_repo_gap_pct` |
