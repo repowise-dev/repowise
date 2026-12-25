@@ -963,6 +963,19 @@ class TestFileTraverser:
         assert files["acceptance/Authentication/AuthenticationTests.cs"] is True
         assert files["src/App/Program.cs"] is False
 
+    def test_a_js_test_config_promotes_only_files_that_hold_a_case(self, tmp_path: Path) -> None:
+        texts = {
+            "vitest.config.ts": 'export default { test: { include: ["src/**/*.ts"] } };',
+            "src/cart.vitest.ts": 'import { it } from "vitest";\nit("adds", () => {});\n',
+            "src/cart.ts": "export const add = (a, b) => a + b;\n",
+            "src/inline.ts": 'export const a = 1;\nif (import.meta.vitest) {\n  it("a", f);\n}\n',
+        }
+        (tmp_path / "src").mkdir()
+        for path, text in texts.items():
+            (tmp_path / path).write_text(text)
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert [p for p in files if p.startswith("src/") and files[p]] == ["src/cart.vitest.ts"]
+
     def test_file_info_fields(self, tmp_path: Path) -> None:
         (tmp_path / "calc.py").write_text("class Calc: pass")
         traverser = FileTraverser(tmp_path)

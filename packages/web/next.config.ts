@@ -71,6 +71,10 @@ const nextConfig: NextConfig = {
     }
     return config;
   },
+  // The workspace report's address before; kept for links people saved.
+  async redirects() {
+    return [{ source: "/workspace/estate", destination: "/workspace/report", permanent: false }];
+  },
   async headers() {
     return [
       {

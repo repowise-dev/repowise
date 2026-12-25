@@ -2,21 +2,20 @@
 
 A flow page explains one operation end to end ("how ``init`` works") across
 the modules it passes through. Two questions are answered here, both from the
-call graph alone so a keyed and a keyless run of the same commit pick the same
-pages with the same steps:
+code alone so a keyed and a keyless run of the same commit pick the same pages
+with the same steps:
 
-1. **Which operations.** A root is a production function nothing in production
-   calls (module-level ``if __name__ == "__main__"`` calls do not count), or a
-   conventional ``main``/``run`` in a file ingestion flagged as an entry point.
-   That is where a CLI command, a route handler, an MCP tool or a UI page
-   starts: the framework calls it, not the code. Each root is scored by how far
-   it reaches (symbols, files, directories and packages within a bounded walk),
-   and the best are taken with two diversity rules so one hub does not fill the
-   group: at most two per package and no root whose reach is mostly another
-   pick's. Declared entries (commands, tools, routes, public API) come first,
-   the ones the README's first example shows ahead of the rest; one
-   implementation reached through two doors (a command and a tool) gets one
-   page, under the better documented name.
+1. **Which operations.** The repository's known entries
+   (:mod:`repowise.core.entries`): its programs first, then routes, commands,
+   tools, jobs and the rest, the ones the README's first example shows ahead,
+   then by documentation and by how far each reaches (symbols, files,
+   directories and packages within a bounded walk). No pick is mostly another
+   pick's reach, and one implementation reached through two doors (a command
+   and a tool) gets one page, under the better documented name. A repository
+   with fewer entries than the budget gets fewer pages.
+   Only when no known entry is large enough to walk are roots taken from the
+   graph: production functions no other function calls or takes as a value, at
+   most two per package.
 2. **Which steps.** The walk from a root keeps the callees that lead furthest,
    a few at the top and fewer deeper down, so a step list reads as a story and
    not a dump of every helper. Every step carries its file and line span, which
@@ -36,28 +35,29 @@ it scores roots by reach and keeps a few callees per step.
 from __future__ import annotations
 
 import math
-import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Any
 
 import structlog
 
 from repowise.core.analysis.execution_flows import (
-    TIER1_NAMES,
     build_call_degree_maps,
     call_successors,
     is_excluded_node,
     reach_set,
 )
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
-from repowise.core.entries.declared import declared_entries
-from repowise.core.entries.model import CLI, FUNCTION, Entry
-from repowise.core.entries.programs import program_name, python_scripts
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS
+from repowise.core.entries.collect import entries_of_build
+from repowise.core.entries.model import FUNCTION, PROGRAM, Entry
+from repowise.core.entries.rules import never_an_entry
 from repowise.core.entries.source import LineReader, file_paths, line_reader
 from repowise.core.ids import file_path_of
+from repowise.core.ingestion.symbol_identity import module_symbol_id
 
 from .concept_tree.grouping import package_root_of
 from .flow_entries import (
@@ -100,14 +100,8 @@ _MAX_PER_PACKAGE = 2  # when the repo has packages enough to spread over
 _MAX_CORE_SHARERS = 3
 # A UI component's render tree is not an operation a walkthrough tells well.
 _UI_PENALTY = 0.3
-# Tier of a graph root no framework declares; declared entries are tiers 0 and 1.
+# Tier of a graph root no fact names; known entries are tiers 0 and 1.
 _UNDECLARED = 2
-# ``main.go`` or ``cmd/<name>/main.go``: the program a user runs.
-_GO_MAIN = re.compile(r"(?:cmd/([\w-]+)/)?main\.go::main")
-# Construction and protocol methods are not operations a reader asks about.
-_NOT_ROOTS = frozenset(
-    {"__init__", "__new__", "__post_init__", "__repr__", "__str__", "__eq__", "__hash__"}
-)
 _MODULE_SCOPE = "::__module__"
 
 
@@ -197,41 +191,39 @@ def _undeclared_limit(limit: int) -> int:
     return limit // 2 + 1
 
 
-def _called_in_production(index: _CallIndex, node: str) -> bool:
-    """Whether a production function calls *node* over a walkable edge."""
+def _used_in_production(index: _CallIndex, node: str) -> bool:
+    """Whether a production function calls *node* over a walkable edge, or takes it as a value.
+
+    A module-level reference does not count: that is how a framework is handed a handler.
+    """
     graph = index.graph
     for caller in graph.predecessors(node):
         if caller == node or caller.endswith(_MODULE_SCOPE):
             continue
         data = graph.edges[caller, node]
-        if is_walkable_execution_edge(
-            data.get("edge_type"), data.get("resolution_origin"), data.get("confidence")
+        used = data.get("edge_type") == "references" and "::" in caller
+        if (
+            used
+            or is_walkable_execution_edge(
+                data.get("edge_type"), data.get("resolution_origin"), data.get("confidence")
+            )
         ) and not is_excluded_node(graph, caller):
             return True
     return False
-
-
-def _is_declared_main(index: _CallIndex, attrs: dict) -> bool:
-    """A ``main``/``run`` in a file ingestion flagged as an entry point."""
-    if not TIER1_NAMES.match(attrs.get("name") or ""):
-        return False
-    return bool(index.attrs(attrs.get("file_path") or "").get("is_entry_point"))
 
 
 def _is_candidate(index: _CallIndex, node: str, attrs: dict) -> bool:
     """A production function that calls at least two others."""
     if attrs.get("node_type") != "symbol" or attrs.get("kind") not in ("function", "method"):
         return False
-    if index.out_deg.get(node, 0) < 2 or (attrs.get("name") or "") in _NOT_ROOTS:
+    if index.out_deg.get(node, 0) < 2 or is_excluded_node(index.graph, node):
         return False
-    return not is_excluded_node(index.graph, node)
+    return not never_an_entry(index.graph, node)
 
 
 def _is_root(index: _CallIndex, node: str, attrs: dict) -> bool:
     """Whether *node* starts an operation rather than serving one."""
-    if not _is_candidate(index, node, attrs):
-        return False
-    return not _called_in_production(index, node) or _is_declared_main(index, attrs)
+    return _is_candidate(index, node, attrs) and not _used_in_production(index, node)
 
 
 def _reach(index: _CallIndex, root: str) -> frozenset[str]:
@@ -262,12 +254,12 @@ def _score(reach: frozenset[str], roots: set[str]) -> tuple[float, int]:
 
 
 def _ranked_roots(
-    index: _CallIndex, roots: set[str]
+    index: _CallIndex, roots: set[str], origins: Mapping[str, str]
 ) -> list[tuple[float, str, frozenset[str]]]:
     """Every qualifying undeclared root with its score and reach, best first."""
     ranked: list[tuple[float, str, frozenset[str]]] = []
     for node, attrs in index.graph.nodes(data=True):
-        if not _is_root(index, node, attrs):
+        if not _is_root(index, node, attrs) or origins.get(_file_of(node)) in UNMAINTAINED_ORIGINS:
             continue
         reach = _reach(index, node)
         score, files = _score(reach, roots)
@@ -284,6 +276,7 @@ class _Candidate:
 
     tier: int
     entry: Entry
+    node: str  # where the walk starts
     reach: frozenset[str]
     score: float
     rank: float
@@ -307,30 +300,37 @@ def _rank(index: _CallIndex, node: str, score: float, mentions: int) -> float:
     return math.log2(2 + mentions) * math.log2(1 + score) * ui
 
 
-def _declared_candidates(
+def _walk_start(graph: Any, entry: Entry) -> str | None:
+    """The function a walk from *entry* begins at, or a program's top-level code.
+    None for any other entry known by its file: that code belongs to all of them."""
+    top_level = (module_symbol_id(entry.node),) if entry.kind == PROGRAM else ()
+    for node in (entry.node, *top_level):
+        if node in graph and graph.nodes[node].get("node_type") == "symbol":
+            return node
+    return None
+
+
+def _known_candidates(
     index: _CallIndex, roots: set[str], entries: Iterable[Entry], docs: Collection[DocSection]
 ) -> list[_Candidate]:
-    entries = [e for e in entries if e.node in index.graph]
-    featured = quickstart_entries(entries, docs)
-    out: list[_Candidate] = []
-    for entry in entries:
-        reach = _reach(index, entry.node)
+    """One candidate per function the entries start, under its best documented name."""
+    walkable = [(e, n) for e in entries if (n := _walk_start(index.graph, e)) is not None]
+    featured = quickstart_entries([e for e, _ in walkable], docs)
+    out: dict[str, _Candidate] = {}
+    for entry, node in walkable:
+        reach = _reach(index, node)
         score, files = _score(reach, roots)
         tier = _tier(reach, files)
-        if tier is not None:
-            mentions = doc_mentions(entry, docs)
-            rank = _rank(index, entry.node, score, mentions)
-            out.append(
-                _Candidate(tier, entry, reach, score, rank, mentions, entry.node in featured)
-            )
-    return out
-
-
-def _root_entry(node: str, attrs: dict, program: str) -> Entry:
-    """An undeclared root; a Go program's ``main`` is the program itself."""
-    if m := _GO_MAIN.fullmatch(node):
-        return Entry(node, CLI, m.group(1) or program or "main")
-    return Entry(node, FUNCTION, _display_name(attrs, node))
+        if tier is None:
+            continue
+        mentions = doc_mentions(entry, docs)
+        if node in out and out[node].mentions >= mentions:
+            continue
+        rank = _rank(index, node, score, mentions)
+        out[node] = _Candidate(
+            tier, entry, node, reach, score, rank, mentions, entry.node in featured
+        )
+    return list(out.values())
 
 
 def _candidates(
@@ -338,17 +338,23 @@ def _candidates(
     roots: set[str],
     entries: Iterable[Entry],
     docs: Collection[DocSection],
-    program: str,
+    origins: Mapping[str, str],
 ) -> list[_Candidate]:
-    """Declared entries (tiers 0 and 1), then undeclared graph roots (tier 2), best first."""
-    out = _declared_candidates(index, roots, entries, docs)
-    declared = {c.entry.node for c in out}
-    for score, node, reach in _ranked_roots(index, roots):
-        if node not in declared:
-            entry = _root_entry(node, index.attrs(node), program)
-            out.append(_Candidate(_UNDECLARED, entry, reach, score, _rank(index, node, score, 0)))
-    out.sort(key=lambda c: (c.tier, not c.featured, -c.rank, c.entry.node))
+    """The known entries worth a walk, programs first; graph roots only when there are none."""
+    out = _known_candidates(index, roots, entries, docs)
+    if not out:
+        for score, node, reach in _ranked_roots(index, roots, origins):
+            entry = Entry(node, FUNCTION, _display_name(index.attrs(node), node))
+            rank = _rank(index, node, score, 0)
+            out.append(_Candidate(_UNDECLARED, entry, node, reach, score, rank))
+    out.sort(key=lambda c: (c.entry.kind != PROGRAM, c.tier, not c.featured, -c.rank, c.node))
     return out
+
+
+def _public(cand: _Candidate) -> tuple[str, str | None]:
+    """The name a user knows it by; two services may each have a program of one name."""
+    entry = cand.entry
+    return entry.name, entry.program if entry.kind == PROGRAM else None
 
 
 @dataclass
@@ -362,12 +368,15 @@ class _Sameness:
 
     def __call__(self, cand: _Candidate, other: _Candidate) -> bool:
         """Inside a picked one, wrapping it, mostly its reach, the same public
-        name, or one implementation behind two doors."""
+        name, or one implementation behind two doors. A program and what it
+        serves are two operations: its start reaches every handler."""
+        if (cand.entry.kind == PROGRAM) != (other.entry.kind == PROGRAM):
+            return False
         return (
-            cand.entry.node in other.reach
-            or other.entry.node in cand.reach
+            cand.node in other.reach
+            or other.node in cand.reach
             or len(cand.reach & other.reach) / max(1, len(cand.reach)) > _MAX_OVERLAP
-            or (cand.entry.kind != FUNCTION and cand.entry.public == other.entry.public)
+            or (cand.entry.kind != FUNCTION and _public(cand) == _public(other))
             or self._one_core(cand, other)
         )
 
@@ -380,7 +389,7 @@ class _Sameness:
         """
         if _UNDECLARED in (a.tier, b.tier) or a.entry.kind == b.entry.kind:
             return False
-        ends = {a.entry.node, b.entry.node}
+        ends = {a.node, b.node}
         for node in a.reach & b.reach:
             # A callee calling fewer than two others cannot be operation-sized.
             if (
@@ -425,7 +434,7 @@ def _pick_diverse(
     # capping them let a minor route in a small package beat the second most
     # documented command.
     undeclared = _undeclared_limit(limit)
-    packages = {package_root_of(_file_of(c.entry.node), roots) for c in cands}
+    packages = {package_root_of(_file_of(c.node), roots) for c in cands}
     cap = max(_MAX_PER_PACKAGE, math.ceil(undeclared / max(1, len(packages))))
     for cand in cands:
         if cand.tier == _UNDECLARED and (
@@ -444,8 +453,8 @@ def _pick_diverse(
 
 def _in_package(picked: list[_Candidate], cand: _Candidate, roots: set[str]) -> int:
     """Picks in *cand*'s package."""
-    package = package_root_of(_file_of(cand.entry.node), roots)
-    return sum(package_root_of(_file_of(p.entry.node), roots) == package for p in picked)
+    package = package_root_of(_file_of(cand.node), roots)
+    return sum(package_root_of(_file_of(p.node), roots) == package for p in picked)
 
 
 def _step_weight(index: _CallIndex, node: str) -> float:
@@ -523,19 +532,20 @@ def _display_name(attrs: dict, node: str) -> str:
 def select_flow_plans(
     graph: Any,
     *,
+    entries: Iterable[Entry] = (),
     package_roots: Collection[str] = (),
     code_file_count: int | None = None,
     read: LineReader | None = None,
-    program: str = "",
-    scripts: Mapping[str, str] | None = None,
     docs: Collection[DocSection] = (),
+    origins: Mapping[str, str] = MappingProxyType({}),
 ) -> list[FlowPlan]:
     """The operations this repository's flow pages walk, best first.
 
-    A pure function of the graph, the checkout's text (*read*, *docs*) and the
-    package roots, so generation, cost estimation and the update cascade
-    compute the same plans. Without *read* the declared entries come from the
-    graph's decorators alone and every call counts as on the main path.
+    A pure function of the graph, the known *entries*, the checkout's text
+    (*read*, *docs*) and the package roots, so generation, cost estimation and
+    the update cascade compute the same plans. Without *read* every call counts
+    as on the main path. *origins* are the files' ``code_origin``: no page starts
+    in generated or vendored code.
     """
     if graph is None or graph.number_of_nodes() == 0:
         return []
@@ -544,70 +554,70 @@ def select_flow_plans(
     index = _CallIndex(graph, out_deg, in_deg, roots)
     if code_file_count is None:
         code_file_count = _code_file_count(graph)
-    entries = declared_entries(graph, read or _no_lines, program, scripts)
-    cands = _candidates(index, roots, entries, docs, program)
+    cands = _candidates(index, roots, entries, docs, origins)
     same = _sameness(index, roots, cands)
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
-    traced = [trace_steps(index, c.entry.node, read) for c in picked]
+    traced = [trace_steps(index, c.node, read) for c in picked]
     titles = flow_titles([c.entry for c in picked], [steps[0] for steps, _ in traced], graph)
     return [
         FlowPlan(
-            entry_id=c.entry.node,
+            entry_id=c.node,
             title=title,
             steps=steps,
             reach=len(c.reach),
             score=round(c.score, 3),
             kind=c.entry.kind,
-            public=c.entry.public,
+            public=c.entry.name,
             skipped=skipped,
         )
         for c, (steps, skipped), title in zip(picked, traced, titles, strict=True)
     ]
 
 
-def _no_lines(_path: str) -> list[str]:
-    return []
-
-
 def plans_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPlan]:
     """:func:`select_flow_plans` over a built index: what generation and the cascade call.
 
-    Memoized on a built :class:`GraphBuilder` for the same parsed file objects
-    and graph size; a build or patch clears it. Repo files (scripts, docs) are
+    Memoized on a built :class:`GraphBuilder` for the same parsed file objects,
+    held routes and graph size; a build or patch clears it. Repo files (scripts, docs) are
     read once per graph, which holds within one run.
     """
     if not hasattr(graph_builder, "_flow_plan_cache") or not graph_builder._built:
         return _select_for_index(graph_builder, parsed_files)
     graph = graph_builder._graph
-    key = (tuple(map(id, parsed_files)), id(graph), len(graph), graph.number_of_edges())
+    held = graph_builder.held_routes
+    key = (
+        tuple(map(id, parsed_files)),
+        id(graph),
+        len(graph),
+        graph.number_of_edges(),
+        id(held),
+    )
     cached = graph_builder._flow_plan_cache
     if cached is None or cached[0] != key:
-        # The file list rides along so the ids in the key stay unique while cached.
-        cached = (key, list(parsed_files), _select_for_index(graph_builder, parsed_files))
+        # The files and routes ride along so the ids in the key stay unique while cached.
+        plans = _select_for_index(graph_builder, parsed_files)
+        cached = (key, (list(parsed_files), held), plans)
         graph_builder._flow_plan_cache = cached
     return list(cached[2])
 
 
 def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPlan]:
     from repowise.core.ingestion.package_roots import package_roots_from_paths
+    from repowise.core.run_origins import origins_of_build
 
     from .page_generator.helpers import indexed_parsed_files
 
     paths = set(indexed_parsed_files(graph_builder, parsed_files))
-    # A graph rebuilt from the database has no decorators until the re-parse
-    # stamps them back; without them a declared command is not seen as one.
-    restore = getattr(graph_builder, "restore_parse_only_attrs", None)
-    if restore is not None:
-        restore(parsed_files)
+    held = getattr(graph_builder, "held_routes", None)
+    listed = entries_of_build(graph_builder, parsed_files, held.routes if held else ())
     repo_root = getattr(graph_builder, "_repo_path", None)
-    graph = graph_builder.graph()
     return select_flow_plans(
-        graph,
+        graph_builder.graph(),
+        entries=listed.entries,
         package_roots=package_roots_from_paths(paths),
         read=line_reader(repo_root, getattr(graph_builder, "_source_map", None)),
-        program=program_name(repo_root, graph),
-        scripts=python_scripts(repo_root),
         docs=doc_sections(repo_root),
+        origins=origins_of_build(graph_builder, parsed_files),
     )
 
 

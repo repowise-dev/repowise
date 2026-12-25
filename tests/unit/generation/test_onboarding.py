@@ -793,9 +793,10 @@ def test_how_it_works_without_a_model_names_each_walkthrough() -> None:
     assert "looks like" not in page  # nothing recognised is nothing to say
 
 
-def test_how_it_works_leaves_the_ways_an_operation_ends_early_out_of_its_calls() -> None:
+@pytest.mark.parametrize("context", ["early_exit", "handler", "cleanup"])
+def test_how_it_works_leaves_calls_beside_the_main_path_out(context: str) -> None:
     plan = _plan(_INIT)
-    exits = tuple(replace(s, context="early_exit") if s.name == "parse" else s for s in plan.steps)
+    exits = tuple(replace(s, context=context) if s.name == "parse" else s for s in plan.steps)
     ctx = _how_it_works(_signals(files=[_file("cli/main.py")], plans=(replace(plan, steps=exits),)))
     assert ctx.walkthroughs[0].calls == ["analyze", "save"]
 
@@ -924,6 +925,69 @@ async def test_onboarding_prompt_includes_configured_source_evidence() -> None:
     assert provenance["estimated_tokens"] <= 8000
     assert provenance["included"] == [{"path": "docs/ARCHITECTURE.md", "truncated": False}]
     assert provenance["skipped"] == []
+
+
+async def test_a_model_written_how_it_works_ends_with_what_starts_the_code_once() -> None:
+    from repowise.core.entries.model import CLI, Entry, EntryList
+    from repowise.core.generation.onboarding.starts import (
+        start_groups,
+        starts_section,
+        with_starts,
+    )
+
+    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
+    assert spec is not None
+    path = "src/cli/__main__.py"
+
+    def signals(name: str) -> OnboardingSignals:
+        listed = EntryList((Entry(f"{path}::x", CLI, name, file=path),), {CLI: 1})
+        base = _signals(files=[_file(path, is_entry_point=True)], entry_points=[path])
+        return replace(base, starts=tuple(start_groups(listed)))
+
+    config = GenerationConfig()
+    provider = MockProvider()
+    generator = PageGenerator(provider, ContextAssembler(config), config)
+    page = await generator.generate_onboarding_page(spec, signals("app old"), next_title="Tests")
+    assert page is not None and provider.calls
+    assert page.content.count("## What starts this code") == 1
+    assert page.content.index("`app old`") < page.content.index("Next: **Tests**")
+
+    # The stored text is used again when nothing the model was told changed.
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, page.content)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals("app new"), next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert again.content == page.content.replace("app old", "app new")
+
+    # The list of pages to read next is still the last thing the model wrote.
+    read_next = "## Where next\n\n" + "".join(f"- **{t}**: read it.\n" for t in ("A", "Gone", "B"))
+    stored = with_starts(read_next, starts_section(signals("app old").starts, "r"))
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, stored)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    now = replace(signals("app new"), page_titles=("A", "B"))
+    again = await generator.generate_onboarding_page(spec, now, next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert "**A**" in again.content and "**Gone**" not in again.content
+    assert again.content.count("## What starts this code") == 1
+
+
+async def test_another_page_keeps_a_section_of_the_same_name() -> None:
+    spec = onboarding.get_spec(SLOT_GETTING_STARTED)
+    assert spec is not None
+    provider = MockProvider()
+    config = GenerationConfig()
+    pytest_dep = {"name": "pytest", "ecosystem": "pypi", "is_dev_dep": True}
+    signals = _signals(files=[_file("src/a.py")], external_systems=(pytest_dep,))
+    first = await PageGenerator(
+        provider, ContextAssembler(config), config
+    ).generate_onboarding_page(spec, signals)
+    assert first is not None
+    text = "## Setup\n\nInstall it.\n\n## What starts this code\n\nRun the server.\n"
+    prior = {first.page_id: PriorPage(first.source_hash, first.model_name, text)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals)
+    assert again is not None and len(provider.calls) == 1
+    assert "Run the server." in again.content
 
 
 async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence() -> None:
@@ -1056,7 +1120,8 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
     response = GeneratedResponse(
         content=(
             "`ExactWorker.dispatch` hands work to `ExactQueue.finish`; "
-            "`FabricatedWorker.run` is not real."
+            "`FabricatedWorker.run` is not real. Full walkthrough: **Stored page**. "
+            "Full walkthrough: **Removed page**."
         ),
         input_tokens=100,
         output_tokens=30,
@@ -1065,10 +1130,12 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
     config = GenerationConfig(source_evidence_token_budget=500)
 
     page = await PageGenerator(provider, ContextAssembler(config), config).generate_onboarding_page(
-        spec, signals
+        spec, replace(signals, page_titles=("Stored page",))
     )
 
     assert page is not None
+    assert "**Stored page**" in page.content
+    assert "Removed page" not in page.content
     assert "`ExactWorker.dispatch`" in page.content
     assert "`ExactQueue.finish`" in page.content
     assert "`FabricatedWorker.run`" not in page.content
@@ -1554,3 +1621,49 @@ def test_a_tombstoned_page_is_not_a_next_link_target() -> None:
     contexts = {SLOT_GETTING_STARTED: object()}
     assert SLOT_HOW_IT_WORKS in _present_slots(gen("fresh"), [started, how], contexts)
     assert SLOT_HOW_IT_WORKS not in _present_slots(gen("tombstone"), [started, how], contexts)
+
+
+def _getting_started(files: dict[str, bytes], tmp_path: Path | None = None) -> tuple[Any, str]:
+    spec = onboarding.get_spec(SLOT_GETTING_STARTED)
+    sig = replace(_signals(files=[_file("a.py")], source_map=files), repo_path=tmp_path)
+    ctx = spec.build_context(sig)
+    if ctx is None:
+        return None, ""
+    template = _jinja_env().get_template("onboarding/getting_started.j2")
+    return ctx, template.render(ctx=ctx, slot=spec.slot, word_budget=None)
+
+
+def test_getting_started_always_reads_the_top_of_the_readme(tmp_path: Path) -> None:
+    """A README with no install heading still says what the project is and how to run it."""
+    plain = b"# Lens\n\nA tiny image viewer.\n\n    lens photo.png\n"
+    (tmp_path / "Makefile").write_text("test:\n\tpytest\n", encoding="utf-8")
+    ctx, prompt = _getting_started({"README.md": plain}, tmp_path)
+    assert ctx.user_docs == []
+    assert [s.cite for s in ctx.introduction] == ["README.md:1-5"]
+    assert "lens photo.png" in prompt
+    assert "`make test` `Makefile:1`" in prompt
+    # Nothing to say about these, so the prompt names neither.
+    assert "Contributor documentation (" not in prompt
+    assert "None written" not in prompt
+    assert "about 250 to 500 words" in prompt
+    # That is enough for a page on its own; a README that shows nothing to type is not.
+    alone = {name: _getting_started({"README.md": text}, tmp_path / "empty")[0]
+             for name, text in (("shown", plain), ("bare", b"# Lens\n\nA viewer.\n"))}
+    assert alone["shown"] is not None and alone["bare"] is None
+
+
+def test_getting_started_quotes_a_readme_section_once() -> None:
+    readme = b"# Lens\n\nA viewer.\n\n## Install\n\nRun `pip install lens`.\n"
+    ctx, prompt = _getting_started({"README.md": readme})
+    assert [s.heading for s in ctx.introduction] == ["Lens"]
+    assert [s.heading for s in ctx.user_docs] == ["Install"]
+    assert prompt.count("pip install lens") == 1
+
+
+def test_getting_started_is_told_again_when_a_command_changes() -> None:
+    def subject(readme: bytes) -> str:
+        return _getting_started({"README.md": readme})[0].subject()
+
+    first = subject(b"# Lens\n\n## Install\n\nRun `pip install lens`.\n")
+    assert subject(b"# Lens\n\n## Install\n\nJust run `pip install lens`.\n") == first
+    assert subject(b"# Lens\n\n## Install\n\nRun `uv add lens`.\n") != first

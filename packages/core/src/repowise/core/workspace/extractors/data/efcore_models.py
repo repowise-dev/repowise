@@ -66,7 +66,7 @@ _FLUENT_RE = re.compile(
 # `Entity<Order>(order => ` or `EntityTypeBuilder<Order> order`.
 _ASSIGNED_RE = re.compile(r"(\w+)\s*=\s*[\w.()\s]*$")
 _PARAMETER_RE = re.compile(
-    r"\s*(?:[\w.]+\s*)?[(,]\s*(?:\w+:\s*)?(?:static\s+)?\(?\s*(\w+)\s*\)?\s*=>"
+    r"\s*(?:[\w.]+\s*)?[(,]\s*(?:\w+:\s*)?(?:static\s+)?(?:\(\s*)?(\w+)\s*\)?\s*=>"
     r"|\??\s*(\w+)\s*(?:[,);]|=(?!>))"
 )
 # After a `}` in the middle of a chain: `HasKey(o => new { o.X }).ToTable(`.

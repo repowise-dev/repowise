@@ -36,7 +36,8 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Iterator, Mapping
+from bisect import bisect_left
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -162,18 +163,49 @@ class _File:
         self.path = path
         self.source = text.encode("utf-8", "replace")
         self.root = Parser(language).parse(self.source).root_node if language else None
+        self._function_names: list[str | None] | None = None
 
     def text(self, node: Any) -> str:
         return self.source[node.start_byte : node.end_byte].decode("utf-8", "replace")
 
-    def walk(self) -> Iterator[Any]:
+    def walk(self, names: Iterable[str] | None = None) -> Iterator[Any]:
+        """The file's nodes in source order; with *names*, only those one of
+        them starts in."""
         if self.root is None:
             return
+        starts = self.starts(names, self.root) if names is not None else None
         stack = [self.root]
         while stack:
             node = stack.pop()
+            if starts is not None and not _holds(node, starts):
+                continue
             yield node
             stack.extend(reversed(node.named_children))
+
+    def starts(self, names: Iterable[str], within: Any) -> list[int] | None:
+        """Where the bytes of *names* start in *within*, in order. Names are
+        compared as the source writes them (:meth:`text`), so a node that names
+        one spans such a place. None for an empty name (a node the parser filled
+        in), which has no bytes to look for."""
+        out: list[int] = []
+        for name in names:
+            if not name:
+                return None
+            word = name.encode("utf-8", "replace")
+            at = self.source.find(word, within.start_byte, within.end_byte)
+            while at >= 0:
+                out.append(at)
+                at = self.source.find(word, at + 1, within.end_byte)
+        return sorted(out)
+
+    def function_names(self) -> list[str | None]:
+        """The name of each function (:func:`_function_name`), read once: it may
+        sit outside the function (``const list = () => ...``)."""
+        if self._function_names is None:
+            self._function_names = [
+                _function_name(n, self) for n in self.walk() if n.type in _FUNCTIONS
+            ]
+        return self._function_names
 
 
 @dataclass(frozen=True)
@@ -324,6 +356,8 @@ class _Reader:
         self._defs: dict[str, list[str]] = {}
         self._callers: dict[str, list[tuple[_File, Any]] | None] = {}
         self._holding: dict[str, list[str]] = {}
+        self._modules: dict[tuple[str, str], list[str] | None] = {}
+        self._stems = [(p, _stem(p)) for p in texts]
         self.parsed: set[str] = set()
         self.tables = frozenset(m.table.lower() for m in schema.models.values() if m is not None)
         self.hooked = any(_hooks(t) for t in texts.values())
@@ -349,12 +383,7 @@ class _Reader:
         if name not in self._defs:
             found: list[str] = []
             for path in self.holding(name):
-                file = self.file(path)
-                found += [
-                    path
-                    for n in file.walk()
-                    if n.type in _FUNCTIONS and _function_name(n, file) == name
-                ]
+                found += [path] * self.file(path).function_names().count(name)
             self._defs[name] = found
         return self._defs[name]
 
@@ -380,24 +409,28 @@ class _Reader:
         file re-exporting from it (``export * from './x'``, one barrel deep each)."""
         if depth > 3:
             return False
-        files = self._module_files(importer, spec)
+        # Every call of a helper asks again for the same few modules.
+        key = (posixpath.dirname(importer), spec)
+        if key not in self._modules:
+            self._modules[key] = self._module_files(*key)
+        files = self._modules[key]
         if files is None:
             return False  # a package
         return any(path == target or self._reexports(path, target, depth) for path in files)
 
-    def _module_files(self, importer: str, spec: str) -> list[str] | None:
-        """The files module *spec* imported in *importer* may name; None for a package."""
+    def _module_files(self, folder: str, spec: str) -> list[str] | None:
+        """The files module *spec* imported in *folder* may name; None for a package."""
         if spec.startswith("."):
-            base = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
-            return [p for p in self.texts if _stem(p) in (base, f"{base}/index")]
+            base = posixpath.normpath(posixpath.join(folder, spec))
+            return [p for p, stem in self._stems if stem in (base, f"{base}/index")]
         # A path alias (``@/lib/prisma``, ``~/server/db``): the files it may name.
         rest = re.sub(r"^[@~#][^/]*/", "", spec)
         if rest == spec and not spec.startswith(("src/", "app/", "lib/")):
             return None
         return [
             p
-            for p in self.texts
-            if _stem(p).endswith((f"/{rest}", f"/{rest}/index")) or _stem(p) == rest
+            for p, stem in self._stems
+            if stem.endswith((f"/{rest}", f"/{rest}/index")) or stem == rest
         ]
 
     def _reexports(self, path: str, target: str, depth: int) -> bool:
@@ -450,7 +483,7 @@ class _Reader:
         for path in self.holding(name):
             file = self.file(path)
             names = {name} | _aliases(file, name)
-            for node in file.walk():
+            for node in file.walk(names):
                 if node.type == "call_expression":
                     if _called_name(node, file) in names:
                         found.append((file, node))
@@ -700,7 +733,7 @@ class _Reader:
         """*file*'s delegate calls; a named one teaches its receiver
         (``prisma``, ``tx``, ``this.prisma``) as a client's."""
         found = []
-        for node in file.walk():
+        for node in file.walk(_OPS):
             if node.type == "call_expression":
                 call = self.model_call(node, file)
                 if call is not None:
@@ -715,7 +748,7 @@ class _Reader:
         """*file*'s sites, once every file's :meth:`calls` taught the receivers."""
         out: list[StatementSite] = []
         whole_texts: set[int] = set()
-        for node in file.walk():
+        for node in file.walk(_RAW_TAGGED | _RAW_TEXT):
             if node.type == "call_expression":
                 out.extend(self._raw(node, file, whole_texts))
         for node, (delegate, op, recv) in calls:
@@ -773,7 +806,7 @@ class _Reader:
         or destructured (``const { user } = prisma``): any query on what it
         reaches may come from here."""
         out: list[StatementSite] = []
-        for node in file.walk():
+        for node in file.walk(self.receivers):
             if node.type == "variable_declarator":
                 out += self._destructured(file, node)
             elif node.type == "member_expression":
@@ -850,7 +883,7 @@ class _Reader:
         reaches open and none of its statements is named."""
         out: list[StatementSite] = []
         lines: set[int] = set()
-        for node in file.walk():
+        for node in file.walk(_V8_ROOTS):
             if node.type != "member_expression" or _in_type(node):
                 continue
             model = self._v8_model(node, file)
@@ -872,7 +905,7 @@ class _Reader:
             if root is not None and root.type == "member_expression"
             else None
         )
-        if kind is None or file.text(kind) not in ("orm", "sql"):
+        if kind is None or file.text(kind) not in _V8_ROOTS:
             return None
         name = file.text(prop)
         for model in self.schema.models.values():
@@ -910,7 +943,7 @@ class _Reader:
             if held is None:
                 continue
             source = self.file(held[0])
-            for node in file.walk():
+            for node in file.walk((name,)):
                 if (
                     node.type != "identifier"
                     or file.text(node) != name
@@ -988,7 +1021,7 @@ def _called_name(call: Any, file: _File) -> str | None:
 def _aliases(file: _File, name: str) -> set[str]:
     """The names *file* imports *name* under (``import { list as ls }``)."""
     out = set()
-    for node in file.walk():
+    for node in file.walk((name,)):
         if node.type == "import_specifier":
             orig = node.child_by_field_name("name")
             alias = node.child_by_field_name("alias")
@@ -1168,12 +1201,21 @@ def _entry(fn: Any, file: _File, name: str) -> bool:
     )
 
 
-def _walk(node: Any) -> Iterator[Any]:
+def _walk(node: Any, starts: list[int] | None = None) -> Iterator[Any]:
+    """*node* and what is under it; with *starts*, only nodes that hold one."""
     stack = [node]
     while stack:
         node = stack.pop()
+        if starts is not None and not _holds(node, starts):
+            continue
         yield node
         stack.extend(node.named_children)
+
+
+def _holds(node: Any, starts: list[int]) -> bool:
+    """Whether one of *starts* (:meth:`_File.starts`) sits in *node*."""
+    i = bisect_left(starts, node.start_byte)
+    return i < len(starts) and starts[i] < node.end_byte
 
 
 def _stem(path: str) -> str:
@@ -1311,7 +1353,8 @@ def _declaration(within: Any, name: str, file: _File, use: Any) -> Any:
         return None
     found = None
     added: list[tuple[str, Any]] = []
-    for node in _walk(within):
+    # Whatever declares or changes *name* writes it, so only nodes holding it count.
+    for node in _walk(within, file.starts((name,), within)):
         if node == within:
             continue
         if node.type == "variable_declarator":
@@ -1520,6 +1563,7 @@ def _text_site(
 
 
 _READS = frozenset({"find", "count", "aggregate", "group"})
+_V8_ROOTS = ("orm", "sql")
 #: Prisma 8's query builder: ``<client>.orm.<namespace>.<Model>`` or ``.sql.<namespace>.<table>``.
 _V8_CHAIN_RE = re.compile(r"\.(?:orm|sql)\.[A-Za-z_$][\w$]*\.[A-Za-z_$]")
 #: A module-level constant that may hold SQL.

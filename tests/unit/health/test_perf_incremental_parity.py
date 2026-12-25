@@ -146,6 +146,36 @@ _UNBOUNDED = textwrap.dedent(
         return latest_by_repo
     """
 )
+
+
+def test_a_cached_walk_keeps_the_unbounded_read_without_reading_the_file_again(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from repowise.core.analysis.health.complexity import walker
+
+    parsed, graph = _repo(tmp_path, {"repos.py": _UNBOUNDED})
+
+    def _found():
+        report = HealthAnalyzer(
+            graph, parsed_files=parsed, repo_root=tmp_path, duplication_cache_dir=tmp_path
+        ).analyze()
+        wanted = "unbounded_read_reduced_in_memory"
+        return [
+            (f.file_path, f.function_name, f.line_start, f.details)
+            for f in report.findings
+            if f.biomarker_type == wanted
+        ]
+
+    first = _found()
+    assert len(first) == 1
+
+    def _again(*_args):
+        raise AssertionError("an unchanged file was scanned again")
+
+    monkeypatch.setattr(walker, "unbounded_reductions", _again)
+    assert _found() == first
+
+
 _LAZY_MODELS = textwrap.dedent(
     """
     class Incident(Base):
@@ -164,7 +194,7 @@ _LAZY_LOOP = textwrap.dedent(
 
 @pytest.mark.asyncio
 async def test_init_and_update_paths_run_the_same_post_walk_perf_passes(tmp_path: Path):
-    """``analyze_async`` (init) once skipped ``collect_unbounded_reductions`` that
+    """``analyze_async`` (init) once skipped the unbounded-reduction pass that
     ``analyze`` (update) ran; both markers must now come out of both paths."""
     parsed, graph = _repo(
         tmp_path, {"repos.py": _UNBOUNDED, "models.py": _LAZY_MODELS, "loop.py": _LAZY_LOOP}

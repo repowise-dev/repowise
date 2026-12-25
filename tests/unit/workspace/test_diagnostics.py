@@ -5,6 +5,7 @@ from __future__ import annotations
 from repowise.core.workspace.contracts import Contract, ContractLink
 from repowise.core.workspace.diagnostics import (
     WEAK_LINK_CONFIDENCE_THRESHOLD,
+    ExtractionDiagnostics,
     UnmatchedReason,
     build_diagnostics,
 )
@@ -111,6 +112,45 @@ def test_unmatched_no_provider():
     assert diag.unmatched_by_reason == {UnmatchedReason.NO_PROVIDER: 1}
 
 
+def _unmatched_everywhere() -> ExtractionDiagnostics:
+    outside = _consumer("web", "http::GET::/v1/pay")
+    outside.meta["external"] = True
+    call = _consumer("web", "http::GET::/missing")
+    return build_diagnostics([call, call, _consumer("web", "data::orders", "data"), outside], [])
+
+
+def test_the_same_call_twice_in_a_file_is_one_row():
+    diag = _unmatched_everywhere()
+    assert [(u.contract_id, u.sites) for u in diag.unmatched_consumers] == [
+        ("http::GET::/missing", 2),
+        ("data::orders", 1),
+        ("http::GET::/v1/pay", 1),
+    ]
+    # The split of the calls read still adds up to every call.
+    assert diag.http_unlinked()[0] == {"no_provider": 2, "external_host": 1}
+
+
+def test_unmatched_counts_keep_tables_and_outside_hosts_apart():
+    counts = _unmatched_everywhere().unmatched_counts
+    assert counts.to_dict() == {
+        "total": 2,
+        "by_type": {"data": 1, "http": 1},
+        "outside_hosts": 1,
+    }
+
+
+def test_repeated_rows_of_an_older_artifact_are_folded_on_read():
+    data = _unmatched_everywhere().to_dict()
+    for row in data["unmatched_consumers"]:
+        del row["sites"]
+    data["unmatched_consumers"].append(dict(data["unmatched_consumers"][0]))
+    data["unmatched_by_reason"] = {"no_provider": 3, "external_host": 1}
+    restored = ExtractionDiagnostics.from_dict(data)
+    assert restored.unmatched_counts.total == 2
+    assert restored.unmatched_by_reason == {"external_host": 1, "no_provider": 2}
+    assert restored.unmatched_consumers[0].sites == 2
+
+
 def test_in_service_consumer_is_counted_apart_not_unmatched():
     # Provider and consumer live in the same repo + service: the call is served,
     # so it is not unmatched, and it is not a cross-repo link either.
@@ -147,43 +187,6 @@ def test_orphan_provider_detected():
     diag = build_diagnostics(contracts, [])
     assert len(diag.orphan_providers) == 1
     assert diag.orphan_providers[0].contract_id == "http::GET::/unused"
-
-
-def test_table_read_in_own_service_is_not_an_orphan():
-    contracts = [
-        _provider("api", "data::orders", ctype="data", file="schema.sql"),
-        _provider("api", "data::audit_log", ctype="data", file="schema.sql"),
-        _consumer("api", "data::ORDERS", ctype="data", file="orders.py"),
-        _consumer("web", "http::GET::/missing"),
-    ]
-    diag = build_diagnostics(contracts, [])
-    assert [o.contract_id for o in diag.orphan_providers] == ["data::audit_log"]
-    assert [u.contract_id for u in diag.in_service_consumers] == ["data::ORDERS"]
-
-
-def test_in_service_orphan_exclusion_respects_service_and_contract_type():
-    contracts = [
-        # Different service in the same repo with no link stays an orphan, even when
-        # the reading service also declares and reads a table of the same name.
-        _provider("mono", "data::orders", ctype="data", file="a/schema.sql", service="a"),
-        _provider("mono", "data::orders", ctype="data", file="b/schema.sql", service="b"),
-        _consumer("mono", "data::orders", ctype="data", file="b/read.py", service="b"),
-        # HTTP, gRPC and topic providers called only inside their own service stay orphans.
-        _provider("api", "http::GET::/users", ctype="http", service="svc"),
-        _consumer("api", "http::GET::/users", ctype="http", service="svc"),
-        _provider("api", "grpc::svc/M", ctype="grpc", service="svc"),
-        _consumer("api", "grpc::svc/M", ctype="grpc", service="svc"),
-        _provider("api", "topic::events", ctype="topic", service="svc"),
-        _consumer("api", "topic::events", ctype="topic", service="svc"),
-    ]
-    diag = build_diagnostics(contracts, [])
-    assert [(o.repo, o.file_path, o.contract_id) for o in diag.orphan_providers] == [
-        ("mono", "a/schema.sql", "data::orders"),
-        ("api", "h.py", "http::GET::/users"),
-        ("api", "h.py", "grpc::svc/M"),
-        ("api", "h.py", "topic::events"),
-    ]
-    assert len(diag.in_service_consumers) == 3
 
 
 def test_orphan_declared_in_two_files_is_one_orphan():

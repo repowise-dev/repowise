@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 from repowise.server.mcp_server._basis import same_file_basis
 from repowise.server.mcp_server.tool_context.targets import _MAX_USED_BY, _resolve_one_target
@@ -237,6 +238,12 @@ async def test_the_symbols_own_file_is_not_listed_as_its_user(
     assert docs["used_by"] == []
     assert docs["used_by_basis"] == same_file_basis(1)
 
+    (await session.get(GraphEdge, "ge-self")).resolution_origin = "receiver_global"
+    await session.commit()
+    docs = (await _card(session, repository, "AuthService"))["docs"]
+    assert docs["used_by_basis"] == same_file_basis(1, 1)
+    assert f"1 use (1 {GUESS_PHRASE}), all in this file" in docs["used_by_basis"]["note"]
+
 
 async def test_a_recursive_call_is_not_a_same_file_user(
     session, repository, populated_db
@@ -348,3 +355,24 @@ async def test_ranking_survives_a_chunked_rank_lookup(
     assert docs["used_by"][0] == "src/zz_hub.py"
     assert docs["used_by_total"] == _NOISE + 1
     assert len(docs["used_by"]) == _MAX_USED_BY
+
+
+async def test_files_only_a_guess_joins_come_last_and_are_counted(
+    session, repository, many_users
+) -> None:
+    """The hub ranks first by centrality; a guess gives its place to every known user."""
+    hub = await session.get(GraphEdge, "ge-hub")
+    leaf = await session.get(GraphEdge, "ge-leaf-0")
+    hub.resolution_origin = "receiver_global"
+    await session.commit()
+    docs = (await _card(session, repository, "AuthService"))["docs"]
+    assert "src/zz_hub.py" not in docs["used_by"]
+    assert "used_by_guessed" not in docs
+
+    for i in range(_NOISE):
+        (await session.get(GraphEdge, f"ge-leaf-{i}")).resolution_origin = "receiver_global"
+    leaf.resolution_origin = "import_scoped"
+    await session.commit()
+    docs = (await _card(session, repository, "AuthService"))["docs"]
+    assert docs["used_by"][:2] == ["src/leaf/leaf000.py", "src/zz_hub.py"]
+    assert docs["used_by_guessed"] == len(docs["used_by"]) - 1

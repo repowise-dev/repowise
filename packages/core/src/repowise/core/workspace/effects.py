@@ -25,7 +25,7 @@ from repowise.core.analysis.execution_graph import (
     is_walkable_execution_edge,
 )
 from repowise.core.ingestion.dispatch_edges import is_constructor
-from repowise.core.ingestion.external_calls import CALL_KINDS
+from repowise.core.ingestion.external_calls import CALL_KINDS, only_declares_types
 from repowise.core.ingestion.resolution_basis import LinkLevel, link_level
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import rows_in
@@ -335,7 +335,11 @@ async def entry_effects(
         ExternalCallSiteRow.file_path,
         {file_of_symbol(s) for s in symbols},
     )
-    result.packages = Counter(package for package, caller in calls if caller in reached)
+    result.packages = Counter(
+        package
+        for package, caller in calls
+        if caller in reached and not only_declares_types(package)
+    )
 
     nearest: dict[tuple[str, str], tuple[tuple[int, int, str, int], ReachedEffect]] = {}
     # A helper called with one table by several callers has a row for each, at one place.

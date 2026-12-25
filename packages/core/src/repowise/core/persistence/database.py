@@ -17,7 +17,7 @@ import os
 import sqlite3
 import warnings
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,8 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql import text
+
+from repowise.core.damaged_index import mark_damage
 
 from . import (
     finding_status,
@@ -158,6 +160,12 @@ def _make_pragma_listener(busy_timeout_ms: int):
                     _set_journal_mode_wal(cursor)
                     continue
                 cursor.execute(f"PRAGMA {name}={value}")
+        except BaseException:
+            # SQLAlchemy never saw this connection, so nothing else would close
+            # it: a damaged file would keep a thread and an open handle per try.
+            with suppress(Exception):  # the first error is the one to report
+                dbapi_connection.close()  # type: ignore[attr-defined]
+            raise
         finally:
             cursor.close()
 
@@ -439,6 +447,11 @@ def create_engine(
         # A host's finding statuses (``finding_status.status_overlay``), laid
         # over each connection checked out inside the overlay's block.
         event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
+
+        def _mark(context: Any) -> None:
+            mark_damage(context.original_exception, engine.url.database or "")
+
+        event.listen(engine.sync_engine, "handle_error", _mark)
     return engine
 
 

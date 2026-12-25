@@ -591,7 +591,9 @@ def _default_shape(
         return
 
     if confidence == "medium":
-        _keep(payload, "symbol_bodies", 1)
+        # A union reply says every definition is here.
+        if payload.get("grounding") != "exact_symbol":
+            _keep(payload, "symbol_bodies", 1)
         _keep(payload, "quotes", 2)
         _keep(payload, "code_rationale", 2)
         if payload.get("best_guesses"):

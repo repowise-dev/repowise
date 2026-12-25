@@ -267,7 +267,7 @@
           "tests_total": 0,
           "command": null,
           "basis": "unknown",
-          "prerequisite": "No test reaches this; add a characterization test for `run` before the edit."
+          "prerequisite": "Check whether a test runs `run`; if none does, add a characterization test before the edit."
         },
         "context": [],
         "source": {"opportunity_id": "refop2_core", "plan_ids": [], "finding_ids": []},

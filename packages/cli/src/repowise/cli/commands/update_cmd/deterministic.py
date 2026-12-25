@@ -9,7 +9,7 @@ were no pages on that path to touch.
 Re-rendering costs nothing (no provider, no tokens), so the changed files'
 pages are re-rendered on every update, the same set the LLM path would
 regenerate. The work is deliberately narrow compared with
-``_persist_full_update``: no decision extraction, no decision evolution, no KG
+``full_persist.save_docs``: no decision extraction, no decision evolution, no KG
 enrichment. All three are prompting, and this path has no model.
 """
 
@@ -78,6 +78,7 @@ async def _load_prior_page_ids(
     try:
         from sqlalchemy import select as sa_select
 
+        from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
         from repowise.core.generation.page_generator import PriorPage
         from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
@@ -96,6 +97,8 @@ async def _load_prior_page_ids(
                 pid: PriorPage("", "", "", title=title or "", freshness_status=status or "")
                 for pid, _tp, title, status in rows
             }
+            # How It Works keeps what starts the code for a run that cannot list it.
+            content_paths = content_paths | {target_path(SLOT_HOW_IT_WORKS)}
             wanted = [pid for pid, tp, *_ in rows if (tp or "").split("::", 1)[0] in content_paths]
             prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
@@ -235,26 +238,6 @@ def regenerate_deterministic_page_ids(
         # upgrade when the generator reports the ids that failed.
         retire_unproduced(repo_path, onboarding, pages)
     return pages
-
-
-def _declared_systems(
-    repo_path: Path, page_ids: set[str] | None, degraded: list[str]
-) -> list[dict]:
-    """The declared dependencies, which the repository-wide pages tell its kind from.
-
-    *page_ids* are the pages to render, ``None`` for all of them.
-    """
-    if page_ids is not None and not any(
-        pid.partition(":")[0] in _REPO_WIDE_MODEL_TYPES for pid in page_ids
-    ):
-        return []
-    from repowise.core.ingestion.external_systems import external_system_rows
-
-    try:
-        return external_system_rows(repo_path)
-    except Exception as exc:
-        degraded.append(f"Declared dependencies: {exc}")
-        return []
 
 
 def _history_page_ids() -> set[str]:
@@ -437,11 +420,6 @@ def _render_pages(
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
                     only_page_ids=only_page_ids,
-                    external_systems=(
-                        _declared_systems(repo_path, only_page_ids, degraded)
-                        if complete_context
-                        else None
-                    ),
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )

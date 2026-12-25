@@ -17,8 +17,8 @@ artifact (see :mod:`repowise.core.workspace.system_graph`) and surfaced through
 
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import asdict, dataclass, field
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from repowise.core.workspace.code_api import CODE_CONTRACT_TYPE
@@ -118,6 +118,53 @@ class RepoDiagnostics:
         return asdict(self)
 
 
+class RouteCallerUsage:
+    """Who uses the function that makes a call with no route."""
+
+    #: No caller in the workspace, nor any sign that a framework runs it.
+    UNUSED = "unused"
+    #: Called or referenced from code outside tests.
+    USED = "used"
+    TESTS_ONLY = "tests_only"
+    #: None of these is proven, so nothing is said about its use.
+    UNKNOWN = "unknown"
+
+
+#: The closed set, for the wire copies that have to agree with it.
+ROUTE_CALLER_USAGE_VALUES = (
+    RouteCallerUsage.UNUSED,
+    RouteCallerUsage.USED,
+    RouteCallerUsage.TESTS_ONLY,
+    RouteCallerUsage.UNKNOWN,
+)
+
+
+@dataclass
+class MissingRoute:
+    """What is known of an HTTP call that surely has no route (:mod:`.missing_routes`)."""
+
+    #: The repo that should serve the call, and the commit its routes were read at.
+    repo: str
+    commit: str | None = None
+    line: int | None = None
+    #: The function that makes the call, when the index knows it.
+    function: str | None = None
+    usage: str = RouteCallerUsage.UNKNOWN
+    #: Files outside tests that use the function.
+    used_in: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> MissingRoute:
+        return cls(
+            repo=data["repo"],
+            commit=data.get("commit"),
+            line=data.get("line"),
+            function=data.get("function"),
+            usage=data.get("usage", RouteCallerUsage.UNKNOWN),
+            used_in=list(data.get("used_in", [])),
+        )
+
+
 @dataclass
 class UnmatchedConsumer:
     """A consumer contract that did not link to any provider, with the reason."""
@@ -127,9 +174,41 @@ class UnmatchedConsumer:
     contract_id: str
     contract_type: str
     reason: str  # one of UnmatchedReason
+    #: Places in the file that make this same call. One row, however many.
+    sites: int = 1
+    #: Set only when the call surely has no route. Absent, the call is no more
+    #: than unmatched, and no surface may say that its route is missing.
+    missing_route: MissingRoute | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        row = asdict(self)
+        if self.missing_route is None:
+            del row["missing_route"]
+        return row
+
+
+@dataclass
+class UnmatchedCounts:
+    """How many consumers matched no provider, the one count every surface shows.
+
+    A row is one contract id in one file for one reason. Calls to outside hosts are left out of
+    ``total``: nothing in the workspace was meant to serve them.
+    """
+
+    #: Rows per contract type: ``http`` calls, ``data`` table reads and so on.
+    by_type: dict[str, int] = field(default_factory=dict)
+    outside_hosts: int = 0
+
+    @property
+    def total(self) -> int:
+        return sum(self.by_type.values())
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "total": self.total,
+            "by_type": self.by_type,
+            "outside_hosts": self.outside_hosts,
+        }
 
 
 @dataclass
@@ -377,6 +456,10 @@ class ExtractionDiagnostics:
     http_routes_unresolved: dict[str, int] = field(default_factory=dict)
 
     @property
+    def unmatched_counts(self) -> UnmatchedCounts:
+        return count_unmatched(self.unmatched_consumers)
+
+    @property
     def unrecognised_message_file_count(self) -> int | None:
         if self.unrecognised_message_files is None:
             return None
@@ -439,7 +522,7 @@ class ExtractionDiagnostics:
         by_reason: dict[str, int] = defaultdict(int)
         for u in self.unmatched_consumers:
             if u.contract_type == "http" and repo in (None, u.repo):
-                by_reason[u.reason] += 1
+                by_reason[u.reason] += u.sites
         in_service = sum(
             1
             for u in self.in_service_consumers
@@ -469,6 +552,7 @@ class ExtractionDiagnostics:
             "repo_breakdown": [r.to_dict() for r in self.repo_breakdown],
             "unmatched_consumers": [u.to_dict() for u in self.unmatched_consumers],
             "unmatched_by_reason": self.unmatched_by_reason,
+            "unmatched_counts": self.unmatched_counts.to_dict(),
             "orphan_providers": [o.to_dict() for o in self.orphan_providers],
             "in_service_consumers": [u.to_dict() for u in self.in_service_consumers],
             "providers_by_layer": self.providers_by_layer,
@@ -496,12 +580,12 @@ class ExtractionDiagnostics:
         openapi = data.get("openapi") or {}
         unmatched = [_unmatched_from_dict(u) for u in data.get("unmatched_consumers", [])]
         in_service = [_unmatched_from_dict(u) for u in data.get("in_service_consumers", [])]
-        by_reason = dict(data.get("unmatched_by_reason", {}))
         # An artifact written before in-service consumers were split out lists
         # them as unmatched; move them so every reader sees one shape.
         in_service += [u for u in unmatched if u.reason == UnmatchedReason.INTERNAL_ONLY]
-        unmatched = [u for u in unmatched if u.reason != UnmatchedReason.INTERNAL_ONLY]
-        by_reason.pop(UnmatchedReason.INTERNAL_ONLY, None)
+        unmatched = _fold_repeats(
+            [u for u in unmatched if u.reason != UnmatchedReason.INTERNAL_ONLY]
+        )
         return cls(
             total_providers=data.get("total_providers", 0),
             total_consumers=data.get("total_consumers", 0),
@@ -522,7 +606,7 @@ class ExtractionDiagnostics:
                 for r in data.get("repo_breakdown", [])
             ],
             unmatched_consumers=unmatched,
-            unmatched_by_reason=by_reason,
+            unmatched_by_reason=_count_by_reason(unmatched),
             orphan_providers=[
                 OrphanProvider(
                     repo=o.get("repo", ""),
@@ -577,6 +661,33 @@ def _unmatched_from_dict(u: dict[str, Any]) -> UnmatchedConsumer:
         contract_id=u.get("contract_id", ""),
         contract_type=u.get("contract_type", ""),
         reason=u.get("reason", UnmatchedReason.NO_PROVIDER),
+        sites=u.get("sites", 1),
+        missing_route=MissingRoute.from_dict(missing)
+        if (missing := u.get("missing_route"))
+        else None,
+    )
+
+
+def _fold_repeats(rows: list[UnmatchedConsumer]) -> list[UnmatchedConsumer]:
+    """*rows* with the same call of one file as one row that counts its sites."""
+    folded: dict[tuple[str, str, str, str], UnmatchedConsumer] = {}
+    for u in rows:
+        key = (u.repo, u.file_path, u.contract_id, u.reason)
+        first = folded.get(key)
+        folded[key] = replace(first, sites=first.sites + u.sites) if first else u
+    return list(folded.values())
+
+
+def _count_by_reason(rows: list[UnmatchedConsumer]) -> dict[str, int]:
+    return dict(sorted(Counter(u.reason for u in rows).items()))
+
+
+def count_unmatched(rows: list[UnmatchedConsumer]) -> UnmatchedCounts:
+    """The :class:`UnmatchedCounts` of *rows*, a whole workspace's or one repo's."""
+    inside = [u for u in rows if u.reason != UnmatchedReason.EXTERNAL_HOST]
+    return UnmatchedCounts(
+        by_type=dict(sorted(Counter(u.contract_type for u in inside).items())),
+        outside_hosts=len(rows) - len(inside),
     )
 
 
@@ -684,10 +795,8 @@ def build_diagnostics(
     unmatched, in_service = _unmatched_consumers(
         consumers, matched_consumers, providers, declared_grpc_names(contracts), scripts
     )
-    by_reason: dict[str, int] = defaultdict(int)
-    for u in unmatched:
-        by_reason[u.reason] += 1
-    orphans = _orphan_providers(providers, matched_providers, consumers)
+    unmatched = _fold_repeats(unmatched)
+    orphans = _orphan_providers(providers, matched_providers)
 
     identity = {
         role: SymbolIdentity(
@@ -742,7 +851,7 @@ def build_diagnostics(
         weak_link_count=weak_links,
         repo_breakdown=breakdown,
         unmatched_consumers=unmatched,
-        unmatched_by_reason=dict(sorted(by_reason.items())),
+        unmatched_by_reason=_count_by_reason(unmatched),
         orphan_providers=orphans,
         in_service_consumers=in_service,
         providers_by_layer=dict(sorted(prov_by_layer_all.items())),
@@ -841,36 +950,26 @@ def _unmatched_consumers(
 
 
 def _orphan_providers(
-    providers: list[Contract],
-    matched_providers: set[tuple[str, str, str]],
-    consumers: list[Contract] | tuple[Contract, ...] = (),
+    providers: list[Contract], matched_providers: set[tuple[str, str, str]]
 ) -> list[OrphanProvider]:
     """Providers no consumer reaches, one row per repo, service and id.
 
     A table declared in a model and again in its migration is one endpoint, so
     the copies fold into ``other_files``. A group any consumer reached is not
-    an orphan, whichever copy the link landed on; for tables, a read inside the
-    declaring service counts as reaching it too.
+    an orphan, whichever copy the link landed on.
     """
-    in_service_tables = {
-        (c.repo, c.service, normalize_contract_id(c.contract_id))
-        for c in consumers
-        if c.contract_type == "data"
-    }
     groups: dict[tuple[str, str | None, str], list[Contract]] = {}
     for p in providers:
         key = (p.repo, p.service, normalize_contract_id(p.contract_id))
         groups.setdefault(key, []).append(p)
     orphans: list[OrphanProvider] = []
-    for key, members in groups.items():
+    for members in groups.values():
         if any(
             _contract_key(p.repo, p.file_path, p.contract_id) in matched_providers
             for p in members
         ):
             continue
         first = members[0]
-        if first.contract_type == "data" and key in in_service_tables:
-            continue
         orphans.append(
             OrphanProvider(
                 repo=first.repo,
