@@ -103,10 +103,10 @@ def test_a_rust_type_reference_keeps_the_path_before_its_name(
 
 def test_a_rust_path_through_a_declared_module_is_a_written_link(tmp_path: Path) -> None:
     files = {
-        "Cargo.toml": "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
-        "src/lib.rs": "mod config;\nmod real;\npub fn f(c: config::Config) {}\n",
-        "src/config.rs": "pub use crate::real::Config;\n",
-        "src/real.rs": "pub struct Config;\n",
+        "Cargo.toml": _cargo("app"),
+        "src/lib.rs": "mod config;\npub fn f(c: config::Config) {}\n",
+        # Defined in another crate, so no file here declares it.
+        "src/config.rs": "pub use elsewhere::Config;\n",
     }
     # Without it dead code would read `mod config;` as the only link.
     assert "hint_source" not in _graph(tmp_path, files)["src/lib.rs"]["src/config.rs"]
