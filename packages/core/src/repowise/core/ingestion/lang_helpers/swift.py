@@ -143,10 +143,17 @@ def _closes_angle(text: str, index: int) -> bool:
     return text[index] == ">" and text[index - 1 : index] != "-"
 
 
+# A string literal, raw and multi-line forms included. One in a default value may
+# hold the commas and brackets that delimit parameters.
+_STRING = re.compile(
+    r'''(?P<raw>#+)".*?"(?P=raw)|"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"''', re.DOTALL
+)
+
+
 @lru_cache(maxsize=4096)
 def parameters(signature: str) -> tuple[Parameter, ...] | None:
     """The parameters of a stored signature, None when it holds no closed list."""
-    pieces = signature_parameters(signature)
+    pieces = signature_parameters(_STRING.sub('""', signature))
     if pieces is None:
         return None
     found = []

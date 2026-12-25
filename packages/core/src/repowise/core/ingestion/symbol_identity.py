@@ -223,6 +223,9 @@ def _parameter_count(symbol: Symbol) -> str | None:
     """A callable's declared parameter count, the overload discriminator."""
     if symbol.kind not in ("function", "method"):
         return None
+    if symbol.language == "swift":
+        listed = swift.parameters(symbol.signature or "")
+        return None if listed is None else str(len(listed))
     count = signature_parameter_count(symbol.signature or "")
     return None if count is None else str(count)
 
@@ -704,52 +707,6 @@ def split_python_property_mutators(symbols: list[Symbol]) -> None:
             symbol.id = f"{symbol.id}#{role}"
 
 
-# A Swift string literal, raw and multi-line forms included. One in a default
-# value may hold the commas, colons and brackets that delimit parameters.
-_SWIFT_STRING = re.compile(
-    r'(?P<raw>#+)"(?:.|\n)*?"(?P=raw)|"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"', re.DOTALL
-)
-
-
-def _swift_parameters(symbol: Symbol) -> list[tuple[str, str]]:
-    """``(argument label, type)`` of each parameter, default values dropped."""
-    signature = _SWIFT_STRING.sub('""', symbol.signature or "")
-    parameters = []
-    for text in signature_parameters(signature) or []:
-        names, _, written = text.partition(":")
-        if names.strip():
-            parameters.append((names.split()[0], "".join(written.split("=", 1)[0].split())))
-    return parameters
-
-
-def swift_initializer_selector(symbol: Symbol) -> str:
-    """``(_:label:)``: the argument labels Swift itself names an initialiser by.
-
-    A parameter written ``x: Int`` has the label ``x``; ``_ y: Int`` and
-    ``label z: Int`` spell their label first.
-    """
-    return "(" + "".join(f"{label}:" for label, _ in _swift_parameters(symbol)) + ")"
-
-
-def split_swift_initializers(symbols: list[Symbol]) -> None:
-    """Give each of a type's initialisers its own id, in place.
-
-    Every ``init`` of a type is named ``init``, so without this they share one
-    id and one graph node. Swift has no general overload discriminator here,
-    so only initialisers are split, by their argument labels: ``init#(x:)``.
-    Those that share their labels too carry their types: ``init#(_:)(Int)``.
-    """
-    taken = Counter(s.id for s in symbols if s.name == "init" and s.kind == "method")
-    inits = [s for s in symbols if s.name == "init" and s.kind == "method" and taken[s.id] > 1]
-    for symbol in inits:
-        symbol.id = f"{symbol.id}#{swift_initializer_selector(symbol)}"
-    labelled = Counter(symbol.id for symbol in inits)
-    for symbol in inits:
-        if labelled[symbol.id] > 1:
-            types = ",".join(written for _, written in _swift_parameters(symbol))
-            symbol.id = f"{symbol.id}({types})"
-
-
 _TYPE_ONLY_KINDS = frozenset({"type_alias", "interface"})
 _VALUE_KINDS = frozenset({"constant", "variable", "function"})
 _TYPE_SUFFIX = "#type"
@@ -1102,7 +1059,6 @@ __all__ = [
     "settle_rust_owners",
     "split_generic_types",
     "split_python_property_mutators",
-    "split_swift_initializers",
     "split_symbol_id",
     "symbol_discriminator",
     "symbol_id_arity",

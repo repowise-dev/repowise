@@ -124,7 +124,7 @@ def test_a_variable_inside_a_body_is_no_symbol() -> None:
     assert _ids(
         "class C {\n let kept = 1\n init() { let a = 1 }\n"
         " var size: Int { let b = 2; return b }\n lazy var make = { let c = 3 }\n}\n"
-    ) == ["C", "C::kept", "C::size", "C::make"]
+    ) == ["C", "C::kept", "C::init", "C::size", "C::make"]
 
 
 def test_a_local_function_handed_on_as_a_value_is_used() -> None:
@@ -329,7 +329,7 @@ def test_a_local_function_is_called_by_its_bare_name_where_it_stands(tmp_path: P
         " func use() { set() }\n func own() {\n  func set() {}\n  self.set()\n }\n}\n"
     )
     assert _calls(tmp_path, {"F.swift": source}) == {
-        ("C", "C::init::set"),
+        ("C::init", "C::init::set"),
         ("C::use", "C::set"),
         ("C::own", "C::set"),
     }

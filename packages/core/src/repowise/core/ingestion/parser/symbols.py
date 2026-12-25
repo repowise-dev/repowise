@@ -80,7 +80,6 @@ from ..symbol_identity import (
     settle_rust_owners,
     split_generic_types,
     split_python_property_mutators,
-    split_swift_initializers,
     split_type_value_twins,
     symbol_discriminator,
 )
@@ -908,8 +907,6 @@ def _finalize_symbols(
     if lang == "python":
         symbols = _drop_python_rebindings(symbols)
         split_python_property_mutators(symbols)
-    if lang == "swift":
-        split_swift_initializers(symbols)
     if lang in _TS_JS_LANGUAGES:
         split_type_value_twins(symbols)
     if lang == "rust":

@@ -135,9 +135,9 @@ class TestSwiftParser:
         inits = [members[("init", line)] for line in (2, 3, 4)]
         assert all(s.kind == "method" for s in inits)
         assert [s.id for s in inits] == [
-            "swift_pkg/S.swift::S::init#()",
-            "swift_pkg/S.swift::S::init#(x:)",
-            "swift_pkg/S.swift::S::init#(_:label:)",
+            "swift_pkg/S.swift::S::init#0",
+            "swift_pkg/S.swift::S::init#1",
+            "swift_pkg/S.swift::S::init#2",
         ]
         assert inits[1].signature == "init?(x: Int = 0)"
         assert inits[1].visibility == "private"
@@ -155,7 +155,9 @@ class TestSwiftParser:
         init = next(s for s in result.symbols if s.name == "init")
         assert init.id == "swift_pkg/One.swift::One::init"
 
-    def test_initialisers_with_the_same_labels_are_split_by_type(self, parser: ASTParser) -> None:
+    def test_initialisers_with_as_many_parameters_are_split_by_label_and_type(
+        self, parser: ASTParser
+    ) -> None:
         src = (
             b"struct Money {\n"
             b"    init(_ v: Int) {}\n"
@@ -167,17 +169,17 @@ class TestSwiftParser:
         fi = _make_file_info("swift_pkg/M.swift", "swift")
         result = parser.parse_file(fi, src)
         assert [s.id for s in result.symbols if s.name == "init"] == [
-            "swift_pkg/M.swift::Money::init#(_:)(Int)",
-            "swift_pkg/M.swift::Money::init#(_:)(Double)",
-            "swift_pkg/M.swift::Money::init#(_:)([String:Int])",
-            "swift_pkg/M.swift::Money::init#(cents:)",
+            "swift_pkg/M.swift::Money::init#1(_:Int)",
+            "swift_pkg/M.swift::Money::init#1(_:Double)",
+            "swift_pkg/M.swift::Money::init#1(_:[String:Int])",
+            "swift_pkg/M.swift::Money::init#1(cents:Int)",
         ]
 
     @pytest.mark.parametrize(
         "default",
         ['")"', '", "', '"a: b"', r'"\")"', '#"a")b"#', '"""\n  a, "b")\n  """'],
     )
-    def test_a_string_default_does_not_change_the_labels(
+    def test_a_string_default_does_not_change_the_count(
         self, parser: ASTParser, default: str
     ) -> None:
         src = (
@@ -186,17 +188,15 @@ class TestSwiftParser:
         fi = _make_file_info("swift_pkg/D.swift", "swift")
         result = parser.parse_file(fi, src)
         assert [s.id for s in result.symbols if s.name == "init"] == [
-            "swift_pkg/D.swift::S::init#(s:n:)",
-            "swift_pkg/D.swift::S::init#(s:)",
+            "swift_pkg/D.swift::S::init#2",
+            "swift_pkg/D.swift::S::init#1",
         ]
 
-    def test_initialiser_after_non_ascii_text_keeps_its_parameters(
-        self, parser: ASTParser
-    ) -> None:
-        # Two initialisers, so each id carries its argument labels.
+    def test_initialiser_after_non_ascii_text_keeps_its_parameters(self, parser: ASTParser) -> None:
+        # Two initialisers, so each id carries its parameter count.
         src = "// héllo\nstruct S {\n    init?(x: Int) {}\n    init() {}\n}\n".encode()
         fi = _make_file_info("swift_pkg/U.swift", "swift")
         result = parser.parse_file(fi, src)
         init = next(s for s in result.symbols if s.name == "init" and s.start_line == 3)
         assert init.signature == "init?(x: Int)"
-        assert init.id == "swift_pkg/U.swift::S::init#(x:)"
+        assert init.id == "swift_pkg/U.swift::S::init#1"

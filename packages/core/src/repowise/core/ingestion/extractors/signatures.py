@@ -156,8 +156,6 @@ def build_signature(
             first_line = first_line[:157] + "..."
         return first_line
     if node_type == "init_declaration":
-        # Swift: no parameter-list node wraps an initialiser's parameters, so
-        # the list is read between its own parens: ``init?(x: Int = 0)``.
         return _swift_init_signature(def_node, src)
     if node_type in ("lexical_declaration", "assignment_expression"):
         # Arrow function assigned to const/let, or a function assigned to a
@@ -207,34 +205,15 @@ def _kotlin_receiver(def_node: Node, src: str) -> str:
     return ""
 
 
-def _node_span_text(parent: Node, first: Node, last: Node, src: str) -> str:
-    """The source text from ``first`` through ``last``, two children of ``parent``.
-
-    Tree-sitter offsets count UTF-8 bytes, so this slices the encoded text, not
-    ``src``: any non-ASCII character earlier in the file would shift it.
-    """
-    data = parent.text
-    base = parent.start_byte
-    if data is None:
-        data = src.encode("utf-8")
-        base = 0
-    return data[first.start_byte - base : last.end_byte - base].decode("utf-8", errors="replace")
-
-
 def _swift_init_signature(def_node: Node, src: str) -> str:
-    """``init``, its failable mark and its parameter list, as written."""
-    head = "init"
-    open_paren = close_paren = None
+    """``init?(x: Int = 0)``: ``init``, its failable mark and its parameter list."""
+    mark = ""
     for child in def_node.children:
-        if child.type in ("?", "bang") and open_paren is None:
-            head += node_text(child, src)
-        elif child.type == "(" and open_paren is None:
-            open_paren = child
-        elif child.type == ")":
-            close_paren = child
-    if open_paren is None or close_paren is None:
-        return head
-    return head + _node_span_text(def_node, open_paren, close_paren, src)
+        if child.type == "(":
+            break
+        if child.type in ("?", "bang"):
+            mark = node_text(child, src)
+    return f"init{mark}{swift.parameter_list(def_node)}"
 
 
 def _kotlin_return(def_node: Node, src: str) -> str:
