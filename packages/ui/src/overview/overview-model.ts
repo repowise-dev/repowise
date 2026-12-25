@@ -28,6 +28,7 @@ import type {
   OverviewStarts,
   OverviewSummaryResponse,
 } from "@repowise-dev/types/overview";
+import type { ActionsResponse } from "@repowise-dev/types/actions";
 import type { ChangeStat } from "./change-line";
 import type { ExploreCard } from "./explore-cards";
 import type { ExploreEntry } from "./explore-list";
@@ -217,6 +218,12 @@ export const INVENTORY_COPY: InventoryCopy = {
   ownershipUnit: "sole-owned files",
   ownershipDetail: "One author, no second reader",
 };
+
+/** Whether "Do next" holds something in its "Now" tier, such as a live credential.
+ *  Read from the week, the frame the list opens on: the engine puts every "Now" item there. */
+export function hasActNow(data: ActionsResponse | null | undefined): boolean {
+  return (data?.horizons.week.by_tier.act_now ?? 0) > 0;
+}
 
 /**
  * Where this host's links go.

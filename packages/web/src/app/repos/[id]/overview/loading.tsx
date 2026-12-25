@@ -4,8 +4,8 @@ import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 
 /**
  * Skeleton in the Overview's reading order: identity header, the snapshot
- * (score beside its figures), "Do next" with its time frames and three rows,
- * then the briefing and the ask box. The current-change row has no
+ * (score beside its figures), the briefing, "Do next" with its time frames and
+ * three rows, then the ask box. The current-change row has no
  * placeholder: most loads have none, and a reserved row would collapse.
  *
  * Shapes and widths track the real page deliberately: a skeleton that does not
@@ -47,6 +47,12 @@ export default async function OverviewLoading() {
           </div>
         </div>
 
+        {/* Since you looked */}
+        <div className="space-y-3">
+          <Skeleton className="h-5 w-32" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+
         {/* Do next: title, sentence, time frames, three rows */}
         <div className="space-y-3">
           <Skeleton className="h-5 w-24" />
@@ -57,11 +63,7 @@ export default async function OverviewLoading() {
           ))}
         </div>
 
-        {/* Since you looked, then the ask box */}
-        <div className="space-y-3">
-          <Skeleton className="h-5 w-32" />
-          <Skeleton className="h-16 w-full" />
-        </div>
+        {/* The ask box */}
         <Skeleton className="h-10 w-full" />
       </PageFrame>
     </SkeletonRegion>
