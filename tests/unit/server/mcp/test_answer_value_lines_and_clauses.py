@@ -70,47 +70,43 @@ def test_a_question_without_a_value_word_is_untouched() -> None:
     assert out is hits
 
 
+_APP = "def settings():\n    return dict(max_facet_size=30)\n"
+_NO_VALUE = "def settings():\n    return {}\n"
+_READABLE = "function facetEditor() {\n  return {maxFacetSize: 9};\n}\n"
+_MINIFIED = "function facetEditor() { " + "a();" * 600 + " return {maxFacetSize: 9}; }\n"
+_ASK = "What is the max facet size of the editor"
+
+
 @pytest.mark.parametrize(
-    ("bundle", "stored_origin", "question", "leads"),
+    ("app", "text", "origin", "question", "leads"),
     [
-        ("static/editor.js", "vendored", "What is the max facet size of the editor?", "pkg/app.py"),
-        ("static/editor.min.js", None, "What is the max facet size?", "pkg/app.py"),
-        (
-            "static/editor.bundle.js",
-            "vendored",
-            "What is the max facet size in the vendored editor?",
-            "static/editor.bundle.js",
-        ),
-        (
-            "static/editor.bundle.js",
-            "vendored",
-            "What is the max facet size in static/editor.bundle.js?",
-            "static/editor.bundle.js",
-        ),
-        (
-            "static/editor.bundle.js",
-            "vendored",
-            "What is the max facet size in facetEditor?",
-            "static/editor.bundle.js",
-        ),
+        (_APP, _MINIFIED, "vendored", f"{_ASK}?", "pkg/app.py"),
+        (_APP, _MINIFIED, "generated", f"{_ASK}?", "pkg/app.py"),
+        (_NO_VALUE, _MINIFIED, "vendored", f"{_ASK}?", "docs.py"),
+        # A readable line counts wherever it stands, also as the only one.
+        (_APP, _READABLE, "vendored", f"{_ASK}?", "static/editor.js"),
+        (_NO_VALUE, _READABLE, "vendored", f"{_ASK}?", "static/editor.js"),
+        (_NO_VALUE, _READABLE, "generated", f"{_ASK}?", "static/editor.js"),
+        (_NO_VALUE, _READABLE, "tooling", f"{_ASK}?", "static/editor.js"),
+        # So does a long line of shipped code, and a bundle the question asks
+        # for, writes out or names code in.
+        (_APP, _MINIFIED, "production", f"{_ASK}?", "static/editor.js"),
+        (_APP, _MINIFIED, "vendored", f"{_ASK} in the vendored code?", "static/editor.js"),
+        (_APP, _MINIFIED, "vendored", f"{_ASK} in static/editor.js?", "static/editor.js"),
+        (_APP, _MINIFIED, "vendored", f"{_ASK} in facetEditor?", "static/editor.js"),
     ],
 )
-async def test_a_bundle_line_does_not_set_the_value_asked_for(
-    factory, session, repo_id, tmp_path, bundle, stored_origin, question, leads
+async def test_a_minified_bundle_line_does_not_set_the_value(
+    factory, session, repo_id, tmp_path, app, text, origin, question, leads
 ) -> None:
-    """A bundle's line leads only when the question names the bundle or asks for such code."""
+    """The line in ``static/editor.js`` always carries more of the question's words."""
     from repowise.core.persistence.models import GraphNode, HealthFileMetric, WikiSymbol
 
-    _git_repo(
-        tmp_path,
-        {
-            "pkg/app.py": "def settings():\n    return dict(max_facet_size=30)\n",
-            bundle: "function facetEditor() {\n  return {maxFacetSize: 9, vendored: 1};\n}\n",
-        },
-    )
-    for path, name, end, language in (
-        ("pkg/app.py", "settings", 2, "python"),
-        (bundle, "facetEditor", 3, "javascript"),
+    script = "static/editor.js"
+    _git_repo(tmp_path, {"pkg/app.py": app, script: text})
+    for path, name, end in (
+        ("pkg/app.py", "settings", 2),
+        (script, "facetEditor", text.count("\n")),
     ):
         session.add(GraphNode(repository_id=repo_id, node_id=path, node_type="file"))
         session.add(
@@ -124,13 +120,10 @@ async def test_a_bundle_line_does_not_set_the_value_asked_for(
                 signature=name,
                 start_line=1,
                 end_line=end,
-                language=language,
+                language="python" if path.endswith(".py") else "javascript",
             )
         )
-    if stored_origin:
-        session.add(
-            HealthFileMetric(repository_id=repo_id, file_path=bundle, code_origin=stored_origin)
-        )
+    session.add(HealthFileMetric(repository_id=repo_id, file_path=script, code_origin=origin))
     await session.flush()
     ctx = SimpleNamespace(path=str(tmp_path), session_factory=factory)
     hits = [{"target_path": "docs.py", "score": 1.0}]

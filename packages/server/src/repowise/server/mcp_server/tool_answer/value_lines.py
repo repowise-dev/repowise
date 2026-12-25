@@ -9,8 +9,8 @@ carry the most of the question's other words, and anchors that symbol (the
 function around the line, or the constant it defines) so it reaches synthesis.
 
 A question naming code (``in get_answer``) means that code and what it imports
-directly, so a line outside that reach is not its answer. Nor is a line in
-generated or vendored code, unless the question names or asks for such code.
+directly, so a line outside that reach is not its answer. Without such a name, a
+minified line of a bundle is not one either: it holds words of many statements.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import select
 
 from repowise.core.analysis.decisions.rationale_comments import CODE_EXTENSIONS
+from repowise.core.analysis.health.duplication.limits import DuplicationLimits
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.symbol_spans import symbol_at
 from repowise.server._test_flags import FileTestFlags
@@ -52,6 +53,7 @@ _VALUE_WORDS = frozenset(
 _SHAPE_WORDS = frozenset({"default", "value", "many", "much", "long", "large", "big", "set"})
 _GLOBS = [f"*.{ext}" for ext in sorted(CODE_EXTENSIONS - {"toml", "yaml", "yml", "sql"})]
 _MAX_LINES = 4000
+_MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
 # A line must carry this many of the question's other words, counting its
 # enclosing function's name: one shared word is a coincidence in a large repo.
 _MIN_EVIDENCE = 2
@@ -116,7 +118,7 @@ async def _reach(
     return owners | {n for o in owners for n in adj.get(o, ()) if not flags.is_test_material(n)}
 
 
-async def _of_asked_origin(
+async def _without_bundle_lines(
     session,
     repo_id: str,
     question: str,
@@ -124,17 +126,20 @@ async def _of_asked_origin(
     flags: FileTestFlags,
     exclude_spec: Any,
 ) -> list[_Line]:
-    """*lines* without generated and vendored files the question does not ask for.
+    """*lines* without the minified ones of generated and vendored files.
 
-    An anchored symbol is exempt from the origin demotion that runs later, so a
-    minified bundle has to be left out here. A file the question writes out stays.
+    An anchored symbol is exempt from the origin demotion that runs later, so
+    they are left out here. Kept when the question asks for such code or writes
+    the file out.
     """
+    bundles = {ln.path for ln in lines if len(ln.text) > _MINIFIED_LINE}
+    if not bundles:
+        return lines
     demoted = demoted_origins(question)
-    origins = await file_origins(session, repo_id, {ln.path for ln in lines}, test_flags=flags)
-    written = await files_written_in(session, repo_id, question, exclude_spec)
-    return [
-        ln for ln in lines if ln.path in written or not is_demoted_path(ln.path, demoted, origins)
-    ]
+    origins = await file_origins(session, repo_id, bundles, test_flags=flags)
+    bundles = {p for p in bundles if is_demoted_path(p, demoted, origins)}
+    bundles -= set(await files_written_in(session, repo_id, question, exclude_spec))
+    return [ln for ln in lines if ln.path not in bundles or len(ln.text) <= _MINIFIED_LINE]
 
 
 async def _holders(session, repo_id: str, lines: list[_Line]) -> dict[_Line, Any]:
@@ -223,7 +228,7 @@ async def value_line_anchor_hits(
     if reach is not None:
         lines = [ln for ln in lines if ln.path in reach]
     else:
-        lines = await _of_asked_origin(session, repo_id, question, lines, flags, exclude_spec)
+        lines = await _without_bundle_lines(session, repo_id, question, lines, flags, exclude_spec)
     if not lines:
         return hits
     chosen = _winners(_scored(nouns, await _holders(session, repo_id, lines)))
