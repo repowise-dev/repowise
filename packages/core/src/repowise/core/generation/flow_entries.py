@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry
 from repowise.core.fs_walk import walk_repo
