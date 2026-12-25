@@ -43,10 +43,12 @@ builds it. Every upgrade works in place.
 The landing view. It opens on the health score and band, hotspot health,
 security findings, test coverage, single-author files and documentation pages,
 each linking to its page, and one line on what moved in the last 7 days. While
-an essential setup step is open, a compact card names it. Then come the ask
-box and **Do next**, its top three items each with a "Copy prompt" button.
+an essential setup step is open, a compact card names it. Then come **Since you
+looked**, **Do next** with its top three items, each with a "Copy prompt"
+button, and the ask box. When Do next holds something marked "Now", such as a
+live credential in the code, it comes first.
 
-Under the snapshot, **Since you looked** says what changed. It opens on the
+**Since you looked** says what changed. It opens on the
 repository model's summary once it is written. Without one it shows up to three
 groups of related changes, or the largest changes, then what might break per
 component with how many changes were checked. The components that changed most
