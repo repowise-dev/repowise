@@ -36,6 +36,25 @@ def _tooling_or_history(path: str) -> bool:
     )
 
 
+def _is_answering_section(hit: dict, floor: float, demoted: frozenset[str]) -> bool:
+    """A document section holding at least *floor* of the question, written about the code."""
+    path = hit.get("target_path") or ""
+    return (
+        hit.get("page_type") == DOCUMENT_SECTION
+        and (hit.get("_coverage") or 0.0) >= floor
+        and not is_demoted_path(path, demoted)
+        and not _tooling_or_history(path)
+    )
+
+
+def _section_place(score: float, code_scores: list[float]) -> int:
+    """Where a section of *score* stands among the code: by score, within the limits above."""
+    at = next((i for i, s in enumerate(code_scores) if s < score), len(code_scores))
+    if at == 0 and score < _SECTION_LEAD * max(code_scores, default=0.0):
+        at = 1
+    return min(at, _SECTION_PLACE)
+
+
 def _keep_answering_section(real: list[dict], off: list[dict], demoted: frozenset[str]) -> None:
     """Move the best document section that holds what the question asks from *off* to *real*.
 
@@ -45,25 +64,13 @@ def _keep_answering_section(real: list[dict], off: list[dict], demoted: frozense
     is marked, so it is not graded as if code had ranked there.
     """
     floor = max([_SECTION_COVERAGE, *(h.get("_coverage") or 0.0 for h in real)])
-    for hit in off:
-        path = hit.get("target_path") or ""
-        if (
-            hit.get("page_type") == DOCUMENT_SECTION
-            and (hit.get("_coverage") or 0.0) >= floor
-            and not is_demoted_path(path, demoted)
-            and not _tooling_or_history(path)
-        ):
-            break
-    else:
+    hit = next((h for h in off if _is_answering_section(h, floor, demoted)), None)
+    if hit is None:
         return
     off.remove(hit)
     hit["_kept_section"] = True
-    score = hit.get("score") or 0.0
-    at = next((i for i, h in enumerate(real) if (h.get("score") or 0.0) < score), len(real))
-    best_code = max((h.get("score") or 0.0 for h in real), default=0.0)
-    if at == 0 and score < _SECTION_LEAD * best_code:
-        at = 1
-    real.insert(min(at, _SECTION_PLACE), hit)
+    scores = [h.get("score") or 0.0 for h in real]
+    real.insert(_section_place(hit.get("score") or 0.0, scores), hit)
 
 
 def demote_noise_hits(
