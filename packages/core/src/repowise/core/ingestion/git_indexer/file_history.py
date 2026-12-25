@@ -38,6 +38,7 @@ from .function_blame import (
     build_blame_index,
     top_blame_identity,
 )
+from .line_history import LineHistory
 from .records import (
     _LOG_FORMAT,
     _RECORD_SEP,
@@ -65,7 +66,7 @@ def _body_carries_decision(subject: str, body: str) -> bool:
 
 logger = structlog.get_logger(__name__)
 
-__all__ = ["DECAY_REFRESH_KEYS", "decay_meta", "index_file", "new_meta"]
+__all__ = ["DECAY_REFRESH_KEYS", "blamed_size", "decay_meta", "index_file", "new_meta"]
 
 # The anchor-dependent window/decay fields: the only git-metadata columns that
 # recover as the repo's newest-commit anchor advances. An incremental update
@@ -320,6 +321,7 @@ def index_file(
     forge: ForgeKind = ForgeKind.GENERIC,
     shallow_roots: frozenset[str] = frozenset(),
     resolve: IdentityResolver | None = None,
+    line_history: LineHistory | None = None,
 ) -> dict:
     """Index a single file's git history. Runs in executor.
 
@@ -348,6 +350,9 @@ def index_file(
     *resolve* is the repo's people resolver (:func:`.records.repo_people`):
     every author figure keys on it. Without one, the file's own authors are
     merged by the same rules.
+
+    *line_history* is the run's one-pass blame; a file it cannot answer is
+    blamed on its own.
     """
     now = _window_anchor(as_of_ts)
     ninety_days_ago_ts = (now - timedelta(days=90)).timestamp()
@@ -392,7 +397,7 @@ def index_file(
         _add_agent_rollup(meta, commits)
         meta["temporal_hotspot_score"] = _temporal_hotspot_score(authored, now)
         if include_blame:
-            _add_blame_ownership(meta, repo, repo_path, now, authors, authored)
+            _add_blame_ownership(meta, repo, repo_path, now, authors, authored, line_history)
         _add_commit_messages(meta, authored, forge)
         # Only the per-file ``--follow`` walk reports an original path.
         if orig_path:
@@ -626,6 +631,19 @@ def _bus_factor(author_counts: Counter[str], total_commits: int) -> int:
     return bus
 
 
+def blamed_size(repo_path: Path, file_path: str) -> int | None:
+    """The size of a file the FULL tier blames, or ``None`` for one it does not."""
+    try:
+        size = (repo_path / file_path).stat().st_size
+    except OSError:
+        return None
+    if size > _MAX_BLAME_SIZE_BYTES and (
+        size > _MAX_FUNCTION_BLAME_SIZE_BYTES or path_origin(file_path) != "production"
+    ):
+        return None
+    return size
+
+
 def _add_blame_ownership(
     meta: dict[str, Any],
     repo: Any,
@@ -633,6 +651,7 @@ def _add_blame_ownership(
     now: datetime,
     authors: _Authors,
     commits: list[_CommitRec],
+    line_history: LineHistory | None = None,
 ) -> None:
     """Blame ownership plus the per-line ``BlameIndex`` (FULL tier), best effort.
 
@@ -658,14 +677,16 @@ def _add_blame_ownership(
     """
     file_path = meta["file_path"]
     try:
-        size = (repo_path / file_path).stat().st_size
-        oversize = size > _MAX_BLAME_SIZE_BYTES
-        if oversize and (
-            size > _MAX_FUNCTION_BLAME_SIZE_BYTES or path_origin(file_path) != "production"
-        ):
+        size = blamed_size(repo_path, file_path)
+        if size is None:
             return
+        oversize = size > _MAX_BLAME_SIZE_BYTES
         blame_idx = build_blame_index(
-            repo, file_path, repo_path=repo_path, max_size_bytes=_MAX_FUNCTION_BLAME_SIZE_BYTES
+            repo,
+            file_path,
+            repo_path=repo_path,
+            max_size_bytes=_MAX_FUNCTION_BLAME_SIZE_BYTES,
+            line_history=line_history,
         )
         if not blame_idx.lines:
             return

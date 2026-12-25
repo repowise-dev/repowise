@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import secrets
+import shutil
 import stat
 import time
 from collections.abc import Iterable
@@ -200,3 +202,16 @@ def comparable_path(path: str | None) -> str:
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned
+
+
+def remove_tree(folder: str | Path) -> None:
+    """Delete a scratch directory git wrote into; best effort.
+
+    Git leaves its object files read-only, and Windows will not unlink those.
+    """
+
+    for folder_path, _folders, names in os.walk(folder):
+        for name in names:
+            with contextlib.suppress(OSError):
+                os.chmod(os.path.join(folder_path, name), stat.S_IWRITE | stat.S_IREAD)
+    shutil.rmtree(folder, ignore_errors=True)
