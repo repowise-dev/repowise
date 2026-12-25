@@ -68,8 +68,8 @@ def cli(ctx: click.Context) -> None:
 
 #: Commands that end with a repository's worth of objects in memory. At exit the
 #: interpreter would collect them one by one, for an OS that takes the memory
-#: anyway; frozen objects are skipped. Reference counting still frees the rest,
-#: but a database or file held in a cycle is then never closed for the command.
+#: anyway; frozen objects are skipped. So the command closes its databases and
+#: files itself: one held in a cycle or a module global is no longer finalized.
 _LEAVES_A_LARGE_HEAP = frozenset({"init", "update"})
 
 #: Commands whose log lines are part of what the user watches.

@@ -13,7 +13,6 @@ and ``--help`` must still list every command.
 
 from __future__ import annotations
 
-import gc
 import subprocess
 import sys
 
@@ -235,7 +234,8 @@ def test_only_index_commands_skip_the_collections_at_exit(command: str, frozen: 
     """Exit handlers still run, whichever command it was."""
     script = (
         "import atexit, gc, sys\n"
-        "atexit.register(lambda: print('frozen at exit', gc.get_freeze_count()))\n"
+        "start = gc.get_freeze_count()\n"
+        "atexit.register(lambda: print('frozen since', gc.get_freeze_count() - start))\n"
         "from repowise.cli.main import cli\n"
         "cli(sys.argv[1:])\n"
     )
@@ -243,6 +243,4 @@ def test_only_index_commands_skip_the_collections_at_exit(command: str, frozen: 
         [sys.executable, "-c", script, command, "--help"], capture_output=True, text=True
     )
     assert done.returncode == 0, done.stderr
-    count = int(done.stdout.rsplit("frozen at exit", 1)[1].split()[0])
-    # Some interpreters start with a few objects frozen.
-    assert (count > gc.get_freeze_count() + 1000) is frozen
+    assert (int(done.stdout.rsplit("frozen since", 1)[1]) > 1000) is frozen
