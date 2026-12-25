@@ -12,7 +12,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from repowise.core.ingestion.git_commit_index import _WINDOW_CACHE_NAME, load_commit_index
+from repowise.core.ingestion.git_commit_index import (
+    _WINDOW_CACHE_NAME,
+    cached_records,
+    load_commit_index,
+)
 
 
 def _init(tmp_path: Path):
@@ -385,3 +389,22 @@ def test_too_many_walked_runs_take_one_full_walk(tmp_path: Path, monkeypatch) ->
     warm = _walk(repo, {"a.py"}, cache_dir, depth=8)
     assert walks == [(repo.head.commit.hexsha, "-8")]
     assert warm == _walk(repo, {"a.py"}, None, depth=8)
+
+
+def test_an_attributes_change_is_not_served_from_the_cache(tmp_path: Path) -> None:
+    # git reads the attributes of today's tree for every old commit's diff.
+    repo = _init(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    base = 1_700_000_000
+    _commit(repo, "sub/gen.py", "x = 1\n", "c0", base)
+    _walk(repo, {"sub/gen.py"}, cache_dir)
+    assert set(cached_records(repo, cache_dir, repo.head.commit.hexsha)) == {
+        repo.head.commit.hexsha
+    }
+
+    _commit(repo, "sub/.gitattributes", "gen.py -diff\n", "c1", base + 10)
+    assert cached_records(repo, cache_dir, repo.head.commit.hexsha) == {}
+    fresh = _walk(repo, {"sub/gen.py"}, None)
+    assert fresh["sub/gen.py"][0][2] == 0
+    assert _walk(repo, {"sub/gen.py"}, cache_dir) == fresh

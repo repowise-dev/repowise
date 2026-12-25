@@ -17,11 +17,13 @@ from repowise.core.changes import (
     change_metadata_sources,
     change_record,
     in_toto_statement,
+    reconstruct,
     reconstruct_changes,
 )
 from repowise.core.changes.reconstruct import change_identity, change_title, without_own_ref
 from repowise.core.changes.source import GitChangeMetadata
 from repowise.core.changes.store import change_provenance, refresh_changes
+from repowise.core.ingestion.git_commit_index import load_commit_index
 from repowise.core.ingestion.git_indexer.commit_rows import build_commit_rows
 
 GERRIT_ID = "I" + "a" * 40
@@ -862,3 +864,26 @@ def test_change_row_reads_labels_a_metadata_source_filled():
     )
     assert labelled["category"] == "fix"
     assert change_row(change, provenance=None, source="git", metadata=None)["category"] == "other"
+
+
+@pytest.mark.parametrize("window", [1, 4, 500])
+def test_rows_the_index_holds_read_as_the_walks(history, tmp_path: Path, monkeypatch, window: int):
+    r, shas = history
+    cache_dir = tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = gitpython.Repo(r.root)
+    load_commit_index(repo, window, {"src/a.py"}, cache_dir=cache_dir)
+    repo.close()
+
+    walked = _changes(r)
+    asked: list[str] = []
+    read = reconstruct._against_first_parent
+
+    def recorded(repo, *revisions):
+        asked.extend(revisions)
+        return read(repo, *revisions)
+
+    monkeypatch.setattr(reconstruct, "_against_first_parent", recorded)
+    assert _changes(r, cache_dir=cache_dir) == walked
+    assert shas["anon_merge"] in asked
+    assert (shas["lone"] in asked) == (window < 500)

@@ -1358,7 +1358,9 @@ class GitIndexer:
                 except Exception as exc:
                     logger.debug("prior_defect_pass_failed", error=str(exc))
             with timed(timings, "git.repo_totals"):
-                totals = capture_repo_totals(repo, people=people)
+                totals = capture_repo_totals(
+                    repo, people=people, cache_dir=self._window_cache_dir()
+                )
         finally:
             repo.close()
         return fix_walk, prior_defects, totals
@@ -1413,7 +1415,7 @@ class GitIndexer:
         if repo is None:
             return RepoTotals()
         try:
-            return capture_repo_totals(repo, prior)
+            return capture_repo_totals(repo, prior, cache_dir=self._window_cache_dir())
         finally:
             with contextlib.suppress(Exception):
                 repo.close()

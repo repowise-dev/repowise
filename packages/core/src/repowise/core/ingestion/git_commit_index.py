@@ -270,18 +270,38 @@ def _record_context(repo: object, head: str) -> str:
     """A fingerprint of what, besides the commit, shapes a record's text.
 
     ``%aN``/``%cN`` follow the ``.mailmap`` at HEAD, replace refs and grafts
-    change parents and diffs, and a few settings change the rendered paths or
-    the rename rows. A cache taken under another fingerprint is not reused.
+    change parents and diffs, and a few settings change the rendered paths, the
+    rename rows or, like the attribute files, how a file's lines are counted. A
+    cache taken under another fingerprint is not reused.
     """
     git = repo.git  # type: ignore[attr-defined]
-    settings = r"^(mailmap\.|core\.quotepath$|diff\.renamelimit$|i18n\.logoutputencoding$)"
+    settings = (
+        r"^(mailmap\.|core\.(quotepath|bigfilethreshold|attributesfile)$"
+        r"|diff\.renamelimit$|diff\.(.*\.)?(algorithm|binary)$|i18n\.logoutputencoding$)"
+    )
     parts = [
         _git_or_empty(git.rev_parse, "-q", "--verify", f"{head}:.mailmap"),
         _git_or_empty(git.config, "--get-regexp", settings),
         _git_or_empty(git.for_each_ref, "refs/replace"),
         _read_or_empty(_git_dir(repo), "info", "grafts"),
     ]
+    if attributes := _attribute_files(repo):
+        parts.append(attributes)
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
+def _attribute_files(repo: object) -> str:
+    """The ``.gitattributes`` files of the working tree, which git reads for any commit's diff."""
+    listed = _git_or_empty(
+        repo.git.ls_files,  # type: ignore[attr-defined]
+        *("-z", "--full-name", "--", ":(top,glob)**/.gitattributes"),
+    )
+    root = getattr(repo, "working_tree_dir", None)
+    files = [
+        f"{path}\0{_read_or_empty(root, path)}" for path in sorted(set(listed.split("\0"))) if path
+    ]
+    files.append(_read_or_empty(_git_dir(repo), "info", "attributes"))
+    return "\0".join(filter(None, files))
 
 
 def _git_or_empty(command: Callable[..., str], *args: str) -> str:
@@ -430,6 +450,46 @@ def _reusable_records(repo: object, records: list[str], taken_shallow: bool) -> 
         if sha and sha not in shallow and (not taken_shallow or _record_has_parents(record)):
             pool[sha] = record
     return pool
+
+
+def cached_records(repo: object, cache_dir: Path | None, head: str) -> dict[str, str]:
+    """Every non-merge commit's raw record the caches under *cache_dir* hold, by sha.
+
+    Only what a fresh walk at *head* would print the same; ``{}`` when nothing is.
+    """
+    if cache_dir is None:
+        return {}
+    pool: dict[str, str] = {}
+    context = None
+    for path in (Path(cache_dir, _WINDOW_CACHE_NAME), *Path(cache_dir).glob(_DEEP_CACHE_GLOB)):
+        try:
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            if cached["version"] != _WINDOW_CACHE_VERSION:
+                continue
+            context = context or _record_context(repo, head)
+            if cached["context"] == context:
+                taken_shallow = cached.get("shallow") is not False
+                pool.update(_reusable_records(repo, cached["records"], taken_shallow))
+        except Exception as exc:  # absent or unreadable: those commits are asked of git
+            logger.debug("commit_cache_unread", path=path.name, error=str(exc))
+    return pool
+
+
+def split_history(
+    repo: object, cache_dir: Path | None, head: str, count: int
+) -> tuple[list[str], list[tuple[int, int]]] | None:
+    """*head*'s *count* non-merge commits: the records at hand, and the slices to walk.
+
+    A slice is ``(skip, count)``. ``None`` when one walk over everything is cheaper.
+    """
+    pool = cached_records(repo, cache_dir, head)
+    if not pool:
+        return None
+    order = _slice_order(repo, head, 0, count)
+    runs = _missing_runs(order, pool)
+    if len(runs) > _MAX_WALKED_RUNS:
+        return None
+    return [pool[sha] for sha in order if sha in pool], [(a, b - a) for a, b in runs]
 
 
 def _shallow_commits(repo: object) -> set[str]:
