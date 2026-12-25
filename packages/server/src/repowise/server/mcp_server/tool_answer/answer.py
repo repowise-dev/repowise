@@ -29,7 +29,8 @@ search → context → read loop with one tool call that returns:
 
 Answer-by-union: when the question names a symbol with N>=2 definitions no
 qualifier disambiguates (``_severity_for`` x 4), the tool returns the UNION of
-their bodies in ``symbol_bodies`` (grounding="exact_symbol", confidence="high")
+their bodies in ``symbol_bodies`` (grounding="exact_symbol"; confidence="high"
+when the question asks for the definitions and none is cut, else "medium")
 rather than a best_guesses pointer list (the pointer list is what triggers the
 agent's get_symbol/get_context drill). A qualified miss (``Parent.leaf`` matching
 no def) returns not-found instead of guessing a same-named symbol elsewhere.
