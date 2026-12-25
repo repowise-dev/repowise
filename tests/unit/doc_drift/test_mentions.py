@@ -269,7 +269,9 @@ def test_attributes_come_from_the_files_on_disk_only(repo: Path) -> None:
     assert "attr/hidden.gen.py" in expected[shas[0], "load_items"]
 
 
-@pytest.mark.parametrize("setting", ["diff.other.binary=auto", "diff.default.binary=true"])
+@pytest.mark.parametrize(
+    "setting", ["diff.other.binary=auto", "diff.default.binary=true", "diff.unset.binary=false"]
+)
 def test_a_driver_setting_that_is_no_plain_yes_or_no_is_left_to_git(
     repo: Path, held_first: None, fewest_shared: None, setting: str
 ) -> None:

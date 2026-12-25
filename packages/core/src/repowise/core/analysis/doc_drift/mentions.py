@@ -15,6 +15,7 @@ import stat
 import string
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -40,6 +41,8 @@ _TO_WORDS = bytes(b if b in _WORD_BYTES else 0x20 for b in range(256))
 
 #: ``(path, blob)`` a commit's tree adds to the one before; ``None`` removes the path.
 _Changes = list[tuple[str, str | None]]
+#: A tree, and the blobs its files stand for.
+_Listed = tuple[str, list[str]]
 
 
 class _Clock(NamedTuple):
@@ -222,9 +225,13 @@ def _blob_mentions(
         scratch = Path(made)
         if not _borrow_objects(root, scratch, clock):
             return None
-        for group, options in ((undecided, ("-I",)), (as_text, ("-a",))):
-            blobs = list({blob: None for _, blob in group})
-            hits = _listed_mentions(scratch, blobs, names, options, clock)
+        groups = [
+            (group, options, _tree_of(scratch, list({blob: None for _, blob in group}), clock))
+            for group, options in ((undecided, ("-I",)), (as_text, ("-a",)))
+            if group
+        ]
+        for group, options, listed in groups:
+            hits = _listed_mentions(scratch, listed, names, options, clock) if listed else None
             if hits is None:
                 return None
             out.update({pair: hits[pair[1]] for pair in group if pair[1] in hits})
@@ -254,20 +261,20 @@ def _own_env() -> dict[str, str]:
     return {**own, **nowhere, "GIT_ATTR_NOSYSTEM": "1", "XDG_CONFIG_HOME": os.devnull}
 
 
-def _listed_mentions(
-    scratch: Path, blobs: Sequence[str], names: set[str], options: Sequence[str], clock: _Clock
-) -> dict[str, set[str]] | None:
-    """The *names* each of *blobs* mentions, by one ``git grep`` over a tree of them all."""
-    if not blobs:
-        return {}
+def _tree_of(scratch: Path, blobs: list[str], clock: _Clock) -> _Listed | None:
+    """One tree of *blobs*, each named by its place in the list."""
     rows = "".join(f"100644 blob {blob}\t{at:08}\n" for at, blob in enumerate(blobs))
-    env = _own_env()
-    # Fails on a blob that is not there, which the grep would pass over.
-    tree = _git(scratch, clock, "mktree", stdin=rows.encode("ascii"), env=env)
-    if tree is None:
-        return None
-    where = tree.decode("ascii").strip()
-    lines = _grep(scratch, sorted(names), where, options=options, clock=clock, env=env)
+    # Fails on a blob that is not there, which a grep would pass over.
+    tree = _git(scratch, clock, "mktree", stdin=rows.encode("ascii"), env=_own_env())
+    return None if tree is None else (tree.decode("ascii").strip(), blobs)
+
+
+def _listed_mentions(
+    scratch: Path, listed: _Listed, names: set[str], options: Sequence[str], clock: _Clock
+) -> dict[str, set[str]] | None:
+    """The *names* each listed blob mentions, by one ``git grep``."""
+    tree, blobs = listed
+    lines = _grep(scratch, sorted(names), tree, options=options, clock=clock, env=_own_env())
     if lines is None:
         return None
     hits: dict[str, set[str]] = {}
@@ -329,7 +336,8 @@ def _binary_by_attribute(root: Path, paths: Sequence[str], clock: _Clock) -> dic
     if not paths:
         return {}
     # ``git grep`` reads the attribute files on disk only, not those in the index.
-    env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tempfile.gettempdir(), "repowise-none")}
+    nowhere = os.path.join(tempfile.gettempdir(), f"repowise-{uuid.uuid4().hex}")
+    env = {**os.environ, "GIT_INDEX_FILE": nowhere}
     stdin = "".join(f"{path}\0" for path in paths).encode("utf-8", "surrogateescape")
     raw = _git(root, clock, "check-attr", "-z", "--stdin", "diff", stdin=stdin, env=env)
     if raw is None:
@@ -342,9 +350,10 @@ def _binary_by_attribute(root: Path, paths: Sequence[str], clock: _Clock) -> dic
     says = {"set": False, "unset": True}
     for setting in filter(None, _text(drivers).split("\0")):
         key, _, value = setting.partition("\n")
-        says[key.removeprefix("diff.").removesuffix(".binary")] = value == "true"
-    if "default" in says:
-        return None  # this one is for the files without the attribute
+        driver = key.removeprefix("diff.").removesuffix(".binary")
+        if driver in ("set", "unset", "unspecified", "default"):
+            return None  # git's own words, and the driver of files that name none
+        says[driver] = value == "true"
     of = dict(zip(fields[0::3], fields[2::3], strict=False))
     return {path: says[value] for path, value in of.items() if value in says}
 
