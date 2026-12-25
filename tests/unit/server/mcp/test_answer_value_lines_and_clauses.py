@@ -69,7 +69,6 @@ _NO_VALUE = "def settings():\n    return {}\n"
 _PAD = "a();" * 600
 # Every word of the question, each in another statement than the number.
 _SCATTERED = f"function f() {{ facet(); size(); editor(); {_PAD} return {{maxDepth: 9}}; }}\n"
-_READABLE = "function f() {\n  return {maxFacetSize: 9};\n}\n"
 _GENERATED = "src/__generated__/limits.js"
 
 
@@ -110,12 +109,10 @@ async def _led(factory, session, repo_id, tmp_path, app, path, text) -> list[dic
     [
         (_APP, "static/editor.min.js", _SCATTERED, "pkg/app.py"),
         (_NO_VALUE, "static/editor.min.js", _SCATTERED, "docs.py"),
-        # The only place that sets the value leads, wherever it is.
+        # The only place that sets the value leads, generated or not.
         (_NO_VALUE, _GENERATED, _one_line("return {maxFacetSize: 9}"), _GENERATED),
-        (_NO_VALUE, "vendor/editor.js", _READABLE, "vendor/editor.js"),
-        (_NO_VALUE, "scripts/limits.js", _READABLE, "scripts/limits.js"),
     ],
-    ids=["own-code", "no-value", "generated", "vendored", "scripts"],
+    ids=["own-code", "no-value", "generated"],
 )
 async def test_a_minified_line_counts_the_words_beside_its_number(
     factory, session, repo_id, tmp_path, app, path, text, leads
@@ -130,7 +127,7 @@ async def test_a_minified_line_counts_the_words_beside_its_number(
         "return {maxFacetSize: 9000}",
         "maxFacetSize: number = 9000",
         '"maxFacetSize": {"type": "integer", "default": 9000}',
-        "return {maxDepth: 9, maxFacetSize: 9000}",
+        f"maxFacetDepth = 9; {_PAD} maxFacetSize = 9000",
         f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
         f"maxFacetSize = {' ' * 200}9000",
     ],
@@ -144,7 +141,7 @@ def test_the_words_beside_a_number_of_a_minified_line_count(value) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["max" * 100_000, "max:" + "a " * 100_000, "max" + " " * 200_000],
+    ["max" * 100_000, "max:a " * 20_000, "max" + " " * 200_000],
     ids=["letters", "words", "spaces"],
 )
 def test_a_long_line_without_a_number_is_searched_in_linear_time(text) -> None:

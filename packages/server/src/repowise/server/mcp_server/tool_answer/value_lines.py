@@ -102,7 +102,7 @@ def _minified_evidence(nouns: list[str], words: list[str], text: str) -> set[str
     """The most *nouns* found close before one number that a minified line sets.
     Every repeat but the spaces is bounded, so the search stays linear in the line."""
     assigns = re.compile(
-        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s*(?::[^=]{{0,120}}?)??[:=]\s*-?[0-9]",
+        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,200}}['\"]?\s*(?::[^=]{{0,120}}?)??[:=]\s*-?[0-9]",
         re.IGNORECASE,
     )
     best: set[str] = set()
