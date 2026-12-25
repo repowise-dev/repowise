@@ -60,8 +60,8 @@ export function DocsHeader({
             key={tab.href}
             href={tab.href}
             aria-current={tab.isActive ? "page" : undefined}
-            // The ring sits inside: the tab is as tall as the bar, which would clip it.
-            className={cn(viewTabClass(tab.isActive), "focus-visible:ring-inset focus-visible:ring-offset-0")}
+            // The app's focus outline, drawn inside: the tab is as tall as the bar, which would clip it.
+            className={cn(viewTabClass(tab.isActive), "focus-visible:-outline-offset-2! focus-visible:ring-0 focus-visible:ring-offset-0")}
           >
             <span>{tab.label}</span>
             {tab.badge ? <span className={VIEW_TAB_COUNT_CLASS}>{tab.badge}</span> : null}
