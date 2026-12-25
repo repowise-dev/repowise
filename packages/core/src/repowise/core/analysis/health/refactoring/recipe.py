@@ -644,7 +644,7 @@ def verify_check(validation: Any) -> dict[str, Any]:
     elif total:
         text = f"The {total} guarding tests (not listed here) pass after the edit."
     else:
-        text = "No guarding test was found; the test added before the edit passes after it."
+        text = "No guarding test was listed; the test found or added before the edit passes after it."
     return {
         "kind": "verify",
         "text": text,

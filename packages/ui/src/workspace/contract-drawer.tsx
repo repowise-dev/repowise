@@ -19,6 +19,7 @@ import { ExternalLink } from "lucide-react";
 import type {
   BreakingChange,
   ContractSchema,
+  MissingRoute,
   SchemaField,
   WorkspaceContractLinkEntry,
   WorkspaceTestImpactResponse,
@@ -33,6 +34,7 @@ import {
 } from "./breaking-change-row";
 import { ContractIdentity, distinctService } from "./contract-identity";
 import { FilePath } from "../shared/file-path";
+import { withInlineCode } from "../shared/inline-code";
 import { ContractPromptButton } from "./contract-prompt-button";
 import { ContractTestsSection } from "./contract-tests-section";
 import { contractTypeLabel } from "./contract-type-label";
@@ -42,10 +44,12 @@ import {
   contractMetaEntries,
   contractMetaLabel,
   flattenSchemaFields,
+  missingRouteProse,
   providerLinkedProse,
   schemaFieldConstraints,
   unlinkedProviderProse,
   unmatchedConsumerProse,
+  unmatchedGroup,
   unmatchedReasonCopy,
   type ContractEntry,
 } from "./contract-facts";
@@ -72,6 +76,8 @@ export interface ContractDrawerProps {
   links?: WorkspaceContractLinkEntry[];
   /** Why a consumer matched nothing, from the detail endpoint. */
   unmatchedReason?: string | null | undefined;
+  /** Set when the call surely has no route. */
+  missingRoute?: MissingRoute | null | undefined;
   /** Request and response fields, when a reader recovered them. */
   schema?: ContractSchema | null | undefined;
   /** Changes from the latest report that touch this contract id. */
@@ -97,6 +103,7 @@ export function ContractDrawer({
   error = null,
   links = [],
   unmatchedReason = null,
+  missingRoute = null,
   schema,
   breakingChanges = [],
   testImpact = null,
@@ -133,6 +140,7 @@ export function ContractDrawer({
           error={error}
           links={links}
           unmatchedReason={unmatchedReason}
+          missingRoute={missingRoute}
           schema={schema ?? null}
           breakingChanges={breakingChanges}
           testImpact={testImpact}
@@ -158,6 +166,7 @@ function Body({
   error,
   links,
   unmatchedReason,
+  missingRoute,
   schema,
   breakingChanges,
   testImpact,
@@ -172,6 +181,7 @@ function Body({
   error: string | null;
   links: WorkspaceContractLinkEntry[];
   unmatchedReason: string | null;
+  missingRoute: MissingRoute | null;
   schema: ContractSchema | null;
   breakingChanges: BreakingChange[];
   testImpact: WorkspaceTestImpactResponse | null;
@@ -200,6 +210,7 @@ function Body({
             contract={contract}
             links={links}
             unmatchedReason={unmatchedReason}
+            missingRoute={missingRoute}
             breakingChanges={breakingChanges}
           />
         </div>
@@ -253,6 +264,7 @@ function Body({
           error={error}
           links={links}
           unmatchedReason={unmatchedReason}
+          missingRoute={missingRoute}
           codeLinks={codeLinks}
           onSelectContract={onSelectContract}
         />
@@ -351,6 +363,7 @@ function Counterparts({
   error,
   links,
   unmatchedReason,
+  missingRoute,
   codeLinks,
   onSelectContract,
 }: {
@@ -359,6 +372,7 @@ function Counterparts({
   error: string | null;
   links: WorkspaceContractLinkEntry[];
   unmatchedReason: string | null;
+  missingRoute: MissingRoute | null;
   codeLinks?: BreakingChangeLinks | undefined;
   onSelectContract?: ((ref: ContractRef) => void) | undefined;
 }) {
@@ -381,11 +395,21 @@ function Counterparts({
   }
   if (links.length === 0) {
     return (
-      <Section title={isProvider ? "No caller found" : unmatchedReasonCopy(unmatchedReason).title}>
+      <Section
+        title={
+          isProvider
+            ? "No caller found"
+            : unmatchedReasonCopy(
+                unmatchedGroup({ reason: unmatchedReason, missing_route: missingRoute }),
+              ).title
+        }
+      >
         <Quiet>
           {isProvider
             ? unlinkedProviderProse(contract)
-            : unmatchedConsumerProse(unmatchedReason, contract)}
+            : missingRoute
+              ? withInlineCode(missingRouteProse(missingRoute))
+              : unmatchedConsumerProse(unmatchedReason, contract)}
         </Quiet>
       </Section>
     );

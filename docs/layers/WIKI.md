@@ -72,28 +72,25 @@ scripts, and the lines a pull request's GitHub or GitLab CI runs. Each command
 is cited with the line that states it. Without a model the page lists the same
 commands and quotes the same documents.
 
-A flow page follows one operation, such as a CLI command, a route handler or
-an MCP tool, from the function that starts it through the calls that carry it.
-The steps are traced from the call graph, so a keyed and a keyless index pick
-the same ones. A model explains each step, and a keyless run lists the steps
-with their line spans. Every step is cited as `path:start-end`. A step says how
-its caller runs it, such as in a loop or under a condition, and which interface
-method the code names. When several methods can answer a call, the page lists
-them as alternatives of that one step. A function that is passed to another call,
-such as a job or a callback, is a step "handed over as a value", because whoever
-receives it decides when it runs.
+A flow page follows one operation, such as a command, a route or an agent tool,
+from the function that starts it through the calls that carry it. Every step is
+cited as `path:start-end` and says how it runs, such as in a loop or under a
+condition. The steps come from the call graph, so they are the same with or
+without a model. A model only explains them.
 
-Flow pages start at the known entries of the repository: its programs first,
-then HTTP routes, commands, agent tools, background jobs, message consumers and
-public API. A route whose function is not known is listed as an entry and gets
-no page. Only a repository with no known entry worth walking falls back to large
-functions that nothing calls.
+- Methods that could each answer a call are listed as alternatives of one step.
+- A job or callback passed to another call is a step "handed over as a value",
+  because whoever receives it decides when it runs.
+- Pages start from the repository's known entries: its programs first, then HTTP
+  routes, commands, agent tools, background jobs, message consumers and public
+  API. A route whose function is not known is listed and gets no page. A
+  repository with no known entry falls back to large functions nothing calls.
+- The title is what a person types (`How app sync works`), the request it
+  answers, or the first sentence of the function's docstring.
 
-A flow page is titled by what a person types (`How app sync works`), by the
-request it answers, or else by the first sentence of the function's docstring.
-How It Works is told from the flow pages. Without a model it lists them: what
-each operation does, where it starts and what it calls first. `repowise update`
-renders that list again when an operation in it changes.
+How It Works is told from the flow pages. Without a model it lists what each
+operation does, where it starts and what it calls first, and `repowise update`
+keeps that list current.
 
 How It Works ends with "What starts this code": the entry points found in the
 code by kind (programs, HTTP routes, CLI commands, agent tools, jobs, message

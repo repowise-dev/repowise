@@ -29,7 +29,8 @@ search → context → read loop with one tool call that returns:
 
 Answer-by-union: when the question names a symbol with N>=2 definitions no
 qualifier disambiguates (``_severity_for`` x 4), the tool returns the UNION of
-their bodies in ``symbol_bodies`` (grounding="exact_symbol", confidence="high")
+their bodies in ``symbol_bodies`` (grounding="exact_symbol"; confidence="high"
+when the question asks for the definitions and none is cut, else "medium")
 rather than a best_guesses pointer list (the pointer list is what triggers the
 agent's get_symbol/get_context drill). A qualified miss (``Parent.leaf`` matching
 no def) returns not-found instead of guessing a same-named symbol elsewhere.
@@ -104,6 +105,7 @@ from repowise.server.mcp_server._entry_trace import (
     expand_via_entry_trace as _expand_via_entry_trace,
 )
 from repowise.server.mcp_server._flow_path import expand_via_flow_path as _expand_via_flow_path
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -115,10 +117,17 @@ from repowise.server.mcp_server._line_hits import line_read_memo
 from repowise.server.mcp_server._meta import NO_HITS_RECOVERY_HINT as _NO_HITS_RECOVERY_HINT
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
+from repowise.server.mcp_server._named_paths import files_written_in, written_paths
 from repowise.server.mcp_server._neighbor_rerank import (
     expand_via_neighbor_rerank as _expand_via_neighbor_rerank,
 )
-from repowise.server.mcp_server._origin_rank import load_row_languages, load_row_origins
+from repowise.server.mcp_server._origin_rank import (
+    demoted_origins,
+    file_origins,
+    is_demoted_path,
+    load_row_languages,
+    load_row_origins,
+)
 from repowise.server.mcp_server._savings.interaction import note_grade_reason, timed_stage
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
@@ -136,8 +145,8 @@ from repowise.server.mcp_server.tool_answer.callers import (
     attach_graph_callers,
     caller_evidence,
     caller_lines,
-    is_caller_question,
     is_impact_question,
+    may_ask_for_callers,
 )
 from repowise.server.mcp_server.tool_answer.citations import answer_files
 from repowise.server.mcp_server.tool_answer.clauses import cover_clauses
@@ -385,7 +394,7 @@ async def _run_retrieval_pipeline(
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
         await _apply_pagerank_bias(hits, ctx, repo_id)
-    # 1-hop walk rescues "right module, wrong file" near-misses.
+    # 1-hop walk fills the slots search left empty with neighbours of the top hits.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
     # Graph expansion can pull excluded neighbors back in; re-filter before the cap.
@@ -406,6 +415,7 @@ async def _run_retrieval_pipeline(
                     session_factory=ctx.session_factory,
                     question=question,
                     scope=scope,
+                    flags=await graph_file_tests(session, repo_id),
                 )
     # Concept anchoring: a why/value question pinning a number to a behaviour
     # anchors the file whose source comment justifies that number.
@@ -474,7 +484,9 @@ async def _run_retrieval_pipeline(
     # join just below the top three. No-op when the question has neither.
     try:
         issue = await issue_files(ctx, question)
+        trace_files = set(issue.traced)
     except Exception:
+        trace_files = set()
         _log.warning("get_answer: issue file lookup failed", exc_info=True)
     else:
 
@@ -496,6 +508,29 @@ async def _run_retrieval_pipeline(
     # Documents a question word names join the same way; no page carries them.
     docs = await documents
     hits = place_documents(hits, docs.hits)
+    # A path the question writes out places its file last, so nothing above
+    # pushes it past the cut. A trace has ordered its own files, and a bare
+    # "setup.py" does not mean a fixture's.
+    with contextlib.suppress(Exception):
+        async with get_session(ctx.session_factory) as session:
+            written = await files_written_in(session, repo_id, question, exclude_spec)
+            written_origins = await file_origins(session, repo_id, written)
+        demoted = demoted_origins(question)
+        typed = [t.lower() for t in written_paths(question)]
+        with_folder = tuple(f"/{t}" for t in typed if "/" in t)
+        written = [
+            p
+            for p in written
+            if in_scope(p, scope)
+            and p not in trace_files
+            and (
+                p.lower() in typed
+                or p.lower().endswith(with_folder)
+                or not is_demoted_path(p, demoted, written_origins)
+            )
+        ]
+        if written:
+            hits = place_named_files(hits, written)
     hits = drop_ruled_out_files(hits, question)
     # A compound question gets each later clause's best file into the top five.
     with contextlib.suppress(Exception):
@@ -648,7 +683,7 @@ async def _origin_answer(ask: _Ask, scope: str | None) -> dict | None:
 
 async def _graph_callers(ask: _Ask, retrieved: _Retrieved):
     """The graph's callers as evidence for a caller question; no query otherwise."""
-    if not is_caller_question(ask.question, retrieved.question_ids):
+    if not may_ask_for_callers(ask.question, retrieved.question_ids):
         return NO_EVIDENCE
     try:
         async with get_session(ask.ctx.session_factory) as session:
@@ -1049,10 +1084,14 @@ async def _cache_and_stamp(
     reaches the cache row. A cut-off answer is not cached, so asking again
     synthesizes afresh.
     """
-    degraded = _degraded_legs(_retrieval_legs())
+    legs = _retrieval_legs()
+    degraded = _degraded_legs(legs)
     if degraded:
         payload["_retrieval_degraded"] = degraded
-    if write_cache and not cut_off:
+    # A reply whose leg timed out should not stick in the answer cache once the
+    # late build finishes and is sealed for subsequent calls.
+    timed_out = any(status == "timeout" for status in legs.values())
+    if write_cache and not cut_off and not timed_out:
         await _write_answer_cache(
             payload,
             ctx=ask.ctx,

@@ -20,7 +20,7 @@ import zlib
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
-from .languages.families import calling_family
+from .languages.families import called_groups, groups_of
 
 #: Bump when what is recorded changes: a file with another version counts as unread.
 OPEN_CALLS_VERSION = 1
@@ -123,6 +123,8 @@ class OpenCalls:
     def __init__(self, graph: Any) -> None:
         self._graph = graph
         self._named: dict[tuple[str, str], list[OpenCall]] = {}
+        #: Those written in a language that ignores case, whatever the callee's own does.
+        self._named_any_case: dict[tuple[str, str], list[OpenCall]] = {}
         self._naming: dict[str, list[OpenCall]] = {}
         unread: set[str] = set()
         for path, node in graph.nodes(data=True):
@@ -142,7 +144,11 @@ class OpenCalls:
         for candidate in call.candidates:
             self._naming.setdefault(candidate, []).append(call)
         if not call.closed:
-            self._named.setdefault(_key(language, call.name), []).append(call)
+            named, name = self._named, call.name
+            if language in _IGNORES_CASE:
+                named, name = self._named_any_case, name.lower()
+            for group in called_groups(language):
+                named.setdefault((group, name), []).append(call)
 
     def naming(self, symbol_id: str) -> tuple[OpenCall, ...]:
         """The open calls with *symbol_id* among their candidates."""
@@ -158,7 +164,9 @@ class OpenCalls:
         if name in _CONSTRUCTORS and node.get("parent_name"):
             names.add(node["parent_name"].rpartition("::")[2])
         for written in sorted(names):
-            found += self._named.get(_key(language, written), ())
+            for group in groups_of(language):
+                found += self._named.get((group, written), ())
+                found += self._named_any_case.get((group, written.lower()), ())
         return tuple(dict.fromkeys(found))
 
     def _overridden(self, symbol_id: str) -> list[str]:
@@ -173,10 +181,6 @@ class OpenCalls:
                     and base not in found
                 ]
         return found
-
-
-def _key(language: str, name: str) -> tuple[str, str]:
-    return calling_family(language), name.lower() if language in _IGNORES_CASE else name
 
 
 def _has_calls(language: str) -> bool:

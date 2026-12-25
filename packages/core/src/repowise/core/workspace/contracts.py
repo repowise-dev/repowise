@@ -150,8 +150,11 @@ SERVICES_FP_KEY = "services_fp"
 # migrations leave are read.
 # A string is a SQL consumer only when it has a statement's form. A table's row also
 # lists the other functions of its file that use the table (:mod:`.contract_places`).
-# Version 22 reads Axum routes registered with ``routes!`` of utoipa-axum (#8191).
-CONTRACTS_VERSION = 22
+# A Compose service's settings are filled from the ``.env`` beside its file.
+# In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
+# file's constant of its name, and a comment does not hide a call's verb.
+# Axum routes registered with ``routes!`` of utoipa-axum are read.
+CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
@@ -1165,7 +1168,11 @@ async def _extract_one_repo(
     """
     from .extractors import merge_openapi_providers
     from .extractors.base import held_source_files, iter_source_files
-    from .extractors.library_calls import resolve_library_calls, with_resolved_calls
+    from .extractors.library_calls import (
+        LIBRARY_CALLS_CUT_STAT,
+        resolve_library_calls,
+        with_resolved_calls,
+    )
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
@@ -1216,6 +1223,8 @@ async def _extract_one_repo(
         sources = {path: content for path, _suffix, content in files}
         resolved = await resolve_library_calls(alias, repo_index, sources)
         contracts = with_resolved_calls(contracts, resolved)
+        if cut := sum(call.cut_short for call in resolved):
+            stats[LIBRARY_CALLS_CUT_STAT] = cut
 
     # Before binding, so a code provider's pre-set symbol id flows into
     # attach_signature_schemas and its parameter list becomes the schema.

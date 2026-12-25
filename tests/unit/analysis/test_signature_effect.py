@@ -18,6 +18,27 @@ from repowise.core.analysis.signature_effect import (
     parameter_names,
 )
 
+
+@pytest.mark.parametrize(
+    ("before", "after", "language", "effect"),
+    [
+        ("f(String s) -> void", "f(@Nonnull final String s) -> void", "java", EFFECT_NONE),
+        ("f(@Size(min = max(1, 2)) int n) -> int", "f(int n) -> int", "java", EFFECT_NONE),
+        ("F(string s) -> Foo", "F(string? s) -> Foo?", "csharp", EFFECT_NONE),
+        ("F(List<string> s) -> T", "F([NotNull] List<string?>? s) -> T", "csharp", EFFECT_NONE),
+        ("F(Int32 n) -> String", "F(int n) -> string", "csharp", EFFECT_NONE),
+        # On a value type the mark is another type.
+        ("F(int n) -> void", "F(int? n) -> void", "csharp", EFFECT_BREAKING),
+        ("F(KeyValuePair<K, V>? n)", "F(KeyValuePair<K, V> n)", "csharp", EFFECT_BREAKING),
+        ("F(List<KeyValuePair<K, V>>? n)", "F(List<KeyValuePair<K, V>> n)", "csharp", EFFECT_NONE),
+        ("F() -> DateTime", "F() -> DateTime?", "csharp", EFFECT_BREAKING),
+        ("f(@A String s) -> void", "f(@A String s, int n) -> void", "java", EFFECT_BREAKING),
+    ],
+)
+def test_annotations_and_nullable_hints_are_no_change(before, after, language, effect):
+    assert classify_signature_change(before, after, language, "method").effect == effect
+
+
 BREAKS = {EFFECT_BREAKING, EFFECT_UNKNOWN}
 
 
@@ -433,3 +454,24 @@ def test_go_parameter_renames_are_compatible():
 )
 def test_parameter_renames_follow_whether_callers_can_name_them(before, after, lang, effect):
     assert _effect(before, after, lang).effect == effect
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "effect"),
+    [
+        ("void f(Map<K,V> m)", "void f(Map<K, V> m)", EFFECT_NONE),
+        ("void f(Map<K, V> m)", "void f(Map<? extends K, ? extends V> m)", EFFECT_COMPATIBLE),
+        ("void f(Map<? extends K, V> m)", "void f(Map<K, V> m)", EFFECT_BREAKING),
+        ("void f(Map<K, V> m)", "void f(Map<? extends K, W> m)", EFFECT_BREAKING),
+        # One bound turned round, another added: ``Map<Integer, V>`` no longer fits.
+        ("void f(Map<? extends K, V> m)", "void f(Map<? super K, ? extends V> m)", EFFECT_BREAKING),
+        (
+            "void f(Map<? extends K, V> m)",
+            "void f(Map<? extends K, ? super V> m)",
+            EFFECT_COMPATIBLE,
+        ),
+        ("void f(List<List<K>> m)", "void f(List<List<? extends K>> m)", EFFECT_BREAKING),
+    ],
+)
+def test_a_java_wildcard_added_to_a_parameter_keeps_every_call(before, after, effect):
+    assert _effect(before, after, "java").effect == effect
