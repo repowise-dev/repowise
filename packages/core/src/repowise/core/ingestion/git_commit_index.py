@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -278,25 +278,28 @@ def _record_context(repo: object, head: str) -> str:
     cache taken under another fingerprint is not reused.
     """
     git = repo.git  # type: ignore[attr-defined]
-    settings = (
+    names = (
         r"^(mailmap\.|core\.(quotepath|bigfilethreshold|attributesfile)$|log\.show(root|signature)$"
         r"|diff\.(renamelimit|ignoresubmodules|orderfile)$|diff\.(.*\.)?(algorithm|binary)$"
         r"|submodule\..*\.ignore$|i18n\.logoutputencoding$)"
     )
+    settings = _git_or_empty(git.config, "--get-regexp", names)
+    # The last one given wins, as git has it.
+    values = dict(line.partition(" ")[::2] for line in settings.split("\n"))
     parts = [
         _git_or_empty(git.rev_parse, "-q", "--verify", f"{head}:.mailmap"),
-        _git_or_empty(git.config, "--get-regexp", settings),
+        settings,
         _git_or_empty(git.for_each_ref, "refs/replace"),
         _read_or_empty(_git_dir(repo), "info", "grafts"),
     ]
-    if blob := _git_or_empty(git.config, "--get", "mailmap.blob"):
+    if blob := values.get("mailmap.blob"):
         parts.append(_git_or_empty(git.rev_parse, "-q", "--verify", blob))
-    if files := _files_git_reads(repo):
+    if files := _files_git_reads(repo, values):
         parts.append(files)
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
-def _files_git_reads(repo: object) -> str:
+def _files_git_reads(repo: object, settings: Mapping[str, str]) -> str:
     """The files on disk that decide any commit's names and line counts; ``""`` without one.
 
     A ``.gitattributes`` counts in each folder of the working tree with a tracked
@@ -323,10 +326,12 @@ def _files_git_reads(repo: object) -> str:
         for name in (".mailmap", ".gitmodules", ".gitattributes", *names):
             found[name] = Path(root, name)
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    own = _git_or_empty(git.config, "--type=path", "--get", "core.attributesfile")
-    found["core.attributesfile"] = Path(root, own or config / "git" / "attributes")
-    if mailmap := _git_or_empty(git.config, "--type=path", "--get", "mailmap.file"):
-        found["mailmap.file"] = Path(root, mailmap)
+    own = settings.get("core.attributesfile")
+    found["core.attributesfile"] = Path(
+        root, os.path.expanduser(own) if own else config / "git" / "attributes"
+    )
+    if mailmap := settings.get("mailmap.file"):
+        found["mailmap.file"] = Path(root, os.path.expanduser(mailmap))
     for name, path in found.items():
         with contextlib.suppress(OSError):  # most folders have none
             digests.append(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")
