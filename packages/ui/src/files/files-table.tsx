@@ -182,13 +182,37 @@ export function FilesTable({ files, fileHref, sortKey, sortDir, onSort }: FilesT
                       "group border-b border-[var(--color-table-divider)] text-sm transition-colors hover:bg-[var(--color-bg-elevated)]",
                     )}
                   >
-                    {/* File path */}
+                    {/* File path. The two marks are icon-only, so each
+                        carries its name in words too: a `title` for the
+                        hover tooltip and an aria-label for the screen reader
+                        the svg alone would skip. "Entry point" is the word
+                        the file page's mark row uses (file-marks.tsx). */}
                     <span className="flex min-w-0 items-center gap-1.5">
                       {f.is_entry_point && (
-                        <LogIn className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent-primary)]" />
+                        <span
+                          role="img"
+                          aria-label="Entry point"
+                          title="Entry point"
+                          className="shrink-0"
+                        >
+                          <LogIn
+                            aria-hidden
+                            className="h-3.5 w-3.5 text-[var(--color-accent-primary)]"
+                          />
+                        </span>
                       )}
                       {f.is_test && (
-                        <FlaskConical className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
+                        <span
+                          role="img"
+                          aria-label="Test file"
+                          title="Test file"
+                          className="shrink-0"
+                        >
+                          <FlaskConical
+                            aria-hidden
+                            className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]"
+                          />
+                        </span>
                       )}
                       <FilePath
                         path={f.file_path}
