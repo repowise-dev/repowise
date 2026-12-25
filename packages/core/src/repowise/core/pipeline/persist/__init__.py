@@ -115,6 +115,7 @@ from .tombstones import (
     TOMBSTONE_RETENTION,
     _log,
     mark_page_ids_stale,
+    mark_pages_pending,
     mark_stale_pages,
     mark_tombstone_pages,
     reconcile_full_index_scope,

@@ -650,7 +650,8 @@ OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
 #: Before the page tree, which places the sections with every other page.
 DOCUMENT_SECTIONS_STEP = Step("Document sections persist", persist_document_sections, guarded=False)
 
-#: Last in either writer: plugins see the final rows, and a raise rolls back the update.
+#: Last in either index write: plugins see its final rows, and a raise rolls it back.
+#: A docs update writes its pages and decisions after it.
 PLUGIN_RECORDS_STEP = Step("Plugin records", persist_plugin_records, guarded=False)
 
 # Range-scoped steps are the ones a later run cannot heal on its own; the
@@ -992,7 +993,7 @@ async def persist_incremental_index(
 
     if note := failure_summary(getattr(graph_builder, "resolve_failures", [])):
         ctx.degraded.append(note)
-    await _write(ctx)
+    await write_index(ctx)
 
 
 async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
@@ -1057,8 +1058,40 @@ async def stamp_retried_update(session: Any, repo_id: str, head: str) -> None:
     repo.updated_at = datetime.now(UTC)
 
 
-async def _write(ctx: IncrementalPersist) -> None:
-    """Open the store, run every step in one transaction, then the cleanup tail."""
+async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
+    """Score the new commits and write their summaries, once this update stored them.
+
+    After the transaction, so the scan never holds the write lock, and on every
+    update, not only those with git changes: a backlog an earlier budget left
+    drains here, and an empty window costs one query.
+    """
+    from repowise.core.changes.summary import start_after_update
+    from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
+
+    with timed(ctx.timings, "persist.commit_health"):
+        await refresh_commit_health_after_update(
+            sf,
+            ctx.repo_id,
+            str(ctx.repo_path),
+            background=True,
+            captured=ctx.captured_shas,
+        )
+    # Written by a detached process once this run releases its locks; nothing
+    # when no model is configured.
+    await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+
+
+async def write_index(
+    ctx: IncrementalPersist,
+    steps: tuple[Step, ...] = INCREMENTAL_STEPS,
+    *,
+    background_work: bool = True,
+) -> None:
+    """Open the store, run *steps* in one transaction, then the cleanup tail.
+
+    A docs update passes ``background_work=False`` and starts it after its
+    pages, whose writes the scan would compete with.
+    """
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -1092,7 +1125,7 @@ async def _write(ctx: IncrementalPersist) -> None:
                     record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
             prior_synced_at = repo.updated_at if ctx.retry_prune else None
             ctx.session, ctx.repo_id = session, repo.id
-            await run_steps(ctx, INCREMENTAL_STEPS)
+            await run_steps(ctx, steps)
             deleted_decisions = await take_deleted_decision_vector_ids(session)
             if prior_synced_at is not None:
                 repo.updated_at = prior_synced_at  # Git totals write their own timestamp.
@@ -1102,23 +1135,8 @@ async def _write(ctx: IncrementalPersist) -> None:
         if timings is not None:
             timings.stop("persist.commit")
 
-        # Every update, not only those with git changes: a backlog an earlier
-        # budget left drains here, and an empty window costs one query.
-        from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
-
-        with timed(timings, "persist.commit_health"):
-            await refresh_commit_health_after_update(
-                sf,
-                ctx.repo_id,
-                str(ctx.repo_path),
-                background=True,
-                captured=ctx.captured_shas,
-            )
-        # The new changes' summaries, written by a detached process once this
-        # run releases its locks; nothing when no model is configured.
-        from repowise.core.changes.summary import start_after_update
-
-        await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+        if background_work:
+            await start_background_work(ctx, sf)
 
         from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 
