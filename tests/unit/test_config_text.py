@@ -78,12 +78,13 @@ def _nothing_named_yet() -> None:
 def test_a_file_past_a_limit_raises_the_librarys_error_and_is_named(
     load: Callable[..., Any], text: Any, error: type[Exception]
 ) -> None:
+    absolute = Path("m/file").absolute()
     with capture_logs() as logs:
-        for source in ("D:/repo/m/file", "m/file"):  # two readers, two spellings
+        for source in (absolute, "m/file"):  # two readers, two spellings
             with pytest.raises(error):
                 load(text, source)
     assert [(line["event"], line["path"]) for line in logs] == [
-        ("config_file_skipped", "D:/repo/m/file")
+        ("config_file_skipped", absolute.as_posix())
     ]
 
 
@@ -103,8 +104,15 @@ def test_each_document_and_each_file_counts_on_its_own() -> None:
     with capture_logs() as logs:
         for name in ("package.json", "apps/shop/package.json"):
             with pytest.raises(json.JSONDecodeError):
-                load_json(f'{{"name": "{name}", "a": {_DIGITS}}}', name)
+                load_json(f'{{"a": {_DIGITS}}}', name)
     assert [line["path"] for line in logs] == ["package.json", "apps/shop/package.json"]
+
+
+def test_the_log_does_not_quote_the_value_a_parser_refused() -> None:
+    with capture_logs() as logs, pytest.raises(yaml.YAMLError) as raised:
+        load_yaml("lead: !!int alice@example.com", "teams.yml")
+    assert "alice" not in f"{logs}{raised.value}"
+    assert [line["path"] for line in logs] == ["teams.yml"]
 
 
 def test_aliases_that_multiply_do_not_multiply_the_work() -> None:

@@ -107,18 +107,22 @@ def _too_deep(value: Any) -> bool:
     return True
 
 
+def _same_file(one: str, other: str) -> bool:
+    """Whether both name one file: one reader has the absolute path, another the path in the repo."""
+    if Path(one).is_absolute() == Path(other).is_absolute():
+        return one == other
+    return one.endswith(f"/{other}") or other.endswith(f"/{one}")
+
+
 def _refused(source: str | Path, text: str | bytes, exc: Exception | None = None) -> str:
     """Why *text* is not read, said once per file in the log."""
     if exc is None or isinstance(exc, RecursionError):
         reason = f"nested deeper than {MAX_DEPTH} levels"
     else:
-        reason = str(exc) or type(exc).__name__
+        # Not its message, which can quote the value: an owner's address, a secret.
+        reason = f"a value the parser cannot build ({type(exc).__name__})"
     name, key = Path(source).as_posix(), hash(text)
-    # One reader has the absolute path, another the path in the repo.
-    if not any(
-        key == seen_key and (f"/{name}".endswith(f"/{seen}") or f"/{seen}".endswith(f"/{name}"))
-        for seen, seen_key in _named
-    ):
+    if not any(key == seen_key and _same_file(name, seen) for seen, seen_key in _named):
         if len(_named) >= _MAX_NAMED:
             _named.pop(next(iter(_named)))
         _named[name, key] = None
