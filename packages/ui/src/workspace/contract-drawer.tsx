@@ -230,7 +230,7 @@ function Body({
               {fileHref ? (
                 <a
                   href={fileHref}
-                  className="rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                  className="rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
                   <FilePath path={contract.file_path} line={contract.line} mode="full" accent />
                 </a>

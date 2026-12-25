@@ -1,6 +1,7 @@
 import * as React from "react";
 import { CopyLine } from "../settings/settings-primitives";
 import type { ExploreEntry } from "./explore-list";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface ExploreCard {
   key: string;
@@ -80,7 +81,7 @@ export function ExploreCards({
               key={e.key}
               href={e.href}
               title={e.description}
-              className="font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+              className={`font-medium ${INLINE_LINK}`}
             >
               {e.label}
             </A>

@@ -367,7 +367,7 @@ export function SymbolDetailBody({
           <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
             Parent file
           </span>
-          <a href={fileTo} className="min-w-0 hover:underline">
+          <a href={fileTo} className="min-w-0">
             <FilePath path={data.identity.file_path} mode="full" accent />
           </a>
           {data.file_context?.health_score != null && (

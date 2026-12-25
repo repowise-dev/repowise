@@ -34,7 +34,7 @@ export function RepoReportCard({
   return (
     <section
       aria-labelledby="repo-report-card"
-      className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-l-2 border-[var(--color-border-default)] border-l-[var(--color-border-active)] px-3 py-2 text-[13px] text-[var(--color-text-secondary)]"
+      className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-l-2 border-[var(--color-border-default)] border-l-[var(--color-text-tertiary)] px-3 py-2 text-[13px] text-[var(--color-text-secondary)]"
     >
       <h3 id="repo-report-card" className="m-0 text-[13px] font-semibold text-[var(--color-text-primary)]">
         {copy.repoReport}

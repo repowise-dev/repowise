@@ -61,7 +61,7 @@ export function DismissibleNotice({
   className,
 }: DismissibleNoticeProps) {
   const ink =
-    tone === "info" ? "var(--color-text-primary)" : "var(--color-text-tertiary)";
+    tone === "info" ? "var(--color-text-secondary)" : "var(--color-text-tertiary)";
 
   return (
     <div
