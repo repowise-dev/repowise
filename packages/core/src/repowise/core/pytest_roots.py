@@ -232,5 +232,5 @@ def _words(value: Any) -> tuple[str, ...]:
         except ValueError:
             items = value.split()
     else:
-        items = value
+        items = value if isinstance(value, list | tuple) else ()
     return tuple(str(v) for v in items if str(v).strip())

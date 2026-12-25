@@ -169,6 +169,21 @@ def test_nesting_inside_an_ordered_map_counts() -> None:
         load_yaml("!!omap [{a: " + "[" * 101 + "]" * 101 + "}]", "f")
 
 
+@pytest.mark.parametrize(
+    ("load", "text"),
+    [
+        (load_json, '{"a": "b"}'),
+        (load_toml, 'a = "b"'),
+        (load_yaml, "a: b"),
+        (lambda text, source: load_yaml_all(text, source)[0], "a: b"),
+        (lambda text, source: {"a": load_xml(text, source).text}, "<a>b</a>"),
+    ],
+    ids=["json", "toml", "yaml", "yaml-all", "xml"],
+)
+def test_a_byte_order_mark_is_skipped(load: Callable[[str, str], Any], text: str) -> None:
+    assert load(f"\ufeff{text}", "f") == {"a": "b"}
+
+
 def test_a_team_file_that_is_not_utf8_reads_as_invalid(tmp_path: Path) -> None:
     (tmp_path / ".repowise").mkdir()
     dismissals_path(tmp_path).write_bytes(b"\xff")

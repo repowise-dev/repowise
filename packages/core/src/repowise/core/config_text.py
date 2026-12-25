@@ -25,6 +25,9 @@ log = structlog.get_logger(__name__)
 #: a value recursively run out of stack at a few hundred.
 MAX_DEPTH = 100
 
+#: Windows editors save it in front of the text; PyYAML and expat skip it themselves.
+_BOM = "\ufeff"
+
 #: What was refused and already named in the log: ten readers of one file name it once.
 _named: dict[tuple[str, int], None] = {}
 _MAX_NAMED = 256
@@ -32,6 +35,8 @@ _MAX_NAMED = 256
 
 def load_json(text: str | bytes, source: str | Path) -> Any:
     """*text* as JSON, or :class:`json.JSONDecodeError`. *source* names the file in the log."""
+    if isinstance(text, str):
+        text = text.removeprefix(_BOM)
     try:
         value = json.loads(text)
     except json.JSONDecodeError:
@@ -46,7 +51,7 @@ def load_json(text: str | bytes, source: str | Path) -> Any:
 def load_toml(text: str, source: str | Path) -> dict[str, Any]:
     """*text* as TOML, or :class:`tomllib.TOMLDecodeError`."""
     try:
-        value = tomllib.loads(text)
+        value = tomllib.loads(text.removeprefix(_BOM))
     except tomllib.TOMLDecodeError:
         raise
     except (ValueError, RecursionError) as exc:

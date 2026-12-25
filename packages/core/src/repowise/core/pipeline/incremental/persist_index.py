@@ -359,9 +359,11 @@ async def persist_security(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import persist_incremental_security_findings
 
     with timed(ctx.timings, "persist.security"):
-        await persist_incremental_security_findings(
+        not_checked = await persist_incremental_security_findings(
             ctx.session, ctx.repo_id, ctx.parsed_files, ctx.source_map, ctx.changed_paths
         )
+    if not_checked:
+        ctx.log(f"[yellow]{not_checked}[/yellow]")
 
 
 async def persist_edges(ctx: IncrementalPersist) -> None:

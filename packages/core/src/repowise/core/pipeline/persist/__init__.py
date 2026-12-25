@@ -285,6 +285,7 @@ async def persist_pipeline_result(
     *,
     replace_full_git_history: bool = False,
     scan_commit_health: bool = True,
+    progress: Any | None = None,
 ) -> list[str]:
     """Persist all outputs from a :class:`PipelineResult` into the database.
 
@@ -307,6 +308,8 @@ async def persist_pipeline_result(
         A caller whose store outlives the run passes ``False`` and calls
         ``commit_health.refresh_commit_health_after_update(..., background=True)``
         after commit, so the scan neither holds the write lock nor the caller.
+    progress:
+        Told of the files the security scan failed on.
 
     Returns
     -------
@@ -347,7 +350,7 @@ async def persist_pipeline_result(
         current_health_paths=current_health_file_paths,
     )
 
-    symbol_count = await persist_ingestion(result, session, repo_id)
+    symbol_count = await persist_ingestion(result, session, repo_id, progress=progress)
     await _record_unindexed_submodules(result, session, repo_id)
     # Before the git rows: their fix flags and the change categories read them.
     await _store_fetched_issue_links(result, session, repo_id)

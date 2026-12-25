@@ -1423,17 +1423,23 @@ def run_full_security_rescan(repo_path: Any, exclude_patterns: list[str]) -> boo
     this does its own full parse (``collect_sources=True``) rather than reusing
     the update's changed-files-only ``parsed_files``. Best-effort: returns True
     on success so the caller can stamp ``security_scanner_version``; a failure
-    is logged and leaves the stamp so the next update retries.
+    is logged and leaves the stamp so the next update retries. Files the scan
+    itself failed on do not count as one: the same text fails the same way, and
+    each later update would parse the whole repo again for them.
     """
     try:
-        run_async(_security_rescan_from_full_parse(repo_path, exclude_patterns))
+        not_checked = run_async(_security_rescan_from_full_parse(repo_path, exclude_patterns))
+        if not_checked:
+            console.print(not_checked, style="yellow", markup=False)
         return True
     except Exception as exc:
         console.print(f"[yellow]Full security rescan skipped: {exc}[/yellow]")
         return False
 
 
-async def _security_rescan_from_full_parse(repo_path: Any, exclude_patterns: list[str]) -> None:
+async def _security_rescan_from_full_parse(
+    repo_path: Any, exclude_patterns: list[str]
+) -> str | None:
     """Full-replace security rescan over every tracked working-tree file.
 
     Symbol-name findings (``SYMBOL_NAME_KINDS``) need the parsed symbols, so
@@ -1448,4 +1454,4 @@ async def _security_rescan_from_full_parse(repo_path: Any, exclude_patterns: lis
     parsed_files, source_map, _graph_builder, _repo_structure, _file_count = _build_repo_graph(
         repo_path, exclude_patterns, collect_sources=True
     )
-    await rescan_repo_security(repo_path, parsed_files, source_map)
+    return await rescan_repo_security(repo_path, parsed_files, source_map)

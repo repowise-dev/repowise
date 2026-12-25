@@ -898,7 +898,10 @@ def _server_path(server: Any) -> str | None:
     url = _server_url(server["url"], server.get("variables"))
     if url is None:
         return None
-    path = urlsplit(url).path if "://" in url or url.startswith("//") else url
+    try:
+        path = urlsplit(url).path if "://" in url or url.startswith("//") else url
+    except ValueError:  # a placeholder host: ``https://[your-domain]/api``
+        return None
     return "/" + path.strip("/") if path.startswith("/") and path.strip("/") else ""
 
 

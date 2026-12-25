@@ -473,7 +473,7 @@ async def persist_result(
             )
         else:
             swept_page_ids = await persist_pipeline_result(
-                result, session, persisted_repo_id, scan_commit_health=False
+                result, session, persisted_repo_id, scan_commit_health=False, progress=progress
             )
         # The vector side of what the branch retired goes before the SQL side
         # commits. A drop between them then leaves embeddings gone and rows
