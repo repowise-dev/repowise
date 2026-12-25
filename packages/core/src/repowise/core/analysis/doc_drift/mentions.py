@@ -20,8 +20,8 @@ from pathlib import Path
 from .suggest import git_run
 
 _GIT_TIMEOUT_SECONDS = 60
-#: Fewer names than this are asked of git alone.
-_MIN_HELD_NAMES = 50
+#: Git alone is quicker for fewer names than this.
+_MIN_HELD_NAMES = 400
 #: At fewer commits than this, reading a shared file again is quicker than listing changes.
 _MIN_SHARED_COMMITS = 8
 #: Bytes split into words at once.
