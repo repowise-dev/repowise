@@ -153,6 +153,8 @@ interface DocsTreeProps {
   className?: string;
   /** Overrides for the tree's wording, for a host translating it. */
   copy?: Partial<DocsTreeCopy> | undefined;
+  /** An action on the counted pages, under the count line. */
+  summaryAction?: React.ReactNode;
 }
 
 // ---------------------------------------------------------------------------
@@ -1235,6 +1237,7 @@ export function DocsTree({
   onSelectPage,
   className,
   copy,
+  summaryAction,
 }: DocsTreeProps) {
   const c = useMemo(() => ({ ...DEFAULT_DOCS_TREE_COPY, ...copy }), [copy]);
   const [search, setSearch] = useState("");
@@ -1408,6 +1411,7 @@ export function DocsTree({
             setFreshnessFilter((current) => (current === status ? "all" : status))
           }
         />
+        {summaryAction}
       </div>
 
       <TreeRows

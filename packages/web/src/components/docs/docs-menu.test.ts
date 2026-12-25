@@ -6,6 +6,8 @@ const t = (key: string) => key;
 function input(over: Partial<DocsMenuInput> = {}): DocsMenuInput {
   return {
     t,
+    onSearch: vi.fn(),
+    write: null,
     hasPage: true,
     onExportPage: vi.fn(),
     onExportAll: vi.fn(),
@@ -21,8 +23,20 @@ const keys = (over: Partial<DocsMenuInput> = {}) =>
   buildDocsMenuGroups(input(over)).flatMap((g) => g.items.map((i) => i.key));
 
 describe("buildDocsMenuGroups", () => {
-  it("holds export and present, and leaves the bulk write to the bar", () => {
-    expect(keys()).toEqual(["export-page", "export-all", "export-zip", "present"]);
+  it("holds the page text search, export and present", () => {
+    expect(keys()).toEqual(["search", "export-page", "export-all", "export-zip", "present"]);
+  });
+
+  it("offers the bulk write while pages are left, and holds it during a run", () => {
+    const open = vi.fn();
+    const item = (running: boolean) =>
+      buildDocsMenuGroups(input({ write: { count: 12, running, open } }))
+        .flatMap((g) => g.items)
+        .find((i) => i.key === "write-all")!;
+    expect(item(false)).toMatchObject({ tone: "model", disabled: false });
+    item(false).onSelect?.();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(item(true).disabled).toBe(true);
   });
 
   it("holds the exports while one is running", () => {

@@ -6,6 +6,10 @@ import { Spinner } from "../ui/spinner";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { cn } from "../lib/cn";
 
+/** Every control in the docs bar: one height, one ink, no box. */
+export const DOCS_BAR_CONTROL =
+  "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus-ring)]";
+
 export interface DocsMenuItem {
   key: string;
   label: string;
@@ -25,6 +29,8 @@ export interface DocsMenuItem {
   current?: boolean;
   /** A second, quieter line under the label, e.g. why the item opens a step first. */
   description?: string;
+  /** The keys that do the same, e.g. "⌘K". */
+  shortcut?: string;
   /**
    * Hand focus back to the trigger on select. For an action that finishes in
    * place (a copy), not one that opens a dialog of its own.
@@ -100,6 +106,11 @@ function ItemContent({ item }: { item: DocsMenuItem }) {
       ) : (
         <span className="min-w-0 flex-1 truncate">{item.label}</span>
       )}
+      {item.shortcut ? (
+        <kbd aria-hidden className="shrink-0 font-mono text-[10px] text-[var(--color-text-tertiary)]">
+          {item.shortcut}
+        </kbd>
+      ) : null}
     </>
   );
 }
@@ -214,15 +225,13 @@ export function DocsMoreMenu({
           aria-expanded={open}
           aria-label={label}
           className={cn(
-            "flex h-7 shrink-0 items-center gap-1.5 rounded-md border text-xs transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
+            DOCS_BAR_CONTROL,
             iconOnly
               ? // 28px beside the row's text, a 40px touch target on phones.
-                "w-7 justify-center max-sm:h-10 max-sm:w-10 border-transparent text-[var(--color-text-secondary)] hover:border-[var(--color-border-default)] hover:bg-[var(--color-bg-elevated)] aria-expanded:border-[var(--color-border-default)] aria-expanded:bg-[var(--color-bg-elevated)]"
+                "w-7 justify-center border border-transparent max-sm:h-10 max-sm:w-10 hover:border-[var(--color-border-default)] aria-expanded:border-[var(--color-border-default)] aria-expanded:bg-[var(--color-bg-elevated)]"
               : // A view inside the menu is on screen: the trigger takes the
-                // active-tab look, so the bar still says where the reader is.
-                current
-                ? "border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] px-2 font-medium text-[var(--color-text-primary)] shadow-sm sm:px-2.5"
-                : "border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 text-[var(--color-text-secondary)] sm:px-2.5",
+                // active ink, so the bar still says where the reader is.
+                current && "text-[var(--color-text-primary)]",
           )}
         >
           {busy ? (

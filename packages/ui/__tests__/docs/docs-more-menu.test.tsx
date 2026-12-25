@@ -105,7 +105,7 @@ describe("DocsMoreMenu", () => {
       />,
     );
     const trigger = screen.getByRole("button", { name: "More" });
-    expect(trigger.className).toContain("font-medium");
+    expect(trigger.className).toMatch(/(^| )text-\[var\(--color-text-primary\)\]/);
     fireEvent.click(trigger);
     const item = screen.getByRole("menuitem", { name: "Doc freshness" });
     expect(item).toHaveAttribute("aria-current", "page");
