@@ -282,6 +282,13 @@ def test_what_a_writer_declares_and_imports(body: str, refers: bool):
     assert _scope_refers(f"package org.sample.c\n\n{body}\n".encode()) is refers
 
 
+def test_a_type_named_like_a_keyword_is_declared_once():
+    from repowise.core.analysis.dead_code.jvm_name_scope import _declared_names
+
+    assert "record" not in _declared_names("actual record\nrecord\nrecord")
+    assert "record" in _declared_names("actual record\nrecord\nrecord record")
+
+
 def test_each_writer_is_read_once_for_all_names(monkeypatch):
     from repowise.core.analysis.dead_code import jvm_name_scope
 

@@ -62,7 +62,7 @@ class _FileNames:
     package: str
     declared: frozenset[str]
     """Types it declares, without the halves of a multiplatform type."""
-    imported: dict[str, frozenset[str]]
+    imported: dict[str, tuple[str, ...]]
     """Imported full names by their last segment."""
     wildcards: frozenset[str]
     """Packages it imports every type of."""
@@ -72,8 +72,9 @@ class JvmNameScope:
     """Answers :meth:`can_refer` over one source map.
 
     A common name has a writer in most files of a repository, so what a file
-    says is read once and looked up per name. Texts are not kept: a name is
-    searched in the source bytes, and only a file that holds it is decoded.
+    says is read once and looked up per name. Texts are not kept: a dotted name
+    is searched in the source bytes, and a file is decoded again only for a hit.
+    A name is an ASCII identifier, the only kind the occurrence scan finds.
     """
 
     def __init__(self, source_map: dict[str, bytes]) -> None:
@@ -133,7 +134,7 @@ class JvmNameScope:
     def _means_other(self, path: str, name: str, fqn: str) -> bool:
         """Whether *path* declares its own *name* or imports one other than *fqn*."""
         file = self._file(path)
-        return name in file.declared or bool(file.imported.get(name, frozenset()) - {fqn})
+        return name in file.declared or any(path != fqn for path in file.imported.get(name, ()))
 
     def _sees(self, path: str, fqn: str, package: str) -> bool:
         """Whether *path* is in *package*, imports every type of it, or writes *fqn*."""
@@ -162,13 +163,14 @@ class JvmNameScope:
 
 def _read_names(text: str) -> _FileNames:
     package = PACKAGE_RE.search(text)
-    imported: dict[str, set[str]] = {}
-    for path in _IMPORT_LINE_RE.findall(text):
-        imported.setdefault(path.rsplit(".", 1)[-1], set()).add(path)
+    imported: dict[str, tuple[str, ...]] = {}
+    for path in dict.fromkeys(_IMPORT_LINE_RE.findall(text)):
+        last = path.rsplit(".", 1)[-1]
+        imported[last] = (*imported.get(last, ()), path)
     return _FileNames(
         package=package.group(1) if package else "",
         declared=_declared_names(text),
-        imported={last: frozenset(paths) for last, paths in imported.items()},
+        imported=imported,
         wildcards=frozenset(
             path[: dot.start()]
             for path in _IMPORTED_PATH_RE.findall(text)
@@ -180,11 +182,15 @@ def _read_names(text: str) -> _FileNames:
 def _declared_names(text: str) -> frozenset[str]:
     """The types *text* declares that are not a multiplatform half."""
     names: set[str] = set()
+    ends: dict[str, int] = {}
     for match in _KEYWORD_TARGET_RE.finditer(text):
-        if match.group(1) in names:
+        name = match.group(1)
+        # ``record record record`` declares one type of that name, not two.
+        if name in names or match.start() < ends.get(name, 0):
             continue
+        ends[name] = match.end(1)
         start = text.rfind("\n", 0, match.start()) + 1
         end = text.find("\n", match.end(1))
         if not _MULTIPLATFORM_RE.search(text, start, end if end >= 0 else len(text)):
-            names.add(match.group(1))
+            names.add(name)
     return frozenset(names)
