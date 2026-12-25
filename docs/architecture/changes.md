@@ -197,8 +197,7 @@ drown the rest.
 ### What is read for structure
 
 Shape facts cost a git read per change. They are read once each, and kept, for the
-window's 30 largest changes and every change that edits a dependency manifest. A change's kept
-checklist supplies them when it has one. A window's ranking reads kept structure only for those
+window's 30 largest changes and every change that edits a dependency manifest. A window's ranking reads kept structure only for those
 changes, so opening another window never changes it.
 
 - The shape's counts are over those changes only (`shape.read` of them), and every surface says
