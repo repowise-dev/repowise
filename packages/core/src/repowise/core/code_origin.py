@@ -2095,16 +2095,31 @@ def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> Code
     return path_origin(path)
 
 
+def _is_infra_language_path(path: str) -> bool:
+    """Whether the language registry classifies *path* as an infra language."""
+    from .ingestion.languages.registry import REGISTRY
+
+    pure = PurePosixPath(path.replace("\\", "/"))
+    lang = REGISTRY.from_filename(pure.name) or REGISTRY.from_extension(pure.suffix.lower())
+    spec = REGISTRY.get(lang)
+    return bool(spec is not None and spec.is_infra)
+
+
 def owes_a_test(path: str, origin: str | None = None) -> bool:
     """Whether a missing test for *path* is a gap worth naming.
 
     Only shipped code owes one. Generated, vendored, build, tooling, docs
-    example and data code, and a schema migration, read "no test" as noise: every
-    surface that says a file is untested (``pr_blast.file_tests``, the health
-    biomarkers, the inventory's "Untested" filter) asks this. *origin* is the
-    stored ``code_origin`` when there is one; without it the path decides.
+    example and data code, infra files, and a schema migration, read "no test"
+    as noise: every surface that says a file is untested (``pr_blast.file_tests``,
+    the health biomarkers, the inventory's "Untested" filter) asks this.
+    *origin* is the stored ``code_origin`` when there is one; without it the
+    path decides.
     """
-    return (origin or path_origin(path)) == "production" and not is_migration_path(path)
+    return (
+        (origin or path_origin(path)) == "production"
+        and not is_migration_path(path)
+        and not _is_infra_language_path(path)
+    )
 
 
 def prefer_production(
