@@ -2096,13 +2096,13 @@ def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> Code
 
 
 def _is_infra_language_path(path: str) -> bool:
-    """Whether the language registry classifies *path* as an infra language."""
+    """Whether the language registry classifies *path* as a passthrough infra language."""
     from .ingestion.languages.registry import REGISTRY
 
     pure = PurePosixPath(path.replace("\\", "/"))
     lang = REGISTRY.from_filename(pure.name) or REGISTRY.from_extension(pure.suffix.lower())
     spec = REGISTRY.get(lang)
-    return bool(spec is not None and spec.is_infra)
+    return bool(spec is not None and spec.is_infra and spec.is_passthrough)
 
 
 def owes_a_test(path: str, origin: str | None = None) -> bool:
