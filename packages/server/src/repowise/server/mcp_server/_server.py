@@ -126,7 +126,8 @@ _EMBEDDER_REMEDIATION: dict[str, str] = {
     "ollama": "start Ollama, pull an embedding model, and set OLLAMA_BASE_URL if not local",
     # The same install line build_embedder and the setup hint print.
     "fastembed": (
-        f"run `pip install {install_spec('fastembed')}` in the environment the MCP server runs from"
+        f"run `pip install {install_spec('fastembed')}` in the environment the MCP server "
+        "runs from"
     ),
     "openrouter": "set OPENROUTER_API_KEY in the MCP server's environment (and `pip install openai`)",
     "litellm": (
@@ -495,7 +496,9 @@ async def _load_vector_stores(repo_path: str | None) -> None:
 
         # A keyless store is never searched (``store_has_semantic_vectors``),
         # so it is not worth opening.
-        store_dir = vectors_dir(repo_path) if repo_path and is_semantic_embedder(embedder) else None
+        store_dir = (
+            vectors_dir(repo_path) if repo_path and is_semantic_embedder(embedder) else None
+        )
         has_index = store_dir is not None and store_on_disk(store_dir)
         # Overlaps the open below; awaited before ready is set.
         warmup = asyncio.ensure_future(warm_query_embedder(embedder if has_index else None))

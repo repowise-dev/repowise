@@ -155,8 +155,6 @@ async def _run() -> None:
 
     try:
         await _tool_loading.ready()  # the caches are built by the tools' own code
-        if _call_seen:
-            return
         await warm_index_caches()
     except asyncio.CancelledError:
         raise

@@ -397,7 +397,7 @@ def test_a_group_from_startup_is_unwrapped_too(monkeypatch, isolated_run_mcp) ->
 
     from repowise.server.mcp_server import _server
 
-    def boom(_names):
+    def boom(_names, **_kwargs):
         raise ExceptionGroup("startup", [PermissionError("wiki.db is not writable")])
 
     monkeypatch.setattr("repowise.server.mcp_server.ensure_surface", boom)
