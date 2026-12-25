@@ -613,10 +613,10 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
           </div>
           {edges.map((e, i) => (
             <div key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <Scissors className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
-              <FileRef path={e.from} fileHref={fileHref} className="flex" />
+              <Scissors className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
+              <FileRef path={e.from} label={shortFile(e.from)} fileHref={fileHref} className="break-words" />
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
-              <FileRef path={e.to} fileHref={fileHref} className="flex" />
+              <FileRef path={e.to} label={shortFile(e.to)} fileHref={fileHref} className="break-words" />
               {e.names.length > 0 ? (
                 <span className="text-2xs text-[var(--color-text-tertiary)]">
                   imports only <code>{e.names.join(", ")}</code>
