@@ -10,10 +10,10 @@ import asyncio
 import contextlib
 import functools
 import os
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cancellation import check_cancelled
+from repowise.core.file_threads import map_files
 from repowise.core.pipeline.parse_pool import (
     PENDING,
     parse_timeout_s,
@@ -540,7 +541,7 @@ def _read_sources(
     file_infos: list[Any],
     progress: ProgressCallback | None,
 ) -> list[tuple]:
-    """Read source bytes for *file_infos* with a thread pool (I/O-bound).
+    """Read source bytes for *file_infos*.
 
     Returns ``(FileInfo, bytes)`` tuples in the same order as the input —
     the parse aggregation loop indexes positionally. Files that fail to
@@ -556,12 +557,7 @@ def _read_sources(
                 progress.on_item_done("parse")
             return None
 
-    if not file_infos:
-        return []
-    workers = min(32, max(4, (os.cpu_count() or 4) * 2))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(_read_one, file_infos))
-    return [r for r in results if r is not None]
+    return [r for r in map_files(_read_one, file_infos) if r is not None]
 
 
 # Languages ``skip_infra`` drops from the parse set.
@@ -583,8 +579,7 @@ class _WalkOptions:
 async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -> list[Any]:
     """Walk the tree and build a FileInfo per path, in walk order.
 
-    Stat + header reads run in a thread pool; ``asyncio.wrap_future`` keeps the
-    event loop responsive while they run. Results stay in walk order, matching
+    It runs in a thread, which keeps the event loop responsive. Results stay in walk order, matching
     the update path's rebuild (pipeline/incremental.py): files reach
     GraphBuilder in this order and ambiguous reference resolution tie-breaks on
     insertion order. Progress still ticks per completion.
@@ -594,26 +589,30 @@ async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -
         # Indeterminate (spinner): a pre-filter total like "2132/83601" misleads.
         progress.on_phase_start("traverse", None)
 
-    io_pool = ThreadPoolExecutor(max_workers=8)
-    try:
-        aws = [
-            asyncio.wrap_future(io_pool.submit(traverser._build_file_info, p)) for p in all_paths
-        ]
+    loop = asyncio.get_running_loop()
+
+    left = threading.Event()
+
+    def tick(done: int) -> None:
+        for _ in range(done):
+            progress.on_item_done("traverse")
+
+    def on_done(done: int) -> None:
+        if left.is_set():  # this run was cancelled: stop the thread too
+            raise asyncio.CancelledError
         if progress is not None:
-            _traverse_tick = lambda _fut: progress.on_item_done("traverse")  # noqa: E731
-            for fut in aws:
-                fut.add_done_callback(_traverse_tick)
-        ordered = await asyncio.gather(*aws, return_exceptions=True)
-        for path, result in zip(all_paths, ordered, strict=True):
-            if isinstance(result, Exception):
-                logger.warning(
-                    "file_skipped", step="file walk", path=str(path), reason=str(result)
-                )
-        return [r for r in ordered if r is not None and not isinstance(r, BaseException)]
+            loop.call_soon_threadsafe(tick, done)
+
+    def skipped(path: Path, exc: Exception) -> None:
+        logger.warning("file_skipped", step="file walk", path=str(path), reason=str(exc))
+
+    try:
+        infos = await asyncio.to_thread(
+            traverser.describe, all_paths, on_done=on_done, on_error=skipped
+        )
     finally:
-        # shutdown(wait=True) blocks; every future is already done (gather
-        # awaited them), so this only keeps the event loop responsive.
-        await asyncio.to_thread(io_pool.shutdown, wait=True)
+        left.set()
+    return [info for info in infos if info is not None]
 
 
 def _filter_file_infos(file_infos: list[Any], walk: _WalkOptions) -> list[Any]:

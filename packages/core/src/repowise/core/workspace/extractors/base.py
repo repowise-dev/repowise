@@ -343,7 +343,7 @@ def _as_code(suffix: str, raw: bytes) -> tuple[str, bytes]:
     return ".ts", prepare_source(language, raw)
 
 
-def _decoded(raw: bytes) -> str:
+def decoded_source(raw: bytes) -> str:
     """UTF-8 text with universal newlines, as ``read_text`` applied before this read moved
     to bytes. Dialect regexes are written against ``\\n``."""
     content = raw.decode("utf-8", errors="replace")
@@ -372,7 +372,7 @@ def held_source_files(
             except OSError:
                 continue
         suffix, raw = _as_code(suffix, raw)
-        yield path, suffix, _decoded(raw)
+        yield path, suffix, decoded_source(raw)
 
 
 def read_source_files(
@@ -395,7 +395,7 @@ def read_source_files(
         except OSError:
             continue
         suffix, raw = _as_code(suffix, raw)
-        content = _decoded(raw)
+        content = decoded_source(raw)
         if compact_sql and suffix == ".sql":
             from .data.dialect import compact_sql_source
 

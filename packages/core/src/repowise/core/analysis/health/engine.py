@@ -54,6 +54,7 @@ from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
+from .duplication.isolation import CloneScanAhead
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
 from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig
 from .file_evaluator import _mark_deepest_block as _mark_deepest_block
@@ -336,6 +337,7 @@ class HealthAnalyzer:
         walk_cache: HealthWalkCache | None = None,
         package_roots: set[str] | None = None,
         clone_index_dir: Any | None = None,
+        clone_scan: CloneScanAhead | None = None,
     ) -> None:
         self.graph = graph
         self.git_meta_map = git_meta_map or {}
@@ -358,6 +360,8 @@ class HealthAnalyzer:
         # repo's ``.repowise``). None disables caching — the duplication
         # pass then re-tokenizes everything, exactly as before.
         self.duplication_cache_dir = duplication_cache_dir
+        # A full scan of these same files the caller already started.
+        self.clone_scan = clone_scan
         # The walk result for a file is a function of its bytes, its language
         # and the walker's code, so it is kept beside the index like the
         # parse trees and the clone windows are. Absent without a cache dir.
@@ -622,13 +626,16 @@ class HealthAnalyzer:
         self.clone_source = "analyzed_files"
         try:
             with timed(timings, "analysis.health.duplication"):
-                report = detect_clones(
-                    self.parsed_files,
-                    {**(idle_git_meta or {}), **self.git_meta_map},
-                    cache_dir=self.duplication_cache_dir,
-                    source_reader=self.read_source,
-                    changed_files=changed,
-                )
+                if self.clone_scan is not None and changed is None:
+                    report = self.clone_scan.report()
+                else:
+                    report = detect_clones(
+                        self.parsed_files,
+                        {**(idle_git_meta or {}), **self.git_meta_map},
+                        cache_dir=self.duplication_cache_dir,
+                        source_reader=self.read_source,
+                        changed_files=changed,
+                    )
             _log_duplication_diagnostics(report)
             return report
         except Exception as exc:
@@ -647,6 +654,8 @@ class HealthAnalyzer:
         """
         if "dry_violation" not in run.disabled:
             return False
+        if self.clone_scan is not None:
+            self.clone_scan.stop()  # it would write the caches again
         if not run.duplication_enabled and self.duplication_cache_dir is not None:
             drop_clone_caches(Path(self.duplication_cache_dir))
         return True
