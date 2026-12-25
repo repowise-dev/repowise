@@ -26,7 +26,7 @@ import { createDecision, getDecisionAgentPrompt } from "@/lib/api/decisions";
 import { useTranslations } from "next-intl";
 
 const FOOT_LINK =
-  "rounded text-xs text-[var(--color-accent-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  "rounded text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 /**
  * The page's handoff: the discovery prompt the server rendered, the same text

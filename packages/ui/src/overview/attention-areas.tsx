@@ -78,7 +78,7 @@ export function AttentionAreas({
               href={attentionSourceHref(area.key, prefix)}
               className="group flex flex-col gap-1 py-3 text-xs no-underline sm:flex-row sm:items-baseline sm:gap-4"
             >
-              <span className="shrink-0 font-medium text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)] sm:w-32">
+              <span className="shrink-0 font-medium text-[var(--color-text-primary)] group-hover:underline underline-offset-2 sm:w-32">
                 {c.areaLabel(area.key)}
               </span>
 
@@ -95,7 +95,7 @@ export function AttentionAreas({
 
               <span
                 aria-hidden
-                className="hidden shrink-0 self-center text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-accent-primary)] sm:block"
+                className="hidden shrink-0 self-center text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-text-primary)] sm:block"
               >
                 →
               </span>

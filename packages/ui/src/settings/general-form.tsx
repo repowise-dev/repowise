@@ -347,10 +347,10 @@ function StylePicker({
             <span
               aria-hidden
               className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
-                selected ? "border-[var(--color-accent-primary)]" : "border-[var(--color-border-hover)]"
+                selected ? "border-[var(--color-control-selected)]" : "border-[var(--color-border-hover)]"
               }`}
             >
-              {selected && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-accent-primary)]" />}
+              {selected && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-control-selected)]" />}
             </span>
             <span className="min-w-0">
               <span className="block text-sm font-medium text-[var(--color-text-primary)]">{style.label}</span>

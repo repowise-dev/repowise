@@ -130,7 +130,7 @@ export function ZoomSinceToggle({
           type="checkbox"
           checked={on}
           onChange={(event) => onChange(event.target.checked)}
-          className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
+          className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-control-selected)]"
         />
         {t("toggle")}
       </label>
@@ -202,7 +202,7 @@ export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (c
                     <button
                       type="button"
                       onClick={() => onPick(card)}
-                      className="self-start text-left text-[13px] font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                      className="self-start text-left text-[13px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                     >
                       {name}
                     </button>

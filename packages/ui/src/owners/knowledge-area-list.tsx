@@ -139,7 +139,7 @@ function AreaFiles({
           <button
             type="button"
             onClick={() => setAll(true)}
-            className="mt-1 text-xs text-[var(--color-accent-primary)] hover:underline"
+            className="mt-1 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             {labels.showAllFiles(files.length)}
           </button>
@@ -214,7 +214,7 @@ export function KnowledgeAreaList<T>({
         <button
           type="button"
           onClick={() => setLimit(areas.length)}
-          className="self-start text-xs text-[var(--color-accent-primary)] hover:underline"
+          className="self-start text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
         >
           {showAllLabel(areas.length)}
         </button>

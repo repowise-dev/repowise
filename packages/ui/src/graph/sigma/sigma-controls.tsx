@@ -34,7 +34,7 @@ export function SigmaControls({
     // underneath. Falls back to the plain inset when nothing sets it.
     <div className="absolute bottom-[var(--canvas-chrome-bottom,0.75rem)] right-3 z-[var(--z-elevated)] flex flex-col items-end gap-1.5 transition-[bottom] duration-200 motion-reduce:transition-none">
       {isLayoutRunning && (
-        <div className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)]/85 px-2 py-1 text-[10px] text-[var(--color-accent-primary)] shadow-sm backdrop-blur-sm">
+        <div className="flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)]/85 px-2 py-1 text-[10px] text-[var(--color-text-secondary)] shadow-sm backdrop-blur-sm">
           <ActivityDot className="h-1.5 w-1.5" />
           Arranging…
         </div>

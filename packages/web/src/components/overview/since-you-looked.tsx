@@ -170,7 +170,7 @@ export function BriefingPanel({
     <div className="flex flex-wrap items-center gap-3">
       {refreshing && (
         <span role="status" className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
-          <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-[var(--color-accent-primary)]" />
+          <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-[var(--color-text-tertiary)]" />
           {t("refreshing")}
         </span>
       )}
@@ -370,10 +370,10 @@ function refFor(b: Briefing, id: string): string | null {
 }
 
 const REF_CLASS =
-  "font-mono text-[0.78em] text-[var(--color-text-tertiary)] no-underline transition-colors hover:text-[var(--color-accent-primary)] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  "font-mono text-[0.78em] text-[var(--color-text-tertiary)] no-underline transition-colors hover:text-[var(--color-text-primary)] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 /**
- * One change reference: quiet grey mono, orange only on hover. An id the
+ * One change reference: quiet grey mono, ink on hover. An id the
  * server gave no ref for is left out: the server maps every change it can
  * stand behind, so a guess at the forge's syntax would read as verified.
  */
@@ -662,7 +662,7 @@ function Written({
                   aria-haspopup="dialog"
                   className="group grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
-                  <span className="text-sm font-medium text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]">
+                  <span className="text-sm font-medium text-[var(--color-text-primary)] group-hover:underline underline-offset-2">
                     {section.title}
                   </span>
                   <span className="text-right font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">{row.count}</span>
@@ -678,7 +678,7 @@ function Written({
         type="button"
         onClick={openAt(TOP)}
         aria-haspopup="dialog"
-        className="self-start text-xs font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className="self-start text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
       >
         {t("readMore")} <span aria-hidden>→</span>
       </button>
@@ -922,7 +922,7 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
                   <Link
                     href={graphHref(repoId, briefing.window.kind as BriefingWindowKind, theme.component)}
                     title={t("onMap", { name: componentName(theme) })}
-                    className="font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                    className="font-medium text-[var(--color-text-primary)] hover:underline"
                   >
                     {componentName(theme)}
                   </Link>
@@ -954,7 +954,7 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
         <p className="m-0 text-xs tabular-nums text-[var(--color-text-secondary)]">{shapeText(briefing, t)}</p>
       </div>
       {briefing.other_changes > 0 && (
-        <Link href={commitsViewHref(repoId, "changes")} className="self-start text-xs text-[var(--color-accent-primary)] hover:underline">
+        <Link href={commitsViewHref(repoId, "changes")} className="self-start text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
           {t("otherChanges", { count: briefing.other_changes })}
         </Link>
       )}
@@ -1096,7 +1096,7 @@ function BreakItem({ repoId, row, briefing }: { repoId: string; row: BreakRow; b
   return (
     <li className="min-w-0 [overflow-wrap:anywhere]">
       {row.change_id ? (
-        <Link href={`${changeHref(repoId, row.change_id)}${anchor}`} className="hover:underline [&>span]:hover:text-[var(--color-accent-primary)]">
+        <Link href={`${changeHref(repoId, row.change_id)}${anchor}`} className="hover:underline [&>span]:hover:text-[var(--color-text-primary)]">
           {name}
         </Link>
       ) : (

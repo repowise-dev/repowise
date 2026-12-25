@@ -81,7 +81,7 @@ export function OffboardingView({
                   key={s.label}
                   type="button"
                   onClick={() => onScenarioChange({ ...scenario, leaving: s.keys })}
-                  className="text-[var(--color-accent-primary)] hover:underline"
+                  className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
                 >
                   {s.label}
                 </button>

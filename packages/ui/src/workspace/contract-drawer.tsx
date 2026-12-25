@@ -243,7 +243,7 @@ function Body({
                 {symbolHref ? (
                   <a
                     href={symbolHref}
-                    className="font-mono text-xs text-[var(--color-accent-primary)] [overflow-wrap:anywhere] hover:underline"
+                    className="font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere] hover:underline"
                   >
                     {contract.symbol_name}
                   </a>
@@ -345,7 +345,7 @@ function Body({
         <div className="sticky bottom-0 border-t border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-4 py-3">
           <a
             href={fullPageHref}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
             Open full page
@@ -508,7 +508,7 @@ function CounterpartRow({
       {codeHref ? (
         <a
           href={codeHref}
-          className="shrink-0 pt-0.5 text-[10px] font-medium text-[var(--color-accent-primary)] hover:underline"
+          className="shrink-0 pt-0.5 text-[10px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
         >
           Code
         </a>

@@ -145,7 +145,7 @@ function QuietOwnerRow({
         <OwnerAvatar name={owner.name} size="md" />
         <div className="min-w-0 flex-1">
           {personHref ? (
-            <A href={personHref} className="font-medium text-[var(--color-text-primary)] no-underline hover:text-[var(--color-accent-primary)]">
+            <A href={personHref} className="font-medium text-[var(--color-text-primary)] no-underline hover:underline underline-offset-2">
               {owner.name}
             </A>
           ) : (
@@ -161,13 +161,13 @@ function QuietOwnerRow({
                 aria-expanded={open}
                 aria-controls={panelId}
                 onClick={() => setOpen((o) => !o)}
-                className="text-[var(--color-accent-primary)] hover:underline"
+                className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
               >
                 {labels.lossDirectories(open, result.areas.length)}
               </button>
             )}
             {hrefForScenario && (
-              <A href={hrefForScenario(owner.key)} className="text-[var(--color-accent-primary)] hover:underline">
+              <A href={hrefForScenario(owner.key)} className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
                 {labels.openInOffboarding}
               </A>
             )}

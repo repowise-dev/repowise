@@ -116,7 +116,7 @@ export function BusFactorPanel({ hotspots, riskPreviewCount = 5 }: BusFactorPane
             <button
               type="button"
               onClick={() => setShowAllRisk((v) => !v)}
-              className="mt-2 text-[10px] text-[var(--color-accent-primary)] hover:underline"
+              className="mt-2 text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
             >
               {showAllRisk ? "Show fewer" : `Show ${hiddenRisk} more`}
             </button>

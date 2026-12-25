@@ -57,7 +57,7 @@ export function CommitsMini({ commits, repoId, linkPrefix, previewCount = 8 }: C
           </span>
           <a
             href={`${prefix}/commits`}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline font-normal"
           >
             View all
           </a>

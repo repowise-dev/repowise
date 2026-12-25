@@ -68,7 +68,7 @@ export function HotspotsMini({
           </span>
           <a
             href={`${prefix}/code-health`}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline font-normal"
           >
             View all
           </a>

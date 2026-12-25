@@ -308,7 +308,7 @@ function IdentityCell({ repo, copy: c }: { repo: RepoRow; copy: RepoRowsCopy }) 
             title={repo.localPath}
             className={cn(
               "text-[15px] font-medium text-[var(--color-text-primary)] [overflow-wrap:anywhere]",
-              repo.href && "transition-colors group-hover:text-[var(--color-accent-primary)]",
+              repo.href && "group-hover:underline underline-offset-2",
             )}
           >
             {repo.name}

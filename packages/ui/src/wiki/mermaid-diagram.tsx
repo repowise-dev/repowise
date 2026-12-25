@@ -285,7 +285,7 @@ function downloadSvg(container: HTMLDivElement | null): void {
 }
 
 const ICON_BUTTON =
-  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)] disabled:opacity-40";
+  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-40";
 
 /** Copy the Mermaid source and download the drawn SVG, with native browser APIs. */
 function DiagramActions({ chart, container }: { chart: string; container: HTMLDivElement | null }) {

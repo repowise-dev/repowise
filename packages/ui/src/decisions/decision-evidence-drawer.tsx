@@ -148,7 +148,7 @@ function EvidenceRow({
             (fileHref ? (
               <a
                 href={fileHref(row.evidence_file, row.evidence_line)}
-                className="inline-flex items-center gap-1 font-mono hover:text-[var(--color-accent-primary)] hover:underline"
+                className="inline-flex items-center gap-1 font-mono hover:text-[var(--color-text-primary)] hover:underline"
               >
                 <FileText className="h-3 w-3" aria-hidden />
                 {row.evidence_file}

@@ -12,7 +12,7 @@ export const AGENT_PCT_HINT =
 
 const TONE_VALUE: Record<CalloutTone, string> = {
   default: "text-[var(--color-text-primary)]",
-  accent: "text-[var(--color-accent-primary)]",
+  accent: "text-[var(--color-text-primary)]",
   success: "text-[var(--color-success)]",
   warning: "text-[var(--color-warning)]",
   info: "text-[var(--color-info)]",

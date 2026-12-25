@@ -254,7 +254,7 @@ function MoverGroup({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="self-start rounded px-2 py-1 text-xs text-[var(--color-accent-primary)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
+          className="self-start rounded px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
         >
           {open ? "Show fewer" : `Show ${rows.length - GROUP_MAX} more`}
         </button>

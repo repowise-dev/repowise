@@ -851,7 +851,7 @@ function SectionPart({
               key={id}
               href={`#${props.domId(id)}`}
               aria-label={`See ${parts.get(id)?.title ?? id}`}
-              className="ml-1 align-super text-[10px] text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+              className="ml-1 align-super text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
             >
               {id}
             </a>

@@ -177,7 +177,7 @@ export function AttentionPanel({
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium text-[var(--color-text-primary)] truncate group-hover:text-[var(--color-accent-primary)] transition-colors">
+                    <span className="text-xs font-medium text-[var(--color-text-primary)] truncate group-hover:underline underline-offset-2 transition-colors">
                       {stripMarkdown(item.title)}
                     </span>
                     <span className="text-[10px] text-[var(--color-text-tertiary)] shrink-0">
@@ -195,7 +195,7 @@ export function AttentionPanel({
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="block w-full text-xs text-[var(--color-accent-primary)] hover:underline text-center pt-1"
+              className="block w-full text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline text-center pt-1"
             >
               {expanded
                 ? "Show fewer"
@@ -217,7 +217,7 @@ export function AttentionPanel({
                 </span>{" "}
                 background decision record{proposed.length === 1 ? "" : "s"}
               </span>
-              <span className="shrink-0 text-xs text-[var(--color-accent-primary)] group-hover:underline">
+              <span className="shrink-0 text-xs text-[var(--color-text-primary)] group-hover:underline">
                 Open →
               </span>
             </a>

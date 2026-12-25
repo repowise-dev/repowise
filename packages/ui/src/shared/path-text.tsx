@@ -14,7 +14,7 @@ export function PathText({ path, className }: { path: string; className?: string
   return (
     <span
       className={cn(
-        "font-mono text-xs text-[var(--color-text-primary)] transition-colors group-hover:text-[var(--color-accent-primary)] [overflow-wrap:anywhere]",
+        "font-mono text-xs text-[var(--color-text-primary)] transition-colors group-hover:underline underline-offset-2 [overflow-wrap:anywhere]",
         className,
       )}
     >

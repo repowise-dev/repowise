@@ -44,7 +44,7 @@ function openedRow(
   );
 }
 
-const LINK = "text-xs text-[var(--color-accent-primary)] hover:underline";
+const LINK = "text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline";
 
 /**
  * Change coupling, opened at area level: which directories change together

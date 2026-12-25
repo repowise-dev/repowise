@@ -19,6 +19,7 @@ import {
   type PathIndex,
   type PathIndexablePage,
 } from "./path-index";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /**
  * Resolves an inline backtick ref to an internal wiki page href, or null
@@ -134,9 +135,6 @@ const HEADING =
 const LIST =
   "mb-5 space-y-1.5 text-[0.96875rem] leading-[1.65] text-[var(--color-text-secondary)] marker:text-[var(--color-text-tertiary)] [&_ol]:mt-1.5 [&_ol]:mb-0 [&_ul]:mt-1.5 [&_ul]:mb-0 [&>li>p]:mb-2 [&>li>p]:text-[length:inherit] [&>li>p]:leading-[inherit] [&>li>p:last-child]:mb-0";
 const CODE_WELL = "overflow-x-auto p-4 font-mono text-[0.875rem] leading-[1.6]";
-// A reference you can follow is underlined; orange waits for the hover.
-const LINK =
-  "text-[var(--color-text-primary)] underline decoration-[var(--color-text-tertiary)] decoration-1 underline-offset-[3px] transition-colors hover:text-[var(--color-accent-primary)] hover:decoration-current";
 
 function buildComponents(
   resolve: WikiLinkLookups | null,
@@ -216,7 +214,7 @@ function buildComponents(
     // Inline code. Two states, and they have to look different:
     //
     //   live: resolves to a page in this wiki. Primary ink and an underline,
-    //         accent only on hover.
+    //         the underline firms up on hover.
     //   dead: nothing behind it. Plain mono in the ink of the text around it.
     //
     // No ground on either: a paragraph that names six files read as a row of
@@ -236,7 +234,7 @@ function buildComponents(
         <Link
           href={href}
           title={full}
-          className={cn(LINK, "text-[0.85em] font-mono [overflow-wrap:anywhere]")}
+          className={cn(INLINE_LINK, "text-[0.85em] font-mono [overflow-wrap:anywhere]")}
         >
           {head ? (
             <>
@@ -318,7 +316,7 @@ function buildComponents(
   a: ({ href, children }) => (
     <a
       href={href}
-      className={cn(LINK, "[overflow-wrap:anywhere]")}
+      className={cn(INLINE_LINK, "[overflow-wrap:anywhere]")}
       target="_blank"
       rel="noopener noreferrer"
     >
@@ -334,7 +332,7 @@ function buildComponents(
           // The name as text: a code span in it could be a link of its own.
           <Link
             href={linked.href}
-            className={LINK}
+            className={INLINE_LINK}
           >
             {name}
           </Link>
@@ -428,7 +426,7 @@ export function WikiMarkdown({
         href && !/^[a-z][a-z\d+.-]*:|^\/\//i.test(href) ? (
           <a
             href={href}
-            className={cn(LINK, "[overflow-wrap:anywhere]")}
+            className={cn(INLINE_LINK, "[overflow-wrap:anywhere]")}
           >
             {children}
           </a>

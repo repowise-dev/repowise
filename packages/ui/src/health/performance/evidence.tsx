@@ -82,7 +82,7 @@ export function RawObservations({
                 <li key={rowKey(row, index)} className="py-3">
                   <a
                     href={adapter.fileHref(row.file_path)}
-                    className="break-all font-mono text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                    className="break-all font-mono text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                   >
                     {row.file_path}
                     {row.line_start ? `:${row.line_start}` : ""}

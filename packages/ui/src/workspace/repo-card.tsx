@@ -47,12 +47,12 @@ export function RepoCard({
   const prefix = linkPrefix ?? `/repos/${repoId}`;
   const isUnindexed = status === "needs_index" || status === "missing_dir";
   const card = (
-    <Card className={`group transition-colors ${repoId ? "hover:border-[var(--color-accent-primary)]/30 cursor-pointer" : "opacity-60"}`}>
+    <Card className={`group transition-colors ${repoId ? "hover:border-[var(--color-border-hover)] cursor-pointer" : "opacity-60"}`}>
       <CardContent className="p-4">
         <div className="flex items-start justify-between mb-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-sm font-semibold text-[var(--color-text-primary)] truncate group-hover:text-[var(--color-accent-primary)] transition-colors">
+              <h3 className="text-sm font-semibold text-[var(--color-text-primary)] truncate group-hover:underline underline-offset-2 transition-colors">
                 {name}
               </h3>
               {isPrimary && (

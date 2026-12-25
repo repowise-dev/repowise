@@ -83,7 +83,7 @@ export function DocDriftReferences({ target, adapter, driftHref }: DocDriftRefer
                 <RouterAnchor
                   href={documentHref(group.document)}
                   navigate={navigate}
-                  className="flex min-w-0 text-[var(--color-text-primary)] transition-colors hover:text-[var(--color-accent-primary)]"
+                  className="flex min-w-0 text-[var(--color-text-primary)] transition-colors hover:underline underline-offset-2"
                 >
                   <FilePath path={group.document} />
                 </RouterAnchor>
@@ -112,7 +112,7 @@ export function DocDriftReferences({ target, adapter, driftHref }: DocDriftRefer
                     <RouterAnchor
                       href={documentHref(group.document, r.line)}
                       navigate={navigate}
-                      className="shrink-0 font-mono tabular-nums text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)]"
+                      className="shrink-0 font-mono tabular-nums text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
                     >
                       line {r.line}
                     </RouterAnchor>

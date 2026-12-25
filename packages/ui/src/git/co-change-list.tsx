@@ -47,7 +47,7 @@ export function CoChangeList({ partners, previewCount = 5 }: CoChangeListProps) 
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="text-[10px] text-[var(--color-accent-primary)] hover:underline"
+          className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
         >
           {expanded ? "Show fewer" : `Show ${hidden} more`}
         </button>

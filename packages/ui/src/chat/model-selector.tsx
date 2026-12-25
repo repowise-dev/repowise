@@ -233,7 +233,7 @@ export function ModelSelector({
               {configured.length < providers.length && (
                 <p className="flex items-center justify-between gap-2 px-1 text-[11px] text-[var(--color-text-tertiary)]">
                   <span>{labels.needsSetup}</span>
-                  <a href={settingsHref} className="text-[var(--color-accent-primary)] hover:underline">
+                  <a href={settingsHref} className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
                     {labels.configure}
                   </a>
                 </p>

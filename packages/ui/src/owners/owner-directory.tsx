@@ -144,7 +144,7 @@ export function OwnerDirectory({
           type="button"
           onClick={onShowAll ?? onLoadMore}
           disabled={isValidating}
-          className="self-start text-xs text-[var(--color-accent-primary)] hover:underline disabled:text-[var(--color-text-tertiary)] disabled:no-underline"
+          className="self-start text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline disabled:text-[var(--color-text-tertiary)] disabled:no-underline"
         >
           {isValidating ? labels.loading : labels.showAllPeople(total, all)}
         </button>

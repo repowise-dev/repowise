@@ -40,7 +40,7 @@ export function AgentTrendStrip({ trend, className }: AgentTrendStripProps) {
       )}
     >
       <span className="flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
-        <Bot className="h-3.5 w-3.5 text-[var(--color-accent-primary)]" />
+        <Bot className="h-3.5 w-3.5 text-[var(--color-text-secondary)]" />
         {trend.agent_pct_of_covered != null ? (
           <>
             at least

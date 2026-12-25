@@ -43,7 +43,7 @@ const TIER_DOT: Record<FixTier, string> = {
 
 
 const LINK =
-  "rounded text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  "rounded text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 /** File paths are reference text: muted at rest, readable on hover, never accent. */
 const PATH_LINK =

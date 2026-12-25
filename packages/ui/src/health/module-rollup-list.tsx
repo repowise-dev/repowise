@@ -138,7 +138,7 @@ export function ModuleRollupList({
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="text-[var(--color-accent-primary)] hover:underline"
+            className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             {expanded ? "Show fewer" : `Show all ${modules.length}`}
           </button>

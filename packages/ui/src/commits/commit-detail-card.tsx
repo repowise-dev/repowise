@@ -110,7 +110,7 @@ export function CommitDetailCard({
               fileHref ? (
                 <A
                   href={fileHref(g.path)}
-                  className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline focus-visible:text-[var(--color-accent-primary)]"
+                  className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:text-[var(--color-text-primary)]"
                 >
                   {openFileLabel}
                 </A>

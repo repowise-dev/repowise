@@ -342,7 +342,7 @@ function ProviderState({
     const keyMissing = provider.requires_key !== false && !provider.configured;
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-primary)]">
-        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent-primary)]" />
+        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-control-selected)]" />
         {labels.active}
         {keyMissing && <span className="text-[var(--color-text-secondary)]">· {labels.noKey}</span>}
       </span>

@@ -52,7 +52,7 @@ export function WhatDependsOnThem({ repoId, ownerKey }: { repoId: string; ownerK
       secondaryAction={
         <Link
           href={contributorsHref(base, "offboarding", [ownerKey])}
-          className="text-xs text-[var(--color-accent-primary)] hover:underline"
+          className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
         >
           {t("openInOffboarding")}
         </Link>

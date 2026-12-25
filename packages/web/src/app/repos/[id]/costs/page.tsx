@@ -153,7 +153,7 @@ export default function CostsPage() {
           emptyActions={
             <>
               {agentRow && <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={() => nudge.open(agentRow)} />}
-              <Link href={setupHref(id)} className="text-xs text-[var(--color-accent-primary)] hover:underline">
+              <Link href={setupHref(id)} className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
                 {t("openSetup")}
               </Link>
             </>

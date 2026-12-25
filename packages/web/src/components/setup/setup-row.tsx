@@ -75,7 +75,7 @@ export function SetupRowView({ row, action, children }: Props) {
     <div
       id={row.id}
       data-row={row.id}
-      className="group/row relative flex scroll-mt-24 flex-col gap-2 border-t border-[var(--color-border-default)] py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 data-[linked=true]:bg-[var(--color-accent-muted)] motion-safe:transition-colors motion-safe:duration-700"
+      className="group/row relative flex scroll-mt-24 flex-col gap-2 border-t border-[var(--color-border-default)] py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 data-[linked=true]:bg-[var(--color-selection-wash)] motion-safe:transition-colors motion-safe:duration-700"
     >
       {/* Rule ids as extra anchors, so `#sync_hook_missing` lands here too. */}
       {row.anchors?.map((rule) => (

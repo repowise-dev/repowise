@@ -100,7 +100,7 @@ export function FixFirstList({
         type="checkbox"
         checked={scope === "all"}
         onChange={(e) => onScopeChange(e.target.checked ? "all" : "production")}
-        className="h-3.5 w-3.5 accent-[var(--color-accent-primary)]"
+        className="h-3.5 w-3.5 accent-[var(--color-control-selected)]"
       />
       Include tests
     </label>

@@ -64,7 +64,7 @@ function Links({ links, labels, onNavigate }: { links: AreaLinks; labels: AreaRa
             e.preventDefault();
             onNavigate(l.href);
           }}
-          className="rounded text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className="rounded text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
         >
           {l.label}
         </a>
