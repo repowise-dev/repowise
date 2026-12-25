@@ -327,21 +327,21 @@ def _rust_writes_link(
 
     path = f"{ref.qualifier}::{bare}" if ref.qualifier else bare
     # Each file it leads to, and whether the type itself is named as coming from there.
-    bound = {
-        imp.resolved_file: imp.module_path.endswith(f"::{bare}")
+    bound = [
+        (imp.resolved_file, imp.module_path.endswith(f"::{bare}"))
         for imp in parsed.imports
         if any(f"{path}::".startswith(f"{name}::") for name in _rust_bound_names(imp))
-    }
+    ]
     if not bound and ref.qualifier:
         inline = resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)
-        bound = {inline: True} if inline else {}
-    if target in bound:
+        bound = [(inline, True)]
+    if any(file == target for file, _ in bound):
         return True
     if bare not in defined_names.get(target, _EMPTY_NAMES):
         return False
     if not bound and not ref.qualifier:
-        bound = {i.resolved_file: False for i in parsed.imports if "*" in _rust_bound_names(i)}
-    return _rust_reaches(path, bound, target, ctx.parsed_files or {}, defined_names)
+        bound = [(i.resolved_file, False) for i in parsed.imports if "*" in _rust_bound_names(i)]
+    return _rust_reaches(path, bare, bound, target, ctx.parsed_files or {}, defined_names)
 
 
 def _rust_bound_names(imp: Import) -> list[str]:
@@ -354,7 +354,8 @@ def _rust_bound_names(imp: Import) -> list[str]:
 
 def _rust_reaches(
     path: str,
-    start: Mapping[str | None, bool],
+    bare: str,
+    start: list[tuple[str | None, bool]],
     target: str,
     parsed_files: Mapping[str, ParsedFile],
     defined_names: dict[str, set[str]],
@@ -363,36 +364,49 @@ def _rust_reaches(
 
     A private ``use`` counts too: a file that names the type through one is
     allowed to, or it would not compile. A module the type is named as coming
-    from (True in *start*) that says nothing of it counts as well: the
+    from (True in *start*) that shows no line for it counts as well: the
     re-export sits in a macro (``cfg_rt! { pub use .. }``), out of the parser's
     sight. One that takes the name from elsewhere does not.
     """
-    files = dict(start)
-    todo = list(files)
+    seen = set(start)
+    todo = list(start)
     while todo:
-        file = todo.pop()
+        file, named = todo.pop()
         if file == target:
             return True
         if file not in parsed_files:
             continue
         onward = _rust_onward(path, parsed_files[file])
-        if files[file] and not onward and path not in defined_names.get(file, _EMPTY_NAMES):
+        if (
+            named
+            and bare not in defined_names.get(file, _EMPTY_NAMES)
+            # ``use super::*`` in a test module passes nothing on.
+            and all("*" in _rust_bound_names(i) and not i.is_reexport for i in onward)
+        ):
             return True
-        for next_file, by_name in onward:
-            if next_file not in files:
-                files[next_file] = by_name
-                todo.append(next_file)
+        found = {(i.resolved_file, i.module_path.endswith(f"::{bare}")) for i in onward} - seen
+        seen |= found
+        todo.extend(found)
     return False
 
 
-def _rust_onward(path: str, parsed: ParsedFile) -> list[tuple[str | None, bool]]:
-    """Where *parsed* takes a part of *path* from, and whether it names the type itself."""
-    onward = []
-    for imp in parsed.imports:
-        names = _rust_bound_names(imp)
-        if any(n == "*" or f"::{n}::" in f"::{path}::" for n in names):
-            onward.append((imp.resolved_file, imp.module_path.endswith(f"::{path}")))
-    return onward
+_RUST_PATH_HEAD_RE = re.compile(r"(?:self::)?(\w+)")
+
+
+def _rust_onward(path: str, parsed: ParsedFile) -> list[Import]:
+    """The lines *parsed* takes a part of *path* from.
+
+    With ``mod imp; pub use imp::User;`` that is both: under ``#[path]`` only
+    the ``mod`` line knows the file.
+    """
+    taken = [i for i in parsed.imports if _rust_binds_part(i, path)]
+    heads = [m[1] for i in taken if (m := _RUST_PATH_HEAD_RE.match(i.module_path))]
+    parts = "::".join([path, *heads])
+    return [i for i in parsed.imports if _rust_binds_part(i, parts)] if heads else taken
+
+
+def _rust_binds_part(imp: Import, path: str) -> bool:
+    return any(n == "*" or f"::{n}::" in f"::{path}::" for n in _rust_bound_names(imp))
 
 
 def _rust_unique_owner_index(

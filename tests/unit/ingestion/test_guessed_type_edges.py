@@ -161,6 +161,55 @@ def test_a_module_kept_under_another_file_name_is_a_written_link(tmp_path: Path)
     assert "hint_source" not in _graph(tmp_path, files)["src/lib.rs"]["src/sys/config.rs"]
 
 
+@pytest.mark.parametrize(
+    "models",
+    [
+        # Lines that pass nothing on do not make up for the hidden re-export.
+        "cfg_rt! {\n    mod user;\n    pub use user::User;\n}\n"
+        "#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+        "use std::io::*;\ncfg_rt! {\n    mod user;\n    pub use user::User;\n}\n",
+        # Only the ``mod`` line knows the file.
+        '#[path = "user.rs"]\nmod imp;\npub use imp::User;\n',
+        '#[path = "user.rs"]\nmod imp;\npub use self::imp::User;\n',
+    ],
+)
+def test_a_reexport_the_module_does_not_show_plainly_is_followed(
+    tmp_path: Path, models: str
+) -> None:
+    files = {
+        "src/models/mod.rs": models,
+        "src/api.rs": "use crate::models::User;\npub struct Api;\npub fn get(u: User) {}\n",
+    }
+    graph = _graph(tmp_path, {**_USER, **files})
+    assert "hint_source" not in graph["src/api.rs"]["src/models/user.rs"]
+
+
+@pytest.mark.parametrize("globs", [("a", "b"), ("b", "a")])
+def test_the_order_of_the_use_lines_changes_nothing(tmp_path: Path, globs: tuple) -> None:
+    uses = "".join(f"use crate::{g}::*;\n" for g in globs)
+    files = {
+        "src/lib.rs": "pub mod models;\npub mod a;\npub mod b;\npub mod m;\npub mod api;\n",
+        "src/models/mod.rs": "pub mod user;\n",
+        "src/a.rs": "pub use crate::m::*;\n",
+        "src/b.rs": "pub use crate::m::User;\n",
+        "src/m.rs": "cfg_rt! {\n    pub use crate::models::user::User;\n}\n",
+        "src/api.rs": f"{uses}pub struct Api;\npub fn get(u: User) {{}}\n",
+    }
+    graph = _graph(tmp_path, {**_USER, **files})
+    assert "hint_source" not in graph["src/api.rs"]["src/models/user.rs"]
+
+
+def test_a_path_to_another_type_of_the_same_name_is_a_guess(tmp_path: Path) -> None:
+    files = {
+        "src/lib.rs": "pub mod user;\npub mod types;\npub mod api;\n",
+        "src/user.rs": "use crate::api::Api;\npub struct User { a: Api }\n",
+        "src/types.rs": "pub struct User;\n",
+        "src/api.rs": "pub struct Api;\npub fn get(u: crate::types::User) {}\n",
+    }
+    graph = _graph(tmp_path, {"Cargo.toml": _cargo("app"), **files})
+    assert file_cycles(graph) == []
+
+
 def test_modules_that_pass_each_other_on_end_the_search(tmp_path: Path) -> None:
     files = {
         "src/lib.rs": "pub mod models;\npub mod a;\npub mod b;\npub mod api;\n",
