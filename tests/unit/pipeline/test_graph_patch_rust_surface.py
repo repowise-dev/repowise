@@ -211,7 +211,11 @@ mod imp;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod imp;
+pub mod other;
 pub mod user;
+=== src/other.rs
+pub struct Cmd;
+pub fn open() -> i32 { 3 }
 """)
 
 _SHOUT = "macro_rules! shout { () => {} }\npub(crate) use shout;\n"
@@ -262,6 +266,20 @@ _SHOUT = "macro_rules! shout { () => {} }\npub(crate) use shout;\n"
             "crate::imp::open()",
             id="static",
         ),
+        pytest.param(
+            "pub struct Cmd(pub i32);\n",
+            "pub fn close() {}\n",
+            "pub fn close() {}\nimpl crate::other::Cmd { pub fn x(&self) {} }\n",
+            "{ let _ = crate::imp::Cmd(1); 1 }",
+            id="impl",
+        ),
+        pytest.param(
+            "pub fn open() -> i32 { 1 }\n",
+            "pub use crate::other::open;\n",
+            "#[allow(non_upper_case_globals)]\npub static open: fn() -> i32 = crate::other::open;\n",
+            "crate::imp::open()",
+            id="static for a re-export",
+        ),
     ],
 )
 def test_an_update_of_one_file_of_a_module_with_two(
@@ -276,6 +294,64 @@ def test_an_update_of_one_file_of_a_module_with_two(
     }
     repo = PatchedRepo(tmp_path, start)
     for files in ({**start, "src/windows.rs": both}, start):
+        plan, wrong, moved = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert moved == {"src/user.rs"}
+
+
+_FOREIGN = {
+    "Cargo.toml": _REPO["Cargo.toml"],
+    "src/lib.rs": "pub mod ffi;\npub mod more;\npub mod user;\n",
+    "src/ffi.rs": 'extern "C" { pub fn helper() -> i32; }\n',
+    "src/more.rs": "pub fn x() {}\n",
+    "src/user.rs": "pub fn user() -> i32 { unsafe { crate::ffi::helper() } }\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "added"),
+    [
+        pytest.param("src/more.rs", '#[no_mangle]\npub extern "C" fn helper() -> i32 { 1 }\n', id="rust"),
+        pytest.param("native/helper.c", "int helper(void) { return 1; }\n", id="c"),
+    ],
+)
+def test_a_definition_of_a_foreign_function_reaches_its_callers(
+    path: str, added: str, tmp_path: Path
+) -> None:
+    """The call of a function that is only declared goes on to the one definition of its name."""
+    start = {**_FOREIGN, path: _FOREIGN.get(path, "int other(void) { return 1; }\n")}
+    repo = PatchedRepo(tmp_path, start)
+    for files in ({**start, path: start[path] + added}, start):
+        plan, wrong, moved = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert moved == {"src/user.rs"}
+
+
+def test_a_field_added_reaches_who_already_reads_it(tmp_path: Path) -> None:
+    start = {
+        **_REPO,
+        "src/user.rs": "use crate::state::Inner;\n"
+        "pub fn user(i: Inner) -> i32 { let Inner { extra, .. } = i; extra.go() }\n",
+    }
+    repo = PatchedRepo(tmp_path, start)
+    more = start["src/state.rs"].replace("item: Foo", "item: Foo, pub extra: crate::kinds::Bar")
+    for files in ({**start, "src/state.rs": more}, start):
+        plan, wrong, moved = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert moved == {"src/user.rs"}
+
+
+def test_a_struct_that_becomes_an_enum_reaches_who_names_its_variant(tmp_path: Path) -> None:
+    start = {
+        **_REPO,
+        "src/more.rs": "pub struct Cmd { pub x: i32 }\n",
+        "src/user.rs": "use crate::more::Cmd;\npub fn user() { let _ = Cmd::Open(1); }\n",
+    }
+    repo = PatchedRepo(tmp_path, start)
+    for files in ({**start, "src/more.rs": "pub enum Cmd { Open(i32) }\n"}, start):
         plan, wrong, moved = repo.update(files)
         assert plan.eligible, plan.reason
         assert not wrong, "\n".join(wrong)

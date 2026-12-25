@@ -172,12 +172,12 @@ class Modules:
             path = file_of_symbol(symbol)
             twins = self.twins(path) if path != at[0] else ()
             if twins and all(path != around[0] for around in self._ancestors(at)):
-                named = [(twin, twin + symbol[len(path) :]) for twin in twins]
-                name = id_segment_name(symbol.rpartition("::")[2])
-                # A type or function, what a file holds, what a type or module holds.
-                for kind in ("callable", "exporting", "declaring"):
-                    self._index.log.ask((kind, name))
-                found |= dict.fromkeys(s for twin, s in named if self._crates.has_symbol(twin, s))
+                self._index.log.ask(("defined", id_segment_name(symbol.rpartition("::")[2])))
+                for twin in twins:
+                    like = twin + symbol[len(path) :]
+                    self._index.log.ask(("symbol", like))
+                    if self._crates.has_symbol(twin, like):
+                        found[like] = None
         return tuple(found)
 
     @staticmethod
@@ -350,7 +350,10 @@ class Modules:
 
     def _variant(self, key: str, name: str) -> Item:
         info = self._index.types.get(key)
-        if info is None or info.kind != "enum":
+        if info is None:
+            return None
+        self._index.log.ask(info.asked)
+        if info.kind != "enum":
             return None
         held = next((m for m in self._index.own(info, name) if m.decl.kind == "variant"), None)
         return ("variant", held.id) if held is not None else None

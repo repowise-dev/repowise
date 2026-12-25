@@ -460,7 +460,18 @@ def _changed_declarations(
     for path, (before, after) in surface_edits.items():
         if (after or before).file_info.language in READS_KEPT:
             changed |= changed_keys(path, header(before), header(after))
+        changed |= _symbol_keys(before) ^ _symbol_keys(after)
     return frozenset(changed)
+
+
+def _symbol_keys(parsed: Any | None) -> set[tuple[Any, ...]]:
+    """What the symbols of a file answer: those there are, in any language, and the free
+    functions a declaration without a body may mean."""
+    symbols = parsed.symbols if parsed is not None else ()
+    keys: set[tuple[Any, ...]] = {("symbol", s.id) for s in symbols}
+    return keys | {
+        ("defined", s.name) for s in symbols if s.parent_name is None and not s.is_declaration
+    }
 
 
 def plan_patch(

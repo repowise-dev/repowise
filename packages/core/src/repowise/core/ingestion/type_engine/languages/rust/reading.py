@@ -510,8 +510,8 @@ class RustReader:
             return self._variant_of_type(path, env)
         fixed = self._index.bindings(info, t)
         found: dict[str, Type] = {}
-        for name, held in info.members.items():
-            self._index.own(info, name)
+        for name in self._index.names(info):
+            held = self._index.own(info, name)
             if held[0].decl.kind == "field":
                 found[name] = substitute(self._index.written_return(held[0]), fixed)
         return t, found
@@ -933,6 +933,10 @@ class RustReader:
         if all(m.library for m in members):
             self._answers[site] = OUTSIDE
             return
+        for member in members:
+            if member.decl.body is None and (member.owner is None or member.owner.kind == "module"):
+                # ``extern "C"``: its call goes on to the one definition of the name.
+                self._index.log.ask(("defined", member.name))
         symbols = tuple(dict.fromkeys(m.decl.symbol_id for m in members))
         named = tuple(s for s in symbols if s is not None)
         impls = {m.owner.key if m.owner is not None else None for m in members}

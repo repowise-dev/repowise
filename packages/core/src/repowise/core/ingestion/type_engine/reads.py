@@ -22,6 +22,8 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("names", type key)``             the names of all members the type itself declares
 ``("declaring", name)``             the types of the repo that declare a member of that name
 ``("callable", name)``              whether the repo has a function or type of that name
+``("symbol", symbol id)``          whether the repo has that symbol, of any kind
+``("defined", name)``               the functions outside any type that have that name and a body
 ``("sig", member id)``             a member's resolved signature, an answer
 ``("param", member id, position)`` one parameter's type, an answer
 ``("written", member id)``         its written return type, an answer
