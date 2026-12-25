@@ -153,7 +153,7 @@ export function CommandPalette({ repos, workspace }: CommandPaletteProps) {
                 }
                 className="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm text-[var(--color-text-secondary)] cursor-pointer hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] data-[selected=true]:bg-[var(--color-bg-elevated)] data-[selected=true]:text-[var(--color-text-primary)]"
               >
-                <MessageSquare className="h-4 w-4 text-[var(--color-accent-primary)]" />
+                <MessageSquare className="h-4 w-4 text-[var(--color-text-secondary)]" />
                 <span className="truncate">
                   {query.trim() ? (
                     <>

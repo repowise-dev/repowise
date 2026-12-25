@@ -27,6 +27,7 @@ import { reviewEach } from "@repowise-dev/ui/decisions";
 import { DecisionRecordPrompts, useDecisionAgentPrompt } from "./add-decision-button";
 import { useTranslations } from "next-intl";
 import { formatNumber, stripMarkdown } from "@repowise-dev/ui/lib/format";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** Rows the digest's This week shows before pointing at the Recent section. */
 const RECENT_DIGEST_ROWS = 5;
@@ -305,7 +306,7 @@ function DecisionReviewWrapper({
                   <button
                     type="button"
                     onClick={onClearMoved}
-                    className="rounded text-[var(--color-accent-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                    className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
                   >
                     {t("board.showAll")}
                   </button>

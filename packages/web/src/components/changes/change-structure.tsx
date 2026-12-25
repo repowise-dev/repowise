@@ -4,11 +4,12 @@ import { OverviewSection } from "@repowise-dev/ui/overview";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
 import { apiAnchor, evidenceValueText } from "@/lib/changes";
 import { HashTargetScroll } from "./hash-target-scroll";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 type Row = Record<string, unknown>;
 
 const LINK =
-  "rounded-sm text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  `rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`;
 const HEAD = "text-[11px] font-medium uppercase tracking-wide text-[var(--color-text-tertiary)]";
 const MONO = "font-mono [overflow-wrap:anywhere]";
 

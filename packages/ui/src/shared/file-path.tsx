@@ -27,6 +27,7 @@ import { Check, Copy } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "../lib/cn";
 import { foldPackagePrefix, pathWithLine, splitDirTail, splitPath } from "../lib/path-parts";
+import { INLINE_LINK } from "./link-styles";
 
 const TOOLTIP_DELAY_MS = 300;
 
@@ -45,7 +46,7 @@ export interface FilePathProps {
   fold?: boolean;
   /** A copy-path button beside the path. Not inside a link or button: it is a button itself. */
   copyable?: boolean;
-  /** The file name in the link colour, for a path that is a link. */
+  /** The file name in the link style, for a path that is a link. */
   accent?: boolean;
   className?: string;
   copyLabel?: string;
@@ -82,7 +83,6 @@ function SymbolBreaks({ text }: { text: string }) {
 }
 
 const DIM = "text-[var(--color-text-tertiary)]";
-const ACCENT = "text-[var(--color-accent-primary)]";
 // Elements that take focus for the path. Not any `[tabindex]`: a dialog's
 // `tabindex="-1"` would open every tooltip in a drawer at once.
 const HOST = 'a[href],button,summary,[role=option],[role=row],[role=menuitem],[tabindex="0"]';
@@ -251,7 +251,7 @@ function Visual({
       {...splitPath(rest)}
       chip={pkg ? <PackageChip pkg={pkg} /> : null}
       line={line}
-      nameClass={accent ? ACCENT : undefined}
+      nameClass={accent ? INLINE_LINK : undefined}
       symbol={symbol}
       keep={Math.max(1, (labels?.get(path)?.split("/").length ?? 0) - 1)}
     />

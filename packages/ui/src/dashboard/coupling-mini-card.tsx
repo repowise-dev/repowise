@@ -45,7 +45,7 @@ export function CouplingMiniCard({ edges, href, LinkComponent }: CouplingMiniCar
       >
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
-            <GitMerge className="h-4 w-4 text-[var(--color-accent-primary)]" />
+            <GitMerge className="h-4 w-4 text-[var(--color-text-secondary)]" />
             Change coupling
           </span>
           <ArrowRight className="h-4 w-4 text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5" />
@@ -79,7 +79,7 @@ export function CouplingMiniCard({ edges, href, LinkComponent }: CouplingMiniCar
           </p>
         )}
 
-        <p className="mt-3 text-xs font-medium text-[var(--color-accent-primary)]">
+        <p className="mt-3 text-xs font-medium text-[var(--color-text-primary)]">
           {top.length > 0 ? "See the coupling map" : "Explore coupling"}
         </p>
       </Link>

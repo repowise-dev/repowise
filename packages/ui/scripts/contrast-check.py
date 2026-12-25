@@ -108,7 +108,7 @@ LIGHT = {
     "bg-canvas": "#F0EBE6",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#241B2C",
     "text-secondary": "#5E5360",
-    "focus-ring": "#5E5360",  # --color-focus-ring → var(--color-text-secondary)
+    "focus-ring": "#58436C",  # --color-focus-ring → var(--color-accent-secondary)
     "field-bg": "#F5F1ED",
     # --color-action-soft-hover (ink 11%) composited on the page and a card.
     "action-soft-page": "#E3DEDB", "action-soft-card": "#E7E6E8",
@@ -170,7 +170,7 @@ DARK = {
     "bg-canvas": "#0A0A0B",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#EEEAF4",
     "text-secondary": "#A79DB3",
-    "focus-ring": "#A79DB3",  # --color-focus-ring → var(--color-text-secondary)
+    "focus-ring": "#A98FC4",  # --color-focus-ring → var(--color-accent-secondary)
     "field-bg": "#101012",
     # --color-action-soft-hover (white 12%) composited on a card and elevated.
     "action-soft-page": "#353537", "action-soft-card": "#303032",

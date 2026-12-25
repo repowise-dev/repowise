@@ -9,6 +9,7 @@ import { ScoreSplit } from "../health/score-split";
 import { formatLOC, formatNumber } from "../lib/format";
 import { isMarkdownPath } from "./file-page-tabs";
 import { FileMarks } from "./file-marks";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface FilePageHeaderProps {
   data: FileDetailResponse;
@@ -71,7 +72,7 @@ export function FilePageHeader({
             {wikiHref && (
               <A
                 href={wikiHref}
-                className="text-sm font-medium text-[var(--color-accent-primary)] hover:underline"
+                className="text-sm font-medium text-[var(--color-text-primary)] hover:underline"
               >
                 Read in Docs <span aria-hidden>&rarr;</span>
               </A>
@@ -173,7 +174,7 @@ function FileProse({
           Mostly written by{" "}
           <A
             href={`${linkPrefix}/owners/${encodeURIComponent(owner)}`}
-            className="text-[var(--color-accent-primary)] hover:underline"
+            className={INLINE_LINK}
           >
             {owner}
           </A>
