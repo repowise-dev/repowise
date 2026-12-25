@@ -35,7 +35,11 @@ from repowise.server.mcp_server.tool_answer.verify import (
     is_not_found,
     verify_line,
 )
-from repowise.server.mcp_server.tool_answer.withheld import _parse_continuation
+from repowise.server.mcp_server.tool_answer.withheld import (
+    _parse_continuation,
+    cut_body_step,
+    whole_body_step,
+)
 
 _COLLECTIONS = (
     "citations",
@@ -790,6 +794,9 @@ def _point_guidance_at_cuts(payload: dict[str, Any], cuts: list[tuple[dict, str,
     if not isinstance(hint, str):
         return
     for row, served, continuation in cuts:
+        if hint == whole_body_step(row) and row.get("continuation"):
+            hint = cut_body_step(row)
+            continue
         hint = hint.replace(served, f"{row['name']} was served through line {row['lines'][1]};")
         if continuation and row.get("continuation"):
             # The hint names the range as ``read <path>:<a>-<b>``; a longer path

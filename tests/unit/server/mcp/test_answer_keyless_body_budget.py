@@ -10,6 +10,7 @@ import pytest
 
 from repowise.server.mcp_server.tool_answer import projection
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
+from repowise.server.mcp_server.tool_answer.withheld import whole_body_step
 
 _BUDGET = projection._KEYLESS_BODY_CHARS
 
@@ -202,3 +203,20 @@ def test_the_note_and_hint_point_at_the_new_continuation(tmp_path: Path) -> None
     assert f"served through line {top['lines'][1]};" in out["next_action_hint"]
     assert f"read {top['continuation']} for" in out["next_action_hint"]
     assert "121-200" not in out["next_action_hint"]
+
+
+def test_a_whole_body_the_budget_cuts_is_no_longer_called_the_full_source(tmp_path: Path) -> None:
+    raw = _raw(tmp_path)
+    for row in raw["symbol_bodies"]:
+        for key in ("truncated", "continuation"):
+            row.pop(key)
+    raw["next_action_hint"] = whole_body_step(raw["symbol_bodies"][1])
+
+    out = project_answer_payload(raw, question="which file resolves", repo_root=tmp_path)
+    top = out["symbol_bodies"][0]
+
+    assert top["name"] == "Router"
+    end = top["lines"][1]
+    assert out["next_action_hint"] == (
+        f"Router was served through line {end}; read src/router.ts:{end + 1}-120 for the rest of it."
+    )
