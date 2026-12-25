@@ -14,6 +14,7 @@ prose never names its collaborators is still connected to them.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any
 
 import structlog
@@ -120,9 +121,7 @@ def _module_adjacency(
     return out
 
 
-def _inherit_subtree_neighbours(
-    pages: list[Any], adjacency: dict[str, dict[str, Counter]]
-) -> None:
+def _inherit_subtree_neighbours(pages: list[Any], adjacency: dict[str, dict[str, Counter]]) -> None:
     """Give a chapter that owns no files the neighbours of its subtree.
 
     A chapter heading a subsystem whose files all belong to the pages beneath
@@ -199,7 +198,9 @@ def attach_related_pages(
     for pid in prior_page_ids or ():
         _, _, tpath = str(pid).partition(":")
         if tpath:
-            titles.setdefault(str(pid), tpath)
+            prior = prior_page_ids.get(pid) if isinstance(prior_page_ids, Mapping) else None
+            title = prior if isinstance(prior, str) else getattr(prior, "title", "")
+            titles.setdefault(str(pid), title or tpath)
     pr = pagerank or {}
 
     # Adjacency from the import graph: src imports dst.
@@ -215,9 +216,7 @@ def attach_related_pages(
     # page. Skipped entirely when no module page is present, which is the
     # common case on a scoped file-page run.
     module_of = _module_of_path(pages)
-    module_adj = (
-        _module_adjacency(module_of, import_edges, git_meta_map) if module_of else {}
-    )
+    module_adj = _module_adjacency(module_of, import_edges, git_meta_map) if module_of else {}
     if module_adj:
         _inherit_subtree_neighbours(pages, module_adj)
 
