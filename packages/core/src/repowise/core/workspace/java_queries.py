@@ -1008,7 +1008,7 @@ def _jpql_site(path: str, line: int, text: str, guard: _Guard) -> StatementSite 
     if "#{" in text:
         return None
     match = re.match(
-        r"(?is)\s*(select\s+[^('\"]*?\bfrom|delete\s+from|update)\s+([\w$]+)(?=\s|$)",
+        r"(?is)\s*(select\s+[^'\"]*?\bfrom|delete\s+from|update)\s+([\w$]+)(?=\s|$)",
         text,
     )
     if not match or not (table := guard.entities.get(match[2])):
@@ -1321,9 +1321,19 @@ def _record_entity(file: _File, node: Any, entities: dict[str, str | None]) -> N
     if entity in entities:
         entities[entity] = None
         return
+    cls = node.parent.parent
+    if cls is not None and cls.child_by_field_name("superclass") is not None:
+        entities[entity] = None  # the table depends on the inheritance strategy
+        return
     table = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", entity).lower()
     for sibling in node.parent.named_children:
-        if sibling.type in ("annotation", "marker_annotation") and _annotation_name(file, sibling) == "Table":
+        if sibling.type not in ("annotation", "marker_annotation"):
+            continue
+        name = _annotation_name(file, sibling)
+        if name == "Inheritance":
+            entities[entity] = None
+            return
+        if name == "Table":
             mapped = _mapped_names(file, sibling, "Table")
             if mapped is None:
                 entities[entity] = None

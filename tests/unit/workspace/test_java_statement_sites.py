@@ -8,6 +8,7 @@ Hibernate 5 and 6 write for the spring-petclinic schema.
 
 from __future__ import annotations
 
+import pytest
 from tree_sitter import Parser
 
 from repowise.core.evidence.statement_join import match_statement, statement_shape
@@ -892,3 +893,50 @@ def test_unresolved_jpql_has_no_table() -> None:
         if "Report.java" in extra:
             del texts["src/main/java/app/Report.java"]
         assert not [s for s in _sites(texts) if s.file_path == NATIVE_PATH and s.name != "daily_report"]
+
+
+@pytest.mark.parametrize("projection", [
+    "count(b)",
+    "count(distinct b.id)",
+    "new com.example.BookDto(b.id)",
+    "coalesce(max(b.id), 0)",
+])
+def test_jpql_projection_functions_resolve_root_table(projection: str) -> None:
+    texts = {
+        REPO: 'import org.springframework.data.jpa.repository.Query; interface Books {'
+        f'@Query("select {projection} from BookEntity b") Object find();' + '}',
+        "BookEntity.java": '@Entity @Table(name="books") class BookEntity {}',
+    }
+    assert [(s.name, s.verb, s.via) for s in _sites(texts, JPA_POM)] == [
+        ("books", "select", "open"),
+    ]
+
+
+@pytest.mark.parametrize("table, expected", [
+    ("", "customer"),
+    ('@Table(name="")', "customer"),
+    ('@Table(name="customers")', "customers"),
+])
+def test_jpql_explicit_entity_name_is_the_default_table(table: str, expected: str) -> None:
+    texts = {
+        REPO: 'import org.springframework.data.jpa.repository.Query; interface Customers {'
+        '@Query("select c from Customer c") Object find();'
+        '@Query("select c from CustomerEntity c") Object wrongName();}',
+        "CustomerEntity.java": f'@Entity(name="Customer") {table} class CustomerEntity {{}}',
+    }
+    assert [(s.name, s.verb, s.via) for s in _sites(texts, JPA_POM)] == [
+        (expected, "select", "open"),
+    ]
+
+
+@pytest.mark.parametrize("inheritance", ["", "@Inheritance", "@Inheritance(strategy=SINGLE_TABLE)"])
+def test_jpql_inherited_entity_table_is_not_guessed(inheritance: str) -> None:
+    texts = {
+        REPO: 'import org.springframework.data.jpa.repository.Query; interface Animals {'
+        '@Query("select d from Dog d") Object dogs();'
+        '@Query("select p from Poodle p") Object poodles();}',
+        "Animal.java": f'@Entity @Table(name="animals") {inheritance} class Animal {{}}',
+        "Dog.java": '@Entity class Dog extends Animal {}',
+        "Poodle.java": '@Entity class Poodle extends Dog {}',
+    }
+    assert _sites(texts, JPA_POM) == []
