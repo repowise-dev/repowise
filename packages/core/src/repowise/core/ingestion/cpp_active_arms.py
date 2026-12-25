@@ -37,7 +37,6 @@ per macro; translation units that disagree on a deciding flag keep today's arm.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -46,6 +45,8 @@ from functools import cached_property
 from pathlib import Path
 
 import networkx as nx
+
+from repowise.core.config_text import load_json
 
 from .models import Symbol
 from .resolvers.compile_commands import entry_tokens, macro_settings_from_tokens
@@ -491,7 +492,7 @@ def _database_entries(repo_path: Path) -> list[dict[str, str | None]]:
     context = ResolverContext(path_set=set(), stem_map={}, graph=nx.DiGraph(), repo_path=repo_path)
     for candidate in context._compile_commands_candidates():
         try:
-            entries = json.loads(candidate.read_text(encoding="utf-8"))
+            entries = load_json(candidate.read_text(encoding="utf-8"), candidate)
         except (OSError, ValueError):
             continue
         if isinstance(entries, list) and entries:

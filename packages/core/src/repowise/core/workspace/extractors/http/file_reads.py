@@ -69,6 +69,7 @@ ROUTE_SOURCES = (
     "ingestion/source_mask.py",
     "analysis/security/masking.py",
     "code_origin.py",
+    "config_text.py",
     "copied_code.py",
     "file_facts.py",
     "pyparse.py",

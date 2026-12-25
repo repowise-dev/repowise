@@ -28,13 +28,14 @@ the spelling the repository declares. Declarations keep their own spelling.
 
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from repowise.core.config_text import load_json
 
 from ..symbol_identity import file_of_symbol, outer_scope
 from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
@@ -281,7 +282,7 @@ class _ProjectFinder:
 def _read_manifest(manifest: Path, project: str) -> _Manifest:
     """What an ``sfdx-project.json`` declares; nothing when it cannot be read."""
     try:
-        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        data = load_json(manifest.read_text(encoding="utf-8-sig"), manifest)
         namespace = data.get("namespace")
         entries = [e for e in data.get("packageDirectories") or [] if isinstance(e, dict)]
         dependencies = [d for e in entries for d in e.get("dependencies") or []]

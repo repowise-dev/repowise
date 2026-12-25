@@ -32,6 +32,7 @@ import yaml
 from repowise.core.build_units.adapters import Found, linked_unit_id
 from repowise.core.build_units.adapters.manifest_roots import package_manifests
 from repowise.core.build_units.model import BuildUnit
+from repowise.core.config_text import load_yaml
 from repowise.core.ingestion.resolvers.context import ResolverContext
 
 log = structlog.get_logger(__name__)
@@ -42,9 +43,8 @@ _MANIFEST = "pubspec.yaml"
 def _parse_pubspec(manifest: Path) -> dict | None:
     """Parse *manifest* as YAML, return the dict or None (logged)."""
     try:
-        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-    # ValueError: a timestamp-shaped scalar that is no real date (2023-02-30).
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+        data = load_yaml(manifest.read_text(encoding="utf-8"), manifest)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         log.warning("build_units_pubspec_unreadable", manifest=str(manifest), error=str(exc))
         return None
     return data if isinstance(data, dict) else None

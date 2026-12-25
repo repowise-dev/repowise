@@ -41,8 +41,9 @@ resolver tries both extensions.
 
 from __future__ import annotations
 
-import json
 from typing import Any
+
+from repowise.core.config_text import load_json
 
 from .model import (
     ContextCoverageReport,
@@ -73,7 +74,7 @@ def _deploy_entries(result: dict) -> list[dict]:
 def _load(text: str) -> tuple[list[dict], list[dict]]:
     """``(entries, records)`` from any of the CLI's JSON shapes, empty when unreadable."""
     try:
-        data = json.loads(text.lstrip(_BOM))
+        data = load_json(text.lstrip(_BOM), "an Apex coverage report")
     except (ValueError, TypeError):
         return [], []
     if isinstance(data, list):

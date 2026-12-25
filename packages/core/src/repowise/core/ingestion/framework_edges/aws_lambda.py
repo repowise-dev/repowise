@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from repowise.core.config_text import load_yaml
+
 from ..resolvers import ResolverContext
 from ..symbol_identity import module_symbol_id
 from .aws_lambda_terraform import SOURCE_SUFFIXES, terraform_handlers, wanted
@@ -58,9 +60,9 @@ class _TagTolerantLoader(yaml.SafeLoader):
 _TagTolerantLoader.add_multi_constructor("!", lambda _loader, _suffix, _node: None)
 
 
-def _load(text: str) -> dict[str, Any]:
+def _load(text: str, path: str) -> dict[str, Any]:
     try:
-        data = yaml.load(text, Loader=_TagTolerantLoader)
+        data = load_yaml(text, path, _TagTolerantLoader)
     except yaml.YAMLError:
         return {}
     return data if isinstance(data, dict) else {}
@@ -176,7 +178,7 @@ def _add_lambda_edges(
             read_handlers = _sam_handlers
         else:
             continue
-        data = _load(source_text(config, parsed_files[config], source_map))
+        data = _load(source_text(config, parsed_files[config], source_map), config)
         count += _link(graph, config, read_handlers(data), parsed_files, path_set, source_map)
     for tf_dir, texts in tf_texts.items():
         by_file: dict[str, list[tuple[tuple[str, ...], str]]] = {}

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from repowise.core.config_text import load_json
 
 from .astro import ASTRO
 from .nuxt import NUXT
@@ -80,7 +81,8 @@ def npm_manifests(repo_root: str | Path, paths: Iterable[str]) -> list[NpmManife
     found: list[NpmManifest] = []
     for rel in sorted(dirs):
         try:
-            data = json.loads((root / rel / "package.json").read_text(encoding="utf-8", errors="ignore"))
+            path = root / rel / "package.json"
+            data = load_json(path.read_text(encoding="utf-8", errors="ignore"), path)
         except (OSError, ValueError):
             continue
         if (manifest := parse_npm_manifest(data, rel)) is not None:
