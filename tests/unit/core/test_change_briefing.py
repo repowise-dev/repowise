@@ -558,6 +558,23 @@ async def test_a_deadline_returns_what_was_read_and_the_next_call_goes_on(seeded
 
 
 @pytest.mark.asyncio
+async def test_a_store_that_cannot_be_written_is_tried_once(seeded, monkeypatch):
+    from repowise.core.persistence import crud
+
+    factory, repo_id, root, _newest = seeded
+    tried = []
+
+    async def locked(*a, **k):
+        tried.append(1)
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(crud, "keep_change_shapes", locked)
+    got = await br.window_briefing(factory, repo_id, root, br.Request(window="30d"))
+    # Once for the two shapes, once for the interface compare.
+    assert len(tried) == 2 and got.briefing["coverage"]["structure_pending"] == 3
+
+
+@pytest.mark.asyncio
 async def test_coverage_refs_and_certainty_reach_the_briefing(seeded, monkeypatch):
     factory, repo_id, root, _newest = seeded
     monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
