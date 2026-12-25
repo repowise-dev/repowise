@@ -808,9 +808,11 @@ async def test_nothing_unresolved_changes_nothing(session, populated_db, unresol
 
 @pytest.mark.asyncio
 async def test_a_failed_graph_query_leaves_no_unread_error(
-    session, populated_db, unresolved_repo, monkeypatch
+    session, populated_db, unresolved_repo, monkeypatch, caplog
 ):
-    """Both the search beside the queries and a query fail: only the query's error comes out."""
+    """Both the search beside the queries and a query fail: the query's error comes out,
+    the search's is a debug line that does not claim to be the cause."""
+    caplog.set_level("DEBUG", logger="repowise.mcp.answer")
 
     def broken_search(*_args, **_kwargs):
         raise MemoryError
@@ -828,6 +830,9 @@ async def test_a_failed_graph_query_leaves_no_unread_error(
     gc.collect()
     await asyncio.sleep(0)
     assert unread == []
+    (line,) = [r for r in caplog.records if "file search beside" in r.message]
+    assert line.levelname == "DEBUG" and line.exc_info[0] is MemoryError
+    assert "has another cause" in line.message
 
 
 @pytest.mark.asyncio

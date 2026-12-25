@@ -10,6 +10,7 @@ question is untouched.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -47,6 +48,8 @@ from repowise.server.mcp_server._wrapper_callers import (
 )
 from repowise.server.mcp_server.tool_answer.config import _RELEVANCE_NAME_WEIGHT
 from repowise.server.mcp_server.tool_answer.hydration import _text_stems
+
+_log = logging.getLogger("repowise.mcp.answer")
 
 _SUBJECT = (
     r"\b(?:who|which|what)(?:\s+(?:non-test|production|source|other|file|files|function|"
@@ -433,6 +436,16 @@ def _construction_rows(
     return rows
 
 
+def _log_search_error(search: asyncio.Task) -> None:
+    """Read the error of a file search that a failed graph query leaves unawaited."""
+    if not search.cancelled() and (error := search.exception()):
+        _log.debug(
+            "get_answer: file search beside the graph lookup failed; "
+            "a lookup error logged before this one has another cause",
+            exc_info=error,
+        )
+
+
 async def caller_evidence(
     session: AsyncSession,
     repo_id: str,
@@ -479,8 +492,7 @@ async def caller_evidence(
         written_in = asyncio.create_task(
             asyncio.to_thread(_files_holding, Path(repo_root), targets[0].name, word=True)
         )
-        # A graph query that fails leaves it unawaited: take its error then too.
-        written_in.add_done_callback(lambda task: task.cancelled() or task.exception())
+        written_in.add_done_callback(_log_search_error)
 
     edges = {
         t.node_id: await _direct_edges(
