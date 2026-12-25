@@ -98,6 +98,8 @@ _IMPORT_SCOPED_LANGUAGES = frozenset({"python", "typescript", "javascript"})
 _DIRECTORY_PACKAGE_LANGUAGES = frozenset({"go", "java", "kotlin"})
 _JVM = ("java", "kotlin", "scala", "groovy")
 _JVM_EXTENSIONS = REGISTRY.extensions_for(_JVM)
+# Where a binary name stands without its package too: a build file's test list.
+_BARE_BINARY_NAME_EXTENSIONS = _JVM_EXTENSIONS | {".xml"}
 _JVM_TYPE_KINDS = frozenset({"class", "interface", "enum", "record", "object", "trait"})
 _PACKAGE_LINE = re.compile(r"^\s*package\s+([\w.]+)")
 _JVM_NAME = re.compile(r'^\s*@file\s*:\s*JvmName\s*\(\s*"(\w+)"')
@@ -238,25 +240,49 @@ def _word(name: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
 
 
-def _spelling(node: GraphNode) -> re.Pattern[str]:
-    """*node*'s name as the live files spell it: a whole identifier and, for a
-    JVM type, its part of a binary name (``pkg.Outer$Inner``), as reflection
-    configs, shrinker rules and ``Class.forName`` write it.
+class _Spelling(NamedTuple):
+    """How live files spell a symbol's name."""
 
-    A nested type is read only behind its own outer type, and an outer one only
-    before a name shaped like a type, so a ``$variable`` of another language is
-    neither. Ceiling: an outer type before an all-capitals one (``Outer$URI``).
+    #: In the languages that write a binary name without its package.
+    source: re.Pattern[str]
+    #: In every other file.
+    other: re.Pattern[str]
+
+    def of(self, rel: str) -> re.Pattern[str]:
+        bare = PurePosixPath(rel).suffix in _BARE_BINARY_NAME_EXTENSIONS
+        return self.source if bare else self.other
+
+
+def _spelling(node: GraphNode) -> _Spelling:
+    """*node*'s name as a whole identifier and, for a JVM type, as its part of a
+    binary name (``pkg.Outer$Inner``, ``pkg.Outer$*``), which reflection configs,
+    shrinker rules and ``Class.forName`` write.
+
+    A nested type is read only behind its own outer type. Outside JVM source the
+    outer type must follow its package, since ``Outer$name`` is a variable in a
+    shell or PHP string; in JVM source, where Kotlin has such strings, a bare one
+    must stand before a name shaped like a type.
     """
     name = _bare_name(node)
     word = _word(name)
     if node.kind not in _JVM_TYPE_KINDS or PurePosixPath(node.file_path).suffix not in _JVM_EXTENSIONS:
-        return word
+        return _Spelling(word, word)
     n = re.escape(name)
-    forms = [word.pattern, rf"(?<![\w$]){n}(?=\$[A-Z]\w*[a-z])"]
+    # Kotlin strings and regexes escape the dollar.
+    dollar, shaped = r"\\{0,2}\$", r"[A-Z]\w*[a-z]"
+    other = [
+        word.pattern,
+        rf"(?<=\.){n}(?={dollar}[\w*$])",
+        rf"(?<=\w/){n}(?={dollar}{shaped})",
+    ]
+    source = [rf"(?<![\w$]){n}(?={dollar}{shaped})"]
     owners = node.node_id.split("::")[1:-1]
     if owners:
-        forms.append(rf"(?<=\b{re.escape(id_segment_name(owners[-1]))}\$){n}(?!\w)")
-    return re.compile("|".join(forms))
+        owner = re.escape(id_segment_name(owners[-1]))
+        for dollar in (r"\$", r"\\\$", r"\\\\\$"):
+            other += [rf"(?<={before}{owner}{dollar}){n}(?!\w)" for before in (r"[./]", r"\w\$")]
+            source.append(rf"(?<=\b{owner}{dollar}){n}(?!\w)")
+    return _Spelling(re.compile("|".join(other + source)), re.compile("|".join(other)))
 
 
 def _renames(
@@ -677,9 +703,10 @@ _SUBSCRIPTED = re.compile(r"(?:[\w$)\]]|\?\.)$")
 
 _TAG_BEFORE = re.compile(r"</?$")
 # Reversed text before a hit: optional path or dotted-name characters, then a
-# quote; after it, an optional dotted tail, then a quote (``"pkg.Name.attr"``).
-_NAMED_STRING = re.compile(r"[\w./@:$-]*[\"'`]")
-_NAMED_TAIL = re.compile(r"[\w.$]*[\"'`]")
+# quote; after it, an optional dotted tail, then a quote (``"pkg.Name.attr"``). A
+# Kotlin string escapes the dollar of a binary name (``"pkg.Outer\$Inner"``).
+_NAMED_STRING = re.compile(r"(?:[\w./@:-]|\$\\{0,2})*[\"'`]")
+_NAMED_TAIL = re.compile(r"(?:[\w.]|\\{0,2}\$)*[\"'`]")
 # The whole body of such a string: a name, path or dotted name, not a type
 # expression (``"Optional[Name]"`` is a type use and stays a reference).
 _NAMED_BODY = re.compile(r"[\w./@:$-]+")
@@ -880,7 +907,7 @@ class _Judge(NamedTuple):
 
     member: bool
     own: set[int]
-    # The symbol's own spellings (:func:`_spelling`).
+    # The symbol's own spellings in the file (:func:`_spelling`).
     word: re.Pattern[str]
     # A Go target's package (:class:`GoTarget`): import-qualified uses are judged.
     go: Any = None
@@ -914,8 +941,7 @@ class _Scope(NamedTuple):
     """What decides which uses in a file are the symbol's."""
 
     member: bool
-    # The symbol's own spellings (:func:`_spelling`).
-    word: re.Pattern[str]
+    spelling: _Spelling
     # Files holding a base method the symbol answers for, or an override of it.
     kin: frozenset[str]
     go: Any = None
@@ -988,7 +1014,7 @@ def _scan(
             own.append(rel)
         found, missed, through_object = _file_sites(
             rel, lines, imports, name, local, definition, graph_calls, live,
-            _Judge(scope.member, own_lines, scope.word, scope.go, scope.twins),
+            _Judge(scope.member, own_lines, scope.spelling.of(rel), scope.go, scope.twins),
         )
         sites += found
         stale += missed
@@ -1872,7 +1898,7 @@ def _unscanned_hits(
     been read. The rest are only known to hold the name as text, and are
     counted, not read.
     """
-    name, word = _bare_name(node), _spelling(node)
+    name, spelling = _bare_name(node), _spelling(node)
     if member_exts is not None:
         candidates = sorted(
             candidates, key=lambda rel: PurePosixPath(rel).suffix not in member_exts
@@ -1883,6 +1909,7 @@ def _unscanned_hits(
         if len(others) >= 3 or i >= _MAX_UNSCANNED_FILES:
             return member_hit, others, len(candidates) - i
         lines = _read_lines(root, rel)
+        word = spelling.of(rel)
         if lines is not None and not any(word.search(t) for t in lines):
             continue
         if member_exts is not None and PurePosixPath(rel).suffix in member_exts:
@@ -2357,12 +2384,12 @@ def _rename_edits(
     inside any import's module stays.
     """
     name = _bare_name(node)
-    word, module = _word(name), _module_path_re(node.file_path, name)
+    spelling, module = _spelling(node), _module_path_re(node.file_path, name)
     read: dict[str, list[str]] = {}
     out: dict[str, list[dict[str, Any]]] = {}
     for site in sites:
         for n, old in _site_lines(root, site, read):
-            cols = _kept_cols(old, site.get("cols"), word, module)
+            cols = _kept_cols(old, site.get("cols"), spelling.of(site["path"]), module)
             if cols:
                 edit = {"line": n, "old": old, "new": _replace_at(old, cols, len(name), new)}
                 out.setdefault(site["path"], []).append(edit)
@@ -2463,7 +2490,7 @@ async def _widen(
     seen = {(s["path"], s["line"]) for s in sites}
     found = await asyncio.to_thread(wide.reexport_sites, root, files, node.file_path)
     found += await wide.same_name_sites(session, repo_id, root, node, name)
-    docs, reasons = await asyncio.to_thread(wide.doc_sites, root, name)
+    docs, reasons = await asyncio.to_thread(wide.doc_sites, root, name, _spelling(node).other)
     for site in found + docs:
         if is_excluded(site["path"], exclude_spec):
             continue
