@@ -491,6 +491,53 @@ def test_a_typescript_function_that_became_a_value_is_no_break(value):
         assert _api(base, {"a.tsx": head}) == [], head
 
 
+@pytest.mark.parametrize(
+    ("exported", "kept"),
+    [
+        ("module.exports = { f };", True),
+        ("module.exports = { f: g };", True),
+        ("module.exports = { a: { b: 1 }, f, ...rest };", True),
+        ("module.exports = {\n  g,\n  // the old name\n  f,\n};", True),
+        ("module.exports = {\n  a(x) {\n    return x;\n  },\n  f() {},\n};", True),
+        ("exports = module.exports = { f };", True),
+        ("Object.assign(module.exports, { f });", True),
+        ("exports.f = f;", True),
+        ("module.exports = {\n  /** Kept. */\n  f: g,\n};", True),
+        ("module.exports = { url: 'http://x/{', 'f': g };", True),
+        ("module.exports = { glob: 'a/**', re: /\\/*$/, f };", True),
+        ("module.exports = { label: 'a, f: b' };", False),
+        ("module.exports = { g };", False),
+        ("module.exports = { h: f };", False),
+        ("module.exports = { h: { f } };", False),
+        ("module.exports = {\n  g,\n  // f,\n};", False),
+        ("// module.exports = { f };", False),
+        ("const own = { f };", False),
+        ("export default { f };", False),
+    ],
+)
+def test_a_function_that_became_a_value_stays_when_the_file_exports_it(exported, kept):
+    base = {"a.js": "export function f() {}\nexport function g() {}\n"}
+    head = {"a.js": f"const f = g;\nexport function g() {{}}\n{exported}\n"}
+    assert _rows(base, head) == ({} if kept else {"f": "measured"})
+
+
+@pytest.mark.parametrize(
+    ("head", "kept"),
+    [
+        ("import { f } from './x';\nexport { f };\n", True),
+        ("import {\n  a,\n  b as f,\n} from './x';\nexport {\n  a,\n  f,\n};\n", True),
+        ("import { f } from './x';\nmodule.exports = { f };\n", True),
+        ("import { f } from './x';\nf();\n", False),
+        ("import { f as a } from './x';\nexport { f };\n", False),
+        ("import type { f } from './x';\nexport { f };\n", False),
+    ],
+)
+def test_a_function_that_is_imported_and_exported_again_is_no_removal(head, kept):
+    assert _rows({"a.ts": "export function f() {}\n"}, {"a.ts": head}) == (
+        {} if kept else {"f": "measured"}
+    )
+
+
 def test_a_typescript_function_kept_as_a_private_value_is_removed():
     base = {"a.ts": "export function f() {}\nexport function g() {}\n"}
     kept = "export function g() {}\nexport { h as fx };\nexport const { f: h } = g;\n// exports.f = 1\n// export { f };\n/*\nexport const f = g;\n*/\n"

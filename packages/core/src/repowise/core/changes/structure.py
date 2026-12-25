@@ -925,8 +925,9 @@ def _still_bound(pf: Any, name: str) -> bool:
 
 def _still_assigned(path: str, text: str, name: str) -> bool:
     """Whether the Python or JavaScript *text* gives a value to the module's *name* where
-    the parser keeps no symbol: ``export const f = g``, ``export { f }``, or
-    ``f = other`` inside a module-level ``if`` or ``try``."""
+    the parser keeps no symbol: ``export const f = g``, ``export { f }``,
+    ``module.exports = { f }``, or ``f = other`` inside a module-level ``if`` or ``try``.
+    ``export default { f }`` publishes no ``f``."""
     from repowise.core.analysis.change_contracts import _language
 
     if name not in text:
@@ -938,17 +939,63 @@ def _still_assigned(path: str, text: str, name: str) -> bool:
         return False
     word = re.escape(name)
     declared = rf"(?:const|let|var)\s+(?:{word}\b|[{{\[][^=]*?\b{word}\s*[,}}\]=])"
-    text = re.sub(r"^[ \t]*/\*.*?\*/", "", text, flags=re.MULTILINE | re.DOTALL)
+    text = _JS_NOISE.sub(lambda m: '""' if m.group(1) else " ", text)
     # Line by line: one pattern over the text would start again at each line.
     lines = text.splitlines()
     published = re.compile(rf"\s*(?:export\s+{declared}|(?:module\.)?exports\.{word}\s*=)")
     if any(map(published.match, lines)):
         return True
-    listed = re.compile(rf"\b{word}\s*(?:,|$)")
-    local = re.compile(rf"\s*{declared}")
-    return any(map(local.match, lines)) and any(
-        listed.search(names) for names in re.findall(r"(?m)^[ \t]*export\s*\{([^{}]*)\}", text)
+    lists = re.findall(r"(?m)^[ \t]*export\s*\{([^{}]*)\}", text)
+    objects = _exported_objects(text)
+    # ``{ f: g }`` and ``{ f() {} }`` hold the value themselves, ``{ f }`` needs an ``f``.
+    if any(re.search(rf"(?:^|,)\s*(?:async\s+)?['\"]?{word}['\"]?\s*[:(]", o) for o in objects):
+        return True
+    named = any(re.search(rf"\b{word}\s*(?:,|$)", names) for names in lists) or any(
+        re.search(rf"(?:^|,)\s*{word}\s*(?:,|$)", o) for o in objects
     )
+    imported = rf"(?m)^[ \t]*import\s+(?!type\b)[^;'\"]*?\b{word}\s*(?:[,}}]|from\b)"
+    return named and (
+        any(map(re.compile(rf"\s*{declared}").match, lines)) or bool(re.search(imported, text))
+    )
+
+
+#: A JavaScript text that is no plain name (group 1), or a comment.
+_JS_NOISE = re.compile(
+    r"""("(?![\w$]*")(?:\\.|[^"\\\n])*"|'(?![\w$]*')(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`)"""
+    r"""|(?<![\\:])//[^\n]*|(?<!\\)/\*(?s:.*?)\*/"""
+)
+
+#: ``module.exports = {``, ``exports = module.exports = {``, ``Object.assign(exports, {``.
+_EXPORTED_OBJECT = re.compile(
+    r"(?m)^[ \t]*(?:(?:module\.)?exports\s*=\s*)+\{"
+    r"|^[ \t]*Object\.assign\(\s*(?:module\.)?exports\s*,\s*\{"
+)
+
+
+def _exported_objects(text: str) -> list[str]:
+    """What each object that a CommonJS *text* exports holds at its own level.
+
+    Ceiling: an object named first (``const api = { f }; module.exports = api``) and a
+    statement after another on one line are not read, so a function kept only there
+    reads as removed. A template over several lines is read as code."""
+    found, at = [], 0
+    while match := _EXPORTED_OBJECT.search(text, at):
+        depth, body = 1, []
+        for at in range(match.end(), len(text)):
+            char = text[at]
+            if char in "{[(":
+                if depth == 1:
+                    body.append(char)
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1:
+                body.append(char)
+        found.append("".join(body))
+        at += 1
+    return found
 
 
 #: Python blocks whose body runs at the level they stand on.
@@ -961,8 +1008,10 @@ _AS_SCRIPT = ("__name__ == '__main__'", "'__main__' == __name__")
 def _branch_names(text: str) -> frozenset[str]:
     """The names a Python module assigns at its own level, its ``if``, ``try``, ``with``
     and loop bodies included. What only runs as a script does not count."""
+    from repowise.core.pyparse import parse_python
+
     try:
-        todo: list[ast.AST] = list(ast.parse(text).body)
+        todo: list[ast.AST] = list(parse_python(text).body)
     except (SyntaxError, ValueError, RecursionError):
         return frozenset()
     names: set[str] = set()
