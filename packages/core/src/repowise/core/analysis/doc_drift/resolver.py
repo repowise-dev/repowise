@@ -393,19 +393,21 @@ def _foreign_project(ref: DocReference) -> str:
 
     Scoped to the current sentence (see :func:`_sentence_start`) so
     "This mirrors your project's layout. See ``src/gone.ts`` for details."
-    still reports the real miss in its own, unrelated sentence. A sentence that
-    began on the line above is read from there. Another repository may also be
-    named right after the path ("``tools/x.py`` in that repository").
+    still reports the real miss in its own, unrelated sentence. Another
+    repository may also be named right after the path ("``tools/x.py`` in that
+    repository"), or on the line above when the sentence began there. The
+    reader's phrases are not read from that line: "to your" and "your own" are
+    common enough that a wrapped one would hide real misses.
     """
     idx = ref.context.find(ref.raw)
     preceding = ref.context[:idx] if idx != -1 else ref.context
     start = _sentence_start(preceding)
     sentence = preceding[start:]
+    if _READER_PROJECT_RE.search(sentence):
+        return "reader-project"
     if start == 0 and ref.previous_context:
         wrapped = ref.previous_context[_sentence_start(ref.previous_context) :]
         sentence = f"{wrapped} {sentence.lstrip('> ')}"
-    if _READER_PROJECT_RE.search(sentence):
-        return "reader-project"
     following = ref.context[idx + len(ref.raw) :] if idx != -1 else ""
     if _OTHER_REPOSITORY_RE.search(sentence) or _OTHER_REPOSITORY_AFTER_RE.match(following):
         return "other-repository"

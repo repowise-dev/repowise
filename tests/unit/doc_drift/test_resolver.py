@@ -310,8 +310,17 @@ def test_heading_does_not_become_previous_repository_context():
         "Mark your project with a ` key\nfirst. The loader is `src/gone.py`.",
     ],
 )
-def test_another_block_or_sentence_does_not_hide_a_missing_path(text: str):
+@pytest.mark.parametrize("project", ["your project", "that repository"])
+def test_another_block_or_sentence_does_not_hide_a_missing_path(text: str, project: str):
+    text = text.replace("your project", project).replace("Your project", project.capitalize())
     ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert resolve(_index(), ref).verdict is DriftVerdict.MISSING
+
+
+def test_a_reader_phrase_on_the_line_above_does_not_hide_a_missing_path():
+    text = "Hooks and skills you add to your agent\nare described in `src/gone.py`."
+    ref = next(ref for ref in extract(text, "docs/guide.md") if ref.raw == "src/gone.py")
+    assert ref.previous_context
     assert resolve(_index(), ref).verdict is DriftVerdict.MISSING
 
 

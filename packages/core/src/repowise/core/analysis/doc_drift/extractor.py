@@ -28,7 +28,7 @@ reader does not re-litigate it.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from itertools import chain
 from pathlib import Path
@@ -419,7 +419,7 @@ def _continued_text(previous: str, line: str) -> str:
     """What *previous* says when *line* carries on its paragraph, else ``""``.
 
     A sentence wraps only inside one paragraph. Joining across blocks would let
-    a phrase about the reader's project hide a missing path in the next one, so
+    a phrase about another repository hide a missing path in the next one, so
     every doubtful case reads as a new block.
     """
     before, after = _LINE_PREFIX_RE.match(previous), _LINE_PREFIX_RE.match(line)
@@ -429,6 +429,14 @@ def _continued_text(previous: str, line: str) -> str:
     if _LIST_ITEM_RE.match(current) or _stands_alone(current) or _stands_alone(text):
         return ""
     return text.strip()
+
+
+def _with_continued_text(lines: Iterable[tuple[int, str]]) -> Iterator[tuple[int, str, str]]:
+    """Each numbered line with the text it continues; a gap in the numbers is a block."""
+    previous_line, previous = 0, ""
+    for lineno, line in lines:
+        yield lineno, line, _continued_text(previous, line) if lineno == previous_line + 1 else ""
+        previous_line, previous = lineno, line
 
 
 def extract(text: str, doc_path: str) -> list[DocReference]:
@@ -457,8 +465,7 @@ def extract_with_suppressed(
     trail = _SectionTrail()
     in_paragraph = False
     previous_line = 0
-    previous = ""
-    for lineno, line in prose_lines(text):
+    for lineno, line, carried in _with_continued_text(prose_lines(text)):
         marker = "<!--" in line and _IGNORE_RE.search(_CODE_SPAN_RE.sub("", line))
         if marker:
             if marker.group(1):
@@ -477,8 +484,7 @@ def extract_with_suppressed(
         if not in_paragraph or lineno > previous_line + 1:
             definition = definition_destination(line)
         in_paragraph = bool(line.strip()) and not heading and definition is None and not marker
-        carried = _continued_text(previous, line) if lineno == previous_line + 1 else ""
-        previous_line, previous = lineno, line
+        previous_line = lineno
         for ref in chain(
             _from_links(line, lineno, doc_path, definition),
             _from_inline_code(line, lineno, doc_path),
