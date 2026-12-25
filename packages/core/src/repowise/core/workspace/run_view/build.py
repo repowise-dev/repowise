@@ -365,15 +365,16 @@ class _Builder:
         """Add the store *workload* starts, with no repo that its product is not known from."""
         said = [w for w in workloads if w.name == workload.name and _says_image(w)]
         own = [w for w in said if w.repo == workload.repo]
+        runs = self._runs(workload, product)
         lent = None
-        if said and not own and workload.name != product:
+        if said and not own and not runs and workload.name != product:
             # Only another repo says it, and one that does is enough.
             lent = min(said, key=lambda w: (not _store_image(w), w.repo is None, w.file))
         if unit is not None and unit.repo != workload.repo:
             entries = own or ([lent] if lent else [])
             if image := next(filter(None, map(_store_image, entries)), None):
                 kind, product, unit = IMAGE_KINDS[image], image, None
-            elif not entries and (workload.name == product or self._runs(workload, product)):
+            elif runs or (not entries and workload.name == product):
                 unit = None
         node = self._add_store(workload, kind, product)
         if lent is not None:
