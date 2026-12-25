@@ -48,6 +48,8 @@ _SCOPE_RE = re.compile(
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
 _ROOT_RE = re.compile(r"\broot\b")
+_MEMBER_BLOCK_RE = re.compile(r"\s*member\s*(?:do\b|\{)")
+_COLLECTION_BLOCK_RE = re.compile(r"\s*collection\s*(?:do\b|\{)")
 _MATCH_RE = re.compile(
     r"\bmatch\s+[\"']([^\"']+)[\"'][^\n]*?(?:via:\s*|:via\s*=>\s*)(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+))"
 )
@@ -175,10 +177,11 @@ def _match_scope(line: str) -> _Scope | None:
         prefix = f"/{sc.strip('/')}" if sc else ""
         return _Scope(kind="scope", prefix=prefix)
 
-    if re.search(r"\bmember\b", line):
+    # The block forms only: `get :preview, on: :member` is a route, not a scope.
+    if _MEMBER_BLOCK_RE.match(line):
         return _Scope(kind="member")
 
-    if re.search(r"\bcollection\b", line):
+    if _COLLECTION_BLOCK_RE.match(line):
         return _Scope(kind="collection")
 
     return None
