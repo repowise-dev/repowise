@@ -675,3 +675,36 @@ async def test_a_planned_page_nobody_wrote_is_fresh_again(tmp_path) -> None:
     )
 
     assert _freshness(tmp_path) == {"file_page:a.py": "fresh", "file_page:b.py": "fresh"}
+
+
+@pytest.mark.parametrize("mode", [["--provider", "mock"], ["--index-only"]])
+def test_update_sees_checkout_change_during_init(tmp_path, monkeypatch, mode):
+    from repowise.cli.commands.init_cmd import command as init_command
+
+    root = tmp_path / "repo"
+    _write_sources(root)
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "T")
+    before = _commit(root, "before")
+    (root / "b.py").write_text("def replacement():\n    return 2\n", encoding="utf-8")
+    after = _commit(root, "after")
+    _git(root, "checkout", "-q", "--detach", before)
+    index = init_command.index_repository
+
+    def switch_after_indexing(run):
+        index(run)
+        _git(root, "checkout", "-q", "--detach", after)
+
+    monkeypatch.setattr(init_command, "index_repository", switch_after_indexing)
+    result = CliRunner().invoke(
+        cli, ["init", str(root), "--yes", "--no-editor-setup", "--no-workspace", *mode]
+    )
+    assert result.exit_code == 0, result.output
+    assert "beta" in _symbols(root)
+    assert _state(root)["last_sync_commit"] == before
+    update = _update(root, "--provider", "mock")
+    assert update.exit_code == 0, update.output
+    assert _state(root)["last_sync_commit"] == after
+    assert "replacement" in _symbols(root)
+    assert "beta" not in _symbols(root)

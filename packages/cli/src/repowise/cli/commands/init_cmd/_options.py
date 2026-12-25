@@ -121,6 +121,8 @@ class InitRun:
     # PhaseTimingRecorder shared by every stage.
     recorder: Any = None
     run_warnings: list[str] = field(default_factory=list)
+    # Git baseline before indexing. HEAD can move while documentation is generated.
+    indexed_commit: str | None = None
     # With no git commit: the files as indexing found them, which update diffs
     # against (see ``repowise.core.ingestion.content_baseline``).
     content_snapshot: dict[str, str] | None = None
