@@ -240,6 +240,9 @@ size of the change that touched them (`interface.compare_window`), by the public
 - Each row names the window's newest change whose own patch touches the symbol's declaration in its
   file, else a line naming the symbol, else the file. A break in a file no change of the window
   touched came with a commit outside it: it is left out, and counted in `coverage.api_outside`.
+- A file the last index parsed is read from its parse cache (`.repowise/parse_cache.pkl`), never written
+  there. That is most of the newest side when the index is at that commit. A checkout with CRLF line
+  endings gains nothing, since its bytes are not the commit's.
 - The compare is kept under its two ends and its changes, so the same window reads it back. One that
   failed is made again after ten minutes.
 - A file that parses at one end only is compared at neither. The production changes that touched it
