@@ -140,9 +140,10 @@ are `SAFE_CONFIDENCE_THRESHOLD` and `RISK_CAP_CONFIDENCE` in
 safe_to_delete = (confidence >= SAFE_CONFIDENCE_THRESHOLD)   # 0.7
                  AND (not matches_dynamic_patterns)
                  AND (no runtime-load risk factors on the path)
+                 AND (kind not in REVIEW_ONLY_KINDS)   # whole files, packages, private symbols, methods
 ```
 
-A file is only marked safe to delete if we're confident it's dead, it doesn't look like a plugin/handler/adapter that might be dynamically loaded, and its path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `effective_safe_to_delete`, so a finding persisted before the risk factors existed is still evaluated against them.
+An unreachable file is always a review candidate, never marked safe to delete, whatever its confidence. A symbol is only marked safe to delete if we're confident it's dead, its name doesn't match a dynamic-loading pattern (plugin, handler, adapter), and its file's path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `effective_safe_to_delete`, so a finding persisted before the risk factors existed is still evaluated against them.
 
 #### Strategy 2: Unused Exports
 
@@ -296,7 +297,7 @@ DeadCodeAnalyzer.analyze()
 
 Scoping the detectors to the changed files is not available here, because dead code is a cross-file property: removing the last import of a module makes *that module* dead, and the module is not in the change set. An earlier `analyze_partial()` filtered the repo-wide report down to the changed files before persisting it, and the effect was that any file a change had made dead — or brought back to life — kept its previous verdict until someone re-indexed from scratch.
 
-What the update path does have to be careful about is confidence, which is scored per file from git metadata. An update re-indexes git metadata for the changed files only, and a file with no metadata is indistinguishable from a file with no commits, so it would score 0.7 with `safe_to_delete=True` however actively it is committed to. The analyzer is therefore also handed the persisted per-file git fields, and the report carries `authoritative_paths`: the set of files it was actually able to score. Persistence replaces findings for those files and leaves every other file's stored verdict alone, so a partial or failed metadata read narrows what gets written rather than overwriting the index with guesses.
+What the update path does have to be careful about is confidence, which is scored per file from git metadata. An update re-indexes git metadata for the changed files only, and a file with no metadata is indistinguishable from a file with no commits, so it would score 0.7 however actively it is committed to. The analyzer is therefore also handed the persisted per-file git fields, and the report carries `authoritative_paths`: the set of files it was actually able to score. Persistence replaces findings for those files and leaves every other file's stored verdict alone, so a partial or failed metadata read narrows what gets written rather than overwriting the index with guesses.
 
 ---
 
@@ -667,13 +668,13 @@ Uses PostgreSQL's pgvector extension. Stores embeddings directly in the `wiki_pa
 
 ```sql
 -- Upsert
-UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE id = 'page_id';
+UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE repository_id = 'repo_id' AND id = 'page_id';
 
 -- Search (cosine distance operator <=>)
 SELECT id, title, content, page_type, target_path,
        1 - (embedding <=> CAST('[0.11,-0.43,...]' AS vector)) AS score
 FROM wiki_pages
-WHERE embedding IS NOT NULL
+WHERE repository_id = 'repo_id' AND embedding IS NOT NULL
 ORDER BY embedding <=> CAST('[0.11,-0.43,...]' AS vector)
 LIMIT 10;
 ```
@@ -693,10 +694,16 @@ Vector search is powerful but slow (needs embeddings, API calls). Full-text sear
 ```sql
 CREATE VIRTUAL TABLE page_fts USING fts5(
     page_id UNINDEXED,    -- stored but not searchable
-    title,                 -- searchable
-    content                -- searchable
+    title, content, summary, target_path, vocabulary, digest,  -- searchable
+    repository_id UNINDEXED -- keeps two repositories' pages apart
 );
 ```
+
+A page id repeats across repositories (every repository has a `README.md`), so
+writes, deletes and id listings go through a `FullTextSearch` bound to one
+repository and raise without one. An unbound search reads the whole store, and
+each hit carries its `repository_id`. An index on an older column set is
+rebuilt from `wiki_pages` the first time `init_db` opens the store.
 
 **Query construction:**
 

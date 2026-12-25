@@ -12,10 +12,14 @@ from typing import Any
 import structlog
 
 from repowise.core.generation.interlinking import FILE_BACKED_PAGE_TYPES
+from repowise.core.persistence.batches import scalars_in
+from repowise.core.persistence.crud._shared import _batch_delete_in
 from repowise.core.persistence.crud.tombstoned_pages import (
     TOMBSTONE_DELETED,
     TOMBSTONE_REASON_KEY,
     TOMBSTONE_RETIRED,
+    carry_page_marks,
+    page_metadata,
 )
 
 # Patchable steps are looked up on the package at call time, so a patch on
@@ -52,18 +56,10 @@ TOMBSTONED_AT_KEY = "tombstoned_at"
 TOMBSTONE_RETENTION = timedelta(days=30)
 
 
-def _metadata(metadata_json: str | None) -> dict:
-    try:
-        meta = json.loads(metadata_json or "{}")
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return meta if isinstance(meta, dict) else {}
-
-
 def _tombstone(page: Any, successors: list[str], reason: str = TOMBSTONE_DELETED) -> None:
     """Mark one page a tombstone, recording why, where its file went and when."""
     page.freshness_status = "tombstone"
-    meta = _metadata(page.metadata_json)
+    meta = page_metadata(page.metadata_json)
     meta[TOMBSTONE_REASON_KEY] = reason
     meta["successor_paths"] = successors
     meta[TOMBSTONED_AT_KEY] = datetime.now(UTC).isoformat()
@@ -98,6 +94,9 @@ async def mark_tombstone_pages(
     (the prose may still orient a reader) but carry status=tombstone and
     ``successor_paths`` in metadata so serving layers can skip or redirect.
 
+    A renamed file's person-made records move to its new path here, before the
+    run writes that path's findings.
+
     Returns the page ids marked, so the caller can drop them from the
     full-text index once its session has closed. Every serving layer already
     discards a tombstone, but retrieval fetches a fixed number of rows before
@@ -110,8 +109,12 @@ async def mark_tombstone_pages(
         return []
     from sqlalchemy import or_, select
 
+    from repowise.core.persistence.crud.analysis.file_renames import follow_file_renames
     from repowise.core.persistence.models import Page
 
+    await follow_file_renames(
+        session, repo_id, {path: successors[0] for path, successors in candidates if successors}
+    )
     # Every page documenting the file: a live API contract or infra page left
     # behind would otherwise read as the file still being there.
     page_ids = {
@@ -119,12 +122,8 @@ async def mark_tombstone_pages(
         for path, successors in candidates
         for page_type in FILE_BACKED_PAGE_TYPES
     }
-    pages = list(
-        (
-            await session.execute(
-                select(Page).where(Page.repository_id == repo_id, Page.id.in_(page_ids))
-            )
-        ).scalars()
+    pages = await scalars_in(
+        session, select(Page).where(Page.repository_id == repo_id), Page.id, page_ids
     )
     # A symbol spotlight page targets ``<path>::<symbol>``, so its id is never
     # ``file_page:<path>``; it goes with its file all the same. Matched on the
@@ -148,11 +147,26 @@ async def mark_tombstone_pages(
                 continue
             page_ids[page.id] = (path, successors_by_path.get(path, []))
             pages.append(page)
+
+        doc_res = await session.execute(
+            select(Page).where(
+                Page.repository_id == repo_id,
+                Page.page_type == "document_section",
+                Page.target_path.in_(chunk),
+            )
+        )
+        for page in doc_res.scalars():
+            path = page.target_path or ""
+            if path not in successors_by_path:
+                continue
+            page_ids[page.id] = (path, successors_by_path.get(path, []))
+            pages.append(page)
     marked: list[str] = []
     for page in pages:
         _, successors = page_ids[page.id]
         _tombstone(page, successors)
         marked.append(page.id)
+    await carry_page_marks(session, repo_id)
     if marked:
         logger.info("pages_tombstoned", repo_id=repo_id, count=len(marked))
     elif candidates:
@@ -209,6 +223,8 @@ async def reconcile_full_index_scope(
     repo_id: str,
     current_graph_paths: set[str],
     current_git_paths: set[str],
+    *,
+    current_health_paths: set[str] | None = None,
 ) -> list[str]:
     """Reconcile every source-backed store against one successful traversal."""
     tombstoned = await tombstone_file_pages_outside_scope(session, repo_id, current_graph_paths)
@@ -217,6 +233,7 @@ async def reconcile_full_index_scope(
         repo_id,
         current_graph_paths,
         current_git_paths,
+        current_health_file_paths=current_health_paths,
         authoritative_empty=True,
     )
     from repowise.core.persistence.crud.decisions import (
@@ -269,15 +286,12 @@ async def retire_page_ids(session: Any, repo_id: str, page_ids: Iterable[str]) -
 
     from repowise.core.persistence.models import Page
 
-    pages = (
-        await session.execute(
-            select(Page).where(
-                Page.repository_id == repo_id,
-                Page.id.in_(ids),
-                Page.freshness_status != "tombstone",
-            )
-        )
-    ).scalars()
+    pages = await scalars_in(
+        session,
+        select(Page).where(Page.repository_id == repo_id, Page.freshness_status != "tombstone"),
+        Page.id,
+        ids,
+    )
     marked: list[str] = []
     for page in pages:
         _tombstone(page, [], TOMBSTONE_RETIRED)
@@ -310,7 +324,7 @@ async def tombstone_absent_file_pages(
     :func:`mark_tombstone_pages`. Symbols from the same absent files are
     removed in this transaction too.
     """
-    from sqlalchemy import delete, select
+    from sqlalchemy import select
 
     from repowise.core.persistence.models import Page, WikiSymbol
 
@@ -353,11 +367,12 @@ async def tombstone_absent_file_pages(
     if not absent_paths:
         return []
 
-    await session.execute(
-        delete(WikiSymbol).where(
-            WikiSymbol.repository_id == repo_id,
-            WikiSymbol.file_path.in_(absent_paths),
-        )
+    await _batch_delete_in(
+        session,
+        WikiSymbol,
+        WikiSymbol.file_path,
+        sorted(absent_paths),
+        prefilter=(WikiSymbol.repository_id == repo_id,),
     )
 
     marked: list[str] = []
@@ -499,9 +514,48 @@ async def mark_deferred_pages(
             pid
             for pid, _, target, meta in rows
             if (target or "").split("::", 1)[0] in changed
-            or changed.intersection(_metadata(meta).get("file_paths") or ())
+            or changed.intersection(page_metadata(meta).get("file_paths") or ())
         )
     return await _persist.mark_page_ids_stale(session, repo_id, ids)
+
+
+async def mark_pages_pending(
+    session: Any, repo_id: str, page_ids: Iterable[str] | None
+) -> list[str]:
+    """Mark the fresh pages among *page_ids* (None: all) stale while this run rewrites them.
+
+    Returns the ids it marked, for :func:`restore_pending_pages`.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    fresh = select(Page.id).where(Page.repository_id == repo_id, Page.freshness_status == "fresh")
+    if page_ids is None:
+        ids = list(await session.scalars(fresh))
+    else:
+        ids = list(await scalars_in(session, fresh, Page.id, page_ids))
+    await _persist.mark_page_ids_stale(session, repo_id, ids)
+    return ids
+
+
+async def restore_pending_pages(session: Any, repo_id: str, page_ids: Iterable[str]) -> None:
+    """Undo :func:`mark_pages_pending` for the pages the run did not rewrite after all."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import Page
+
+    ids = list(page_ids)
+    for i in range(0, len(ids), _STALE_ID_CHUNK):
+        await session.execute(
+            update(Page)
+            .where(
+                Page.repository_id == repo_id,
+                Page.id.in_(ids[i : i + _STALE_ID_CHUNK]),
+                Page.freshness_status == "stale",
+            )
+            .values(freshness_status="fresh")
+        )
 
 
 def _is_expired(metadata_json: str | None, updated_at: datetime | None, cutoff: datetime) -> bool:
@@ -510,7 +564,7 @@ def _is_expired(metadata_json: str | None, updated_at: datetime | None, cutoff: 
     Rows tombstoned before :data:`TOMBSTONED_AT_KEY` existed fall back to
     ``updated_at``, which is no later than the deletion.
     """
-    meta = _metadata(metadata_json)
+    meta = page_metadata(metadata_json)
     if meta.get("successor_paths"):
         return False
     raw = meta.get(TOMBSTONED_AT_KEY)

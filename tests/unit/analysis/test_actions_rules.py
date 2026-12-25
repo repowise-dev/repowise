@@ -229,8 +229,10 @@ def test_regressions_up_to_three_files_are_per_file() -> None:
     assert a.target_kind == "symbol"
     assert a.title == "Fix the performance regression in `build` in `src/a.py`"
     b = next(a for a in out.actions if a.target_path == "src/b.py")
-    assert b.title == "Restore the test coverage this week's changes lost in `src/b.py`"
+    assert b.title == "Restore the test coverage recent changes lost in `src/b.py`"
     assert "2 coverage drops" in b.impact
+    # The window is named by its last commit: an old index must not read as the last 7 days.
+    assert b.impact.startswith(f"1 commit in the 7 days to {ANCHOR:%b} {ANCHOR.day} added")
 
 
 def test_regressions_over_three_files_roll_up() -> None:
@@ -246,7 +248,7 @@ def test_regressions_over_three_files_roll_up() -> None:
     assert a.includes[0] == "src/worst.py"
     assert set(a.includes) == {"src/worst.py", *(f"src/f{i}.py" for i in range(4))}
     assert a.title == (
-        "Fix what this week's commits added: 1 performance regression and 4 coverage drops in 5 files"
+        "Fix what recent commits added: 1 performance regression and 4 coverage drops in 5 files"
     )
 
 
@@ -265,7 +267,7 @@ def test_code_shape_from_the_week_is_one_maintainability_item_to_plan() -> None:
         assert dict((w.label, w.value) for w in a.why)["code-shape findings"] == str(len(subset))
     (single,) = _run(code.fresh_regressions, _facts(recent_findings=found[:1])).actions
     assert single.target_path == "src/f0.py"
-    assert single.title == "Tidy the code shape this week's commits left: 1 finding in `src/f0.py`"
+    assert single.title == "Tidy the code shape recent commits left: 1 finding in `src/f0.py`"
 
 
 def test_shape_and_defects_in_one_week_are_separate_actions() -> None:
@@ -378,7 +380,8 @@ def test_a_folder_names_its_first_step() -> None:
         "Stabilise `pkg/cli/update/`: first, no test reaches `pkg/cli/update/a0.py` "
         "in the code graph: confirm it is tested before its next change"
     )
-    assert "10 of the 25 bug-fix commits" in a.impact
+    # The window ends at the last indexed commit, not today.
+    assert f"10 of the 25 bug-fix commits in the 90 days to {ANCHOR:%b} {ANCHOR.day} (" in a.impact
 
 
 def test_a_folder_with_no_first_step_is_left_out_and_counted() -> None:
@@ -1058,6 +1061,14 @@ def test_fragile_reached_by_tests_says_simplify_not_add_tests() -> None:
     assert (reach.value, reach.basis) == ("36 test files, import graph", "inferred")
     assert a.confidence == "medium"
     assert a.target_symbol == "runEmbeddedAttempt"
+
+
+def test_fragile_file_the_graph_cannot_answer_for_keeps_its_step() -> None:
+    f = _file("src/a.py", lead=_LEAD, tests_reaching=None, tests_reaching_via="cannot-tell")
+    (a,) = _run(code.fragile_file, _facts([f])).actions
+    assert a.title.startswith("Simplify `runEmbeddedAttempt` in `src/a.py`: a test may reach it")
+    reach = next(w for w in a.why if w.label == "tests that reach it")
+    assert reach.value == "The code graph cannot tell"
 
 
 def test_fragile_reached_by_tests_without_a_lead_is_silent() -> None:

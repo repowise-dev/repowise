@@ -21,7 +21,6 @@ class PipelineRun:
     generate_docs: bool
     git_tier: Any
     progress: Any
-    checkpointer: Any
     commit_depth: int
     follow_renames: bool
     skip_tests: bool
@@ -77,6 +76,18 @@ class PipelineRun:
     authoritative_page_types: set[str] = field(default_factory=set)
     preserved_page_ids: set[str] = field(default_factory=set)
     execution_flow_report: Any = None
+
+    @property
+    def walk_excludes(self) -> list[str] | None:
+        """See ``PipelineResult.walk_excludes``."""
+        if (
+            self.skip_tests
+            or self.skip_infra
+            or self.include_submodules
+            or self.include_nested_repos
+        ):
+            return None
+        return list(self.exclude_patterns or ())
 
 
 def hooked_progress(progress: Any) -> HookProgressCallback:

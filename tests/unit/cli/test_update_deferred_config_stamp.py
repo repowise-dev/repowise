@@ -113,9 +113,7 @@ def test_a_stale_bucket_with_no_stored_hash_still_reads_as_changed(tmp_path: Pat
     current = config_dependency_fingerprints(repo)
     state = {
         "config_fingerprint": config_fingerprint(repo),
-        "config_dependency_fingerprints": retain_stale_buckets(
-            None, current, ("generation",)
-        ),
+        "config_dependency_fingerprints": retain_stale_buckets(None, current, ("generation",)),
     }
     changes = classify_config_changes(repo, state, load_config(repo))
     assert changes.generation_changed
@@ -143,6 +141,8 @@ def test_a_no_change_run_after_a_deferred_one_is_not_nothing_to_do() -> None:
         stale_db_paths: ClassVar[list] = []
         stale_deterministic_ids: ClassVar[list] = []
         fill_file_pages: ClassVar[list] = []
+        index_ahead: ClassVar[None] = None
+        state: ClassVar[dict] = {}
 
     def rework_pending(run, **_):
         return False

@@ -595,7 +595,7 @@ async def test_skeleton_of_a_long_document_is_its_headings_with_line_numbers(
     assert skeleton["mode"] == "outline"
     assert skeleton["text"] == "1: # Guide\n5: ## Install\n11: ## Use"
     assert skeleton["tokens"] < skeleton["full_tokens"]
-    assert "get_symbol('guide.md:<start>-<end>')" in skeleton["note"]
+    assert "Read a section as guide.md:<start>-<end>." in skeleton["note"]
 
 
 @pytest.mark.asyncio

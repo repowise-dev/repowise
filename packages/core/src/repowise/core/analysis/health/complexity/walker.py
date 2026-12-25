@@ -48,10 +48,11 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ...symbol_body import body_digest, body_parts, body_rows, rows_between
+from ...symbol_body import body_digest, body_parts, body_rows, crowded_long_lines, rows_between
 from ..asserts.lexicon import assert_dialect as _assert_dialect
 from ..mocks.lexicon import mock_dialect as _mock_dialect
 from ..perf.eager_defaults import eager_defaults
+from ..perf.unbounded_reduction import unbounded_reductions
 from .assertions import _collect_assertion_facts
 from .ast_utils import (
     _collect_function_nodes,
@@ -74,7 +75,7 @@ from .dispatch import (
 )
 from .file_scan import scan_file
 from .gating import is_gated_off, module_false_constants
-from .languages import get_language_map
+from .languages import LanguageNodeMap, get_language_map
 from .markup import markup_rows, rows_in_ranges, rows_within
 from .mock_walk import _count_mock_setup, file_may_contain_mocks
 
@@ -310,12 +311,16 @@ def walk_file(
         from ..apex_markers import apex_marker_hits
 
         perf_hits = [*perf_hits, *apex_marker_hits(tree.root_node)]
+    named = [(fn_node, fc_by_node_id[fn_node.id].name) for fn_node in fn_nodes]
     return FileComplexity(
         functions=functions,
         classes=classes,
         file_nloc=scan.lines.file_nloc,
         error_handling_hits=scan.error_handling_hits,
         perf_hits=perf_hits,
+        unbounded_reductions=_unbounded_reductions(
+            abs_path, named, language, lmap, io_boundary_names
+        ),
         io_boundary_names=io_boundary_names,
         perf_fn_facts=perf_fn_facts,
         has_inline_tests=_detect_inline_tests(source, language),
@@ -323,18 +328,38 @@ def walk_file(
     )
 
 
+def _unbounded_reductions(
+    abs_path: str,
+    named: list[tuple[Node, str | None]],
+    language: str,
+    lmap: LanguageNodeMap,
+    io_names: dict[str, str],
+) -> list[PerfHit]:
+    """The file's ``unbounded_read_reduced_in_memory`` hits; a failure costs only them."""
+    try:
+        return unbounded_reductions(named, language, lmap, io_names)
+    except Exception as exc:
+        log.debug("unbounded_reduction_failed", path=abs_path, error=str(exc))
+        return []
+
+
 def _stamp_bodies(
     functions: list[FunctionComplexity], root: Node, prepared: bytes, source: bytes
 ) -> None:
     """Give each function its normalized body digest and token count (``analysis.symbol_body``).
 
-    One pass over the tree already parsed, sliced per function by lines.
+    One pass over the tree already parsed, sliced per function by lines. Functions
+    wholly inside one over-long line they share get neither (:func:`crowded_long_lines`).
     """
-    if not functions:
+    crowded = crowded_long_lines(source, (fc.start_line for fc in functions))
+    readable = [
+        fc for fc in functions if fc.start_line not in crowded or fc.end_line > fc.start_line
+    ]
+    if not readable:
         return
     rows = body_rows(root, prepared)
     starts = [row[0] for row in rows]
-    for fc in functions:
+    for fc in readable:
         span = rows_between(rows, starts, fc.start_line, fc.end_line)
         if span:
             parts = body_parts(span, source, fc.name)

@@ -14,7 +14,7 @@ from sqlalchemy import select
 from repowise.core.cache_seal import dump_sealed_pickle
 from repowise.core.ingestion import GraphBuilder
 from repowise.core.ingestion.external_calls import EXTERNAL_CALL_SITES_VERSION
-from repowise.core.ingestion.parse_cache import parser_fingerprint
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.persistence import (
     batch_upsert_graph_edges,
     create_engine,
@@ -103,7 +103,7 @@ async def _repo_db(tmp_path: Path, monkeypatch):
             local_path=str(root.resolve()),
             head_commit="a" * 40,
         )
-        repo.graph_edges_parser_fingerprint = parser_fingerprint()
+        repo.graph_edges_parser_fingerprint = graph_fingerprint()
         await stamp_external_call_sites(session, repo.id, EXTERNAL_CALL_SITES_VERSION)
         await batch_upsert_graph_edges(
             session,
@@ -250,7 +250,7 @@ async def test_seed_save_restores_persisted_rows_omitted_from_full_graph(
 
         async with get_session(sf) as session:
             repo = (await session.execute(select(Repository))).scalar_one()
-            repo.graph_edges_parser_fingerprint = parser_fingerprint()
+            repo.graph_edges_parser_fingerprint = graph_fingerprint()
         builder = _gb()
         builder.graph().remove_edge("a.py", "b.py")
         builder.previous_seed_edges = previous
@@ -341,7 +341,7 @@ async def _write_snapshot(root: Path, sf, **overrides) -> None:
         "version": 2,
         "repo_id": repo_id,
         "edge_count": 4,
-        "parser_fingerprint": parser_fingerprint(),
+        "parser_fingerprint": graph_fingerprint(),
         "nodes": [(node, dict(attrs)) for node, attrs in graph.nodes(data=True)],
         "edges": [(s, t, dict(attrs)) for s, t, attrs in graph.edges(data=True)],
         **overrides,

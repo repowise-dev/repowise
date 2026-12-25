@@ -51,6 +51,9 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 # Double-quoted items of a ``srcDirs(...)`` list.
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
+_PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
+# A line comment, not the ``//`` of a repository's URL.
+_TRAILING_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 _PROJECT_DIR_RE = re.compile(
     r'project\s*\(\s*"([^"]+)"\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*"([^"]+)"\s*\)'
 )
@@ -71,10 +74,17 @@ _ALIAS_PLUGIN_RE = re.compile(r"alias\s*\(\s*([^)]+)\s*\)")
 _PLUGINS_BLOCK_RE = re.compile(r"plugins\s*\{([^}]+)\}", re.DOTALL)
 _KTS_BACKTICK_PLUGIN_RE = re.compile(r"`([^`]+)`")
 _KTS_BARE_CORE_PLUGIN_RE = re.compile(
-    r"^\s*(application|java-library|maven-publish|java)\s*$", re.MULTILINE
+    r"^\s*(application|java-library|maven-publish|signing|java|war|ear)\s*$", re.MULTILINE
 )
 _GRADLE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _GRADLE_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+# One plugin entry ending in ``apply false``, with its optional ``version``.
+_APPLY_FALSE_RE = re.compile(
+    r"""(?:\bid\s*\(?\s*["'][^"']+["']\s*\)?|\balias\s*\([^)]*\)|`[^`]+`)"""
+    r"""(?:\s*version\s*\(?\s*["'][^"']*["']\s*\)?)?\s*apply\s*\(?\s*false\s*\)?"""
+)
+# ``pluginManager.apply("x")`` / ``plugins.apply("x")``.
+_PLUGIN_MANAGER_APPLY_RE = re.compile(r"""\b(?:pluginManager|plugins)\s*\.\s*apply\s*\(\s*["']([^"']+)["']\s*\)""")
 _PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
 _ROOT_PROJECT_NAME_RE = re.compile(r'rootProject\s*\.\s*name\s*=\s*"([^"]+)"')
 # A quoted fully-qualified class name: lowercase package segments, then a
@@ -196,6 +206,21 @@ def included_builds(settings_text: str) -> list[str]:
     return [match.group(2) for match in _INCLUDE_BUILD_RE.finditer(settings_text)]
 
 
+def plugin_builds(settings_text: str) -> list[str]:
+    """The :func:`included_builds` a settings script composes in only for their
+    Gradle plugins: those inside ``pluginManagement { }``."""
+    text = _TRAILING_COMMENT_RE.sub("", _GRADLE_BLOCK_COMMENT_RE.sub("", settings_text))
+    opening = _PLUGIN_MANAGEMENT_RE.search(text)
+    if opening is None:
+        return []
+    depth = 1
+    for brace in re.finditer(r"[{}]", text[opening.end() :]):
+        depth += 1 if brace.group() == "{" else -1
+        if depth == 0:
+            return included_builds(text[opening.end() :][: brace.start()])
+    return []
+
+
 def _module_dir(repo_path: Path, module_name: str, overrides: dict[str, str]) -> Path:
     if module_name in overrides:
         return repo_path / overrides[module_name]
@@ -247,6 +272,15 @@ _MULTIPLATFORM_PLUGIN_RE = re.compile(
     re.IGNORECASE,
 )
 
+# ``createSourceSet("unixMain", parent = nativeMain)``: a function of the project's own
+# places the set, so what the set depends on is not all in the script's ``dependsOn``.
+_HELPER_RE = re.compile(
+    r"""\b(?!(?:getByName|named|maybeCreate|create|register)\b)[a-z]\w*\s*\(\s*(?:name\s*=\s*)?["'](\w+(?:Main|Test))["']"""
+)
+# ``project(":core:util")`` and ``(projects.core.util)``.
+_PROJECT_RE = re.compile(r"""\bproject\s*\(\s*(?:path\s*[=:]\s*)?["'](:[^"']+)["']""")
+_ACCESSOR_RE = re.compile(r"\(\s*projects\.([\w.]+)")
+
 # The default hierarchy template (Kotlin 1.9.20+): who each platform group sits under.
 _COMMON = "common"
 _TEMPLATE_GROUP_PARENT = {
@@ -296,6 +330,14 @@ def _is_template_set(name: str) -> bool:
     return not stem.startswith("android") and (
         stem == _COMMON or _template_stem_parent(stem) is not None
     )
+
+
+def _is_placed(name: str) -> bool:
+    """Whether the default hierarchy template, or a plain module, says where *name* is."""
+    split = _split_source_set_name(name)
+    if split is None:
+        return name in ("main", "test")
+    return split[0] == _COMMON or _template_stem_parent(split[0]) is not None
 
 
 def _template_deps(name: str) -> tuple[str, ...]:
@@ -389,6 +431,9 @@ class SourceSetModule:
     root: str
     # Direct edges, default hierarchy template and build-script ``dependsOn`` merged.
     depends_on: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Sets that depend on more than was read, as a helper of the project makes them or
+    # nothing places them.
+    unread: frozenset[str] = frozenset()
     _reach: dict[str, dict[str, int]] = field(default_factory=dict, repr=False, compare=False)
 
     def visible_from(self, name: str) -> dict[str, int]:
@@ -406,12 +451,31 @@ class SourceSetModule:
         self._reach[name] = distance
         return distance
 
+    def may_see(self, name: str, other: str) -> bool:
+        """Whether *name* may see *other* by an edge that nobody could read."""
+        if name in (_COMMON + "Main", _COMMON + "Test"):
+            return False
+        if other in self.unread and not _is_placed(other):
+            return True
+        return not self.unread.isdisjoint(self.visible_from(name))
+
 
 @dataclass
 class SourceSetGraph:
     """The source-set dependencies of every Kotlin Multiplatform module, by module directory."""
 
     modules: dict[str, SourceSetModule] = field(default_factory=dict)
+    # The modules each module's build script names (``project(":a:b")``), as ``a/b``.
+    projects: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def module_distance(self, importer: str, candidate: str) -> int:
+        """0 for a file of the *importer*'s own module, 1 for one of a module its build
+        script names, 2 for any other."""
+        located, other = _locate_source_set(importer), _locate_source_set(candidate)
+        if located is None or other is None or located[0] == other[0]:
+            return 0
+        named = self.projects.get(located[0], ())
+        return 1 if any(_is_project(other[0], name, located[0]) for name in named) else 2
 
     def scope(self, importer: str, candidate: str) -> tuple[SourceSetModule, str, str] | None:
         """``(module, importer's set, candidate's set)`` when both sit in one multiplatform module."""
@@ -421,6 +485,13 @@ class SourceSetGraph:
             return None
         module = self.modules.get(located[0])
         return None if module is None else (module, located[1], other[1])
+
+
+def _is_project(module: str, name: str, importer: str) -> bool:
+    """Whether the directory *module* is the project *name* of the *importer*'s build,
+    whose root may lie below the repo's."""
+    root = f"/{module}".removesuffix(f"/{name}")
+    return root != f"/{module}" and f"/{importer}/".startswith(f"{root}/")
 
 
 def _locate_source_set(path: str) -> tuple[str, str] | None:
@@ -442,6 +513,31 @@ def _read_build_script(module_dir: Path) -> str:
         text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
         texts.append(_GRADLE_LINE_COMMENT_RE.sub("", text))
     return "\n".join(texts)
+
+
+def _named_projects(script: str) -> tuple[str, ...]:
+    """The modules a build *script* names, as directories: ``project(":a:b")``, and the
+    accessor ``projects.a.bC`` for ``:a:b-c``. What they pass on (``api``) is not followed."""
+    paths = [m.group(1).strip(":").replace(":", "/") for m in _PROJECT_RE.finditer(script)]
+    for match in _ACCESSOR_RE.finditer(script):
+        dashed = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", match.group(1)).lower()
+        paths.append(dashed.replace(".", "/"))
+    return tuple(sorted({p for p in paths if p}))
+
+
+def build_script_facts(script_path: Path) -> list[Any]:
+    """What the source-set graph takes from one build script, for comparing two versions."""
+    try:
+        known = {entry.name for entry in (script_path.parent / "src").iterdir()}
+    except OSError:
+        known = set()
+    script = _read_build_script(script_path.parent)
+    return [
+        bool(_MULTIPLATFORM_PLUGIN_RE.search(script)),
+        _parse_source_set_edges(script, known),
+        sorted(set(_HELPER_RE.findall(script))),
+        _named_projects(script),
+    ]
 
 
 def build_source_set_graph(paths: Iterable[str], repo_path: Path | None) -> SourceSetGraph:
@@ -467,6 +563,8 @@ def build_source_set_graph(paths: Iterable[str], repo_path: Path | None) -> Sour
     graph = SourceSetGraph()
     for root, names in names_by_module.items():
         script = _read_build_script(repo_path / root) if repo_path is not None else ""
+        if projects := _named_projects(script):
+            graph.projects[root] = projects
         if not (
             any(_is_template_set(name) for name in names)
             or _MULTIPLATFORM_PLUGIN_RE.search(script)
@@ -478,7 +576,9 @@ def build_source_set_graph(paths: Iterable[str], repo_path: Path | None) -> Sour
             deps = list(_template_deps(name))
             deps.extend(dep for dep in explicit.get(name, ()) if dep not in deps)
             depends_on[name] = tuple(deps)
-        graph.modules[root] = SourceSetModule(root=root, depends_on=depends_on)
+        helped = set(_HELPER_RE.findall(script))
+        unread = {n for n in names if n in helped or not (n in explicit or _is_placed(n))}
+        graph.modules[root] = SourceSetModule(root, depends_on, frozenset(unread))
     return graph
 
 
@@ -593,7 +693,7 @@ def _source_roots_for_module(module_dir: Path) -> list[str]:
 
 def detect_gradle_plugins(module_dir: Path) -> frozenset[str]:
     """Extract plugin IDs from build.gradle(.kts)."""
-    plugins: list[str] = []
+    plugins: set[str] = set()
     for build_name in ("build.gradle.kts", "build.gradle"):
         build = module_dir / build_name
         if not build.is_file():
@@ -602,25 +702,39 @@ def detect_gradle_plugins(module_dir: Path) -> frozenset[str]:
             text = build.read_text(encoding="utf-8", errors="ignore")
         except Exception:
             continue
-        clean_text = _GRADLE_BLOCK_COMMENT_RE.sub(
-            lambda m: "\n" * m.group(0).count("\n"), text
-        )
-        clean_text = _GRADLE_LINE_COMMENT_RE.sub("", clean_text)
-        for pat in (_PLUGIN_ID_RE, _PLUGIN_ID_GROOVY_RE, _APPLY_PLUGIN_RE, _APPLY_PLUGIN_KTS_RE):
-            for m in pat.finditer(clean_text):
-                plugins.append(m.group(1))
-        for m in _ALIAS_PLUGIN_RE.finditer(clean_text):
-            raw_alias = m.group(1).strip()
-            if "plugins." in raw_alias:
-                plugin_sub = raw_alias.split("plugins.", 1)[1].strip()
-                plugins.append(plugin_sub)
-                plugins.append(plugin_sub.replace(".", "-"))
-        for blk in _PLUGINS_BLOCK_RE.finditer(clean_text):
-            block_content = blk.group(1)
-            for m in _KTS_BACKTICK_PLUGIN_RE.finditer(block_content):
-                plugins.append(m.group(1))
-            for m in _KTS_BARE_CORE_PLUGIN_RE.finditer(block_content):
-                plugins.append(m.group(1))
+        plugins |= plugins_in_script(text)
+    return frozenset(plugins)
+
+
+def strip_gradle_comments(text: str) -> str:
+    """*text* without ``/* */`` and ``//`` comments, keeping its line numbers.
+
+    The same syntax as Java, Kotlin and Groovy sources, so a plugin class reads the same way.
+    """
+    text = _GRADLE_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return _GRADLE_LINE_COMMENT_RE.sub("", text)
+
+
+def plugins_in_script(text: str) -> frozenset[str]:
+    """The plugin IDs a Gradle script (Groovy or Kotlin DSL) applies."""
+    plugins: list[str] = []
+    # ``id("x") apply false`` puts a plugin on the classpath without applying it.
+    clean_text = _APPLY_FALSE_RE.sub("", strip_gradle_comments(text))
+    for pat in (_PLUGIN_ID_RE, _PLUGIN_ID_GROOVY_RE, _APPLY_PLUGIN_RE, _APPLY_PLUGIN_KTS_RE, _PLUGIN_MANAGER_APPLY_RE):
+        for m in pat.finditer(clean_text):
+            plugins.append(m.group(1))
+    for m in _ALIAS_PLUGIN_RE.finditer(clean_text):
+        raw_alias = m.group(1).strip()
+        if "plugins." in raw_alias:
+            plugin_sub = raw_alias.split("plugins.", 1)[1].strip()
+            plugins.append(plugin_sub)
+            plugins.append(plugin_sub.replace(".", "-"))
+    for blk in _PLUGINS_BLOCK_RE.finditer(clean_text):
+        block_content = blk.group(1)
+        for m in _KTS_BACKTICK_PLUGIN_RE.finditer(block_content):
+            plugins.append(m.group(1))
+        for m in _KTS_BARE_CORE_PLUGIN_RE.finditer(block_content):
+            plugins.append(m.group(1))
     return frozenset(plugins)
 
 

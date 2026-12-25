@@ -13,6 +13,7 @@ from rich.table import Table
 from repowise.cli.commands.decision_batch import (
     _emit_batch,
     _emit_single,
+    _expand_ref,
     _preview_option,
     _RefusedError,
     _require_ids,
@@ -153,7 +154,8 @@ def migrate_command(path: str | None, apply_: bool, limit: int, fmt: str) -> Non
     is_flag=True,
     default=False,
     help="Only the records the discovery pass checks (open, not an agreement, not waiting "
-    "for an agent's commit to land, naming a production file), busiest first.",
+    "for an agent's commit to land, naming a production file), best evidence first, then "
+    "busiest.",
 )
 @format_option()
 def candidates_command(
@@ -267,12 +269,12 @@ def candidates_command(
 )
 @format_option()
 def discover_command(path: str | None, agreements: bool, review_all: bool, fmt: str) -> None:
-    """Print a prompt for your agent: check the background records on the busiest files.
+    """Print a prompt for your agent: check the background records with the best evidence.
 
     The agent puts the real ones in force, signed as itself with evidence, and
-    dismisses the rest. With no background records it records the decisions
-    behind the busiest files instead. The dashboard's copy button copies the
-    same text.
+    dismisses the rest. While few decisions are in force it then records the
+    rules no record covers, and with no background records it does only that.
+    The dashboard's copy button copies the same text.
     """
     from repowise.cli.commands.decision_cmd import _resolve_decision_repo
 
@@ -352,21 +354,22 @@ def merge_command(
 ) -> None:
     """Fold a candidate into an existing decision instead of accepting a duplicate.
 
-    INTO_ID must already be an accepted decision: merging into a candidate is
-    refused. Accept the target first with ``repowise decision confirm
+    INTO_ID must be a decision in force: merging into a candidate, or into a
+    dismissed or superseded decision, is refused. Accept the target first with ``repowise decision confirm
     INTO_ID``, or merge the other way. ``--agent`` signs the merge as that
     agent, like ``decision confirm``.
     """
-    from repowise.cli.commands.decision_cmd import _load_policy, _resolve_decision_repo
+    from repowise.cli.commands.decision_cmd import _load_policies, _resolve_decision_repo
 
     signer = _signer(agent, agent_session)
     repo_path = _resolve_decision_repo(path, fmt)
-    granted = _load_policy(repo_path).agent_may_accept if agent else False
+    granted = bool(agent) and all(p.agent_may_accept for p in _load_policies(repo_path))
+    target_ref = run_async(_expand_ref(repo_path, into_id))
 
     async def _merge(session, rec) -> dict:
         from repowise.core.persistence.crud.authority import merge_candidate
 
-        target = await _resolve_decision_id(session, into_id)
+        target = await _resolve_decision_id(session, target_ref)
         if target is None:
             raise _RefusedError("decision_not_found", f"Decision not found: {into_id}")
         await merge_candidate(
@@ -424,13 +427,13 @@ def reaffirm_command(
     ``confirm``), and so is a withdrawn decision (accept it again with
     ``confirm``). ``--agent`` signs as that agent, like ``decision confirm``.
     """
-    from repowise.cli.commands.decision_cmd import _load_policy, _resolve_decision_repo
+    from repowise.cli.commands.decision_cmd import _load_policies, _resolve_decision_repo
 
     ids, path = _split_ids_and_path(decision_ids)
     _require_ids(ids, "reaffirm", fmt)
     repo_path = _resolve_decision_repo(path, fmt)
     signer = _signer(agent, agent_session)
-    granted = _load_policy(repo_path).agent_may_accept if agent else False
+    granted = bool(agent) and all(p.agent_may_accept for p in _load_policies(repo_path))
 
     async def _reaffirm(session, rec) -> None:
         from repowise.core.persistence.crud.authority import reaffirm_decision
@@ -933,11 +936,12 @@ def _render_status(report: dict) -> None:
     counts = Table(title="\nRecords", show_header=False, box=None, pad_edge=False, show_edge=False)
     counts.add_column("Metric", style="cyan")
     counts.add_column("Value", justify="right")
-    counts.add_row("In force", str(lanes["governing"]))
+    # In force is the three rows under it, so the split adds up to the total.
+    counts.add_row("In force", str(lanes["in_force"]))
+    counts.add_row("  Active", str(lanes["active"]))
+    counts.add_row("  Needs review", str(lanes["needs_review"]))
+    counts.add_row("  Uncheckable", str(lanes["uncheckable"]))
     counts.add_row("Pinned", str(report["recent"]["pinned"]))
-    counts.add_row("Active", str(lanes["active"]))
-    counts.add_row("Needs review", str(lanes["needs_review"]))
-    counts.add_row("Uncheckable", str(lanes["uncheckable"]))
     counts.add_row("History", str(lanes["history"]))
     counts.add_row("Background", str(lanes["candidates"]))
     counts.add_row("Total", str(lanes["total"]))

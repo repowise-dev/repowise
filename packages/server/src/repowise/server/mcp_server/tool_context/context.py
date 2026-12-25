@@ -79,6 +79,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from repowise.core.analysis.test_reachability import warm_test_reach
 from repowise.core.distill.budget import estimate_tokens
 from repowise.core.ingestion.symbol_identity import id_segment_name
 from repowise.core.persistence.database import get_session
@@ -174,9 +175,9 @@ async def get_context(
     """Triage card for files, modules or symbols: relationships, not source bytes.
 
     Returns summary, signatures with lines, hotspot, fix_history and
-    decision titles; either risk cue means get_risk. Batch targets in one
-    call. Whole file, body-elided and line-verified: include=["skeleton"]
-    in ONE call, or Read it; do not call get_symbol per signature. Rename:
+    decision titles; either risk cue means get_risk if listed. Batch targets
+    in one call. Whole file, body-elided and line-verified: include=["skeleton"]
+    in ONE call, or Read it; never one call per signature. Rename:
     include=["references"] is the whole edit set when `complete`. Which
     files in a directory lack tests: include=["files"] on it.
 
@@ -402,11 +403,18 @@ async def _resolve_cards(
         ownership="ownership" in include_set,
     )
     cards |= await _change_cards(
-        session, repository, [t for t in targets if is_change_target(t)], collector
+        session,
+        repository,
+        [t for t in targets if is_change_target(t)],
+        collector,
+        summary="full_doc" in include_set,
     )
     cards |= await _package_cards(
         session, repository, [t for t in targets if is_package_target(t)], ctx, collector
     )
+    if "files" in include_set and len(targets) > 1:
+        # The targets below share this session at the same time.
+        await warm_test_reach(session, repository.id)
     gathered = await asyncio.gather(
         *[
             _resolve_one_target(
@@ -492,7 +500,7 @@ def _attach_cross_repo(response: dict[str, Any], alias: Any) -> None:
     """Workspace mode: co-change partners and contract links in other repos."""
     from repowise.server.mcp_server._helpers import _is_workspace_mode
 
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if not (enricher is not None and enricher.has_data and _is_workspace_mode()):
         return
     for target_key, target_data in response["targets"].items():
@@ -555,7 +563,6 @@ async def _component_cards(
             repository,
             targets,
             repo_root=ctx.path,
-            alias=ctx.alias,
             exclude_spec=exclude_spec,
             ownership=ownership,
         )
@@ -578,12 +585,17 @@ async def _package_cards(
 
 
 async def _change_cards(
-    session: Any, repository: Any, targets: list[str], collector: OmissionCollector
+    session: Any,
+    repository: Any,
+    targets: list[str],
+    collector: OmissionCollector,
+    *,
+    summary: bool = False,
 ) -> dict[str, Any]:
     """Cards for the batch's ``change:`` targets; a failure becomes each one's error."""
     if not targets:
         return {}
     try:
-        return await change_cards(session, repository, targets, collector)
+        return await change_cards(session, repository, targets, collector, summary=summary)
     except Exception as exc:
         return {t: exc for t in targets}

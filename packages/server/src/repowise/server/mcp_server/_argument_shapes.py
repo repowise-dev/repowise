@@ -77,6 +77,24 @@ def _coerce(value: Any, info: Any) -> Any:
     return value
 
 
+def numeric_argument(value: Any, default: Any) -> tuple[Any, str | None]:
+    """*value* with a numeric string read as the int it spells, and the string
+    that spelled no number, or ``None``.
+
+    The transport turns ``limit="5"`` into ``5`` before a tool runs; a host
+    calling a tool through ``tool_middleware`` gets no such step, so the tool
+    itself takes the string. One that spells no number falls back to
+    *default*, and the caller names it in its reply. Anything that is not a
+    string is returned unchanged.
+    """
+    if not isinstance(value, str):
+        return value, None
+    try:
+        return int(value.strip()), None
+    except ValueError:
+        return default, value
+
+
 def normalize(arguments: dict[str, Any], arg_model: Any, advertised: list[str]) -> dict[str, Any]:
     """*arguments* with the shapes above coerced. Records unknown keys for the call.
 
@@ -107,6 +125,32 @@ def unrecognized() -> dict[str, list[str]]:
         return {}
     unknown, expected = noted
     return {"unrecognized_arguments": unknown, "expected_arguments": expected}
+
+
+def unknown_arguments_reply(tool: str) -> dict[str, Any] | None:
+    """The ``invalid_args`` reply for a call carrying keys *tool* does not take, else None.
+
+    A tool whose arguments are all optional cannot rely on validation to notice:
+    the unknown key is dropped, the call runs against the default subject and
+    answers as if the argument had been read. Tools that review a default
+    subject (``get_change_risk`` reviews ``HEAD``) call this first, so the
+    caller reads which key did nothing instead of a review of the wrong change.
+    """
+    noted = _UNRECOGNIZED.get()
+    if noted is None:
+        return None
+    from repowise.server.mcp_server._savings.interaction import error_reply
+
+    unknown, expected = noted
+    named = ", ".join(f"`{name}`" for name in unknown)
+    return error_reply(
+        "invalid_args",
+        {
+            "error": f"{tool}: it takes no argument named {named}.",
+            "remedy": "Retry with the arguments it takes; expected_arguments lists them.",
+            "expected_arguments": expected,
+        },
+    )
 
 
 #: The call's failed validation: the tool's name, the errors, its schema properties.

@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,16 @@ WORKSPACE_DATA_DIR = ".repowise-workspace"
 CURRENT_VERSION = 1
 # A ``Contracts`` directory name, with or without a dotted prefix (``Sample.Contracts``).
 DEFAULT_CONTRACT_PROJECT_PATTERN = r"(?:.+\.)?contracts"
+
+
+def sql_dialects(repo_paths: dict[str, Path]) -> dict[str, str | None]:
+    """Current SQL dialect settings, including changes to local repo config."""
+    from repowise.core.ingestion.special_handlers import _read_sql_dialect
+
+    return {
+        alias: _read_sql_dialect.__wrapped__(str(path.resolve()))
+        for alias, path in repo_paths.items()
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -90,7 +102,7 @@ class ManualContractLink:
 
     from_repo: str
     to_repo: str
-    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data"
+    contract_type: str  # "http" | "grpc" | "socket" | "topic" | "data" | "code" | "package"
     contract_id: str  # normalized contract ID
     from_role: str = "consumer"  # the from_repo's role
 
@@ -315,15 +327,20 @@ class WorkspaceConfig:
             conformance=conformance,
         )
 
-    def analysis_fingerprint(self) -> str:
+    def analysis_fingerprint(self, workspace_root: Path | None = None) -> str:
         """Hash of the settings the cross-repo analysis reads.
 
         Compared with the one the last analysis run stamped, so editing the
-        ``contracts:`` or ``conformance:`` block, or a repo's declared service
-        group (its ``group:<name>`` tag), re-runs it with no repo changed. Other
-        tags stay out, so editing a conformance tag never forces a re-analysis.
+        ``contracts:`` or ``conformance:`` block, a repo's declared service
+        group (its ``group:<name>`` tag) or a repo's ``sql_dialect`` (when
+        *workspace_root* is given) re-runs it with no repo changed. Other tags
+        stay out, so editing a conformance tag never forces a re-analysis.
         """
         payload: list[Any] = [self.contracts.to_dict(), self.conformance.to_dict()]
+        if workspace_root is not None:
+            dialects = sql_dialects({r.alias: workspace_root / r.path for r in self.repos})
+            if any(dialects.values()):  # only when set, so every other workspace keeps its stamp
+                payload.append(dialects)
         groups = {r.alias: name for r in self.repos if (name := declared_group(r.tags))}
         if groups:  # only when declared, so every other workspace keeps its stamp
             payload.append(groups)
@@ -486,18 +503,73 @@ def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) ->
         current = parent
 
 
+def member_alias(repo_root: Path) -> str | None:
+    """What the workspace around *repo_root* calls it, None for a repo that is no member."""
+    ws_root = find_workspace_root(repo_root)
+    if ws_root is None:
+        return None
+    try:
+        return WorkspaceConfig.load(ws_root).alias_for_path(ws_root, repo_root)
+    except Exception:  # any broken config: callers report it as before
+        return None
+
+
+def _member_paths(ws_root: Path) -> Mapping[Path, str]:
+    """The alias of each member of the workspace at *ws_root*, by its resolved path. Kept per state
+    of its file: tool calls ask each time, and a long list is slow to parse."""
+    stat = (ws_root / WORKSPACE_CONFIG_FILENAME).stat()
+    return _member_paths_at(ws_root, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=16)
+def _member_paths_at(ws_root: Path, _mtime_ns: int, _size: int) -> Mapping[Path, str]:
+    return {(ws_root / e.path).resolve(): e.alias for e in WorkspaceConfig.load(ws_root).repos}
+
+
+def workspace_member(repo_path: Path | str) -> tuple[Path, str] | None:
+    """The workspace root and the alias of *repo_path* in it; None when it is no member.
+
+    The repo a workspace file sits in need not be one of its members.
+    """
+    ws_root = find_workspace_root(Path(repo_path))
+    alias = _member_paths(ws_root).get(Path(repo_path).resolve()) if ws_root else None
+    return (ws_root, alias) if ws_root and alias else None
+
+
+def in_repo_contracts(repo_path: Path | str) -> bool | None:
+    """Whether *repo_path* keeps contracts of its own: ``contracts.in_repo``, resolved.
+
+    Unset, a workspace member has none: its workspace already links the calls
+    inside it. None when a config does not parse, which the commands that own
+    it report: nothing is written then, and nothing stored is removed.
+    """
+    from repowise.core.settings.model import Source
+    from repowise.core.settings.writers import current
+
+    try:
+        setting = current(repo_path, "contracts.in_repo")
+        if setting.source is Source.DEFAULT and workspace_member(repo_path):
+            return False
+    except Exception:
+        return None
+    return bool(setting.value)
+
+
+def in_repo_contracts_on(repo_path: Path | str) -> bool:
+    """:func:`in_repo_contracts` for a reader: rows an earlier run left are shown only on a yes."""
+    return in_repo_contracts(repo_path) is True
+
+
 def _owns_git_root(ws_root: Path, git_root: Path | None) -> bool:
     """Whether the workspace at *ws_root* covers the nearest *git_root* below it."""
     if git_root is None or git_root == ws_root:
         return True
     try:
-        config = WorkspaceConfig.load(ws_root)
+        members = _member_paths(ws_root)
     except Exception:  # any broken config: callers report it as before
         return True
     # The git root is a member, or a monorepo whose subfolders are members.
-    return any(
-        (ws_root / e.path).resolve().is_relative_to(git_root) for e in config.repos
-    )
+    return any(member.is_relative_to(git_root) for member in members)
 
 
 def ensure_workspace_data_dir(workspace_root: Path) -> Path:

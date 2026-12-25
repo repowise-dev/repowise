@@ -27,9 +27,10 @@ Symbol-level edges (all carry a `confidence` score from 0.0 to 1.0):
 |-----------|--------|---------|
 | `defines` | GraphBuilder `add_file()` | `login.py` defines `validate_token` |
 | `has_method` | GraphBuilder `add_file()` | `AuthService` has_method `login` |
-| `calls` | `CallResolver` (40 named resolution origins, each with a fixed confidence) | `validate_token` calls `hash_password` |
+| `calls` | `CallResolver`, and a pass for Pascal property accessors (37 named resolution origins, each with a fixed confidence) | `validate_token` calls `hash_password` |
 | `dispatches_to` | Heritage pass | base `Handler.run` dispatches_to `JsonHandler.run` |
 | `references` | `@reference.name` captures | a dispatch table names `on_signal` without calling it |
+| `starts_job` | Celery sends (`delay`, `apply_async`) | `signup` queues the task `send_welcome` |
 | `framework_binds` | Framework handlers | a pytest fixture binds to the test that requests it |
 
 Framework edges are detected automatically when the tech stack includes Django, FastAPI, Flask, or pytest. They capture real runtime dependencies that static import resolution misses (e.g., `conftest.py` fixtures are loaded by pytest, not imported directly by test files).
@@ -83,7 +84,7 @@ an argument; the last is captured as a reference, since passing a handler is
 not invoking it.
 
 **Resolution** turns a captured name and receiver (`save` on `repo` in
-`repo.save(draft)`) into one declaration in one file. This is where the 40
+`repo.save(draft)`) into one declaration in one file. This is where the 37
 resolution origins live.
 
 A missed capture is silent, since nothing internal knows the call existed, so
@@ -93,7 +94,7 @@ so a wrong class of edge is found and fixed once for every call site that
 strategy touched. At the bottom of the ladder the resolver declines to guess,
 trading recall for precision.
 
-### Why `references` and `framework_binds` are separate edge types
+### Why `references`, `framework_binds` and `starts_job` are separate edge types
 
 A handler in a dispatch table is never called anywhere a parser can see.
 Counting that as "no use" would report whole registration layers as safe to
@@ -101,31 +102,41 @@ delete, so a handle to a function is a `references` edge. `framework_binds`
 separates the opposite case: a fixture nobody calls and a collaborator nobody
 constructs are both used, by the container, but an inferred wiring hop is not
 source, and rendering it as a call would put it into an execution flow as
-though someone had written it.
+though someone had written it. `starts_job` joins a function to the Celery task it
+queues: the send is in the source, but the task runs later, in a worker.
 
 ### How accuracy is measured
 
 - **Against a compiler, Go and TypeScript.** Seven cells over five
   repositories, 37,853 compiler edges from the Go team's RTA call graph and
-  `tsc`'s own resolution, compared across five tools. Precision is 0.976 to
-  0.995. No tool that finds as much of the call graph gets more of it right in
-  any cell; two tools post higher precision in some cells by drawing much
+  `tsc`'s own resolution, compared across five tools. Precision is 0.979 to
+  0.997. No tool that finds as much of the call graph gets more of it right in
+  any cell. Two tools post higher precision in some cells by drawing much
   smaller graphs. Recall leads in three of the seven cells. Most misses are
   dynamic dispatch, which no tool in the comparison resolves without emitting
   several wrong edges for each right one.
-- **Against compiler indexes for more languages.** Java reads 0.898 to
+- **Against compiler indexes for more languages.** Java reads 0.901 to
   1.000 precision against javac across seven repositories. C on git,
-  a repository held out from all tuning, reads 0.974 precision at
-  0.920 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
+  a repository held out from all tuning, reads 0.975 precision at
+  0.921 recall. Dart, Kotlin, C#, C++, Rust and Python (against jedi, a
   static analyser) are in the same table.
 
-Unused methods are not reported for any language because method-level precision
-does not hold up under this measurement, and reporting them would mean
-recommending wrong deletions. `global_unique` stays at 0.50 because a labelled
-guess serves reachability better than a missing edge.
+Unused methods are reported only for C# (`unused_method`) and Apex, because
+elsewhere method-level precision does not hold up under this measurement, and
+reporting them would mean recommending wrong deletions. `global_unique` stays at
+0.50 because a labelled guess serves reachability better than a missing edge.
+
+Python, JavaScript and TypeScript code rarely gets a guessed edge. On eight
+measured repositories, 95% or more of the production call edges in each
+repository and language sat at 0.85 or above. The gap there is missing edges.
+The graph keeps one node per overload set, so on Java and C# a call can land on
+the wrong overload. C# reads 0.887 to 0.978 against the compiler. Precision is
+published for eleven languages: Go, TypeScript, Dart, Python, C, C++, Java,
+Kotlin, C# and Rust are graded against a compiler or analyser, and Apex against
+90 hand-graded rows, with recall against a census of literal references.
 
 Tables, intervals and pre-registrations are in
-[BENCHMARKS.md](../BENCHMARKS.md#call-graph-accuracy-by-language) and
+[How we measured](../BENCHMARKS_METHODS.md#method-graph) and
 [repowise-bench/graph](https://github.com/repowise-dev/repowise-bench/tree/master/graph).
 
 ### Resolution edge cases
@@ -140,18 +151,57 @@ Tables, intervals and pre-registrations are in
   is a value. A repo function's result may be a module
   (`_lazy_mod().helper()`), so it keeps the fallback. A library call that
   returns a module (`importlib.import_module(name).f()`) stays unlinked.
-- **Python constructors.** The `constructs Foo` callers of `Foo.__init__` are
-  listed after its direct ones. A call that never runs `__init__` (an Enum
+- **Python constructors.** A Python `Foo(...)` is a `calls` edge to the class
+  `Foo`, not to `Foo.__init__`. The callers of `Foo.__init__` that
+  `get_context`, `get_answer` and measured perf rows list add the calls
+  constructing `Foo`, marked `via: "constructs Foo"`. Constructions of a
+  subclass with no `__init__` of its own are not added. They are listed after
+  its direct callers. A call that never runs `__init__` (an Enum
   value lookup, a `__new__` returning a cached instance) is listed all the
   same.
 - **`global_unique` skips** the method names of a language's built-in types
   where its spec lists them (Python's `str.encode`, JavaScript's
-  `Array.prototype.map`).
+  `Array.prototype.map`). It never lands a production caller in test, tooling or
+  docs-example code. From TypeScript, JavaScript or a component file it is no
+  caller in a change's API breaks or in `get_context`, and it makes no two files
+  neighbours in an answer.
 - **Native bridges.** JNI names are mangled as the JNI spec says (`_1`,
   `_00024` for a nested class, `_0xxxx`), and an overload binds its own
   `__<signature>` export. Platform backends that define one export in several
   files are all linked, since the build picks one. The file pair also gets a
   `framework` edge listing the bound functions.
+
+A managed declaration with no body binds to a C/C++ function by a name the
+interop ABI fixes. repowise draws that binding as a `framework_binds` edge
+(confidence 0.90) to every in-repo definition of the name, so callers, blast
+radius and dead code follow the call into native code. Its `hint_source` names
+the bridge.
+
+| Bridge | Declaration | Bound to | `hint_source` |
+|---|---|---|---|
+| P/Invoke | C# `[DllImport]` or `[LibraryImport]` method | The C/C++ function named by `EntryPoint`, else by the method name | `native_bridge:pinvoke` |
+| JNI | Java `native` or Kotlin `external` method | The `Java_<package>_<class>_<method>` C/C++ function, mangled as the JNI spec says | `native_bridge:jni` |
+
+A declaration that loads an operating-system library (`user32`, `kernel32`,
+`libc` and the like) never links to a repo function of the same name. Natives
+registered at run time through `RegisterNatives`, and C/C++ calls back into
+Java through `GetMethodID`, are not linked.
+
+### Updating the graph after an edit
+
+`repowise update` patches the stored graph where it can prove the result equals a
+full rebuild (`pipeline/incremental/surface.py`). Everything else takes the full
+rebuild.
+
+| Edit | Patched in place for |
+|---|---|
+| Body-only: what other files can see does not change | Java, Python, JavaScript, TypeScript, Go, C#, Kotlin, Rust, Ruby, PHP, Scala, Swift, C, C++, Objective-C, shell, Dockerfile, HTML |
+| Declarations or imports change, or files are added or removed | Python, JavaScript, TypeScript, Go, C, C++, as long as the edit reaches no more than a fifth of the files |
+
+`state.json` records under `graph_update` which path ran and why, how many files
+were edited and indexed, and, for an edit that reaches too many files, the name
+most of them share. `REPOWISE_INCREMENTAL_GRAPH=0` always rebuilds the graph in
+full.
 
 ---
 

@@ -14,6 +14,9 @@ export const COMMIT_EVENT_KIND_LABEL: Record<string, string> = {
   decision_stale: "Governing decision went stale",
   dead_code_growth: "Dead-code findings grew",
   test_reach_drop: "Test reach fell",
+  security_finding_introduced: "High security finding appeared",
+  health_regression: "Health regressed",
+  new_error_group: "New production error group",
 };
 
 const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low"];
@@ -21,7 +24,7 @@ const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low"];
 export interface CommitEventsLabels {
   title: string;
   description: string;
-  /** The component column when an event names none. */
+  /** The component column when an event names neither a component nor a file. */
   repository: string;
   kind: (kind: string) => string;
   severity: (severity: Severity) => string;
@@ -38,6 +41,13 @@ const DEFAULT_LABELS: CommitEventsLabels = {
 function field(event: CloudEvent, key: string): string {
   const value = (event.data as Record<string, unknown>)[key];
   return typeof value === "string" ? value : "";
+}
+
+/** The file a file-level event (a security finding, a health regression) names. */
+function evidenceFile(event: CloudEvent): string {
+  const evidence = (event.data as Record<string, unknown>)["evidence"];
+  const file = evidence && typeof evidence === "object" ? (evidence as Record<string, unknown>)["file"] : undefined;
+  return typeof file === "string" ? file : "";
 }
 
 /**
@@ -64,11 +74,11 @@ export function CommitEvents({
         {events.map((e) => {
           const kind = field(e, "repowise.kind");
           const severity = field(e, "repowise.severity");
-          const component = field(e, "repowise.component");
+          const where = field(e, "repowise.component") || evidenceFile(e);
           return (
             <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5">
               <span className="min-w-0 flex-1 font-medium text-[var(--color-text-primary)]">{l.kind(kind)}</span>
-              <span className="font-mono text-[var(--color-text-secondary)]">{component || l.repository}</span>
+              <span className="font-mono text-[var(--color-text-secondary)]">{where || l.repository}</span>
               {(SEVERITIES as readonly string[]).includes(severity) && (
                 <SeverityMark severity={severity as Severity} label={l.severity(severity as Severity)} />
               )}

@@ -1,29 +1,26 @@
 # Architectural Decisions
 
-Use this page to record why your code is shaped the way it is, and to make sure
-agents are told before they break it. Repowise keeps the choices behind your
-code next to the code they govern. A coding agent records a decision when it
-makes one, the decision comes into
-force when that work merges, and from then on an agent editing those files is
-told about it in one line. People audit and never review a backlog: they pin
-the decisions that are law, veto the ones that are wrong, and ask their agent
-to edit the rest.
+Repowise keeps the reasons behind your code next to the code they govern, and
+tells your agent about them before it breaks one. A coding agent records a
+decision when it makes one. The decision comes into force when that work merges.
+From then on, an agent editing those files is told about it in one line.
 
-Repowise also reads the reasoning your team already wrote down (ADR files,
-`# WHY:` comments, commit messages, pull request bodies). Those mined records
-are background. `get_why` serves them when asked, and an agent's discovery pass
-puts the real ones in force.
+There is no backlog to review. People pin the decisions that are law, veto the
+ones that are wrong, and ask their agent to edit the rest.
 
-Delivery to agents is a local lookup with no network. Recording and reading
-decisions needs no LLM key. Only mining commits, pull request bodies and
-comments calls a model.
+Repowise also reads the reasoning your team already wrote down: ADR files,
+`# WHY:` comments, commit messages and pull request bodies. Those records are
+background until an agent or a person puts them in force.
+
+Recording, reading and delivering decisions needs no LLM key and no network.
+Only mining commits, pull request bodies and comments calls a model.
 
 ## Quick start
 
 ```bash
 repowise init                        # index; mines history once as background
 repowise decision discover           # a prompt for your agent: check the background
-                                     # records on your busiest files, keep the real ones
+                                     # records with the best evidence, keep the real ones
 repowise decision status             # what is in force, what came in this week
 repowise decision pin a1b2c3d4       # hold one as law
 repowise decision config mode read-only   # or off, or full (the default)
@@ -142,30 +139,41 @@ background until someone confirms it (`repowise decision confirm ID`).
 
 | Source | Key | Reads | Needs an LLM key | On by default |
 |--------|-----|-------|------------------|---------------|
-| ADR files | `adr` | `adr/`, `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `decisions/`, `architecture/`, `doc/adr/` (up to 60 files); Nygard and MADR headings, YAML frontmatter | No (a model stage is optional) | Yes |
-| Inline markers | `inline_marker` | `WHY:`, `DECISION:`, `TRADEOFF:`, `ADR:`, `RATIONALE:`, `REJECTED:` in any comment syntax. Uppercase only, like `TODO:` | No (a model stage is optional) | Yes |
-| Commits | `git_archaeology` | Commit messages that carry a decision verb (migrate, switch to, replace, adopt, deprecate, drop, ...) | Yes | Yes |
-| Pull request bodies | `pr` | Squash-merge and PR commit bodies that read like a PR description | Yes | Yes |
-| Code comments | `comment` | Rationale prose in comments on the most central files | Yes | Yes |
-| Agent sessions | `session` | Your local coding-agent transcripts | No for the gates; the structuring step uses a model when one is configured | No |
-| Session discovery | `session_discovery` | One broad model pass over new transcript prose per update | Yes | No |
-| Conventions | `conventions` | Import edges: a wrapper most files reach a library through | No | No |
+| ADR files | `adr` | Up to 60 ADRs from the usual folders (`docs/adr/`, `docs/decisions/` and similar), in Nygard or MADR form | No (a model stage is optional) | Yes |
+| Inline markers | `inline_marker` | Uppercase `WHY:`, `DECISION:`, `TRADEOFF:`, `ADR:`, `RATIONALE:` and `REJECTED:` comments, in any language | No (a model stage is optional) | Yes |
+| Commits | `git_archaeology` | Commit messages with a decision verb such as migrate, replace or drop | Yes | Yes |
+| Pull request bodies | `pr` | Merge commit bodies that read like a PR description | Yes | Yes |
+| Code comments | `comment` | Comments that give a reason, on the most central files | Yes | Yes |
+| Agent sessions | `session` | Your local coding-agent transcripts | Yes, to turn what it finds into records | No |
+| Session discovery | `session_discovery` | New transcript prose, in one model call per update | Yes | No |
+| Conventions | `conventions` | A wrapper most files reach a library through | No | No |
 | Manual entry | `cli` | `repowise decision add`, the dashboard form | No | Always |
 | Agent entry | `agent` | `repowise decision add --agent <slug>` | No | Always |
 
-`repowise init` mines the history window once. `repowise update` re-reads added
-or modified ADRs and inline markers on changed files. Deleting an ADR does not
-delete its decision record. `update` makes no model call for decisions unless
-`decision config update-mining --on`. A committed ADR whose status says
-`accepted` or `approved` and that names what it governs is in force on its own,
-with the file recorded as the signer. The same decision found by two sources
-becomes one record with two evidence rows.
+**Session sources are off by default, and transcripts are read on your
+machine.** Repowise never uploads the transcript files. The model step does
+send some of their text to the provider you configured: short quotes and file
+names for `session`, and the new conversation prose for `session_discovery`.
+With a cloud provider, that text leaves your machine. With a local model such as
+Ollama it does not. `repowise decision source set session --on --no-llm` sends
+nothing, and keeps what it finds on disk without making records from it.
+
+`repowise init` mines history once, and `repowise update` re-reads changed ADRs
+and markers. `update` makes no model call for decisions unless you run
+`decision config update-mining --on`. The same decision found in two places
+becomes one record with two pieces of evidence.
+
+A committed ADR whose status is `accepted` or `approved` is in force on its own.
+It governs the code files its Decision section names, as a path or an
+identifier. A renamed ADR keeps its record, and a deleted one goes out of force
+([ADR rules](../architecture/decisions.md#source-registry)).
 
 `repowise decision discover` turns the background into decisions. It prints a
-prompt that hands your agent the background records on the busiest production
-files (at most 20) to check against the code, put in force with evidence, or
-dismiss. With none, the agent records the decisions behind those files. The
-dashboard copies the same text.
+prompt that has your agent check at most 10 records against the code, put the
+real ones in force with evidence, and dismiss the rest. It edits no code. You
+review the result on the Decisions page under This week, where the same prompt
+can be copied
+([how records are picked](../architecture/decisions.md#the-discover-prompt)).
 
 ### Lifecycle
 
@@ -174,7 +182,7 @@ An accepted decision has a currency, derived from the code on every read:
 | Currency | Meaning | In force? |
 |----------|---------|-----------|
 | `active` | Still describes the code | Yes |
-| `needs_review` | At least half of the files it names changed since it was recorded or last accepted | Yes |
+| `needs_review` | At least half of the files it names changed since it was recorded or last accepted, or what its rule rests on is gone, or two or more of the paths, names and literals it states are in no code file at HEAD | Yes |
 | `uncheckable` | Names no file or module, so it cannot be checked against the code | Not delivered at edit time |
 | `stale` | Every file it names is gone at HEAD (renames followed) | No |
 | `superseded` | Replaced by a later decision someone named | No |
@@ -185,6 +193,10 @@ An accepted decision has a currency, derived from the code on every read:
   it, so settling a decision clears `needs_review` at once.
 - Sticky review: a dismissed record is kept as a tombstone, so re-indexing
   never proposes it again.
+- Background retention: mined records that say nothing past their title, or
+  repeat another record, are retired without a model call. List them with
+  `repowise decision candidates --state dismissed --format json`
+  ([rules](../architecture/decisions.md#background-retention)).
 - Supersession: `repowise decision deprecate ID --superseded-by ID2` records
   the successor. Lineage comes only from that and from commit reversals.
   Repowise does not infer it from text similarity
@@ -222,10 +234,12 @@ or `import` (the committed manifest or an ADR). The person defaults to
 themselves (`--agent claude_code --session "$SESSION_ID"`); the dashboard
 badges any decision a person did not sign, and a generated `CLAUDE.md` line
 marks it `[accepted by SLUG, not a person]`.
-`repowise decision config agent-acceptance --off` keeps granting to people.
+`repowise decision config agent-acceptance --off` keeps granting to people: an
+agent's decision then waits for `decision confirm` even after its commit lands.
 
-`repowise decision status` is the digest for a person: counts in force and
-pinned, the decisions that came into force in the last seven days with who
+`repowise decision status` is the digest for a person: counts in force (split
+into active, needs review and uncheckable, the same count the MCP server and
+`get_why` quote) and pinned, the decisions that came into force in the last seven days with who
 signed and the commit that landed them, and what capture did.
 
 ### Sharing decisions
@@ -275,25 +289,25 @@ force keep governing. With no provider configured, model stages report
   is not grounded is cleared, and a record with no grounded field is rejected.
 - Confidence is capped at 0.99 and rises with source authority and independent
   corroboration. It ranks; it is not a probability.
-- The `session` source ships off: of 139 records it produced here, none had a
-  context ([measurement](../architecture/decisions.md#session-mining)).
+- The `session` source ships off, because most of what it finds has no stated
+  reason ([measurement](../architecture/decisions.md#session-mining)).
 - Staleness measures whether governed files changed, not whether the decision
   is still true. `needs_review` asks an agent to settle it.
 
 ## Where it shows up
 
-Agents get decisions at the moment they matter, with near-zero fixed cost per session (details in
+Agents get decisions at the moment they matter (details in
 [HOOKS.md](../agent/HOOKS.md)):
 
 | Where | What the agent gets |
 |-------|---------------------|
-| Editing a governed file | One line per decision in force (up to three per file, each once a session, at most six a session) |
-| After a commit | The capture prompt when the message states a choice; with `upkeep_prompt` on, the decisions the commit's files are under and the one command to settle each (still holds, replaced, knowingly broken) |
-| `CLAUDE.md` / `AGENTS.md` | One pointer line to `get_why` when any decision is in force, plus the pinned decisions by name |
-| Stopping | Nothing, unless `decisions.stop_prompt` is on: then, after real work with no decision recorded since, a request to record one or reply that there is none (up to three a session) |
-| Session start | Nothing, unless `decisions.session_start` is on |
-| `get_context`, `get_risk`, `get_change_risk` | A one-line pointer to `get_why` when a decision governs a named file; `get_risk` flags stale or contradicted governance |
-| `get_answer` | Decisions in force that answer a why-question, cited in the answer |
+| Editing a governed file | One line per decision in force, with its short id, and `needs review` when its code has moved |
+| After a commit | A prompt to record the choice the message states. With `upkeep_prompt` on, also the decisions the commit's files are under and the command to settle each |
+| `CLAUDE.md` / `AGENTS.md` | One line pointing to `get_why`, plus the pinned decisions by name. With none in force yet, an offer to run `repowise decision discover`, which `repowise next --dismiss decisions` drops |
+| Stopping | A request to record a decision, only with `decisions.stop_prompt` on |
+| Session start | The most relevant decisions, only with `decisions.session_start` on |
+| `get_context`, `get_risk`, `get_change_risk` | A pointer to `get_why` when a decision governs a named file. `get_risk` also flags stale or contradicted ones |
+| `get_answer` | The decisions in force that answer a why-question, cited |
 
 `get_why` picks its mode from the call shape:
 
@@ -304,8 +318,9 @@ Agents get decisions at the moment they matter, with near-zero fixed cost per se
 | `get_why(query="why is caching split?", targets=[...])` | Ranked decision search, optionally anchored to paths |
 | `get_why(query=..., repo="all")` | The same search across every workspace repo |
 
-When no decision covers a path, `get_why` falls back to git history for that
-file, then to a rationale comment in the source. With `mode: off` it answers
+When no decision covers a path, `get_why` answers with its rules lane empty;
+`include=["history"]` adds the git history for that file and any rationale
+comment in the source. With `mode: off` it answers
 only that decisions are off. Full parameters:
 [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_why).
 

@@ -142,7 +142,7 @@ def test_planning_pages_records_the_commit_only_when_it_can_render(
     monkeypatch.setattr(command, "can_regenerate_pages", lambda run, opts: renders)
 
     monkeypatch.setattr(deterministic, "load_stale_file_page_ages", lambda path: {})
-    monkeypatch.setattr(stale_targets, "stale_flow_pages", lambda run, *, dry_run: 0)
+    monkeypatch.setattr(stale_targets, "stale_flow_pages", lambda run, dry_run: 0)
     monkeypatch.setattr(command, "_stale_renderer_paths", lambda path, parsed: [])
     for name in ("_add_stale_pages", "_widen_for_full_render", "_report_page_plan"):
         monkeypatch.setattr(command, name, lambda *a: None)

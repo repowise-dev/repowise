@@ -1,8 +1,8 @@
 # Quickstart
 
 Index your repository, have your coding agent answer from that index, then
-open the dashboard and add what pays off next. The default run needs no API
-key, makes no model calls and sends nothing off your machine.
+open the dashboard and add what pays off next. The default run indexes your
+code locally, needs no API key and makes no model calls.
 
 > Looking for one command's flags? See the
 > [CLI Reference](../reference/CLI_REFERENCE.md). For how the pieces fit
@@ -62,6 +62,10 @@ agent reads (default Yes, `--no-distill-hook` leaves them off).
 cost pre-approved. A logged-in Claude Code, Codex, GitHub Copilot CLI or
 OpenCode is used only with `--provider`.
 
+Anonymous usage telemetry is on by default. `repowise telemetry disable` turns
+it off, and you can run it before `init`. [Telemetry](../reference/TELEMETRY.md)
+lists what is collected and the environment variables that turn it off.
+
 ### 3. Connect your agent
 
 `init` wires your editors unless you pass `--no-editor-setup` (or set
@@ -78,6 +82,10 @@ OpenCode is used only with `--provider`.
 When the global entry serves another repo, agents opened in this repo still
 connect through `.mcp.json`. Point the global entry here later with
 `repowise agents add --target=claude-code --scope=user`.
+
+A run with no terminal, such as an agent or CI, writes the two user-level rows
+only with `--yes`. An install inside a git worktree never takes over an entry or
+hook that already runs a working install.
 
 Other hosts need one more command, run after `init`:
 
@@ -105,7 +113,11 @@ Code, the plugin adds slash commands and skills:
 ```
 
 Then restart the host, or run `/mcp` in Claude Code. Most agents read MCP
-config only at startup.
+config only at startup. Codex also ignores the project's `.codex/config.toml`
+until you trust the folder, so run `codex` once in the repo and accept.
+
+To check that it worked, run `repowise doctor`. It should show the MCP server
+responding, and `/mcp` in the agent should list `repowise`.
 
 ### 4. First questions
 
@@ -139,7 +151,8 @@ repowise serve
 The API starts on port 7337 and the dashboard on port 3000, or the next free
 port, and it opens in your browser (`--no-open` skips that). The dashboard
 needs Node.js 20+, and its first run downloads the UI (about 50 MB, cached in
-`~/.repowise/web/`). `--no-ui` starts the API alone, and the
+`~/.repowise/web/`, or taken from `REPOWISE_WEB_BUNDLE` on an offline
+machine). `--no-ui` starts the API alone, and the
 [Docker image](../../docker/README.md) avoids installing Node. View by view:
 [Dashboard](DASHBOARD.md).
 
@@ -215,8 +228,8 @@ directly.
    `repowise agents add --target=<id> --yes` afterwards). Add
    `--no-editor-setup` in CI, in a sandbox, or on a repo the person only wants
    to try, and only `.repowise/` is written.
-3. **Run it in the background.** A few thousand files can take several
-   minutes, longer than many tool timeouts. Wait for the process to exit, and
+3. **Run it in the background.** A first index can outlast your tool's
+   timeout. Wait for the process to exit, and
    read `repowise status` only after that.
 4. **Read the exit code.**
 
@@ -307,6 +320,10 @@ A new `git worktree` seeds its index from the main checkout
 | Every setting and environment variable | [Config](../reference/CONFIG.md) |
 | Connect production errors, database time and your issue tracker | [Plugins](../reference/PLUGINS.md) |
 
+To put the repository on repowise.dev, run `repowise publish`. It indexes your
+GitHub remote, so nothing is uploaded from your machine
+([flags](../reference/CLI_REFERENCE.md#repowise-publish-path)).
+
 ## Troubleshooting
 
 Start with `repowise doctor`. It checks the install, API keys, index drift,
@@ -314,7 +331,8 @@ store health and each wired agent's MCP entry.
 
 - **`repowise: command not found`.** Run `uv tool update-shell` or `pipx
   ensurepath`, open a new shell, and restart the agent host.
-- **The agent does not see the tools.** Restart the host or run `/mcp`. Then
+- **The agent does not see the tools.** Restart the host or run `/mcp`. On
+  Codex, check that the folder is trusted. Then
   `repowise doctor --repair`, or `repowise agents add --target=<id> --yes`.
 - **The dashboard does not open.** Check that `node --version` is 20 or newer,
   then run `repowise serve --refresh-ui`.

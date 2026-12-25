@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from starlette.requests import Request
 
 from repowise.server.mcp_server._tool_selection import (
     describe_tool_surface,
@@ -97,7 +98,7 @@ async def test_router_get_and_patch(tmp_path, monkeypatch):
 
     updated = await mcp_router.update_tool_surface(
         body=UpdateMcpToolsRequest(repo_id="r1", tools=["+get_dependency_path"]),
-        request=None,
+        request=Request({"type": "http"}),
     )
     assert any(t.name == "get_dependency_path" and t.enabled for t in updated.tools)
 
@@ -172,7 +173,7 @@ async def test_router_patch_unknown_repo_404(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         await mcp_router.update_tool_surface(
             body=UpdateMcpToolsRequest(repo_id="missing", tools=None),
-            request=None,
+            request=Request({"type": "http"}),
         )
     assert exc.value.status_code == 404
 

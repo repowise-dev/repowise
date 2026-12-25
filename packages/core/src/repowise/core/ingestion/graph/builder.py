@@ -27,19 +27,21 @@ from ..cohesion import (
 )
 from ..external_calls import ExternalCallSite
 from ..languages.apex_namespace import spell_apex_names
+from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
-from ..models import Import, ParsedFile, combine_load_kinds
+from ..models import Import, ParsedFile, combine_load_kinds, share_names
+from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
 from ..resolvers.cpp_workspace import _INDEX_KEY as CPP_INDEX_KEY
 from ..resolvers.go import read_go_module_path, read_go_modules
 from ..resolvers.go_workspace import cached_go_index, go_package_files
+from ..resolvers.jvm_workspace import _INDEX_KEY as JVM_INDEX_KEY
 from ..resolvers.ruby_rails import get_or_build_rails_index
 from ..resolvers.typescript import detect_platform_files
 from ..symbol_identity import (
     MODULE_SYMBOL_NAME,
-    make_symbol_id,
     module_symbol_id,
     takes_shared_id,
 )
@@ -47,6 +49,7 @@ from ..type_ref_resolution import resolve_type_refs
 from ._edges import EdgesMixin
 from ._import_targets import resolve_import_targets
 from ._metrics import MetricsMixin
+from ._passes import PASSES, REGISTRATIONS, BuildMode, BuildRun
 from ._rehydrate import RehydrateMixin
 from ._resolvers import ResolveMixin
 from ._scoped import ScopedBuildMixin
@@ -210,6 +213,17 @@ class GraphBuilder(
         self._execution_flow_cache: Any | None = None
         # (key, parsed files, plans) of ``flow_pages.plans_for_index``.
         self._flow_plan_cache: tuple[Any, ...] | None = None
+        # What ``entries.collect`` read of this graph: name -> (key, value).
+        self._entry_cache: dict[str, tuple[Any, ...]] = {}
+        # The run's routes (``pipeline.held_routes``), read against this graph.
+        self.held_routes: Any | None = None
+        # The last run's entry list, held by a run without routes.
+        self.stored_entries: Any | None = None
+        # Why the run holds none, for its log line.
+        self.routes_not_held: str | None = None
+        # The code origins this run's stored routes and statement sites were read
+        # by, by table (``incremental.routes``).
+        self.origins_read_by: dict[str, Any] = {}
         # Filtered-subgraph caches — rebuilt lazily; guarded by a lock because
         # the init pipeline computes metrics concurrently (asyncio.to_thread).
         import threading
@@ -217,7 +231,6 @@ class GraphBuilder(
         self._subgraph_lock = threading.Lock()
         self._file_subgraph_cache: nx.DiGraph | None = None
         self._symbol_subgraph_cache: nx.DiGraph | None = None
-        self._cycle_subgraph_cache: nx.DiGraph | None = None
         self._centrality_subgraph_cache: nx.DiGraph | None = None
         # Shared import-name maps (built once per build(), injected into the
         # call + heritage resolvers; reset whenever files change).
@@ -229,6 +242,9 @@ class GraphBuilder(
         # {path: the targets each of its imports resolved to, in order}. A
         # patch compares these to decide which files an edit re-routes.
         self.import_resolutions: dict[str, list[tuple[str, ...]]] = {}
+        # {path: what its typed calls rest on}, for the files the last build()
+        # resolved whose language keeps that (``type_engine.stored_reads``).
+        self.engine_reads: dict[str, tuple[tuple[Any, ...], ...]] = {}
         # Multi-arm macro files an update re-parsed for new macro facts, not new bytes.
         self.macro_reparsed_paths: frozenset[str] = frozenset()
         # Files a resolution pass skipped this build (``resolution_containment``).
@@ -248,10 +264,13 @@ class GraphBuilder(
         state = self.__dict__.copy()
         state["_subgraph_lock"] = None
         # restricted_view holds lambdas, which don't pickle; they rebuild lazily.
-        state["_cycle_subgraph_cache"] = None
         state["_centrality_subgraph_cache"] = None
         # Its key holds object ids, meaningless in another process.
         state["_flow_plan_cache"] = None
+        state["_entry_cache"] = {}
+        # Held for the run that read them only.
+        state["held_routes"] = None
+        state["origins_read_by"] = {}
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -261,11 +280,14 @@ class GraphBuilder(
         self._subgraph_lock = threading.Lock()
         # A bundle pickled by an older build predates this cache attribute, and
         # this is an explicit cross-version process boundary — default it rather
-        # than let the first cycle_subgraph() call raise AttributeError.
-        self.__dict__.setdefault("_cycle_subgraph_cache", None)
+        # than let the first centrality_subgraph() call raise AttributeError.
         self.__dict__.setdefault("_centrality_subgraph_cache", None)
         self.__dict__.setdefault("fresh_communities", False)
         self.__dict__.setdefault("_implicit_imports", {})
+        self.__dict__.setdefault("held_routes", None)
+        self.__dict__.setdefault("routes_not_held", None)
+        self.__dict__.setdefault("_entry_cache", {})
+        self.__dict__.setdefault("origins_read_by", {})
 
     def set_tsconfig_resolver(self, resolver: Any) -> None:
         """Attach a :class:`TsconfigResolver` for TS/JS path-alias resolution."""
@@ -287,9 +309,12 @@ class GraphBuilder(
         # Set when a kernel fell back to an empty answer; see ``metric_memo``.
         self._metric_failed = False
         self._flow_plan_cache = None
+        self._entry_cache = {}
+        self.held_routes = None
+        self.routes_not_held = None
+        self.origins_read_by = {}
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
-        self._cycle_subgraph_cache = None
         self._centrality_subgraph_cache = None
         self._import_name_maps = None
 
@@ -303,7 +328,6 @@ class GraphBuilder(
         """
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
-        self._cycle_subgraph_cache = None
         self._centrality_subgraph_cache = None
 
     def release_graph(self) -> None:
@@ -398,6 +422,7 @@ class GraphBuilder(
     def add_file(self, parsed: ParsedFile) -> None:
         """Register one parsed file and its symbols in the graph."""
         path = parsed.file_info.path
+        share_names(parsed)
         self._parsed_files[path] = parsed
         self._built = False  # invalidate cached metrics
         self._context_inputs = None
@@ -450,11 +475,13 @@ class GraphBuilder(
                 language=sym.language,
                 parent_name=sym.parent_name,
                 signature=sym.signature,
+                extension_receiver=sym.extension_receiver,
                 decorators=sym.decorators,
                 modifiers=sym.modifiers,
                 explicit_interface=sym.explicit_interface,
                 is_exported_symbol=sym.is_exported_symbol,
                 is_declaration=sym.is_declaration,
+                is_synthesized=sym.is_synthesized,
                 docstring=sym.docstring,
             )
 
@@ -469,9 +496,10 @@ class GraphBuilder(
         # Resolved in a second pass over the file's symbols so declaration order in
         # the file (e.g. Go methods declared above structs, or Rust impl blocks) does
         # not drop containment edges when the method precedes its container.
+        owners = owners_by_id(parsed.symbols)
         for sym in parsed.symbols:
             if sym.parent_name and sym.kind == "method":
-                parent_id = make_symbol_id(path, sym.parent_name)
+                parent_id = owners.get(sym.id)
                 if parent_id in self._graph and sym.id in self._graph:
                     self._graph.add_edge(
                         parent_id,
@@ -494,6 +522,17 @@ class GraphBuilder(
             docstring=parsed.docstring,
         )
         self._graph.add_edge(path, module_sym_id, edge_type="defines")
+        self._add_script_functions(parsed)
+
+    def _add_script_functions(self, parsed: ParsedFile) -> None:
+        """HAS_METHOD from a GDScript file's class to the functions at its top level. The
+        script is the class, so no declaration is written around them."""
+        if parsed.file_info.language != "gdscript":
+            return
+        owner = script_symbol_id(parsed)
+        for sym in parsed.symbols:
+            if sym.kind == "function" and sym.parent_name is None:
+                self._graph.add_edge(owner, sym.id, edge_type="has_method")
 
     def _qualify_python_symbols(self) -> None:
         """Rename Python symbols to their importable dotted module.
@@ -514,7 +553,7 @@ class GraphBuilder(
             if module is None:
                 module = PurePosixPath(path).with_suffix("").as_posix().replace("/", ".")
             for sym in parsed.symbols:
-                prefix = f"{module}.{sym.parent_name}" if sym.parent_name else module
+                prefix = f"{module}.{sym.parent_name.replace('::', '.')}" if sym.parent_name else module
                 sym.qualified_name = f"{prefix}.{sym.name}"
                 if sym.id in self._graph:
                     self._graph.nodes[sym.id]["qualified_name"] = sym.qualified_name
@@ -552,48 +591,44 @@ class GraphBuilder(
         # Set again by the call pass; a build that stops before it writes none.
         self.external_call_sites, self.external_call_scope = None, None
         self.resolve_failures = []
+        self.engine_reads = {}
         self._qualify_python_symbols()
         # Apex and Pascal names are case-insensitive; every resolver keys on
         # the declared spelling.
         spell_apex_names(self._parsed_files.values())
         spell_pascal_names(self._parsed_files.values())
 
-        scope_set: frozenset[str] | None = None if scope is None else frozenset(scope)
+        scope_set = None if scope is None else frozenset(scope)
         if scope_set is None:
-            # Clear import/call edges but keep structural edges (defines, has_method)
-            edges_to_remove = [
-                (u, v)
-                for u, v, d in self._graph.edges(data=True)
-                if d.get("edge_type") not in ("defines", "has_method")
-            ]
-            self._graph.remove_edges_from(edges_to_remove)
+            mode = BuildMode.FULL
             self.import_resolutions = {}
         else:
-            if refresh_global:
-                self._clear_global_pass_edges()
-            else:
-                self._clear_dispatch_edges()
-            self._clear_scope_edges(scope_set)
-        # Passes that run over every file: a full build, or a patch whose edit
-        # can change what they read (``refresh_global``).
-        run_global = scope_set is None or refresh_global
-        if scope_set is not None and refresh_global:
+            mode = BuildMode.REFRESH if refresh_global else BuildMode.PATCH
+        self._clear_stale_edges(mode, scope_set)
+        if mode is BuildMode.REFRESH:
             # Before the warmups and resolvers, which re-create every node a
             # full build has, linked or not.
             self._drop_unreferenced_seed_nodes()
 
-        ctx = self.resolver_context(self._graph)
+        run = BuildRun(self.resolver_context(self._graph), mode, scope_set, progress)
+        self._prepare_resolution(run)
+        for graph_pass in PASSES:
+            if graph_pass.run is not None and graph_pass.runs(mode):
+                graph_pass.run(self, run)
+        self._finish_build(run)
+        return self._graph
 
-        # --- Phase 1 prelude: language-specific warmups ---
+    def _prepare_resolution(self, run: BuildRun) -> None:
+        """Build the shared indexes and node marks the passes read."""
         # Some languages need an expensive one-time index built before any
         # per-file import resolution can run. Doing it here, under a dedicated
         # phase event, keeps the cost out of ``graph.imports`` and surfaces
         # a meaningful progress label instead of a stuck per-file bar.
         from ..graph_warmups import run_warmups
 
-        run_warmups(self._parsed_files, ctx, progress=progress)
-        self._collect_build_units(ctx)
-        self._collect_implicit_imports(ctx)
+        run_warmups(self._parsed_files, run.ctx, progress=run.progress)
+        self._collect_build_units(run.ctx)
+        self._collect_implicit_imports(run.ctx)
 
         # Tests the import graph cannot see into, from the bytes already held,
         # so selection reads a stored fact and never re-reads test files.
@@ -606,12 +641,13 @@ class GraphBuilder(
         except Exception as exc:  # a detector bug must not fail the index
             log.warning("always_run_detection_failed", error=str(exc))
 
-        # --- Phase 1: Resolve file-level imports ---
-        import_targets: dict[str, set[str]] = {}  # file → set of imported files
-        if scope_set is not None:
+    def _resolve_import_edges(self, run: BuildRun) -> None:
+        """Resolve each file's imports and record the files they reach."""
+        ctx, progress, import_targets = run.ctx, run.progress, run.import_targets
+        if run.scope is not None:
             # Files outside the scope keep the edges the seed carried; their
             # import sets are read back off those instead of being resolved.
-            self._seed_import_targets(import_targets, scope_set)
+            self._seed_import_targets(import_targets, run.scope)
 
         # Per-language import-resolution timing — surfaces which language is
         # actually dominating the import loop on multi-language repos
@@ -620,7 +656,7 @@ class GraphBuilder(
 
         lang_import_time: dict[str, float] = {}
 
-        import_items = self._scoped_items(scope_set)
+        import_items = self._scoped_items(run.scope)
         if progress:
             progress.on_phase_start("graph.imports", len(import_items))
         for path, parsed in import_items:
@@ -673,128 +709,61 @@ class GraphBuilder(
                 seconds={k: round(v, 2) for k, v in lang_import_time.items()},
             )
 
-        # --- Phase 1b: Resolve non-import type references (e.g. C# ctor params) ---
-        # Lives between import resolution and heritage so the type-use
-        # edges feed into heritage's import_targets propagation if a
-        # future language emits them, and so dead-code reachability
-        # sees every edge before any analysis pass runs.
-        self._resolve_type_ref_edges(ctx, import_targets, progress=progress, scope=scope_set)
+    def _workspace_cpp_index(self, ctx: ResolverContext) -> Any | None:
+        """The C/C++ workspace index import resolution used."""
+        return getattr(ctx, CPP_INDEX_KEY, None)
 
-        # --- Phase 1c: Resolve C# member-access reads ---
-        # Bind `var x = new T(...); ... x.Prop` style property reads
-        # to T's defining file. Cuts the largest single bucket of C#
-        # unused_export false positives (audit #23).
-        self._resolve_member_reads(progress=progress, scope=scope_set)
-
-        # --- Ruby rspec directory-mirror edges ---
-        # Spec files carry no requires (rspec wires the helper + subject
-        # at runtime); the spec/ <-> lib/ mirror convention links them.
-        self._resolve_ruby_spec_mirrors(progress=progress, scope=scope_set)
-
-        # --- C/C++ header ↔ implementation pairing ---
-        # foo.h -> foo.c (same stem, same dir or same build target): consumers
-        # including the header must be able to reach the implementation. Read
-        # off paths alone and cheap, so a patch re-derives the pairs its scope
-        # cleared.
-        self._resolve_cpp_header_pairs(
-            progress=progress, cpp_index=getattr(ctx, CPP_INDEX_KEY, None)
+    def _resolve_heritage_edges(self, run: BuildRun) -> None:
+        self._resolve_heritage(
+            run.import_targets,
+            progress=run.progress,
+            scope=run.scope,
+            jvm_index=getattr(run.ctx, JVM_INDEX_KEY, None),
         )
 
-        # --- C# / VB.NET partial-class co-fragments ---
-        # Fragments of one partial type across files are literally one
-        # class; link them bidirectionally so neither reads as orphaned.
-        self._resolve_dotnet_partials(ctx, progress=progress)
-
-        # --- JVM same-package implicit references ---
-        # Java/Kotlin (and Scala) reference same-package types without an
-        # import statement; emit conservative sibling edges so cohesive
-        # packages don't read as disconnected files.
-        self._resolve_jvm_same_package(ctx, progress=progress, scope=scope_set)
-
-        # --- C# / VB.NET same-namespace implicit references ---
-        # Both reference same-namespace types with no import directive, and
-        # project-wide usings widen that; most .vb files declare no namespace
-        # at all. Emit conservative sibling edges so neither reads as orphaned.
-        self._resolve_dotnet_same_namespace(ctx, progress=progress, scope=scope_set)
-
-        # --- PHP same-namespace implicit references ---
-        # An unqualified class name resolves in the file's own namespace with
-        # no ``use``; emit conservative sibling edges for those references.
-        self._resolve_php_same_namespace(progress=progress, scope=scope_set)
-
-        # --- Swift intra-module type references ---
-        # Swift files see same-target siblings with no import statement;
-        # emit conservative type-reference edges per SPM target.
-        self._resolve_swift_same_module(ctx, progress=progress, scope=scope_set)
-
-        # --- F# fsproj compile-order spine ---
-        # fsproj <Compile Include> order is a real dependency constraint
-        # (files may only reference earlier files); adjacent pairs keep
-        # open-light projects connected.
-        if scope_set is None:
-            self._resolve_fsharp_compile_order(ctx, progress=progress)
-
-        # --- Phase 2: Resolve heritage (extends/implements) ---
-        self._resolve_heritage(import_targets, progress=progress, scope=scope_set)
-
-        # --- Phase 2b: Resolve Go structural interface satisfaction ---
-        # Go has no `implements` keyword; connect concrete types to the
-        # interfaces their method set satisfies so interfaces reached only
-        # through implementors are not flagged as dead exports.
-        if scope_set is None:
-            self._resolve_go_interface_satisfaction(progress=progress)
-
-        # --- Phase 3: Resolve symbol-level calls ---
+    def _resolve_call_edges(self, run: BuildRun) -> None:
+        """The call pass, handed the indexes the build already made."""
+        ctx = run.ctx
         self._resolve_calls(
-            import_targets,
-            progress=progress,
-            scope=scope_set,
-            registrations=run_global,
+            run.import_targets,
+            progress=run.progress,
+            scope=run.scope,
+            registrations=REGISTRATIONS.runs(run.mode),
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
+            jvm_index=getattr(ctx, JVM_INDEX_KEY, None),
+            dotnet_index=getattr(ctx, "_dotnet_index", None),
         )
         self._seeded_pairings = None  # read once: the next build seeds again or resolves
 
-        # --- Pascal property -> the read/write methods it runs ---
-        self._resolve_pascal_property_accessors()
-
-        # --- Salesforce objects and fields named by Apex and lookup fields ---
-        if scope_set is None:
-            self._resolve_salesforce_schema()
-
-        # --- Phase 4: Base method → the implementations that answer for it ---
-        # Post-pass: needs heritage resolved and reads only the graph.
-        # Reads only the graph and is cheap, so every build re-derives it: a
-        # seeded edge cannot tell whether a call now holds its pair.
-        self._resolve_override_dispatch(progress=progress)
-        self._resolve_document_edges()  # global: a scoped build can make a seeded doc's link resolve
-
-        # Which symbols a package exports, read off the imports just resolved.
+    def _stamp_public_api(self, run: BuildRun) -> None:
+        """Mark the symbols each package exports, read off the resolved imports."""
         try:
-            go_index = cached_go_index(ctx) if run_global else None
-            if run_global:
-                stamp_public_api(
-                    self._graph,
-                    self._parsed_files,
-                    go_package_files(go_index) if go_index is not None else None,
-                )
+            go_index = cached_go_index(run.ctx)
+            stamp_public_api(
+                self._graph,
+                self._parsed_files,
+                go_package_files(go_index) if go_index is not None else None,
+            )
         except Exception as exc:  # a reader bug must not fail the index
             log.warning("public_api_stamp_failed", error=str(exc))
 
+    def _finish_build(self, run: BuildRun) -> None:
+        """Record what the passes skipped, and log what they drew."""
         self._built = True
         if summary := failure_summary(self.resolve_failures):
             # Unrecorded, so the next update rebuilds in full instead of seeding the gap.
             for _, path, _ in self.resolve_failures:
                 self.import_resolutions.pop(path, None)
             log.warning("graph_build_files_skipped", failures=len(self.resolve_failures))
-            emit_warning(progress, summary)
+            emit_warning(run.progress, summary)
 
         # Keep the resolver-built DotNetProjectIndex reachable after the
         # context goes out of scope: the dynamic-hints phase (XAML) needs
         # the same type map and otherwise rebuilds the index from disk.
         # Only stashed when this build pruned nested git repos, because a
         # standalone rebuild always prunes — the maps must be identical.
-        self.dotnet_index = getattr(ctx, "_dotnet_index", None) if self._prune_nested_git else None
+        self.dotnet_index = getattr(run.ctx, "_dotnet_index", None) if self._prune_nested_git else None
 
         # Count edge types for logging
         edge_counts: dict[str, int] = {}
@@ -816,7 +785,6 @@ class GraphBuilder(
             edges=self._graph.number_of_edges(),
             edge_types=edge_counts,
         )
-        return self._graph
 
     def _resolve_file_imports(
         self, path: str, parsed: ParsedFile, ctx: ResolverContext

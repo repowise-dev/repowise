@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 from tree_sitter import Node
 
 from ..extractors import node_text
-from ..lang_helpers.type_heads import ruby_constant_origin
-from ..models import CallSite, FileInfo, Import, Symbol, TypeReference
+from ..lang_helpers.type_heads import TYPE_MENTION_EXTRACTORS, ruby_constant_origin
+from ..models import CallSite, FileInfo, Import, Symbol, TypeMention, TypeReference
 from ..parser_helpers import (
     TYPE_HEAD_EXTRACTORS,
     _classify_param_origin,
@@ -21,7 +21,9 @@ _node_text = node_text
 
 # Languages whose query defines the ``@reference.*`` captures. The SFC tags
 # reuse the TS captures but stay out: resolution has no local-shadow scan for them.
-_REFERENCE_LANGUAGES = ("cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python")
+_REFERENCE_LANGUAGES = (
+    "cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python", "gdscript",
+)
 
 # Languages where a bare name resolves only through the file's own symbols or
 # a name it imports, so any other bare name cannot pass the reference floor.
@@ -246,3 +248,9 @@ def _extract_type_refs(
             refs.append(TypeReference(type_name=head, line=line, origin=origin))
 
     return refs
+
+
+def _extract_type_mentions(matches: list[dict], src: str, lang: str) -> list[TypeMention]:
+    """Every type the file names, unfiltered, where *lang* has an extractor."""
+    extract = TYPE_MENTION_EXTRACTORS.get(lang)
+    return extract(matches, src) if extract is not None else []

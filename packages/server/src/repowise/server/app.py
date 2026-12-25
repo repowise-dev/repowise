@@ -76,6 +76,7 @@ from repowise.server.routers import (
     refactoring,
     reports,
     repos,
+    run_view,
     runtime_evidence,
     search,
     security,
@@ -117,10 +118,19 @@ def _build_embedder():
 
     name, _source = resolve_embedder_name(detect=False)
     if name in list_embedders() and name != DEFAULT_EMBEDDER:
-        return get_embedder(name, **embedder_kwargs(name))
+        try:
+            return get_embedder(name, **embedder_kwargs(name))
+        except Exception as exc:
+            logger.warning(
+                "embedder.fallback_keyless: %s could not be built (%s: %s); serving without semantic search",
+                name,
+                type(exc).__name__,
+                exc,
+            )
+            return KeylessEmbedder()
     logger.warning(
         "embedder.mock_active: set REPOWISE_EMBEDDER=gemini, openai, openrouter, "
-        "ollama, fastembed, or edenai for real RAG"
+        "ollama, fastembed, edenai, or litellm for real RAG"
     )
     return KeylessEmbedder()
 
@@ -398,6 +408,7 @@ _ROUTERS = (
     reports,
     knowledge_map,
     workspace,
+    run_view,
     owners,
     modules,
     areas,

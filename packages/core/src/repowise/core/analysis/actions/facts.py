@@ -21,6 +21,8 @@ CoverageStatus = Literal["measured", "stale", "unknown"]
 #: ``via`` of a file only tests that replace it with a double reach: zero tests
 #: run it, which is not the claim that none reaches it.
 MOCKED_ONLY_VIA = "mocked-only"
+#: The graph cannot say whether a test reaches the file; ``tests_reaching`` is then ``None``.
+CANNOT_TELL_VIA = "cannot-tell"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +61,8 @@ class FileFacts:
     #: up (only fragile files with no measured coverage are) or the map failed.
     tests_reaching: int | None = None
     #: Which walk found them (``call-graph`` or ``import-graph``), or
-    #: :data:`MOCKED_ONLY_VIA` when every test reaching it replaces it.
+    #: :data:`MOCKED_ONLY_VIA` when every test reaching it replaces it,
+    #: :data:`CANNOT_TELL_VIA` when the graph has no answer.
     tests_reaching_via: str | None = None
 
 

@@ -181,10 +181,8 @@ def test_co_change_edges_do_not_form_a_cycle():
 
 
 def test_cycle_edges_matches_full_edge_scan():
-    from repowise.core.analysis.health.refactoring.graph_signals import (
-        _CYCLE_EDGE_TYPES,
-        cycle_edges,
-    )
+    from repowise.core.ingestion.cycles import cycle_edges
+    from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 
     g = _import_graph(
         [
@@ -207,13 +205,12 @@ def test_cycle_edges_matches_full_edge_scan():
         for u, v, data in graph.edges(data=True):
             if u == v or u not in member_set or v not in member_set:
                 continue
-            if data.get("edge_type") in _CYCLE_EDGE_TYPES:
+            if data.get("edge_type") in FILE_DEPENDENCY_EDGE_TYPES:
                 edges.append((u, v))
         return sorted(set(edges))
 
     assert cycle_edges(g, members) == reference(g, members)
     assert cycle_edges(g, ()) == []
-    assert cycle_edges(None, members) == []
 
 
 _PHP_IDENTITY = (

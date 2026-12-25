@@ -10,10 +10,12 @@ from datetime import UTC, datetime
 
 import pytest
 
-from repowise.core.persistence.models import GraphEdge, GraphNode, Page
+from repowise.core.persistence.models import GraphEdge, GraphNode, Page, WikiSymbol
+from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _edit_sites, _line_hits, _meta, _state
 from repowise.server.mcp_server._budget import enforce_response_budget
 from repowise.server.mcp_server.tool_search import search_codebase
+from repowise.server.mcp_server.tool_search.tool import _cut_loose_symbols
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -224,6 +226,84 @@ def test_fuzzy_results_beside_literal_lines_keep_a_short_label():
 
     assert "grep_hint" not in out
     assert "other symbols" in out["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "symbol_kind", "kept"),
+    [
+        ("connect", None, 3),  # used, never defined
+        (r"connect\(", None, 5),  # a pattern
+        ("nowhere", None, 5),  # no line to read instead
+        ("run", "class", 5),  # defined, and hidden by the kind filter
+    ],
+)
+async def test_similar_names_are_cut_only_beside_the_lines_of_an_undefined_name(
+    tree, setup_mcp, session, query, symbol_kind, kept
+):
+    stem = "connect" if query.startswith("connect") else query
+    symbols = [(f"lib/m{i}.py", f"{stem}_{i}", "class", 1) for i in range(5)]
+    session.add_all(
+        WikiSymbol(
+            repository_id=setup_mcp,
+            file_path=path,
+            symbol_id=f"{path}::{name}",
+            name=name,
+            qualified_name=name,
+            kind=kind,
+            signature=name,
+            start_line=line,
+            end_line=line + 1,
+            language="python",
+        )
+        for path, name, kind, line in [*symbols, ("app/widget.py", "run", "function", 3)]
+    )
+    await session.commit()
+
+    out = await search_codebase(query, mode="symbol", symbol_kind=symbol_kind)
+
+    assert len(out["results"]) == kept
+    assert out.get("fuzzy_omitted", 0) == 5 - kept
+    assert "candidates" not in out
+
+
+@pytest.mark.parametrize(
+    ("names", "kind", "kept"), [(set(), "match", 3), ({"run"}, "match", 5), (set(), "definition", 5)]
+)
+def test_an_indexed_or_defined_name_keeps_its_similar_names(names, kind, kept):
+    out = {
+        "results": [{"path": f"{i}.py"} for i in range(5)],
+        "lines": [{"kind": kind}],
+        "exact_match": False,
+    }
+
+    _cut_loose_symbols(out, "Run", names)
+
+    assert len(out["results"]) == kept
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("lib.Open", "open"),
+        ("open(", "open"),
+        ('"open"', "open"),
+        ("lib.$open", "$open"),
+        ("file.open!", "open!"),
+    ],
+)
+def test_a_symbol_with_the_last_name_of_the_query_is_never_cut(query, name):
+    names = ["open_a", "open_b", "open_c", "open_d", name]
+    out = {
+        "results": [{"name": n, "path": f"{n}.py"} for n in names],
+        "lines": [{"kind": "match"}],
+        "exact_match": False,
+    }
+
+    _cut_loose_symbols(out, query, {name})
+
+    assert [r["name"] for r in out["results"]] == ["open_a", "open_b", "open_c", name]
+    assert out["fuzzy_omitted"] == 1
 
 
 @pytest.mark.asyncio
@@ -445,6 +525,7 @@ def _importer(session, rid: str, rel: str, target: str, names: str, language: st
                 node_id=rel,
                 node_type="file",
                 language=language,
+                is_test=is_test_related_path(rel, language),
                 created_at=_NOW,
             ),
             GraphEdge(
@@ -826,9 +907,49 @@ def test_one_call_lists_the_untracked_files_once(scan_repo, monkeypatch):
     assert len(listings) == 2
 
 
-@pytest.mark.parametrize("needle", ["a\nb", "a\0b", "-e", "café"])
+@pytest.mark.parametrize("needle", ["a\nb", "a\0b"])
 def test_needles_git_cannot_take_as_one_argument_use_the_python_scan(scan_repo, needle):
     assert _line_hits._files_holding(scan_repo, needle) is None
+
+
+def test_non_ascii_needle_narrows_like_an_ascii_one(scan_repo, monkeypatch):
+    (scan_repo / "src" / "net" / "client.py").write_text(
+        "retryLimit = 5\n# Dernière mise à jour\n", encoding="utf-8"
+    )
+    needle = "Dernière mise à jour"
+
+    held = _line_hits._files_holding(scan_repo, needle)
+    assert held == ["src/net/client.py"]
+    # The narrowed scan reads only the holding file and stays complete.
+    rows, reasons = _line_hits._scan_listed(scan_repo, needle, True)
+    assert reasons == []
+    assert [(r["path"], r["line"]) for r in rows] == [("src/net/client.py", 2)]
+    _python_only(monkeypatch)
+    assert _line_hits._scan_listed(scan_repo, needle, True) == (rows, reasons)
+
+
+def test_a_non_ascii_needle_in_a_longer_word_is_not_a_word_match(scan_repo):
+    (scan_repo / "notes.txt").write_bytes("a\u00e9 b\n".encode("latin-1"))
+
+    # The joined alternatives act as one unit, so the lookarounds bind the
+    # whole body: a latin-1 file holding the needle inside a longer word is
+    # not returned as holding the word.
+    assert _line_hits._files_holding(scan_repo, "\u00e9") == ["notes.txt"]
+    assert _line_hits._files_holding(scan_repo, "\u00e9", word=True) == []
+
+
+def test_non_ascii_needle_in_a_non_utf8_file_needs_the_python_scan(scan_repo):
+    (scan_repo / "docs" / "guide.md").write_bytes(
+        "Dernière mise à jour\n".encode("latin-1")
+    )
+    needle = "Dernière mise à jour"
+
+    # The latin-1 bytes are grepped too, so the file is narrowed onto, and the
+    # reader alone can say the needle is not there in its UTF-8 spelling.
+    assert _line_hits._files_holding(scan_repo, needle) == ["docs/guide.md"]
+    rows, reasons = _line_hits._scan_listed(scan_repo, needle, True)
+    assert rows == []
+    assert "1 non-UTF-8 text files not scanned" in reasons
 
 
 @pytest.mark.parametrize(
@@ -839,7 +960,12 @@ def test_needles_git_cannot_take_as_one_argument_use_the_python_scan(scan_repo, 
         ('copy_with(path="/echo_headers")', ('copy_with(path="/echo_headers")', False)),
         ('@GetMapping("/owners/{ownerId}")', ('@GetMapping("/owners/{ownerId}")', False)),
         ("copy_with", ("copy_with", True)),
-        ('"x y"', ("x y", False)),
+        ('"x y"', ('"x y"', False)),
+        ("--max-file-pages", ("--max-file-pages", True)),
+        ("no-distill-hook", ("no-distill-hook", True)),
+        (".pyi", (".pyi", True)),
+        ("response_model=", ("response_model=", True)),
+        ("-1", None),
         ("Add (optional) support", None),
         ("how does foo(x) work", None),
         ("what is x=1?", None),
@@ -869,6 +995,104 @@ async def test_punctuated_literals_return_their_lines(tree):
     # An identifier inside the literal (``backend_of``) does not turn it into a symbol query.
     call = await search_codebase("backend_of('m')")
     assert [(r["path"], r["line"]) for r in call["lines"]] == [("app/widget.py", 6)]
+
+
+def test_a_needle_opening_with_a_dash_is_still_narrowed_by_git_grep(scan_repo):
+    (scan_repo / "src" / "cli.py").write_text('flags = ["--retry-limit"]\n', encoding="utf-8")
+
+    assert _line_hits._files_holding(scan_repo, "--retry-limit") == ["src/cli.py"]
+
+
+@pytest.mark.asyncio
+async def test_flag_suffix_and_keyword_literals_return_their_lines(tree):
+    (tree / "app" / "flags.py").write_text(
+        'ARGS = ["--max-file-pages", "--no-distill-hook"]\n'
+        'GRAMMAR = "tree-sitter-c-sharp"\n'
+        'OTHER = "tree-sitter-c"\n'
+        'STUBS = ("foo.pyi", ".py")\n'
+        "route(response_model=Out)\n",
+        encoding="utf-8",
+    )
+
+    def lines(out):
+        return [(r["path"], r["line"]) for r in out["lines"]]
+
+    assert lines(await search_codebase("--max-file-pages")) == [("app/flags.py", 1)]
+    assert lines(await search_codebase("no-distill-hook")) == [("app/flags.py", 1)]
+    # A hyphen after a hyphenated name continues it: tree-sitter-c-sharp is another name.
+    assert lines(await search_codebase("tree-sitter-c")) == [("app/flags.py", 3)]
+    assert lines(await search_codebase(".pyi")) == [("app/flags.py", 4)]
+    assert lines(await search_codebase("response_model=")) == [("app/flags.py", 5)]
+
+
+@pytest.mark.asyncio
+async def test_a_quoted_token_is_the_string_in_any_quote_style(tree):
+    (tree / "app" / "kinds.py").write_text(
+        'RECEIVERS = {"cls", \'self\'}\n'
+        "def make(cls):\n"
+        "    return cls\n"
+        "LABEL = 'cls'\n"
+        "STYLE = 'clsx'\n",
+        encoding="utf-8",
+    )
+
+    out = await search_codebase('"cls"')
+
+    assert [(r["path"], r["line"]) for r in out["lines"]] == [
+        ("app/kinds.py", 4),
+        ("app/kinds.py", 1),
+    ]
+    assert out["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_quoted_token_no_string_holds_falls_back_to_the_word(tree):
+    (tree / "app" / "net.py").write_text("def close():\n    disconnect()\n", encoding="utf-8")
+
+    out = await search_codebase('"connect"')
+
+    assert [(r["path"], r["line"]) for r in out["lines"]] == [("app/widget.py", 4)]
+
+
+@pytest.mark.asyncio
+async def test_a_quoted_fragment_ending_mid_name_is_the_text_as_typed(tree):
+    out = await search_codebase('"backend_o"')
+
+    assert ("pkg/catalog.py", 4) in [(r["path"], r["line"]) for r in out["lines"]]
+
+
+@pytest.mark.asyncio
+async def test_quotes_and_a_glued_equals_name_the_text_not_the_symbol(tree):
+    (tree / "app" / "route.py").write_text(
+        "LABEL = 'backend_of'\nroute(backend_of=1)\n", encoding="utf-8"
+    )
+
+    quoted = await search_codebase('"backend_of"')
+    assert [(r["path"], r["line"]) for r in quoted["lines"]] == [("app/route.py", 1)]
+
+    keyword = await search_codebase("backend_of=")
+    assert [(r["path"], r["line"]) for r in keyword["lines"]] == [("app/route.py", 2)]
+
+
+@pytest.mark.asyncio
+async def test_a_quoted_token_falls_back_past_a_scan_reason(tree, monkeypatch):
+    # One file past every read cap holds the token: the quoted scan has a reason, no line.
+    monkeypatch.setattr(_line_hits, "_MAX_STREAM_BYTES", 1_000)
+    monkeypatch.setattr(_line_hits, "_MAX_FILE_BYTES", 1_000)
+    (tree / "app" / "big.txt").write_text("connect\n" * 200, encoding="utf-8")
+
+    out = await search_codebase('"connect"')
+
+    assert ("app/widget.py", 4) in [(r["path"], r["line"]) for r in out["lines"]]
+    assert out["complete"] is False
+
+
+def test_a_flag_is_not_the_tail_of_a_longer_flag(tmp_path):
+    (tmp_path / "a.sh").write_text("run --x\nrun -x\nrun foo-x\n", encoding="utf-8")
+
+    rows, _ = _line_hits.scan_literal(tmp_path, ["a.sh"], "-x", True)
+
+    assert [r["line"] for r in rows] == [2]
 
 
 def _scan(tmp_path, counts: dict[str, int]):
@@ -1188,7 +1412,20 @@ def test_a_group_drops_its_tests_only_beside_shipped_code():
     groups = _line_hits._without_tests_beside_shipped([[shipped, test_row], only_tests], reasons)
 
     assert groups == [[shipped], only_tests]
-    assert reasons == ["1 lines in tests not shown beside shipped code: lines_omitted counts them"]
+    assert reasons == [
+        "every match outside tests is here, 1 test lines left out: lines_omitted counts them"
+    ]
+    # Something else is missing too, so the shipped matches may not all be here.
+    cut = ["over 50 lines"]
+    _line_hits._without_tests_beside_shipped([[shipped, test_row]], cut)
+    assert cut[1] == "1 test lines left out: lines_omitted counts them"
+    # The response budget can cut shipped lines after that.
+    response = {"lines": [shipped], "lines_total": 2, "complete": False, "reasons": reasons}
+    _line_hits._lines_after_budget(response)
+    assert response["reasons"] == [
+        "1 test lines left out: lines_omitted counts them",
+        "lines cut to fit the response budget",
+    ]
 
 
 @pytest.mark.parametrize("query", ["backend_of", "pkg.catalog.backend_of"])
@@ -1309,3 +1546,125 @@ def test_untracked_passes_lock_per_repo(tmp_path):
     assert _line_hits._untracked_lock(a) is _line_hits._untracked_lock(a)
     # Another repo's listing never waits on this one's.
     assert _line_hits._untracked_lock(a) is not _line_hits._untracked_lock(b)
+
+
+def test_regex_alternation_narrows_per_branch_and_finishes_complete(tmp_path, monkeypatch):
+    import re
+
+    # Many decoy files plus three scattered holders — one per branch, including a
+    # wildcard branch and a declaration to verify declared-first ordering.
+    for i in range(120):
+        p = tmp_path / "pkg" / f"decoy_{i:03d}.py"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"value_{i} = {i}\n", encoding="utf-8")
+    (tmp_path / "pkg" / "launcher.py").write_text('msg = "nothing to launch"\n', encoding="utf-8")
+    (tmp_path / "pkg" / "version.py").write_text(
+        'err = "server is at 0.63 but this CLI is 0.64"\n', encoding="utf-8"
+    )
+    (tmp_path / "pkg" / "cleanup.py").write_text("def orphaned_rows():\n    return []\n", encoding="utf-8")
+
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "pkg"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "seed"], check=True)
+
+    # Full repo listing must not be touched when every branch narrows through git grep.
+    monkeypatch.setattr(
+        _line_hits,
+        "_listed_files",
+        lambda _root: (_ for _ in ()).throw(AssertionError("should not fall back to full listing")),
+    )
+    pattern = re.compile(r"nothing to launch|is at .* but this CLI is|orphaned")
+    rows, reasons = _line_hits._scan_listed_regex(tmp_path, pattern)
+    rows.sort(key=_line_hits._row_order(False))
+
+    assert reasons == []
+    assert [(r["path"], r["line"], r["kind"]) for r in rows] == [
+        ("pkg/cleanup.py", 1, "definition"),
+        ("pkg/launcher.py", 1, "match"),
+        ("pkg/version.py", 1, "match"),
+    ]
+
+
+def test_regex_alternation_with_unindexed_branch_names_it_on_budget_stop(scan_repo, monkeypatch):
+    import re
+
+    pattern = re.compile(r"retryLimit|.*|nonexistent_token")
+    # Completing within budget stays complete with no spurious reason.
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert rows and reasons == []
+
+    # Stopping on the time budget names the branch that forced the full scan.
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert rows == []
+    assert any(r.startswith("time budget:") for r in reasons)
+    assert "full scan: alternative '.*' has no required literal" in reasons
+
+
+def test_regex_alternation_falls_back_when_any_branch_cannot_narrow(scan_repo, monkeypatch):
+    import re
+
+    real_holding = _line_hits._files_holding
+
+    def partial_holding(root, needle, **kwargs):
+        return None if needle == "café_token" else real_holding(root, needle, **kwargs)
+
+    (scan_repo / "src" / "intl.py").write_text("x = 'café_token'\n", encoding="utf-8")
+    monkeypatch.setattr(_line_hits, "_files_holding", partial_holding)
+
+    pattern = re.compile(r"retry\w+|café_token")
+    rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
+    assert reasons == []
+    assert "src/intl.py" in {r["path"] for r in rows}
+    assert "src/core/retry.ts" in {r["path"] for r in rows}
+
+
+def test_a_scan_reads_slow_files_side_by_side_and_keeps_their_order(tmp_path, monkeypatch) -> None:
+    import threading
+
+    names = [f"f{i:02}.py" for i in range(12)]
+    for name in names:
+        (tmp_path / name).write_text("NEEDLE = 1\n", encoding="utf-8")
+    real, together = _line_hits._load, threading.Barrier(4)
+
+    def slow(root, rel):
+        # Opens only once four files are being read at the same time.
+        together.wait(10)
+        return real(root, rel)
+
+    monkeypatch.setattr(_line_hits, "_load", slow)
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
+    rows, reasons = _line_hits.scan_literal(tmp_path, names, "NEEDLE", True)
+    assert [r["path"] for r in rows] == names
+    assert reasons == []
+
+
+def test_a_scan_never_opens_a_path_outside_the_repo(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (tmp_path / "secret.py").write_text("NEEDLE = 1\n", encoding="utf-8")
+    opened = []
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: opened.append(path))
+    rows, reasons = _line_hits.scan_literal(root, ["../secret.py"], "NEEDLE", True)
+    assert rows == [] and opened == []
+    assert reasons == ["unreadable: ../secret.py"]
+
+
+def test_a_stopped_scan_does_not_wait_for_files_still_being_read(tmp_path, monkeypatch) -> None:
+    import threading
+
+    release, finished = threading.Event(), []
+
+    def stuck(root, rel):
+        release.wait(5)
+        finished.append(rel)
+        return 0, b""
+
+    monkeypatch.setattr(_line_hits, "_load", stuck)
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+    _, reasons = _line_hits.scan_literal(tmp_path, ["a.py", "b.py"], "NEEDLE", True)
+    still_reading = not finished
+    release.set()
+    assert still_reading
+    assert "scanned 0 of 2 files" in reasons[0]

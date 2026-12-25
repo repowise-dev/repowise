@@ -40,11 +40,13 @@ from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import WORKSPACE_DATA_DIR, ensure_workspace_data_dir
 from repowise.core.workspace.contract_schema import ContractSchema, SchemaField
 from repowise.core.workspace.contracts import (
+    INDEXED_KEY,
     Contract,
     ContractLink,
     ContractStore,
     normalize_contract_id,
 )
+from repowise.core.workspace.origins import LinkStrategy
 
 _log = logging.getLogger("repowise.workspace.breaking_change")
 
@@ -53,12 +55,21 @@ _log = logging.getLogger("repowise.workspace.breaking_change")
 # ---------------------------------------------------------------------------
 
 BREAKING_CHANGES_FILENAME = "breaking_changes.json"
+BREAKING_CHANGES_VERSION = 1
 
 #: Severity levels. ``breaking`` = wire/contract-incompatible (consumers break);
 #: ``warning`` = source-compatibility risk (e.g. a removed request field a proto3
 #: server simply ignores) that still merits a look.
 SEVERITY_BREAKING = "breaking"
 SEVERITY_WARNING = "warning"
+
+#: Contract types whose id names one shared thing (a broker topic, a database
+#: table) that several services may declare. It is gone only when nobody
+#: declares it any more; a route or method is gone when its own server drops it.
+_SHARED_RESOURCE_TYPES = frozenset({"topic", "data"})
+
+#: Who serves a contract: ``(repo, service)``.
+_Owner = tuple[str, "str | None"]
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +103,8 @@ class ImpactedConsumer:
     #: one. ``symbol`` is a display label ("axios:GET /v1/orders"); this is what
     #: an agent can pass to ``get_symbol`` / ``get_context``.
     symbol_id: str | None = None
+    #: The two repos only name a table alike, which shows no use of the other's.
+    same_name: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -105,6 +118,8 @@ class ImpactedConsumer:
         }
         if self.symbol_id is not None:
             d["symbol_id"] = self.symbol_id
+        if self.same_name:
+            d["same_name"] = True
         return d
 
     @classmethod
@@ -118,6 +133,7 @@ class ImpactedConsumer:
             match_type=data.get("match_type", "exact"),
             confidence=data.get("confidence", 0.0),
             symbol_id=data.get("symbol_id"),
+            same_name=data.get("same_name", False),
         )
 
 
@@ -211,7 +227,7 @@ class BreakingChangeReport:
     ``changes`` list means "nothing broke" only when this is stamped.
     """
 
-    version: int = 1
+    version: int = BREAKING_CHANGES_VERSION
     generated_at: str | None = None
     changes: list[BreakingChange] = field(default_factory=list)
 
@@ -296,7 +312,7 @@ class _RawChange:
     new_value: str | None = None
 
 
-#: Contract-level rule: sees the previous and current provider contract for one
+#: Contract-level rule: sees one provider's previous and current contract for one
 #: normalized contract id (either may be ``None`` for added/removed endpoints).
 ContractRule = Callable[["Contract | None", "Contract | None"], Iterable[_RawChange]]
 
@@ -796,21 +812,113 @@ def _compare_schemas(prev: ContractSchema | None, curr: ContractSchema | None) -
 # ---------------------------------------------------------------------------
 
 
-def _index_providers(contracts: list[Contract]) -> dict[str, Contract]:
-    """Map normalized contract id → provider contract (last write wins)."""
-    out: dict[str, Contract] = {}
-    for c in contracts:
-        if c.role == "provider":
-            out[normalize_contract_id(c.contract_id)] = c
-    return out
+def _index_providers(contracts: Iterable[Contract]) -> dict[tuple[_Owner, str], Contract]:
+    """Map (owner, normalized contract id) → provider contract (last write wins)."""
+    return {
+        ((c.repo, c.service), normalize_contract_id(c.contract_id)): c
+        for c in contracts
+        if c.role == "provider"
+    }
 
 
-def _index_links(links: list[ContractLink]) -> dict[str, list[ContractLink]]:
-    """Map normalized contract id → matched links (provider↔consumer)."""
-    out: dict[str, list[ContractLink]] = {}
+def _index_links(
+    links: list[ContractLink], providers: Iterable[tuple[_Owner, str]]
+) -> dict[_Owner, dict[str, list[ContractLink]]]:
+    """Map provider owner → normalized contract id → matched links.
+
+    A manual link names the provider's repo but no service, so it counts for
+    every service of that repo that serves the id.
+    """
+    services: dict[tuple[str, str], list[_Owner]] = {}
+    for owner, norm_id in providers:
+        services.setdefault((owner[0], norm_id), []).append(owner)
+    out: dict[_Owner, dict[str, list[ContractLink]]] = {}
     for lk in links:
-        out.setdefault(normalize_contract_id(lk.contract_id), []).append(lk)
+        norm_id = normalize_contract_id(lk.contract_id)
+        owners = (
+            services.get((lk.provider_repo, norm_id), [])
+            if lk.match_type == "manual"
+            else [(lk.provider_repo, lk.provider_service)]
+        )
+        for owner in owners:
+            out.setdefault(owner, {}).setdefault(norm_id, []).append(lk)
     return out
+
+
+def _repos_not_compared(previous: ContractStore, current: ContractStore) -> set[str]:
+    """Repos with previous contracts that the current run did not read the same way.
+
+    Missing rows prove a removal only when the repo was read: one that lost its
+    index has none, and one whose ``wiki.db`` could not be opened has fewer. A
+    store without provenance cannot say, so its rows are compared.
+    """
+    if not current.repo_provenance:
+        return set()
+    out: set[str] = set()
+    for repo in {c.repo for c in previous.contracts}:
+        before, now = previous.repo_provenance.get(repo), current.repo_provenance.get(repo)
+        # A stamp without the key predates it; the index was normally open.
+        if now is None or (
+            before is not None and before.get(INDEXED_KEY, "1") != now.get(INDEXED_KEY, "1")
+        ):
+            out.add(repo)
+    return out
+
+
+def _still_provided(
+    prev_providers: dict[tuple[_Owner, str], Contract], current: list[Contract]
+) -> dict[tuple[_Owner, str], Contract]:
+    """The current contract of each previous provider that still has one.
+
+    Paired by repo, service and id. A provider is still the same one when its
+    file now falls in another service (a manifest was added or removed), or when
+    its service is gone and a new one in the repo serves the id (a renamed folder).
+    """
+    curr_providers = _index_providers(current)
+    new_by_file: dict[tuple[str, str, str], Contract] = {}
+    new_in_repo: dict[tuple[str, str], Contract] = {}
+    for c in current:
+        norm_id = normalize_contract_id(c.contract_id)
+        if c.role == "provider" and ((c.repo, c.service), norm_id) not in prev_providers:
+            new_by_file[(c.repo, c.file_path, norm_id)] = c
+            new_in_repo[(c.repo, norm_id)] = c
+    services_left = {(c.repo, c.service) for c in current}
+
+    out: dict[tuple[_Owner, str], Contract] = {}
+    for key, prev_c in prev_providers.items():
+        owner, norm_id = key
+        found = curr_providers.get(key) or new_by_file.get((prev_c.repo, prev_c.file_path, norm_id))
+        if found is None and owner not in services_left:
+            found = new_in_repo.get((prev_c.repo, norm_id))
+        if found is not None:
+            out[key] = found
+    return out
+
+
+def _pair_providers(
+    previous: ContractStore, current: ContractStore
+) -> list[tuple[str, Contract | None, Contract | None]]:
+    """``(normalized id, previous, current)`` for each provider of a compared repo."""
+    skipped = _repos_not_compared(previous, current)
+    compared = [c for c in current.contracts if c.repo not in skipped]
+    prev_providers = _index_providers(previous.contracts)
+    still = _still_provided(prev_providers, compared)
+    paired = {id(c) for c in still.values()}
+    added = [(key, c) for key, c in _index_providers(compared).items() if id(c) not in paired]
+    # An unread repo may still declare a shared resource it declared before.
+    declared = {normalize_contract_id(c.contract_id) for c in compared if c.role == "provider"} | {
+        norm_id for owner, norm_id in prev_providers if owner[0] in skipped
+    }
+
+    def gone_but_shared(key: tuple[_Owner, str], prev_c: Contract) -> bool:
+        shared = prev_c.contract_type in _SHARED_RESOURCE_TYPES
+        return shared and key not in still and key[1] in declared
+
+    return [
+        (key[1], prev_c, still.get(key))
+        for key, prev_c in prev_providers.items()
+        if prev_c.repo not in skipped and not gone_but_shared(key, prev_c)
+    ] + [(key[1], None, curr_c) for key, curr_c in added]
 
 
 def _resolve_impacted(
@@ -825,28 +933,27 @@ def _resolve_impacted(
     which still record who used to call it. De-duplicated by consumer node+file.
     """
     links = current_links.get(norm_id) or previous_links.get(norm_id) or []
-    seen: set[tuple[str, str]] = set()
-    consumers: list[ImpactedConsumer] = []
+    seen: dict[tuple[str, str], ImpactedConsumer] = {}
     for lk in links:
         node_id = _node_id(lk.consumer_repo, lk.consumer_service)
         key = (node_id, lk.consumer_file)
-        if key in seen:
+        same_name = lk.strategy == LinkStrategy.SHARED_TABLE
+        # The first link speaks for the file, unless it only names a table
+        # alike and a later one shows use.
+        if key in seen and (same_name or not seen[key].same_name):
             continue
-        seen.add(key)
-        consumers.append(
-            ImpactedConsumer(
-                repo=lk.consumer_repo,
-                service=lk.consumer_service,
-                node_id=node_id,
-                file=lk.consumer_file,
-                symbol=lk.consumer_symbol,
-                symbol_id=lk.consumer_symbol_id,
-                match_type=lk.match_type,
-                confidence=lk.confidence,
-            )
+        seen[key] = ImpactedConsumer(
+            repo=lk.consumer_repo,
+            service=lk.consumer_service,
+            node_id=node_id,
+            file=lk.consumer_file,
+            symbol=lk.consumer_symbol,
+            symbol_id=lk.consumer_symbol_id,
+            match_type=lk.match_type,
+            confidence=lk.confidence,
+            same_name=same_name,
         )
-    consumers.sort(key=lambda c: (-c.confidence, c.node_id, c.file))
-    return consumers
+    return sorted(seen.values(), key=lambda c: (-c.confidence, c.node_id, c.file))
 
 
 def consumers_outside_service(change: BreakingChange) -> list[ImpactedConsumer]:
@@ -868,28 +975,24 @@ def detect_breaking_changes(
     previous: ContractStore,
     current: ContractStore,
     *,
-    version: int = 1,
+    version: int = BREAKING_CHANGES_VERSION,
     generated_at: str | None = None,
 ) -> BreakingChangeReport:
     """Diff *previous* vs *current* provider contracts into a report (pure).
 
-    Walks every provider contract id seen in either store, dispatches the
-    contract-level and (when both sides carry a schema) field-level rules, and
-    attaches each change's direct cross-repo consumers from the matched links.
+    Walks every provider (repo, service, contract id) seen in either store,
+    leaving out repos the current run did not read, dispatches the contract-level
+    and (when both sides carry a schema) field-level rules, and attaches each
+    change's direct cross-repo consumers from the matched links.
 
     Producing a report *is* running detection, so ``generated_at`` defaults to
     now. An unstamped report is one that was never built.
     """
-    prev_providers = _index_providers(previous.contracts)
-    curr_providers = _index_providers(current.contracts)
-    current_links = _index_links(current.contract_links)
-    previous_links = _index_links(previous.contract_links)
+    current_links = _index_links(current.contract_links, _index_providers(current.contracts))
+    previous_links = _index_links(previous.contract_links, _index_providers(previous.contracts))
 
     changes: list[BreakingChange] = []
-    for norm_id in sorted(set(prev_providers) | set(curr_providers)):
-        prev_c = prev_providers.get(norm_id)
-        curr_c = curr_providers.get(norm_id)
-
+    for norm_id, prev_c, curr_c in _pair_providers(previous, current):
         raws: list[_RawChange] = []
         for rule in _CONTRACT_RULES:
             raws.extend(rule(prev_c, curr_c))
@@ -902,8 +1005,13 @@ def detect_breaking_changes(
             continue
 
         rep = prev_c or curr_c
-        assert rep is not None  # guaranteed: norm_id came from one of the maps
-        impacted = _resolve_impacted(norm_id, current_links, previous_links)
+        assert rep is not None  # guaranteed: every pair has a side
+        now = curr_c or rep
+        impacted = _resolve_impacted(
+            norm_id,
+            current_links.get((now.repo, now.service), {}),
+            previous_links.get((rep.repo, rep.service), {}),
+        )
         for raw in raws:
             changes.append(
                 BreakingChange(
@@ -927,8 +1035,16 @@ def detect_breaking_changes(
                 )
             )
 
-    # Stable order: breaking before warning, then by contract id + kind.
-    changes.sort(key=lambda c: (c.severity != SEVERITY_BREAKING, c.contract_id, c.kind))
+    # Stable order: breaking before warning, then by contract id, kind and provider.
+    changes.sort(
+        key=lambda c: (
+            c.severity != SEVERITY_BREAKING,
+            c.contract_id,
+            c.kind,
+            c.provider_repo,
+            c.provider_service or "",
+        )
+    )
     return BreakingChangeReport(
         version=version,
         generated_at=generated_at or datetime.now(UTC).isoformat(),
@@ -982,6 +1098,13 @@ def run_breaking_change_detection(
     disk *before* this update overwrote it (``previous``) and the freshly
     extracted store (``current``).
     """
+    skipped = _repos_not_compared(previous, current)
+    if skipped:
+        _log.warning(
+            "Breaking changes not compared for %s: the repo's index is missing or "
+            "could not be read this run",
+            ", ".join(sorted(skipped)),
+        )
     report = detect_breaking_changes(previous, current, generated_at=generated_at)
     out_path = save_breaking_change_report(report, workspace_root)
     _log.info(

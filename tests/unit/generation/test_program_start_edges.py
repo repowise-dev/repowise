@@ -13,7 +13,7 @@ from repowise.core.persistence.crud.repository import keep_analysis_ran
 
 
 def test_a_go_main_indented_is_still_a_main():
-    text = "package main\n\n  func main() {}\n"
+    text = "package main\n\n  func main() { run() }\n"
     assert declared_program_start("go", "main.go", text, whole=True, named=True)
 
 
@@ -29,6 +29,17 @@ def test_a_python_module_defining_its_runners_target_keeps_its_name():
     assert declared_program_start("python", "app.py", asgi, whole=True, named=True) is None
     schema = "class Server:\n    url: str\n"
     assert declared_program_start("python", "server.py", schema, whole=True, named=True) is False
+
+
+def test_type_variables_do_not_make_a_librarys_app_module_a_start():
+    library = (
+        "import typing as t\nfrom typing import ParamSpec\n\n"
+        "T = t.TypeVar('T', bound=t.Callable[..., t.Any])\nP = ParamSpec('P')\n\n\n"
+        "class Flask:\n    def run(self):\n        pass\n"
+    )
+    assert declared_program_start("python", "app.py", library, whole=True, named=True) is False
+    served = "from fastapi import FastAPI\n\napp = FastAPI()\n"
+    assert declared_program_start("python", "app.py", served, whole=True, named=True) is None
 
 
 def test_rust_targets_off_the_bin_layout_keep_their_names():

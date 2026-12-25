@@ -20,6 +20,7 @@ from repowise.core.analysis.change_risk import (
     score_live_change,
 )
 from repowise.core.analysis.history import DeltaStamp, delta_currency
+from repowise.core.analysis.knowledge_map import SILO_OWNER_PCT
 from repowise.core.analysis.owners import people_resolver
 from repowise.core.attribution import (
     AGENT,
@@ -767,7 +768,7 @@ async def get_ownership(
                 primary_owner=m.primary_owner_name,
                 owner_pct=m.primary_owner_commit_pct,
                 file_count=1,
-                is_silo=(m.primary_owner_commit_pct or 0) > 0.8,
+                is_silo=(m.primary_owner_commit_pct or 0) > SILO_OWNER_PCT,
             )
             for m in all_meta
         ]
@@ -798,7 +799,7 @@ async def get_ownership(
                     primary_owner=top_owner,
                     owner_pct=owner_pct,
                     file_count=len(files),
-                    is_silo=owner_pct > 0.8,
+                    is_silo=owner_pct > SILO_OWNER_PCT,
                 )
             )
 

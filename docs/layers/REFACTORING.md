@@ -1,16 +1,17 @@
 # Refactoring intelligence
 
-Use this page to turn a health finding into a concrete fix. A health score
-tells you a file is in trouble. Refactoring intelligence names the fix: split
-this class into these groups, move this method to the class its calls land in,
-cut this one import edge to break a cycle, lift these lines into a helper with
-this signature. Each plan is structured data computed from the same graph,
-class model and git history the health score uses.
+A health score tells you a file is in trouble. Refactoring intelligence names
+the fix: split this class into these groups, move this method to that class, cut
+this import to break a cycle, lift these lines into a helper with this
+signature. Each plan is specific enough to hand to an agent.
 
-Plans are built during the health pass of `repowise init` and `repowise update`.
-They need no LLM key, no network and no re-parse. Turning a plan into actual code
-is a separate, on-request step that does use an LLM
-([Code generation](#code-generation)).
+```bash
+repowise health --refactoring-targets
+```
+
+Plans are built during `repowise init` and `repowise update`, with no LLM key
+and no network. Turning a plan into code is a separate step that you ask for,
+and it does use an LLM ([Code generation](#code-generation)).
 
 <div align="center">
 <img src="../../.github/assets/health-loop.svg" alt="repowise code-health loop: markers fan into three signals, the graph and git history locate risk, and refactoring intelligence emits concrete plans an agent executes" width="100%" />
@@ -51,8 +52,10 @@ functions, it quotes the nearest test functions as runnable selectors
 live in. In a plan with several steps, each step whose tests differ carries
 its own `verify` command.
 
-When no test reaches the change, or none reaches the changed function, the
-plan has no command and asks for a characterization test first. JavaScript,
+When no test is found for the change, the plan has no command. It asks you to
+check whether a test runs the changed function, and to add a characterization
+test first if none does. When tests reach only its file, it names them as the
+place to start. JavaScript,
 TypeScript, Go, Rust, Java, Kotlin, Ruby and C# tests get a command for the
 package or project that owns them. Per-language rules:
 [architecture/refactoring.md](../architecture/refactoring.md#test-commands).
@@ -100,16 +103,26 @@ key, MCP returns `error: "no_provider"`.
 
 | Type | What the plan names |
 |------|---------------------|
-| **Extract Class** | The cohesive groups (methods and fields) an incohesive or god class splits into. |
+| **Extract Class** | The groups of methods and fields that leave an incohesive or god class for classes of their own, what stays, and how the new classes are wired in. |
 | **Extract Method** | A line span to lift out of a long or complex function, with the helper's parameters and return value. |
 | **Extract Helper** | Every occurrence of a duplicated block and where the shared helper belongs. When one copy is already a whole function, the other sites get the call that replaces them. |
-| **Move Method** | A method that uses another class more than its own, and the class it belongs in. |
+| **Move Method** | A method that works on a parameter's class more than its own, the class it belongs in, and which parameter becomes the instance. |
 | **Break Cycle** | The smallest set of import edges to invert to break a runtime dependency cycle. Advisory: see below. |
 | **Split File** | The files an oversized module splits into, which symbols go where, and the import edits in each dependent. |
 | **Performance Fix** | One shared change for a performance problem, with the affected call sites and caller-to-sink paths. |
 
+Not every type applies to every language. Extract Class needs classes, so Go,
+C and COBOL get none, and C and COBOL have no methods for Move Method to move. Split File moves a file's top-level
+symbols into new files, so it seldom applies where a file holds one type (most
+Java, C# and Apex files), which routes to Extract Class instead, and never to a
+COBOL program, whose paragraphs share one WORKING-STORAGE and run through
+`PERFORM ... THRU`. A COBOL program gets Extract Paragraph (an Extract Method
+plan) and Extract Helper.
+
 Each detector reports nothing when a signal it needs is missing, so a gap means
-"no suggestion", never a guessed one. The same commit gives the same plans and
+"no suggestion", never a guessed one. The per-file detectors skip a file whose
+code origin is vendored or generated: a copied library changes upstream, and
+generated code changes in its generator's input. The same commit gives the same plans and
 the same ids.
 
 ### Plans and opportunities
@@ -147,28 +160,16 @@ A plan the index stops detecting is resolved, and its detail then carries a
 it. Outcomes are `applied`, `file_deleted`, `superseded`, `target_changed` and
 `unknown`.
 
-Plans on Java, C#, C and C++ files are served as a preview. They are listed
-and counted like any other, and each carries the measurement behind it
-(`preview` on a REST row, `_meta.preview` on `get_health`, a dim line in the
-CLI list). A gated language is left out unless the caller passes
-`include_unverified`, and counted in `gated`. Plans on test files are held
-back on every plan surface and counted in `gated` under `test`.
+Plans on Java, C#, C and C++ files are marked as a preview. Plans on test files
+are held back and counted. Names are never invented: when nothing in the code
+suggests one, a new helper is called `extracted_helper` and the plan asks you to
+rename it ([what is held back](../architecture/refactoring.md#what-is-held-back)).
 
-Break Cycle is advisory. Its plan names edges to cut, not which symbols cross
-them, so an opportunity carries it as `evidence`, never as a step, and it never
-reaches Fix first. Cycles are found over runtime imports only. Type-only and
-deferred imports do not close a cycle
-([rules](../architecture/refactoring.md#break-cycle-imports)). How the rollup
-counts plans: [architecture/refactoring.md](../architecture/refactoring.md#counting).
-
-Names are never invented. A suggested helper or file name is `null` when
-nothing in the code anchors one, and a Split File or Extract Class plan with an
-unnamed group is held as `needs_design`. An Extract Method helper gets the
-placeholder name `extracted_helper` (`extractedHelper` or `ExtractedHelper` in
-camelCase or PascalCase languages), and the plan asks you to rename it when you
-apply it. A plan led by Move Method or Extract Class stays in the full list but
-is kept out of Fix first and the default scope until that kind passes a
-per-language review. Code only moves within a language family.
+Break Cycle is advisory. It names import edges to cut, not which symbols cross
+them, so it is shown as evidence and never reaches Fix first. Type-only and
+deferred imports do not count as a cycle
+([rules](../architecture/refactoring.md#break-cycle-imports)). How plans are
+counted: [architecture/refactoring.md](../architecture/refactoring.md#counting).
 
 An empty list means no detector found work that clears its gates. It does not
 mean the code needs no attention. Check the findings in
@@ -213,26 +214,23 @@ Most plans answer a health finding, so per-path marker rules in
 
 - Plans are suggestions for review. Nothing is applied automatically, and
   generated code comes back as a diff.
-- Extract Method offers a span only when it can show the extraction keeps
-  behavior, so it under-reports by design. A span must remove at least two
-  decision points, hold at least 8 code lines and cover at most 60% of the
-  function's lines. When it declines a function, the finding records why in
-  `details.extract_method_refused` (or `details.extract_method_stage_refused`
-  for a language-specific refusal). Full gates:
-  [architecture/refactoring.md](../architecture/refactoring.md#extract-method-gates).
-- An Extract Method plan writes out the new helper's header and the line that
-  replaces the span, in the file's language. `<type>` marks a type for you to
-  fill in. An awaiting span carries `needs_async: true`.
-- A step Repowise cannot express mechanically is a judgment call with a reason
-  code: `async_helper_unexpressible`, `receiver_unbound` or
-  `receiver_copy_written`.
-- A Python, TypeScript or JavaScript function too complex for one helper can
-  get a staged plan, applied one stage at a time in batches of at most five
-  with tests between batches. A plan that would still leave code above the
-  break-up bar says so and ranks after work that finishes the job.
-- Split File suggests a split only when the groups are clearly separable.
-  Python and TypeScript splits usually need a re-export shim, flagged as
-  `shim_required`.
+- **Extract Method** offers lines only when it can show the extraction keeps
+  behavior, so it suggests less than you might. When it declines a function, the
+  finding says why. A very complex Python, TypeScript or JavaScript function can
+  get a staged plan, applied in small batches with tests between them. `<type>`
+  in a plan marks a type for you to fill in
+  ([rules](../architecture/refactoring.md#extract-method-gates)).
+- **Extract Paragraph** is the COBOL form. It moves lines into a new paragraph
+  that the old one calls with `PERFORM`, placed where control never falls into it.
+- **Extract Class** leaves alone a class that extends another, a class that is
+  itself extended or nested, and a class under 200 lines
+  ([rules](../architecture/refactoring.md#extract-class-rules)).
+- **Move Method** needs a typed parameter of the target class, which becomes the
+  instance after the move. A method that uses its own class never moves
+  ([rules](../architecture/refactoring.md#move-method-rules)).
+- **Split File** suggests a split only when the groups are clearly separable.
+  Python and TypeScript splits usually need the old file to re-export the moved
+  names, and the plan says so.
 - Plan quality follows graph quality. Where calls are not resolved for a
   language, Move Method and Split File have less to work with.
 - Generated code depends on the model you configure. The self-checks catch some

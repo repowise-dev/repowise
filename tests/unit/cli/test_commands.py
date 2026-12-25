@@ -442,7 +442,7 @@ def test_config_embed_failure_is_counted_not_raised():
 
     pages = [_config_page("a"), _config_page("b")]
 
-    assert _embed_config_pages(_FailingStore(), pages) == 2
+    assert _embed_config_pages(_FailingStore(), pages) == (2, "ConnectionError")
 
 
 def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monkeypatch):
@@ -468,6 +468,7 @@ def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monke
 
     # Not summed with the render step's count: both cover the same pages.
     assert pages.render_stats["embed_failed_pages"] == 2
+    assert pages.render_stats["embed_error_type"] == "ConnectionError"
     # Not degraded, which a config rebuild would turn into an abort.
     assert run.degraded == []
 
@@ -499,7 +500,7 @@ def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypa
         config=SimpleNamespace(generation_changed=True),
         **{
             name: None
-            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "cfg", "degraded", "dead_code_report"]
+            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "git_decay_map", "cfg", "degraded", "dead_code_report"]
         },
         affected=SimpleNamespace(regenerate=[]),
     )
@@ -574,7 +575,7 @@ class TestBuildRepoGraph:
 
         monkeypatch.setattr(
             "repowise.core.ingestion.tech_stack.detect_tech_stack",
-            lambda _p: [],
+            lambda _p, _units=None: [],
         )
 
         calls: list = []

@@ -301,7 +301,7 @@ async def finalize_performance_opportunities(
         ).all()
     )
     if execution_roles is not None:
-        rows = await _restamp_roles(session, rows, execution_roles)
+        rows = await _restamp_roles(session, repository_id, rows, execution_roles)
     measured = await measured_functions(session, repository_id)
     opportunities = build_performance_opportunities(
         rows,
@@ -321,7 +321,7 @@ async def finalize_performance_opportunities(
     verdicts = await _reconcile_opportunities(
         session, repository_id, opportunities, plan_states, analyzed_commit, plans
     )
-    await _restamp_findings(session, rows, verdicts)
+    await _restamp_findings(session, repository_id, rows, verdicts)
     await _write_summary(
         session,
         repository_id,
@@ -335,7 +335,7 @@ async def finalize_performance_opportunities(
 
 
 async def _restamp_roles(
-    session: AsyncSession, rows: list[Any], roles: ExecutionRoles
+    session: AsyncSession, repository_id: str, rows: list[Any], roles: ExecutionRoles
 ) -> list[Any]:
     """Each stored finding with its loop owner's current role; changed rows are written.
 
@@ -359,7 +359,9 @@ async def _restamp_roles(
         changed.append({"id": row.id, "details_json": details_json})
         out.append(SimpleNamespace(**{**row._mapping, "details_json": details_json}))
     if changed:
-        await session.execute(update(HealthFinding), changed)
+        await session.execute(
+            update(HealthFinding), changed, execution_options={"repository_id": repository_id}
+        )
     return out
 
 
@@ -534,7 +536,10 @@ async def _unknown_context_origins(
 
 
 async def _restamp_findings(
-    session: AsyncSession, rows: list[Any], verdicts: dict[str, dict[str, Any]]
+    session: AsyncSession,
+    repository_id: str,
+    rows: list[Any],
+    verdicts: dict[str, dict[str, Any]],
 ) -> None:
     """Point every stored observation at its cause, give it a public id, and
     write its cause's queue judgement on it.
@@ -564,7 +569,9 @@ async def _restamp_findings(
         if values:
             changed.append({"id": row.id, **values})
     if changed:
-        await session.execute(update(HealthFinding), changed)
+        await session.execute(
+            update(HealthFinding), changed, execution_options={"repository_id": repository_id}
+        )
 
 
 async def _replace_plans(
@@ -1746,6 +1753,8 @@ class _FunctionContext(NamedTuple):
     benchmark: dict[str, str]
     # Per constructor, the callers reaching it only by constructing its class.
     constructs: dict[str, set[str]]
+    # The callers whose every link to the function is a guess.
+    guessed: dict[str, set[str]]
 
 
 class _Costed(NamedTuple):
@@ -1780,7 +1789,7 @@ async def _function_context(
     """
     from ....evidence.function_tests import benchmark_command, is_benchmark, row_tests
     from ....evidence.ingest import load_origins
-    from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
+    from ....ingestion.models import CALLER_EDGE_TYPES
     from ....ingestion.symbol_identity import file_of_symbol
     from ..git import function_owner_history
     from ..graph import get_node_degree_counts_bulk
@@ -1788,23 +1797,28 @@ async def _function_context(
     from .health import health_exclude_spec
 
     if not symbol_ids:
-        return _FunctionContext({}, {}, {}, {}, {}, {})
+        return _FunctionContext({}, {}, {}, {}, {}, {}, {})
     # Which functions the graph knows: an unknown one has no caller count at all.
     exclude_spec = await health_exclude_spec(session, repository_id)
     degrees = await get_node_degree_counts_bulk(
         session,
         repository_id,
         symbol_ids,
-        edge_types=sorted(SYMBOL_USE_EDGE_TYPES),
+        edge_types=sorted(CALLER_EDGE_TYPES),
         exclude_spec=exclude_spec,
     )
     constructs: dict[str, set[str]] = {}
-    sources = await _callers_of(session, repository_id, symbol_ids, constructs)
+    guessed: dict[str, set[str]] = {}
+    sources = await _callers_of(session, repository_id, symbol_ids, constructs, guessed)
     origins = await load_origins(
         session, repository_id, {file_of_symbol(s) for found in sources.values() for s in found}
     )
     production = {
-        sid: [s for s in found if origins.get(file_of_symbol(s)) == "production"]
+        # A guess after every known caller.
+        sid: sorted(
+            (s for s in found if origins.get(file_of_symbol(s)) == "production"),
+            key=guessed[sid].__contains__,
+        )
         for sid, found in sources.items()
     }
     # A benchmark reaches a function by its direct calls, as before constructions were listed.
@@ -1841,6 +1855,7 @@ async def _function_context(
         },
         benchmark=benchmark,
         constructs=constructs,
+        guessed=guessed,
     )
 
 
@@ -1886,8 +1901,8 @@ async def measured_in_change(
     A function is edited when a changed line falls inside it and in no
     narrower callable. Lines are the change's new side, read against the
     indexed spans: a change far ahead of the index can miss a function that
-    moved (the upgrade is mapping lines through the diff since the indexed
-    commit, as ``direct_test_selectors`` notes too). Functions outside
+    moved (the upgrade is moving the lines to the indexed commit's numbers
+    with ``indexed_lines``). Functions outside
     production code (``code_origin``) are never measured. Empty when the
     index holds no evidence, after two one-row reads.
     """
@@ -2056,37 +2071,27 @@ async def _callers_of(
     repository_id: str,
     symbol_ids: list[str],
     constructs: dict[str, set[str]] | None = None,
+    guessed: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
     """Every caller of each of *symbol_ids*, once each, most confident first.
 
-    One statement per chunk of ids for all of them, reading two columns, so
-    the cost is the callers the shown functions have, not one query each.
+    One statement per chunk of ids for all of them, so the cost is the callers
+    the shown functions have, not one query each.
     Given *constructs*, a Python ``__init__`` is also called by whatever
     constructs its class (``crud.construction_edges``), listed after its
     direct callers, and those reaching it only that way go into *constructs*.
+    Given *guessed*, it gets the callers whose every link to the function is a guess.
     """
-    from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
-    from ...models import GraphEdge
-    from ..graph import construction_edges
+    from ....ingestion.models import CALLER_EDGE_TYPES
+    from ....ingestion.resolution_basis import is_guess
+    from ..graph import construction_edges, get_links_into
 
     out: dict[str, list[str]] = {}
-    for batch in chunked(sorted(symbol_ids)):
-        result = await session.execute(
-            select(GraphEdge.target_node_id, GraphEdge.source_node_id)
-            .where(
-                GraphEdge.repository_id == repository_id,
-                GraphEdge.target_node_id.in_(batch),
-                GraphEdge.edge_type.in_(sorted(SYMBOL_USE_EDGE_TYPES)),
-            )
-            .order_by(
-                GraphEdge.target_node_id,
-                GraphEdge.confidence.desc(),
-                GraphEdge.source_node_id,
-                GraphEdge.edge_type,
-            )
-        )
-        for target, source in result:
-            out.setdefault(target, []).append(source)
+    known: dict[str, set[str]] = {}
+    for link in await get_links_into(session, repository_id, symbol_ids, CALLER_EDGE_TYPES):
+        out.setdefault(link.target, []).append(link.source)
+        if not is_guess(link.origin, link.source):
+            known.setdefault(link.target, set()).add(link.source)
     built = (
         await construction_edges(session, repository_id, symbol_ids)
         if constructs is not None
@@ -2095,9 +2100,16 @@ async def _callers_of(
     for target, edges in built.items():
         direct = set(out.get(target, ()))
         added = [e.source_node_id for e in edges if e.source_node_id not in direct]
+        known.setdefault(target, set()).update(
+            e.source_node_id
+            for e in edges
+            if not is_guess(e.resolution_origin, e.source_node_id)
+        )
         out.setdefault(target, []).extend(added)
         if added:
             constructs[target] = set(added)
+    if guessed is not None:
+        guessed.update({t: set(found) - known.get(t, set()) for t, found in out.items()})
     # One caller per function, whichever edge types link them.
     return {target: list(dict.fromkeys(found)) for target, found in out.items()}
 
@@ -2331,6 +2343,7 @@ def _measured_row(
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
         constructors=context.constructs.get(symbol_id, ()),
+        guessed=context.guessed.get(symbol_id, ()),
         drivers_json=drivers_json,
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
@@ -3125,6 +3138,7 @@ def _window_row(
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
         constructors=context.constructs.get(symbol_id, ()),
+        guessed=context.guessed.get(symbol_id, ()),
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
         static_causes=covered.get(symbol_id, ()),

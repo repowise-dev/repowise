@@ -19,9 +19,11 @@ import re
 from repowise.core.analysis.attention import AREA_ORDER, ATTENTION_ITEM_TYPES
 from repowise.core.analysis.execution_flows import FLOW_TERMINATION_VALUES
 from repowise.core.ingestion.models import HERITAGE_KIND_VALUES, RESOLUTION_ORIGIN_VALUES
-from repowise.core.workspace.diagnostics import UNMATCHED_REASON_VALUES
+from repowise.core.workspace.diagnostics import ROUTE_CALLER_USAGE_VALUES, UNMATCHED_REASON_VALUES
 from repowise.core.workspace.origins import ContractOrigin, LinkStrategy
+from repowise.core.workspace.part_kinds import PART_KINDS
 from repowise.core.workspace.system_graph import _MATCH_TYPE_RANK, EDGE_KINDS
+from repowise.server.routers.workspace import _missing_route_uses_said
 
 _PACKAGES = pathlib.Path(__file__).resolve().parents[3] / "packages"
 _TYPES_SRC = _PACKAGES / "types/src"
@@ -47,6 +49,22 @@ def test_unmatched_reason_union_matches_python() -> None:
     assert _union_members("UnmatchedReason", "workspace.ts") == set(UNMATCHED_REASON_VALUES)
 
 
+def test_route_caller_usage_union_matches_python() -> None:
+    assert _union_members("RouteCallerUsage", "workspace.ts") == set(ROUTE_CALLER_USAGE_VALUES)
+
+
+def test_do_next_and_the_contract_page_judge_a_call_with_no_route_alike() -> None:
+    """The step counts calls and the page names one, so each has its own sentence."""
+    source = (_PACKAGES / "ui/src/workspace/contract-facts.ts").read_text(encoding="utf-8")
+    prose = source.partition("export function missingRouteProse")[2].partition("\n}\n")[0]
+    shown = dict(re.findall(r'case "(\w+)":\s+return `(.*)`;', prose))
+    verdicts = {"unused": "it is probably a leftover.", "used": "it may fail for users."}
+    for usage in ROUTE_CALLER_USAGE_VALUES:
+        said = " ".join(_missing_route_uses_said([{"missing_route": {"usage": usage}}]))
+        for case, verdict in verdicts.items():
+            assert (verdict in said) == (verdict in shown.get(usage, "")) == (usage == case)
+
+
 def _assert_mirror(declared: set[str], owned: set[str], what: str, edit: str) -> None:
     """Equal sets, or a message naming each stray value and the file to edit."""
     missing, extra = sorted(owned - declared), sorted(declared - owned)
@@ -55,12 +73,13 @@ def _assert_mirror(declared: set[str], owned: set[str], what: str, edit: str) ->
 
 
 def test_workspace_link_vocabularies_match_python() -> None:
-    """Strategy, origin, edge kind and match type: core owns each closed set."""
+    """Strategy, origin, edge kind, match type and part kind: core owns each closed set."""
     pairs = (
         ("LinkStrategy", {s.value for s in LinkStrategy}),
         ("ContractOrigin", {o.value for o in ContractOrigin}),
         ("SystemEdgeKind", set(EDGE_KINDS)),
         ("SystemEdgeMatchType", set(_MATCH_TYPE_RANK)),
+        ("PartKind", set(PART_KINDS)),
     )
     for alias, owned in pairs:
         _assert_mirror(
@@ -145,6 +164,7 @@ def test_fix_first_vocabularies_match_python() -> None:
         FIX_IMPROVES,
         FIX_KINDS,
         FIX_LEVELS,
+        FIX_PARTS,
         FIX_SCOPES,
         FIX_TIERS,
     )
@@ -158,6 +178,7 @@ def test_fix_first_vocabularies_match_python() -> None:
         "FixFactBasis": FIX_FACT_BASES,
         "FixExclusion": FIX_EXCLUSIONS,
         "FixScope": FIX_SCOPES,
+        "FixPart": FIX_PARTS,
     }
     for alias, values in pairs.items():
         assert _union_members(alias, "fix-first.ts") == set(values), alias

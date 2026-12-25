@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { NextAction, WorkspaceActionsResponse } from "@repowise-dev/types/actions";
 
-import { WorkspaceNextActions } from "../../src/workspace/workspace-next-actions.js";
+import {
+  WorkspaceNextActions,
+  actionsCoverage,
+  leadSteps,
+} from "../../src/workspace/workspace-next-actions.js";
 
 function action(id: string, title: string, tier: NextAction["tier"] = "plan"): NextAction {
   return {
@@ -77,102 +81,164 @@ const data: WorkspaceActionsResponse = {
   ],
 };
 
+const props = {
+  hrefFor: () => null,
+  repoHref: (id: string, h: string) => `/repos/${id}/overview?horizon=${h}`,
+  contractsHref: "/workspace/contracts",
+};
+
 describe("WorkspaceNextActions", () => {
-  it("leads with cross-repo work, then the repository with work to do now", () => {
-    render(
-      <WorkspaceNextActions
-        data={data}
-        hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
-        contractsHref="/workspace/contracts"
-      />,
+  it("opens on three steps: cross-repo work, then each repository's lead, most urgent first", () => {
+    const { container } = render(
+      <WorkspaceNextActions data={data} {...props} hrefFor={(id, a) => `/repos/${id}/files/${a.id}`} />,
     );
-    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual(["Across repositories", "frontend", "backend"]);
+    const steps = [...container.querySelectorAll("ul")[0]!.querySelectorAll("h3")].map((h) => h.textContent);
+    expect(steps).toEqual(["Resolve 2 breaking contract changes", "Clean up app.tsx", "Add tests around poll.py"]);
+    // Each links to its evidence, and names its repository, which links to its own list.
+    expect(screen.getByRole("link", { name: "Clean up app.tsx" })).toHaveAttribute("href", "/repos/f1/files/y");
+    expect(screen.getByRole("link", { name: "backend" })).toHaveAttribute("href", "/repos/b1/overview?horizon=week");
+  });
+
+  it("keeps a place for a repository's step, and gives cross-repository work all three when there is none", () => {
+    const cross_repo = ["one", "two", "three", "four"].map((kind) => ({ ...data.cross_repo[0]!, kind })) as typeof data.cross_repo;
+    const keys = (repos: typeof data.repos) => leadSteps({ repos, cross_repo }, "week").map((s) => s.key);
+    expect(keys(data.repos)).toEqual(["one", "two", "frontend:y"]);
+    expect(keys([data.repos[2]!])).toEqual(["one", "two", "three"]);
+  });
+
+  it("gives a step its first reason only", () => {
+    const long = { ...action("z", "Split it"), impact: "It has many paths; easier to read; changed in 14 commits." };
+    const repo = { ...data.repos[0]!, horizons: { week: horizon([long]), quarter: horizon([]) } };
+    render(<WorkspaceNextActions data={{ repos: [repo], cross_repo: [] }} {...props} />);
+    expect(screen.getByText("It has many paths.")).toBeInTheDocument();
+  });
+
+  it("keeps the rest behind one disclosure, linking each repository's list on the same time frame", () => {
+    render(<WorkspaceNextActions data={data} {...props} />);
+    const toggle = screen.getByRole("button", { name: "All next steps" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("link", { name: "All 3 in backend" })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("link", { name: "All 3 in backend" })).toHaveAttribute(
       "href",
-      "/repos/b1/overview",
+      "/repos/b1/overview?horizon=week",
     );
+    // A row in the list says which file; its repository is the heading.
+    expect(screen.getAllByText("src/a.py")).toHaveLength(2);
     expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();
-    expect(screen.getByText(/5 things worth doing this week/)).toBeInTheDocument();
   });
 
-  it("loads an opened action's prompt from its own repository", async () => {
-    const loadPrompt = vi.fn().mockResolvedValue("Prompt from core");
-    render(
-      <WorkspaceNextActions
-        data={data}
-        hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
-        contractsHref="/workspace/contracts"
-        loadPrompt={loadPrompt}
-      />,
-    );
-    fireEvent.click(screen.getByRole("listitem", { name: /Open Clean up/ }));
-    const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText("Prompt from core")).toBeInTheDocument();
-    expect(loadPrompt).toHaveBeenCalledWith("f1", expect.objectContaining({ id: "y" }), expect.any(String));
+  it("offers the full list when a repository's only step did not fit, and says when steps are from the 90 days", () => {
+    const repos = ["a", "b", "c", "d"].map((alias) => ({
+      ...data.repos[0]!,
+      alias,
+      repo_id: alias,
+      horizons: { week: horizon([]), quarter: horizon([action(alias, `Split ${alias}`)]) },
+    }));
+    const { rerender } = render(<WorkspaceNextActions data={{ repos, cross_repo: [] }} {...props} />);
+    expect(screen.getByRole("button", { name: "All next steps" })).toBeInTheDocument();
+    expect(screen.getByText("From the last 90 days of commits.")).toBeInTheDocument();
+    rerender(<WorkspaceNextActions data={{ repos: repos.slice(0, 3), cross_repo: [] }} {...props} />);
+    expect(screen.queryByRole("button", { name: "All next steps" })).toBeNull();
   });
 
-  it("gives each repository's rows the agent prompt, loaded from that repository", async () => {
+  it("changes the full list's time frame without moving the first steps", () => {
+    const { container } = render(<WorkspaceNextActions data={data} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
+    // The time frames name their length: rolling windows, not calendar periods.
+    fireEvent.click(screen.getByRole("radio", { name: /^90 days/ }));
+    expect(screen.queryByRole("link", { name: "All 3 in backend" })).toBeNull();
+    expect(container.querySelectorAll("ul")[0]!.querySelectorAll(":scope > li")).toHaveLength(3);
+  });
+
+  it("gives each opening row the agent prompt, loaded from that repository", async () => {
     const loadPrompt = vi.fn().mockResolvedValue("Row prompt");
-    render(
-      <WorkspaceNextActions
-        data={data}
-        hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
-        contractsHref="/workspace/contracts"
-        loadPrompt={loadPrompt}
-      />,
-    );
+    render(<WorkspaceNextActions data={data} {...props} loadPrompt={loadPrompt} />);
     fireEvent.click(screen.getByRole("button", { name: /Copy prompt: Clean up/ }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Row prompt")).toBeInTheDocument();
     expect(loadPrompt).toHaveBeenCalledWith("f1", expect.objectContaining({ id: "y" }), expect.any(String));
   });
-  it("is folded by default, with the count and the lead item on its heading", () => {
-    const { container } = render(
-      <WorkspaceNextActions
-        data={data}
-        hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
-        contractsHref="/workspace/contracts"
-      />,
+
+  it("gives the full list's rows the same prompt and every reason, and calls no contract change 90 days of commits", () => {
+    const long = { ...action("z", "Split it"), impact: "It has many paths; easier to read." };
+    const repo = { ...data.repos[0]!, horizons: { week: horizon([long], 2), quarter: horizon([]) } };
+    const { rerender } = render(
+      <WorkspaceNextActions data={{ repos: [repo], cross_repo: [] }} {...props} loadPrompt={vi.fn()} />,
     );
-    const details = container.querySelector("details");
-    expect(details).not.toBeNull();
-    expect(details).not.toHaveAttribute("open");
-    const summary = container.querySelector("summary")!;
-    expect(summary).toHaveTextContent("Do next");
-    // Cross-repo work leads the open list, so it leads the folded heading too.
-    expect(summary).toHaveTextContent(
-      "5 things this week · top: Resolve 2 breaking contract changes across repositories",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
+    expect(screen.getByText("It has many paths; easier to read.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Copy prompt: Split it/ })).toHaveLength(2);
+    rerender(<WorkspaceNextActions data={{ repos: [quiet("backend", "b1")], cross_repo: data.cross_repo }} {...props} />);
+    expect(screen.queryByText("From the last 90 days of commits.")).toBeNull();
   });
 
-  it("names the lead repository action when there is no cross-repo work", () => {
-    const { container } = render(
-      <WorkspaceNextActions
-        data={{ ...data, cross_repo: [] }}
-        hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
-        contractsHref="/workspace/contracts"
-      />,
-    );
-    expect(container.querySelector("summary")).toHaveTextContent(
-      "4 things this week · top: Clean up app.tsx in frontend",
-    );
+  const quiet = (alias: string, id: string) => ({
+    alias,
+    repo_id: id,
+    status: "available" as const,
+    reason: "",
+    horizons: { week: horizon([]), quarter: horizon([]) },
   });
 
-  it("says nothing stands out when no repository has work", () => {
-    const { container } = render(
+  it("says nothing stands out only when every repository was checked", () => {
+    render(
       <WorkspaceNextActions
-        data={{ repos: [data.repos[2]!], cross_repo: [] }}
+        data={{ repos: [quiet("backend", "b1"), quiet("frontend", "f1")], cross_repo: [] }}
+        {...props}
+      />,
+    );
+    expect(screen.getByText(/^Nothing stands out in the 90-day time frame across 2 repositories\./)).toBeInTheDocument();
+    expect(screen.getByText(/why nothing came up/)).toBeInTheDocument();
+  });
+
+  it("scopes a clean result to the repositories checked when one was not", () => {
+    render(
+      <WorkspaceNextActions
+        data={{ repos: [quiet("backend", "b1"), data.repos[2]!], cross_repo: [] }}
+        {...props}
+      />,
+    );
+    expect(
+      screen.getByText("Nothing stands out in the 90-day time frame in the 1 repository checked. 1 not checked."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/why nothing came up/)).toBeNull();
+    expect(screen.getByText(/Not included: docs \(not indexed yet\)/)).toBeInTheDocument();
+  });
+
+  it("makes no claim about the code when no repository could be checked", () => {
+    render(<WorkspaceNextActions data={{ repos: [data.repos[2]!], cross_repo: [] }} {...props} />);
+    expect(screen.getByText(/No repository could be checked/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing stands out/)).toBeNull();
+  });
+});
+
+describe("the link to a repository's full list", () => {
+  it("promises a count only when the repository's Overview can list it", () => {
+    const big = {
+      ...data.repos[0]!,
+      horizons: { week: horizon([action("x", "Add tests around `poll.py`")], 265), quarter: horizon([]) },
+    };
+    render(
+      <WorkspaceNextActions
+        data={{ repos: [big], cross_repo: [] }}
         hrefFor={() => null}
-        repoHref={(id) => `/repos/${id}/overview`}
+        repoHref={(id, h) => `/repos/${id}/overview?horizon=${h}`}
         contractsHref="/workspace/contracts"
       />,
     );
-    expect(container.querySelector("summary")).toHaveTextContent("Nothing stands out this quarter");
+    fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
+    expect(screen.queryByText(/All 265/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Do next in backend" })).toBeInTheDocument();
+  });
+});
+
+describe("actionsCoverage", () => {
+  it("counts the repositories checked and lists the ones that were not", () => {
+    const { checked, notChecked } = actionsCoverage(data);
+    expect(checked).toBe(2);
+    expect(notChecked.map((r) => r.alias)).toEqual(["docs"]);
   });
 });

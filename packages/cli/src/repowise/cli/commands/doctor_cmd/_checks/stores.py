@@ -101,25 +101,32 @@ async def _all_pages_for_reconciliation(session: object, repo_id: str) -> list:
     return list(result.all())
 
 
-async def _other_repository_ids(session: object, repo_id: str) -> set[str]:
-    """Page ids whose row belongs to another repository in the same store.
+async def _other_repository_decision_vector_ids(session, repo_id: str) -> set[str]:
+    """Vector ids of the other repositories' decisions in the same database.
 
-    Page ids carry no repository (``{page_type}:{target_path}``), so in one
-    store shared by several repositories (``REPOWISE_DB_URL``) a file at the
-    same path in two of them is one row, owned by whichever wrote it, and the
-    full-text index holds every repository's pages. Neither kind of entry is
-    an orphan of this repository, and ``--repair`` deleted both: the other
-    repository's live search entries (#6748). Shared, not orphaned, until
-    page ids are scoped to their repository.
+    A decision id names one decision wherever its vector is, so an entry for a
+    live one is not residue. A page id does not: this store's entry under it is
+    this repository's page, or an orphan.
     """
     from sqlalchemy import select
 
-    from repowise.core.persistence.models import Page
+    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+    from repowise.core.persistence.models import REKEYED_REASON, DecisionAlias, DecisionRecord
 
-    result = await session.execute(  # type: ignore[attr-defined]
-        select(Page.id).where(Page.repository_id != repo_id)
+    canonical = select(DecisionRecord.id).where(DecisionRecord.repository_id != repo_id)
+    retained = (
+        select(DecisionAlias.alias_id)
+        .join(DecisionRecord, DecisionRecord.id == DecisionAlias.decision_id)
+        .where(
+            DecisionAlias.repository_id != repo_id,
+            DecisionAlias.reason == REKEYED_REASON,
+            DecisionRecord.repository_id != repo_id,
+        )
     )
-    return set(result.scalars().all())
+    return {
+        f"{DECISION_VECTOR_PREFIX}{key}"
+        for key in await session.scalars(canonical.union(retained))
+    }
 
 
 class _SqlSide(NamedTuple):
@@ -130,7 +137,6 @@ class _SqlSide(NamedTuple):
     indexable_ids: set[str]
     vector_indexable_ids: set[str]
     stub_count: int
-    other_repository_ids: set[str]
 
 
 async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
@@ -153,7 +159,11 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
     # excluded from the MISSING check: a decision can legitimately have no
     # vector (empty match text, swallowed embed failure) and repair cannot
     # re-embed it, so flagging it would be permanent noise.
-    vector_sql_ids = sql_ids | await _decision_vector_ids(session, repo_id)
+    vector_sql_ids = (
+        sql_ids
+        | await _decision_vector_ids(session, repo_id)
+        | await _other_repository_decision_vector_ids(session, repo_id)
+    )
 
     # MISSING side only, both exclusions below:
     # - A page below the information floor is held out of both indexes on
@@ -187,7 +197,6 @@ async def _sql_side(session, repo_path: _DoctorPath, repo_id: str) -> _SqlSide:
         indexable_ids,
         indexable_ids - stub_ids,
         len(stub_ids),
-        await _other_repository_ids(session, repo_id),
     )
 
 
@@ -218,11 +227,11 @@ async def _vector_ids(store_dir: _DoctorPath) -> tuple[set[str], str | None]:
         await vs.close()
 
 
-async def _fts_ids(engine) -> set[str]:
+async def _fts_ids(engine, repo_id: str) -> set[str]:
     from repowise.core.persistence import FullTextSearch
 
     try:
-        return await FullTextSearch(engine).list_indexed_ids()
+        return await FullTextSearch(engine, repository_id=repo_id).list_indexed_ids()
     except Exception:
         return set()
 
@@ -251,7 +260,7 @@ async def _reconcile(
 
     store_dir = repowise_dir / VECTORS_DIRNAME
     vs_ids, vs_error = await _vector_ids(store_dir)
-    fts_ids = await _fts_ids(engine)
+    fts_ids = await _fts_ids(engine, repo.id)
     await engine.dispose()
     store_present = _store_present(store_dir)
     vectors_expected = store_present or _real_embedder_configured(repo_path)
@@ -263,15 +272,14 @@ async def _reconcile(
             # missing. Only no index and a mock embedder (fast mode, nothing
             # embedded yet) has nothing to compare.
             missing_from_vector=missing_from_vector,
-            orphaned_vector=vs_ids - sql.vector_sql_ids - sql.other_repository_ids,
+            orphaned_vector=vs_ids - sql.vector_sql_ids,
             missing_from_fts=sql.indexable_ids - fts_ids if fts_ids else set(),
-            orphaned_fts=fts_ids - sql.sql_ids - sql.other_repository_ids,
+            orphaned_fts=fts_ids - sql.sql_ids,
             vector_store_empty=(
                 (store_present or bool(missing_from_vector))
                 and vs_error is None
                 and not vs_ids
             ),
-            shared_vector=vs_ids & sql.other_repository_ids,
             decision_rekey_pending=has_pending_decision_rekey(store_dir),
         ),
         sql.stub_count,
@@ -311,13 +319,6 @@ def _consistency_rows(ctx: CheckContext) -> list[DoctorCheck]:
         # Name the command: `--resume` exists only on `init`.
         if stub_count:
             vec_detail += f" · {stub_count} stub(s) awaiting `repowise init --resume`"
-        # This repository's vectors under a page id another repository's row
-        # holds: left in place, since deleting them lost live entries.
-        if drift.shared_vector:
-            vec_detail += (
-                f" · {len(drift.shared_vector)} page id(s) shared with another "
-                "repository in this store, left in place"
-            )
         # --repair declines to re-embed a whole empty store; reindex does that.
         vec_fix = "repowise reindex" if drift.vector_store_empty and not drift.decision_rekey_pending else _REPAIR
         rows.append(

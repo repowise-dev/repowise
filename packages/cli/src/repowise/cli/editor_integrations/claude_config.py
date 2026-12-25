@@ -17,6 +17,7 @@ from repowise.cli.mcp_config import (
     merge_mcp_entry,
     read_hooks_block,
     resolve_repowise_command,
+    running_from_worktree,
 )
 
 
@@ -115,7 +116,7 @@ def planned_global_entry(
     in the project directory; Claude Desktop has no project, so it gets a path.
     """
     target = _resolve_mcp_target(repo_path)
-    command = resolve_repowise_command()
+    command = _entry_command(None if retarget else stored)
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
@@ -132,6 +133,21 @@ def planned_global_entry(
     if not Path(current).is_dir():
         return fresh
     return refreshed if _pinned_command_missing(stored) else None
+
+
+def _entry_command(stored: dict | None) -> str:
+    """The running install's command, unless it lives in a git worktree and *stored* still launches.
+
+    A worktree is deleted with its venv, so a working command is never moved onto it.
+    """
+    kept = (stored or {}).get("command")
+    if (
+        isinstance(kept, str)
+        and not _pinned_command_missing(stored or {})
+        and running_from_worktree()
+    ):
+        return kept
+    return resolve_repowise_command()
 
 
 def _user_entry(target: Path | None, command: str) -> dict:
@@ -544,9 +560,10 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     """Whether to replace *cmd* with *want*.
 
     ``repin`` (init, ``agents refresh``) points the hook at the running
-    install, as the MCP registration is. The self-heal passes False and only
-    moves a command that is unpinned or whose pinned script is gone, so two
-    installs on one machine do not take turns rewriting the file.
+    install, as the MCP registration is, unless that install lives in a git
+    worktree. The self-heal passes False and only moves a command that is
+    unpinned or whose pinned script is gone, so two installs on one machine do
+    not take turns rewriting the file.
     """
     if want == cmd:
         return False
@@ -555,7 +572,9 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     if not hook_pinned_paths(want):
         return False  # nothing better to offer than what is there
     paths = hook_pinned_paths(cmd)
-    return repin or not paths or not any(Path(p).is_file() for p in paths)
+    live = bool(paths) and any(Path(p).is_file() for p in paths)
+    # A live pin never moves to a worktree's install, which is deleted with it.
+    return not live or (repin and not running_from_worktree())
 
 
 def _all_hooks(hooks: object) -> list[dict]:

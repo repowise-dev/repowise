@@ -11,7 +11,9 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+import networkx as nx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -210,6 +212,13 @@ async def _add_edges(session: AsyncSession, edges: list[tuple[str, str]], kind: 
     await session.commit()
 
 
+async def _graph(session: AsyncSession) -> nx.DiGraph:
+    graph = nx.DiGraph()
+    for edge in await session.scalars(select(GraphEdge)):
+        graph.add_edge(edge.source_node_id, edge.target_node_id, edge_type=edge.edge_type)
+    return graph
+
+
 async def _providers(
     tmp_path: Path, session: AsyncSession | None, files: dict[str, str] = FILES
 ) -> tuple[list[tuple[str, str]], int]:
@@ -224,6 +233,12 @@ async def _providers(
         else None
     )
     kept, dropped = await drop_unmounted_providers(contracts, index, walked)
+    if session is not None:
+        # An index holding the built graph answers as the stored one does.
+        held = RepoIndex.from_symbols(
+            "app", _symbols(files), repo_id=REPO, origins={}, graph=await _graph(session)
+        )
+        assert await drop_unmounted_providers(contracts, held, walked) == (kept, dropped)
     return sorted((c.file_path, c.contract_id) for c in kept), dropped
 
 

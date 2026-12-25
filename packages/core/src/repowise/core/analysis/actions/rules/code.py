@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..context import HISTORY_TOO_SHORT, RepoContext
-from ..facts import MOCKED_ONLY_VIA, FileFacts, RepoFacts
+from ..facts import CANNOT_TELL_VIA, MOCKED_ONLY_VIA, FileFacts, RepoFacts
 from ..model import (
     SEVERITY_VALUE,
     Action,
@@ -20,7 +20,7 @@ from ..model import (
     fingerprint,
     shared_priority,
 )
-from ._text import code, plural
+from ._text import code, days_to, plural, week_to
 
 #: Files that tell the week's story as well as the quarter's: busy fragile
 #: files someone touched this week, strongest first.
@@ -42,7 +42,7 @@ CONCENTRATION_MIN_REPEAT_FILES = 3
 CONCENTRATION_MAX_ACTIONS = 2
 
 
-#: Fix-first items Do next reads; the queue is ranked, so these are its head.
+#: Fix-first items Do next reads: the head of the queue's due items.
 FIX_FIRST_ACTIONS = 3
 
 #: Up to this many files, each gets its own action; beyond it, one action
@@ -77,7 +77,7 @@ def fresh_regressions(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     if defects:
         ranked = sorted(defects.items(), key=lambda kv: (-_regression_weight(kv[1]), kv[0]))
         if len(ranked) > REGRESSION_FILE_ROWS:
-            actions.append(_regression_rollup(ranked))
+            actions.append(_regression_rollup(ranked, ctx.anchor))
         else:
             actions.extend(
                 _regression_file(path, found, ctx, _regression_weight(found))
@@ -85,7 +85,7 @@ def fresh_regressions(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
             )
     if shape:
         ranked = sorted(shape.items(), key=lambda kv: (-_shape_weight(kv[1]), kv[0]))
-        actions.append(_shape_rollup(ranked))
+        actions.append(_shape_rollup(ranked, ctx.anchor))
     return RuleOutcome(rule, "evaluated", "", tuple(actions))
 
 
@@ -128,13 +128,13 @@ def _regression_file(path: str, found: list, ctx: RepoContext, weight: float) ->
     lead = max(found, key=lambda f: (_KIND_WEIGHT.get(f.kind, 1.0), f.line or 0))
     kinds = {f.kind for f in found}
     if kinds == {"coverage"}:
-        title = f"Restore the test coverage this week's changes lost in {code(path)}"
+        title = f"Restore the test coverage recent changes lost in {code(path)}"
     elif kinds == {"performance"} and len(symbols) == 1:
         title = f"Fix the performance regression in {code(symbols[0])} in {code(path)}"
     elif kinds == {"performance"}:
-        title = f"Fix the performance regressions this week's changes added to {code(path)}"
+        title = f"Fix the performance regressions recent changes added to {code(path)}"
     else:
-        title = f"Fix what this week's changes added to {code(path)}"
+        title = f"Fix what recent changes added to {code(path)}"
     latest = max(commits.values(), key=lambda f: f.committed_at or ctx.anchor)
     details = _regression_details(found)
     return Action(
@@ -144,7 +144,7 @@ def _regression_file(path: str, found: list, ctx: RepoContext, weight: float) ->
         severity=_details_severity(details, "high"),
         title=title,
         impact=(
-            f"{plural(len(commits), 'commit')} in the last 7 days added "
+            f"{plural(len(commits), 'commit')} {week_to(ctx.anchor)} added "
             f"{_kinds_text(found)} here, still open. "
             "Fixing now costs less than after the next change."
         ),
@@ -218,7 +218,7 @@ def _regression_commands(paths: list[str], sha: str) -> tuple[ActionCommand, ...
     )
 
 
-def _regression_rollup(ranked: list[tuple[str, list]]) -> Action:
+def _regression_rollup(ranked: list[tuple[str, list]], anchor: datetime | None) -> Action:
     found = [f for _, fs in ranked for f in fs]
     commits = {f.sha for f in found}
     worst_path, worst = ranked[0]
@@ -232,11 +232,11 @@ def _regression_rollup(ranked: list[tuple[str, list]]) -> Action:
         horizons=("week",),
         severity=_details_severity(details, "high"),
         title=(
-            f"Fix what this week's commits added: {_kinds_text(found)} "
+            f"Fix what recent commits added: {_kinds_text(found)} "
             f"in {len(ranked):,} files"
         ),
         impact=(
-            f"{plural(len(commits), 'commit')} in the last 7 days added them, and they are "
+            f"{plural(len(commits), 'commit')} {week_to(anchor)} added them, and they are "
             f"still open. Start with {code(worst_path)}, which has {_kinds_text(worst)}."
         ),
         why=(
@@ -265,7 +265,7 @@ def _regression_rollup(ranked: list[tuple[str, list]]) -> Action:
     )
 
 
-def _shape_rollup(ranked: list[tuple[str, list]]) -> Action:
+def _shape_rollup(ranked: list[tuple[str, list]], anchor: datetime | None) -> Action:
     """The week's code-shape findings as one maintainability item to plan.
 
     One item however many files: a week of feature work can leave long or
@@ -282,11 +282,11 @@ def _shape_rollup(ranked: list[tuple[str, list]]) -> Action:
         horizons=("week",),
         severity=_details_severity(details, "medium"),
         title=(
-            f"Tidy the code shape this week's commits left: "
+            f"Tidy the code shape recent commits left: "
             f"{plural(len(found), 'finding')} in {where}"
         ),
         impact=(
-            f"{plural(len(commits), 'commit')} in the last 7 days added or worsened long, "
+            f"{plural(len(commits), 'commit')} {week_to(anchor)} added or worsened long, "
             f"complex or deeply nested code, still open. Start with {code(worst_path)}"
             f" ({plural(len(worst), 'finding')}): tidying it while the change is fresh "
             "costs less than after the next one."
@@ -337,6 +337,8 @@ def _coverage_fact(f: FileFacts, facts: RepoFacts) -> WhyFact:
 def _reach_fact(f: FileFacts) -> WhyFact:
     if f.tests_reaching_via == MOCKED_ONLY_VIA:
         return WhyFact("tests that reach it", "Only tests that replace it reach it", "inferred")
+    if f.tests_reaching_via == CANNOT_TELL_VIA:
+        return WhyFact("tests that reach it", "The code graph cannot tell", "inferred")
     if not f.tests_reaching:
         return WhyFact("tests that reach it", "None in the code graph", "inferred")
     via = (f.tests_reaching_via or "code graph").replace("-", " ")
@@ -367,7 +369,7 @@ def _fragile_step(f: FileFacts) -> tuple[str, str, str] | None:
             "Line coverage on this file reaches 80%.",
             "raise",
         )
-    if cov is None and f.tests_reaching is None:
+    if cov is None and f.tests_reaching is None and f.tests_reaching_via != CANNOT_TELL_VIA:
         # Unknown is not zero: with no coverage and no test map, neither "add
         # tests" nor "tests reach it" is a claim the facts support.
         return None
@@ -394,8 +396,10 @@ def _fragile_step(f: FileFacts) -> tuple[str, str, str] | None:
 
 
 def _lead_step(f: FileFacts, *, measured: bool) -> tuple[str, str, str]:
-    """:func:`_fragile_step` for a tested file with a lead finding."""
+    """:func:`_fragile_step` for a file with a lead finding that no fact calls untested."""
     tested = "it is tested" if measured else "tests reach it"
+    if f.tests_reaching_via == CANNOT_TELL_VIA and not measured:
+        tested = "a test may reach it"
     if not f.lead or not f.lead.worth:
         return (
             f"Review why fixes keep landing in {code(f.path)}: {tested}",
@@ -432,7 +436,9 @@ def fragile_file(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     if ctx.history_too_short:
         return RuleOutcome(rule, "not_applicable", HISTORY_TOO_SHORT)
     if ctx.fix_commits_90d == 0:
-        return RuleOutcome(rule, "not_applicable", "No bug-fix commits in the last 90 days.")
+        return RuleOutcome(
+            rule, "not_applicable", f"No bug-fix commits {days_to(ctx.anchor, 90)}."
+        )
     # A file Fix first already names carries one action, not two.
     named = fix_first_paths(facts)
     fragile = sorted(
@@ -608,6 +614,7 @@ def fix_concentration(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
                 files=(files_per_folder[folder], n_prod),
                 members=[(p, production[p]) for p in members],
                 includes=includes,
+                anchor=ctx.anchor,
             )
         )
     reason = (
@@ -626,6 +633,7 @@ def _folder_action(
     files: tuple[int, int],
     members: list[tuple[str, FileFacts]],
     includes: tuple[str, ...],
+    anchor: datetime | None,
 ) -> Action:
     """The folder's action: ``fixes`` is (the folder's bug-fix commits, the
     repository's), ``files`` (its production files, the repository's)."""
@@ -639,7 +647,7 @@ def _folder_action(
         severity="high",
         title=f"Stabilise {code(folder + '/')}: first, {first}",
         impact=(
-            f"{n} of the {total} bug-fix commits in the last 90 days ({share}%) "
+            f"{n} of the {total} bug-fix commits {days_to(anchor, 90)} ({share}%) "
             f"touched this folder's {plural(files[0], 'file')}, "
             f"{files[0] / files[1]:.1%} of the production files."
         ),
@@ -745,7 +753,7 @@ def fix_first(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
         severity = evidence_severity(
             (f.value for f in item.facts if f.label == "severity"), tier_severity
         )
-        ceiling = min(ceiling, shared_priority(item.value, tier_severity, confidence, effort))
+        ceiling = min(ceiling, shared_priority(item.value, tier_severity, confidence, item.effort.bucket))
         target = item.target
         symbol = target.symbol
         actions.append(

@@ -93,7 +93,17 @@ def _is_declaration(
 
 
 _FSHARP_BINDING_NODE_TYPES = ("function_declaration_left", "value_declaration_left")
-_DART_FUNCTION_NODE_TYPES = ("function_signature", "getter_signature", "setter_signature")
+_DART_CONSTRUCTOR_NODE_TYPES = (
+    "constructor_signature",
+    "factory_constructor_signature",
+    "constant_constructor_signature",
+)
+_DART_FUNCTION_NODE_TYPES = (
+    "function_signature",
+    "getter_signature",
+    "setter_signature",
+    *_DART_CONSTRUCTOR_NODE_TYPES,
+)
 
 
 def _is_fsharp_binding(language: str, node_type: str) -> bool:
@@ -132,6 +142,12 @@ def _language_symbol_name(language: str, def_node: Node, name: str, src: str) ->
             special = cpp_template_type_name(head, src)
             return special if "<" in special else None
         return _cpp_conversion_operator_name(def_node, src) or name
+    if language == "dart" and def_node.type in _DART_CONSTRUCTOR_NODE_TYPES:
+        # ``A`` for the unnamed constructor, ``A.named`` for a named, factory or
+        # const one, so two constructors of one class never share a name.
+        return ".".join(
+            node_text(child, src) for child in def_node.children if child.type == "identifier"
+        )
     return name
 
 
@@ -421,7 +437,8 @@ def _declared_modifiers(def_node: Node, node_types: frozenset[str], src: str) ->
         if node.child_count == 0:
             text = _node_text(node, src).strip()
             keyword = not node.is_named or "modifier" in node.type
-            if keyword and text.isalpha():
+            # A keyword the language lists itself may hold a ``_`` (GDScript ``class_name``).
+            if keyword and (text.isalpha() or text in node_types):
                 words.append(sys.intern(text.lower()))
             continue
         stack.extend(reversed(node.children))
@@ -431,20 +448,13 @@ def _declared_modifiers(def_node: Node, node_types: frozenset[str], src: str) ->
 def _rust_outer_attributes(def_node: Node, src: str) -> list[str]:
     """Rust: outer attributes (#[...]) are preceding siblings of the item."""
     attrs: list[str] = []
-    if def_node.parent is None:
-        return attrs
-    siblings = def_node.parent.children
-    for j, sib in enumerate(siblings):
-        if sib.id != def_node.id:
-            continue
-        k = j - 1
-        while k >= 0 and siblings[k].type == "attribute_item":
-            attr_text = _node_text(siblings[k], src).strip()
-            # Strip #[ and ] to get the inner attribute text
-            if attr_text.startswith("#[") and attr_text.endswith("]"):
-                attrs.append(attr_text[2:-1])
-            k -= 1
-        break
+    before = def_node.prev_sibling
+    while before is not None and before.type == "attribute_item":
+        attr_text = _node_text(before, src).strip()
+        # Strip #[ and ] to get the inner attribute text
+        if attr_text.startswith("#[") and attr_text.endswith("]"):
+            attrs.append(attr_text[2:-1])
+        before = before.prev_sibling
     return attrs
 
 

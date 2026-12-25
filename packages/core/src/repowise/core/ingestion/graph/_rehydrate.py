@@ -27,6 +27,7 @@ import structlog
 from repowise.core.ingestion.symbol_identity import module_symbol_id
 
 from ...build_units import BuildUnitIndex
+from ._resolvers import use_source
 
 log = structlog.get_logger(__name__)
 
@@ -59,8 +60,16 @@ _NODE_ATTR_KEYS = (
 # alone, so a rehydrated graph takes them back from the re-parse
 # (:meth:`RehydrateMixin.restore_parse_only_attrs`); without them the
 # refactoring detectors lose the ``@Override`` / ``override`` exemptions, and
-# override dispatch the trait a Rust ``impl Trait for Type`` method answers for.
-_PARSE_ONLY_SYMBOL_ATTRS = ("decorators", "modifiers", "explicit_interface")
+# override dispatch the trait a Rust ``impl Trait for Type`` method answers for,
+# dead code would judge symbols only a generator declares, and a flow title
+# would lose the sentence it is made from.
+_PARSE_ONLY_SYMBOL_ATTRS = (
+    "decorators",
+    "modifiers",
+    "explicit_interface",
+    "is_synthesized",
+    "docstring",
+)
 
 
 def _restore_spawn_lines(graph: Any, parsed: Any) -> None:
@@ -75,12 +84,11 @@ def _restore_spawn_lines(graph: Any, parsed: Any) -> None:
         caller = call.caller_symbol_id or module
         if not call.spawned or caller not in graph:
             continue
-        for callee, data in graph[caller].items():
-            if (
-                data.get("edge_type") == "calls"
-                and call.line in (data.get("call_lines") or ())
-                and graph.nodes[callee].get("name") == call.target_name
-            ):
+        for callee in graph[caller]:
+            if graph.nodes[callee].get("name") != call.target_name:
+                continue
+            data = graph.get_edge_data(use_source(graph, caller, callee), callee) or {}
+            if data.get("edge_type") == "calls" and call.line in (data.get("call_lines") or ()):
                 lines = data.setdefault("spawn_lines", [])
                 if call.line not in lines:
                     lines.append(call.line)

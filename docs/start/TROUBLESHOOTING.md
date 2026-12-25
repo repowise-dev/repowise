@@ -50,6 +50,14 @@ model call for the ones you have, even if you switched provider.
 means the run did not finish (run `repowise init --resume`) or the repo is
 Index only (run `repowise update --full`).
 
+**`Cannot list the folder ...`.** The user running repowise may not open that
+folder, so the run stops with exit code 1 and leaves the stored index as it
+was, instead of treating the files in it as deleted. Restore read and search
+access (`chmod u+rx <folder>`), or exclude the folder in `.repowiseIgnore`,
+then run the command again. A folder git tracks nothing in, such as a
+service's private data folder, is skipped with a warning. Without git, every
+unlistable folder that is not excluded stops the run.
+
 **Memory or time on a very large repository.** Options, roughly in order of
 effect:
 
@@ -81,12 +89,17 @@ once. Commits init did not scan for health are scanned by the next
 `repowise update`.
 
 **An update of a very large repository takes as long as the first index.**
-Every update reads the repository and runs repo-wide analysis. The graph is
-patched in place for body-only edits in Java, Python, JavaScript, TypeScript,
-Go, C#, Kotlin, Rust, Ruby, PHP, Scala and Swift. Changed imports, exports or
-signatures, added, removed or renamed files, and other languages take the
-full rebuild. `state.json` records under `graph_update` which path ran and
-why. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
+Every update reads the repository and runs repo-wide analysis. In most
+languages a body-only edit updates the graph in place. Larger edits can rebuild
+it. `state.json` says
+which ran, under `graph_update`. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always
+rebuild. Which edits are patched, per language:
+[updating the graph after an edit](../architecture/graph-algorithms.md#updating-the-graph-after-an-edit).
+
+**"The index at ... is damaged and cannot be read."** SQLite cannot read
+`.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
+that exist) to another folder, then run `repowise init` again. Wiki pages and
+decisions stored only in that file are not carried over.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files
@@ -95,7 +108,7 @@ you hit provider rate limits.
 
 ## Answers
 
-**The agent does not see the repowise tools.** Restart the host; most read MCP
+**The agent does not see the repowise tools.** Restart the host, since most read MCP
 config only at startup. Then `repowise doctor --repair`, then re-run
 `repowise agents add --target=<id> --yes` for your host.
 
@@ -104,6 +117,11 @@ on PATH, the host cannot start the server. Run the fix the row gives
 (`uv tool update-shell`, `pipx ensurepath`, or activate the virtual
 environment), then restart the host. `repowise agents refresh` repoints a
 pinned path that no longer exists.
+
+**Codex does not see the repowise tools.** Codex ignores the project's
+`.codex/config.toml` until you trust the folder. Run `codex` once in the
+repository and trust it, then restart Codex. `codex mcp list` should then show
+`repowise`. See [Codex](../agent/CODEX.md).
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
@@ -146,3 +164,9 @@ when you run them separately.
 **How do I remove repowise?** `repowise uninstall --dry-run` lists everything
 it wrote; `repowise uninstall` asks what to remove. The index is not selected
 by default because rebuilding it is the expensive part.
+
+## Still stuck?
+
+Ask on [Discord](https://discord.gg/cQVpuDB6rh), or open an issue on
+[GitHub](https://github.com/repowise-dev/repowise/issues) with the output of
+`repowise doctor`.

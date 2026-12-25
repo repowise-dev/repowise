@@ -3,12 +3,8 @@
 Use distill to stop your coding agent spending its context on output it never
 needed: 300 lines of passing tests around 4 failures, a full `git log`, a
 60k-token diff to review one hunk. Distill compresses that output before the
-agent reads it. Errors come first, structure is kept, and everything dropped
-can be restored.
-
-Distill reuses what the index already knows (symbol bounds, graph centrality,
-hotspots) to decide what to keep. It needs no LLM key, and its filters work on
-repos with no index.
+agent reads it. Errors come first, and everything dropped can be restored. It
+needs no LLM key.
 
 ```bash
 repowise distill pytest -x        # run pytest, print a compact errors-first rendering
@@ -28,6 +24,9 @@ repowise saved                    # tokens and dollars saved so far
   included. Small outputs pass through untouched.
 - **Exit codes preserved.** `repowise distill <cmd>` is a drop-in wrapper for
   scripts and agent tool calls.
+
+Distill also works on a repo with no index. With one, it uses symbol bounds,
+graph centrality and hotspots to choose better what to keep.
 
 ---
 
@@ -107,11 +106,11 @@ A PreToolUse hook rewrites noisy agent commands: `pytest -x` becomes
 without a prompt. Tests, builds and installs follow your own Claude Code rules
 for the command as written (see [Permissions](#permissions)).
 
-`repowise init` installs the Claude Code hook by default: an interactive run
-asks (default yes), and `--yes` or a run with no terminal installs it and
-prints how to turn it off. `--no-distill-hook` and `--no-editor-setup` leave it
-off, and a repo that opted out stays off. The Claude Code plugin ships the same
-hook. The Codex and Cursor entries are opt-in. To manage it yourself:
+`repowise init` installs the Claude Code hook. An interactive run asks (default
+yes). A run with no terminal (an agent or CI) installs it only with `--yes` or
+`--distill-hook`, since the hook is user-level. `--no-distill-hook` and
+`--no-editor-setup` leave it off, and a repo that opted out stays off. The
+Claude Code plugin ships the same hook. To manage it yourself:
 
 ```bash
 repowise hook rewrite install
@@ -121,8 +120,9 @@ repowise hook rewrite uninstall    # removes only the repowise entries
 
 The hook covers both Claude Code shell tools, Bash and (on Windows) PowerShell.
 
-**Codex.** When `~/.codex` exists, `install` also adds an entry to
-`~/.codex/hooks.json`, which covers every repo. Run `/hooks` inside Codex to
+**Codex.** `repowise agents add --target=codex` adds an entry to
+`~/.codex/hooks.json`, which covers every repo. `repowise hook rewrite install`
+adds it too when `~/.codex` exists. Run `/hooks` inside Codex to
 trust it. Two limits come from Codex's hook protocol:
 
 - Codex applies a PreToolUse rewrite only from **version 0.137**. On older
@@ -131,57 +131,28 @@ trust it. Two limits come from Codex's hook protocol:
 - Codex cannot show a rewritten command for approval, so only a rewrite that
   resolves to `allow` fires. Anything that would ask passes through unchanged.
 
-`install` also maintains an "Output Distillation" section in the repo's
+`hook rewrite install` also maintains an "Output Distillation" section in the repo's
 `AGENTS.md` that teaches the agent to run `repowise distill <cmd>` itself and
 to `repowise expand` markers instead of re-running commands. This works on
 every Codex version. `uninstall` removes the section and restores your
 `AGENTS.md` byte-for-byte.
 
-**Cursor.** When `~/.cursor` exists, `install` also adds a `preToolUse` entry
-(matcher `Shell`) to `~/.cursor/hooks.json`, beside your own hooks. As under
+**Cursor.** `repowise agents add --target=cursor` adds a `preToolUse` entry
+(matcher `Shell`) to `~/.cursor/hooks.json`, beside your own hooks.
+`repowise hook rewrite install` adds it too when `~/.cursor` exists. As under
 Codex, only a rewrite that resolves to `allow` fires.
-`repowise agents add --target=cursor --scope=user` writes the same entry.
 
-#### What runs without a prompt
+#### What gets rewritten
 
-When none of your Claude Code rules covers a command, its rewrite runs without
-a prompt only when every command in it is read-only:
+- Read-only commands (git reads, searches, listings, logs, `tsc --noEmit`) are
+  rewritten and run without a prompt.
+- Tests, linters, builds, installs and `terraform plan` are rewritten and ask
+  first, unless you allow the original command.
+- Substitution, redirects to files, watch modes, PowerShell cmdlets and any
+  shape the hook does not recognize are left alone.
+- Chains and pipes are rewritten on macOS and Linux only.
 
-- `git status`, `git log`, `git diff`, `git show`, `gh pr diff`
-- `grep`, `rg`, `git grep`, and `ls`, `tree`, `find`, `fd`, `git ls-files`
-- `tail`, `cat` of a log, `docker logs`, `kubectl logs`, `journalctl`, and a
-  single-file `cat`
-- `tsc --noEmit`
-
-Everything else the hook recognizes runs project code or writes (test runners,
-linters, builds, installs, `terraform plan`). Those are still rewritten, and
-the agent asks you first. An allow rule for the original command, such as
-`Bash(pytest:*)`, keeps them distilled without a prompt.
-
-A read-only command asks too when it names a path outside the repo, runs
-through an environment prefix, a path or a wrapper (`FOO=1 git log`,
-`npx tsc`), redirects to a file, or carries a flag that writes or runs a
-program (`git diff --ext-diff`, `rg --pre`, `find -fprint`). A chain runs
-without a prompt only when every part does, so `git status && pytest` asks
-unless you allow `pytest`.
-
-#### What is never rewritten
-
-- substitution (backticks, `$()`), redirections to files and background `&`
-- watch and follow modes (`--watch`, `tail -f`)
-- trivial commands on the ignore list, and commands already prefixed
-- PowerShell-native constructs (cmdlets, `& "path"`, backtick continuations)
-  and PowerShell aliases such as `ls`, `cat` and `find`
-- commands in repos that have not opted into repowise (no `.repowise/` upward)
-- on Windows, any command containing `|`, `&`, `;`, `<`, `>` or a backtick
-
-On macOS/Linux a chain (`&&`, `||`, `;`) or pipeline is rewritten as one quoted
-command when every part is recognized, inert (`cd`, `echo`), a read-only
-`cat`/`sed`/`wc`/`sort`, or a stdin filter after a pipe. A single pipe into
-`head`, `tail`, `grep` or `rg` runs inside distill's own shell
-(`pytest -q | head -50` becomes `repowise distill "pytest -q | head -50"`).
-Shell characters inside quotes are text, so `pytest -k "a|b"` is rewritten. An
-unrecognized shape is always left alone.
+Full lists: [hooks reference](../reference/HOOKS_REFERENCE.md#what-the-rewrite-hook-changes).
 
 #### Permissions
 
@@ -213,59 +184,30 @@ distilled without a prompt, allow them:
 ```
 
 A repo's `.repowise/config.yaml` arrives with every clone, so it can only make
-things stricter: `permission: ask` (globally or per family) asks even for an
-allowed command, and `off` stops rewriting. An `allow` there is ignored, and
-`repowise doctor` warns about it.
+things stricter ([Configuration](#configuration)). When the agent types
+`repowise distill` itself, `repowise hook rewrite install --allow-rule` adds the
+Bash and PowerShell rules that let those calls run without a prompt.
 
-**The distill prefix rule.** If the agent runs `repowise distill` itself, this
-rule lets those calls run without a prompt:
-
-```jsonc
-// ~/.claude/settings.json
-"permissions": {
-  "allow": [
-    "Bash(repowise distill:*)",
-    "PowerShell(repowise distill:*)"
-  ]
-}
-```
-
-`repowise hook rewrite install --allow-rule` adds it for you. The hook itself
-does not need it.
-
-Per-repo behavior lives under `distill.commands` in `.repowise/config.yaml` (see
-[Configuration](#configuration)). Declining the `repowise init` prompt writes
-`distill.commands.enabled: false`, so a hook installed globally from another
-repo stays inert in this one. A multi-repo workspace `init` asks once and
-records the answer in every selected repo, and `repowise hook rewrite install
--w` re-enables them all later.
+Declining the `repowise init` question turns rewriting off in that repo, even
+when another repo installed the hook. A workspace `init` asks once for every
+repo you selected, and `repowise hook rewrite install -w` turns them all back on.
 
 `repowise init` also adds a short "Output Distillation" section to the managed
-`CLAUDE.md`, so any agent can use distill voluntarily, hook or no hook.
+`CLAUDE.md`, so any agent can use distill with or without the hook.
 
 ### 4. Read intelligence: skeletons and stale-read notices
 
-The index knows every symbol's line bounds, so repowise can render a **file
-skeleton**: every signature, the imports, and the bodies of only the most
-central symbols:
+An agent can ask for a **file skeleton**: every signature, the imports, and the
+bodies of only the most central symbols:
 
 ```
 get_context(["src/big_module.py"], include=["skeleton"])
 ```
 
-The PostToolUse hook adds passive read surfaces (details in
-[HOOKS.md](HOOKS.md#posttooluse-enrichment-on-tool-calls)):
-
-- **Skeleton replacement** (`hooks.read_skeleton`, on with the rewrite hook):
-  an unbounded `Read` of a large indexed file is served as its skeleton, once
-  per file per session.
-- **Re-read collapse** (`hooks.read_reread`, on with the rewrite hook): a
-  `Read` of a range this session already read, unchanged, is served as a short
-  notice. Never twice in a row, so one more Read always returns content.
-- **Stale-read notice**: after an `Edit`/`Write`, a later `Read` of the same
-  file warns that earlier excerpts predate the edit.
-- **Search digest** (`hooks.search_digest: true`): grep floods of 50 or more
-  lines are served as a digest grouped by file and ordered by graph centrality.
+On Claude Code, hooks do the same on their own. They serve large files as
+skeletons, collapse repeated reads of unchanged ranges, warn when an earlier
+read is out of date, and can digest grep floods. See
+[HOOKS.md](HOOKS.md#posttooluse-enrichment-on-tool-calls).
 
 ### 5. MCP response budget: `_meta.omitted`
 
@@ -377,35 +319,14 @@ removed. Content outside the markers is never touched.
 
 ## Measured savings
 
-On a public OSS repository (microdot), one run per command, tokens estimated as
-chars/4:
-
-| Command | Raw tokens | Distilled | Saved |
-|---|---:|---:|---:|
-| `pytest -q` (11 failures) | 3,374 | 1,317 | **61%**, all 11 `FAILED` lines kept |
-| `git log -50` | 3,064 | 331 | **89%** |
-| `git diff` (30 commits of history) | 62,833 | 8,635 | **86%** |
-| `git log --oneline -30` | 321 | 321 | 0%, already compact, passed through |
-| `git status` (clean tree) | 83 | 83 | 0%, too small to distill, passed through |
-
-The 0% rows are the net-positive guard. In an agent spot-check on the same repo
-(a seeded 11-failure bug), the agent found the root-cause line and fix from the
-distilled test output, the same conclusion as the raw-output run.
-
-Fixture-suite medians across the core filters: at least 60% reduction on
-test, build and lint output with zero error-line loss (asserted in CI).
-
-Install and infra-plan logs compress harder because they are mostly
-boilerplate. Measured on real captures, one run each:
-
 | Command | Saved |
 |---|---:|
 | `npm ci` (1,344 packages) | **99.5%** |
-| `pip install` (everything already satisfied) | collapses to `install: ok (no changes)` |
-| `terraform plan` | **80.2%** |
+| `git diff` (30 commits of history) | **86%** |
+| `pytest -q` (11 failures) | **61%**, all 11 `FAILED` lines kept |
 
-Each still round-trips through `repowise expand`, and the error line in a
-failing install survives verbatim.
+One run per command, with tokens estimated as characters divided by four. Output
+that is already small passes through untouched. More commands: [How we measured](../BENCHMARKS_METHODS.md#method-distill).
 
 ---
 
@@ -432,19 +353,6 @@ With no block present, these defaults apply. `repowise doctor` validates the
 block and reports the store size against its cap and whether the rewrite hook
 is installed. Full key reference:
 [CONFIG.md](../reference/CONFIG.md#the-distill-block).
-
----
-
-## Safety model, in one place
-
-| Risk | Mitigation |
-|---|---|
-| A filter eats a critical line | errors-first invariant, fixture tests, `expand` recovery, fallback to raw |
-| Silent permission escalation | a rewrite is always `repowise distill <one recognized command>`. It follows your Claude Code rules for the command as written, and with no rule only an all-read-only command runs without a prompt. A repo's config can only make it stricter. Under Codex and Cursor only rewrites resolving to `allow` fire |
-| Marker with nothing behind it | content is stored before the marker prints, and a store failure prints raw output |
-| Compound-command semantics | substitution and file redirects are never rewritten. A chain or pipeline (macOS/Linux only) runs verbatim as one quoted token in distill's shell |
-| Unindexed or stale repo | filters work without an index, and the index only improves ranking |
-| Store growth | age and size caps, pruned on write, and `repowise doctor` reports size |
 
 ---
 

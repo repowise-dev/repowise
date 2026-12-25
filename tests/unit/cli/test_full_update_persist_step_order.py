@@ -1,7 +1,7 @@
-"""The docs-mode update persister runs its steps in one pinned order.
+"""The two writes of a docs-mode update run their steps in one pinned order.
 
-``_persist_full_update_async`` mirrors the index-only persister and adds the
-docs-only steps (pages, stale decay, decisions, generation job, FTS indexing).
+The index write is the index-only persister without its page steps; the docs
+write adds pages, stale decay, decisions, the generation job and FTS indexing.
 Every step is a recorder here, so these tests prove a refactor kept the
 sequence and the degraded entries, and that the steps both persisters share
 receive the same inputs from the same update.
@@ -16,12 +16,14 @@ from typing import Any
 
 import pytest
 
-from repowise.cli.commands.update_cmd.persistence import _persist_full_update_async
 from repowise.core.pipeline.incremental import persist_incremental_index
+from tests.unit._docs_update import write_docs_update
 from tests.unit._persist_step_recorders import (
     FAILURE,
     GIT_META,
-    REFUSAL,
+    INDEX_FAILURES,
+    INDEX_ORDER,
+    INDEX_ORDER_FAILING,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -41,7 +43,11 @@ class _Marker:
 
 
 HAPPY_ORDER = [
-    "reconcile_full_index_scope",
+    *INDEX_ORDER,
+    "mark_pages_pending",
+    # The index write closes and cleans up before the docs write opens.
+    "fts.ensure_index",
+    "fts.delete_many",
     "upsert_pages_from_generated",
     "tombstone_pages_outside_generation",
     "sweep_store_hygiene",
@@ -51,15 +57,11 @@ HAPPY_ORDER = [
     "sweep_deselected_flow_pages",
     # Swept embeddings leave before the SQL session commits.
     "vectors.delete_many",
-    "tombstone_candidates",
-    "mark_tombstone_pages",
     "file_import_edges",
     "backfill_related_pages",
     "mark_page_ids_stale",
     "rebuild_page_tree",
     "persist_kg",
-    "persist_git_refresh",
-    "persist_incremental_commits",
     "unretire_auto_superseded",
     "purge_proposed_decisions_by_source",
     "purge_proposed_decisions_by_source",
@@ -76,28 +78,17 @@ HAPPY_ORDER = [
     "detect_supersessions_and_conflicts",
     "recompute_decision_staleness",
     "apply_revert_supersession",
+    "apply_adr_presence",
     "apply_head_artifact_check",
+    "apply_retention",
     "refresh_governance_findings",
-    "replace_doc_drift_guarded",
-    "persist_graph_nodes",
-    "persist_partial_health",
-    "replace_dead_code_findings",
-    "persist_incremental_symbols",
-    "persist_incremental_security_findings",
-    "persist_incremental_edges",
-    "refresh_external_systems",
-    "prune_deleted_file_rows",
-    "prune_absent_synthetic_nodes",
-    "_analyzed_commit",
-    "finalize_performance_opportunities",
-    "finalize_refactoring_opportunities",
-    "apply_fix_rollups",
     "upsert_generation_job",
     # After the session closes.
     "fts.ensure_index",
     "fts.index_pages",
     "fts.delete_many",
     "vectors.delete_many",
+    # Only now: the scan would compete with the page writes.
     "refresh_commit_health_after_update",
 ]
 
@@ -116,6 +107,7 @@ def _install(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] = (1, [])) -
     install_decision_chain(rec)
     rec.patch(persistence, "upsert_pages_from_generated")
     rec.patch(persist, "mark_page_ids_stale")
+    rec.patch(persist, "mark_pages_pending", ret=[])
     rec.patch(crud, "upsert_generation_job", ret=SimpleNamespace())
 
     # Inputs of the stale decay, not steps: stubbed without recording.
@@ -159,7 +151,7 @@ async def _persist_full(
     degraded: list[str],
     failed_steps: list[str] | None = None,
 ) -> int:
-    return await _persist_full_update_async(
+    return await write_docs_update(
         repo_path=repo,
         repo_name=repo.name,
         generated_pages=inputs.pages,
@@ -200,13 +192,14 @@ async def test_every_step_runs_in_the_pinned_order(repo, monkeypatch):
         "changelog",
     ]
     assert rec.args_of("vectors.delete_many") == [(([SWEPT],), {}), (([TOMBSTONED],), {})]
-    assert rec.args_of("fts.delete_many") == [((sorted([SWEPT, TOMBSTONED]),), {})]
+    assert rec.args_of("fts.delete_many") == [(([TOMBSTONED],), {}), (([SWEPT],), {})]
 
 
 # Steps left working when every other one fails.
 _SURVIVORS = {
     # Pages have no net: a failure here fails the update.
     "upsert_pages_from_generated",
+    "mark_pages_pending",
     "tombstone_candidates",
     "file_import_edges",
     "prune_deleted_file_rows",
@@ -221,25 +214,22 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
     # Seeded debt is what reaches the vector tail once tombstoning has failed.
     record_cleanup_debt(repo, "vectors", {"file_page:src/old.py"})
     rec = StepRecorder(monkeypatch, fail=frozenset(HAPPY_ORDER) - _SURVIVORS)
-    _install(rec, prune_ret=(1, [REFUSAL]))
+    _install(rec)
     degraded: list[str] = []
 
     await _persist_full(repo, rec, _Inputs(), degraded)
 
     assert rec.order == [
-        "reconcile_full_index_scope",
+        *INDEX_ORDER_FAILING,
+        "mark_pages_pending",
         "upsert_pages_from_generated",
         "tombstone_pages_outside_generation",
         "sweep_store_hygiene",
-        "tombstone_candidates",
-        "mark_tombstone_pages",
         "file_import_edges",
         "backfill_related_pages",
         "mark_page_ids_stale",
         "rebuild_page_tree",
         "persist_kg",
-        "persist_git_refresh",
-        "persist_incremental_commits",
         # Each repair fails on its own; the upsert still runs.
         "unretire_auto_superseded",
         "purge_proposed_decisions_by_source",
@@ -249,40 +239,26 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         "apply_migration",
         "bulk_upsert_decisions",
         "apply_revert_supersession",
+        "apply_adr_presence",
         "apply_head_artifact_check",
+        "apply_retention",
         "refresh_governance_findings",
-        "replace_doc_drift_guarded",
-        "persist_graph_nodes",
-        "persist_partial_health",
-        "replace_dead_code_findings",
-        "persist_incremental_symbols",
-        "persist_incremental_security_findings",
-        "persist_incremental_edges",
-        "refresh_external_systems",
-        "prune_deleted_file_rows",
-        "prune_absent_synthetic_nodes",
-        "_analyzed_commit",
-        "finalize_performance_opportunities",
-        "apply_fix_rollups",
         "upsert_generation_job",
         "fts.ensure_index",
         "vectors.delete_many",
         "refresh_commit_health_after_update",
     ]
     assert degraded == [
+        *INDEX_FAILURES,
         *(
             f"{step}: {FAILURE}"
             for step in (
-                "Config scope reconciliation",
                 "Generation scope reconciliation",
                 "Retired page sweep",
-                "Tombstone marking",
                 "Related-pages backfill",
                 "Stale-page decay",
                 "Page tree rebuild",
                 "Knowledge-graph persist",
-                "Git persist",
-                "Commit capture",
                 "Decision unretire",
                 "Retired-source decision purge",
                 "Decision source-rank repair",
@@ -291,22 +267,12 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
                 "Decision entity migration",
                 "Decision persist",
                 "Revert supersession",
+                "ADR file check",
                 "Decision HEAD artifact check",
+                "Decision background retention",
                 "Governance findings",
-                "Doc-drift persist",
-                "Graph nodes persist",
-                "Health persist",
-                "Dead-code persist",
-                "Symbol persist",
-                "Security persist",
-                "Graph edges persist",
-                "External systems refresh",
             )
         ),
-        REFUSAL,
-        f"Synthetic graph node prune: {FAILURE}",
-        f"Queue rebuild after prune: {FAILURE}",
-        f"Git rollups: {FAILURE}",
         f"Generation job record: {FAILURE}",
         f"Full-text search indexing: {FAILURE}",
         f"Deferred vector cleanup: {FAILURE}",
@@ -323,8 +289,8 @@ async def test_range_scoped_failures_are_recorded_for_repair(repo, monkeypatch):
     assert failed_steps == [
         "Tombstone marking",
         "Git persist",
-        "Health persist",
         "Dead-code persist",
+        "Health persist",
         "Symbol persist",
         "Security persist",
         "Graph edges persist",
@@ -352,7 +318,7 @@ async def test_a_failing_repair_fails_a_required_decision_persist(repo, monkeypa
     inputs = _Inputs()
 
     with pytest.raises(RuntimeError, match=FAILURE):
-        await _persist_full_update_async(
+        await write_docs_update(
             repo_path=repo,
             repo_name=repo.name,
             generated_pages=inputs.pages,
@@ -479,3 +445,27 @@ async def test_shared_steps_receive_the_same_inputs_from_both_persisters(repo, m
     assert [a[2] for a, _k in _calls(core, "purge_proposed_decisions_by_source")] == [
         "code_comment"
     ]
+
+
+async def test_new_dead_code_is_checked_when_health_could_not(repo, monkeypatch):
+    rec = StepRecorder(monkeypatch, fail=frozenset({"persist_partial_health"}))
+    _install(rec)
+
+    await _persist_full(repo, rec, _Inputs(), [])
+
+    order = rec.order
+    assert order.index("persist_partial_health") + 1 == order.index("refresh_ran_findings")
+
+
+async def test_replaced_document_sections_leave_both_search_stores(repo, monkeypatch):
+    import repowise.core.ingestion.document_sections as document_sections
+
+    rec = StepRecorder(monkeypatch)
+    _install(rec)
+    replaced = "document_section:docs/old.md"
+    rec.patch(document_sections, "sync_document_sections_sql", ret=([], [replaced]))
+
+    await _persist_full(repo, rec, _Inputs(), [])
+
+    assert replaced in rec.args_of("fts.delete_many")[-1][0][0]
+    assert replaced in rec.args_of("vectors.delete_many")[-1][0][0]

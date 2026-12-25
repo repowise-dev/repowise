@@ -171,5 +171,10 @@ def test_size_markers_store_a_terminal_share_only_when_there_is_one() -> None:
 
     src = b"def a():\n    print(1)\n    run()\n    go()\n    print(2)\n\ndef b():\n    run()\n"
     fns = {f.name: f for f in walk_file("x.py", "python", src).functions}
-    assert shape_details(fns["a"]) == {"dispatch_share": 0.0, "terminal_share": 0.5}
-    assert shape_details(fns["b"]) == {"dispatch_share": 0.0}
+    assert shape_details(fns["a"]) == {
+        "max_nesting": 0,
+        "cognitive": 0,
+        "dispatch_share": 0.0,
+        "terminal_share": 0.5,
+    }
+    assert shape_details(fns["b"]) == {"max_nesting": 0, "cognitive": 0, "dispatch_share": 0.0}

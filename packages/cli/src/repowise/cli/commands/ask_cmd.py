@@ -31,7 +31,8 @@ def project(payload: dict, question: str) -> dict:
 
     ==================  ===========================================
     kept                answer, confidence, grounding,
-                        measured (whole), citations, quotes,
+                        measured (whole), covering_tests,
+                        citations, quotes,
                         fallback_targets, candidate_files,
                         best_guesses (without their
                         excerpts), next_action_hint, note,
@@ -84,8 +85,16 @@ def project(payload: dict, question: str) -> dict:
     # ``note`` and ``next_action_hint`` say what to do next, and ``grounding``
     # is a trust axis in its own right ("extracted" is content-grounded, so it
     # can be cited without a verifying read). ``measured`` holds a speed
-    # answer's rows, which the answer names ("rows in `measured`").
-    for key in ("grounding", "next_action_hint", "note", "omission_marker", "measured"):
+    # answer's rows, which the answer names ("rows in `measured`"), and
+    # ``covering_tests`` the tests a question asked for.
+    for key in (
+        "grounding",
+        "next_action_hint",
+        "note",
+        "omission_marker",
+        "measured",
+        "covering_tests",
+    ):
         if payload.get(key):
             out[key] = payload[key]
     # ``note`` names the blocks it wants read — "symbol_bodies carries the full
@@ -188,6 +197,8 @@ def _render(projected: dict) -> None:
     else:
         console.print("[yellow]No answer synthesised for that question.[/yellow]")
 
+    if projected.get("covering_tests"):
+        click.echo(f"\n{_ta.as_cli_prose(projected['covering_tests'])}")
     _render_measured(projected.get("measured"))
 
     confidence = projected.get("confidence") or "?"

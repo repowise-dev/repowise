@@ -12,7 +12,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from repowise.core.persistence.models import WikiSymbol
-from repowise.server.mcp_server.tool_answer.config import _MAX_SYMBOLS_TOP_HIT
+from repowise.server.mcp_server.tool_answer.config import (
+    _MAX_SYMBOLS_TOP_HIT,
+    _WHOLE_CONSTANT_MAX_LINES,
+)
 from repowise.server.mcp_server.tool_answer.symbols import _hydrate_symbols_for_hits
 
 # Twice the budget, so half the file cannot be served whatever the ordering.
@@ -114,3 +117,43 @@ async def test_prose_question_still_earns_a_source_body(
         "the symbol the question scored against was served without its body"
     )
     assert not any(s["_matched"] for s in served), "prose names no identifier"
+
+
+async def test_a_listed_short_constant_is_shown_whole(session, repo_id, tmp_path) -> None:
+    """Its stored signature is the opening line, which carries no value."""
+    long_table = _WHOLE_CONSTANT_MAX_LINES + 1
+    source = ["MODES = (", '    "fast",', '    "slow",', ")", "LIMIT = 5", "TABLE = {"]
+    source += [f'    "k{i}": {i},' for i in range(long_table - 2)] + ["}"]
+    (tmp_path / "app.py").write_text("\n".join(source) + "\n", encoding="utf-8")
+    spans = {"MODES": (1, 4, "MODES = ("), "LIMIT": (5, 5, "LIMIT = 5")}
+    spans["TABLE"] = (6, 5 + long_table, "TABLE = {")
+    for name, (start, end, signature) in spans.items():
+        session.add(
+            WikiSymbol(
+                id=f"sym-{name}",
+                repository_id=repo_id,
+                file_path="app.py",
+                symbol_id=f"app.py::{name}",
+                name=name,
+                qualified_name=f"app.{name}",
+                kind="constant",
+                signature=signature,
+                start_line=start,
+                end_line=end,
+                docstring="",
+                visibility="public",
+                is_async=False,
+                complexity_estimate=0,
+                language="python",
+                parent_name=None,
+            )
+        )
+    await session.commit()
+
+    hits = [{"target_path": "app.py", "page_type": "file_page"}]
+    await _hydrate_symbols_for_hits(
+        session, repo_id, hits, SimpleNamespace(path=tmp_path), question="How does it work?"
+    )
+    excerpts = {s["name"]: s.get("source_excerpt") for s in hits[0]["symbols"]}
+
+    assert excerpts == {"MODES": "\n".join(source[:4]), "LIMIT": None, "TABLE": None}

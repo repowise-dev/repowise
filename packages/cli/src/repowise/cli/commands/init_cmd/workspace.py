@@ -21,6 +21,7 @@ import structlog
 from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
+from repowise.cli.commands._index_outcome import refresh_read_snapshots
 from repowise.cli.cost_gate import spend_phrase
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
@@ -390,7 +391,9 @@ def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCt
 
     with init_in_progress(repo.path):
         if try_acquire_update_lock(repo.path, None) is not None:
-            return _RepoOutcome(error="Another repowise update is writing this index. Retry init when it finishes.")
+            return _RepoOutcome(
+                error="Another repowise update is writing this index. Retry init when it finishes."
+            )
         try:
             run_async(recover_pending_decision_vectors(repo.path))
             return _run_workspace_member(repo, idx, total, ctx)
@@ -452,6 +455,10 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     if entry is not None:
         stamp_workspace_entry(entry, repo.path, head)
 
+    # As single-repo init does, before the editor files that quote Fix first:
+    # the Fix first queue writes each plan's and finding's judgement here, and
+    # without it every surface that counts the queue reads "not judged".
+    refresh_read_snapshots(repo.path)
     write_editor_project_files(
         console,
         repo.path,
@@ -827,9 +834,11 @@ def _run_cross_repo_analysis(ws_config: Any, root: Any, selected: list[Any], err
     if len(indexed_aliases) >= 2:
         console.print("  Running cross-repo analysis...")
         try:
+            from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
             from repowise.core.workspace.update import run_cross_repo_hooks
 
             run_async(run_cross_repo_hooks(ws_config, root, indexed_aliases))
+            print_pattern_changes(root)
             console.print(f"  [{OK}]{glyph('ok')}[/] Cross-repo analysis complete")
         except Exception as exc:
             console.print(f"  [{WARN}]{glyph('warn')} Cross-repo analysis failed: {exc}[/]")

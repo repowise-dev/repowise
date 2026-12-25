@@ -20,6 +20,10 @@ from typing import Any
 #: Bumped when an event's ``evidence`` shape changes meaning.
 EVENT_SCHEMA_VERSION = 1
 CLOUDEVENTS_SPECVERSION = "1.0"
+#: The snapshot row holding repository-wide facts (``snapshot.repo_facts``),
+#: which the file-level kinds diff. The parentheses keep it apart from every
+#: component name a catalog can declare.
+REPO_ROW = "(repository)"
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,21 @@ KINDS: dict[str, EventKind] = {
         _kind("decision_stale", "decision", "stale", True, "a governing decision went stale"),
         _kind("dead_code_growth", "deadcode", "grew", True, "dead-code findings grew"),
         _kind("test_reach_drop", "testreach", "dropped", True, "test reach fell"),
+        _kind(
+            "security_finding_introduced",
+            "securityfinding",
+            "introduced",
+            True,
+            "a high-severity security finding appeared",
+        ),
+        _kind(
+            "health_regression",
+            "health",
+            "regressed",
+            True,
+            "a production file fell in health or gained a high finding",
+        ),
+        _kind("new_error_group", "errorgroup", "added", True, "production saw a new error group"),
     )
 }
 

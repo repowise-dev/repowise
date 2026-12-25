@@ -16,7 +16,8 @@ of the defaults each mode gives the finer switches (`agent_acceptance`,
 `upkeep_prompt`, `stop_prompt`); a key stated in the config wins over its row, and
 `to_config_block` writes only keys that differ from the mode's row. Derived
 gates read the mode, not the stored keys: `captures` (mode `full` and
-`enabled`) gates every machine source, update mining and landing acceptance;
+`enabled`) gates every machine source, update mining and landing acceptance
+(which also waits while `agent_acceptance` is off or `require_approval` is on);
 `delivers` (mode not `off`) gates every hook line, the MCP decision surfaces
 and the generated agent-file block; `sends` (`sync` and `captures`) gates
 `push`. Read surfaces call `policy_store.layer_mode(path)`, which reads an
@@ -42,15 +43,34 @@ or `update` will run.
 | `agent` | yes | no | always (not switchable) |
 
 A source with no deterministic stage reports `skipped_no_provider` when no
-model is configured; a hybrid source falls back to its deterministic stage.
+model is configured; a hybrid source falls back to its deterministic stage. For
+`session` that stage only stages candidates, which wait for a model before they
+can become records.
 A stored preset that enumerates its sources does not silently gain
 `session_discovery` or `conventions`.
 
 Source details:
 
-- **ADR** (`adr.py`): files in a fixed set of ADR directories, up to 60. Nygard
-  and MADR headings plus YAML frontmatter map to record fields. A status of
-  `accepted` or `approved` maps to `active`. Self-acceptance happens in
+- **ADR** (`adr.py`): files in a fixed set of ADR directories (`adr/`,
+  `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `decisions/`,
+  `decision-records/`, `architecture/`, `doc/adr/`), the folder an adr-tools
+  `.adr-dir` file names, and numbered files one subfolder below either; up to 60, highest number first within a folder. README, index,
+  overview and template pages are skipped. Nygard and MADR headings plus YAML
+  frontmatter map to record fields; headings are read past numbering,
+  decoration and bracketed translations, with a small map for Chinese section
+  names, and `Status:`/`Decision:` lines under the title count as sections.
+  An ADR with no Context or Decision section takes the prose under its title
+  as the decision when it is numbered or declares a status and that prose is
+  not a list of links. A status of `accepted` or `approved` maps to `active`.
+  `adr_files.py` scopes the record to the production code files its Decision
+  text names: backticked and linked paths (the doc-drift extractor and
+  resolver), and `rule_check`'s cited identifiers inside code spans that
+  resolve through the parsed symbols to exactly one production definition
+  (`Owner.member` by its class or module). Rejected options and negated
+  sentences are dropped first;
+  the scope is capped at 20 files by `scope.bind_scope_files` and keeps the
+  empty, binding scope basis. An ADR whose decision names no such file is
+  scoped by the folders its text names. Self-acceptance happens in
   `persistence/crud/decision_ingest.py`: only `adr` is a tracked-artifact
   source, and only when git tracks the evidence file.
 - **Inline markers** (`markers.py`): `WHY|DECISION|TRADEOFF|ADR|RATIONALE|REJECTED`
@@ -66,6 +86,28 @@ Source details:
 - **Conventions** (`conventions.py`): a wrapper of an I/O library that most
   files reach the library through while few import it directly. Go and Java
   are counted by package. Up to 10 per index.
+
+### ADR records follow their file
+
+Every `init` and `update` checks each ADR record against its file at HEAD. A
+renamed ADR keeps its record, which points at the new path. A deleted ADR's
+record is deprecated, out of force and out of the review queue, and `get_why`
+shows it as background labelled with the commit and date that removed the file.
+If the file comes back, so does the record. `update` re-reads added or modified
+ADRs and the inline markers on changed files.
+
+### The discover prompt
+
+`repowise decision discover` hands the agent at most 10 background records on
+production files, each with its decision sentence. Records with the most
+evidence come first (a stated rationale, independent commits, more sources, the
+strongest source), then those on the busiest files, with at most 2 from one
+directory while others wait. The prompt says that most records fail the test
+and that the run edits no code. If fewer than 5 decisions are in force
+afterwards, the agent goes on to record up to 5 rules the busiest ungoverned
+files clearly follow, each backed by a commit and a verbatim quote, and none if
+it finds none. With no background records it does only that. It ends with a
+table of what it did.
 
 ## Rationale comments without a record
 
@@ -161,8 +203,12 @@ Three stages:
 The `session` source ships off. In a measured run on the Repowise repository it produced 139
 records, none with a context and 115 with neither context nor rationale.
 
-Staging lives in `.repowise/sessions/sessions.db`. Transcripts never leave the
-machine; only distilled decision text is stored. The same switch gates
+Staging lives in `.repowise/sessions/sessions.db`. Transcript files are read
+locally, and decision records keep only the distilled text. The model stages do
+send text to the configured provider: structuring sends each candidate's clipped
+quotes and file names, and [broad discovery](#broad-discovery) sends the newly
+read prose. With `session.llm: false`, `decision llm --off` or no provider,
+nothing from a transcript leaves the machine. The same switch gates
 injected-decision feedback and update-time hook-efficacy replay.
 
 ### Broad discovery
@@ -235,6 +281,33 @@ differ from `/decisions/counts`.
 review rows, staging queues and `decision_extraction` cost rows, so spend is
 all-time and a queue a store predates is reported absent.
 
+## Background retention
+
+`persistence/decision_retention.apply_retention` is the last pass of
+`apply_decision_lifecycle`, so it runs after the decision upsert on `init` and
+on a full `update`, in a savepoint, with no model call. It acts only on
+`proposed` records from `pr`, `commit`, `git_archaeology`, `comment` and
+`session` that are not accepted, have an `open` review row, are not flagged
+`needs_split`, are not held for an agent, hold no evidence from any other
+source, and that no `superseded_by` link or graph edge points at.
+
+- Restatements: the write path's `RewordingIndex` (same lane, shared commit,
+  same decision text or title) runs over the store in keeper order, for
+  records the rule below would retire; such a record is never a keeper. A match
+  against another eligible record folds through `apply_dedupe`; a match
+  against a record in force, retired or reviewed dismisses the restatement,
+  since folding would change that record. A shared commit alone is not a
+  match: one PR body states several decisions.
+- Empty records: dismissed when the body holds nothing past the title
+  (`record_completeness` counts the decision field alone) and the decision is
+  blank, or one line holding no word, number or negation the title lacks,
+  after any conventional-commit prefix (`perf(scope): `).
+
+Dismissals are signed `repowise`, kind `rule`, with the reason on the review
+row, and are the tombstone re-extraction honours. A record this pass retired
+keeps no restatement out, so a fuller re-mine of the same claim is not
+dismissed for restating it.
+
 ## Coming into force on merge
 
 `merge_accept.accept_landed_decisions` runs on `update`. For each record an
@@ -290,6 +363,12 @@ staleness.
 
 `generation/editor_files/fetcher.py` gives `CLAUDE.md` and `AGENTS.md` one
 pointer line to `get_why` when any decision is in force, plus up to five
-pinned decisions by title (pinned first in the query window). Mode `off`
+pinned decisions by title (pinned first in the query window). While no
+decision is in force, mode `full` writes one line asking the agent to offer
+the user a `repowise decision discover` pass once setup is finished; the next
+regeneration after the first decision comes into force drops it, and so does
+a declined offer (`repowise next --dismiss decisions`, stored in
+`action_states` under `decisions_seed` and read by
+`setup_facts.decisions_seed_declined`). Mode `off`
 drops the block; any mode but `full` drops the line that tells the agent how
-to record a decision.
+to record a decision, and the offer.

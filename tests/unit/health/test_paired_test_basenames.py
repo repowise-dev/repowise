@@ -176,6 +176,21 @@ def test_name_match_tier_finds_tests_named_for_a_target_anywhere():
     assert "app/none.py" not in found
 
 
+def test_the_tests_named_for_a_file_do_not_depend_on_what_else_is_asked():
+    from repowise.core.analysis.test_reachability import tests_named_for
+
+    paths = ["a/get_config.py", "b/config.py"]
+    tests = {"a/test_config.py"}
+    together = tests_named_for(paths, tests, {*paths, *tests})
+    alone = {p: tests_named_for([p], tests, {*paths, *tests}).get(p) for p in paths}
+    assert {p: row.tests for p, row in together.items()} == {
+        p: row.tests for p, row in alone.items() if row
+    }
+    assert {p: row.tests for p, row in together.items()} == {
+        "a/get_config.py": ["a/test_config.py"]
+    }
+
+
 def test_unnamed_tests_rank_by_the_directories_they_share_with_the_target():
     from repowise.core.analysis.test_reachability import rank_reaching
 
@@ -184,13 +199,14 @@ def test_unnamed_tests_rank_by_the_directories_they_share_with_the_target():
 
 
 class TestClassNamedPairing:
-    """JVM and .NET tests are a class named ``<Stem>Test``/``<Stem>Tests``/``<Stem>Spec``."""
+    """JVM and .NET tests pair by class name and language-specific suffix."""
 
     @pytest.mark.parametrize(
         ("source", "test"),
         [
             ("src/main/java/a/Foo.java", "src/test/java/a/FooTest.java"),
             ("src/main/java/a/Foo.java", "src/test/java/a/FooTests.java"),
+            ("src/main/java/a/Foo.java", "src/it/java/a/FooIT.java"),
             ("src/App/Foo.cs", "tests/App.Tests/FooTest.cs"),
             ("src/App/Foo.cs", "tests/App.Tests/FooTests.cs"),
             ("src/main/kotlin/Foo.kt", "src/test/kotlin/FooTest.kt"),
@@ -210,17 +226,42 @@ class TestClassNamedPairing:
             ("src/Foo.java", "tests/FooTests.cs"),
             ("src/Foo.cs", "tests/FooSpec.cs"),
             ("src/Foo.java", "tests/FooSuite.java"),
+            ("src/Foo.kt", "tests/FooIT.kt"),
             # Case matters: ``Footest`` is not a test class for ``Foo``.
             ("src/Foo.java", "tests/Footest.java"),
+            ("src/Foo.java", "tests/FooIt.java"),
         ],
     )
     def test_near_misses(self, source: str, test: str) -> None:
         assert not _has_paired_test_file(source, _path_basenames({source, test}))
 
-    def test_name_match_tier_finds_a_java_test(self) -> None:
+    @pytest.mark.parametrize(
+        ("candidate", "expected"),
+        [("src/main/java/a/AUDIT.java", False), ("src/it/java/a/AUDIT.java", True)],
+    )
+    def test_java_it_suffix_on_an_acronym_needs_a_test_path(
+        self, candidate: str, expected: bool
+    ) -> None:
+        from repowise.core.analysis.test_reachability import files_with_paired_tests
+        from repowise.core.test_paths import is_test_path, names_test_for
+
+        source = "src/main/java/a/AUD.java"
+        paths = {source, candidate}
+        tests = {path for path in paths if is_test_path(path)}
+        assert names_test_for(candidate, source) is expected
+        assert _has_paired_test_file(source, _path_basenames(paths)) is expected
+        assert (source in files_with_paired_tests(None, paths, tests)) is expected
+
+    def test_java_it_pairing_respects_an_already_classified_test(self) -> None:
+        from repowise.core.analysis.test_reachability import files_with_paired_tests
+
+        source = "src/main/java/a/API.java"
+        assert files_with_paired_tests(None, {source}, {"custom/a/APIIT.java"}) == {source}
+
+    @pytest.mark.parametrize("test", ["src/test/java/a/FooTest.java", "src/it/java/a/FooIT.java"])
+    def test_name_match_tier_finds_a_java_test(self, test: str) -> None:
         from repowise.core.analysis.test_reachability import tests_matching_by_name
 
-        found = tests_matching_by_name(
-            ["src/main/java/a/Foo.java"], {"src/test/java/a/FooTest.java"}
-        )
-        assert found["src/main/java/a/Foo.java"].tests == ["src/test/java/a/FooTest.java"]
+        source = "src/main/java/a/Foo.java"
+        found = tests_matching_by_name([source], {test})
+        assert found[source].tests == [test]

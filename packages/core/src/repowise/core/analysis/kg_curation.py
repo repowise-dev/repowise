@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections import defaultdict
-from collections.abc import Callable
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -42,9 +42,9 @@ from repowise.core.analysis.kg_modules import (  # noqa: F401  (re-exported)
 from repowise.core.analysis.kg_tour import (  # noqa: F401  (re-exported)
     _anchor_fanout_rank,
     _curate_tour,
-    _import_pairs_excluding_fanout,
 )
 from repowise.core.analysis.kg_validation import (
+    _FEWEST_ENTRY_POINTS,
     _MAX_ENTRY_POINTS,
     _MAX_LAYERS,
     KGValidation,
@@ -52,6 +52,8 @@ from repowise.core.analysis.kg_validation import (
     validate_kg,
 )
 from repowise.core.analysis.knowledge_graph import KnowledgeGraphResult, _slugify
+from repowise.core.build_units.services import services_of_build
+from repowise.core.entries.collect import program_files
 from repowise.core.entry_candidacy import (
     conventional_entry_stems,
     not_an_execution_start,
@@ -343,17 +345,14 @@ def _modules_hold_invariants(modules: list[dict], id_to_path: dict[str, str]) ->
         for nid in m["nodeIds"]:
             if nid in seen or nid not in id_to_path:
                 logger.warning(
-                    "kg_curation: derived modules failed partition invariant; "
-                    "exporting no modules"
+                    "kg_curation: derived modules failed partition invariant; exporting no modules"
                 )
                 return False
             seen.add(nid)
     names = [m["name"] for m in modules]
     ids = [m["id"] for m in modules]
     if len(set(names)) != len(names) or len(set(ids)) != len(ids):
-        logger.warning(
-            "kg_curation: derived module names/ids not unique; exporting no modules"
-        )
+        logger.warning("kg_curation: derived module names/ids not unique; exporting no modules")
         return False
     return True
 
@@ -366,53 +365,103 @@ def _modules_hold_invariants(modules: list[dict], id_to_path: dict[str, str]) ->
 def _curate_entry_points(
     kg: KnowledgeGraphResult, parsed_files: list[Any], graph_builder: Any
 ) -> None:
-    """Demote re-export barrels and surface a capped, ranked entry-point set.
+    """Set ``project.entry_points``: the files a reader starts at, best first.
 
-    Mutates only the presentation view: drops the ``entry_point`` *tag* from
-    barrel nodes (and adds a ``barrel`` tag) without touching the AST graph's
-    ``is_entry_point`` flag (the dead-code pass relies on it). Survivors are
-    ranked by :func:`rank_entry_points` — execution-start evidence (a
-    conventional entry name, shallow path) first, centrality only as a tiebreak
-    — so a deeply-nested resolver ``index.py`` cannot outrank the real
-    ``main.py``. Config/data files (``server.json``) and generic-glue leaves
-    (a resolver's deep ``index.py``) are dropped from candidacy outright.
-    ``project.entry_points`` holds the top few, ``project.entry_candidates`` the
-    full ranked list. A manifest-declared entry (``FileInfo.is_manifest_entry``)
-    or an application main (``FileInfo.is_application_main``) ranks first and
-    is exempt from the barrel and glue drops: a package's declared
-    ``src/index.ts`` is its front door whatever its shape or depth.
-    When ingestion flagged no entries at all, the strong
-    :func:`score_entry_points` scorers (entry-style filenames) fill in, so the
-    orientation panel never opens empty on repos without a detectable main.
+    They are the programs of the repository's known entries
+    (:mod:`repowise.core.entries`) and the fronts its packages declare. Each
+    service with a program shows its best one before any shows a second, so a
+    repository with nine services shows nine; packages that start nothing come
+    after them. Where nothing starts, the flagged files are shown, else those
+    named like an entry.
+
+    A flagged re-export barrel loses the ``entry_point`` tag here, in the
+    presentation view only: dead code relies on the graph's flag.
     """
     pf_by_path = {pf.file_info.path: pf for pf in parsed_files if getattr(pf, "file_info", None)}
-    lang_by_path = {n["filePath"]: (n.get("language") or "").lower() for n in _file_nodes(kg)}
+    programs = shown_programs(graph_builder, parsed_files)
+    flagged = _flagged_entry_paths(kg, pf_by_path, programs)
+    # Filtered before the turns are given, or a service could lose its only one.
+    shown = orientation_entry_points_view(dict.fromkeys([*sorted(programs), *flagged]))
+    if not programs.isdisjoint(shown):
+        shown = [p for p in shown if p in programs or _is_declared(pf_by_path[p])]
+    elif not shown:
+        named = _entry_named_paths(kg, parsed_files, pf_by_path, graph_builder)
+        shown = orientation_entry_points_view(named)
+    ranked = _ranked_entries(shown, pf_by_path, graph_builder)
+
+    service_of = services_of_build(graph_builder).service_of
+    running = {service_of(path) for path in ranked if path in programs}
+    seen: Counter[str | None] = Counter()
+    turns: dict[str, tuple[bool, int]] = {}
+    for path in ranked:
+        service = service_of(path)
+        # A front waits for its service's first program; one service alone needs no turns.
+        turn = seen[service] + (path not in programs) if len(running) > 1 else 0
+        turns[path] = (service not in running, turn)
+        seen[service] += path in programs
+    limit = min(max(len(running), _FEWEST_ENTRY_POINTS), _MAX_ENTRY_POINTS)
+    kg.project["entry_points"] = sorted(ranked, key=turns.__getitem__)[:limit]
+
+
+def shown_programs(graph_builder: Any, parsed_files: list[Any]) -> frozenset[str]:
+    """The files of the known programs that are the system's own, not a test or a sample."""
+    language = {
+        pf.file_info.path: (pf.file_info.language or "").lower()
+        for pf in parsed_files
+        if getattr(pf, "file_info", None)
+    }
+    paths = program_files(graph_builder, parsed_files)
+    return frozenset(p for p in paths if not _off_the_entry_path(p, language.get(p, "")))
+
+
+def _ranked_entries(paths: list[str], pf_by_path: dict[str, Any], graph_builder: Any) -> list[str]:
+    """*paths* by :func:`rank_entry_points`, those that reach nothing last."""
     pagerank = graph_builder.pagerank() or {}
     betweenness = _betweenness(graph_builder)
-
-    manifest = frozenset(
-        path
-        for path, pf in pf_by_path.items()
-        if getattr(pf.file_info, "is_manifest_entry", False)
-        or getattr(pf.file_info, "is_application_main", False)
-    )
-    paths = _flagged_entry_paths(kg, pf_by_path, manifest)
-    if not paths:
-        # No flagged entries survived: score >= 3 means an entry-style name or
-        # flag, never just a shallow or high-PageRank file.
-        paths = [
-            path
-            for s, path in score_entry_points(parsed_files, pagerank)
-            if s >= 3.0 and _is_entry_candidate(path, lang_by_path.get(path, ""), pf_by_path)
-        ]
+    declared = frozenset(path for path in paths if _is_declared(pf_by_path.get(path)))
     candidates = [(path, pagerank.get(path, 0.0), betweenness.get(path, 0.0)) for path in paths]
+    stems = conventional_entry_stems()
+    reach = execution_reach(graph_builder, rank_entry_points(candidates, stems, declared))
+    return _inert_last(rank_entry_points(candidates, stems, declared, reach), reach)
 
-    reach = execution_reach(
-        graph_builder, rank_entry_points(candidates, conventional_entry_stems(), manifest)
+
+def _is_declared(pf: Any) -> bool:
+    """Whether a manifest names the file or it boots a framework application."""
+    info = getattr(pf, "file_info", None)
+    return bool(
+        getattr(info, "is_manifest_entry", False) or getattr(info, "is_application_main", False)
     )
-    ranked = rank_entry_points(candidates, conventional_entry_stems(), manifest, reach)
-    kg.project["entry_points"] = orientation_entry_points_view(ranked)[:_MAX_ENTRY_POINTS]
-    kg.project["entry_candidates"] = ranked
+
+
+def _entry_named_paths(
+    kg: KnowledgeGraphResult, parsed_files: list[Any], pf_by_path: dict[str, Any], builder: Any
+) -> list[str]:
+    """Files with an entry-style name, for a repository where nothing is flagged.
+
+    A score of 3 means the name or the flag, never only a shallow or central file.
+    """
+    lang_by_path = {n["filePath"]: (n.get("language") or "").lower() for n in _file_nodes(kg)}
+    return [
+        path
+        for score, path in score_entry_points(parsed_files, builder.pagerank() or {})
+        if score >= 3.0 and _is_entry_candidate(path, lang_by_path.get(path, ""), pf_by_path)
+    ]
+
+
+def _inert_last(ranked: list[str], reach: dict[str, int]) -> list[str]:
+    """*ranked* with the entries whose imports reach no repository file moved
+    after those whose imports do, order otherwise kept.
+
+    A declared launcher that prints a notice and exits (pino's retired
+    ``bin.js``) or an npm wrapper that loads a native build starts nothing of
+    the system, so it must not lead the list or open the tour. Moved, not
+    dropped: a self-contained one-file tool is a real way in. Without reach
+    (no import graph) the order stays as ranked, and an entry reach was not
+    measured for keeps its place.
+    """
+    if not any(reach.values()):
+        return ranked
+    return sorted(ranked, key=lambda path: reach.get(path) == 0)
 
 
 def _betweenness(graph_builder: Any) -> dict[str, float]:
@@ -423,13 +472,14 @@ def _betweenness(graph_builder: Any) -> dict[str, float]:
 
 
 def _flagged_entry_paths(
-    kg: KnowledgeGraphResult, pf_by_path: dict[str, Any], manifest: frozenset[str]
+    kg: KnowledgeGraphResult, pf_by_path: dict[str, Any], programs: Collection[str]
 ) -> list[str]:
     """Ingestion-flagged entry files that survive candidacy, in node order.
 
     A flagged re-export barrel is retagged ``barrel`` in the presentation view
     (the AST graph's flag is untouched) and dropped, unless a manifest declares
-    it. Test and example paths are dropped either way.
+    it or it is one of *programs* (an ``index`` file that is run). Test and example
+    paths are dropped either way.
     """
     paths: list[str] = []
     for node in kg.nodes:
@@ -439,7 +489,7 @@ def _flagged_entry_paths(
         language = (node.get("language") or "").lower()
         if _off_the_entry_path(path, language):
             continue
-        if path in manifest:
+        if path in programs or _is_declared(pf_by_path.get(path)):
             paths.append(path)
             continue
         if _is_barrel_path(path, pf_by_path):

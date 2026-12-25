@@ -27,7 +27,9 @@ configs, lockfiles, assets and data files.
   ``go.mod`` and ``CMakeLists.txt`` the last build records a digest of what
   its readers can consume
   (:func:`record_inputs`), and an edit that leaves the digest and the detected
-  tech stack unchanged leaves the graph unchanged.
+  tech stack unchanged leaves the graph unchanged. A Gradle script in Kotlin
+  is indexed source, so its digest (source sets, the modules and builds it
+  names) only ever refuses a patch.
 
 Ceiling: a new by-name reader in the graph build must be added here, or its
 file's edits would patch around it. Upgrade path: route every manifest read
@@ -55,7 +57,7 @@ _READ_NAMES = frozenset(
         # traversal: ignore rules, submodules, console scripts, test roots.
         # ``.gitattributes`` is not here: no graph step opens it.
         ".gitignore", ".gitmodules", ".repowiseignore",
-        "pytest.ini", "tox.ini",
+        "pytest.toml", ".pytest.toml", "pytest.ini", "tox.ini",
         "phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist", "ProjectVersion.txt",
         # JS / TS workspaces, entries, aliases, tool configs
         "plugin.json", "jsconfig.json", "pnpm-workspace.yaml",
@@ -292,6 +294,30 @@ _PROJECTORS: dict[str, Callable[[str, Path, Path], object]] = {
 }
 
 
+def _gradle_script(_text: str, path: Path, _root: Path) -> object:
+    from repowise.core.ingestion.resolvers.jvm_gradle import build_script_facts
+
+    return build_script_facts(path)
+
+
+def _gradle_settings(text: str, _path: Path, _root: Path) -> object:
+    from repowise.core.ingestion.resolvers.jvm_gradle import strip_gradle_comments
+
+    return strip_gradle_comments(text).split()
+
+
+# Indexed source that a build step also reads as a manifest. Its parse decides what an
+# edit does to its own edges, and the record whether other files' may move.
+_SOURCE_PROJECTORS: dict[str, Callable[[str, Path, Path], object]] = {
+    "build.gradle.kts": _gradle_script,
+    "settings.gradle.kts": _gradle_settings,
+}
+
+
+def _is_recorded(path: str) -> bool:
+    return PurePosixPath(path).name in _SOURCE_PROJECTORS or has_projection(path)
+
+
 def has_projection(path: str) -> bool:
     """Whether an edit to *path* can be cleared by comparing what its readers read."""
     return PurePosixPath(path).name in _PROJECTORS
@@ -312,7 +338,8 @@ def _digest(root: Path, path: str) -> str | None:
         return "unreadable"
     try:
         text = raw.decode("utf-8")
-        view = _PROJECTORS[PurePosixPath(path).name](text, file, root)
+        name = PurePosixPath(path).name
+        view = (_PROJECTORS.get(name) or _SOURCE_PROJECTORS[name])(text, file, root)
         blob = json.dumps(view, sort_keys=True, default=str)
     except Exception:
         return "raw:" + hashlib.sha256(raw).hexdigest()
@@ -343,7 +370,7 @@ def record_inputs(
 
     root = Path(root)
     try:
-        files = {path: _digest(root, path) for path in sorted(set(paths)) if has_projection(path)}
+        files = {path: _digest(root, path) for path in sorted(set(paths)) if _is_recorded(path)}
         builds = recorded_checked_in_builds(root, prune_nested_git=prune_nested_git)
         return {"files": files, "stack": stack_names(root), "builds": builds}
     except Exception:

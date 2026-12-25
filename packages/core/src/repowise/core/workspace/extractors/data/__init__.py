@@ -18,13 +18,15 @@ from ..dialect import ContractDialect, DialectExtractor
 from .ddl import DdlDialect
 from .dialect import repo_embedded_engine
 from .drizzle import DrizzleDialect
+from .efcore_migrations import EfCoreMigrationDialect
+from .efcore_models import EfCoreDialect
+from .eloquent_calls import EloquentCallsDialect
 from .knex import KnexDialect
 from .laravel import EloquentDialect, LaravelMigrationDialect, LaravelQueryDialect
 from .mybatis import MyBatisDialect
 from .names import normalize_table_name
 from .orm_models import (
     ActiveRecordDialect,
-    EfCoreDialect,
     JpaDialect,
     SqlAlchemyDjangoDialect,
 )
@@ -47,6 +49,7 @@ PROVIDER_DIALECTS: tuple[ContractDialect, ...] = (
     SqlAlchemyDjangoDialect(),
     JpaDialect(),
     EfCoreDialect(),
+    EfCoreMigrationDialect(),
     ActiveRecordDialect(),
     EloquentDialect(),
     LaravelMigrationDialect(),
@@ -62,6 +65,7 @@ PROVIDER_DIALECTS: tuple[ContractDialect, ...] = (
 CONSUMER_DIALECTS: tuple[ContractDialect, ...] = (
     SqlStringsDialect(),
     LaravelQueryDialect(),
+    EloquentCallsDialect(),
     KnexDialect(),
     MyBatisDialect(),
 )
@@ -83,7 +87,10 @@ class DataExtractor(DialectExtractor):
 
         The engine test reads the files again only when the repo has a table.
         """
-        contracts = super().extract(repo_path, repo_alias, exclude, files)
+        from repowise.core.workspace.config import sql_dialects
+
+        dialect = sql_dialects({"repo": repo_path})["repo"] or ""
+        contracts = super().extract(repo_path, repo_alias, exclude, files, sql_dialect=dialect)
         if not contracts:
             return contracts
         selected = select_files(repo_path, self.source_extensions(), exclude, files)

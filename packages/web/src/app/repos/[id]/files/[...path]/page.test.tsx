@@ -30,6 +30,7 @@ vi.mock("@repowise-dev/ui/files", async (importActual) => {
 });
 
 import FileEntityPage from "./page";
+import { HeadingHashScroll } from "@/components/files/heading-hash-scroll";
 
 function makeDetail(overrides: Partial<FileDetailResponse> = {}): FileDetailResponse {
   return {
@@ -50,13 +51,15 @@ function makeDetail(overrides: Partial<FileDetailResponse> = {}): FileDetailResp
 
 const SOURCE = "a = 1\nb = 2\nc = 3\n";
 
-async function renderPage(tab: string | undefined, line?: string) {
+async function renderPage(tab?: string, line?: string, path = "src/app.py") {
   mocks.panelArgs.length = 0;
-  await FileEntityPage({
-    params: Promise.resolve({ id: "repo-1", path: ["src", "app.py"] }),
+  const page = await FileEntityPage({
+    params: Promise.resolve({ id: "repo-1", path: path.split("/") }),
     searchParams: Promise.resolve({ ...(tab ? { tab } : {}), ...(line ? { line } : {}) }),
   });
-  return mocks.panelArgs[0]!;
+  // PageFrame's first child is the host; a Markdown file adds its heading scroller after it.
+  const host = [page.props.children].flat()[0];
+  return { ...mocks.panelArgs[0]!, ...host.props };
 }
 
 describe("file page ?line=N", () => {
@@ -112,5 +115,98 @@ describe("file page ?line=N", () => {
     const args = await renderPage("coverage", "3");
     expect(args.coverageCodeHtml).toContain('data-line="3"');
     expect(args.coverageCodeHtml).not.toContain("data-covered");
+  });
+});
+
+describe("file page Markdown", () => {
+  const path = "docs/guide.md";
+  const wiki = {
+    id: "wiki", title: "Guide", summary: "", content: "# Generated",
+    freshness_status: "fresh", confidence: 1, human_notes: null, pinned: false, updated_at: null,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getFileContent.mockResolvedValue("# Guide");
+    mocks.getFileDetail.mockResolvedValue(makeDetail({ file_path: path }));
+  });
+
+  it.each([path, "README.MD", "docs/guide.markdown", "Guide.MarkDown"])(
+    "opens %s on Documentation with the file content",
+    async (file_path) => {
+      mocks.getFileDetail.mockResolvedValue(makeDetail({ file_path }));
+      const page = await renderPage(undefined, undefined, file_path);
+      expect(mocks.getFileContent).toHaveBeenCalledExactlyOnceWith("repo-1", file_path);
+      expect(page.docSlot.props.content).toBe("# Guide");
+      expect(page.docSlot.props.repositoryFile).toBe(true);
+      expect(page.initialTab).toBe("doc");
+      expect(page.repositoryMarkdown).toBe(true);
+      expect(page.refetchTabs).not.toContain("doc");
+    },
+  );
+
+  it("scrolls to a section's heading only where the file's own Markdown renders", async () => {
+    const children = async (wiki_page: typeof wiki | null) => {
+      mocks.getFileDetail.mockResolvedValue(makeDetail({ file_path: path, wiki_page }));
+      const page = await FileEntityPage({
+        params: Promise.resolve({ id: "repo-1", path: path.split("/") }),
+        searchParams: Promise.resolve({}),
+      });
+      return [page.props.children].flat().filter(Boolean);
+    };
+    expect((await children(null)).map((c) => c.type)).toContain(HeadingHashScroll);
+    expect((await children(wiki)).map((c) => c.type)).not.toContain(HeadingHashScroll);
+  });
+
+  it.each(["src/app.py", "README.mdx", "README.md.bak", "report.pdf"])(
+    "ignores the language field for %s",
+    async (file_path) => {
+      mocks.getFileDetail.mockResolvedValue({
+        ...makeDetail({ file_path }), graph: { language: "markdown" },
+      });
+      const page = await renderPage(undefined, undefined, file_path);
+      expect(mocks.getFileContent).not.toHaveBeenCalled();
+      expect(page.initialTab).toBe("overview");
+      expect(page.docSlot).toBeUndefined();
+    },
+  );
+
+  it("keeps an explicit tab", async () => {
+    const page = await renderPage("health", undefined, path);
+    expect(page.initialTab).toBe("health");
+    expect(page.docSlot.props.content).toBe("# Guide");
+  });
+
+  it.each([undefined, "doc"])("shares one read with a line link on tab %s", async (tab) => {
+    const page = await renderPage(tab, "1", path);
+    expect(page.initialTab).toBe(tab ?? "overview");
+    expect(page.sourceCodeHtml).toContain('data-line="1"');
+    expect(page.docSlot.props.content).toBe("# Guide");
+    expect(mocks.getFileContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers a generated page, even when slim omits its body", async () => {
+    mocks.getFileDetail.mockResolvedValue(makeDetail({
+      file_path: path, wiki_page: { ...wiki, content: "" },
+    }));
+    const page = await renderPage(undefined, undefined, path);
+    expect(page.initialTab).toBe("overview");
+    expect(page.repositoryMarkdown).toBe(false);
+    expect(page.refetchTabs).toContain("doc");
+    expect(page.docSlot).toBeUndefined();
+  });
+
+  it("renders a generated page over the file", async () => {
+    mocks.getFileDetail.mockResolvedValue(makeDetail({ file_path: path, wiki_page: wiki }));
+    const page = await renderPage("doc", undefined, path);
+    expect(page.docSlot.props.content).toBe(wiki.content);
+    expect(page.docSlot.props.repositoryFile).toBeUndefined();
+  });
+
+  it("says a failed read failed instead of showing the empty state", async () => {
+    mocks.getFileContent.mockRejectedValue(new Error("403"));
+    const page = await renderPage(undefined, undefined, path);
+    expect(page.initialTab).toBe("overview");
+    expect(page.docSlot.props.role).toBe("alert");
   });
 });

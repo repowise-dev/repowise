@@ -135,23 +135,9 @@ async def _extract_external_systems(run: PipelineRun) -> list[dict]:
     if progress:
         progress.on_phase_start("external_systems", None)
     try:
-        from repowise.core.ingestion.external_systems import extract_external_systems
+        from repowise.core.ingestion.external_systems import external_system_rows
 
-        records = await asyncio.to_thread(extract_external_systems, run.repo_path)
-        external_systems = [
-            {
-                "name": r.name,
-                "display_name": r.display_name,
-                "ecosystem": r.ecosystem,
-                "category": r.category,
-                "io_kind": r.io_kind,
-                "version": r.version,
-                "declared_in": r.declared_in,
-                "is_dev_dep": r.is_dev_dep,
-                "package": r.package,
-            }
-            for r in records
-        ]
+        external_systems = await asyncio.to_thread(external_system_rows, run.repo_path)
         if progress and external_systems:
             progress.on_message(
                 "info",
@@ -184,10 +170,7 @@ def _emit_index_summary(run: PipelineRun) -> None:
     )
     git_summary = run.git_summary
     if git_summary and git_summary.files_indexed:
-        _hotspot_msg = ""
-        if hasattr(git_summary, "hotspots") and git_summary.hotspots:
-            _hotspot_msg = f" · {git_summary.hotspots} hotspots"
-        progress.on_message(
-            "info",
-            f"→ Git: {git_summary.files_indexed:,} files indexed{_hotspot_msg}",
-        )
+        # No hotspot count here: the files' origins are known only once health
+        # has scored them, and the count every surface quotes leaves tests and
+        # vendored code out. The health line prints it.
+        progress.on_message("info", f"→ Git: {git_summary.files_indexed:,} files indexed")

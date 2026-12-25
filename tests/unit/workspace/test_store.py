@@ -229,6 +229,24 @@ async def test_an_older_schema_is_rebuilt(tmp_path):
     assert "render" in symbols(path, ["render"])
 
 
+async def test_components_derived_an_older_way_are_read_again(tmp_path, monkeypatch):
+    """No index moved: the derivation alone makes the stored rows old."""
+    from repowise.core.components import catalog
+
+    config, root = await make_workspace(tmp_path)
+    with monkeypatch.context() as older:
+        older.setattr(catalog, "DERIVATION", "older")
+        path = await refresh_workspace_store(config, root)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("UPDATE components SET source='service', name='cart'")
+        conn.commit()
+        # A reader open across the refresh keeps working on either side of it.
+        assert conn.execute("SELECT count(*) FROM components").fetchone()[0] == 2
+        await refresh_workspace_store(config, root)
+        assert conn.execute("SELECT DISTINCT source FROM components").fetchall() == [("repo",)]
+    assert read_member_stats(path, {"api": root / "api", "web": root / "web"})
+
+
 async def test_workspace_update_hooks_refresh_the_store(tmp_path):
     config, root = await make_workspace(tmp_path)
     await run_cross_repo_hooks(config, root, ["api", "web"])
