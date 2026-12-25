@@ -127,10 +127,27 @@ callers. Only production files count, by their `code_origin`.
 
 - Not a removal: a member a base class still declares (at the change's head) with a signature
   every old call fits, a property that became an attribute, a name an alias, import or export
-  still binds, and each member of a removed class, since the class's own row says it.
-- Code no outside consumer could import has no public API: files under a `package.json` marked
-  `"private": true` and Go `internal/` packages. A changed signature there with production
-  callers outside the change still shows.
+  still binds, and each member of a removed class, since the class's own row says it. Nor is a
+  name the class still offers under another overload, one now in another file of its C#
+  namespace or Go package, a C# `partial` class with another part left, or an empty constructor
+  the compiler now writes.
+- A removed constant, variable or type alias counts. An edited one does not.
+- A Java or Kotlin annotation, a C# attribute and the `?` on a C# reference type are no part of a
+  signature. A struct or enum outside the framework's common ones is read as a reference type.
+- Code no outside consumer could reach has no public API: files under a `package.json` marked
+  `"private": true` (unless it is the root one and lists `files` and an entry, which a release
+  script publishes), Go `internal/` packages, members of a hidden class or a function body, and
+  a name in a private Python module (`pkg/_client.py`) that no public module imports. In a
+  published npm package only what its entry files export counts (`main`, `module`, `types`,
+  `exports`, followed through re-exports), with the base classes and types those declarations
+  name. An app, whose manifest names no entry and has no `index`, exports nothing, unless it lists
+  `peerDependencies`, `workspaces` or another mark of a library or a workspace. A changed
+  signature in a private package with production callers outside the change still shows.
+- All names count when a package cannot be read to the end: an entry or import that leads to no
+  file, another `*` key in `exports`, or no `exports` at all beside a `main` that is a plain script. A main
+  bundle named after no source file is read as the package's `index`. Two breaks are missed: in a
+  type a function returns without naming it, and for a consumer that imports a path inside a
+  package's build, or one that `"./*": "./*"` offers beside a built entry.
 - `certainty` is `measured`, or `uncertain` for a symbol that moved to another file (only the
   old import path breaks), a signature whose effect is unknown, a framework-registered handler
   (a route or a CLI command, whose contract is the route, not the Python signature) and an
