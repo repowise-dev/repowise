@@ -505,6 +505,12 @@ export interface BlastRadiusResponse {
   overall_risk_score_compatibility: RiskCompatibilityField;
 }
 
+export interface BriefingBreakGroup {
+  component: string;
+  title?: string | null;
+  count: number;
+}
+
 export interface BriefingChange {
   id: string;
   ref?: string | null;
@@ -554,6 +560,25 @@ export interface BriefingShape {
   read?: number;
   dependencies_unread?: number;
   links_unread?: number;
+}
+
+/**
+ * An area several changes worked on: the scope their titles declare, else
+ * the folder.
+ */
+export interface BriefingStory {
+  title: string;
+  change_count: number;
+  changes: BriefingStoryChange[];
+  components: string[];
+  paths: string[];
+  why: string;
+}
+
+export interface BriefingStoryChange {
+  id: string;
+  title: string;
+  ref?: string | null;
 }
 
 /** One of the window's top-ranked components and the changes behind it. */
@@ -750,9 +775,11 @@ export interface ChangeBlastRadiusResponse {
 export interface ChangeBriefingResponse {
   window: BriefingWindow;
   depth: "plain" | "technical";
+  stories?: BriefingStory[];
   themes: BriefingTheme[];
   might_break: Record<string, unknown>[];
   might_break_total?: number;
+  might_break_groups?: BriefingBreakGroup[];
   might_break_measured?: number;
   shape: BriefingShape;
   other_changes: number;

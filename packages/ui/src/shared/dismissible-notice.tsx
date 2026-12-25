@@ -13,7 +13,7 @@ export interface DismissibleNoticeProps {
    */
   children: React.ReactNode;
   /**
-   * `"info"` tints the rule and icon with the accent; `"neutral"` leaves them
+   * `"info"` draws the rule and icon in ink; `"neutral"` leaves them
    * quiet. There is deliberately no warning or error tone: those are semantic
    * states an inline methodology notice does not have, and offering them is
    * how a calm disclosure becomes an alarm.
@@ -61,7 +61,7 @@ export function DismissibleNotice({
   className,
 }: DismissibleNoticeProps) {
   const ink =
-    tone === "info" ? "var(--color-accent-primary)" : "var(--color-text-tertiary)";
+    tone === "info" ? "var(--color-text-secondary)" : "var(--color-text-tertiary)";
 
   return (
     <div

@@ -235,7 +235,7 @@ function renderTitleCell(d: DecisionRecord, href: string, Link: React.ElementTyp
       <span className="flex min-w-0 items-center gap-1.5">
         <Link
           href={href}
-          className="font-medium text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline truncate"
+          className="font-medium text-[var(--color-text-primary)] hover:underline truncate"
           title={stripMarkdown(d.title)}
         >
           {stripMarkdown(d.title)}

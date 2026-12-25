@@ -24,9 +24,10 @@ import type {
 } from "@repowise-dev/types/decisions";
 import { createDecision, getDecisionAgentPrompt } from "@/lib/api/decisions";
 import { useTranslations } from "next-intl";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 const FOOT_LINK =
-  "rounded text-xs text-[var(--color-accent-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  `rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`;
 
 /**
  * The page's handoff: the discovery prompt the server rendered, the same text

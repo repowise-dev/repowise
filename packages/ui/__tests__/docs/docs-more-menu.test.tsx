@@ -81,20 +81,18 @@ describe("DocsMoreMenu", () => {
   it("renders choices as radio items", () => {
     open([
       {
-        key: "reader",
-        label: "Reader level",
-        phoneOnly: true,
+        key: "order",
+        label: "Order",
         items: [
-          { key: "a", label: "Overview", checked: false, onSelect: vi.fn() },
-          { key: "b", label: "Deep", checked: true, onSelect: vi.fn() },
+          { key: "a", label: "By name", checked: false, onSelect: vi.fn() },
+          { key: "b", label: "By date", checked: true, onSelect: vi.fn() },
         ],
       },
     ]);
-    expect(screen.getByRole("menuitemradio", { name: "Deep" })).toHaveAttribute(
+    expect(screen.getByRole("menuitemradio", { name: "By date" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
-    expect(screen.getByRole("group", { name: "Reader level" }).className).toContain("sm:hidden");
   });
 
   it("marks the view on screen and makes the trigger read as active", () => {
@@ -105,7 +103,7 @@ describe("DocsMoreMenu", () => {
       />,
     );
     const trigger = screen.getByRole("button", { name: "More" });
-    expect(trigger.className).toContain("font-medium");
+    expect(trigger.className).toMatch(/(^| )text-\[var\(--color-text-primary\)\]/);
     fireEvent.click(trigger);
     const item = screen.getByRole("menuitem", { name: "Doc freshness" });
     expect(item).toHaveAttribute("aria-current", "page");

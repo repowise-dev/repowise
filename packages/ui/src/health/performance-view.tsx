@@ -43,7 +43,7 @@ import {
   type PerformanceFilterState,
   type PerformanceScope,
 } from "./performance/query";
-import { QUIET_LINK_CLS, type RowCallbacks } from "./performance/queue";
+import type { RowCallbacks } from "./performance/queue";
 import { ScopeControl, ScopeSentence, type ScopeCounts } from "./performance/scope";
 import {
   asksForEvidence,
@@ -66,6 +66,7 @@ import type { LowSignalPromptBuilder } from "./performance/run-overview";
 import type { ErrorsCopy } from "./performance/errors";
 import { PerformanceVerdict, verdictOf } from "./performance/verdict";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * The Performance tab: how many changes are worth making now, where they sit,
@@ -430,7 +431,7 @@ export function PerformanceView({
               <button
                 type="button"
                 onClick={() => apply(withFilter(filters, "area", null))}
-                className={`${QUIET_LINK_CLS} text-xs`}
+                className={`${ACTION_LINK} text-xs`}
               >
                 Back to all areas
               </button>

@@ -54,7 +54,7 @@ function LinkButton({ href, icon: Icon, label }: { href: string; icon: React.Com
   return (
     <a
       href={href}
-      className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:border-[var(--color-accent-primary)] hover:text-[var(--color-text-primary)] transition-colors"
+      className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:border-[var(--color-border-hover)] hover:text-[var(--color-text-primary)] transition-colors"
     >
       <Icon className="h-3 w-3" />
       <span>{label}</span>
@@ -167,7 +167,7 @@ export function FileCard({ data, links, hideHeader = false, className }: FileCar
                 {docs.doc_url && (
                   <a
                     href={docs.doc_url}
-                    className="inline-flex items-center gap-1 mt-1 text-[var(--color-accent-primary)] hover:underline text-xs"
+                    className="inline-flex items-center gap-1 mt-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline text-xs"
                   >
                     Open doc <ExternalLink className="h-3 w-3" />
                   </a>

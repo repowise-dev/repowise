@@ -20,6 +20,7 @@ import { SetupRowView, useLinkedRow, useSetupText } from "./setup-row";
 import { firstCallerName, type RungGroup, type SetupRow, type SetupView } from "./setup-rows";
 import { useSetupControls } from "./setup-controls";
 import { setupKey, useEvidenceStatus, useSetupData, useSetupView } from "./use-setup";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--color-text-tertiary)]";
 
@@ -169,7 +170,7 @@ function SetupLoaded({
 }
 
 const ASIDE_LINK =
-  "text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]";
+  `text-xs font-medium ${INLINE_LINK}`;
 
 /** A rung's heading aside: done, the tour on the map, every plugin on the running system. */
 function RungAside({ repoId, group }: { repoId: string; group: RungGroup }) {
@@ -263,7 +264,7 @@ function FinishSetupHero({ repoId, setup }: { repoId: string; setup: SetupRespon
         <button
           type="button"
           onClick={() => void dismiss()}
-          className="font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`font-medium ${INLINE_LINK}`}
         >
           {t("notNow")}
         </button>
@@ -295,7 +296,7 @@ function SkippedFiles({ files }: { files: string[] }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px]"
+        className={`text-xs font-medium ${INLINE_LINK}`}
       >
         {open ? t("hideFiles") : t("showFiles")}
       </button>

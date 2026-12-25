@@ -16,6 +16,7 @@ import { Markdown } from "../shared/markdown";
 import { ConfidenceBadge } from "../wiki/confidence-badge";
 import type { DocPage } from "@repowise-dev/types/docs";
 import { RelativeTime } from "../shared/relative-time";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface GraphDocPanelProps {
   /** Node id whose docs are being shown. Used in the header subtitle. */
@@ -55,7 +56,7 @@ export function GraphDocPanel({
     <div className="flex h-full min-h-0 flex-col">
       {/* Header */}
       <div className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border-default)] shrink-0">
-        <FileText className="h-4 w-4 text-[var(--color-accent-primary)] shrink-0" />
+        <FileText className="h-4 w-4 text-[var(--color-text-secondary)] shrink-0" />
         <div className="flex-1 min-w-0">
           <p className="text-xs font-medium text-[var(--color-text-primary)] truncate">
             {page?.title ?? nodeId.split("/").pop()}
@@ -68,7 +69,7 @@ export function GraphDocPanel({
           {page && fullPageHref && (
             <a
               href={fullPageHref}
-              className="text-[var(--color-text-tertiary)] hover:text-[var(--color-accent-primary)] transition-colors p-1"
+              className="text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] transition-colors p-1"
               title="Open full page"
             >
               <ExternalLink className="h-3.5 w-3.5" />
@@ -111,7 +112,7 @@ export function GraphDocPanel({
       <div ref={scrollRef} className="flex-1 overflow-y-auto">
         {isLoading && (
           <div className="flex items-center justify-center h-32">
-            <Spinner size="lg" label="Loading documentation" className="text-[var(--color-accent-primary)]" />
+            <Spinner size="lg" label="Loading documentation" className="text-[var(--color-text-primary)]" />
           </div>
         )}
 
@@ -134,7 +135,7 @@ export function GraphDocPanel({
             {fullPageHref ? (
               <a
                 href={fullPageHref}
-                className="text-xs text-[var(--color-accent-primary)] hover:underline"
+                className={`text-xs ${ACTION_LINK}`}
               >
                 Open the file page
               </a>
@@ -142,7 +143,7 @@ export function GraphDocPanel({
               browseDocsHref && (
                 <a
                   href={browseDocsHref}
-                  className="text-xs text-[var(--color-accent-primary)] hover:underline"
+                  className={`text-xs ${ACTION_LINK}`}
                 >
                   Browse all docs
                 </a>

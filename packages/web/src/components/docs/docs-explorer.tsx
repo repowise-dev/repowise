@@ -3,7 +3,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import useSWR from "swr";
 import { useSearchParams, useRouter } from "next/navigation";
-import { BookOpen, Search } from "lucide-react";
+import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { usePages } from "@/lib/hooks/use-pages";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
@@ -14,20 +14,10 @@ import {
   canPresent,
   loadPresentSource,
 } from "@repowise-dev/ui/present";
-import {
-  DEFAULT_PERSONA,
-  type ReaderPersona,
-  isReaderPersona,
-  personaFilteringApplies,
-} from "@repowise-dev/ui/docs/reader-persona";
 import { DocsHeader } from "./docs-header";
 import { TREE_COLUMN, TreeToggle, useDocsPanels } from "./docs-panels";
 import { DocsViewer } from "./docs-viewer";
-import { AskAboutThis, AskAboutThisField } from "@repowise-dev/ui/chat";
-import {
-  ReaderLevelControl,
-  SidebarToggle,
-} from "@repowise-dev/ui/docs/docs-page-actions";
+import { SidebarToggle } from "@repowise-dev/ui/docs/docs-page-actions";
 import { BulkGenerateDialogs, BulkWriteButton, NoProseNotice } from "./bulk-generate-dialogs";
 import { useDocsTreeCopy } from "./use-docs-copy";
 import { buildDocsMenuGroups } from "./docs-menu";
@@ -51,7 +41,6 @@ interface DocsExplorerProps {
 
 export function DocsExplorer({ repoId }: DocsExplorerProps) {
   const t = useTranslations("docs");
-  const tc = useTranslations("common");
   const { pages, isLoading, mutate } = usePages(repoId);
   // The list carries no bodies, so the reader's page is fetched on its own.
   // Only the id is state; the page itself is whatever that id resolves to,
@@ -77,28 +66,6 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  // Reader persona — a client-side section filter, persisted in the URL
-  // (?reader=) so a chosen depth is shareable and survives navigation. Owned
-  // here (not in the viewer) because the control renders in the DocsHeader.
-  const readerParam = searchParams.get("reader");
-  const persona: ReaderPersona = isReaderPersona(readerParam) ? readerParam : DEFAULT_PERSONA;
-  const setPersona = useCallback(
-    (next: ReaderPersona) => {
-      const params = new URLSearchParams(searchParams.toString());
-      if (next === DEFAULT_PERSONA) params.delete("reader");
-      else params.set("reader", next);
-      const qs = params.toString();
-      router.replace(qs ? `?${qs}` : "?", { scroll: false });
-    },
-    [router, searchParams],
-  );
-  // The reader control only renders when filtering would change this page —
-  // on curated pages (guided tour, overviews) it's a no-op, so it hides.
-  const personaHasEffect = useMemo(
-    () => (selectedPage ? personaFilteringApplies(selectedPage.content) : false),
-    [selectedPage],
-  );
-
   // The bar's one bulk model action, shown only while concept pages are still
   // stubs, with how many. A structural page is never a stub.
   const stubCount = useMemo(
@@ -118,7 +85,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     view: "repo.docs",
     nudges: [hasStubs && "docs"],
     // The write button is the same action as the model step: it moves into
-    // the band while the band is up, and the toolbar drops its copy.
+    // the band while the band is up, and the tree and menu drop their copy.
     actions: modelStepActions(stubCount, t("bulk.button", { count: stubCount }), bulk),
     // With no model step served (no model found here), the landing page's
     // NoProseNotice asks in its own words and carries the hosted tip.
@@ -126,7 +93,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     className: "mb-5",
   });
   // One ask for the write action: the band while the model step is up, else
-  // the landing page's notice, else the toolbar button.
+  // the landing page's notice, else the tree and the More menu.
   const modelStep = docsStep.shown && docsStep.step?.rule === "docs_model_ready";
   // While the payload is read on the landing page, the button waits too, so it
   // never shows for a moment before the notice or the band takes over.
@@ -153,12 +120,18 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
       setSelectedPageId(pageParam);
       return;
     }
-    // No ?page= in the URL — open the repo overview by default (falling back
-    // to the first page) so the viewer never lands on an empty state.
-    if (selectedPageId || pages.length === 0) return;
+    // No ?page= in the URL — keep the open page, else open the repo overview
+    // (falling back to the first page) so the viewer never lands on an empty
+    // state. Its id goes into the URL: chat reads the open page from there.
     const overview = pages.find((p) => p.page_type === "repo_overview");
-    setSelectedPageId((overview ?? pages[0])?.id ?? null);
-  }, [pages, pageParam, selectedPageId]);
+    const id = selectedPageId ?? (overview ?? pages[0])?.id;
+    if (!id) return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("page", id);
+    setSelectedPageId(id);
+    // Not a navigation: the page is already on its way.
+    window.history.replaceState(null, "", `?${params.toString()}`);
+  }, [pages, pageParam, selectedPageId, searchParams]);
 
   // After a page is (re)generated, pull the fresh list (freshness and stub
   // state live there) and refetch the page on screen so its content and
@@ -264,15 +237,18 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     downloadTextFile(header + selectedPage.content, filename);
   }, [selectedPage]);
 
+  const writeCount = writeAsked ? 0 : stubCount;
+  const writing = bulk.jobId != null;
   const menuGroups = buildDocsMenuGroups({
     t,
+    onSearch: () => setSearchOpen(true),
+    write: writeCount > 0 ? { count: writeCount, running: writing, open: bulk.open } : null,
     hasPage: !!selectedPage,
     onExportPage: handleExportPage,
     onExportAll: handleExportAll,
     exporting: isExporting,
     zipHref: `/api/repos/${repoId}/export`,
     onPresent: presentable ? () => setPresent(true) : null,
-    reader: personaHasEffect ? { persona, setPersona } : null,
   });
 
   // The tree panel, rendered at every state so it keeps the full height of the
@@ -306,6 +282,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
         <DocsTree
           pages={pages}
           copy={treeCopy}
+          summaryAction={<BulkWriteButton count={writeCount} running={writing} onClick={bulk.open} />}
           // The id, not the fetched page: the row should highlight on click,
           // not once its body has come back.
           selectedPageId={selectedPageId}
@@ -336,13 +313,11 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     body = (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
         <div className="w-full max-w-[720px] text-left">{docsStep.element}</div>
-        <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
-          <BookOpen className="h-8 w-8 text-[var(--color-text-tertiary)]" />
-        </div>
+        <BookOpen aria-hidden className="h-5 w-5 text-[var(--color-text-tertiary)]" />
         <div className="space-y-1">
-          <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
+          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">
             {t("explorer.emptyTitle")}
-          </h3>
+          </h2>
           <p className="text-xs text-[var(--color-text-secondary)] max-w-sm">
             {t("explorer.emptyBody")}
           </p>
@@ -367,7 +342,6 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
             selectedPageId && !pageLoading && !selectedPage ? selectedPageId : undefined
           }
           onSelectPage={handleSelectPage}
-          persona={persona}
           sidebarOpen={sidebarOpen}
           onGenerated={handleGenerated}
           topSlot={docsStep.element}
@@ -398,39 +372,15 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     // straight into it; the grid, not the order, places it.
     <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[auto_minmax(0,1fr)]">
       <div className="col-start-1 row-start-1 min-w-0 lg:col-start-2">
-        {/* Reading, searching and the one bulk model action stay in the bar;
-            the rest is in More. The page's own model action and its freshness
-            live in the reader's metadata row, under the title they act on. */}
+        {/* The bar switches views and panels; every action is in More. The
+            page's own model action and its freshness live in the reader's
+            metadata row, under the title they act on. */}
         <DocsHeader
           leading={treeToggle}
           pageTitled={pageTitled}
           menuGroups={menuGroups}
           menuBusy={isExporting}
         >
-          {personaHasEffect && (
-            <ReaderLevelControl
-              persona={persona}
-              setPersona={setPersona}
-              className="hidden sm:inline-flex"
-            />
-          )}
-          {selectedPage && <PageAsk page={selectedPage} />}
-          <BulkWriteButton
-            count={writeAsked ? 0 : stubCount}
-            running={bulk.jobId != null}
-            onClick={bulk.open}
-          />
-          <button
-            onClick={() => setSearchOpen(true)}
-            aria-label={tc("search")}
-            className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)] sm:px-2.5"
-          >
-            <Search className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{tc("search")}</span>
-            <kbd className="hidden rounded border border-[var(--color-border-default)] px-1 py-0.5 text-[10px] sm:inline">
-              ⌘K
-            </kbd>
-          </button>
           {selectedPage && (
             <SidebarToggle
               open={sidebarOpen}
@@ -484,7 +434,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   );
 }
 
-/** The toolbar's write action, for the docs model step's band; none without stubs. */
+/** The bulk write action, for the docs model step's band; none without stubs. */
 function modelStepActions(
   stubCount: number,
   label: string,
@@ -501,35 +451,4 @@ function showsModelAsk(
   pages: readonly PageSummary[],
 ): boolean {
   return page?.page_type === "repo_overview" && hasStubs && !pages.some(isWrittenByModel);
-}
-
-/**
- * Ask about the page being read: a field where the bar has room for one, the
- * icon where it does not. Both hand the page to chat as its context.
- */
-function PageAsk({ page }: { page: { id: string; title: string } }) {
-  const t = useTranslations("docs");
-  const context = {
-    kind: "documentation",
-    label: page.title,
-    target: page.id,
-    targetKind: "documentation",
-  } as const;
-  const question = t("explorer.askQuestion", { title: page.title });
-  return (
-    <>
-      <AskAboutThisField
-        context={context}
-        question={question}
-        placeholder={t("explorer.askPlaceholder")}
-        className="hidden w-56 lg:flex"
-      />
-      <AskAboutThis
-        context={context}
-        question={question}
-        label={t("explorer.askLabel", { title: page.title })}
-        className="shrink-0 lg:hidden"
-      />
-    </>
-  );
 }

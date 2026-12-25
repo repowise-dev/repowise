@@ -1132,7 +1132,86 @@
     },
     "docDrift": {
       "cleanTitle": "未发现文档漂移",
-      "cleanBody": "文档中提到的每个文件路径仍然有效。每次更新都会重新检查，重命名或移动文件后值得再看一次。"
+      "cleanBody": "文档中能够检查的引用全部仍然有效。每次更新都会重新检查。",
+      "summary": "{documents, number} 个文档中有 {findings, number} 处引用与仓库不符",
+      "coverage": "只统计能够检查的引用，因此可能还有遗漏。",
+      "caution": "每一处都值得看一看，但不一定是错误。",
+      "newSinceUpdate": "上次更新后新增 {count, number} 处。",
+      "showing": "仅显示前 {shown, number} 处，共 {total, number} 处。",
+      "kindFilter": "引用类型",
+      "allKinds": "全部类型",
+      "kinds": {
+        "path": "文件",
+        "link": "链接",
+        "anchor": "标题",
+        "command": "命令",
+        "symbol": "代码中的名称"
+      },
+      "sentence": {
+        "path": "提到 <name></name>，但这个文件不存在",
+        "link": "链接到 <name></name>，但这个文件不存在",
+        "heading": "链接到标题 <name></name>，但本文档中没有这个标题",
+        "headingElsewhere": "链接到标题 <name></name>，但 <document></document> 中没有这个标题",
+        "command": "提到命令 <name></name>，但这个命令不存在",
+        "symbol": "提到 <name></name>，但代码中已没有这个名称",
+        "other": "提到 <name></name>，但找不到它"
+      },
+      "line": "第 {line} 行",
+      "isNew": "新增",
+      "mayBeExample": "可能只是示例",
+      "lessCertain": "把握较低",
+      "likelyNow": "现在可能是",
+      "fixAll": "用 AI 修复这些",
+      "fixOne": "用 AI 修复",
+      "fixOneNamed": "用 AI 修复 {document}:{line}",
+      "onlyDocument": "仅显示 <document></document>。",
+      "showAll": "显示全部",
+      "nothingHere": "这里没有需要修复的内容",
+      "loadError": "无法加载文档漂移",
+      "refreshError": "无法刷新列表",
+      "staleRows": "下面的列表是之前的结果。",
+      "retry": "重试",
+      "asWritten": "原文",
+      "where": "在文档中的位置",
+      "checked": "检查内容",
+      "looked": {
+        "path": "仓库中没有同名文件。",
+        "link": "链接指向的路径上没有文件。",
+        "heading": "本文档中没有标题对应这个锚点。",
+        "headingElsewhere": "链接的文档存在，但其中没有标题对应这个锚点。",
+        "makeTarget": "Makefile 中没有这个名称的目标。",
+        "script": "package.json 中没有这个名称的脚本。",
+        "symbol": "代码中现在没有这个名称。"
+      },
+      "definedIn": "写下这一行时，它定义在 <place></place>（提交 <commit></commit>）。",
+      "suggestionBasis": {
+        "package_split": "已变成一个包",
+        "git_rename": "在 git 中重命名",
+        "similar_heading": "相似的标题",
+        "similar_target": "相似的目标",
+        "symbol_rename": "符号已重命名"
+      },
+      "openDocument": "打开文档",
+      "promptTitle": "文档修复提示词",
+      "promptDescription": "把这一行、检查内容和修复规则交给智能体。",
+      "unavailable": {
+        "not_computed": {
+          "title": "尚未检查文档",
+          "description": "此索引中没有这项检查的结果，因此无法判断文档是否正确。检查会在更新时运行。"
+        },
+        "index_predates_doc_drift": {
+          "title": "此索引早于文档检查功能",
+          "description": "目前没有可读取的结果。请重新索引仓库以运行检查。"
+        },
+        "drift_read_failed": {
+          "title": "无法读取结果",
+          "description": "索引存在但读取失败，通常是因为数据库被其他进程锁定。重新索引没有帮助，请稍后再试。"
+        },
+        "unknown": {
+          "title": "文档漂移不可用",
+          "description": "索引给出了此版本无法识别的原因。更新 Repowise 后可能会有说明。"
+        }
+      }
     },
     "docsTabs": {
       "explorer": "浏览",
@@ -1206,7 +1285,8 @@
         "linesCovered": "行覆盖率",
         "branchesCovered": "分支覆盖率",
         "table": {
-          "function": "文件",
+          "function": "函数或文件",
+          "wholeFile": "整个文件",
           "ccn": "最大圈复杂度",
           "lines": "代码行数",
           "importers": "引用方",
@@ -1713,16 +1793,13 @@
       "hideTree": "隐藏页面树",
       "showTree": "显示页面树",
       "pagesToggle": "页面",
-      "askQuestion": "结合源码解释「{title}」，并列出它所依赖的文件。",
-      "askLabel": "就 {title} 提问",
-      "askPlaceholder": "就本页提问",
       "more": "更多",
       "menu": {
+        "search": "搜索页面正文",
         "exportPage": "导出此页面（Markdown）",
         "exportAll": "导出全部页面（Markdown）",
         "exportZip": "下载 ZIP 压缩包",
-        "present": "演示",
-        "readerLevel": "阅读深度"
+        "present": "演示"
       },
       "modelAsk": "添加模型，为这些页面写出原理和原因。",
       "modelAskSub": "{count} 个页面由索引生成。即使没有模型，你的智能体的回答也已经在使用索引。"
@@ -1772,7 +1849,9 @@
       "writtenBy": "由 {model} 撰写",
       "writtenByModel": "由模型撰写",
       "updated": "更新于 {relative}",
-      "inModule": "属于 {name}",
+      "inLayer": "{name} 层",
+      "onThisPage": "本页内容",
+      "linkedBy": "{count} 个页面链接到此",
       "openFilePage": "打开文件页面",
       "openFilePageTitle": "{path} 的健康度、历史和依赖方",
       "builtFromSources": "基于 {count} 个源文件",
@@ -2847,7 +2926,6 @@
       "moreChanges": "另有 {count} 个变更",
       "mightBreakTitle": "可能影响你的地方",
       "mightBreakNone": "测量结果中没有公共声明被删除或破坏。",
-      "moreBreaking": "另有 {count} 项",
       "shapeTitle": "代码结构",
       "shapeAdded": "新增 {count} 个文件",
       "shapeRemoved": "删除 {count} 个文件",
@@ -2863,7 +2941,6 @@
       "shapeNoneRead": "{total} 个变更的结构均未读取。",
       "shapeLinks": "当前涉及新增文件的 {count} 条组件间连接",
       "shapeNone": "未测量到结构变化（不计依赖版本变化及对本仓库内文件夹的引用）。",
-      "otherChanges": "这些组件之外还有 {count} 个变更",
       "signals": {
         "lines": "{count} 行生产代码",
         "changes": "{count} 个变更",
@@ -2877,18 +2954,15 @@
       "sectionThemes": "{count} 个主题",
       "sectionItems": "{count} 项",
       "gistMore": "（另有 {count} 项）",
-      "breakMeasured": "测量到 {count} 项公共声明被删除或变更。",
-      "breakSplit": "{measured} 处已测量，{uncertain} 处未确认。",
       "coverageChecked": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口。",
       "noneFoundChecked": "在已检查的 {checked} 个变更中未发现。",
       "mightBreakRemovedFrom": "已移除，位于",
       "mightBreakChangedIn": "发生不兼容变化，位于",
       "uncertain": "未确认",
       "uncertainHint": "比较无法确认这会破坏调用方。",
-      "breakRows": "{count} 个变更及其文件",
-      "readInWiki": "在 Wiki 中阅读：",
+      "readInWiki": "在文档中阅读：",
       "onTheMap": "在图谱中查看",
-      "wiki": "Wiki",
+      "wiki": "文档",
       "sectionsNav": "简报章节",
       "closeBriefing": "关闭简报",
       "stalled": "两分钟后仍在准备中。请重新加载页面再查看。",
@@ -2915,7 +2989,22 @@
       "healthMove": "健康度 {score}（本周 {delta}）",
       "healthScoringChanged": "健康度 {score}（本周评分方式有变化）",
       "coverageCheckedPartial": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口，其中 {partial} 个仅部分检查。",
-      "coverageOutside": "未列出：{count} 个破坏性变更来自此时间窗口变更之外的提交。"
+      "coverageOutside": "未列出：{count} 个破坏性变更来自此时间窗口变更之外的提交。",
+      "mainChanges": "主要变更",
+      "measuredFacts": "测量结果",
+      "storyChanges": "{count} 个变更",
+      "storyFiles": "主要位于",
+      "listedOf": "此处列出 {total} 项中的 {shown} 项。",
+      "seeAllChanges": "查看所有变更",
+      "explore": "按组件查看",
+      "exploreHint": "{total} 个组件中的 {shown} 个，变更最多的在前",
+      "breakCountSoFar": "目前发现 {count} 处可能的接口变化。",
+      "changeSize": "{name} 中的 {count, plural, other {# 行生产代码}}",
+      "notCheckedWhy": "没有任何变更检查过接口破坏：{reason}。",
+      "outsideComponents": "不属于任何组件",
+      "breakGroupOther": "未确认，或位于其他组件",
+      "breakMoreGroups": "再显示 {count} 项",
+      "summaryBreaksSoFar": "目前 {count} 处可能的破坏"
     },
     "currentChange": {
       "uncommitted": "{files, number} 个未提交的文件",

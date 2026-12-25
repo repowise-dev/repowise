@@ -9,6 +9,7 @@ import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 import { healthBandColor } from "../health/tokens";
 import { formatNumber } from "../lib/format";
 import { docPageCount } from "./overview-model";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface SnapshotCopy {
   /** The section's accessible name. */
@@ -182,7 +183,7 @@ const LABEL = "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--col
 const CAPTION =
   "text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] [text-wrap:pretty]";
 const LINK =
-  "inline-flex items-center gap-1 rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  "inline-flex items-center gap-1 rounded-sm font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
 export interface SnapshotProps {
   summary: OverviewSummaryResponse;
@@ -284,7 +285,7 @@ export function Snapshot({
                 <span className={`${LABEL} group-hover:text-[var(--color-text-secondary)]`}>{f.label}</span>
                 {f.value != null ? (
                   <span className="flex items-baseline gap-1">
-                    <span className="text-[22px] font-semibold leading-none tabular-nums text-[var(--color-text-primary)] group-hover:text-[var(--color-accent-primary)]">
+                    <span className="text-[22px] font-semibold leading-none tabular-nums text-[var(--color-text-primary)] group-hover:underline underline-offset-2">
                       {f.value}
                     </span>
                     {f.unit ? <span className="text-xs text-[var(--color-text-tertiary)]">{f.unit}</span> : null}
@@ -298,7 +299,7 @@ export function Snapshot({
                   {" · "}
                   <A
                     href={f.prompt.href}
-                    className="rounded-sm underline decoration-[var(--color-border-hover)] underline-offset-2 hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                    className={`rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
                   >
                     {f.prompt.label}
                   </A>

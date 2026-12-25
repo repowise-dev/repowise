@@ -4,16 +4,16 @@ import { Sparkles } from "lucide-react";
 import { useMemo } from "react";
 import { cn } from "@/lib/utils/cn";
 import { isWrittenByModel } from "@repowise-dev/ui/lib/page-types";
-import { Spinner } from "@repowise-dev/ui/ui/spinner";
+import { RegenerateButton } from "@repowise-dev/ui/wiki/regenerate-button";
 import { BulkGenerateConfirm } from "./bulk-generate-confirm";
 import { BulkGenerateProgress } from "./bulk-generate-progress";
 import { type useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
 import { useTranslations } from "next-intl";
 
 /**
- * The bar's one model action: write every subsystem page still built from the
- * index. Renders only while such pages remain (`count > 0`). On a
- * phone the label shortens; the count stays in the accessible name.
+ * Write every subsystem page still built from the index, beside the count of
+ * them above the pages tree. Looks like the page's own "Write this page with
+ * AI", and renders only while such pages remain (`count > 0`).
  */
 export function BulkWriteButton({
   count,
@@ -26,19 +26,14 @@ export function BulkWriteButton({
 }) {
   const t = useTranslations("docs");
   if (count <= 0) return null;
-  const label = t("bulk.button", { count });
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={running}
-      aria-label={label}
-      className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--color-model)]/40 bg-[var(--color-model-muted)] px-2 text-xs font-medium text-[var(--color-model)] transition-colors hover:text-[var(--color-model-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-model)] disabled:opacity-60 sm:px-2.5"
-    >
-      {running ? <Spinner size="sm" /> : <Sparkles aria-hidden className="h-3.5 w-3.5" />}
-      <span className="sm:hidden">{t("bulk.buttonShort")}</span>
-      <span className="hidden sm:inline">{label}</span>
-    </button>
+    <RegenerateButton
+      mode="write"
+      quiet
+      label={t("bulk.button", { count })}
+      isLoading={running}
+      onRegenerate={onClick}
+    />
   );
 }
 
@@ -46,7 +41,7 @@ export function BulkWriteButton({
  * The docs landing's model ask while no page carries model prose yet and no
  * model was found on this machine (with one, the docs model step's band asks
  * instead). It says what a model adds and offers the same bulk action as the
- * bar, which steps aside while this shows.
+ * tree and the More menu, which step aside while this shows.
  */
 export function NoProseNotice({
   pages,
@@ -109,7 +104,7 @@ export function NoProseNotice({
 
 /**
  * The confirm and progress dialogs behind `BulkWriteButton`. Mounted on their
- * own so a run's progress outlives the button, which the bar drops once no
+ * own so a run's progress outlives the button, which is gone once no
  * subsystem page is left to write.
  */
 export function BulkGenerateDialogs({

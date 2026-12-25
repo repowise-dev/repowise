@@ -79,7 +79,7 @@ export function DecisionLineage({
                   <div className="flex items-center gap-2">
                     <Link
                       href={`${prefix}/decisions/${entry.id}`}
-                      className="truncate text-sm font-medium text-[var(--color-accent-primary)] hover:underline"
+                      className="truncate text-sm font-medium text-[var(--color-text-primary)] hover:underline"
                     >
                       {entry.title}
                     </Link>

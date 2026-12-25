@@ -59,6 +59,7 @@ export interface FirstLookCopy {
   /** Compact table headings. */
   table: {
     function: string;
+    wholeFile: string;
     ccn: string;
     lines: string;
     importers: string;
@@ -169,7 +170,8 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
   linesCovered: "lines covered",
   branchesCovered: "branches covered",
   table: {
-    function: "File",
+    function: "Function or file",
+    wholeFile: "Whole file",
     ccn: "Max CCN",
     lines: "Code lines",
     importers: "Importers",

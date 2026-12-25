@@ -21,6 +21,7 @@ import {
   type DecisionAcceptOptions,
 } from "./decision-confirm";
 import { DecisionAppliedLine, DecisionOrigin } from "./decision-origin";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * One record of the review queue, read in full without leaving the queue.
@@ -201,7 +202,7 @@ function DrawerHeader({
           <DrawerVerbs d={d} {...verbs} />
           <Link
             href={href}
-            className="text-xs text-[var(--color-text-secondary)] underline-offset-4 hover:text-[var(--color-text-primary)] hover:underline"
+            className={`text-xs ${ACTION_LINK}`}
           >
             Open and edit the full record
           </Link>

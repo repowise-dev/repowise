@@ -260,6 +260,10 @@ class Item:
     confidence_score: float | None = None
     #: ``shared_priority`` (value x confidence / effort): orders a section.
     priority: float = 0.0
+    #: Its place in Do next (``actions.engine.do_next_places``), which orders
+    #: "Do these first"; ``None`` when Do next lists no action for it. Worked
+    #: out on every build, so it is not part of the document.
+    place: int | None = None
     #: Rule-local order (lines a deletion removes), comparable only within a rule.
     weight: float = 0.0
     #: Every location the source had; ``locations`` keeps :data:`LOCATIONS_CAP`.

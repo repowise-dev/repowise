@@ -22,6 +22,7 @@ import { Button } from "../ui/button";
 import { SETTINGS_MICRO_LABEL, SettingsRow, SettingsRows } from "./settings-primitives";
 import { DEFAULT_PLUGINS_PANEL_LABELS, type PluginsPanelLabels } from "./plugins-panel-labels";
 import { PluginCatalog, StateMark, type Tone } from "./plugin-catalog";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** In `syncing`: a sync of every configured source is running. */
 export const ALL_SOURCES = "*";
@@ -94,7 +95,7 @@ function PluginItem({
                   {href ? (
                     <a
                       href={href}
-                      className="font-mono text-[var(--color-accent-primary)] hover:underline"
+                      className="font-mono text-[var(--color-text-primary)] hover:underline"
                     >
                       {s.key}
                     </a>
@@ -217,7 +218,7 @@ function BuildYourOwn({ guideHref, labels }: { guideHref: string; labels: Plugin
           href={guideHref}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-[var(--color-accent-primary)] hover:underline"
+          className={INLINE_LINK}
         >
           {labels.guide}
         </a>

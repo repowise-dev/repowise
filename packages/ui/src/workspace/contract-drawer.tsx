@@ -53,6 +53,7 @@ import {
   unmatchedReasonCopy,
   type ContractEntry,
 } from "./contract-facts";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** The identity a contract is fetched and linked by. */
 export interface ContractRef {
@@ -230,7 +231,7 @@ function Body({
               {fileHref ? (
                 <a
                   href={fileHref}
-                  className="rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                  className="rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
                   <FilePath path={contract.file_path} line={contract.line} mode="full" accent />
                 </a>
@@ -243,7 +244,7 @@ function Body({
                 {symbolHref ? (
                   <a
                     href={symbolHref}
-                    className="font-mono text-xs text-[var(--color-accent-primary)] [overflow-wrap:anywhere] hover:underline"
+                    className="font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere] hover:underline"
                   >
                     {contract.symbol_name}
                   </a>
@@ -345,7 +346,7 @@ function Body({
         <div className="sticky bottom-0 border-t border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-4 py-3">
           <a
             href={fullPageHref}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
             Open full page
@@ -508,7 +509,7 @@ function CounterpartRow({
       {codeHref ? (
         <a
           href={codeHref}
-          className="shrink-0 pt-0.5 text-[10px] font-medium text-[var(--color-accent-primary)] hover:underline"
+          className={`shrink-0 pt-0.5 text-[10px] font-medium ${ACTION_LINK}`}
         >
           Code
         </a>

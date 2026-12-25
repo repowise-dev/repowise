@@ -3,12 +3,14 @@
 import { useCallback } from "react";
 import Link from "next/link";
 import useSWR from "swr";
-import { ArrowRight, Flame, Bug } from "lucide-react";
+import { Flame, Bug } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { getGitMetadata } from "@/lib/api/git";
 import { summarizeFixHistory } from "@repowise-dev/ui/lib/fix-history";
 import { DocsReader } from "@repowise-dev/ui/docs/docs-reader";
+import { RailLabel } from "@repowise-dev/ui/docs/page-name";
 import { docsPagePath, fileEntityPath } from "@repowise-dev/ui/shared/entity";
+import { topPercent } from "@repowise-dev/ui/lib/format";
 import { isModelWrittenType } from "@repowise-dev/ui/lib/page-types";
 import { PageGenerateButton } from "./page-generate-button";
 import { Badge } from "@repowise-dev/ui/ui/badge";
@@ -16,35 +18,25 @@ import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
 import { VersionHistoryWrapper } from "@/components/wiki/version-history";
 import { SecurityPanelWrapper } from "@/components/wiki/security-panel";
 import { useGraphMetrics, useCallersCallees } from "@/lib/hooks/use-graph";
-import type { ReaderPersona } from "@repowise-dev/ui/docs/reader-persona";
 import type { DocPage, DocPageSummary } from "@repowise-dev/types/docs";
 import type { PageResponse, PageSummary } from "@/lib/api/types";
 import { useTranslations } from "next-intl";
 import { useDocsReaderCopy } from "./use-docs-copy";
 
-function PercentileBar({ value, label }: { value: number; label: string }) {
-  const t = useTranslations("docs");
-  const pct = 100 - value;
+/** One fact in the rail: the words on the left, the figure on the right. A rank
+ *  in the graph is neither good nor bad, so it takes no health colour. */
+function Fact({ label, children, mono = true }: { label: string; children: React.ReactNode; mono?: boolean }) {
   return (
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-xs text-[var(--color-text-tertiary)] shrink-0">{label}</span>
-      <div className="flex items-center gap-1.5">
-        <div className="w-16 h-1.5 rounded-full bg-[var(--color-bg-elevated)] overflow-hidden">
-          <div
-            className={cn(
-              "h-full rounded-full",
-              value >= 75 ? "bg-[var(--color-success)]" : value >= 50 ? "bg-[var(--color-warning)]" : "bg-[var(--color-text-tertiary)]",
-            )}
-            style={{ width: `${value}%` }}
-          />
-        </div>
-        <span className={cn(
-          "text-[10px] font-mono tabular-nums w-10 text-right",
-          value >= 75 ? "text-[var(--color-success)]" : value >= 50 ? "text-[var(--color-warning)]" : "text-[var(--color-text-tertiary)]",
-        )}>
-          {t("viewer.topPercent", { pct })}
-        </span>
-      </div>
+    <div className="flex items-baseline justify-between gap-3 text-xs">
+      <span className="shrink-0 text-[var(--color-text-tertiary)]">{label}</span>
+      <span
+        className={cn(
+          "min-w-0 text-right tabular-nums text-[var(--color-text-secondary)] [overflow-wrap:anywhere]",
+          mono && "font-mono",
+        )}
+      >
+        {children}
+      </span>
     </div>
   );
 }
@@ -72,73 +64,48 @@ function DocsSidebar({ repoId, targetPath }: { repoId: string; targetPath: strin
 
   return (
     <div className="space-y-4">
-      {/* Graph importance. No section header of its own — the rail groups these
-          under one "Signals" label, so the rows speak for themselves. */}
-      <div>
-        <div className="space-y-2">
-          <PercentileBar value={metrics.pagerank_percentile} label="PageRank" />
-          {metrics.betweenness_scored === false ? (
-            // Never measured, so a percentile bar would draw a rank it does not have.
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-[var(--color-text-tertiary)]">
-                {t("viewer.centrality")}
-              </span>
-              <span className="text-xs text-[var(--color-text-tertiary)]">
-                {t("viewer.notScored")}
-              </span>
-            </div>
-          ) : (
-            <PercentileBar
-              value={metrics.betweenness_percentile}
-              label={t("viewer.centrality")}
-            />
-          )}
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-[var(--color-text-tertiary)]">
-              {t("viewer.degree")}
-            </span>
-            <span className="text-xs font-mono text-[var(--color-text-secondary)]">
-              {t("viewer.degreeValue", {
-                inbound: metrics.in_degree,
-                outbound: metrics.out_degree,
-              })}
-            </span>
-          </div>
-          {metrics.is_entry_point && (
-            <Badge variant="accent" className="text-[10px]">
-              {t("viewer.entryPoint")}
-            </Badge>
-          )}
-        </div>
+      {/* No section header of its own: the rail groups these under one
+          "Signals" label, so the rows speak for themselves. */}
+      <div className="space-y-1.5">
+        <Fact label="PageRank">
+          {t("viewer.topPercent", { pct: topPercent(metrics.pagerank_percentile) })}
+        </Fact>
+        <Fact label={t("viewer.centrality")}>
+          {/* Never measured is said, not ranked. */}
+          {metrics.betweenness_scored === false
+            ? t("viewer.notScored")
+            : t("viewer.topPercent", { pct: topPercent(metrics.betweenness_percentile) })}
+        </Fact>
+        <Fact label={t("viewer.degree")}>
+          {t("viewer.degreeValue", { inbound: metrics.in_degree, outbound: metrics.out_degree })}
+        </Fact>
+        {metrics.community_label && (
+          <Fact label={t("viewer.community")} mono={false}>
+            <Link
+              href={`/repos/${repoId}/architecture?view=communities`}
+              className="underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
+            >
+              {metrics.community_label}
+            </Link>
+          </Fact>
+        )}
+        {metrics.is_entry_point && (
+          <Badge variant="outline" className="mt-1 text-[10px]">
+            {t("viewer.entryPoint")}
+          </Badge>
+        )}
       </div>
-
-      {/* Community — a single value, so it renders as a labelled row like the
-          rest rather than as its own titled section. */}
-      {metrics.community_label && (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-[var(--color-text-tertiary)]">
-            {t("viewer.community")}
-          </span>
-          <Link
-            href={`/repos/${repoId}/architecture?view=communities`}
-            className="inline-flex items-center gap-1 truncate text-xs text-[var(--color-accent)] hover:underline"
-          >
-            {metrics.community_label}
-            <ArrowRight className="h-2.5 w-2.5 shrink-0" />
-          </Link>
-        </div>
-      )}
 
       {/* Callers/Callees (for symbol pages) */}
       {callData && (callData.caller_count > 0 || callData.callee_count > 0) && (
         <div>
           {callData.caller_count > 0 && (
             <div className="mb-2">
-              <p className="text-[10px] text-[var(--color-text-tertiary)] mb-1">
+              <p className="text-xs text-[var(--color-text-tertiary)] mb-1">
                 {t("viewer.calledBy", { count: callData.caller_count })}
               </p>
               {callData.callers.slice(0, 5).map((c) => (
-                <p key={c.symbol_id} className="text-xs font-mono text-[var(--color-text-secondary)] truncate pl-2" title={c.symbol_id}>
+                <p key={c.symbol_id} className="text-xs font-mono text-[var(--color-text-secondary)] [overflow-wrap:anywhere]" title={c.symbol_id}>
                   {c.name}
                 </p>
               ))}
@@ -146,11 +113,11 @@ function DocsSidebar({ repoId, targetPath }: { repoId: string; targetPath: strin
           )}
           {callData.callee_count > 0 && (
             <div>
-              <p className="text-[10px] text-[var(--color-text-tertiary)] mb-1">
+              <p className="text-xs text-[var(--color-text-tertiary)] mb-1">
                 {t("viewer.calls", { count: callData.callee_count })}
               </p>
               {callData.callees.slice(0, 5).map((c) => (
-                <p key={c.symbol_id} className="text-xs font-mono text-[var(--color-text-secondary)] truncate pl-2" title={c.symbol_id}>
+                <p key={c.symbol_id} className="text-xs font-mono text-[var(--color-text-secondary)] [overflow-wrap:anywhere]" title={c.symbol_id}>
                   {c.name}
                 </p>
               ))}
@@ -227,71 +194,40 @@ function AtAGlance({ repoId, targetPath }: { repoId: string; targetPath: string 
           </Badge>
         )}
       </div>
-      <div className="mt-2 space-y-1 text-xs text-[var(--color-text-secondary)]">
+      <div className="mt-2 space-y-1.5 first:mt-0">
         {data.primary_owner_name && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--color-text-tertiary)]">
-              {t("viewer.owner")}
-            </span>
-            <span className="truncate" title={data.primary_owner_name}>
-              {data.primary_owner_name}
-              {data.primary_owner_commit_pct != null &&
-                ` · ${Math.round(data.primary_owner_commit_pct * 100)}%`}
-            </span>
-          </div>
+          <Fact label={t("viewer.owner")} mono={false}>
+            {data.primary_owner_name}
+            {data.primary_owner_commit_pct != null &&
+              ` · ${Math.round(data.primary_owner_commit_pct * 100)}%`}
+          </Fact>
         )}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[var(--color-text-tertiary)]">
-            {t("viewer.commits90d")}
-          </span>
-          <span className="font-mono">{data.commit_count_90d}</span>
-        </div>
+        <Fact label={t("viewer.commits90d")}>{data.commit_count_90d}</Fact>
         {fix && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--color-text-tertiary)]">
-              {t("viewer.bugFixes")}
-            </span>
-            <span
-              className="font-mono"
-              title={t("viewer.bugFixesTitle")}
-            >
+          <Fact label={t("viewer.bugFixes")}>
+            <span title={t("viewer.bugFixesTitle")}>
               {fix.count}
               {fix.age && ` · last ${fix.age}`}
             </span>
-          </div>
+          </Fact>
         )}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[var(--color-text-tertiary)]">
-            {t("viewer.contributors")}
-          </span>
-          <span className="font-mono">{data.contributor_count}</span>
-        </div>
+        <Fact label={t("viewer.contributors")}>{data.contributor_count}</Fact>
         {(data.agent_commit_count ?? 0) > 0 && (
           // Share of commits with a known source, beside that coverage;
           // withheld below the coverage floor. Unknown is never human.
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--color-text-tertiary)]">Agent-authored</span>
-            <span className="font-mono">
-              {data.agent_authored_pct != null
-                ? `≥${Math.round(data.agent_authored_pct * 100)}% of covered · `
-                : ""}
-              {data.agent_commit_count} · coverage{" "}
-              {Math.round((data.attribution_coverage ?? 0) * 100)}%
-            </span>
-          </div>
+          <Fact label="Agent-authored">
+            {data.agent_authored_pct != null
+              ? `≥${Math.round(data.agent_authored_pct * 100)}% of covered · `
+              : ""}
+            {data.agent_commit_count} · coverage{" "}
+            {Math.round((data.attribution_coverage ?? 0) * 100)}%
+          </Fact>
         )}
         {data.original_path && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="shrink-0 text-[var(--color-text-tertiary)]">
-              {t("viewer.renamedFrom")}
-            </span>
-            <span className="truncate font-mono" title={data.original_path}>
-              {data.original_path}
-            </span>
-          </div>
+          <Fact label={t("viewer.renamedFrom")}>{data.original_path}</Fact>
         )}
         {data.commit_count_capped && (
-          <p className="text-[10px] text-[var(--color-text-tertiary)]">
+          <p className="text-[11px] text-[var(--color-text-tertiary)]">
             {t("viewer.historyCapped")}
           </p>
         )}
@@ -309,7 +245,6 @@ interface DocsViewerProps {
   isLoading?: boolean;
   /** Select another page in-place (breadcrumb / prev-next / wiki links). */
   onSelectPage?: (page: DocPageSummary) => void;
-  persona: ReaderPersona;
   sidebarOpen: boolean;
   /** Called once an inline page upgrade completes so the host refreshes. */
   onGenerated?: () => void;
@@ -331,7 +266,6 @@ export function DocsViewer({
   repoId,
   isLoading,
   onSelectPage,
-  persona,
   sidebarOpen,
   onGenerated,
   missingPageId,
@@ -379,7 +313,6 @@ export function DocsViewer({
       isLoading={isLoading}
       onSelectPage={onSelectPage}
       onNavigatePageId={onNavigatePageId}
-      persona={persona}
       sidebarOpen={sidebarOpen}
       buildPageHref={buildPageHref}
       buildFileHref={buildFileHref}
@@ -422,9 +355,7 @@ export function DocsViewer({
           // label. They answer one question between them — what should I know
           // about this code before I touch it — so they read as one list.
           <div>
-            <p className="mb-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-              {t("viewer.signals")}
-            </p>
+            <RailLabel>{t("viewer.signals")}</RailLabel>
             <div className="flex flex-col gap-4">
               <AtAGlance repoId={repoId} targetPath={targetPath} />
               <DocsSidebar repoId={repoId} targetPath={targetPath} />
