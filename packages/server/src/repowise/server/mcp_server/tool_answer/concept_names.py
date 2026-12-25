@@ -12,6 +12,7 @@ and asks the symbol index for exact matches. One indexed query, no scan.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import select
@@ -20,6 +21,9 @@ from repowise.core.code_origin import prefer_production
 from repowise.core.persistence.models import GraphNode, WikiSymbol
 from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._helpers import is_excluded
+from repowise.server.mcp_server._origin_rank import file_origins
+from repowise.server.mcp_server._page_paths import in_scope
+from repowise.server.mcp_server._query_shape import _has_code_extension
 from repowise.server.mcp_server._query_terms import STOPWORDS
 from repowise.server.mcp_server.tool_answer.config import _ANCHOR_KINDS
 
@@ -30,6 +34,10 @@ _RUN_LENGTHS = (3, 2)
 _MAX_DEFINING_FILES = 6
 # Files the leg adds, at most. They join below the top hits, never above them.
 _MAX_FILES = 3
+# Files the caller's own names add, at most: a guess can name real code that is
+# not the answer, so the question's own top three always stay.
+_MAX_CALLER_FILES = 2
+_NAME_SEPARATOR_RE = re.compile(r"\.|::|#")
 # Plain words read, at most, from the start of the question: a pasted log
 # stays one small query (under 2 * 32 phrases, 6 forms each).
 _MAX_WORDS = 32
@@ -117,6 +125,53 @@ def _ranked_files(
         return []
     callable_in = {p for kind, p in rows if kind in _CALLABLE_KINDS}
     return sorted(files, key=lambda p: (p not in callable_in, -ranks.get(p, 0.0), p))
+
+
+async def caller_named_files(
+    session,
+    repo_id: str,
+    names: Sequence[str],
+    exclude_spec: Any = None,
+    *,
+    scope: str | None = None,
+) -> list[str]:
+    """The file each of the caller's *names* pins down, in the order passed.
+
+    A name pins a file down when exactly one production file defines it, spelled
+    the same; a dotted name counts by its last part. A name several production
+    files define, or only a test or a generated file does, says nothing.
+    """
+    leaves = [_NAME_SEPARATOR_RE.split(n.strip().removesuffix("()"))[-1] for n in names]
+    wanted = {
+        leaf
+        for name, leaf in zip(names, leaves, strict=True)
+        if leaf and not _has_code_extension(name)
+    }
+    if not wanted:
+        return []
+    res = await session.execute(
+        select(WikiSymbol.name, WikiSymbol.file_path).where(
+            WikiSymbol.repository_id == repo_id,
+            WikiSymbol.name.in_(sorted(wanted)),
+            WikiSymbol.kind.in_(_ANCHOR_KINDS),
+        )
+    )
+    defined_in: dict[str, set[str]] = {}
+    for name, path in res.all():
+        if path:
+            defined_in.setdefault(name, set()).add(path)
+    origins = await file_origins(session, repo_id, set().union(*defined_in.values()))
+    files: list[str] = []
+    for leaf in leaves:
+        shipped = [p for p in defined_in.get(leaf, ()) if origins.get(p) == "production"]
+        # Counted over the whole repository: a scope never makes a name unique.
+        if (
+            len(shipped) == 1
+            and in_scope(shipped[0], scope)
+            and not is_excluded(shipped[0], exclude_spec)
+        ):
+            files.append(shipped[0])
+    return list(dict.fromkeys(files))[:_MAX_CALLER_FILES]
 
 
 async def _file_pageranks(session, repo_id: str, paths: list[str]) -> dict[str, float]:

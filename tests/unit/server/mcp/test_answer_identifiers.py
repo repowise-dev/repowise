@@ -111,3 +111,290 @@ async def test_a_reduced_reply_names_the_identifiers_in_its_recovery(setup_mcp):
         "include": ["evidence"],
         "identifiers": ["guard"],
     }
+
+
+# --- A name one production file defines puts that file in the served five ---
+
+_PINNED = "app/persistence/symbol_store.py"
+_RANKED = [f"pkg/f{i}.py" for i in range(7)]
+
+
+@pytest.fixture
+def ranked(monkeypatch):
+    """Seven unrelated pages rank first, so only a placed file is new."""
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+
+    async def fake_retrieve(question, ctx, **_kw):
+        return [{"page_id": f"file_page:{p}", "score": 10.0 - i} for i, p in enumerate(_RANKED)]
+
+    async def fake_hydrate(hits, ctx, *, scope=None):
+        for h in hits:
+            h["target_path"] = h["page_id"].removeprefix("file_page:")
+            h.update(title=h["target_path"], summary="", snippet="", page_type="file_page")
+        return hits
+
+    monkeypatch.setattr(answer_mod, "_hybrid_retrieve", fake_retrieve)
+    monkeypatch.setattr(answer_mod, "_hydrate_hits", fake_hydrate)
+
+    async def run(question: str = "where does this get written to disk", **kw):
+        from repowise.core.persistence.database import get_session
+        from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
+
+        ctx = await _resolve_repo_context(None)
+        async with get_session(ctx.session_factory) as s:
+            repo_id = (await _get_repo(s)).id
+        kw = {"scope": None, "exclude_spec": None, **kw}
+        return await answer_mod._run_retrieval_pipeline(question, ctx, repo_id=repo_id, **kw)
+
+    return run
+
+
+def _paths(got) -> list[str]:
+    return [h.get("target_path") for h in got.hits]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["upsert_symbols", "store.upsert_symbols()", "Store::upsert_symbols"]
+)
+async def test_a_name_one_production_file_defines_joins_below_the_top_three(
+    setup_mcp, session, ranked, name
+):
+    await _seed(session, setup_mcp)
+    plain = _paths(await ranked())
+    got = await ranked(identifiers=(name,))
+    assert _paths(got) == [*plain[:3], _PINNED, plain[3]]
+    assert got.hits[3]["score"] == got.hits[2]["score"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "no_such_name",
+        "Upsert_Symbols",  # another spelling is another name
+        "test_upsert_symbols_persists",  # only a test defines it
+        "twice",  # two production files define it
+        "made_by_codegen",  # only generated code defines it
+        "upsert_symbols.py",  # a file name, not a symbol
+    ],
+)
+async def test_a_name_that_pins_down_no_file_changes_nothing(setup_mcp, session, ranked, name):
+    from tests.unit.server.mcp.test_answer_question_grounding import _sym
+
+    await _seed(session, setup_mcp)
+    session.add_all(
+        [
+            _sym("twice", "app/a.py"),
+            _sym("twice", "app/b.py"),
+            _sym("made_by_codegen", "app/api_pb2.py"),
+            _sym("py", "app/py_alias.py"),
+        ]
+    )
+    await session.commit()
+    plain, got = await ranked(), await ranked(identifiers=(name,))
+    assert got.hits == plain.hits
+    assert got.resolved_pool == plain.resolved_pool
+
+
+@pytest.mark.asyncio
+async def test_a_test_or_second_copy_does_not_hide_the_one_production_definition(
+    setup_mcp, session, ranked
+):
+    from tests.unit.server.mcp.test_answer_question_grounding import _sym
+
+    await _seed(session, setup_mcp)
+    session.add(_sym("upsert_symbols", "tests/persistence/fakes.py"))
+    await session.commit()
+    assert _paths(await ranked(identifiers=("upsert_symbols",)))[3] == _PINNED
+
+
+@pytest.mark.asyncio
+async def test_a_name_the_question_already_carries_places_its_file_once(setup_mcp, session, ranked):
+    await _seed(session, setup_mcp)
+    question = "where does upsert_symbols write to disk"
+    got = await ranked(question, identifiers=("upsert_symbols",))
+    assert _paths(got).count(_PINNED) == 1
+    assert _paths(got) == _paths(await ranked(question))
+
+
+@pytest.mark.asyncio
+async def test_at_most_two_files_join_and_scope_and_the_question_still_rule_files_out(
+    setup_mcp, session, ranked
+):
+    await _seed(session, setup_mcp)
+    names = ("run_update", "upsert_symbols", "Symbol")
+    got = _paths(await ranked(identifiers=names))
+    assert got[:3] == _paths(await ranked())[:3]
+    assert got[3:] == ["app/cli/update_command.py", _PINNED]
+    assert _PINNED not in _paths(await ranked(identifiers=names, scope="app/cli"))
+
+
+@pytest.mark.asyncio
+async def test_a_file_the_question_writes_out_is_not_pushed_past_the_cut(
+    setup_mcp, session, ranked
+):
+    await _seed(session, setup_mcp)
+    question = "how does app/models/symbol.py get written"
+    assert _paths(await ranked(question))[3] == "app/models/symbol.py"
+    got = _paths(await ranked(question, identifiers=("run_update", "upsert_symbols")))
+    assert got[3:] == ["app/models/symbol.py", "app/cli/update_command.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_never_makes_a_name_unique_and_two_files_are_the_most(setup_mcp, session):
+    from repowise.server.mcp_server.tool_answer.concept_names import caller_named_files
+    from tests.unit.server.mcp.test_answer_question_grounding import _sym
+
+    await _seed(session, setup_mcp)
+    session.add_all([_sym("twice", "app/a.py"), _sym("twice", "lib/b.py")])
+    await session.commit()
+    assert await caller_named_files(session, setup_mcp, ("twice",), scope="app") == []
+    three = ("run_update", "upsert_symbols", "Symbol")
+    assert await caller_named_files(session, setup_mcp, three) == [
+        "app/cli/update_command.py",
+        _PINNED,
+    ]
+
+
+def _hit(path: str, text: str, **extra) -> dict:
+    return {
+        "target_path": path,
+        "title": path,
+        "snippet": text,
+        "summary": "",
+        "score": 1.0,
+        **extra,
+    }
+
+
+def test_a_placed_file_leaves_the_coverage_of_the_question_as_it_was():
+    from repowise.server.mcp_server.tool_answer.confidence import hit_stems, uncovered_terms
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+
+    texts = ["walrus", "tokenizer", "", "", "walrus", "tokenizer walrus flush"]
+    hits = [_hit(f"f{i}.py", text) for i, text in enumerate(texts)]
+    question = "walrus tokenizer"
+    plain, stems = uncovered_terms(question, hits[:5]), hit_stems(hits[:5])
+    placed = place_caller_files(hits, ["f5.py"])[:5]
+    assert [h["target_path"] for h in placed] == ["f0.py", "f1.py", "f2.py", "f5.py", "f3.py"]
+    assert plain and uncovered_terms(question, placed) == plain
+    assert sorted(map(sorted, hit_stems(placed))) == sorted(map(sorted, stems))
+
+
+def test_a_clause_file_keeps_its_place_and_a_symbol_row_stands_for_its_file():
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+
+    hits = [_hit(f"f{i}.py", "") for i in range(6)]
+    hits[4]["_clause"] = "where are failures logged"
+    assert place_caller_files(hits, ["f5.py"])[:5] == hits[:5]
+
+    hits = [_hit("a.py::save", ""), *(_hit(f"f{i}.py", "") for i in range(4))]
+    hits.append(_hit("b.py::load", ""))
+    assert place_caller_files(hits, ["a.py"]) == hits
+    assert [h["target_path"] for h in place_caller_files(hits, ["b.py"])][3:5] == [
+        "b.py::load",
+        "f2.py",
+    ]
+
+
+def test_a_placed_file_never_changes_the_grade():
+    """Only the placed file holds the mechanism the answer names, so grading on
+    the files shown would call it grounded; graded without it, it is not."""
+    from repowise.server.mcp_server.tool_answer.confidence import (
+        _grade_answer,
+        placed_hits,
+        question_hits,
+    )
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+
+    def grade(hits: list[dict]):
+        return _grade_answer(
+            question="why do uploads stall",
+            question_ids=set(),
+            answer_text="Uploads stall because the `retry_scheduler` blocks them.",
+            hits=hits,
+            citations=["f0.py"],
+            symbol_bodies=[],
+            served_named_body=False,
+            dominance="ratio",
+        )
+
+    def ranked_hits() -> list[dict]:
+        body = [{"name": "stall_uploads", "signature": "def stall_uploads()"}]
+        rows = [_hit(f"f{i}.py", "uploads stall", score=9.0 - i, symbols=body) for i in range(5)]
+        return [*rows, _hit("retry_scheduler.py", "retry_scheduler blocks uploads")]
+
+    placed = place_caller_files(ranked_hits(), ["retry_scheduler.py"])[:5]
+    assert "retry_scheduler.py" in [h["target_path"] for h in placed]
+    assert question_hits(placed) == ranked_hits()[:5]
+    assert grade(placed) == grade(ranked_hits()[:5])
+    # Counted as the question's own evidence, the same row would lift the grade.
+    counted = [{k: v for k, v in h.items() if k != "_question_hits"} for h in placed]
+    assert grade(counted).confidence == "high" != grade(placed).confidence
+    assert [h["target_path"] for h in placed_hits(placed)] == ["retry_scheduler.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_function_shown_from_a_placed_file_does_not_raise_the_grade(
+    session, repo_id, tmp_path
+):
+    """Its related bodies reach the prompt, and one holds the answer's own word."""
+    from repowise.server.mcp_server.tool_answer.confidence import _grade_answer
+    from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+    from tests.unit.server.mcp.test_answer_grounding_bodies import _py
+    from tests.unit.server.mcp.test_answer_grounding_bodies import _seed as seed_files
+
+    source = "def stall_uploads(run):\n    retry_scheduler.block(run)\n    return run\n"
+    rows = [_py(repo_id, "s", "worker.py", "stall_uploads", 1, 3)]
+    ctx = await seed_files(session, repo_id, tmp_path, rows, {"worker.py": source})
+    question = "why do uploads stall"
+
+    def own() -> list[dict]:
+        body = [{"name": "stall_uploads", "signature": "def stall_uploads()"}]
+        return [
+            _hit(f"f{i}.py", "uploads stall", score=9.0 - i, symbols=body, page_type="file_page")
+            for i in range(5)
+        ]
+
+    def grade(hits: list[dict]):
+        return _grade_answer(
+            question=question,
+            question_ids=set(),
+            answer_text="Uploads stall because the `retry_scheduler` blocks them.",
+            hits=hits,
+            citations=["f0.py"],
+            symbol_bodies=[],
+            served_named_body=False,
+            dominance="ratio",
+        )
+
+    placed = place_caller_files(own(), ["worker.py"])[:5]
+    await attach_grounding_bodies(session, repo_id, placed, ctx, question)
+    (row,) = [h for h in placed if h["target_path"] == "worker.py"]
+    assert any("retry_scheduler" in g["source"] for g in row["_grounding"])
+    counted = [{k: v for k, v in h.items() if k != "_question_hits"} for h in placed]
+    assert grade(counted).confidence == "high"
+    assert grade(placed) == grade(own())
+    assert grade(placed).confidence == "medium"
+
+
+def test_a_file_moved_beside_a_placed_one_keeps_its_own_rank_for_the_grade():
+    from repowise.server.mcp_server.tool_answer.confidence import question_hits
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+
+    def rows() -> list[dict]:
+        return [_hit(f"{name}.py", "", score=9.0 - i) for i, name in enumerate("abcdef")]
+
+    placed = place_caller_files(rows(), ["e.py", "f.py"])[:5]
+    assert [h["target_path"] for h in placed] == ["a.py", "b.py", "c.py", "e.py", "f.py"]
+    assert question_hits(placed) == rows()[:5]
+
+
+def test_hits_without_a_placed_file_are_read_as_they_are():
+    from repowise.server.mcp_server.tool_answer.confidence import placed_hits, question_hits
+
+    hits = [_hit(f"f{i}.py", "") for i in range(5)]
+    assert question_hits(hits) is hits
+    assert placed_hits(hits) == []

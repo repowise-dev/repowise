@@ -150,7 +150,10 @@ from repowise.server.mcp_server.tool_answer.callers import (
 )
 from repowise.server.mcp_server.tool_answer.citations import answer_files
 from repowise.server.mcp_server.tool_answer.clauses import cover_clauses
-from repowise.server.mcp_server.tool_answer.concept_names import concept_defining_files
+from repowise.server.mcp_server.tool_answer.concept_names import (
+    caller_named_files,
+    concept_defining_files,
+)
 from repowise.server.mcp_server.tool_answer.confidence import (
     _agreement_dominant,
     _Grade,
@@ -158,6 +161,8 @@ from repowise.server.mcp_server.tool_answer.confidence import (
     _is_value_question,
     _retrieval_quality,
     dominance_reason,
+    placed_hits,
+    question_hits,
     uncovered_terms,
 )
 from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
@@ -241,6 +246,7 @@ from repowise.server.mcp_server.tool_answer.symbols import (
     _hydrate_symbols_for_hits,
     drop_ruled_out_files,
     lead_with_files,
+    place_caller_files,
     place_named_files,
     role_named_symbols,
 )
@@ -354,6 +360,22 @@ def _keep_in_scope(
     )
 
 
+async def _files_named_by_caller(
+    ctx, repo_id, identifiers: tuple[str, ...], exclude_spec, scope: str | None
+) -> list[str]:
+    """:func:`caller_named_files`; none without names or when the lookup fails."""
+    if not identifiers:
+        return []
+    try:
+        async with get_session(ctx.session_factory) as session:
+            return await caller_named_files(
+                session, repo_id, identifiers, exclude_spec, scope=scope
+            )
+    except Exception:
+        _log.warning("get_answer: looking up the passed names failed", exc_info=True)
+        return []
+
+
 @timed_stage("retrieve")
 async def _run_retrieval_pipeline(
     question: str, ctx, *, scope: str | None, exclude_spec, repo_id, identifiers=()
@@ -367,6 +389,9 @@ async def _run_retrieval_pipeline(
     # Live git greps: run beside retrieval rather than after it.
     documents = asyncio.create_task(
         find_documents(question, _repo_root(ctx), ctx, scope=scope, exclude_spec=exclude_spec)
+    )
+    pinned = asyncio.create_task(
+        _files_named_by_caller(ctx, repo_id, identifiers, exclude_spec, scope)
     )
     # Passed only when given, so a call without them retrieves as it always did.
     named = {"identifiers": identifiers} if identifiers else {}
@@ -490,8 +515,9 @@ async def _run_retrieval_pipeline(
     try:
         issue = await issue_files(ctx, question)
         trace_files = set(issue.traced)
+        asked = {*issue.traced, *issue.named}
     except Exception:
-        trace_files = set()
+        trace_files, asked = set(), set()
         _log.warning("get_answer: issue file lookup failed", exc_info=True)
     else:
 
@@ -536,12 +562,15 @@ async def _run_retrieval_pipeline(
         ]
         if written:
             hits = place_named_files(hits, written)
+            asked.update(written)
     hits = drop_ruled_out_files(hits, question)
     # A compound question gets each later clause's best file into the top five.
     with contextlib.suppress(Exception):
         hits = await cover_clauses(question, hits, ctx, scope=scope, exclude_spec=exclude_spec)
     hits, flow_paths = _keep_in_scope(hits, homonyms, flow_paths, scope)
     hits = _spread_document_sections(hits)
+    if (named_files := await pinned) and hits:
+        hits = drop_ruled_out_files(place_caller_files(hits, named_files, asked), question)
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
     # are still the best answer to "where do I look next".
     resolved_pool = list(hits)
@@ -552,7 +581,12 @@ async def _run_retrieval_pipeline(
         with contextlib.suppress(Exception):
             async with get_session(ctx.session_factory) as session:
                 await _hydrate_symbols_for_hits(
-                    session, repo_id, hits, ctx, question_ids=question_ids, question=question
+                    session,
+                    repo_id,
+                    question_hits(hits),
+                    ctx,
+                    question_ids=question_ids,
+                    question=question,
                 )
                 # Against `resolved_pool`: the point is the files below the cap.
                 # A missing `_defines` costs a `defines` key, never an answer.
@@ -1309,7 +1343,9 @@ async def get_answer(
         return _finish(early)
 
     fallback_targets = _fallback_targets(hits)
-    await _attach_excerpts(hits, ctx)
+    await _attach_excerpts(question_hits(hits), ctx)
+    if placed := placed_hits(hits):
+        await _attach_excerpts(placed, ctx)
     # The grade takes the dominance TIER so its note quotes only the measurement made.
     dominance = dominance_reason(hits, agreement_dominant=agreement_dominant)
     gated = await _gated_reply(

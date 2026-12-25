@@ -47,6 +47,7 @@ from repowise.server.mcp_server.tool_answer.confidence import (
     hit_stems,
     lead_leaves_retrieval,
     names_without_evidence,
+    question_hits,
 )
 from repowise.server.mcp_server.tool_answer.config import _BODY_NOTE, _RATIONALE_NOTE
 from repowise.server.mcp_server.tool_answer.evidence import (
@@ -193,14 +194,16 @@ async def _degraded_payload(
         lead = best_guesses[0]["file"]
     else:
         lead = next((r.get("path") for r in code_rationale[:1] if can_lead_answer(r)), None)
-    lead_outside_top = lead_leaves_retrieval(hits, lead)
+    lead_outside_top = lead_leaves_retrieval(question_hits(hits), lead)
     body_answered = (
         served_named_body
         and not lead_outside_top
         and _lead_answers_by_name(question, question_ids, symbol_bodies, body_candidates, hits)
     )
     absent = names_without_evidence(
-        [n for n in absent_names if asks_about_name(question, n)], hits, symbol_bodies
+        [n for n in absent_names if asks_about_name(question, n)],
+        question_hits(hits),
+        symbol_bodies,
     )
     if absent:
         absent = await asyncio.to_thread(names_no_file_mentions, repo_root, absent)
