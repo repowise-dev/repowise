@@ -24,6 +24,9 @@ from repowise.core.changes.structure import UNCERTAIN
 #: ``href(kind, item) -> url | None``.
 Href = Callable[[str, Mapping[str, Any]], str | None]
 
+#: Components named with their share of the breaking rows.
+GROUPS_NAMED = 5
+
 
 def _link(text: str, kind: str, item: Mapping[str, Any], href: Href | None) -> str:
     url = href(kind, item) if href else None
@@ -71,6 +74,14 @@ def break_lines(
         path = _link(str(r.get("path")), "file", r, href)
         lines.append(f"     {_ref(r, href)}  {name} in {path}{what}{why}")
     return lines if rows else [*lines, f"     {no_breaks(coverage)}"]
+
+
+def break_groups_line(groups: list[dict]) -> str:
+    """``ui 364, core 40 and 25 in 6 more``."""
+    named = ", ".join(f"{g['component']} {g['count']}" for g in groups[:GROUPS_NAMED])
+    if rest := groups[GROUPS_NAMED:]:
+        named += f" and {sum(g['count'] for g in rest)} in {len(rest)} more"
+    return named
 
 
 def coverage_lines(coverage: dict) -> list[str]:
@@ -125,6 +136,8 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     lines += break_lines(out["might_break"], href, out.get("coverage"))
     if (more := out.get("might_break_total", 0) - len(out["might_break"])) > 0:
         lines.append(f"     and {more} more")
+        if len(groups := out.get("might_break_groups") or []) > 1:
+            lines.append(f"     By component: {break_groups_line(groups)}")
     if "api_eligible" in (out.get("coverage") or {}):
         lines.append(f"     {coverage_line(out['coverage'])}")
     if out["other_changes"]:

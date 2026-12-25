@@ -22,6 +22,7 @@
  * repository model's prose once `prose_status` is `ready`.
  */
 export type {
+  BriefingBreakGroup,
   BriefingChange,
   BriefingCoverage,
   BriefingRanked,

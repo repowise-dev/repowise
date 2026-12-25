@@ -748,6 +748,10 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
     }
     if full["might_break_total"] > BRIEFING_BREAKING:
         out["might_break_total"] = full["might_break_total"]
+        out["might_break_groups"] = [
+            {"component": g["component"], "count": g["count"]}
+            for g in full["might_break_groups"][:BRIEFING_THEMES]
+        ]
     return out
 
 

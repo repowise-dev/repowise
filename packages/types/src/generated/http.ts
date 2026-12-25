@@ -505,6 +505,12 @@ export interface BlastRadiusResponse {
   overall_risk_score_compatibility: RiskCompatibilityField;
 }
 
+export interface BriefingBreakGroup {
+  component: string;
+  title?: string | null;
+  count: number;
+}
+
 export interface BriefingChange {
   id: string;
   ref?: string | null;
@@ -753,6 +759,7 @@ export interface ChangeBriefingResponse {
   themes: BriefingTheme[];
   might_break: Record<string, unknown>[];
   might_break_total?: number;
+  might_break_groups?: BriefingBreakGroup[];
   might_break_measured?: number;
   shape: BriefingShape;
   other_changes: number;

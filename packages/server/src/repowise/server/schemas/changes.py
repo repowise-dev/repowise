@@ -321,6 +321,12 @@ class BriefingTheme(BaseModel):
     more_changes: int = 0
 
 
+class BriefingBreakGroup(BaseModel):
+    component: str
+    title: str | None = None
+    count: int
+
+
 class BriefingShape(BaseModel):
     """What the changes read for structure did to the code's shape, measured;
     each row names its change. Counts cover the ``read`` changes only."""
@@ -389,6 +395,8 @@ class ChangeBriefingResponse(BaseModel):
     might_break: list[dict[str, Any]]
     #: Every breaking row in the window; ``might_break`` lists the first 20.
     might_break_total: int = 0
+    #: Every one of those rows by component, most first.
+    might_break_groups: list[BriefingBreakGroup] = []
     #: The rows whose certainty is ``measured``.
     might_break_measured: int = 0
     shape: BriefingShape

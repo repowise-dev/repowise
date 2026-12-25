@@ -342,7 +342,8 @@ counts.
 |---|---|
 | `window` | The window, with `cursor` and `history_reset` |
 | `themes` | The top components with their `signals` and changes |
-| `might_break`, `might_break_total` | Rows with `ref`, `qualified` (`Class.method`) and `certainty` |
+| `might_break`, `might_break_total` | The first 20 rows with `ref`, `qualified` (`Class.method`) and `certainty`, and how many there are |
+| `might_break_groups` | All of those rows by component (`{component, title, count}`), most first |
 | `shape` | The shape of the code, with `links_total` |
 | `ranked` | Every touched component with its `score` and `highlight` |
 | `roots` | Every component's directory, touched or not |
