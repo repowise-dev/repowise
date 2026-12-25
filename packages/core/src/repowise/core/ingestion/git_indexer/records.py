@@ -436,13 +436,20 @@ def _walk_churn(repo: Any, *rev: str) -> tuple[int | None, int | None]:
     return added, deleted
 
 
+def _diff_rows(record: str) -> list[str]:
+    """The closing numstat rows of a raw record whose message holds no line like them."""
+    lines = record.rstrip("\n").split("\n")
+    start = len(lines)
+    while start and _NUMSTAT_RE.match(lines[start - 1]):
+        start -= 1
+    return lines[start:]
+
+
 def _record_churn(record: str) -> tuple[int, int]:
-    """Lines added and deleted by one raw ``--numstat`` record: its closing rows, never its body."""
+    """Lines added and deleted by one raw ``--numstat`` record."""
     added = deleted = 0
-    for line in reversed(record.split("\n")):
-        if not _NUMSTAT_RE.match(line):
-            break
-        new, old, _path = line.split("\t", 2)
+    for row in _diff_rows(record):
+        new, old, _path = row.split("\t", 2)
         added += 0 if new == "-" else int(new)
         deleted += 0 if old == "-" else int(old)
     return added, deleted

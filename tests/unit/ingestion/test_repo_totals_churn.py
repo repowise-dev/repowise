@@ -433,6 +433,7 @@ def _long_history(path):
     commit("main.py", b"m = 1\nm = 2\n")
     repo.git.merge("-q", "--no-ff", "side", "-m", "merge side")
     commit("b.py", b"x = 0\n")
+    repo.git.commit("-q", "--allow-empty", "-m", "notes\n\n7\t9\tnot a row")
     return repo
 
 
@@ -447,8 +448,8 @@ def test_churn_from_the_kept_records_is_the_walks(tmp_path, window: int) -> None
     kept = capture_repo_totals(_SpyRepo(repo, revs), cache_dir=cache_dir)
     assert kept == _fresh(repo)
     assert _churn(kept) == (23, 19)
-    # Only the commits below the window are walked.
-    assert bool(revs) == (window < 6)
+    # All that is walked with every record at hand: the two commits whose message holds such a line.
+    assert (revs == ["-1", "-1"]) == (window == 500)
 
 
 def test_renames_read_another_way_are_walked(tmp_path) -> None:

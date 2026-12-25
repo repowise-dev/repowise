@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.git_commit_index import (
     _WINDOW_CACHE_NAME,
     cached_records,
@@ -399,12 +401,76 @@ def test_an_attributes_change_is_not_served_from_the_cache(tmp_path: Path) -> No
     base = 1_700_000_000
     _commit(repo, "sub/gen.py", "x = 1\n", "c0", base)
     _walk(repo, {"sub/gen.py"}, cache_dir)
-    assert set(cached_records(repo, cache_dir, repo.head.commit.hexsha)) == {
-        repo.head.commit.hexsha
-    }
+    first = repo.head.commit.hexsha
+    assert set(cached_records(repo, cache_dir, first, [first])) == {first}
 
     _commit(repo, "sub/.gitattributes", "gen.py -diff\n", "c1", base + 10)
-    assert cached_records(repo, cache_dir, repo.head.commit.hexsha) == {}
+    assert cached_records(repo, cache_dir, repo.head.commit.hexsha, [first]) == {}
     fresh = _walk(repo, {"sub/gen.py"}, None)
     assert fresh["sub/gen.py"][0][2] == 0
     assert _walk(repo, {"sub/gen.py"}, cache_dir) == fresh
+
+
+def _untracked_attributes(repo, root: Path) -> None:
+    (root / "sub" / ".gitattributes").write_text("gen.py -diff\n", encoding="utf-8")
+
+
+def _attributes_no_utf8(repo, root: Path) -> None:
+    (root / ".gitattributes").write_bytes(b"# \xe9\nsub/gen.py -diff\n")
+
+
+def _own_attributes_file(repo, root: Path) -> None:
+    (root / "own-attributes").write_text("gen.py -diff\n", encoding="utf-8")
+
+
+def _uncommitted_mailmap(repo, root: Path) -> None:
+    (root / ".mailmap").write_text("Alicia <alice@example.com>\n", encoding="utf-8")
+
+
+def _signatures(repo, root: Path) -> None:
+    repo.git.config("log.showSignature", "true")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _untracked_attributes,
+        _attributes_no_utf8,
+        _own_attributes_file,
+        _uncommitted_mailmap,
+        _signatures,
+    ],
+)
+def test_what_git_reads_beside_the_commits_drops_the_kept_records(tmp_path: Path, change) -> None:
+    root, cache_dir = tmp_path / "repo", tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = _init(root)
+    (root / "own-attributes").write_text("", encoding="utf-8")
+    repo.git.config("core.attributesFile", (root / "own-attributes").as_posix())
+    sha = _commit(repo, "sub/gen.py", "x = 1\n", "c0", 1_700_000_000)
+    _walk(repo, {"sub/gen.py"}, cache_dir)
+    assert set(cached_records(repo, cache_dir, sha, [sha])) == {sha}
+
+    change(repo, root)
+    assert cached_records(repo, cache_dir, sha, [sha]) == {}
+    assert _walk(repo, {"sub/gen.py"}, cache_dir) == _walk(repo, {"sub/gen.py"}, None)
+
+
+def test_a_message_line_like_a_row_is_left_to_git(tmp_path: Path) -> None:
+    root, cache_dir = tmp_path / "repo", tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = _init(root)
+    plain = _commit(repo, "a.py", "x = 1\n", "c0", 1_700_000_000)
+    repo.git.commit("-q", "--allow-empty", "-m", "notes\n\n7\t9\tghost.py")
+    head = repo.head.commit.hexsha
+    _walk(repo, {"a.py"}, cache_dir)
+    assert set(cached_records(repo, cache_dir, head, [plain, head])) == {plain}
+
+
+def test_only_the_wanted_records_are_kept(tmp_path: Path) -> None:
+    root, cache_dir = tmp_path / "repo", tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = _init(root)
+    shas = [_commit(repo, "a.py", f"x = {i}\n", f"c{i}", 1_700_000_000 + i) for i in range(3)]
+    _walk(repo, {"a.py"}, cache_dir)
+    assert set(cached_records(repo, cache_dir, shas[-1], shas[1:2])) == {shas[1]}

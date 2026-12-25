@@ -238,7 +238,7 @@ def _first_parent_records(
 
     raw = None
     if kept:
-        order = repo.git.log(f"-{limit}", "--first-parent", "--format=%H", rev).split()
+        order = repo.git.rev_list(f"-{limit}", "--first-parent", rev).split()
         records = {sha: kept[sha] for sha in order if sha in kept}
         lacking = [sha for sha in order if sha not in kept]
         for i in range(0, len(lacking), _SHA_BATCH):
@@ -250,6 +250,17 @@ def _first_parent_records(
     if raw is None:
         raw = _against_first_parent(repo, f"-{limit}", rev)
     return [parsed for record in raw if (parsed := _parse_commit_record(record)) is not None]
+
+
+def _kept_records(repo: Any, cache_dir: Path | None, head: str, limit: int) -> dict[str, str]:
+    """The index's records of the newest *limit* first-parent commits and all they merged."""
+    from repowise.core.ingestion.git_commit_index import cached_records
+
+    if cache_dir is None:
+        return {}
+    line = repo.git.rev_list(f"-{limit}", "--first-parent", head).split()
+    merged = repo.git.rev_list("--no-merges", head, f"^{line[-1]}").split()
+    return cached_records(repo, cache_dir, head, [*line, *merged])
 
 
 def _against_first_parent(repo: Any, *revisions: str) -> list[str]:
@@ -292,12 +303,9 @@ def _numstats(
     repo: Any, shas: list[str], kept: Mapping[str, str]
 ) -> dict[str, list[tuple[str, int, int]]]:
     """Each commit's files against its first parent; *kept* as in :func:`_first_parent_records`."""
-    from repowise.core.ingestion.git_indexer.records import _parse_commit_record
+    from repowise.core.ingestion.git_indexer.records import _diff_rows
 
-    out: dict[str, list[tuple[str, int, int]]] = {}
-    for sha in shas:
-        if sha in kept and (parsed := _parse_commit_record(kept[sha])) is not None:
-            out[sha] = _folded_files(parsed[1])
+    out = {sha: _folded_files(_diff_rows(kept[sha])) for sha in shas if sha in kept}
     shas = [sha for sha in shas if sha not in out]
     for i in range(0, len(shas), _SHA_BATCH):
         raw = repo.git.log(
@@ -381,8 +389,6 @@ def reconstruct_changes(
     holds it keeps its own across runs. *cache_dir* is where the index keeps its
     commit records, which a read of the whole window takes its rows from.
     """
-    from repowise.core.ingestion.git_commit_index import cached_records
-
     try:
         head = repo.head.commit.hexsha
     except Exception:
@@ -402,7 +408,7 @@ def reconstruct_changes(
             return []
     rev = f"{since_sha}..{head}" if since_sha else head
     # Not for the few new commits of an update: opening the records costs more.
-    kept = {} if since_sha else cached_records(repo, cache_dir, head)
+    kept = {} if since_sha else _kept_records(repo, cache_dir, head, limit)
     records = _first_parent_records(repo, rev, limit, kept)
     if not records:
         return []

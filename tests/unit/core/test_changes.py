@@ -887,3 +887,22 @@ def test_rows_the_index_holds_read_as_the_walks(history, tmp_path: Path, monkeyp
     assert _changes(r, cache_dir=cache_dir) == walked
     assert shas["anon_merge"] in asked
     assert (shas["lone"] in asked) == (window < 500)
+
+
+def test_a_split_merge_reads_no_file_from_a_message(tmp_path: Path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit")
+    r.git("checkout", "-q", "-b", "upstream")
+    r.commit("src/g.py", "docs: g (#30)\n\n7\t9\tghost.py")
+    r.git("commit", "-q", "--allow-empty", "-m", "docs: h (#31)\n\n7\t9\tghost.py")
+    r.git("checkout", "-q", "main")
+    r.merge("upstream", "Merge branch 'main' of github.com:x/y")
+    cache_dir = tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = gitpython.Repo(r.root)
+    load_commit_index(repo, 500, {"src/g.py"}, cache_dir=cache_dir)
+    repo.close()
+
+    kept = _changes(r, cache_dir=cache_dir)
+    assert kept == _changes(r)
+    assert [f for change in kept for f in change.files if f[0] == "ghost.py"] == []
