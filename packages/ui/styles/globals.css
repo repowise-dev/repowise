@@ -400,8 +400,11 @@
   /* ================================================================== */
   /* Non-color tokens (theme-independent)                               */
   /* ================================================================== */
-  --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "Geist Mono", "JetBrains Mono", "Fira Code", monospace;
+  /* next/font serves Geist under a generated family name, published as
+     --font-geist-sans / --font-geist-mono; the plain names are for hosts that
+     declare the face themselves (the VS Code webview). */
+  --font-sans: var(--font-geist-sans, "Geist"), "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: var(--font-geist-mono, "Geist Mono"), "JetBrains Mono", "Fira Code", monospace;
   /* Serif display face for docs/wiki headings (loaded via next/font as
      --font-lora; Georgia fallback keeps SSR/storybook surfaces sane). */
   --font-serif: var(--font-lora), "Lora", Georgia, serif;

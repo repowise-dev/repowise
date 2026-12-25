@@ -389,6 +389,11 @@ export function formatPercent(ratio: number, decimals = 0): string {
   return `${pct.toFixed(decimals)}%`;
 }
 
+/** The N of "Top N%" for a whole-number percentile: never 0, which says nothing. */
+export function topPercent(percentile: number): number {
+  return Math.max(1, 100 - percentile);
+}
+
 /** Render a surfaced 0-100 percentile as an honest upper-tail rank. */
 export function formatTopPercentile(percentile: number): string {
   const bounded = Math.min(Math.max(percentile, 0), 100);
