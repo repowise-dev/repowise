@@ -102,10 +102,11 @@ def _possible(nouns: list[str], text: str) -> int:
 def _statements(nouns: list[str], words: list[str], text: str, holder: set[str]) -> list[str]:
     """The text around each number a minified line sets, best ones only: those
     that add the most question words to *holder*, then carry the most themselves.
-    Every repeat is bounded, so the search stays linear in the line."""
+    Every repeat but the spaces is bounded, so the search stays linear in the line."""
     assigns = re.compile(
-        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s{{0,80}}"
-        rf"(?::[^=]{{0,120}}?)?[:=]\s{{0,80}}-?[0-9][0-9A-Za-z_.]{{0,20}}",
+        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s*"
+        rf"(?::[^=]{{0,120}}?)?[:=]\s*-?[0-9][0-9A-Za-z_.]{{0,20}}"
+        r"(?:(?<=[eE])[+-][0-9]{1,4})?",
         re.IGNORECASE,
     )
     wanted = [n for n in nouns if n not in holder]

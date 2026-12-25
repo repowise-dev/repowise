@@ -16,6 +16,7 @@ from repowise.server.mcp_server.tool_answer.bodies import (
     _gather_body_candidates,
 )
 from repowise.server.mcp_server.tool_answer.hydration import _hydrate_symbols_for_hits
+from repowise.server.mcp_server.tool_answer.projection import _cut_body
 
 
 def _git_repo(tmp_path, files: dict[str, str]):
@@ -137,7 +138,7 @@ async def test_a_minified_line_counts_the_words_beside_its_number(
         "maxFacetSize: number = 9000",
         '"maxFacetSize": {"type": "integer", "default": 9000}',
         f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
-        f"maxFacetSize = {' ' * 20}9000",
+        f"maxFacetSize = {' ' * 200}9000",
         # Another number beside as many of the words does not hide this one.
         f"maxFacetSize = 1; {_PAD} return {{maxFacetSize: 9000}}",
     ],
@@ -152,10 +153,30 @@ async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
     for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
         assert "9000 ..." in shown
         assert "acet" in shown
-        assert len(shown) < 700
+        assert len(shown) < 900
     assert bodies[0]["truncated"] is True
     assert bodies[0]["continuation"] == f"{_GENERATED}:1-1"
     assert "verified" not in bodies[0]
+
+
+def test_tied_statements_are_all_shown_and_an_exponent_is_kept() -> None:
+    text = f"maxFacetSize=1e-6; {_PAD} minFacetSize=1; {_PAD} maxDepth=4"
+    parts = value_lines._statements(["facet", "size"], ["max", "min"], text, set())
+    assert [p.rsplit(";", 1)[-1].strip() for p in parts] == ["maxFacetSize=1e-6", "minFacetSize=1"]
+
+
+@pytest.mark.parametrize(
+    ("chars", "lines", "continuation"), [(20, [1, 2], "f.js:3-4"), (500, [1, 4], "f.js:2-2")]
+)
+def test_a_body_with_a_cut_line_stays_marked_when_the_reply_shortens_it(
+    chars, lines, continuation
+) -> None:
+    source = "a = 1\n... b = 2 ...\nc = 3\nd = 4"
+    entry = {"path": "f.js", "name": "f", "lines": [1, 4], "source": source}
+    entry |= {"truncated": True, "continuation": "f.js:2-2"}
+    _cut_body(entry, chars, None)
+    assert (entry["lines"], entry["truncated"]) == (lines, True)
+    assert entry["continuation"] == continuation
 
 
 def test_the_words_beside_a_number_count_when_the_function_name_has_them_too() -> None:
