@@ -13,6 +13,7 @@ import networkx as nx
 import pytest
 
 from repowise.core.ingestion.graph import GraphBuilder, _metrics
+from repowise.core.ingestion.graph._pagerank import pagerank
 from repowise.core.pipeline.persist import persist_graph_nodes
 
 # Enough files and symbols that a sampled betweenness (500 sources) leaves some out.
@@ -110,7 +111,7 @@ async def test_every_metric_and_node_row_is_equal_under_other_co_change_weights(
     light = _graph(lambda number: 0.0001)
     heavy = _graph(lambda number: 1000.0 * (number + 1))
     # The weights are far enough apart for a metric that read them to show it.
-    assert nx.pagerank(light) != nx.pagerank(heavy)
+    assert pagerank(light) != pagerank(heavy)
 
     memo, rows = await _metrics_and_rows(tmp_path / "light", light, monkeypatch)
     other_memo, other_rows = await _metrics_and_rows(tmp_path / "heavy", heavy, monkeypatch)
