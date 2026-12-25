@@ -120,6 +120,13 @@ async def test_an_unknown_name_gets_no_statement(session, populated_db) -> None:
         ("How does flush_rows find which tests cover a diff?", False),
         ("Why does flush_rows skip lines not covered by tests?", False),
         ("Which tests cover the store?", False),
+        ("What does the test suite check about flush_rows?", False),
+        ("Which test runner runs flush_rows?", False),
+        ("Which test checksums does flush_rows write?", False),
+        ("Which test is running flush_rows?", False),
+        ("What tests exist for flush_rows?", True),
+        ("Which unit test verifies flush_rows?", True),
+        ("Which test exercises flush_rows?", True),
     ],
 )
 def test_only_a_question_for_the_tests_of_named_code_counts(question: str, asks: bool) -> None:

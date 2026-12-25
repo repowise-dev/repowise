@@ -22,8 +22,9 @@ from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server.tool_answer.callers import _named_ids, _named_targets
 
 _ASKS_FOR_TESTS = re.compile(
-    r"\b(?:which|what)\s+(?:[\w-]+\s+){0,2}?tests?(?:\s+(?:files?|cases?|functions?|suites?))?"
-    r"\s+(?:[a-z]+ly\s+)?(?:cover(?!age)|exercis|call|hit|run|reach|touch|check|verif|test|exist)"
+    r"\b(?:which|what)\s+(?:(?!do(?:es)?\b)[\w-]+\s+){0,2}?tests?(?:\s+(?:files?|cases?|functions?|suites?))?"
+    r"\s+(?:[a-z]+ly\s+)?(?:cover|exercis|call|hit|run|reach|touch|check|verif|test|exist)"
+    r"(?:e|y|e?s|e?d|ies|ied|(?:y|t|n)?ing)?\b"
     r"|\b(?:is|are)\s+there\s+(?:any\s+|a\s+)?(?:[\w-]+\s+)?tests?\s+(?:for|that|cover(?!age))"
     r"|\bwhere\s+(?:is|are)\s+[^?\n]{1,80}?\s+(?:unit[- ])?tested\b"
     r"|\b(?:is|are)\s+[^?\n]{1,80}?\s+covered\s+by\s+(?:any\s+|a\s+)?tests?\b",
