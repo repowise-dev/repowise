@@ -13,19 +13,16 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { parseAsBoolean, parseAsString, useQueryState } from "nuqs";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
+import { BreakRows, BriefingProvider, ChangeRows, noBreaksText, signalsText, type BreakRow } from "@repowise-dev/ui/overview";
 import { Segmented } from "@repowise-dev/ui/shared/segmented";
 import { formatDate } from "@repowise-dev/ui/lib/format";
 import type { ZoomMap, ZoomNode } from "@repowise-dev/ui/zoom";
 import type { BriefingWindowKind, ChangeBriefingResponse } from "@/lib/api/changes";
 import { useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { defaultWindow, keepSeenMarker, markerDate, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
-import {
-  BreakList,
-  signalsText,
-  ThemeChanges,
-  windowSummary,
-} from "@/components/overview/since-you-looked";
+import { briefingLinks, windowSummary } from "@/components/overview/since-you-looked";
 import { componentsOf, sinceLight, type SinceLight } from "./since-mode";
 import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
@@ -259,16 +256,29 @@ export function ZoomSinceSection({
   const o = useTranslations("overview.since");
   const theme = component ? briefing?.themes.find((th) => th.component === component) : undefined;
   if (!briefing || !theme) return null;
-  const rows = briefing.might_break.filter((row) => row.component === component);
+  const rows = (briefing.might_break as BreakRow[]).filter((row) => row.component === component);
   const capped = (briefing.might_break_total ?? 0) > briefing.might_break.length;
   return (
     <section className="flex flex-col gap-2 border-t border-[var(--color-border-default)] pt-3">
       <span className={MICRO}>{t("sectionTitle", { name: theme.title || theme.component })}</span>
       <p className="m-0 text-[12px] tabular-nums text-[var(--color-text-secondary)]">{signalsText(theme.signals, o)}</p>
-      <ThemeChanges repoId={repoId} theme={theme} />
-      <span className={MICRO}>{o("mightBreakTitle")}</span>
-      {/* A capped list may hold none of this component's rows; never claim "nothing" then. */}
-      {rows.length > 0 || !capped ? <BreakList repoId={repoId} rows={rows} total={rows.length} briefing={briefing} /> : null}
+      <BriefingProvider
+        briefing={briefing}
+        links={briefingLinks(repoId, briefing.window.kind as BriefingWindowKind)}
+        text={o}
+        LinkComponent={Link}
+      >
+        <ChangeRows changes={theme.changes} />
+        {(theme.more_changes ?? 0) > 0 && (
+          <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{o("moreChanges", { count: theme.more_changes ?? 0 })}</p>
+        )}
+        <span className={MICRO}>{o("mightBreakTitle")}</span>
+        {rows.length > 0 && <BreakRows rows={rows} />}
+        {/* A capped list may hold none of this component's rows; never claim "nothing" then. */}
+        {rows.length === 0 && !capped && (
+          <p className="m-0 text-xs text-[var(--color-text-secondary)]">{noBreaksText(briefing, o)}</p>
+        )}
+      </BriefingProvider>
       {capped && <p className="m-0 text-[11px] text-[var(--color-text-tertiary)]">{t("breakCapped")}</p>}
     </section>
   );

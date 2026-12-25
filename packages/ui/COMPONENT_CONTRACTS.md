@@ -841,6 +841,24 @@ deps, contract links, and contract count.
 
 ---
 
+## `overview/written-briefing` — `ChangeBriefing`
+
+The body of the "What changed" card. A written briefing leads when there is
+one; otherwise up to three stories (or the largest changes), what might break per
+component, and the rest behind one disclosure. The host keeps the window
+controls, notes, polling and routes.
+
+| Prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `briefing` | `Briefing` | yes | `ChangeBriefingResponse`, with `stories` and `might_break_groups` when the server sends them. |
+| `links` | `BriefingLinks` | yes | Where changes, files, documentation and the full list lead. `change` may return `null` or an external href. |
+| `sheet` | `BriefingSheetState` | yes | Controlled open section of the full briefing, with the sheet's title and summary line. |
+| `offer` | `ReactNode` | no | The host's way to have the briefing written, shown first while there is no prose. |
+| `text` | `BriefingText` | no | `(key, values) => string`; English by default. |
+| `LinkComponent` | `ElementType` | no | Defaults to `a`. |
+
+---
+
 ## `dashboard/*` — Repo overview tiles
 
 Presentational tiles that consume canonical engine artifacts. The

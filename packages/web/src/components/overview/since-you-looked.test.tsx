@@ -17,7 +17,7 @@ const model = vi.hoisted(() => ({ ready: true }));
 vi.mock("@/components/setup/use-setup", () => ({ useCanAsk: () => model.ready }));
 
 import { shortChangeId } from "@/lib/changes";
-import { briefingSections, displayTitle, linkCitations, SinceYouLooked } from "./since-you-looked";
+import { SinceYouLooked } from "./since-you-looked";
 
 const UNTIL = "2026-12-09T06:59:15+00:00";
 
@@ -94,21 +94,23 @@ describe("SinceYouLooked", () => {
     expect(mocks.hook).toHaveBeenLastCalledWith("r1", "7d", "plain", null);
     // Numbers first: changes, components, possible breaks, then the dates.
     expect(screen.getByText(/^12 changes · 3 components · 1 possible break · 7 days up to/)).toBeTruthy();
+    // Without stories, the main changes lead; the components and their counts wait behind Explore.
+    expect(screen.getByRole("heading", { name: "Main changes" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Core" }).getAttribute("href")).toBe("/repos/r1/knowledge-graph?since=true&window=7d&component=core");
     expect(screen.getByText("1,200 production lines, 4 changes, 2 files added, 1 removed or changed public declaration")).toBeTruthy();
     // The headline when a model wrote one, else the title, each to its change page.
-    expect(screen.getByRole("link", { name: "Files now parse twice as fast" }).getAttribute("href")).toBe(
+    expect(screen.getAllByRole("link", { name: "Files now parse twice as fast" })[0]!.getAttribute("href")).toBe(
       "/repos/r1/changes/pr-12",
     );
-    expect(screen.getByRole("link", { name: "Rename the loader" })).toBeTruthy();
-    expect(screen.getByText("and 2 more changes")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Rename the loader" }).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/more changes/)).toBeNull();
     expect(screen.getByText("Might break for you")).toBeTruthy();
     // The row names the interface, opens its change at that row, and its file's page.
     expect(screen.getByRole("link", { name: "load" }).getAttribute("href")).toBe("/repos/r1/changes/pr-12");
     expect(screen.getByRole("link", { name: "src/core/a.py" }).getAttribute("href")).toContain("src/core/a.py");
-    expect(screen.getByText("Checked 12 of 12 changes for interface breaks.")).toBeTruthy();
+    expect(screen.getByText("1 possible interface change. Checked 12 of 12 changes for interface breaks.")).toBeTruthy();
     expect(screen.getByText("2 files added")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "8 other changes outside these components" }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: /See all changes/ }).getAttribute("href")).toBe(
       "/repos/r1/commits?view=changes",
     );
     // No model is not an alarm: no note, and Technical says why it cannot act.
@@ -132,7 +134,7 @@ describe("SinceYouLooked", () => {
   it("says plainly when nothing measured breaks", async () => {
     seen({ briefing: briefing({ might_break: [], might_break_total: 0 }) });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
-    expect(await screen.findByText("Nothing measured removes or breaks a public declaration.")).toBeTruthy();
+    expect(await screen.findByText(/^Nothing measured removes or breaks a public declaration\./)).toBeTruthy();
   });
 
   it("shows the short version, then one row per section that opens the full briefing", async () => {
@@ -167,13 +169,13 @@ describe("SinceYouLooked", () => {
     // One row per later section; the might-break row reads the measured rows, not the prose.
     expect(screen.getByRole("button", { name: /What is different now/ }).textContent).toContain("Faster parsing");
     const breakRow = screen.getByRole("button", { name: /Might break for you/ });
-    expect(breakRow.textContent).toContain("1 public declaration measured as removed or changed.");
+    expect(breakRow.textContent).toContain("1 possible interface change.");
     expect(breakRow.textContent).toContain("Checked 12 of 12 changes for interface breaks.");
     fireEvent.click(breakRow);
     const sheet = await screen.findByRole("dialog");
-    // The sheet lists the measured row under the prose, folded at Plain.
-    expect(within(sheet).getByText("Nothing to worry about.")).toBeTruthy();
-    expect(within(sheet).getByText("The 1 change, with its file")).toBeTruthy();
+    // The sheet lists the measured rows, folded per component, and not the prose's own account of them.
+    expect(within(sheet).queryByText("Nothing to worry about.")).toBeNull();
+    expect(within(sheet).getByText("Core", { selector: "summary span" })).toBeTruthy();
     expect(within(sheet).getByRole("link", { name: "load" })).toBeTruthy();
     // Each component opens its wiki page.
     expect(within(sheet).getByRole("link", { name: "Core" }).getAttribute("href")).toContain("module_page");
@@ -264,9 +266,10 @@ describe("SinceYouLooked", () => {
       } as ChangeBriefingResponse,
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
-    expect(await screen.findByText("None found in the 3 checked.")).toBeTruthy();
-    expect(screen.getByText("Checked 3 of 8 changes for interface breaks, 1 of them only in part.")).toBeTruthy();
-    expect(screen.queryByText("Nothing measured removes or breaks a public declaration.")).toBeNull();
+    expect(
+      await screen.findByText("None found in the 3 checked. Checked 3 of 8 changes for interface breaks, 1 of them only in part."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Nothing measured removes or breaks/)).toBeNull();
     // The summary line does not claim "no breaks" either.
     expect(screen.getByText(/· no breaks found in the changes checked ·/)).toBeTruthy();
   });
@@ -280,9 +283,9 @@ describe("SinceYouLooked", () => {
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(
-      await screen.findByText("Checked 8 of 8 changes for interface breaks. Not listed: 2 breaks made by commits outside this window's changes."),
+      await screen.findByText(/Checked 8 of 8 changes for interface breaks\. Not listed: 2 breaks made by commits outside this window's changes\.$/),
     ).toBeTruthy();
-    expect(screen.queryByText("Nothing measured removes or breaks a public declaration.")).toBeNull();
+    expect(screen.queryByText(/Nothing measured removes or breaks/)).toBeNull();
   });
 
   it("says breaks are not checked yet, and that it is refreshing, while nothing has been read", async () => {
@@ -310,7 +313,7 @@ describe("SinceYouLooked", () => {
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     expect(await screen.findByText("None found in the changes checked.")).toBeTruthy();
-    expect(screen.queryByText(/^Checked \d+ of/)).toBeNull();
+    expect(screen.queryByText(/Checked \d+ of/)).toBeNull();
   });
 
   it("names a method with its class and marks a row the comparison could not confirm", async () => {
@@ -328,7 +331,7 @@ describe("SinceYouLooked", () => {
     // The change page, scrolled to this interface's row.
     expect(send.getAttribute("href")).toBe(`/repos/r1/changes/pr-12#${encodeURIComponent("api:src/core/a.py::Client::send")}`);
     expect(screen.getByRole("link", { name: "Store.get" })).toBeTruthy();
-    expect(screen.getAllByText("not confirmed")).toHaveLength(1);
+    expect(screen.getAllByText("(not confirmed)")).toHaveLength(1);
     // A row from before the server marked certainty: an unknown signature effect is not confirmed either.
     cleanup();
     seen({
@@ -339,7 +342,7 @@ describe("SinceYouLooked", () => {
     });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
     await screen.findByRole("link", { name: "put" });
-    expect(screen.getByText("not confirmed")).toBeTruthy();
+    expect(screen.getByText("(not confirmed)")).toBeTruthy();
     // A signature change the comparison could not confirm is not called incompatible.
     expect(screen.getByText(/signature changed in/)).toBeTruthy();
     expect(screen.queryByText(/changed incompatibly/)).toBeNull();
@@ -512,11 +515,11 @@ describe("SinceYouLooked", () => {
   it("keeps the last briefing on screen, dimmed, while another window loads", async () => {
     seen({ briefing: briefing() });
     render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
-    await screen.findByRole("link", { name: "Files now parse twice as fast" });
+    await screen.findAllByRole("link", { name: "Files now parse twice as fast" });
     // The hook still holds the seven-day answer: thirty days is loading.
     fireEvent.click(screen.getByRole("radio", { name: /^30 days/ }));
     await waitFor(() => expect(mocks.hook).toHaveBeenLastCalledWith("r1", "30d", "plain", null));
-    const kept = screen.getByRole("link", { name: "Files now parse twice as fast" });
+    const kept = screen.getAllByRole("link", { name: "Files now parse twice as fast" })[0]!;
     expect(kept.closest("[aria-busy='true']")).toBeTruthy();
     expect(screen.getAllByText("Reading what changed…").length).toBeGreaterThan(0);
     expect(screen.getByRole("status").textContent).toBe("Reading what changed…");
@@ -532,36 +535,6 @@ describe("SinceYouLooked", () => {
   });
 });
 
-describe("briefing sections", () => {
-  it("cut at level-two headings, outside code fences, with an anchor of their own each", () => {
-    const sections = briefingSections(
-      ["Lead line.", "## Notes", "a", "```", "## not a heading", "```", "## Notes", "b"].join("\n"),
-    );
-    expect(sections.map((s) => [s.title, s.slug])).toEqual([
-      [null, "top"],
-      ["Notes", "notes"],
-      ["Notes", "notes-2"],
-    ]);
-    expect(sections[1]?.body).toContain("## not a heading");
-  });
-});
-
-describe("change titles", () => {
-  it("drop a conventional-commit prefix and keep any other first word", () => {
-    expect(displayTitle("feat(report): remediation units")).toBe("remediation units");
-    expect(displayTitle("fix!: stop the shake")).toBe("stop the shake");
-    expect(displayTitle("Python: drop 3.8 support")).toBe("Python: drop 3.8 support");
-  });
-});
-
-describe("citations", () => {
-  it("link each cited change and cut full shas to seven characters", () => {
-    const sha = "8feff8809156416e20154966dcf8bc40f3ddf1c2";
-    expect(shortChangeId(`merge-${sha}`)).toBe("merge-8feff88");
-    expect(linkCitations(`Done [pr-12] and [merge-${sha}].`, "r1")).toBe(
-      `Done [pr-12](/repos/r1/changes/pr-12) and [merge-8feff88](/repos/r1/changes/merge-${sha}).`,
-    );
-    // An existing markdown link is left alone.
-    expect(linkCitations("[pr-12](https://x)", "r1")).toBe("[pr-12](https://x)");
-  });
+it("cuts a full sha in a change id to seven characters", () => {
+  expect(shortChangeId("merge-8feff8809156416e20154966dcf8bc40f3ddf1c2")).toBe("merge-8feff88");
 });
