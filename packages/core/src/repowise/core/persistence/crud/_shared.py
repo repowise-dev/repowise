@@ -410,14 +410,17 @@ async def _refresh_held_rows(
 
 @cache
 def _insert_columns(model: type[Any]) -> tuple[tuple[str, Any, bool], ...]:
-    """Per mapped column: attribute key, Python default, server-default-only flag."""
+    """Per mapped column: attribute key, Python default, and whether only the
+    database can fill it (a server default, or the key it counts up)."""
+    counted = model.__table__.autoincrement_column
     return tuple(
         (
             prop.key,
-            prop.columns[0].default,
-            prop.columns[0].default is None and prop.columns[0].server_default is not None,
+            column.default,
+            column.default is None and (column.server_default is not None or column is counted),
         )
         for prop in inspect(model).column_attrs
+        for column in prop.columns[:1]
     )
 
 
