@@ -254,6 +254,11 @@ def test_trying_a_file_again_keeps_the_other_unread_files_on_the_list() -> None:
     assert used == ["app/good.py"]
 
 
+def _fail_on(path: str) -> None:
+    """In a frame of its own, which names no other file on any Python version."""
+    raise MemoryError(path)
+
+
 def _read_led_to_a_failure(unread: UnreadFiles, files: list[str], bad: set[str]) -> list[str]:
     """Each file leads to ``shared.py``, whose own turn goes well. While a file of *bad* is
     read, the shared file fails for every one."""
@@ -263,8 +268,7 @@ def _read_led_to_a_failure(unread: UnreadFiles, files: list[str], bad: set[str])
     for turn in left:
         with unread.reading(turn):
             if bad.intersection(left):
-                path = "shared.py"
-                raise MemoryError(path)
+                _fail_on("shared.py")
     return left
 
 
