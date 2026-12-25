@@ -43,14 +43,14 @@ _METHOD_KEY_RE = re.compile(r"(?:^|,)\s*method\s*(?::\s*(?P<alias>[\w$]+)\s*)?(?
 _INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 # The object destructured: a bare name, so it can be checked to be the request.
 _ASSIGNED_RE = re.compile(r"\s*=(?!=)\s*(?P<source>[\w$]+)\s*(?:;|$)", re.MULTILINE)
-# A handler's `(req, res)` parameters, optionally typed: the first is the request.
-# Only a function's own parameter list counts, `function h(req, res)` or
-# `(req, res) =>`, not the arguments of a call such as `send(init, cb)`.
-_PARAM_TYPE = r"(?:\s*:\s*[\w$.<>\[\]]+)?"
-_HANDLER_PARAMS_RE = re.compile(
-    rf"\bfunction\b\s*[\w$]*\s*\(\s*(?P<fn>[\w$]+){_PARAM_TYPE}\s*,"
-    rf"|\(\s*(?P<arrow>[\w$]+){_PARAM_TYPE}\s*,\s*[\w$]+{_PARAM_TYPE}\s*\)"
-    r"\s*(?::\s*[\w$.<>\[\]]+\s*)?=>"
+# The default-exported handler's first parameter, which names the request:
+# `export default function h(req, res)`, `export default async (req, res) =>`,
+# or `export default handler` naming a function or arrow the file binds.
+_EXPORTED_HANDLER_RE = re.compile(
+    r"^[^\S\n]*(?:export\s+default|module\.exports\s*=)\s*(?:async\s+)?"
+    r"(?:function\b\s*[\w$]*\s*\(\s*(?P<fn>[\w$]+)|\(\s*(?P<arrow>[\w$]+)"
+    r"|(?P<name>[A-Za-z_$][\w$]*)\s*;?[^\S\n]*$)",
+    re.MULTILINE,
 )
 _REQUEST_NAMES = frozenset({"req", "request"})
 _DEFAULT_EXPORT_RE = re.compile(r"^[^\S\n]*(?:export\s+default\b|module\.exports\s*=)", re.MULTILINE)
@@ -120,13 +120,30 @@ def _switch_cases(content: str, after: int) -> list[tuple[str, int]]:
     return [(m.group("verb"), m.start()) for m in body]
 
 
+def _handler_request(content: str) -> set[str]:
+    """The name the default-exported handler gives its request parameter, when
+    the file spells it; a callback's or helper's parameters never count."""
+    m = _EXPORTED_HANDLER_RE.search(content)
+    if m is None:
+        return set()
+    if m.group("fn") or m.group("arrow"):
+        return {m.group("fn") or m.group("arrow")}
+    name = re.escape(m.group("name"))
+    bound = re.search(
+        rf"\bfunction\s+{name}\s*\(\s*(?P<p>[\w$]+)"
+        rf"|\b(?:const|let|var)\s+{name}\b[^=\n]*=\s*(?:async\s+)?"
+        rf"(?:function\b\s*[\w$]*\s*)?\(\s*(?P<q>[\w$]+)",
+        content,
+    )
+    return {bound.group("p") or bound.group("q")} if bound else set()
+
+
 def _method_locals(content: str) -> set[str]:
     """Names a ``const { method } = req`` destructuring binds the request method
-    to. Only a destructuring of the request counts: a handler's first parameter,
-    or the conventional ``req`` / ``request``; ``const { method } = init`` on
-    fetch options is not the request's."""
-    params = _HANDLER_PARAMS_RE.finditer(content)
-    requests = _REQUEST_NAMES | {m.group("fn") or m.group("arrow") for m in params}
+    to. Only a destructuring of the request counts: the exported handler's first
+    parameter, or the conventional ``req`` / ``request``; ``const { method } =
+    init`` on fetch options or a callback's argument is not the request's."""
+    requests = _REQUEST_NAMES | _handler_request(content)
     names: set[str] = set()
     for m in _DESTRUCTURE_RE.finditer(content):
         close = match_paren(content, m.start("brace"))

@@ -591,6 +591,13 @@ class TestNextPagesApi:
             "  send(init, done);\n  const { method } = init;\n"
             "  if (method === 'DELETE') res.end();\n}\n"
         )] == ["GET"]
+        # Nor a callback's parameter.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  if (req.method !== 'GET') return res.status(405).end();\n"
+            "  items.forEach((init, i) => {\n    const { method } = init;\n"
+            "    if (method === 'DELETE') drop(i);\n  });\n  res.end();\n}\n"
+        )] == ["GET"]
         # A typed arrow handler's own request parameter does count.
         assert [v for v, _ in next_pages_api_verbs(
             "const handler = async (rq: NextApiRequest, rs: NextApiResponse): Promise<void> => {\n"
