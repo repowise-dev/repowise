@@ -73,7 +73,8 @@ export function withBreakSection(sections: BriefingSection[], title: string): Br
 
 /** The href a cited change becomes in the prose, read back by the link renderer. */
 const CITE_PREFIX = "#change=";
-const ID = "[A-Za-z]+-[0-9A-Za-z._-]+";
+/** A change id (`pr-12`, `commit-3f2a…`) always holds a digit after its kind; `pre-commit` is a word. */
+const ID = "[A-Za-z]+-(?=[A-Za-z._-]*[0-9])[0-9A-Za-z._-]+";
 const CITATION_TEXT = new RegExp(`^${ID}$`);
 /** One bracket of cited ids: `[pr-12]`, or several as `[pr-12, pr-13]`. */
 const ID_LIST = `\\[${ID}(?:\\s*[,;]\\s*${ID})*\\]`;
@@ -127,12 +128,13 @@ export function isCitationText(text: unknown): text is string {
 
 /** Emphasis and heading marks, outside code: an underscore inside a word (`max_size`), `#12` and `C#` stay. */
 function stripMarks(text: string): string {
-  return text.replace(/[*>]/g, "").replace(/(^|\s)#+(?=\s)/g, "$1").replace(/(^|[^\w])_+(?=\w)|(?<=\w)_+(?=[^\w]|$)/g, "$1");
+  return text.replace(/\*/g, "").replace(/(^|\s)#+(?=\s)/g, "$1").replace(/(^|[^\w])_+(?=\w)|(?<=\w)_+(?=[^\w]|$)/g, "$1");
 }
 
 /** Plain text of markdown, citations and links removed. Code spans keep their text as written. */
 export function plainText(md: string): string {
   return md
+    .replace(/^\s*>+\s?/gm, "")
     .replace(new RegExp(CITED_ASIDE, "g"), "")
     .replace(new RegExp(CITATION_RUN, "g"), "")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")

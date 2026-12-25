@@ -21,6 +21,7 @@ describe("citations", () => {
     expect(linkCitations("Done [pr-12], [pr-853, pr-850] and [x](https://e.com).")).toBe(
       "Done [pr-12](#change=pr-12), [pr-853](#change=pr-853), [pr-850](#change=pr-850) and [x](https://e.com).",
     );
+    expect(linkCitations("Run [pre-commit] first.")).toBe("Run [pre-commit] first.");
     expect(linkCitations("[pr-12](https://x)")).toBe("[pr-12](https://x)");
     for (const code of ["`[pr-1]`", "```\n[pr-1]\n```", "~~~md\n[pr-1]\n~~~"]) expect(linkCitations(code)).toBe(code);
     expect(citedId("#change=pr-12")).toBe("pr-12");
@@ -34,6 +35,12 @@ describe("plain text", () => {
     expect(plainText("Raise **max_size** in `a_b.c_d` and _carefully_ read C# from #12.")).toBe(
       "Raise max_size in a_b.c_d and carefully read C# from #12.",
     );
+  });
+});
+
+describe("quotes and arrows", () => {
+  it("loses the quote mark and keeps the arrow", () => {
+    expect(plainText("> Calls resolve -> types\n> in [pre-commit] too")).toBe("Calls resolve -> types in [pre-commit] too");
   });
 });
 
