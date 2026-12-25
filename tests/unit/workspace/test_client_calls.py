@@ -750,6 +750,7 @@ _ALL = "import axios from 'axios';\nconst base = '/all';\n"
         "const f = (id, base: string) => axios.get(`${base}/orders`);",
         "const f = base => axios.get(`${base}/orders`);",
         "class A {\n  async f(base: string): Promise<void> {\n    await axios.get(base + '/orders');\n  }\n}",
+        "function f(base /* c */) { return axios.get(base + '/orders'); }",
         "function f({ base }) { return axios.get(base + '/orders'); }",
         "function f(cfg) {\n  var base = cfg.root;\n  return axios.get(base + '/orders');\n}",
         "function f(cfg) {\n  const { base } = cfg;\n  return axios.get(base + '/orders');\n}",
@@ -776,6 +777,10 @@ def test_a_parameter_or_a_local_is_not_the_constant_of_its_name(tmp_path: Path, 
         "for (const base of xs) use(base);\naxios.get(base + '/orders');",
         "// function f(base) {\naxios.get(base + '/orders');",
         "class A extends withBase(base) { f() { return axios.get(base + '/orders'); } }",
+        "type Cb = (base: string) => void;\naxios.get(base + '/orders');",
+        "interface A { f(base: string): void }\naxios.get(base + '/orders');",
+        "declare function g(base: string): void;\naxios.get(base + '/orders');",
+        "const f = (g: (base: string) => void) => axios.get(base + '/orders');",
         "const x = c ? mk(base) : { p: axios.get(base + '/orders') };",
         "// \u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\nfunction g(base) { return base; }\naxios.get(base + '/orders');",
     ],
@@ -784,6 +789,15 @@ def test_a_constant_is_read_where_no_function_hides_it(tmp_path: Path, code: str
     (tmp_path / "a.ts").write_text(_ALL + code + "\n", encoding="utf-8")
     [found] = HttpExtractor().extract(tmp_path, "r")
     assert found.contract_id == "http::GET::/all/orders"
+
+
+def test_scopes_of_a_long_chain_take_no_longer_with_its_depth(tmp_path: Path) -> None:
+    chain = "z" + ".then(function (base) {})" * 3000 + ";\n"
+    (tmp_path / "a.js").write_text(_ALL + chain + "axios.get(base + '/orders');\n", encoding="utf-8")
+    start = time.perf_counter()
+    [found] = HttpExtractor().extract(tmp_path, "r")
+    assert found.contract_id == "http::GET::/all/orders"
+    assert time.perf_counter() - start < 5
 
 
 def test_a_constant_declared_inside_the_function_is_the_nearer_one(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ import re
 from bisect import bisect_right
 from collections import defaultdict
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .strings import JS_SYNTAX, visible_constants
 
@@ -49,12 +49,31 @@ _FUNCTIONS = frozenset(
     }
 )
 _BLOCKS = frozenset(
-    {"statement_block", "for_statement", "for_in_statement", "switch_body", "class_static_block"}
+    {
+        "catch_clause",
+        "class_static_block",
+        "for_in_statement",
+        "for_statement",
+        "statement_block",
+        "switch_body",
+    }
+)
+#: Types and functions without a body: their parameters name nothing that runs.
+_TYPES = frozenset(
+    {
+        "abstract_method_signature",
+        "call_signature",
+        "construct_signature",
+        "constructor_type",
+        "function_signature",
+        "function_type",
+        "method_signature",
+    }
 )
 #: A name where a parameter, a pattern or a variable may stand. ``${base}`` is a use.
 _LIKE_A_BINDING_RE = re.compile(
-    r"(?:(?:(?<!\$)\{|[(,\[:]|\.\.\.|\b(?:let|var|private|public|protected|readonly))\s*"
-    r"(?P<name>[A-Za-z_$][\w$]*)(?=\s*(?:[,)}\]:=?;]|$))"
+    r"(?:(?:(?<!\$)\{|[(,\[:]|\.\.\.|\*/|\b(?:let|var|private|public|protected|readonly))\s*"
+    r"(?P<name>[A-Za-z_$][\w$]*)(?=\s*(?:[,)}\]:=?;]|/[/*]|$))"
     r"|(?<![\w$.])(?P<arrow>[A-Za-z_$][\w$]*)\s*=>|\bfor\b[^(\n]{0,10}\(\s*\w+\s+(?P<each>[\w$]+))",
     re.MULTILINE,
 )
@@ -96,21 +115,48 @@ def parse_js(content: str, tsx: bool) -> Node | None:
     return None if root.has_error else root
 
 
-def _scope(node: Node) -> tuple[Node, bool] | None:
-    """The part of the file the binding *node* holds in, and whether it is no plain ``const``."""
-    at, parent = node, node.parent
-    within, hides = _BLOCKS, True
-    while parent is not None:
-        if parent.type in _FUNCTIONS and not is_field(at, parent, "name"):
-            return parent, hides
-        if parent.type == "catch_clause" or parent.type in within:
-            return parent, hides
-        if parent.type == "variable_declaration":
-            within = frozenset()  # `var` holds in the whole function
-        elif parent.type == "lexical_declaration" and at == node.parent:
-            hides = node_text(parent.child_by_field_name("kind")) != "const"
-        at, parent = parent, parent.parent
-    return (at, hides) if at.type == "program" else None
+class _Within(NamedTuple):
+    """What holds a node: the spans of its block and its function, and its declaration."""
+
+    block: tuple[int, int]
+    function: tuple[int, int]
+    #: The span a declaration's names hold in, and whether it is a ``const``.
+    declared: tuple[tuple[int, int], bool] | None = None
+
+
+def _bindings(root: Node) -> Iterator[tuple[str, tuple[int, int], bool]]:
+    """``(name, the span it holds in, whether it is no plain const)`` of each binding.
+
+    What holds a node goes down with it: to climb from each name would read a deep tree
+    again and again.
+    """
+    whole = (root.start_byte, root.end_byte)
+    pending: list[tuple[Node, Node, _Within]] = [
+        (child, root, _Within(whole, whole)) for child in root.named_children
+    ]
+    while pending:
+        node, parent, within = pending.pop()
+        kind = node.type
+        if kind in _TYPES:
+            continue
+        if kind == "shorthand_property_identifier_pattern" or (
+            kind == "identifier" and binds_name(node, parent)
+        ):
+            span, is_const = within.declared or (within.block, False)
+            yield node_text(node), span, not (is_const and parent.type == "variable_declarator")
+            continue
+        inside = within
+        if kind in _FUNCTIONS or kind in _BLOCKS:
+            span = (node.start_byte, node.end_byte)
+            inside = _Within(span, span if kind in _FUNCTIONS else within.function)
+        elif kind == "variable_declaration":  # `var` holds in the whole function
+            inside = within._replace(declared=(within.function, False))
+        elif kind == "lexical_declaration":
+            is_const = node_text(node.child_by_field_name("kind")) == "const"
+            inside = within._replace(declared=(within.block, is_const))
+        for child in node.named_children:
+            named = kind in _FUNCTIONS and is_field(child, node, "name")
+            pending.append((child, node, within if named else inside))
 
 
 class _Scopes:
@@ -151,15 +197,9 @@ class _Scopes:
     def _read(self) -> dict[str, tuple[list[int], list[bool]]]:
         root = parse_js(self._content, False) or parse_js(self._content, True)
         spans: dict[str, set[tuple[int, int, bool]]] = defaultdict(set)
-        for node in walk(root) if root is not None else ():
-            bound = node.type == "shorthand_property_identifier_pattern" or (
-                node.type == "identifier"
-                and node.parent is not None
-                and binds_name(node, node.parent)
-            )
-            if bound and (name := node_text(node)) in self.names and (found := _scope(node)):
-                scope, hides = found
-                spans[name].add((scope.start_byte, -scope.end_byte, hides))
+        for name, (start, end), hides in _bindings(root) if root is not None else ():
+            if name in self.names:
+                spans[name].add((start, -end, hides))
         return {name: _flattened(found) for name, found in spans.items()}
 
 
