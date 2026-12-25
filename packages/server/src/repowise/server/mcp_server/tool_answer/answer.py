@@ -117,10 +117,17 @@ from repowise.server.mcp_server._line_hits import line_read_memo
 from repowise.server.mcp_server._meta import NO_HITS_RECOVERY_HINT as _NO_HITS_RECOVERY_HINT
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
+from repowise.server.mcp_server._named_paths import files_written_in, written_paths
 from repowise.server.mcp_server._neighbor_rerank import (
     expand_via_neighbor_rerank as _expand_via_neighbor_rerank,
 )
-from repowise.server.mcp_server._origin_rank import load_row_languages, load_row_origins
+from repowise.server.mcp_server._origin_rank import (
+    demoted_origins,
+    file_origins,
+    is_demoted_path,
+    load_row_languages,
+    load_row_origins,
+)
 from repowise.server.mcp_server._savings.interaction import note_grade_reason, timed_stage
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
@@ -477,7 +484,9 @@ async def _run_retrieval_pipeline(
     # join just below the top three. No-op when the question has neither.
     try:
         issue = await issue_files(ctx, question)
+        trace_files = set(issue.traced)
     except Exception:
+        trace_files = set()
         _log.warning("get_answer: issue file lookup failed", exc_info=True)
     else:
 
@@ -499,6 +508,29 @@ async def _run_retrieval_pipeline(
     # Documents a question word names join the same way; no page carries them.
     docs = await documents
     hits = place_documents(hits, docs.hits)
+    # A path the question writes out places its file last, so nothing above
+    # pushes it past the cut. A trace has ordered its own files, and a bare
+    # "setup.py" does not mean a fixture's.
+    with contextlib.suppress(Exception):
+        async with get_session(ctx.session_factory) as session:
+            written = await files_written_in(session, repo_id, question, exclude_spec)
+            written_origins = await file_origins(session, repo_id, written)
+        demoted = demoted_origins(question)
+        typed = [t.lower() for t in written_paths(question)]
+        with_folder = tuple(f"/{t}" for t in typed if "/" in t)
+        written = [
+            p
+            for p in written
+            if in_scope(p, scope)
+            and p not in trace_files
+            and (
+                p.lower() in typed
+                or p.lower().endswith(with_folder)
+                or not is_demoted_path(p, demoted, written_origins)
+            )
+        ]
+        if written:
+            hits = place_named_files(hits, written)
     hits = drop_ruled_out_files(hits, question)
     # A compound question gets each later clause's best file into the top five.
     with contextlib.suppress(Exception):

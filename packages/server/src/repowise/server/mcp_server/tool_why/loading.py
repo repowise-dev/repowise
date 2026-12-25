@@ -4,22 +4,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 
 from repowise.core.analysis.decisions.adr_presence import removed_here
 from repowise.core.persistence.crud.authority import accepted_decision_ids, deprecation_notes
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import DecisionEvidence, GitMetadata, GraphNode, WikiSymbol
+from repowise.core.persistence.models import DecisionEvidence, GitMetadata, WikiSymbol
 from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._helpers import (
-    LIKE_ESCAPE,
     _get_exclude_spec,
     _get_repo,
     _resolve_repo_context,
     decision_is_excluded,
-    escape_like,
     is_excluded,
 )
+from repowise.server.mcp_server._named_paths import files_written_in
 from repowise.server.mcp_server._query_shape import _WORD_CHAIN_RE, _identifier_shaped, path_tokens
 from repowise.server.mcp_server._why_evidence import _decision_commits
 from repowise.server.mcp_server.tool_why.caps import _DECISION_CORPUS_LIMIT
@@ -38,40 +37,16 @@ async def _git_metadata_for(session: Any, repository_id: Any, file_path: str) ->
 
 
 async def _named_file(query: str, repo: str | None) -> str | None:
-    """The one indexed file a question names, by path or file name, or ``None``.
-
-    An exact path wins; the first token naming one file wins. A name several
-    files end with anchors nothing (ceiling: the question's words could pick one).
-    """
-    tokens = [t.replace("\\", "/").removeprefix("./") for t in path_tokens(query)]
-    if not tokens:
+    """The first indexed file a question writes out, or ``None``."""
+    if not path_tokens(query):
         return None
     ctx = await _resolve_repo_context(repo)
-    spec = _get_exclude_spec(ctx.path)
-    node = func.lower(GraphNode.node_id)
-    lows = [t.lower() for t in tokens]
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
-        res = await session.execute(
-            select(GraphNode.node_id).where(
-                GraphNode.repository_id == repository.id,
-                GraphNode.node_type == "file",
-                or_(
-                    *(
-                        or_(node == low, node.like(f"%/{escape_like(low)}", escape=LIKE_ESCAPE))
-                        for low in lows
-                    )
-                ),
-            )
+        named = await files_written_in(
+            session, repository.id, query, _get_exclude_spec(ctx.path)
         )
-        paths = {p for (p,) in res.all() if not is_excluded(p, spec)}
-    for token, low in zip(tokens, lows, strict=True):
-        if token in paths:
-            return token
-        found = [p for p in paths if (q := p.lower()) == low or q.endswith(f"/{low}")]
-        if len(found) == 1:
-            return found[0]
-    return None
+    return named[0] if named else None
 
 
 #: Defining files a refusal names. More than this and the names are too common to anchor on.
