@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from repowise.core.analysis.health.duplication import detect_clones
 from repowise.core.analysis.health.duplication import token_cache as token_cache_mod
 from repowise.core.analysis.health.duplication.detector import ClonePair
-from repowise.core.analysis.health.duplication.rabin_karp import WindowHash
 from repowise.core.analysis.health.duplication.token_cache import (
     _CACHE_FILENAME,
     DuplicationTokenCache,
@@ -141,11 +140,9 @@ def test_cache_shares_interned_kinds_and_can_release_memory(tmp_path: Path):
 
 def test_high_volume_duplication_records_are_slotted():
     token = Token("ID", 1, 1, 0, 1)
-    window = WindowHash("a.py", 1, 0, 1, 1)
     pair = ClonePair("a.py", "b.py", 1, 2, 1, 2, 20)
 
     assert not hasattr(token, "__dict__")
-    assert not hasattr(window, "__dict__")
     assert not hasattr(pair, "__dict__")
 
 
