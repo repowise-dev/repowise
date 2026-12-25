@@ -30,7 +30,7 @@ from repowise.core.analysis.health.worth import (
     worst_after,
 )
 from repowise.core.analysis.test_reach.hubs import hub_files
-from repowise.core.analysis.test_reachability import (
+from repowise.core.analysis.test_reach.model import (
     DEFAULT_CALL_DEPTH,
     MAX_TESTS_PER_TARGET,
     ReachDistance,

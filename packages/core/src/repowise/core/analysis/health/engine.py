@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -48,14 +47,14 @@ from ..execution_roles import ExecutionRoles
 from ..graph_view import ImportEdgeView
 from .asserts.lexicon import AssertVocabulary
 from .asserts.oracle_reach import collect_cross_file_oracles
-from .complexity import FileComplexity, FunctionComplexity, walk_file
+from .complexity import FileComplexity, FunctionComplexity
 from .coverage_actions import paired_test_index
 from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
-from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, run_extract_method_job
+from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig
 from .file_evaluator import _mark_deepest_block as _mark_deepest_block
 from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
@@ -65,6 +64,7 @@ from .perf import (
     build_performance_opportunities,
     link_performance_findings,
 )
+from .pool_jobs import WalkJob, run_extract_method_job, run_walk_job
 from .ranking import deduction_by_path
 from .refactoring import (
     PerformancePlanPolicy,
@@ -263,32 +263,9 @@ def _compute_repo_active_contributors(git_meta_map: dict[str, dict]) -> int | No
 _POOL_MIN_JOBS = 200
 
 
-@dataclass(frozen=True)
-class _WalkJob:
-    """Everything one file's walk reads, so a worker process can run it."""
-
-    abs_path: str
-    language: str
-    source: bytes
-    assert_names: frozenset[str]
-    sql_dialect: str | None
-    sql_statements: bool
-
-
-def run_walk_job(job: _WalkJob) -> FileComplexity:
-    """Walk one file: a pure function of the job, so it runs in any process."""
-    if job.language == "sql":
-        # SQL has no tree-sitter grammar here; the sqlglot-backed walker
-        # produces routine CCN + the sql_* smell hits instead.
-        from .sql_complexity import walk_sql_file
-
-        return walk_sql_file(job.source, job.sql_dialect, statements=job.sql_statements)
-    return walk_file(job.abs_path, job.language, job.source, job.assert_names)
-
-
 def _walk_request(
     analyzer: Any, pf: Any, vocab: AssertVocabulary
-) -> FileComplexity | tuple[str | None, _WalkJob]:
+) -> FileComplexity | tuple[str | None, WalkJob]:
     """*pf*'s cached or empty walk, else its cache key and the job to run.
 
     Records the file's origin on *analyzer* as a side effect.
@@ -301,7 +278,7 @@ def _walk_request(
     origin = analyzer._origins[pf.file_info.path] = analyzer._origin(pf, source)
     sql_dialect = configured_sql_dialect(pf.file_info)
     sql_statements = language != "sql" or walks_statements(origin)
-    job = _WalkJob(path, language, source, vocab.names, sql_dialect, sql_statements)
+    job = WalkJob(path, language, source, vocab.names, sql_dialect, sql_statements)
     if analyzer._walk_cache is None:
         return None, job
     from repowise.core.ingestion import compute_content_hash
@@ -322,7 +299,7 @@ def _walk_request(
 
 def _walk_request_or_empty(
     analyzer: Any, pf: Any, vocab: AssertVocabulary
-) -> FileComplexity | tuple[str | None, _WalkJob]:
+) -> FileComplexity | tuple[str | None, WalkJob]:
     try:
         return _walk_request(analyzer, pf, vocab)
     except Exception as exc:
@@ -754,7 +731,7 @@ class HealthAnalyzer:
             if on_step:
                 on_step(pf.file_info.path)
 
-        async def _request(pf: Any) -> FileComplexity | tuple[str | None, _WalkJob]:
+        async def _request(pf: Any) -> FileComplexity | tuple[str | None, WalkJob]:
             async with semaphore:
                 return await asyncio.to_thread(_walk_request_or_empty, self, pf, vocab)
 
@@ -819,7 +796,7 @@ class HealthAnalyzer:
         except Exception as exc:
             log.warning("health_walk_pool_unavailable", error=str(exc))
 
-    def _finish_walk(self, pf: Any, request: tuple[str | None, _WalkJob]) -> FileComplexity:
+    def _finish_walk(self, pf: Any, request: tuple[str | None, WalkJob]) -> FileComplexity:
         key, job = request
         try:
             return _cache_walk(self._walk_cache, key, run_walk_job(job))
