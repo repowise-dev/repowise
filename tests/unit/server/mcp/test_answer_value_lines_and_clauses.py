@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.server.mcp_server._answer_pipeline import begin_leg_record, retrieval_legs
 from repowise.server.mcp_server.tool_answer import clauses, value_lines
 
 
@@ -94,7 +95,7 @@ def test_a_later_clause_file_joins_below_the_top_three(monkeypatch) -> None:
     clause_hit = {"target_path": "resolve.py", "page_type": "file_page", "score": 9.0}
 
     async def top(clause, ctx, scope, exclude_spec):
-        return clause_hit
+        return clause_hit, {}
 
     monkeypatch.setattr(clauses, "_clause_top", top)
     q = "How does update rebuild the graph, and does it re-resolve imports and calls?"
@@ -147,7 +148,7 @@ def test_cover_clauses_marks_the_clause_file_it_served(monkeypatch) -> None:
     hits = [{"target_path": f"f{i}.py", "score": 5.0 - i} for i in range(5)]
 
     async def top(clause, ctx, scope, exclude_spec):
-        return {"target_path": "f1.py", "page_type": "file_page"}
+        return {"target_path": "f1.py", "page_type": "file_page"}, {}
 
     monkeypatch.setattr(clauses, "_clause_top", top)
     q = "How does update rebuild the graph, and does it re-resolve imports and calls?"
@@ -156,16 +157,40 @@ def test_cover_clauses_marks_the_clause_file_it_served(monkeypatch) -> None:
     assert out[1]["_clause"] == "does it re-resolve imports and calls"
 
 
-def test_a_failed_clause_retrieval_costs_only_that_clause(monkeypatch) -> None:
+@pytest.mark.parametrize("failure", [None, "whole", "later"])
+async def test_answer_reports_fts_failure_in_either_part(setup_mcp, fts, monkeypatch, failure):
+    from repowise.server.mcp_server import get_answer
+
+    question = "How does login check the password, and where are user rows stored in the database?"
+    later = clauses.split_clauses(question)[1]
+    search = fts.search
+    seen = set()
+
+    async def flaky(query, *args, **kwargs):
+        part = "later" if query == later else "whole"
+        seen.add(part)
+        if part == failure:
+            raise RuntimeError("search failed")
+        return await search(query, *args, **kwargs)
+
+    monkeypatch.setattr(fts, "search", flaky)
+    result = await get_answer(question=question)
+    assert seen == {"whole", "later"}
+    assert result["_meta"].get("retrieval_degraded", []) == (["fts"] if failure else [])
+
+
+async def test_a_failed_clause_retrieval_costs_only_that_clause(monkeypatch) -> None:
     hits = [{"target_path": f"f{i}.py", "score": 5.0 - i} for i in range(5)]
 
     async def top(clause, ctx, scope, exclude_spec):
         if "aliases" in clause:
             raise RuntimeError("leg down")
-        return {"target_path": "flags.py", "page_type": "file_page"}
+        return {"target_path": "flags.py", "page_type": "file_page"}, {}
 
     monkeypatch.setattr(clauses, "_clause_top", top)
     q = "How does cobra pick a subcommand, how are flags parsed, and how are aliases matched?"
-    out = asyncio.run(clauses.cover_clauses(q, hits, None, scope=None, exclude_spec=None))
+    begin_leg_record()
+    out = await clauses.cover_clauses(q, hits, None, scope=None, exclude_spec=None)
+    assert retrieval_legs() == {"clause": "error"}
     assert out[3]["target_path"] == "flags.py"
     assert out[3]["_clause"] == "how are flags parsed"
