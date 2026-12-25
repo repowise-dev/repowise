@@ -181,14 +181,14 @@ async def _resolve_skeleton(
     # The skeleton claims ``verified: True``, so each stored bound is checked
     # against the live source first; a symbol that cannot be re-located is
     # dropped rather than rendering the wrong lines.
-    from repowise.server.mcp_server._verify import check_symbol_bounds
+    from repowise.server.mcp_server._verify import verify_bounds
 
     focus_ids = set(symbol_id_variants(target)) if is_symbol_target else set()
     source_lines = source.splitlines()
     symbols = []
     target_span: tuple[int, int] | None = None
     for r in rows:
-        check = check_symbol_bounds(r, source)
+        check = await verify_bounds(r, source)
         if check.approximate:
             continue
         focus = r.symbol_id in focus_ids
