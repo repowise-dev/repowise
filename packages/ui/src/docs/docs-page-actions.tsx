@@ -162,8 +162,8 @@ export function SidebarToggle({
       className={cn(
         "hidden 2xl:inline-flex rounded-md p-1.5 transition-colors",
         open
-          ? "text-[var(--color-accent)] hover:bg-[var(--color-bg-elevated)]"
-          : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-accent-primary)]",
+          ? "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
+          : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]",
       )}
       title={open ? "Hide insights" : "Show insights"}
       aria-label="Insights"

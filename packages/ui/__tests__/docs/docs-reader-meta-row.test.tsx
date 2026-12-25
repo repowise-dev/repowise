@@ -90,3 +90,21 @@ describe("DocsReader metadata row", () => {
     expect(screen.queryByRole("link", { name: "Behind its code" })).toBeNull();
   });
 });
+
+describe("DocsReader title", () => {
+  const path = "src/Ordering.Domain/OrderAggregate/Order.cs";
+
+  it("names a file page by its file and prints the whole path under it", () => {
+    renderReader(
+      makePage({ id: `file_page:${path}`, page_type: "file_page", title: `File: ${path}`, target_path: path }),
+    );
+    const title = screen.getByRole("heading", { level: 1 });
+    expect(title.textContent).toBe("Order.cs");
+    expect(title.nextElementSibling?.textContent).toBe(path);
+  });
+
+  it("keeps a title that is a name of its own", () => {
+    renderReader(makePage({ title: "Request Handling" }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Request Handling");
+  });
+});

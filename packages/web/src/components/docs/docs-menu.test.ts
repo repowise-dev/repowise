@@ -39,13 +39,13 @@ describe("buildDocsMenuGroups", () => {
     expect(keys({ hasPage: false })).not.toContain("export-page");
   });
 
-  it("carries the reader level as a phone-only last group", () => {
+  it("carries the reader level as the last group", () => {
     const setPersona = vi.fn();
     const groups = buildDocsMenuGroups(
       input({ reader: { persona: "deep", setPersona } }),
     );
     const reader = groups[groups.length - 1]!;
-    expect(reader.phoneOnly).toBe(true);
+    expect(reader.phoneOnly).toBeUndefined();
     expect(reader.items.find((i) => i.checked)?.key).toBe("reader-deep");
     reader.items[0]!.onSelect?.();
     expect(setPersona).toHaveBeenCalledWith("overview");

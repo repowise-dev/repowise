@@ -24,10 +24,7 @@ import { DocsHeader } from "./docs-header";
 import { TREE_COLUMN, TreeToggle, useDocsPanels } from "./docs-panels";
 import { DocsViewer } from "./docs-viewer";
 import { AskAboutThis, AskAboutThisField } from "@repowise-dev/ui/chat";
-import {
-  ReaderLevelControl,
-  SidebarToggle,
-} from "@repowise-dev/ui/docs/docs-page-actions";
+import { SidebarToggle } from "@repowise-dev/ui/docs/docs-page-actions";
 import { BulkGenerateDialogs, BulkWriteButton, NoProseNotice } from "./bulk-generate-dialogs";
 import { useDocsTreeCopy } from "./use-docs-copy";
 import { buildDocsMenuGroups } from "./docs-menu";
@@ -336,13 +333,11 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     body = (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
         <div className="w-full max-w-[720px] text-left">{docsStep.element}</div>
-        <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
-          <BookOpen className="h-8 w-8 text-[var(--color-text-tertiary)]" />
-        </div>
+        <BookOpen aria-hidden className="h-5 w-5 text-[var(--color-text-tertiary)]" />
         <div className="space-y-1">
-          <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
+          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">
             {t("explorer.emptyTitle")}
-          </h3>
+          </h2>
           <p className="text-xs text-[var(--color-text-secondary)] max-w-sm">
             {t("explorer.emptyBody")}
           </p>
@@ -407,13 +402,6 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
           menuGroups={menuGroups}
           menuBusy={isExporting}
         >
-          {personaHasEffect && (
-            <ReaderLevelControl
-              persona={persona}
-              setPersona={setPersona}
-              className="hidden sm:inline-flex"
-            />
-          )}
           {selectedPage && <PageAsk page={selectedPage} />}
           <BulkWriteButton
             count={writeAsked ? 0 : stubCount}
@@ -522,13 +510,13 @@ function PageAsk({ page }: { page: { id: string; title: string } }) {
         context={context}
         question={question}
         placeholder={t("explorer.askPlaceholder")}
-        className="hidden w-56 lg:flex"
+        className="hidden w-56 2xl:flex"
       />
       <AskAboutThis
         context={context}
         question={question}
         label={t("explorer.askLabel", { title: page.title })}
-        className="shrink-0 lg:hidden"
+        className="shrink-0 2xl:hidden"
       />
     </>
   );

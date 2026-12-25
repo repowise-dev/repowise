@@ -54,7 +54,7 @@ export function DocsHeader({
     // line, so the view switch keeps its labels and no action is cut off.
     <section
       aria-label="Documentation"
-      className="shrink-0 flex min-h-12 flex-wrap items-center gap-2 border-b border-[var(--color-border-default)] px-3 py-2 sm:gap-3 sm:px-6"
+      className="shrink-0 flex min-h-12 flex-wrap items-center gap-x-1.5 gap-y-2 border-b border-[var(--color-border-default)] px-3 py-2 sm:gap-3 sm:px-6"
     >
       {!pageTitled && <h1 className="sr-only">Documentation</h1>}
 
@@ -80,7 +80,7 @@ export function DocsHeader({
                   : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]",
               )}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <Icon aria-hidden className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
               <span>{tab.label}</span>
               {tab.badge !== undefined && (
                 <span className="font-mono text-[10px] font-normal tabular-nums text-[var(--color-text-tertiary)]">
@@ -94,7 +94,7 @@ export function DocsHeader({
 
       {/* Wraps to its own line before it squeezes the switch; scrolls only
           when even a full line is too narrow. */}
-      <div className="ml-auto flex min-w-0 items-center gap-2 overflow-x-auto">
+      <div className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2 overflow-x-auto">
         {children}
       </div>
     </section>

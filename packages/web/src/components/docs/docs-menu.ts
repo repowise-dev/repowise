@@ -21,8 +21,8 @@ export interface DocsMenuInput {
 
 /**
  * The explorer's More items: export and present, grouped by kind. The bulk
- * model action sits in the bar itself, and the view links come from the header. The reader-level group is phone-only and last, since the
- * bar shows that control itself from `sm` up.
+ * model action sits in the bar itself, and the view links come from the header. The reader level is a set-once choice, so it lives here, last, rather than
+ * in the bar, where it pushed the actions onto a second row.
  */
 export function buildDocsMenuGroups(input: DocsMenuInput): DocsMenuGroup[] {
   const { t, onPresent, reader } = input;
@@ -46,7 +46,6 @@ export function buildDocsMenuGroups(input: DocsMenuInput): DocsMenuGroup[] {
     {
       key: "reader",
       label: t("explorer.menu.readerLevel"),
-      phoneOnly: true,
       items: reader
         ? READER_PERSONAS.map((p) => ({
             key: `reader-${p.value}`,

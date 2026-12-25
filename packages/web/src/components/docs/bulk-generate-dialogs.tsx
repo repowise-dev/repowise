@@ -13,7 +13,7 @@ import { useTranslations } from "next-intl";
 /**
  * The bar's one model action: write every subsystem page still built from the
  * index. Renders only while such pages remain (`count > 0`). On a
- * phone the label shortens; the count stays in the accessible name.
+ * phone only the icon shows; the label stays its accessible name.
  */
 export function BulkWriteButton({
   count,
@@ -36,7 +36,6 @@ export function BulkWriteButton({
       className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--color-model)]/40 bg-[var(--color-model-muted)] px-2 text-xs font-medium text-[var(--color-model)] transition-colors hover:text-[var(--color-model-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-model)] disabled:opacity-60 sm:px-2.5"
     >
       {running ? <Spinner size="sm" /> : <Sparkles aria-hidden className="h-3.5 w-3.5" />}
-      <span className="sm:hidden">{t("bulk.buttonShort")}</span>
       <span className="hidden sm:inline">{label}</span>
     </button>
   );
