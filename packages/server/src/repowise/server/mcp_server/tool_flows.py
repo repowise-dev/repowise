@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.persistence.crud import (
     get_graph_node,
     get_top_entry_points,
@@ -235,9 +236,12 @@ async def get_execution_flows(
             # Which strategy produced each hop, aligned to `trace` pairwise.
             # Omitted when no hop has one, so an older index shows no field
             # rather than a list of nulls.
-            via = [hop_origins.get(pair) for pair in pairwise(trace)]
+            hops = [(source, hop_origins.get((source, to))) for source, to in pairwise(trace)]
+            via = [origin for _, origin in hops]
             if any(via):
                 flow["trace_via"] = via
+            if guessed := [i for i, (source, o) in enumerate(hops) if is_guess(o, source)]:
+                flow["guessed_hops"] = guessed
             if entry_point:
                 flow["effects"] = await effects_block(
                     session, ctx, repo_id, ep_node.node_id, max_depth, exclude_spec

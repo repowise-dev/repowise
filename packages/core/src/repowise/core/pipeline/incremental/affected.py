@@ -10,7 +10,8 @@ changed by name. An unchanged file can only resolve differently when
   comparing with what the last build recorded;
 * it spells an identifier the edit touched, or one a re-export renames it to,
   or a file-name word of an added or removed file (type references look
-  files up by stem);
+  files up by stem). In a language whose typed reads are kept, its bases and
+  type references are compared with those names, not its text;
 * it imports a file whose default export changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
@@ -532,6 +533,10 @@ def _with_aliases(
     return out
 
 
+_MOCKED_LANGUAGES = frozenset({"typescript", "javascript"})
+
+_NAME_WORD = re.compile(r"[\w$]+")
+
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -588,6 +593,39 @@ def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[s
         if any(word in wanted for value in spelled if value for word in re.findall(r"\w+", value)):
             found.add(path)
     return found
+
+
+def _files_typed_by_name(
+    parsed_files: dict[str, Any], names: Collection[str], stems: Collection[str]
+) -> set[str]:
+    """Files that write one of *names*, or of *stems* in any case, as a base or a type reference."""
+    found: set[str] = set()
+    for path, parsed in parsed_files.items():
+        written = (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs))
+        words = {word for name in written for word in _NAME_WORD.findall(name)}
+        if not words.isdisjoint(names) or any(word.lower() in stems for word in words):
+            found.add(path)
+    return found
+
+
+def _files_under_moved_mocks(
+    parsed_files: dict[str, Any], plan: Any, known: Collection[str]
+) -> set[str]:
+    """The JavaScript and TypeScript tests, when the edit adds or removes a manual mock.
+
+    A test keeps no package call on a mocked module. The value it calls can come from
+    another file, so no name in the test tells. *known* are the files of the last build.
+    """
+    from repowise.core.code_origin import path_origin
+    from repowise.core.ingestion.call_external import manual_mocks
+
+    if not manual_mocks({*(p for p in plan.scope if p not in known), *plan.removed}):
+        return set()
+    return {
+        path
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language in _MOCKED_LANGUAGES and path_origin(path) == "test"
+    }
 
 
 def _spells(
@@ -763,11 +801,15 @@ def expand_scope(
     c_files = {p: pf for p, pf in parsed_files.items() if pf.file_info.language in _C_LANGUAGES}
     others = {p: pf for p, pf in parsed_files.items() if p not in c_files}
     source_map = graph_builder._source_map
-    scope |= _files_spelling(parsed_files, source_map, names - include_only, plan.stems, scope)
+    # The calls of a file whose reads are kept are reached through those reads.
+    unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
+    kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
+    scope |= _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    scope |= _files_typed_by_name(kept, names, plan.stems)
+    scope |= _files_under_moved_mocks(kept, plan, resolutions)
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
     scope |= _files_naming(parsed_files, plan.site_names)
-    unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
     scope |= _files_naming(unread, plan.value_members)
     changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
@@ -834,14 +876,20 @@ def _files_typed_by_roots(
     rows = unpack_rows(packed) if packed else {}
     if not asked <= rows.keys():
         return None
-    imports = {
-        key
-        for row in rows.values()
-        for key in row
-        if key[0] == "import" and (importer := parsed_files.get(key[1])) is not None
-        if (ecosystem := EXTERNAL_CALL_ECOSYSTEMS.get(importer.file_info.language)) is not None
-        if module_root(ecosystem, key[2]) in roots
-    }
+
+    def is_rooted(key: tuple) -> bool:
+        if (importer := parsed_files.get(key[1])) is None:
+            return False
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(importer.file_info.language)
+        if ecosystem is None:
+            return False
+        # A name behind an ``export *`` asked for every import of the file.
+        modules = [key[2]] if key[0] == "import" else [i.module_path for i in importer.imports]
+        return any(module_root(ecosystem, module) in roots for module in modules)
+
+    # Each key once: thousands of files can read one barrel.
+    held = {key for row in rows.values() for key in row if key[0] in ("import", "imports")}
+    imports = {key for key in held if is_rooted(key)}
     return readers(rows, imports) & asked
 
 

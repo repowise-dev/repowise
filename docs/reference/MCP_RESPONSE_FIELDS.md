@@ -9,6 +9,7 @@ Use this page to read what a repowise MCP tool returned and pick your next call.
 - [Truncation and recovery](#truncation-and-recovery)
 - [Ignored arguments](#ignored-arguments)
 - [Next-call shape](#next-call-shape)
+- [Guessed calls](#guessed-calls)
 - [Workspace routing](#workspace-routing)
 - Per tool: [get_answer](#get_answer) · [get_context](#get_context) · [get_symbol](#get_symbol) · [search_codebase](#search_codebase) · [get_risk](#get_risk) · [get_change_risk](#get_change_risk) · [get_why](#get_why) · [get_overview](#get_overview) · [get_health](#get_health) · [get_dead_code](#get_dead_code) · [list_repos](#list_repos) · [workspace tools](#workspace-tools)
 
@@ -125,6 +126,21 @@ Every suggested follow-up (`get_health`'s `fix_first.lead.next_call`, the refact
 
 ---
 
+## Guessed calls
+
+Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so. The exception is Swift, where calls found by their receiver matched the compiler's in 1,519 of 1,521 cases and carry no mark.
+
+| Mark | Where |
+|------|-------|
+| `guess: true` | A caller, callee, neighbour, path hop, `callee_bodies` row or test link of the [symbol facts](#symbol-facts). A row that reaches its target through a wrapper is a guess when either call is |
+| `matched by name with no import or scope to confirm it` | The same fact in a sentence, in the `reasons` of an incomplete `references` set, or at the end of a `call_path` hop or of a `flow_path` step between functions. A `flow_path` between files follows imports and calls and carries no mark |
+| `used_by_guessed` | `get_context`: how many files of `docs.used_by` are there by guesses alone. They are the last ones of the list |
+| `guessed_calls` | `get_context` callers of a file: how many of that file's `calls` and `interface_calls` are guesses |
+| `guessed_hops` | `get_execution_flows`: positions in `trace_via` that are guesses |
+| `guessed_callers` | Measured rows: how many of `callers_total` are guesses the run did not measure either. `changed_symbols` rows of `get_change_risk`: how many of `callers_total` are guesses |
+
+`via` keeps naming the exact strategy that made a link. The strategies and what each is worth are in [language support](../architecture/language-support.md).
+
 ## Workspace routing
 
 In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serve a path (or `alias:path`) from the repo that has it when no `repo` is passed.
@@ -210,7 +226,7 @@ Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `
 | `full_doc` | `content_md`, plus `digest_md` (questions answered, concept index, public API, git signals). Dropped first over budget |
 | `ownership` | Primary owner, bus factor, contributor count. On a directory, `owners_by_files` (top 3) and `basis` |
 | `last_change`, `community` | Newest change: `date` (the day it landed), `days_ago`, `author`. On a symbol, the newest commit that edited its lines, with `ref` when a stored change landed it and `authored` when the commit is older. `scope: "file"` when git cannot walk the lines |
-| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all |
+| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all. See [guessed calls](#guessed-calls) |
 | `references` | Symbol edit set. See [references](#references) |
 | `metrics` | PageRank, betweenness, percentiles |
 | `decisions` | The three decision lanes |
@@ -308,7 +324,7 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | start and end lines, `kind` | Exact bounds of what was served. `symbol_start_line` / `symbol_end_line` give the whole symbol when a slice was served |
 | `truncated` | Body cut. Carries a continuation to pass back as `reference` |
 | `ambiguous`, `candidates` | Several matches (overloads, re-exports, conditional definitions). Every body returned, none chosen |
-| `callee_bodies` | `depth` 2 or 3: each callee's `depth`, source, `verified` |
+| `callee_bodies` | `depth` 2 or 3: each callee's `depth`, source, `verified`, and `guess: true` when only a chain with a [guessed call](#guessed-calls) reaches it |
 | `not_rendered` | Bodies past the budget, each with a `fetch_with` range read |
 | `facts`, `tests` | See [symbol facts](#symbol-facts) |
 | `outlined`, `members`, `more_members`, `members_total` | A class or other container, served as its member signatures (`name`, `signature`, `lines`, `summary`) instead of the body |
@@ -433,10 +449,16 @@ In workspace mode the directive adds `will_break_consumers`, `missing_cross_repo
 | `in_repo_contracts` | Unless `contracts.in_repo` is off, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
 | `status` | `"nothing_to_score"` on an empty diff |
 
-- **`next_actions`** names only what the diff needs: inspect a finding at `path:line`, run the selected tests, cover changed lines.
+- **`next_actions`** names only what the diff needs: inspect a finding at `path:line`, run the selected tests, cover changed lines. With `run_all`, it points to `impacted_tests`, which holds the tests to run first and why every test must run.
 - **`include=["scales"]`** adds each field's unit and the `review_priority` tercile (`Below-typical`, `Typical`, `Above-typical diff size`).
 - **`include=["diagnostics"]`** adds the raw `score` (0 to 10), `fallback_band`, `risk_authority`, `score_measures`, `score_unit`, `baseline_sample_size`, `features`, `drivers`, fix-history `density` and `percentile`, and `health_delta.analyzer`, `.base`, `.head`, `.limits`.
-- **`include=["findings"]`** lists every finding with its expand call as `inspect`, and `health_delta.changed_symbols` (up to 50, with `changed_symbols_total`): `path`, `symbol`, `change` (`added`, `edited`, `deleted`, `moved`), `lines`, `moved_from`. `evidence` adds the evidence checklist. `tests` adds `impacted_tests.why` and `basis_by_file`.
+- **`include=["findings"]`** lists every finding with its expand call as `inspect`, and `health_delta.changed_symbols` (up to 50, with `changed_symbols_total`): `path`, `symbol`, `change` (`added`, `edited`, `deleted`, `moved`), `lines`, `moved_from`. A function or method that was there before also names what uses it in production code outside the change:
+  - `callers`: up to 5, the surest first. Each has a `symbol_id`, and `via` when it is not a plain call: `interface` (a call to a base method it answers for), `constructs Foo` (for a Python `__init__`), `reference` (named without a call) or `framework` (bound by a framework). `guess: true` marks a [guessed call](#guessed-calls).
+  - `callers_total`, and `guessed_callers` when some are guesses.
+  - `unresolved_call_sites`: functions outside the change that call its name where the resolver could not decide what runs, a listed caller included when it holds such a call. Absent when the index cannot vouch for a zero.
+  - A row without these fields says nothing about callers: the symbol is new, not in the index, not called (a class, a property, a constant), in a language whose calls the index does not resolve, or a method used with no call the index links to it (a TypeScript, JavaScript or PHP constructor, a Python `__new__`).
+  - `callers_total: 0` is stated only when the index read the calls of every file, and never for a method that may be used unseen (`__len__`, or a TypeScript, JavaScript, Dart or Ruby method, which may be an accessor). Such a row has only `unresolved_call_sites` when there are any.
+- `evidence` adds the evidence checklist. `tests` adds `impacted_tests.why` and `basis_by_file`.
 - **`per_commit=true`** (a range only) replaces the review with `commits`: one row per non-merge commit, oldest first, up to 30, each with `sha`, `subject`, `files`, `lines`, `risk_percentile`, `drivers`, `fix_prone` files and `is_fix`, ranked against one history (`ranked_against`). `review` names the full-review calls, `merges_skipped` counts merge commits, and `more` carries the call for the rest.
 
 ### health_delta
@@ -463,15 +485,15 @@ The `repowise impacted-tests` selection over every touched path.
 |-------|---------|
 | `status` | `selected`, `run_all`, `degraded`, or a nothing-selected reason |
 | `run_all`, `reasons`, `reasons_total` | No subset can be vouched for, or the selection covers most of the suite. Up to 3 reasons |
-| `tests_to_run`, `total`, `truncated` | Max 10: tests that call an edited function directly first, then the rest in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec). Tests that run with every subset are counted in `total` and `always_run_total`, never listed |
-| `broadcast_total`, `import_closure_total` | Left out of the list and `total`, still run |
+| `tests_to_run`, `total`, `truncated` | Max 10: tests the change edits first (at most five ahead of the next group), then tests that call an edited function directly, then the rest in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec). Tests that run with every subset are counted in `total` and `always_run_total`, never listed. When every other test the change reaches is listed, the places left name tests counted apart, below: those of an import chain, then those of a conftest. The list can then be longer than `total`, and `truncated` does not count them |
+| `broadcast_total`, `import_closure_total` | Tests a conftest or a chain of imports keeps, left out of `total`, still run |
 | `tests_to_run_kind` | `test_id` when a coverage node id is listed, else `test_file` |
 | `basis` | `measured`, `inferred` or `none` |
 | `why`, `basis_by_file` | `include=["tests"]`: per-file reason and evidence (`coverage`, `changed-test`, `call-graph`, `import-graph`, `conftest`, `full-run`, `no-tests-needed`, ...) |
-| `map_present`, `line_coverage` | With a coverage map. `line_coverage` buckets changed lines as `untested_changes`, `stale_test_candidates`, `covered`, `no_coverage_data` |
+| `map_present`, `line_coverage` | With a coverage map. `line_coverage` buckets changed lines as `untested_changes`, `stale_test_candidates`, `covered`, and counts files with no data in `no_coverage_data_total` (absent at zero). `include=["diagnostics"]` lists them as `no_coverage_data` instead |
 
-- **Nothing-selected statuses:** `no_index`, `unknown`, `config_invalid`, `timeout` (over 30 seconds), `busy`, `no_source_line_changes`. Each sets `run_all`, and `repowise impacted-tests` gives the answer.
-- **`degraded`:** the index lags the change and the selection holds over half the tests. The directive asks for every test.
+- **Nothing-selected statuses:** `no_index`, `unknown`, `config_invalid`, `timeout` (over 30 seconds), `busy`. Each sets `run_all`, and `repowise impacted-tests` gives the answer.
+- **`degraded`:** the index lags the change and the selection holds over half the tests. The directive asks for the listed tests first, then every other one.
 - Build a per-test map with `pytest --cov=<package> --cov-context=test` (pytest-cov) and `repowise coverage add`.
 
 ### patch_coverage
@@ -529,7 +551,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 | `seed` | Once per MCP session, while no decision is in force in the repository: an agent note to offer the user `repowise decision discover`. Not under `decisions.mode: read_only`, not while setup is unfinished, not with `repo="all"` |
 
 - **A search row whose title and tags share no word with the question** is served by title alone: it names the question's words only in passing, so it is not the answer and does not make `answer_basis` `decision`.
-- **A question no decision answers** gets a compact verdict: `reason`, up to 3 `code_rationale` rows, up to 2 `key_commits` (`sha`, `date`, `message`, `pr_number`, `body_excerpt`), and `more`, the `get_why(targets=[...])` call for the full history.
+- **A question no decision answers** gets a compact verdict: `reason`, up to 3 `code_rationale` rows, up to 2 `key_commits` (`sha`, `date`, `message`, `pr_number`, `body_excerpt`), and `more`, the `get_why(targets=[...], include=["history"])` call for the full history. When a decision does answer, a question's file cards leave out `origin` and keep up to 2 `key_commits` and `more`.
 - Read the lane, not `status`. Only `repowise decision confirm` or a committed ADR marked accepted accepts a decision.
 - `candidates` and `history` shed first under budget, so an absent lane may mean a tight budget.
 - The dashboard (no arguments): stale decisions, conflicts, ungoverned hotspots, `retired_decisions`, `unscoped_decisions`, five rows each, sizes in `counts`. A stale row adds `commits_since` and `moved_files`.
@@ -765,11 +787,11 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_dependency_path`
 
-The path, or else nearest common ancestors, shared neighbours, community analysis and bridge suggestions. A hop whose link was matched by name, with no import or scope to confirm it, has `guess: true`, and `explanation` names it (for a reverse path, its `note`).
+The path, or else nearest common ancestors, shared neighbours, community analysis and bridge suggestions. A hop that is a [guess](#guessed-calls) has `guess: true`, and `explanation` names it (for a reverse path, its `note`).
 
 ### `get_execution_flows`
 
-Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries.
+Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries. `guessed_hops` lists the positions in `trace_via` that are [guesses](#guessed-calls).
 
 With `entry_point`, the flow also has `effects`:
 

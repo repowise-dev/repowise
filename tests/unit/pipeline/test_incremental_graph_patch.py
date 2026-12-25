@@ -2371,9 +2371,9 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
     full = _full(tree, tmp_path / "order-oracle")
 
     assert patched.patch_plan.refresh, patched.patch_plan.reason
-    assert {"pkg/base.py", "tests/files/strip.html"} <= set(patched.patch_plan.scope)
+    assert set(patched.patch_plan.scope) == {"pkg/__init__.py", "tests/files/strip.html"}
     target = "pkg/query.py"
-    # The raw order differs: base.py was re-resolved, manager.py was seeded.
+    # The raw order differs: __init__.py was re-resolved, the others were seeded.
     assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
 
     def dependents(builder: Any) -> list[str]:
@@ -2576,6 +2576,11 @@ _TYPED_CALLS = {
     "http.ts": "import axios from 'axios';\nimport ky from 'ky';\nexport const api = axios.create();\n",
     "use.ts": "import { api } from './http';\nexport function g() {\n  return api.get('x');\n}\n",
     "util.py": "def h():\n    return 1\n",
+    "barrel.ts": "export * from 'pg';\n",
+    "behind.ts": (
+        "import { Pool } from './barrel';\nexport function run() {\n"
+        "  const pool = new Pool();\n  return pool.query('select 1');\n}\n"
+    ),
 }
 
 
@@ -2601,6 +2606,7 @@ _TYPED_CALLS = {
             id="another-factory",
         ),
         pytest.param(_add("requests/README.md", "# r\n"), "use.py", set(), id="the-repo-takes-the-name"),
+        pytest.param(_add("pg/README.md", "# p\n"), "behind.ts", set(), id="the-name-behind-an-export-star"),
         pytest.param(
             _add(
                 "sub.py",

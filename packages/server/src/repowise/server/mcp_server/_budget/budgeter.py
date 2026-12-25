@@ -704,6 +704,8 @@ def _drop_block(
 ) -> None:
     """Drop one block, recording it; a block with a verdict keeps a stub."""
     value = container.pop(key)
+    # Says how many of the rows that just went are guesses.
+    container.pop(f"{key}_guessed", None)
     if collector is not None and value:
         collector.add(f"{name} :: {label}", value)
     if isinstance(value, dict) and "complete" in value:

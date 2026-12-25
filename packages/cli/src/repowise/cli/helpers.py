@@ -145,6 +145,9 @@ from repowise.cli._helpers.markers import (
     consume_update_pending as consume_update_pending,
 )
 from repowise.cli._helpers.markers import (
+    pending_commit_ahead as pending_commit_ahead,
+)
+from repowise.cli._helpers.markers import (
     read_update_pending as read_update_pending,
 )
 from repowise.cli._helpers.markers import (
@@ -154,7 +157,13 @@ from repowise.cli._helpers.markers import (
     rotate_update_log_if_needed as rotate_update_log_if_needed,
 )
 from repowise.cli._helpers.markers import (
+    touch_update_pending as touch_update_pending,
+)
+from repowise.cli._helpers.markers import (
     update_log_path as update_log_path,
+)
+from repowise.cli._helpers.markers import (
+    update_pending_since as update_pending_since,
 )
 from repowise.cli._helpers.markers import (
     write_update_pending as write_update_pending,

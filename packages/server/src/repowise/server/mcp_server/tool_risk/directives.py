@@ -533,11 +533,13 @@ def _tests_to_update(
     file reaches tests through runner wiring, not an import, and is not a test.
     """
     selection = tests.selection
+    checkout_tests = frozenset(selection.known_tests) if selection is not None else frozenset()
     runnable = (
         [
             t
             for t in selection.test_files
-            if selected_by_change(selection, t) and is_runnable_test(t, tests.roots)
+            if selected_by_change(selection, t)
+            and (is_runnable_test(t, tests.roots) or t in checkout_tests)
         ]
         if selection is not None
         else []

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import logging
 import re
 from collections.abc import Container, Mapping
 
@@ -14,7 +11,6 @@ from repowise.server._test_flags import FileTestFlags, file_test_flags
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_search as _pkg
-from repowise.server.mcp_server._helpers import vector_search_timeout_s
 from repowise.server.mcp_server._origin_rank import (
     TEST_QUERY_RE,
     demoted_origins,
@@ -29,8 +25,6 @@ from repowise.server.mcp_server._query_shape import (
     _is_why_shaped,
 )
 from repowise.server.mcp_server._symbol_lookup import spotlight_owners
-
-_log = logging.getLogger("repowise.mcp.search")
 
 
 def _downweight_decisions(output: list[dict], query: str) -> None:
@@ -190,23 +184,11 @@ async def _non_decision_fallback(ctx, query: str, fetch_limit: int) -> list[dict
     non-why query returns zero implementation pages. Fetch 4x wider, drop
     decisions, and let the caller merge the survivors.
     """
-    results = []
     src = "vector"
-    # Skipped on a keyless index, which then falls through to the FTS branch.
-    if _pkg.store_has_semantic_vectors(ctx.vector_store):
-        try:
-            results = await asyncio.wait_for(
-                ctx.vector_store.search(query, limit=fetch_limit * 4),
-                timeout=vector_search_timeout_s(),
-            )
-        except TimeoutError:
-            _log.warning("Vector re-fetch timed out; falling back to full-text")
-        except Exception:
-            _log.debug("Vector re-fetch failed; falling back to full-text", exc_info=True)
+    results = await _pkg._safe_vector(ctx, query, fetch_limit * 4)
     if not results:
         src = "fts"
-        with contextlib.suppress(Exception):
-            results = await ctx.fts.search(query, limit=fetch_limit * 4)
+        results = await _pkg._safe_fts(ctx, query, fetch_limit * 4)
 
     out = []
     for r in results:

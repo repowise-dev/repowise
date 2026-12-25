@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import select
+
 from repowise.core.persistence.crud import construction_edges
 from repowise.core.persistence.crud.analysis.performance import _callers_of
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -66,3 +68,19 @@ async def test_constructions_fold_into_an_init_and_say_which(async_session) -> N
     assert constructs == {INIT: {MAKER}}
     # The class keeps its own in-edges, nothing folded.
     assert set(callers[CLS]) == {MAKER, INIT, SUB, "pkg/t.py::hint", "pkg/n.py::guess"}
+
+
+async def test_a_caller_is_guessed_only_when_no_link_of_it_is_known(async_session) -> None:
+    repo = await insert_repo(async_session)
+    _seed(async_session, repo.id)
+    await async_session.flush()
+    edges = (await async_session.execute(select(GraphEdge))).scalars().all()
+    for edge in edges:
+        if edge.target_node_id == INIT or edge.source_node_id == MAKER:
+            edge.resolution_origin = "receiver_global"
+    await async_session.flush()
+
+    guessed: dict[str, set[str]] = {}
+    await _callers_of(async_session, repo.id, [INIT, CLS], {}, guessed)
+    # SUB's call of the constructor is a guess, but its construction of the class is known.
+    assert guessed == {INIT: {MAKER}, CLS: {MAKER}}

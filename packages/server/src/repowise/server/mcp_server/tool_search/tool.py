@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -382,8 +383,11 @@ async def _search(
         structured = await _structured_search(
             query, limit, page_type, kind, symbol_kind, repo, resolved_mode, grep_hint, names, fed
         )
-        _pkg._lead_candidates(structured, issue, limit)
         await attach_line_hits(structured, query, resolved_mode, names, repo, fed)
+        # A kind filter can hide the symbol the query names, so it cuts nothing.
+        if resolved_mode == "symbol" and not (kind or symbol_kind):
+            _cut_loose_symbols(structured, query, names)
+        _pkg._lead_candidates(structured, issue, limit)
         attach_ignored_arguments(structured, ignored)
         if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
@@ -414,6 +418,43 @@ async def _search(
         await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
+
+
+# Similar names kept beside the lines of a name defined outside the index.
+_MAX_LOOSE_SYMBOLS = 3
+
+
+def _lines_answer_undefined_name(response: dict, query: str, names: set[str]) -> bool:
+    """Whether ``lines`` show uses of a name that no indexed symbol has
+    (``subprocess.Popen``). A pattern, or a definition among the lines, is not that."""
+    lines = response.get("lines")
+    if not lines or response.get("exact_match") is not False:
+        return False
+    if query.strip().lower() in names or query_pattern(query):
+        return False
+    return all(line.get("kind") != "definition" for line in lines)
+
+
+def _cut_loose_symbols(response: dict, query: str, names: set[str]) -> None:
+    """Keep the closest few similar names once ``lines`` answer an undefined
+    name; ``fuzzy_omitted`` counts the rows left out. A symbol with the query's
+    last name (``Popen``) always stays.
+    """
+    rows = response.get("results") or []
+    if not _lines_answer_undefined_name(response, query, names):
+        return
+    last = (re.findall(r"[\w$]+", query.lower()) or [""])[-1]
+    kept, cut = rows[:_MAX_LOOSE_SYMBOLS], []
+    for row in rows[_MAX_LOOSE_SYMBOLS:]:
+        name = (row.get("name") or "").lower().rstrip("?!=")  # Ruby's ``save!``
+        (kept if name == last else cut).append(row)
+    if not cut:
+        return
+    response["results"] = kept
+    response["fuzzy_omitted"] = len(cut)
+    gone = {r.get("path") for r in cut} - {r.get("path") for r in kept}
+    if candidates := response.get("candidates"):
+        response["candidates"] = [c for c in candidates if c.get("path") not in gone]
 
 
 def _drop_echoed_signatures(response: dict) -> None:

@@ -282,11 +282,12 @@ repowise workspace diagnostics --repo api     # limit to one repo
 The report covers:
 
 - **Provider / consumer counts** per repo, by contract type.
-- **Unmatched consumers**, grouped by reason:
+- **Unmatched consumers**, one row per file, contract id and reason (`sites` says how many places in the file make the call). `unmatched_counts` holds the figure the CLI, the Contracts page and the estate report all show: `total`, split `by_type` (`http` calls, `data` table reads), with calls to `outside_hosts` counted apart. By reason:
   - `no_provider`: no provider anywhere declares a matching route, service, topic or table.
   - `unlinked`: a provider with a matching id exists in another service, but no link formed. Worth inspecting.
   - `external_host`: the call targets a third-party host that is not a workspace service.
   - `ambiguous_provider`: two or more repos serve the route and nothing names one. Add a `contracts.service_bases` entry for its host or base, or a `manual_links` entry.
+- **Calls with no route** (`missing_route` on an unmatched row). An unmatched call is not proof of a mistake, so this is set only when every fact agrees: the calls beside it reach one repo, all of that repo's routes were read, none could answer the call under any method, and the last word of the path is written nowhere in that repo's code. It names the repo and the commit it was compared with, the function that makes the call, and whether anything uses that function (`unused`, `used`, `tests_only`, or `unknown` when it cannot be proven). Every other call stays unmatched with nothing more said.
 - **In-service consumers** (`in_service_consumers`, reason `internal_only`): the only matching provider is in the same repo and service. They are served, so they are counted apart.
 - **Orphan providers**: endpoints no repo consumes.
 - **Weak links**: matched links below the confidence threshold.

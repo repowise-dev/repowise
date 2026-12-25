@@ -441,7 +441,13 @@ def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> fro
 
 
 async def api_inputs(
-    session: Any, repo_id: str, source: Any, pair: Any, production: Sequence[str]
+    session: Any,
+    repo_id: str,
+    source: Any,
+    pair: Any,
+    production: Sequence[str],
+    *,
+    max_files: int = MAX_PARSED_FILES,
 ) -> ApiInputs | str:
     """Both sides of the change's *production* files, parsed, with their callers;
     or why the comparison is not made."""
@@ -451,8 +457,8 @@ async def api_inputs(
 
     # Only files a parser reads count toward the ceiling.
     production = [p for p in production if language_for(p) is not None]
-    if len(production) > MAX_PARSED_FILES:
-        return f"{len(production)} production code files changed, over the {MAX_PARSED_FILES}-file ceiling"
+    if len(production) > max_files:
+        return f"{len(production)} production code files changed, over the {max_files}-file ceiling"
     base_parsed, head_parsed, unparsed, head_text = await asyncio.to_thread(
         _parsed_sides, source, pair, production
     )

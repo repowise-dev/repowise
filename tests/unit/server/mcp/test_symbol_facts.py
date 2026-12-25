@@ -318,3 +318,18 @@ async def test_java_same_package_callers_are_resolved(setup_mcp, session):
     card = await symbol_card_facts(session, repo.id, target)
 
     assert card["facts"] == "5 resolved callers"
+
+
+@pytest.mark.asyncio
+async def test_a_test_link_resting_on_a_guess_is_marked(setup_mcp, session, tmp_path):
+    rid = await _seed(session, tmp_path)
+    for source, target in ((DIRECT_TEST, TARGET), (CHAIN_TEST, HELPER)):
+        edge = await session.get(GraphEdge, f"f_{source}_{target}")
+        edge.resolution_origin = "receiver_typed_global"
+    await session.flush()
+
+    links = (await symbol_card_facts(session, rid, TARGET))["tests"]
+    assert {link["run"]: link.get("guess") for link in links} == {
+        DIRECT_TEST: True,
+        CHAIN_TEST: True,
+    }

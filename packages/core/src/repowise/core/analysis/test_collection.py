@@ -21,9 +21,12 @@ and the gap as inputs is the upgrade.
 from __future__ import annotations
 
 import asyncio
+import functools
+import itertools
 import re
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -41,6 +44,9 @@ log = structlog.get_logger(__name__)
 # new seed, so a cut-off can never drop a test.
 _IMPORT_CLOSURE_DEPTH = sys.maxsize
 
+# Threads reading the test files whose names do not decide.
+_READERS = 8
+
 
 @dataclass(frozen=True)
 class Checkout:
@@ -48,7 +54,8 @@ class Checkout:
 
     *read* returns a tracked file's text (``None`` when unreadable) and
     *exists* whether a path is present; :func:`read_checkout` answers both from
-    disk, a server may answer them from what it stores. *holding*, when given,
+    disk, a server may answer them from what it stores; *read* is called from
+    several threads. *holding*, when given,
     answers which tracked files hold any of some names without reading each
     file here (``None`` when it cannot); without it every source is read.
     """
@@ -59,6 +66,38 @@ class Checkout:
     read: Callable[[str], str | None]
     exists: Callable[[str], bool]
     holding: Callable[[Collection[str]], Collection[str] | None] | None = None
+
+    @functools.cached_property
+    def tests(self) -> tuple[list[str], list[str]]:
+        """The tracked tests a runner collects, and the files that may be one but cannot be read.
+
+        A name decides where it can; else the text of a file in a test tree does
+        (:mod:`.test_case_text`), and a ``.test`` file is tcltest's by its content.
+        """
+        from ..ingestion.traverser import _tcltest_language
+        from .test_case_text import content_decides, holds_test_case
+
+        tests: list[str] = []
+        unreadable: list[str] = []
+        unsaid: list[str] = []
+        for path in self.tracked:
+            if is_runnable_test(path, self.roots):
+                tests.append(path)
+            elif PurePosixPath(path).suffix.lower() == ".test":
+                text = self.read(path)
+                if text is None:
+                    unreadable.append(path)
+                elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
+                    tests.append(path)
+            elif content_decides(path, self.roots):
+                unsaid.append(path)
+        # Opening each file is most of the cost on a cold disk, so several at once.
+        # One that cannot be read stays a helper, as its name says.
+        with ThreadPoolExecutor(_READERS) as pool:
+            held = pool.map(lambda p: holds_test_case(p, self.read(p) or "", self.roots), unsaid)
+            tests += itertools.compress(unsaid, held)
+        return sorted(tests), sorted(unreadable)
+
 
 def read_checkout(repo_path, head: str | None = None) -> Checkout:
     """Tracked files, their conftests and pytest configs, and pytest's collection roots.
@@ -458,6 +497,7 @@ async def collect(
     scope_groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
     project_dirs: Collection[str] | None = None,
+    known_tests: Collection[str],
 ) -> dict:
     """Resolve the change's files to impacted tests + labelled fallbacks.
 
@@ -472,16 +512,23 @@ async def collect(
     *scope_groups* (``Plan.groups``) names the scope routes standing for a
     set of files. *project_dirs* (``Plan.project_dirs``) tell a changed
     ``setup.py`` module from a build file; without them the name decides.
+    *known_tests* (``Checkout.tests``) adds the tests only their text shows to
+    those the names show.
     """
     from ..persistence.crud import get_test_coverage_summary
     from ..persistence.crud.analysis.coverage_map import map_is_truncated
     from ..persistence.crud.analysis.health.metrics import health_file_paths
+    from ..test_paths import is_test_related_path
     from .function_hunks import function_scoped_lines
 
     out = empty_result(len(change.files) + len(change.deleted))
     if not out["changed_files"]:
         return out
     _indexed_commit(repo_path, indexed_commit, out)
+    known = frozenset(known_tests)
+
+    def is_test(path: str) -> bool:
+        return is_runnable_test(path, roots) or path in known
 
     summary = await get_test_coverage_summary(session, repo_id)
     out["map_empty"] = summary.get("pair_count", 0) == 0
@@ -513,7 +560,17 @@ async def collect(
     )
     modules = (
         await _module_scoped(
-            session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, roots
+            session,
+            repo_id,
+            repo_path,
+            change,
+            lines,
+            functions,
+            repo_keys,
+            read_source,
+            is_test,
+            # By name alone: a test only its text shows may be another's helper too.
+            is_support=lambda p: is_test_related_path(p) and not is_runnable_test(p, roots),
         )
         if usable
         else {}
@@ -535,8 +592,11 @@ async def collect(
     )
     if out["measured_test_files"]:
         # What these read is source text, not code they run: the map cannot speak for them.
-        walkers = await _tree_walking_helper_tests(session, repo_id, repo_path, read_source, roots)
+        walkers = await _tree_walking_helper_tests(
+            session, repo_id, repo_path, read_source, is_test
+        )
         out["measured_test_files"] = [t for t in out["measured_test_files"] if t not in walkers]
+    _pick_changed_tests(change, known, out)
     # Changed files with lines whose covering tests were matched by file all the same.
     covered = {f for row in out["covered"].values() for f in row["source_files"]}
     out["matched_by_file"] = sorted(
@@ -550,8 +610,28 @@ async def collect(
     return out
 
 
+def _pick_changed_tests(change, known_tests: Collection[str], out: dict) -> None:
+    """Each changed test is its own pick, one the index has not seen included."""
+    mine = dict.fromkeys(p for p in change.files if p in known_tests)
+    picked = {r["source_file"] for r in out["inferred"] if r["test_file"] == r["source_file"]}
+    out["inferred"] += [
+        {"source_file": p, "test_file": p, "via": "changed-test"} for p in mine if p not in picked
+    ]
+    out["unknown"] = [p for p in out["unknown"] if p not in mine]
+
+
 async def _module_scoped(
-    session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, roots
+    session,
+    repo_id,
+    repo_path,
+    change,
+    lines,
+    functions,
+    repo_keys,
+    read_source,
+    is_test,
+    *,
+    is_support,
 ) -> dict[str, frozenset[str]]:
     """The changed Python files with module-level changes the per-test map can answer
     (:func:`~.module_hunks.module_scoped_tests`), with the test files each needs."""
@@ -571,12 +651,13 @@ async def _module_scoped(
         paths,
         repo_keys=repo_keys,
         read_source=read_source,
-        is_test=lambda p: is_runnable_test(p, roots),
+        is_test=is_test,
+        is_support=is_support,
     )
 
 
 async def _tree_walking_helper_tests(
-    session, repo_id: str, repo_path, read_source, roots
+    session, repo_id: str, repo_path, read_source, is_test: Callable[[str], bool]
 ) -> set[str]:
     """Test files importing a test helper that lists and reads files under a source
     directory, directly or through other helpers.
@@ -605,9 +686,9 @@ async def _tree_walking_helper_tests(
         rows = await imported_names(session, repo_id, frontier)
         frontier = []
         for source, _, _ in rows:
-            if is_runnable_test(source, roots):
+            if is_test(source):
                 tests.add(source)
-            elif is_test_helper(source) and source not in seen:
+            if is_test_helper(source) and source not in seen:
                 seen.add(source)
                 frontier.append(source)
     return tests
@@ -1386,25 +1467,6 @@ async def _test_importers(
     return parents, routes
 
 
-def _checkout_tests(checkout: Checkout) -> tuple[list[str], list[str]]:
-    from ..ingestion.traverser import _tcltest_language
-    from .test_selection import is_runnable_test
-
-    tests: list[str] = []
-    unreadable: list[str] = []
-    for path in checkout.tracked:
-        if PurePosixPath(path).suffix.lower() != ".test":
-            if is_runnable_test(path, checkout.roots):
-                tests.append(path)
-            continue
-        text = checkout.read(path)
-        if text is None:
-            unreadable.append(path)
-        elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
-            tests.append(path)
-    return sorted(tests), sorted(unreadable)
-
-
 def select(change, result: dict, config, checkout: Checkout, plan: Plan) -> Selection:
     """The run-all-or-subset decision over *result* (from :func:`collect`)."""
     from .test_selection import (
@@ -1419,7 +1481,7 @@ def select(change, result: dict, config, checkout: Checkout, plan: Plan) -> Sele
     tracked = checkout.tracked
     go_test_dirs = {str(Path(p).parent.as_posix()) for p in tracked if p.endswith("_test.go")}
     placed = result["placed_tests"]
-    known_tests, unreadable_tests = _checkout_tests(checkout)
+    known_tests, unreadable_tests = checkout.tests
     return select_tests(
         SelectionInput(
             changed=change.files,
@@ -1488,6 +1550,7 @@ async def select_for_change(
         scope_groups=plan.groups,
         cancelled=cancelled,
         project_dirs=plan.project_dirs,
+        known_tests=(await asyncio.to_thread(lambda: checkout.tests))[0],
     )
     result["diff"] = change.label
     _stop(cancelled)

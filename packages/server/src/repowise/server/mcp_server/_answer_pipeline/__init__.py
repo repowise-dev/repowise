@@ -82,6 +82,8 @@ _log = logging.getLogger("repowise.mcp.answer")
 
 # Candidates each leg fetches before fusion.
 _RETRIEVAL_FETCH_LIMIT = 15
+# How long a lexical leg may take; past it the reply names the leg it ran without.
+_LEG_TIMEOUT_S: float | None = 5.0
 
 # Decision vectors share the page store under this page-id prefix.
 _DECISION_PREFIX = DECISION_VECTOR_PREFIX
@@ -227,7 +229,9 @@ def stamp_hybrid_rank(hits: list[dict]) -> None:
             h["_hybrid_rank"] = files.setdefault(path, len(files))
 
 
-async def _safe_fts_search(ctx: Any, question: str, scope: str | None = None) -> list[Any]:
+async def _safe_fts_search(
+    ctx: Any, question: str, scope: str | None = None, *, limit: int = _RETRIEVAL_FETCH_LIMIT
+) -> list[Any]:
     """FTS leg; [] on timeout or failure."""
     if ctx.fts is None:
         _record_leg("fts", "absent")
@@ -236,7 +240,7 @@ async def _safe_fts_search(ctx: Any, question: str, scope: str | None = None) ->
     scoped = {"path_prefix": scope} if scope else {}
     try:
         results = await asyncio.wait_for(
-            ctx.fts.search(question, limit=_RETRIEVAL_FETCH_LIMIT, **scoped), timeout=5.0
+            ctx.fts.search(question, limit=limit, **scoped), timeout=_LEG_TIMEOUT_S
         )
     except TimeoutError:
         _record_leg("fts", "timeout")
@@ -355,7 +359,7 @@ async def _safe_symbol_search(
                 pageless=pageless,
                 scope=scope,
             ),
-            timeout=5.0,
+            timeout=_LEG_TIMEOUT_S,
         )
     except TimeoutError:
         _record_leg("symbol", "timeout")
@@ -386,7 +390,7 @@ async def _safe_filename_search(
     try:
         pages = await asyncio.wait_for(
             filename_backed_pages(ctx, question, max_files=_SYMBOL_LEG_MAX_PAGES, scope=scope),
-            timeout=5.0,
+            timeout=_LEG_TIMEOUT_S,
         )
     except TimeoutError:
         _record_leg("filename", "timeout")
@@ -412,7 +416,7 @@ async def _safe_name_document_search(
     try:
         pages = await asyncio.wait_for(
             name_document_pages(ctx, question, max_files=_RETRIEVAL_FETCH_LIMIT, scope=scope),
-            timeout=5.0,
+            timeout=_LEG_TIMEOUT_S,
         )
     except TimeoutError:
         _record_leg(leg, "timeout")

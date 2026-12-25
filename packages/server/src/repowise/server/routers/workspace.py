@@ -11,7 +11,7 @@ import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,7 +21,11 @@ from repowise.core.agent_prompts import Flavor
 from repowise.core.utc import as_utc
 from repowise.core.workspace import reads
 from repowise.core.workspace.registry import repo_db_path
-from repowise.core.workspace.repo_stats import db_stamp, member_stats, query_repo_stats
+from repowise.core.workspace.repo_stats import (
+    db_stamp,
+    health_before,
+    query_repo_stats,
+)
 from repowise.core.workspace.store import read_member_stats, repo_stamp, store_path
 from repowise.server.deps import (
     get_cross_repo_enricher,
@@ -120,6 +124,14 @@ def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
     return dict(stats)
 
 
+def _health_a_week_ago(ws_config, ws_root: Path) -> dict[str, float | None]:
+    moment = datetime.now(UTC) - timedelta(days=7)
+    return {
+        r.alias: health_before(repo_db_path((ws_root / r.path).resolve()), moment)
+        for r in ws_config.repos
+    }
+
+
 def _member_freshness(
     ws_config, ws_root: Path, stats: dict[str, dict]
 ) -> dict[str, tuple[str | None, str | None, bool | None]]:
@@ -154,6 +166,9 @@ async def get_workspace(
     request: Request,
     ws_config=Depends(get_workspace_config),
     enricher=Depends(get_cross_repo_enricher),
+    week_ago: bool = Query(
+        False, description="Also read each repo's health seven days ago; opens every index"
+    ),
 ):
     """Workspace metadata and summary statistics.
 
@@ -174,10 +189,14 @@ async def get_workspace(
         if ws_root_path
         else {}
     )
+    past_health = (
+        await asyncio.to_thread(_health_a_week_ago, ws_config, ws_root_path)
+        if week_ago and ws_root_path
+        else {}
+    )
     repo_entries = []
     for r in ws_config.repos:
         stats = dict(all_stats.get(r.alias, {}))
-        stats.pop("top_language", None)
         # The member's own store first: a repo updated on its own leaves the
         # config's time behind.
         indexed_at = stats.pop("indexed_at", r.indexed_at)
@@ -192,6 +211,7 @@ async def get_workspace(
                 indexed_commit=indexed_commit,
                 live_head=live_head,
                 index_behind=index_behind,
+                health_week_ago=past_health.get(r.alias),
                 **stats,
             )
         )
@@ -205,7 +225,8 @@ async def get_workspace(
         if enricher.has_contract_data:
             cs = enricher.get_contract_summary()
             contract_summary = WorkspaceContractSummary(
-                **cs, links_between_repos=enricher.count_links_between_repos()
+                **cs,
+                links_between_repos=enricher.count_links_between_repos(),
             )
 
     return WorkspaceResponse(
@@ -404,9 +425,7 @@ async def get_workspace_graph(
 
     # Build nodes from repo metadata
     all_stats = (
-        await asyncio.to_thread(_member_stats, ws_config, ws_root_path, member_stats)
-        if ws_root_path
-        else {}
+        await asyncio.to_thread(_member_stats, ws_config, ws_root_path) if ws_root_path else {}
     )
     repo_id_map: dict[str, str] = {}  # alias → repo_id
     nodes: list[WorkspaceGraphNode] = []
@@ -544,7 +563,10 @@ async def get_diagnostics(
     diagnostics = enricher.get_diagnostics() if enricher is not None else None
     if not diagnostics:
         return WorkspaceExtractionDiagnostics()
-    return WorkspaceExtractionDiagnostics(**diagnostics)
+    from repowise.core.workspace.diagnostics import ExtractionDiagnostics
+
+    # Through the model, so an older artifact is served in today's shape.
+    return WorkspaceExtractionDiagnostics(**ExtractionDiagnostics.from_dict(diagnostics).to_dict())
 
 
 # ---------------------------------------------------------------------------
@@ -687,6 +709,12 @@ async def get_test_impact(
 WORKSPACE_ACTIONS_PER_REPO = 2
 
 
+def _lead_work(horizon: dict) -> list[dict]:
+    """One horizon's first actions of the work tiers: what this page lists."""
+    work = [a for a in horizon["actions"] if a["tier"] != "improve_signal"]
+    return work[:WORKSPACE_ACTIONS_PER_REPO]
+
+
 @router.get("/actions", response_model=WorkspaceActionsResponse)
 async def get_workspace_actions(
     request: Request,
@@ -701,6 +729,7 @@ async def get_workspace_actions(
     disagree about what leads.
     """
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
+    from repowise.core.persistence.crud.git import get_git_metadata_bulk
     from repowise.core.persistence.database import get_session
 
     _require_workspace(ws_config)
@@ -728,6 +757,17 @@ async def get_workspace_actions(
                     lookup=getattr(request.app.state, "cross_repo_enricher", None),
                     alias=r.alias,
                 )
+                listed = {
+                    a["target"]["path"]
+                    for h in view["horizons"].values()
+                    for a in _lead_work(h)
+                    if a["target"]["kind"] in ("file", "symbol")
+                }
+                try:
+                    owners = await get_git_metadata_bulk(session, repo_id, sorted(listed))
+                except Exception as exc:  # the steps stand without their owners
+                    _log.warning("workspace actions: %s owners unreadable: %s", r.alias, exc)
+                    owners = {}
         except Exception as exc:  # one repository must not cost the page
             _log.warning("workspace actions: %s unavailable: %s", r.alias, exc)
             repos.append(
@@ -741,37 +781,48 @@ async def get_workspace_actions(
             continue
         horizons = {}
         for key, h in view["horizons"].items():
-            work = [a for a in h["actions"] if a["tier"] != "improve_signal"]
             horizons[key] = {
                 **h,
-                "actions": work[:WORKSPACE_ACTIONS_PER_REPO],
+                "actions": _lead_work(h),
                 "total": (h["by_tier"].get("act_now", 0) + h["by_tier"].get("plan", 0)),
             }
         repos.append(
             WorkspaceRepoActions(
-                alias=r.alias, repo_id=repo_id, status="available", horizons=horizons
+                alias=r.alias,
+                repo_id=repo_id,
+                status="available",
+                horizons=horizons,
+                owners={
+                    path: m.primary_owner_name for path, m in owners.items() if m.primary_owner_name
+                },
             )
         )
 
     cross_repo: list[WorkspaceCrossRepoAction] = []
     report = enricher.get_breaking_changes() if enricher is not None else None
-    if report:
-        view = reads.breaking_changes_view(report, repo=None, severity="breaking")
-        count = int(view.get("breaking_count") or 0)
-        if count:
-            impacted = sorted(view.get("impacted_repos") or [])
-            cross_repo.append(
-                WorkspaceCrossRepoAction(
-                    kind="breaking_contract",
-                    title=f"Resolve {count} breaking contract change{'' if count == 1 else 's'}",
-                    impact=(
-                        "A provider changed a route, topic or table that another repository "
-                        "consumes" + (f"; {', '.join(impacted)} depend on it." if impacted else ".")
-                    ),
-                    count=count,
-                    repos=impacted,
-                )
+    for severity, kind, verb in (
+        ("breaking", "breaking_contract", "Resolve {} breaking contract change{}"),
+        (
+            "warning",
+            "changed_contract",
+            "Check {} contract change{} that reach{} another repository",
+        ),
+    ):
+        count, impacted = reads.changes_between_repos(report, severity) if report else (0, [])
+        if not count:
+            continue
+        cross_repo.append(
+            WorkspaceCrossRepoAction(
+                kind=kind,
+                title=verb.format(count, *(("", "es") if count == 1 else ("s", ""))),
+                impact=(
+                    "A provider changed a route, topic or table that code in another "
+                    f"repository is linked to: {', '.join(impacted)}."
+                ),
+                count=count,
+                repos=impacted,
             )
+        )
     return WorkspaceActionsResponse(repos=repos, cross_repo=cross_repo)
 
 

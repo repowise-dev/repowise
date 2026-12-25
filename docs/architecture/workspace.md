@@ -51,10 +51,12 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `contracts.py` | `run_contract_extraction`, `ContractStore`, reuse and fingerprints, `CONTRACTS_VERSION` |
 | `manifests.py`, `maven_dependencies.py`, `cross_repo.py` | Package dependencies by ecosystem, cross-repo co-change, the overlay |
 | `system_graph.py` | `build_system_graph`, `SystemGraph.adjacency()` |
+| `part_kinds.py` | What kind of part each service, program and store is |
 | `run_view/` | What runs and what it talks to: `build.py` makes the view, `access.py` decides when it opens first and what a reader of some repos sees |
 | `graph_evidence.py` | `measured` / `partial` / `insufficient` for one graph |
 | `network_probe.py` | Counts files that call out but yielded no consumer contract |
 | `diagnostics.py` | Per-repo counts, unmatched reasons, coverage |
+| `missing_routes.py`, `missing_route_evidence.py` | Which unmatched HTTP calls surely have no route: the first picks them from stored facts, the second reads the checkout and the index to confirm each |
 | `cycles.py`, `conformance.py`, `architecture_metrics.py`, `blast_radius.py`, `breaking_change.py`, `test_impact.py` | The views over the graph and the links |
 | `reads.py` | Read projections shared by REST and MCP |
 | `store.py` | `workspace.db`, a derived lookup store rebuilt from each repo's `wiki.db` |
@@ -309,6 +311,34 @@ file goes to the package of its language.
 | `family` | `runtime` (http, grpc, socket, event), `data` (db), `build` (package) or `history` (co-change) |
 | `confidence`, `weight` | How sure the link is, and how many contracts, dependencies or co-changes it aggregates |
 | `contract_refs` | Pointers to its evidence |
+
+### Part kinds
+
+`part_kinds.py` owns the list of kinds and the rules. A system-graph node's `kind` and a
+run-view node's `part_kind` hold the same words. A kind is set when its evidence stands
+alone. Where evidence is missing or says two things, code stays a `service` and a store a
+`store`. A folder's name is never evidence.
+
+The system graph's kind of a service comes from its own repository alone, so no kind is
+known from a repository its reader may not see. Where another repository speaks against
+it, the part stays a `service`. A gateway to programs of other
+repositories, or a worker another repository deploys, is a `service` there and has its
+kind in the run view, which hides what a reader may not see.
+
+| Kind | Evidence |
+|---|---|
+| `frontend` | A page framework loads its pages, or a web page starts its code, and no server in another language is in the same service |
+| `cli` | An installed command (a manifest's script, or a Go program) that declares commands, and no route, tool, topic or container |
+| `gateway` | Its configuration forwards paths to two or more known services |
+| `worker` | It reads a topic and is deployed with no port, or a deploy file without a port calls it a worker |
+| `job` | A deploy file gives it a schedule |
+| `library` | Another service of its repository ships it, and nothing starts it |
+| `plugin` | Its manifest registers it with a host: `engines.vscode`, or Python entry points with no command |
+| `database`, `cache`, `search`, `queue` | The product of the store's image. A cache that a job queue is told to use, for its jobs or their results, is a `store` |
+| `external` | A system outside the workspace |
+
+What starts the code comes from the index's entry list. An index without one leaves its
+services at `service` until the repository is indexed or updated again, with no model call.
 
 ### Run view
 
@@ -799,7 +829,7 @@ The service-name reading also says which programs the workspace runs, what code 
 - A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
 - A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
 - A file that cannot be opened, is over 512 KB or that a reader fails on is skipped, and the other files are still read. The run view counts such files in a note (`unread_files`). A file that is no valid YAML or JSON says nothing and is not counted.
-- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
+- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file. `build`, `image`, `ports` and `expose` take the file as it is on disk. `environment` takes it as committed, so every checkout gives the same connections, and only the host of an address is kept.
 
 ### System-graph groups
 
@@ -808,6 +838,10 @@ Groups form only past 40 services (`grouping.MIN_SERVICES_TO_GROUP`) and when at
 ### Diagnostics coverage
 
 HTTP coverage is calls resolved over calls located, plus one per file making a network call no dialect read (counted once per file). Files classed as tooling or build (`scripts/`, `.github/`, migrations, build configs) are left out of the probe, and a call from one that linked nothing is left out of every count. `http_link_coverage` uses the same denominator. Unmatched table reads collapse to one line per repo, and an orphan table declared in a model and a migration lists the second file under `other_files`.
+
+### Calls with no route
+
+`system_graph.py::run_system_graph_build` runs `mark_missing_routes` over the whole workspace on every update, after the diagnostics. It is not scoped to the repos that changed, because a route added in one repo clears a claim about a call in another. The stored facts leave few calls to ask about, and only those cost a `git grep`. When git or an index cannot answer, nothing is said.
 
 ## Limits
 

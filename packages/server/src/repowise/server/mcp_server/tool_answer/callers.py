@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.ingestion.models import TRIGGER_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import constructs_label, file_of_symbol
 from repowise.core.persistence.crud import construction_edges, get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -302,6 +303,8 @@ def caller_row(
     target: str,
     edge_type: str,
     call_line: int | None = None,
+    *,
+    guess: bool = False,
 ) -> dict:
     row: dict[str, Any] = {"caller": caller, "file": file}
     # A module-level caller sits at line 0, which names no line to open.
@@ -311,7 +314,14 @@ def caller_row(
         row["call_line"] = call_line
     row["target"] = target
     row["edge_type"] = edge_type
+    if guess:
+        row["guess"] = True
     return row
+
+
+def guess_note(row: dict) -> str:
+    """The end of a sentence stating *row*: empty unless its link is a guess."""
+    return f" ({GUESS_PHRASE})" if row.get("guess") else ""
 
 
 async def _direct_edges(
@@ -403,6 +413,7 @@ def _construction_rows(
             e.target_node_id,
             "calls",
             first_call_line(e.call_lines_json),
+            guess=is_guess(e.resolution_origin, e.source_node_id),
         )
         row["via"] = constructs_label(e.target_node_id)
         rows.append(row)
@@ -478,6 +489,7 @@ async def caller_evidence(
                     target.node_id,
                     e.edge_type,
                     first_call_line(e.call_lines_json),
+                    guess=is_guess(e.resolution_origin, e.source_node_id),
                 )
             )
         hop = await forwarding_wrapper_callers(
@@ -500,6 +512,7 @@ async def caller_evidence(
                 target.node_id,
                 h.get("edge_type") or "imports",
                 h.get("call_line"),
+                guess=bool(h.get("guess")),
             )
             if h.get("wholesale"):
                 row["wholesale"] = True
@@ -604,6 +617,10 @@ def short_id(symbol_id: str) -> str:
 
 
 def _phrase(row: dict) -> str:
+    return _statement(row) + guess_note(row)
+
+
+def _statement(row: dict) -> str:
     line = row.get("call_line") or row.get("line")
     where = f"{row['file']}:{line}" if line is not None else row["file"]
     target = short_id(row["target"])

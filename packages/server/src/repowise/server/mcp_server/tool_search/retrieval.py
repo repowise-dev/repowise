@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -18,6 +17,7 @@ from repowise.server.mcp_server._answer_pipeline import (
     _RRF_K,
     _RRF_SCORE_SCALE,
     _SYMBOL_LEG_RRF_K,
+    _safe_fts_search,
     leg_ranks,
 )
 from repowise.server.mcp_server._answer_pipeline.leg_record import _record_leg, vector_leg_within
@@ -73,14 +73,8 @@ _log = logging.getLogger("repowise.mcp.search")
 
 
 async def _safe_fts(ctx, query: str, limit: int) -> list:
-    """FTS search, bounded and failure-swallowing (returns [] on error/timeout)."""
-    if ctx.fts is None:
-        return []
-    # Unscoped calls keep the plain call every search backend takes.
-    scoped = {"path_prefix": scope} if (scope := search_scope()) else {}
-    with contextlib.suppress(Exception):
-        return await asyncio.wait_for(ctx.fts.search(query, limit=limit, **scoped), timeout=5.0)
-    return []
+    """FTS search over the call's scope; [] on error or timeout, which is recorded."""
+    return await _safe_fts_search(ctx, query, search_scope(), limit=limit)
 
 
 async def _safe_vector(ctx, query: str, limit: int) -> list:

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server.tool_answer import callers
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
@@ -37,7 +38,7 @@ def _sym(rid, node_id, *, lines=(10, 40), kind="function", language="typescript"
     )
 
 
-def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None):
+def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None, origin=None):
     return GraphEdge(
         id=f"gc_{source}->{target}:{edge_type}",
         repository_id=rid,
@@ -45,6 +46,7 @@ def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None)
         target_node_id=target,
         edge_type=edge_type,
         confidence=confidence,
+        resolution_origin=origin,
         imported_names_json=json.dumps(names) if names is not None else None,
         created_at=_NOW,
     )
@@ -697,3 +699,27 @@ async def test_other_answers_are_byte_identical(setup_mcp, factory, monkeypatch,
     without = await get_answer(question)
     assert "graph_callers" not in with_feature
     assert _comparable(with_feature) == _comparable(without)
+
+
+@pytest.mark.asyncio
+async def test_a_guessed_caller_is_marked_in_its_row_and_its_sentence(session, populated_db):
+    rid = populated_db
+    session.add_all(
+        [
+            _sym(rid, "src/store.ts::flushAll"),
+            _sym(rid, "src/view.ts::save"),
+            _sym(rid, "src/job.ts::run"),
+            _edge(rid, "src/view.ts::save", "src/store.ts::flushAll", origin="import_scoped"),
+            _edge(rid, "src/job.ts::run", "src/store.ts::flushAll", confidence=0.75,
+                  origin="receiver_typed_global"),
+        ]
+    )
+    await session.flush()
+
+    rows = (await callers.caller_evidence(session, rid, "Who calls flushAll?", {"flushAll"}, [])).rows
+    assert {r["file"]: r.get("guess") for r in rows} == {"src/view.ts": None, "src/job.ts": True}
+    said = callers.caller_sentence(rows)
+    assert said.count(GUESS_PHRASE) == 1
+    assert f"run (src/job.ts:10) calls flushAll ({GUESS_PHRASE})" in said
+    # The synthesis prompt reads the same words.
+    assert "\n".join(callers.caller_lines(rows)).count(GUESS_PHRASE) == 1

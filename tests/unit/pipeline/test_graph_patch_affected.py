@@ -721,9 +721,9 @@ def test_too_large_a_reach_is_refused() -> None:
 
 
 def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:
-    files = {f"app/m{i}.py": f"def go{i}(raw):\n    return clean(raw)\n" for i in range(30)}
+    files = {f"app/m{i}.c": f"int go{i}(int raw) {{ return clean(raw); }}\n" for i in range(30)}
     # `slug` is an added name and an added file's stem: once a file, not twice.
-    files |= {f"app/n{i}.py": f"def other{i}(raw):\n    return slug(raw)\n" for i in range(20)}
+    files |= {f"app/n{i}.c": f"int other{i}(int raw) {{ return slug(raw); }}\n" for i in range(20)}
     files |= {"pkg/util.py": "def ping():\n    return 1\n"}
     tree, seed = _index(tmp_path, files)
     _edit(pkg__util_DOT_py="def clean(raw):\n    return raw\n\ndef slug(raw):\n    return raw\n")(tree)

@@ -57,6 +57,7 @@ from repowise.core.workspace.contracts import (
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.diagnostics import ExtractionDiagnostics, build_diagnostics
 from repowise.core.workspace.grouping import ServiceGroup, group_services
+from repowise.core.workspace.missing_route_evidence import mark_missing_routes
 from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
 from repowise.core.workspace.repo_index import (
     load_package_dependencies_by_repo,
@@ -171,7 +172,7 @@ class SystemNode:
     repo: str  # repo alias — the grouping attribute
     service_path: str | None  # None for a whole-repo node
     name: str  # RepoServices.name_of, or repo alias
-    kind: str = "service"  # service | frontend | worker | library | external
+    kind: str = "service"  # one of part_kinds.PART_KINDS
     provider_count: int = 0
     consumer_count: int = 0
     contract_types: list[str] = field(default_factory=list)
@@ -911,6 +912,26 @@ def earlier_service_names(graph: SystemGraph, repo: str) -> dict[str, str]:
     return {name: next(iter(paths)) for name, paths in had.items() if len(paths) == 1}
 
 
+async def _part_kinds(
+    store: ContractStore,
+    services_by_repo: dict[str, RepoServices],
+    repos: dict[str, Path],
+    packages: Mapping[str, Mapping[tuple[str, str], BuildUnit]],
+) -> dict[str, str]:
+    """The kind of each service that is known to be more than one, by node id."""
+    from .part_kinds import own_code_kinds
+    from .repo_index import load_starts_by_repo
+
+    try:
+        shipped = {repo: {target for _, target in pairs} for repo, pairs in packages.items()}
+        starts = await load_starts_by_repo(repos, services_by_repo)
+        kinds = own_code_kinds(store, services_by_repo, shipped, starts)
+        return {node_id(*service): kind for service, kind in kinds.items()}
+    except Exception:  # a kind only says how a part is drawn
+        _log.warning("The kinds of the services are not known", exc_info=True)
+        return {}
+
+
 async def run_system_graph_build(
     ws_config: WorkspaceConfig,
     workspace_root: Path,
@@ -940,6 +961,7 @@ async def run_system_graph_build(
     )
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
+    await mark_missing_routes(diagnostics, store, repo_paths)
     graph = build_system_graph(
         store.contracts,
         store.contract_links,
@@ -952,14 +974,12 @@ async def run_system_graph_build(
         repo_tags={entry.alias: entry.tags for entry in ws_config.repos},
     )
 
+    packages = await load_package_dependencies_by_repo(repo_paths, loaded)
+    kinds = await _part_kinds(store, services_by_repo, repo_paths, packages)
+    for node in graph.nodes:
+        node.kind = kinds.get(node.id, node.kind)
     _keep_former_names(graph, last, aliases, loaded)
-    graph.declared_packages = _declared_packages(
-        graph,
-        last,
-        aliases,
-        loaded,
-        await load_package_dependencies_by_repo(repo_paths, loaded),
-    )
+    graph.declared_packages = _declared_packages(graph, last, aliases, loaded, packages)
     out_path = save_system_graph(graph, workspace_root)
     _log.info(
         "System graph built: %d nodes, %d edges, %d unmatched consumers → %s",

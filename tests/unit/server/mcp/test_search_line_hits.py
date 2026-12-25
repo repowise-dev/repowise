@@ -10,11 +10,12 @@ from datetime import UTC, datetime
 
 import pytest
 
-from repowise.core.persistence.models import GraphEdge, GraphNode, Page
+from repowise.core.persistence.models import GraphEdge, GraphNode, Page, WikiSymbol
 from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _edit_sites, _line_hits, _meta, _state
 from repowise.server.mcp_server._budget import enforce_response_budget
 from repowise.server.mcp_server.tool_search import search_codebase
+from repowise.server.mcp_server.tool_search.tool import _cut_loose_symbols
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -225,6 +226,84 @@ def test_fuzzy_results_beside_literal_lines_keep_a_short_label():
 
     assert "grep_hint" not in out
     assert "other symbols" in out["note"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "symbol_kind", "kept"),
+    [
+        ("connect", None, 3),  # used, never defined
+        (r"connect\(", None, 5),  # a pattern
+        ("nowhere", None, 5),  # no line to read instead
+        ("run", "class", 5),  # defined, and hidden by the kind filter
+    ],
+)
+async def test_similar_names_are_cut_only_beside_the_lines_of_an_undefined_name(
+    tree, setup_mcp, session, query, symbol_kind, kept
+):
+    stem = "connect" if query.startswith("connect") else query
+    symbols = [(f"lib/m{i}.py", f"{stem}_{i}", "class", 1) for i in range(5)]
+    session.add_all(
+        WikiSymbol(
+            repository_id=setup_mcp,
+            file_path=path,
+            symbol_id=f"{path}::{name}",
+            name=name,
+            qualified_name=name,
+            kind=kind,
+            signature=name,
+            start_line=line,
+            end_line=line + 1,
+            language="python",
+        )
+        for path, name, kind, line in [*symbols, ("app/widget.py", "run", "function", 3)]
+    )
+    await session.commit()
+
+    out = await search_codebase(query, mode="symbol", symbol_kind=symbol_kind)
+
+    assert len(out["results"]) == kept
+    assert out.get("fuzzy_omitted", 0) == 5 - kept
+    assert "candidates" not in out
+
+
+@pytest.mark.parametrize(
+    ("names", "kind", "kept"), [(set(), "match", 3), ({"run"}, "match", 5), (set(), "definition", 5)]
+)
+def test_an_indexed_or_defined_name_keeps_its_similar_names(names, kind, kept):
+    out = {
+        "results": [{"path": f"{i}.py"} for i in range(5)],
+        "lines": [{"kind": kind}],
+        "exact_match": False,
+    }
+
+    _cut_loose_symbols(out, "Run", names)
+
+    assert len(out["results"]) == kept
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("lib.Open", "open"),
+        ("open(", "open"),
+        ('"open"', "open"),
+        ("lib.$open", "$open"),
+        ("file.open!", "open!"),
+    ],
+)
+def test_a_symbol_with_the_last_name_of_the_query_is_never_cut(query, name):
+    names = ["open_a", "open_b", "open_c", "open_d", name]
+    out = {
+        "results": [{"name": n, "path": f"{n}.py"} for n in names],
+        "lines": [{"kind": "match"}],
+        "exact_match": False,
+    }
+
+    _cut_loose_symbols(out, query, {name})
+
+    assert [r["name"] for r in out["results"]] == ["open_a", "open_b", "open_c", name]
+    assert out["fuzzy_omitted"] == 1
 
 
 @pytest.mark.asyncio
@@ -1333,7 +1412,20 @@ def test_a_group_drops_its_tests_only_beside_shipped_code():
     groups = _line_hits._without_tests_beside_shipped([[shipped, test_row], only_tests], reasons)
 
     assert groups == [[shipped], only_tests]
-    assert reasons == ["1 lines in tests not shown beside shipped code: lines_omitted counts them"]
+    assert reasons == [
+        "every match outside tests is here, 1 test lines left out: lines_omitted counts them"
+    ]
+    # Something else is missing too, so the shipped matches may not all be here.
+    cut = ["over 50 lines"]
+    _line_hits._without_tests_beside_shipped([[shipped, test_row]], cut)
+    assert cut[1] == "1 test lines left out: lines_omitted counts them"
+    # The response budget can cut shipped lines after that.
+    response = {"lines": [shipped], "lines_total": 2, "complete": False, "reasons": reasons}
+    _line_hits._lines_after_budget(response)
+    assert response["reasons"] == [
+        "1 test lines left out: lines_omitted counts them",
+        "lines cut to fit the response budget",
+    ]
 
 
 @pytest.mark.parametrize("query", ["backend_of", "pkg.catalog.backend_of"])
