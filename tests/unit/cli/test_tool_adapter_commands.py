@@ -320,6 +320,13 @@ def test_ask_projection_names_the_blocks_it_dropped():
     assert out["omission_marker"] == "[repowise#ask1]"
 
 
+def test_ask_shows_the_tests_the_question_asked_for(monkeypatch, repo):
+    said = "Tests known to call run (1): test_run (tests/test_a.py:3)."
+    payload = {**ANSWER_PAYLOAD, "covering_tests": said}
+    assert project_ask(payload, "q?")["covering_tests"] == said
+    assert said in _invoke(monkeypatch, ask_command, ["q?"], repo, payload).stdout
+
+
 def test_ask_projection_is_a_fraction_of_the_payload():
     trimmed = len(json.dumps(project_ask(ANSWER_PAYLOAD, "q?")))
     full = len(json.dumps(ANSWER_PAYLOAD))

@@ -390,7 +390,8 @@ def _rewrite_degraded_answer(payload: dict[str, Any]) -> None:
 
 
 def _lead_with_graph_callers(payload: dict[str, Any]) -> None:
-    """Open an answer no model wrote with the callers the graph found.
+    """Open an answer no model wrote with the callers the graph found,
+    and with the tests the question asked for.
 
     Synthesised prose already had them as evidence; the keyless and union
     replies are assembled text, so the graph's answer has to be stated. The
@@ -400,6 +401,8 @@ def _lead_with_graph_callers(payload: dict[str, Any]) -> None:
     users = payload.pop("_graph_neighbors_answer", None)
     if not (payload.get("degraded") or payload.get("grounding") == "exact_symbol"):
         return
+    if tests := payload.pop("covering_tests", None):
+        sentence = f"{sentence} {tests}" if sentence else tests
     if sentence:
         payload["answer"] = f"{sentence} {payload.get('answer') or ''}".rstrip()
     if users:
