@@ -38,8 +38,9 @@ import type {
 import { briefingPending, useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { pageHref } from "@/lib/utils/page-href";
 import { useCanAsk } from "@/components/setup/use-setup";
-import { apiAnchor, commitsViewHref } from "@/lib/changes";
-import { defaultWindow, keepSeenMarker, markerDate, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
+import { apiAnchor, changeHref, commitsViewHref, shortChangeId } from "@/lib/changes";
+import { useKeepSeen, useSinceWindow } from "@/lib/hooks/use-since-window";
+import { markerDate } from "@/lib/since-marker";
 
 type Briefing = ChangeBriefingResponse;
 type T = ReturnType<typeof useTranslations<"overview.since">>;
@@ -49,20 +50,11 @@ const SIGNALS = ["lines", "changes", "visible", "files_added", "links", "depende
 /** Rows the server lists before it caps (`FACT_ROWS`); a list this long may hold more. */
 const FACT_ROWS = 20;
 
-export function changeHref(repoId: string, changeId: string): string {
-  return `/repos/${repoId}/changes/${encodeURIComponent(changeId)}`;
-}
-
 /** The knowledge graph in "since" mode for the same window, with `component` selected when named. */
 export function graphHref(repoId: string, kind: BriefingWindowKind, component?: string): string {
   const q = new URLSearchParams({ since: "true", window: kind });
   if (component) q.set("component", component);
   return `/repos/${repoId}/knowledge-graph?${q.toString()}`;
-}
-
-/** A change id as a reader scans it: a full commit sha cut to seven characters. */
-export function shortChangeId(id: string): string {
-  return id.replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/g, "$1");
 }
 
 /** The prose with each cited change id (`[pr-12]`) linked to its change page. */
@@ -84,18 +76,11 @@ export function SinceYouLooked({
   /** Its figures: the health score folds into the briefing's numbers line, so the page has one "what changed" block. */
   week?: WeekChange | undefined;
 }) {
-  // undefined until read: storage exists only in the browser.
-  const [marker, setMarker] = useState<string | null | undefined>(undefined);
-  const [kind, setKind] = useState<BriefingWindowKind>("7d");
+  const { marker, kind, setKind } = useSinceWindow(repoId);
   const [depth, setDepth] = useState<BriefingDepth>("plain");
   // The open full-briefing section belongs to the window and depth it was read in.
   const [, setBriefingParam] = useQueryState("briefing");
   const canAsk = useCanAsk(repoId);
-  useEffect(() => {
-    const stored = readVisitMarker(repoId);
-    setMarker(stored);
-    setKind(defaultWindow(stored));
-  }, [repoId]);
 
   const { briefing, error, notFound, stalled } = useChangeBriefing(
     marker === undefined ? null : repoId,
@@ -103,13 +88,7 @@ export function SinceYouLooked({
     depth,
     marker ?? null,
   );
-  // Only once a briefing has rendered, and only one that reaches back to the
-  // visit's marker, does the reader count as having seen it.
-  useEffect(() => {
-    if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
-      keepSeenMarker(repoId, briefing.window);
-    }
-  }, [repoId, briefing, marker]);
+  useKeepSeen(repoId, marker, briefing?.window);
 
   // Once any briefing has shown this visit, a failed request keeps the panel
   // and its controls (a failed poll keeps its briefing; a failed switch says so).

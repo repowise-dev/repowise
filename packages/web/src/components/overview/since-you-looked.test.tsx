@@ -16,7 +16,8 @@ vi.mock("@/lib/hooks/use-change-briefing", async (importOriginal) => ({
 const model = vi.hoisted(() => ({ ready: true }));
 vi.mock("@/components/setup/use-setup", () => ({ useCanAsk: () => model.ready }));
 
-import { briefingSections, displayTitle, linkCitations, shortChangeId, SinceYouLooked } from "./since-you-looked";
+import { shortChangeId } from "@/lib/changes";
+import { briefingSections, displayTitle, linkCitations, SinceYouLooked } from "./since-you-looked";
 
 const UNTIL = "2026-12-09T06:59:15+00:00";
 

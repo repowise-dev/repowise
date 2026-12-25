@@ -1696,8 +1696,8 @@ repowise report estate --format html --out estate.html
 A section reads `unresolved` when its evidence is insufficient.
 
 Outside a workspace it exits 1. A member with no index, an index from an older repowise, or an unreadable index is
-listed as such. The local server returns the same document at `GET /api/workspace/estate`, and the web UI shows it on
-the workspace **Estate report** page.
+listed as such. The local server returns the same document at `GET /api/workspace/estate`. The web UI's **Workspace
+report** page is a shorter one, to read at a glance and pass on: health, the last seven days and what to do next.
 
 ---
 

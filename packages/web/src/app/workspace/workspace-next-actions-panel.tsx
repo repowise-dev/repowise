@@ -5,8 +5,7 @@ import { useMemo } from "react";
 import { useTranslations } from "next-intl";
 import type { NextAction, WorkspaceActionsResponse } from "@repowise-dev/types/actions";
 import type { AgentPromptFlavor } from "@repowise-dev/types/agent-prompts";
-import { actionHref, type NextActionsCopy } from "@repowise-dev/ui/overview";
-import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
+import { actionHref } from "@repowise-dev/ui/overview";
 import {
   WorkspaceNextActions,
   type WorkspaceNextActionsCopy,
@@ -29,17 +28,14 @@ function useCopy(): WorkspaceNextActionsCopy {
       weekHint: t("weekHint"),
       quarter: t("quarter"),
       quarterHint: t("quarterHint"),
-      statusWork: (total, repos, horizon) => t("statusWork", { total, repos, horizon }),
+      fromQuarter: t("fromQuarter"),
       statusClear: (checked, horizon) => t("statusClear", { checked, horizon }),
       statusPartial: (checked, notChecked, horizon) =>
         t("statusPartial", { checked, notChecked, horizon }),
       statusNoneChecked: t("statusNoneChecked"),
       acrossRepositories: t("acrossRepositories"),
-      previewCaption: t("previewCaption"),
-      previewCaptionCross: t("previewCaptionCross"),
       showAll: t("showAll"),
       hideAll: t("hideAll"),
-      openRow: (title) => t("openRow", { title }),
       allIn: (count, alias) => t("allIn", { count, alias }),
       openIn: (alias) => t("openIn", { alias }),
       clearNote: t("clearNote"),
@@ -49,38 +45,18 @@ function useCopy(): WorkspaceNextActionsCopy {
   );
 }
 
-/** The full list's row words, from the repository Overview's own catalog. */
-function useRowCopy(): Partial<NextActionsCopy> {
-  const t = useTranslations("overview.next");
-  const tSeverity = useTranslations("overview.attention.severity");
-  return useMemo(
-    () => ({
-      openDetails: t("openDetails"),
-      effort: (effort) => t(`effort.${effort}`),
-      worthCheck: t("worthCheck"),
-      openRow: (title) => t("openRow", { title }),
-      moreFor: (title) => t("moreFor", { title }),
-      severity: (severity) => tSeverity(severity),
-    }),
-    [t, tSeverity],
-  );
-}
-
 /** The local app's routes for the workspace "Do next"; the list is shared. */
 export function WorkspaceNextActionsPanel({ data }: { data: WorkspaceActionsResponse }) {
   const copy = useCopy();
-  const rowCopy = useRowCopy();
   return (
     <WorkspaceNextActions
       data={data}
       copy={copy}
-      rowCopy={rowCopy}
       LinkComponent={Link}
       hrefFor={(repoId, action) =>
         actionHref(action, `/repos/${repoId}`, { performancePath: "production" })
       }
       repoHref={doNextHref}
-      fileHref={(repoId, path) => fileEntityPath(`/repos/${repoId}`, path)}
       contractsHref="/workspace/contracts"
       loadPrompt={loadPrompt}
     />
