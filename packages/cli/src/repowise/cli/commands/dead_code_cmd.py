@@ -38,8 +38,8 @@ from repowise.core.analysis.dead_code.serving import (
 from repowise.core.analysis.finding_registry import preview_lines
 
 #: The floor ``init`` and ``update`` store findings at: they run the analyzer
-#: with its default config, which keeps nothing below this and runs all four
-#: detectors. A request inside that config is answered from the store.
+#: with its default config, which keeps nothing below this and runs every
+#: detector. A request inside that config is answered from the store.
 _STORED_FLOOR = RISK_CAP_CONFIDENCE
 
 #: Finding kind to the config switch that detects it.
@@ -47,6 +47,7 @@ _KIND_SWITCH = {
     "unreachable_file": "detect_unreachable_files",
     "unused_export": "detect_unused_exports",
     "unused_internal": "detect_unused_internals",
+    "unused_method": "detect_unused_methods",
     "zombie_package": "detect_zombie_packages",
 }
 
@@ -145,9 +146,14 @@ async def _production_languages(repo_path: Path) -> dict[str, int]:
 def _coverage(languages: dict[str, int], config: dict) -> str | None:
     """The coverage line for this run over the production *languages*. The CLI
     lists every finding, so its list always reads as exhaustive; the line names
-    the three default passes, so a run with one of them off names only the
+    the default passes, so a run with one of them off names only the
     languages no pass judges."""
-    switches = ("detect_unreachable_files", "detect_unused_exports", "detect_zombie_packages")
+    switches = (
+        "detect_unreachable_files",
+        "detect_unused_exports",
+        "detect_zombie_packages",
+        "detect_unused_methods",
+    )
     if not all(config[switch] for switch in switches):
         return not_judged_line(languages)
     return coverage_line(
@@ -287,7 +293,7 @@ def _cut_cross_repo(
 )
 @click.option(
     "--kind",
-    type=click.Choice(["unreachable_file", "unused_export", "unused_internal", "zombie_package"]),
+    type=click.Choice(list(_KIND_SWITCH)),
     help="Filter by finding kind.",
 )
 @click.option(
@@ -388,13 +394,11 @@ def dead_code_command(
         "detect_zombie_packages": include_zombie_packages,
         "detect_unreachable_files": not no_unreachable,
         "detect_unused_exports": not no_unused_exports,
+        "detect_unused_methods": True,
     }
     if kind:
         # --kind overrides the individual detection flags to focus on one type
-        config["detect_unreachable_files"] = kind == "unreachable_file"
-        config["detect_unused_exports"] = kind == "unused_export"
-        config["detect_unused_internals"] = kind == "unused_internal"
-        config["detect_zombie_packages"] = kind == "zombie_package"
+        config.update({switch: kind == name for name, switch in _KIND_SWITCH.items()})
 
     reason = _live_reason(min_confidence)
     report = None if reason else run_async(_read_stored(repo_path, config, notices))

@@ -384,11 +384,15 @@ async def _fill_contracts(
     """Write *measured* contracts into *run*'s component rows; its facts after."""
     from repowise.core.persistence.models import ComponentSnapshot
 
+    from .snapshot import read_facts
+
     after: dict[str, dict[str, Any]] = {}
     for row in await session.scalars(
         select(ComponentSnapshot).where(ComponentSnapshot.run_id == run.id)
     ):
-        facts = json.loads(row.facts_json)
+        facts = read_facts(row.component, row.facts_json)
+        if facts is None:
+            continue
         definition, contracts = measured.get(row.component, (None, None))
         # A component re-drawn since the snapshot keeps what it stored.
         if definition == facts.get("definition") and facts.get("contracts") != contracts:
@@ -481,13 +485,16 @@ async def run_facts(
     *components* when given."""
     from repowise.core.persistence.models import ComponentSnapshot
 
+    from .snapshot import read_facts
+
     query = select(ComponentSnapshot.component, ComponentSnapshot.facts_json).where(
         ComponentSnapshot.run_id == run_id
     )
     if components is not None:
         query = query.where(ComponentSnapshot.component.in_(sorted(components)))
     rows = await session.execute(query)
-    return {name: json.loads(raw) for name, raw in rows}
+    found = {name: read_facts(name, raw) for name, raw in rows}
+    return {name: facts for name, facts in found.items() if facts is not None}
 
 
 async def _store_events(

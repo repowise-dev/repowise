@@ -83,8 +83,8 @@ async def prune_deleted_files(
     Shared by every update writer. Liveness is asked of disk and git, never of
     this run's parse (see prune_deleted_file_rows).
 
-    Call it last in the session: the steps before it upsert, and the git step
-    indexes deleted paths too, so an earlier prune would be undone.
+    Call it after every step that upserts rows by path: the git step indexes
+    deleted paths too, so an earlier prune would be undone.
 
     The graph's file nodes join *live_paths* because resolver passes mint
     file-shaped nodes that name no file (`external:`, `framework:`, Spring SPI

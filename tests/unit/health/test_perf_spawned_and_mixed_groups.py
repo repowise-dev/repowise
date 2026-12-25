@@ -231,6 +231,24 @@ def test_a_rehydrated_graph_gives_the_same_spawns_and_roles(tmp_path: Path) -> N
     assert ExecutionRoles.build(rehydrated.graph(), re_index).reached == fresh_roles
 
 
+def test_a_task_a_class_body_starts_on_its_own_method_is_restored(tmp_path: Path) -> None:
+    text = "import asyncio\n\nclass A:\n    async def run():\n        pass\n\n    asyncio.create_task(run())\n"
+    (tmp_path / "a.py").write_text(text)
+    parsed = [
+        ASTParser().parse_file(f, Path(f.abs_path).read_bytes())
+        for f in FileTraverser(tmp_path).traverse()
+    ]
+    fresh = GraphBuilder(tmp_path)
+    for pf in parsed:
+        fresh.add_file(pf)
+    fresh.build()
+    nodes, edges = _serialize(fresh)
+    rehydrated = GraphBuilder.from_persisted(nodes, edges, fresh.file_metrics_snapshot())
+    rehydrated.restore_parse_only_attrs(parsed)
+    for builder in (fresh, rehydrated):
+        assert builder.graph()["a.py::__module__"]["a.py::A::run"]["spawn_lines"] == [7]
+
+
 def _finding(line: int, role: str | None = None, **details: object) -> HealthFindingData:
     return HealthFindingData(
         biomarker_type="io_in_loop",

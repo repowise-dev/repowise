@@ -136,6 +136,21 @@ def _flatten(base: Sequence[dict[str, Any]], rounds: Sequence[Sequence[dict[str,
     return [*base, *(message for round_messages in rounds for message in round_messages)]
 
 
+def _without_provider_content(
+    rounds: Sequence[Sequence[dict[str, Any]]],
+) -> list[list[dict[str, Any]]]:
+    """The rounds rebuilt from text and tool calls, as stored history is.
+
+    Provider-native blocks (Claude's signed thinking) are valid only after the
+    exact messages that preceded them: Opus 5.6 and Sonnet 5.6 answer 400 when
+    an earlier round is gone.
+    """
+    return [
+        [{k: v for k, v in m.items() if k != "provider_content"} for m in round_messages]
+        for round_messages in rounds
+    ]
+
+
 def compose_request(
     base: Sequence[dict[str, Any]],
     rounds: Sequence[Sequence[dict[str, Any]]],
@@ -151,11 +166,16 @@ def compose_request(
     rounds = [bound_tool_messages(r) for r in rounds]
     if emergency:
         newest_user = next((m for m in reversed(base) if m.get("role") == "user"), None)
-        return _flatten([newest_user] if newest_user else [], rounds[-1:])
+        return _flatten([newest_user] if newest_user else [], _without_provider_content(rounds[-1:]))
     messages = _flatten(base, rounds)
-    while len(rounds) > 1 and message_chars(messages) > REQUEST_CHAR_BUDGET:
+    if message_chars(messages) <= REQUEST_CHAR_BUDGET or len(rounds) < 2:
+        return messages
+    rounds = _without_provider_content(rounds)
+    while len(rounds) > 1:
         rounds.pop(0)
         messages = _flatten(base, rounds)
+        if message_chars(messages) <= REQUEST_CHAR_BUDGET:
+            break
     return messages
 
 

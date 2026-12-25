@@ -993,6 +993,10 @@ _PURE_WRAPPER_DECORATOR_ATTRS: frozenset[str] = frozenset(
 # set so widening it is a deliberate act.
 _CONTAINER_USE_LANGUAGES: frozenset[str] = frozenset({"csharp", "vbnet"})
 
+# Languages where most values write no type, so a call on one is the ordinary way to run
+# a function: one that writes its name counts as a use of it.
+_OPEN_CALL_USE_LANGUAGES: frozenset[str] = frozenset({"gdscript"})
+
 # Languages whose files are run, never imported: a directory holding only these
 # (a ``docker/`` folder of Dockerfiles and an entrypoint script) is not a package
 # anything could import.

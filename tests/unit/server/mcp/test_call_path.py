@@ -13,6 +13,7 @@ from itertools import pairwise
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server._entry_trace import (
     call_path,
@@ -407,3 +408,22 @@ async def test_every_homonym_of_an_end_is_searched(session, repo_id):
 
     assert len(ends) == 10
     assert rows[-1] == f"dispatch {_CORE}:8 -> run_job {_CORE}:30"
+
+
+@pytest.mark.asyncio
+async def test_a_guessed_hop_says_so_in_a_walk_and_in_a_route(session, repo_id):
+    await _seed(session, repo_id)
+    edge = await session.get(GraphEdge, f"{_API}::handle->{_CORE}::dispatch")
+    edge.resolution_origin = "receiver_typed_global"
+    await session.flush()
+    known = f"dispatch {_CORE}:8 -> run_job {_CORE}:30"
+    guessed = f"handle {_API}:14 -> dispatch {_CORE}:5 ({GUESS_PHRASE})"
+
+    question = "How does handle dispatch work?"
+    rows = await call_path(session, repo_id, f"{_API}::handle", question=question)
+    assert guessed in rows and known in rows
+    assert sum(GUESS_PHRASE in r for r in rows) == 1
+    up = await call_path(session, repo_id, f"{_CORE}::dispatch", upstream=True, question=question)
+    assert guessed in up
+    route = await call_route(session, repo_id, [f"{_API}::handle"], [f"{_CORE}::run_job"])
+    assert route == [guessed, known]

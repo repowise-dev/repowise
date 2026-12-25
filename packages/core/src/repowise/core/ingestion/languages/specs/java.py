@@ -84,7 +84,7 @@ SPEC = LanguageSpec(
     grammar_package="tree_sitter_java",
     scm_file="java.scm",
     heritage_node_types=frozenset(
-        {"class_declaration", "interface_declaration", "enum_declaration"}
+        {"class_declaration", "interface_declaration", "enum_declaration", "record_declaration"}
     ),
     entry_point_patterns=("Main.java", "Application.java"),
     manifest_files=("pom.xml", "build.gradle", "build.gradle.kts"),

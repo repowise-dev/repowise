@@ -94,6 +94,25 @@ async def get_conformance(repo: str | None = None) -> dict[str, Any]:
     return payload
 
 
+def _matcher_notes(report: dict[str, Any]) -> str:
+    """What to say of rule names that match nothing, or that have moved."""
+    said = ""
+    empty = report.get("empty_matchers") or []
+    if empty:
+        names = sorted({one["matcher"] for one in empty})
+        named = ", ".join(f"'{name}'" for name in names[:3])
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        said += f" Rule names that match no service in the system graph: {named}{more}."
+    elif report.get("matchers_not_checked"):
+        said += f" Rule names were not checked: {report['matchers_not_checked']}."
+    renamed = report.get("renamed_matchers") or []
+    if renamed:
+        said += " " + " ".join(sorted({one["message"] for one in renamed})[:3])
+    for line in (report.get("pattern_changes") or [])[:3]:
+        said += f" {line}"
+    return said
+
+
 def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict[str, Any]:
     """The ``get_conformance`` answer over a *report* that ran, without ``_meta``."""
     from repowise.core.workspace.cycles import cycle_total
@@ -135,6 +154,10 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
             "No conformance rules are declared; reporting dependency cycles only (none found)."
         )
 
+    empty = report.get("empty_matchers") or []
+    renamed = report.get("renamed_matchers") or []
+    summary += _matcher_notes(report)
+
     return {
         "rules_evaluated": report.get("rules_evaluated", 0),
         "violations": shown_violations,
@@ -152,4 +175,6 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
         "cycles_determined": report.get("cycles_determined"),
         "evidence": evidence or None,
         "summary": summary,
+        **({"empty_matchers": empty[:_MCP_VIOLATION_LIMIT]} if empty else {}),
+        **({"renamed_matchers": renamed[:_MCP_VIOLATION_LIMIT]} if renamed else {}),
     }

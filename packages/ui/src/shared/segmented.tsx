@@ -34,12 +34,16 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
+  variant = "boxed",
 }: {
   label: string;
   value: T;
   options: SegmentOption<T>[];
   onChange: (value: T) => void;
+  /** `plain` draws words with the chosen one underlined, for a quiet heading row. */
+  variant?: "boxed" | "plain";
 }) {
+  const plain = variant === "plain";
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   // The disabled option whose reason is showing.
   const [reasonFor, setReasonFor] = useState<T | null>(null);
@@ -70,7 +74,9 @@ export function Segmented<T extends string>({
         role="radiogroup"
         aria-label={label}
         onKeyDown={onKeyDown}
-        className="inline-flex max-w-full flex-wrap self-start rounded-md border border-[var(--color-border-default)] p-0.5"
+        className={`inline-flex max-w-full flex-wrap self-start ${
+          plain ? "gap-x-4" : "rounded-md border border-[var(--color-border-default)] p-0.5"
+        }`}
       >
         {options.map((o, i) => {
           const active = o.value === value && !o.disabledReason;
@@ -95,9 +101,11 @@ export function Segmented<T extends string>({
                 e.preventDefault();
                 setReasonFor(o.value);
               }}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
+              className={`inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
+                plain ? `border-b-2 py-0.5 text-[13px] ${active ? "border-[var(--color-text-primary)]" : "border-transparent"}` : "rounded px-2.5 py-1 text-xs"
+              } ${
                 active
-                  ? "bg-[var(--color-bg-elevated)] font-semibold text-[var(--color-text-primary)]"
+                  ? `font-semibold text-[var(--color-text-primary)] ${plain ? "" : "bg-[var(--color-bg-elevated)]"}`
                   : o.disabledReason
                     ? "cursor-help font-medium text-[var(--color-text-tertiary)]"
                     : "font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"

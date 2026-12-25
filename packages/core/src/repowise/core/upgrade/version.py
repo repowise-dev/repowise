@@ -31,8 +31,9 @@ from __future__ import annotations
 #: Current on-disk store format, stamped into ``state.json`` on every persist
 #: (a store without it is version 0). v2 is reachable only by a full re-index,
 #: so :func:`stamp` clamps a routine persist below it until the user re-indexes.
-#: v3 is reached by the update that rebuilds the wiki once (``REBUILD_WIKI``).
-STORE_FORMAT_VERSION: int = 3
+#: v3 is reached by the update that rebuilds the wiki once (``REBUILD_WIKI``), and
+#: v4 by one more rebuild where several repositories share the database.
+STORE_FORMAT_VERSION: int = 4
 
 #: Current parser/extractor schema, folded into the parse-cache fingerprint in
 #: place of the package version (see :mod:`repowise.core.ingestion.parse_cache`).

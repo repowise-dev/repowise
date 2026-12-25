@@ -30,40 +30,6 @@ class _Page:
         self.__dict__.update(kw)
 
 
-class _Result:
-    def __init__(self, rows: list[Any]) -> None:
-        self._rows = rows
-
-    def scalars(self) -> _Result:
-        return self
-
-    def all(self) -> list[Any]:
-        return self._rows
-
-
-class _Session:
-    """Serves the page rows on the first query and nothing after.
-
-    ``_reindex`` opens one session for pages and another for decision
-    records, so the counter is shared across sessions rather than held per
-    session — otherwise the pages come back a second time as decisions.
-    """
-
-    def __init__(self, rows: list[Any], state: dict) -> None:
-        self._rows = rows
-        self._state = state
-
-    async def __aenter__(self) -> _Session:
-        return self
-
-    async def __aexit__(self, *args: object) -> None:
-        return None
-
-    async def execute(self, _stmt: object) -> _Result:
-        self._state["calls"] = self._state.get("calls", 0) + 1
-        return _Result(self._rows if self._state["calls"] == 1 else [])
-
-
 class _RecordingStore:
     """Captures the items handed to the store instead of embedding them."""
 
@@ -87,10 +53,8 @@ def run_reindex(monkeypatch, tmp_path: Path):
     async def _run(rows: list[Any]) -> _RecordingStore:
         store = _RecordingStore()
 
-        state: dict = {}
-
-        def sessionmaker(*_a: object, **_kw: object):
-            return lambda: _Session(rows, state)
+        async def loaded(*_args: object) -> tuple[list[Any], list[Any]]:
+            return rows, []
 
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
         monkeypatch.setattr(
@@ -104,7 +68,7 @@ def run_reindex(monkeypatch, tmp_path: Path):
             return None
 
         monkeypatch.setattr("repowise.core.persistence.database.init_db", _noop)
-        monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", sessionmaker)
+        monkeypatch.setattr(reindex_cmd, "_load_reindex_rows", loaded)
         monkeypatch.setattr(
             "repowise.core.persistence.vector_store.NumpyVectorStore",
             lambda *a, **kw: store,

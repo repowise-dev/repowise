@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from ..workspace_members import first_party_package_names
 from . import (
@@ -121,6 +122,24 @@ def manifest_ecosystem(path: Path | str) -> str | None:
     """The ``ecosystem`` of the parser that reads ``path``, or ``None``."""
     parser = _parser_for(Path(path))
     return parser.ecosystem if parser is not None else None
+
+
+def external_system_rows(repo_root: Path) -> list[dict[str, Any]]:
+    """What :func:`extract_external_systems` finds, as the store and the pages take it."""
+    return [
+        {
+            "name": r.name,
+            "display_name": r.display_name,
+            "ecosystem": r.ecosystem,
+            "category": r.category,
+            "io_kind": r.io_kind,
+            "version": r.version,
+            "declared_in": r.declared_in,
+            "is_dev_dep": r.is_dev_dep,
+            "package": r.package,
+        }
+        for r in extract_external_systems(repo_root)
+    ]
 
 
 def extract_external_systems(

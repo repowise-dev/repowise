@@ -71,8 +71,12 @@ def test_base_is_seedable_requires_state_and_db(tmp_path: Path) -> None:
     assert base_is_seedable(repo)
 
 
-def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
-    """The overview id carries the repo name; the seeded copy must be findable and regenerable."""
+@pytest.mark.parametrize("old_index", [False, True])
+def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path, old_index: bool) -> None:
+    """The overview id carries the repo name; the seeded copy must be findable and regenerable.
+
+    A full-text index without the repository column is left for the rebuild.
+    """
     import sqlite3
     from contextlib import closing
 
@@ -80,13 +84,16 @@ def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
 
     src, dest = tmp_path / "base", tmp_path / "feature-tree"
     db = tmp_path / "wiki.db"
+    old_id = "repo_overview:base"
     with closing(sqlite3.connect(db)) as conn:
         conn.executescript(
             "CREATE TABLE repositories (id TEXT, name TEXT, local_path TEXT);"
             "CREATE TABLE wiki_pages (id TEXT, repository_id TEXT, page_type TEXT,"
             " target_path TEXT, parent_page_id TEXT);"
-            "CREATE TABLE wiki_page_versions (id TEXT, page_id TEXT);"
-            "CREATE VIRTUAL TABLE page_fts USING fts5(page_id UNINDEXED, title, target_path);"
+            "CREATE TABLE wiki_page_versions (id TEXT, page_id TEXT, repository_id TEXT);"
+            "CREATE VIRTUAL TABLE page_fts USING fts5(page_id UNINDEXED, target_path"
+            + ("" if old_index else ", repository_id UNINDEXED")
+            + ");"
         )
         conn.execute("INSERT INTO repositories VALUES ('r1', 'base', ?)", (str(src),))
         conn.execute(
@@ -96,8 +103,10 @@ def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
             "INSERT INTO wiki_pages VALUES ('module_page:src', 'r1', 'module_page', 'src',"
             " 'repo_overview:base')"
         )
-        conn.execute("INSERT INTO wiki_page_versions VALUES ('v1', 'repo_overview:base')")
-        conn.execute("INSERT INTO page_fts VALUES ('repo_overview:base', 'Overview', 'base')")
+        conn.execute("INSERT INTO wiki_page_versions VALUES ('v1', 'repo_overview:base', 'r1')")
+        conn.execute("INSERT INTO page_fts(page_id, target_path) VALUES (?, 'base')", (old_id,))
+        if not old_index:
+            conn.execute("UPDATE page_fts SET repository_id = 'r1'")
         conn.commit()
 
     _adopt_repository_identity(tmp_path, src_repo=src, dest_repo=dest)
@@ -109,7 +118,8 @@ def test_adopting_identity_rekeys_the_repo_level_pages(tmp_path: Path) -> None:
     assert ("repo_overview:feature-tree", "feature-tree", None) in pages
     assert ("module_page:src", "src", "repo_overview:feature-tree") in pages
     assert versions == [("repo_overview:feature-tree",)]
-    assert fts == [("repo_overview:feature-tree", "feature-tree")]
+    moved = ("repo_overview:feature-tree", "feature-tree")
+    assert fts == [(old_id, "base") if old_index else moved]
 
 
 def test_as_commit_id_accepts_only_hex_commit_ids() -> None:

@@ -24,8 +24,6 @@ interface GraphSelectionOptions {
   panToNode: (nodeId: string) => void;
   setPathFrom: Dispatch<SetStateAction<string>>;
   setShowPathFinder: Dispatch<SetStateAction<boolean>>;
-  setShowFlows: Dispatch<SetStateAction<boolean>>;
-  setActiveFlowIdx: Dispatch<SetStateAction<number | null>>;
   effectiveNodeDataMap: Map<string, FileNodeData>;
   effectiveModuleDataMap: Map<string, ModuleNodeData>;
 }
@@ -49,8 +47,6 @@ export function useGraphSelection(opts: GraphSelectionOptions) {
     panToNode,
     setPathFrom,
     setShowPathFinder,
-    setShowFlows,
-    setActiveFlowIdx,
     effectiveNodeDataMap,
     effectiveModuleDataMap,
   } = opts;
@@ -82,8 +78,6 @@ export function useGraphSelection(opts: GraphSelectionOptions) {
     if (selectedNodeId) {
       setPathFrom(selectedNodeId);
       setShowPathFinder(true);
-      setShowFlows(false);
-      setActiveFlowIdx(null);
     }
   }, [selectedNodeId]);
 

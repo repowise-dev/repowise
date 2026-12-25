@@ -150,6 +150,11 @@ _PYTHON_MAIN_GUARD_RE = re.compile(
 )
 
 
+def has_python_main_guard(text: str) -> bool:
+    """Whether a Python file runs something when it is started as a script."""
+    return _PYTHON_MAIN_GUARD_RE.search(text) is not None
+
+
 def go_main_is_empty(text: str) -> bool:
     """Whether a Go file's ``func main()`` has an empty body, so nothing starts there."""
     return _GO_EMPTY_MAIN_RE.search(text) is not None
@@ -221,7 +226,7 @@ def declared_program_start(
         # instance ``void main()``) never costs a real entry.
         return False if whole and not _ANY_MAIN_RE.search(text) else None
     if language == "python":
-        if _PYTHON_MAIN_GUARD_RE.search(text):
+        if has_python_main_guard(text):
             return True
         if (
             named
@@ -310,6 +315,10 @@ _PYTHON_TARGET_NAMES: frozenset[str] = frozenset(
 )
 
 
+#: ``typing`` calls that name a type: an assignment of one starts nothing.
+_TYPE_DECLARATIONS: frozenset[str] = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple", "NewType"})
+
+
 def _python_names_a_target(path: str, text: str) -> bool:
     """Whether a declaration-only module still defines what a runner starts: a
     top-level function named like a target or like the module itself."""
@@ -325,7 +334,7 @@ def _python_names_a_target(path: str, text: str) -> bool:
 
 def python_declares_only(text: str) -> bool:
     """Whether a Python module only declares: imports, classes, functions, a
-    docstring and ``__all__``, with no statement that runs anything.
+    docstring, type variables and ``__all__``, with no statement that runs anything.
 
     An empty ``__init__.py`` and a schema module of dataclasses are both
     declaration-only, also when their imports sit under ``if TYPE_CHECKING:``
@@ -338,6 +347,15 @@ def python_declares_only(text: str) -> bool:
     except (SyntaxError, ValueError):
         return False
     return _declares_only(body)
+
+
+def _declares_a_type(value: ast.expr) -> bool:
+    """``TypeVar("T")`` and its kin, plain or behind a module (``t.TypeVar``)."""
+    if not isinstance(value, ast.Call):
+        return False
+    called = value.func
+    name = called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")
+    return name in _TYPE_DECLARATIONS
 
 
 def _declares_only(body: list) -> bool:
@@ -357,6 +375,8 @@ def _declares_only(body: list) -> bool:
         if isinstance(node, ast.Assign) and all(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
         ):
+            continue
+        if isinstance(node, ast.Assign) and _declares_a_type(node.value):
             continue
         if isinstance(node, ast.AnnAssign) and node.value is None:
             continue

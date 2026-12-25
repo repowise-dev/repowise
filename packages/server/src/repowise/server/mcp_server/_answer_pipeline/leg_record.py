@@ -13,11 +13,18 @@ _LEG_RECORD: contextvars.ContextVar[dict[str, str] | None] = contextvars.Context
     "repowise_retrieval_legs", default=None
 )
 
+# Outcomes that lost nothing the index holds; ``keyless`` is configuration.
+_WHOLE = ("ok", "keyless")
+
 
 def _record_leg(leg: str, outcome: str) -> None:
-    """Note how one retrieval leg ended, if anyone is collecting."""
+    """Note how one retrieval leg ended, if anyone is collecting.
+
+    A leg that broke once stays broken: the repos of a workspace search write
+    into one record, and one repo's ``ok`` must not hide another's timeout.
+    """
     record = _LEG_RECORD.get()
-    if record is not None:
+    if record is not None and not (outcome in _WHOLE and record.get(leg, "ok") not in _WHOLE):
         record[leg] = outcome
 
 
@@ -42,7 +49,7 @@ def retrieval_legs() -> dict[str, str]:
 
 def degraded_legs(legs: dict[str, str]) -> list[str]:
     """The legs that broke, sorted. ``keyless`` is configuration, not breakage."""
-    return sorted(leg for leg, outcome in legs.items() if outcome not in ("ok", "keyless"))
+    return sorted(leg for leg, outcome in legs.items() if outcome not in _WHOLE)
 
 
 # Vector legs still running after their caller moved on. Held so the loop

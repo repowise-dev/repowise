@@ -51,6 +51,9 @@ class SubkindSpec:
                        Declared here rather than tested for by slot name in
                        the level builder; it costs a batched store read, and a
                        run emitting no subkind that wants it does not pay.
+        needs_git_history: The page counts every file's history
+                       (``OnboardingSignals.git_meta_map``), so an update that
+                       read git for its changed files loads the stored rows.
     """
 
     slot: str
@@ -60,6 +63,7 @@ class SubkindSpec:
     evidence_references: EvidenceReferences | None = None
     deterministic: bool = False
     needs_parts: bool = False
+    needs_git_history: bool = False
 
 
 _REGISTRY: dict[str, SubkindSpec] = {}

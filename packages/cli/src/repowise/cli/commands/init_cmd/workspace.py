@@ -834,9 +834,11 @@ def _run_cross_repo_analysis(ws_config: Any, root: Any, selected: list[Any], err
     if len(indexed_aliases) >= 2:
         console.print("  Running cross-repo analysis...")
         try:
+            from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
             from repowise.core.workspace.update import run_cross_repo_hooks
 
             run_async(run_cross_repo_hooks(ws_config, root, indexed_aliases))
+            print_pattern_changes(root)
             console.print(f"  [{OK}]{glyph('ok')}[/] Cross-repo analysis complete")
         except Exception as exc:
             console.print(f"  [{WARN}]{glyph('warn')} Cross-repo analysis failed: {exc}[/]")

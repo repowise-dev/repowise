@@ -136,7 +136,8 @@ export async function listPageTree(
  *
  * Pass `repoId` whenever the caller knows it: a workspace server keeps a
  * separate store per repo and routes on that value, so without it the lookup
- * only ever reaches the default store.
+ * only ever reaches the default store. In one shared store, an id that several
+ * repositories hold is a 409 without it.
  */
 export async function getPageById(
   pageId: string,
@@ -166,9 +167,11 @@ export async function getPageVersions(
 export async function updatePageNotes(
   pageId: string,
   humanNotes: string | null,
+  repoId: string,
 ): Promise<PageResponse> {
+  const query = new URLSearchParams({ page_id: pageId, repo_id: repoId });
   return apiPatch<PageResponse>(
-    `/api/pages/lookup/notes?page_id=${encodeURIComponent(pageId)}`,
+    `/api/pages/lookup/notes?${query}`,
     { human_notes: humanNotes },
   );
 }

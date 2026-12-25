@@ -215,9 +215,9 @@ class TestPartialFragmentScope:
         calls = _calls(_build(tmp_path), "Registry.cs::Registry::Get")
         assert calls == {
             # ``new GenericRegistry<TResult>(..)`` reaches the constructor.
-            "Registry.TResult.cs::GenericRegistry::GenericRegistry": "enclosing_class",
-            "Registry.TResult.cs::Registry::Helper": "enclosing_class",
-            "Registry.TResult.cs::Registry::Other": "self_scope",
+            "Registry.TResult.cs::GenericRegistry::GenericRegistry": "type_engine",
+            "Registry.TResult.cs::Registry::Helper": "type_engine",
+            "Registry.TResult.cs::Registry::Other": "type_engine",
         }
 
     def test_same_named_member_of_an_unrelated_class_is_not_linked(
@@ -278,10 +278,10 @@ class TestPartialFragmentScope:
         )
         graph = _build(tmp_path)
         assert _calls(graph, "Policy.Execute.cs::Policy::Execute") == {
-            "Policy.Impl.cs::Policy::Implementation": "enclosing_class"
+            "Policy.Impl.cs::Policy::Implementation": "type_engine"
         }
         assert _calls(graph, "Policy.TResult.Execute.cs::Policy::Execute") == {
-            "Policy.TResult.Impl.cs::Policy::Implementation": "enclosing_class"
+            "Policy.TResult.Impl.cs::Policy::Implementation": "type_engine"
         }
 
     def test_construction_of_a_type_is_not_bound_to_a_same_named_method(
@@ -354,7 +354,7 @@ class TestPartialFragmentScope:
         )
         graph = _build(tmp_path)
         assert _calls(graph, "Chaos.Index.cs::Chaos::Use") == {
-            "Chaos.Fault.cs::Chaos::FaultGenerator": "enclosing_class"
+            "Chaos.Fault.cs::Chaos::FaultGenerator": "type_engine"
         }
 
     def test_construction_of_an_unindexed_type_is_not_bound_to_a_method(

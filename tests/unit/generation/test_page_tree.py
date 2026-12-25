@@ -605,7 +605,36 @@ class TestReaderOrder:
         assert _by_id(pages)["module_page:pkg/ui"].metadata["layer_id"] == "layer:ui"
 
 
-def test_walkthroughs_read_after_the_sections_as_one_numbered_section():
+def test_walkthroughs_sit_under_how_it_works_most_important_first():
+    how = "onboarding:onboarding/how_it_works"
+    pages = [
+        _page("repo_overview", "demo"),
+        _page("module_page", "src/a", file_paths=["src/a/x.py"]),
+        _page("flow_page", "a.py::added_later"),
+        _page("flow_page", "b.py::sync"),
+        _page("flow_page", "c.py::init"),
+        _page("onboarding", "onboarding/getting_started"),
+        _page(
+            "onboarding",
+            "onboarding/how_it_works",
+            walkthroughs=["flow_page:c.py::init", "flow_page:b.py::sync"],
+        ),
+    ]
+    assign_page_tree(pages, [])
+    by_id = _by_id(pages)
+    flows = [p for p in pages if p.page_type == "flow_page"]
+    assert {p.parent_page_id for p in flows} == {how}
+    # A page the list does not name yet comes last.
+    assert {p.target_path: p.section_number for p in flows} == {
+        "c.py::init": "2.1",
+        "b.py::sync": "2.2",
+        "a.py::added_later": "2.3",
+    }
+    assert by_id[how].section_number == "2"
+    assert by_id["module_page:src/a"].section_number == "3"
+
+
+def test_walkthroughs_read_after_the_sections_when_no_how_it_works_holds_them():
     pages = [
         _page("repo_overview", "demo"),
         _page("module_page", "src/a", file_paths=["src/a/x.py"]),

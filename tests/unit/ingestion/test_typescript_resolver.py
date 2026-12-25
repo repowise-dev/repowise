@@ -575,6 +575,60 @@ class TestWorkspaceExportsField:
         )
         assert resolve_via_workspaces("@org/ui/util", ctx) == "packages/ui/src/util.ts"
 
+    @pytest.mark.parametrize(
+        ("indexed", "expected"),
+        [
+            # The package is the build's rootDir, so ``src`` stays in the output path.
+            (["src/rbac/index.ts"], "src/rbac/index.ts"),
+            (["src/rbac/index.tsx"], "src/rbac/index.tsx"),
+            # ``src`` is the rootDir, and holds a folder of the same name.
+            (["src/src/rbac/index.ts", "src/rbac/index.ts"], "src/src/rbac/index.ts"),
+            # Compiled in place: the source is beside the output.
+            (["dist/src/rbac/index.ts", "src/rbac/index.ts"], "dist/src/rbac/index.ts"),
+            # No source: a generated package stays outside.
+            (["src/other.ts"], None),
+        ],
+    )
+    def test_exports_build_output_that_keeps_src_in_its_path(
+        self, tmp_path: Path, indexed: list[str], expected: str | None
+    ) -> None:
+        _setup_workspace(
+            tmp_path,
+            "@org/ui",
+            {
+                "exports": {
+                    "./access": {
+                        "types": "./dist/src/rbac/index.d.ts",
+                        "require": "./dist/src/rbac/index.js",
+                    },
+                    "./lib/*": "./dist/src/*/index.js",
+                }
+            },
+        )
+        ctx = _ctx(tmp_path, [f"packages/ui/{path}" for path in indexed])
+        found = f"packages/ui/{expected}" if expected else None
+        assert resolve_via_workspaces("@org/ui/access", ctx) == found
+        assert resolve_via_workspaces("@org/ui/lib/rbac", ctx) == found
+
+    def test_exports_win_over_a_nested_manifest_of_the_same_subpath(self, tmp_path: Path) -> None:
+        # Node reads the subpath from ``exports`` and never opens ``rbac/package.json``.
+        _setup_workspace(tmp_path, "@org/ui", {"exports": {"./rbac": "./dist/src/rbac/index.js"}})
+        nested = tmp_path / "packages/ui/rbac/package.json"
+        nested.parent.mkdir(parents=True)
+        nested.write_text('{"main": "./other.ts"}')
+        ctx = _ctx(tmp_path, ["packages/ui/src/rbac/index.ts", "packages/ui/rbac/other.ts"])
+        assert resolve_via_workspaces("@org/ui/rbac", ctx) == "packages/ui/src/rbac/index.ts"
+
+    def test_exports_checked_in_build_that_keeps_src_is_not_read_as_source(
+        self, tmp_path: Path
+    ) -> None:
+        _setup_workspace(tmp_path, "@org/ui", {"exports": {"./start": "./dist/src/a.js"}})
+        built = tmp_path / "packages/ui/dist/src/a.js"
+        built.parent.mkdir(parents=True)
+        built.write_text("")
+        ctx = _ctx(tmp_path, ["packages/ui/src/a.ts"])
+        assert resolve_via_workspaces("@org/ui/start", ctx) is None
+
     def test_exports_condition_naming_absent_build_output_is_passed_over(
         self, tmp_path: Path
     ) -> None:

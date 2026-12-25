@@ -12,10 +12,11 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.pr_blast import untested_files
+from repowise.core.analysis.pr_blast import file_tests
 from repowise.core.analysis.security_scan import SYMBOL_NAME_KINDS, shown_snippet
 from repowise.core.co_change import confidence_ratio, parse_partners
 from repowise.core.code_origin import path_origin
+from repowise.core.ids import framework_asset_path
 from repowise.core.ingestion.git_indexer.co_change import windowed_partners
 from repowise.core.persistence.crud.issue_links import fix_issue_quotes
 from repowise.core.persistence.models import (
@@ -135,10 +136,11 @@ def _dependency_population(
         next_frontier: set[str] = set()
         for node in sorted(frontier):
             for dependent, edge_types in sorted(_reverse_neighbors(reverse_deps, node).items()):
+                file_path = framework_asset_path(dependent) or dependent
                 if (
                     dependent == target
                     or dependent in discovered
-                    or is_excluded(dependent, exclude_spec)
+                    or is_excluded(file_path, exclude_spec)
                 ):
                     continue
                 edge = {
@@ -150,7 +152,7 @@ def _dependency_population(
                 meta = node_meta.get(dependent)
                 row = {
                     "node_id": dependent,
-                    "file_path": dependent,
+                    "file_path": file_path,
                     "target": target,
                     "direction": "dependent_to_dependency",
                     "evidence_kind": "structural",
@@ -194,9 +196,13 @@ def _compute_impact_surface(
     return ranked[:3]
 
 
-async def _check_test_gap(session: AsyncSession, repo_id: str, target: str) -> bool:
-    """Whether nothing can be shown to test *target* (``pr_blast.untested_files``)."""
-    return bool(await untested_files(session, repo_id, [target]))
+async def _check_test_gap(session: AsyncSession, repo_id: str, target: str) -> bool | None:
+    """Whether nothing can be shown to test *target* (``pr_blast.file_tests``); ``None`` when
+    the graph cannot tell."""
+    row = (await file_tests(session, repo_id, [target])).get(target)
+    if row is not None and row.state == "cannot_tell":
+        return None
+    return row is not None and row.state == "untested"
 
 
 async def _get_security_signals(session: AsyncSession, repo_id: str, target: str) -> list[dict]:
@@ -618,8 +624,9 @@ async def _assess_one_target(
     """Assess risk for a single target file.
 
     Enriches each result with:
-    - test_gap: bool, True when nothing shows a test reaches this file
-      (``pr_blast.untested_files``: coverage, the reach walk, or a test named for it).
+    - test_gap: True when nothing shows a test reaches this file
+      (``pr_blast.file_tests``: coverage, the reach walk, or a test named for it),
+      None when only a chain of imports links a test to it.
     - security_signals: list of {kind, severity, snippet} from security_findings;
       a secret has no snippet.
     """

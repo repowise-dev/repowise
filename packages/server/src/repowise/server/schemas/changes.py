@@ -361,11 +361,17 @@ class BriefingCoverage(BaseModel):
     summaries: int
     #: Production changes: the ones an interface check is for.
     api_eligible: int = 0
-    #: Production changes whose interface comparison ran.
+    #: Production changes the compare of the window's two ends covered: all or none.
     api_checked: int = 0
-    #: Checked changes with a file parsed on one side only, so not compared.
+    #: Checked changes with a file parsed at one end only, so not compared.
     api_partial: int = 0
-    #: Every production change was checked, nothing pending or failed.
+    #: Breaks left out, as a commit that landed no change of the window made them.
+    api_outside: int = 0
+    #: The compare is still to make; ``structure_pending`` counts it too.
+    api_pending: bool = False
+    #: Why there is no compare, when there is none to wait for.
+    api_reason: str | None = None
+    #: Every production file the window changed was compared, and no break left out.
     complete: bool = False
 
 

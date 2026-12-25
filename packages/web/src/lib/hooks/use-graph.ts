@@ -9,7 +9,6 @@ import {
   getCommunityDetail,
   getCommunitySlice,
   getDeadCodeGraph,
-  getExecutionFlows,
   getGraph,
   getGraphMetrics,
   getHotFilesGraph,
@@ -23,7 +22,6 @@ import type {
   CommunitySliceResponse,
   CommunitySummaryItem,
   DeadCodeGraphResponse,
-  ExecutionFlowsResponse,
   GraphExportResponse,
   GraphMetricsResponse,
   HotFilesGraphResponse,
@@ -51,7 +49,8 @@ export function useZoomMap(
   const { data, error, isLoading, mutate } = useSWR<ZoomMap>(
     key,
     () => getZoomMap(repoId!, params),
-    SWR_OPTS,
+    // The Knowledge Graph may ask before the view that draws it is there; megabytes are not loaded twice for that.
+    { ...SWR_OPTS, dedupingInterval: 15_000 },
   );
   return { zoomMap: data, error, isLoading, retry: mutate };
 }
@@ -170,16 +169,4 @@ export function useCallersCallees(
     SWR_OPTS,
   );
   return { data, error, isLoading };
-}
-
-export function useExecutionFlows(
-  repoId: string | null,
-  params?: { top_n?: number; max_depth?: number },
-) {
-  const { data, error, isLoading } = useSWR<ExecutionFlowsResponse>(
-    repoId ? `flows:${repoId}:${params?.top_n ?? 5}` : null,
-    () => getExecutionFlows(repoId!, params),
-    SWR_OPTS,
-  );
-  return { flows: data, error, isLoading };
 }

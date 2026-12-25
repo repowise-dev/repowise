@@ -339,6 +339,7 @@ async def execute_scoped_generation(
     # touch after that session has closed.
     if fts is not None:
         try:
+            fts = fts.for_repository(repo_id)
             if swept_page_ids:
                 await fts.delete_many(swept_page_ids)
             await fts.index_pages(generated_pages)

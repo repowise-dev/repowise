@@ -19,6 +19,7 @@ from repowise.core.generation.context_assembler import (
     SymbolSpotlightContext,
     _TopFile,
 )
+from repowise.core.generation.page_generator.helpers import _extract_summary
 from repowise.core.generation.page_generator.structural import register_filters
 from repowise.core.generation.structural_labels import resolve_structural_labels
 from repowise.core.ingestion.models import PackageInfo
@@ -283,6 +284,46 @@ def test_stub_overview_says_its_line_figure_is_an_estimate(jinja_env, repo_overv
     template = jinja_env.get_template("stub/repo_overview.j2")
     result = template.render(ctx=replace(repo_overview_ctx, total_loc=12345), repo_git_summary=None)
     assert "**Lines:** about 12,345 across all files, estimated from size" in result
+
+
+@pytest.mark.parametrize("count", [0, 1, 3, 4, 6])
+@pytest.mark.parametrize("extra", [{}, {"is_monorepo": True}, {"language_distribution": {}}])
+def test_stub_overview_tells_which_entry_points_it_names(
+    jinja_env, repo_overview_ctx, count, extra
+):
+    from dataclasses import replace
+
+    from repowise.core.generation.entry_points import overview_names
+
+    entries = [f"cmd/{n}/main.go" for n in range(count)]
+    template = jinja_env.get_template("stub/repo_overview.j2")
+    text = template.render(
+        ctx=replace(repo_overview_ctx, entry_points=entries, **extra), repo_git_summary=None
+    )
+    assert overview_names(text, reversed(entries))
+    assert not overview_names(text, [*entries, "new.go"])
+    assert not entries or not overview_names(text, [*entries[1:], "new.go"])
+
+
+def test_stub_overview_quotes_the_readme_and_claims_no_complexity(jinja_env, repo_overview_ctx):
+    from dataclasses import replace
+
+    from repowise.core.generation.flow_entries import DocSection
+
+    template = jinja_env.get_template("stub/repo_overview.j2")
+    ctx = replace(
+        repo_overview_ctx, communities=[{"id": 1, "label": "core", "size": 4, "cohesion": 0.3}]
+    )
+    git = {"hotspot_count": 2, "stable_count": 3, "top_churn_files": [], "oldest_file": ""}
+    said = DocSection("README.md", "", 3, 5, "It views images.\n\n## Fast", ())
+    page = template.render(ctx=ctx, repo_git_summary=git, introduction=said)
+    quoted = "> It views images.\n> \n> ## Fast\n>\n> From the README, `README.md:3-5`\n"
+    assert f"## Project Summary\n\n{quoted}" in page
+    # The list of pages and search show this repository's own sentence, not the quote's source.
+    assert _extract_summary(page, skip_metadata=True).startswith("`")
+    assert "- **core**: 4 files\n" in page
+    assert "cohesion" not in page and "complexity" not in page
+    assert "From the README" not in template.render(ctx=ctx, repo_git_summary=git)
 
 
 def test_repo_overview_has_heading(jinja_env, repo_overview_ctx):

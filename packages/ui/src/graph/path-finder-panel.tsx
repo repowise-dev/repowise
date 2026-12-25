@@ -19,6 +19,9 @@ export interface PathFinderCopy {
   topHeading: string;
   submit: string;
   noPath: string;
+  /** Beside a step whose link is only a guess, and what that means. */
+  nameMatch: string;
+  nameMatchHint: string;
 }
 
 const DEFAULT_COPY: PathFinderCopy = {
@@ -28,6 +31,8 @@ const DEFAULT_COPY: PathFinderCopy = {
   topHeading: "Top files by importance",
   submit: "Find Path",
   noPath: "No path found between these nodes.",
+  nameMatch: "name match",
+  nameMatchHint: "Matched by name, with no import or scope to confirm it.",
 };
 
 /** How a suggestion reads: a label and a short detail on the right. */
@@ -319,6 +324,11 @@ export function PathFinderPanel({
                       title={nodeName}
                     >
                       {nodeName}
+                    </span>
+                  )}
+                  {result.guessed_hops?.includes(i - 1) && (
+                    <span className="ml-auto shrink-0 pl-1 text-[10px] text-[var(--color-text-tertiary)]" title={copy.nameMatchHint}>
+                      {copy.nameMatch}
                     </span>
                   )}
                 </div>

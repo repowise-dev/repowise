@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import TypeVar
@@ -32,6 +32,8 @@ from .model import (
     ReachedBy,
     ReachRow,
     capped,
+    chain_says_nothing,
+    tests_named_for,
 )
 from .type_only import is_type_only
 
@@ -531,6 +533,8 @@ def tier_walk(
     hubs: Collection[str] = frozenset(),
     rank: bool = True,
     groups: Mapping[str, Collection[str]] | None = None,
+    masks: Mapping[str, Collection[str]] | None = None,
+    mocked: dict[str, set[str]] | None = None,
 ) -> Walk[dict[str, ReachedBy]]:
     """The call walk, the import walk for what it left, then (*helpers*) the helper and package hops.
 
@@ -548,7 +552,12 @@ def tier_walk(
     caller wanting every importer too runs the import walk itself
     (``test_collection._tier_picks``). Ceiling: *hubs* and *helpers* still
     treat a label as a file.
+
+    With *masks* (``{test: files it replaces}``), a test that replaces the
+    target is no answer: it goes to *mocked*, and a target left with none is
+    asked of the next tier.
     """
+    mocked = {} if mocked is None else mocked
     seeds = sorted({t for t in targets if t})
     if not seeds or not test_files:
         return {}
@@ -574,15 +583,17 @@ def tier_walk(
                 transitive=tagged.get(seed, ()),
                 rank=rank,
             )
+        out = _unmasked(out, masks, mocked)
     unanswered = [seed for seed in seeds if seed not in out]
     if unanswered and import_depth >= 1:
         found, entries = yield from import_walk(unanswered, test_files, import_depth, groups)
+        imported: dict[str, ReachedBy] = {}
         for seed, tests in found.items():
             file = file_of_symbol(seed)
             by_test = {t: frozenset(via) for t, via in entries[seed].items()}
             # A test importing the target itself, not a file on the way to it.
             direct = {t for t, via in by_test.items() if file in via}
-            out[seed] = capped(
+            imported[seed] = capped(
                 seed,
                 tests,
                 "import-graph",
@@ -592,15 +603,12 @@ def tier_walk(
                 entries=by_test,
                 rank=rank,
             )
-    unanswered = [seed for seed in seeds if seed not in out]
-    if unanswered and helpers:
-        out |= yield from helper_walk(unanswered, test_files, rank=rank)
+        out |= _unmasked(imported, masks, mocked)
+    for hop in (helper_walk, package_walk, use_walk) if helpers else ():
         unanswered = [seed for seed in seeds if seed not in out]
-        if unanswered:
-            out |= yield from package_walk(unanswered, test_files, rank=rank)
-        unanswered = [seed for seed in seeds if seed not in out]
-        if unanswered:
-            out |= yield from use_walk(unanswered, test_files, rank=rank)
+        if not unanswered:
+            break
+        out |= _unmasked((yield from hop(unanswered, test_files, rank=rank)), masks, mocked)
     return out
 
 
@@ -671,28 +679,15 @@ def reaching_by_tier(
 
 
 def closure_walk(
-    targets: list[str],
-    test_files: Collection[str],
-    *,
-    rank: bool = True,
+    targets: list[str], test_files: Collection[str]
 ) -> Walk[dict[str, ReachedBy]]:
     """Tests anywhere up the import closure of each target, in batches of ``CLOSURE_SEED_CAP``."""
     out: dict[str, ReachedBy] = {}
-    edited = frozenset(file_of_symbol(c) for c in targets)
     for start in range(0, len(targets), CLOSURE_SEED_CAP):
         batch = targets[start : start + CLOSURE_SEED_CAP]
-        found, entries = yield from import_walk(batch, test_files, CLOSURE_DEPTH)
+        found, _entries = yield from import_walk(batch, test_files, CLOSURE_DEPTH)
         for seed, tests in found.items():
-            by_test = {t: frozenset(via) for t, via in entries[seed].items()}
-            out[seed] = capped(
-                seed,
-                tests,
-                "import-graph",
-                changed=targets,
-                edited=edited,
-                entries=by_test,
-                rank=rank,
-            )
+            out[seed] = capped(seed, tests, "import-graph", rank=False)
     return out
 
 
@@ -705,6 +700,7 @@ def states_walk(
     masks: Mapping[str, Collection[str]] | None = None,
     rank: bool = True,
     origins: Mapping[str, str | None] | None = None,
+    named: Callable[[list[str]], Mapping[str, ReachedBy]] | None = None,
 ) -> Walk[dict[str, ReachRow]]:
     """A :class:`~.model.ReachRow` per path, the negative claim made only when it holds.
 
@@ -714,11 +710,12 @@ def states_walk(
     adds or edits (*changed_tests*) that is named for the path or imports it
     and does not replace it, then by the path's own inline tests; ``new`` for
     a path the index lacks; ``no_signal`` when the index holds no test; ``reached`` by the call walk,
-    the import walk, the helper and barrel hop or the package walk; ``reached`` through the whole
-    import closure; ``mocked_only`` when every test those found replaces the
+    the import walk, the helper and barrel hop or the package walk, or by a test
+    named for it (*named*, asked only for the paths left); ``cannot_tell`` when only the
+    import closure connects a test to it (:func:`~.model.chain_says_nothing`);
+    ``mocked_only`` when every test those found replaces the
     path (*masks*, ``{test: files it replaces}``, :func:`~.mocks.replaced_files`);
-    else ``unreached``. A path whose walked tiers find only replacing tests
-    goes on to the import closure, so a test that runs it is still found.
+    else ``unreached``.
     """
     contents = contents or {}
     mocked: dict[str, set[str]] = {}
@@ -744,14 +741,14 @@ def states_walk(
         ):
             rows[path] = ReachRow("type_only")
             continue
-        named = [t for t in touched if t in imported_by.get(path, ()) or names_test_for(t, path)]
-        replacing = [t for t in named if masks and path in masks.get(t, ())]
+        ours = [t for t in touched if t in imported_by.get(path, ()) or names_test_for(t, path)]
+        replacing = [t for t in ours if masks and path in masks.get(t, ())]
         if replacing:
             mocked.setdefault(path, set()).update(replacing)
-            named = [t for t in named if t not in replacing]
-        if named:
+            ours = [t for t in ours if t not in replacing]
+        if ours:
             rows[path] = ReachRow(
-                "reached", capped(path, named, "changed-test", changed=named, rank=rank)
+                "reached", capped(path, ours, "changed-test", changed=ours, rank=rank)
             )
             continue
         own = inline_tests(path, content, go_tests.get(str(PurePosixPath(path).parent), ()))
@@ -766,15 +763,23 @@ def states_walk(
         elif not test_files:
             rows[path] = ReachRow("no_signal")
     rest = [p for p in rest if p not in rows]
-    found = _unmasked(
-        (yield from tier_walk(rest, test_files, helpers=True, rank=rank)), masks, mocked
+    found = yield from tier_walk(
+        rest, test_files, helpers=True, rank=rank, masks=masks, mocked=mocked
     )
-    left = [p for p in rest if p not in found]
-    found |= _unmasked((yield from closure_walk(left, test_files, rank=rank)), masks, mocked)
+    if named and (unnamed := [p for p in rest if p not in found]):
+        found |= _unmasked(dict(named(unnamed)), masks, mocked)
+    left = [p for p in rest if p not in found and chain_says_nothing(p)]
+    chained = set((yield Need("chained", tuple(left)))) if left else set()
+    # Where some test replaces the file, it matters which tests the chain starts at.
+    replaceable = chained & set().union(*masks.values()) if masks else set()
+    chained -= replaceable
+    exact = yield from closure_walk(sorted(replaceable), test_files)
+    chained |= _unmasked(exact, masks, mocked).keys()
     for path in rest:
-        hit = found.get(path)
-        if hit:
-            rows[path] = ReachRow("reached", hit)
+        if path in found:
+            rows[path] = ReachRow("reached", found[path])
+        elif path in chained:
+            rows[path] = ReachRow("cannot_tell")
         elif path in mocked:
             rows[path] = ReachRow("mocked_only", mocked_by=tuple(sorted(mocked[path])))
         else:
@@ -868,6 +873,7 @@ def reach_states(
             masks=masks,
             rank=rank,
             origins=origins,
+            named=lambda left: tests_named_for(left, maps.test_files, maps.files),
         ),
         maps,
     )

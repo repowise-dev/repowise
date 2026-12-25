@@ -115,14 +115,14 @@ async def shared_db_workspace(tmp_path: Path):
 
     fts = FullTextSearch(engine)
     await fts.ensure_index()
-    await fts.index(
+    await fts.for_repository(r_a.id).index(
         "file_page:repo-a/worker.py",
         "worker.py",
         "Handles background queue jobs in repo-a",
         summary="Worker for queue jobs",
         target_path="worker.py",
     )
-    await fts.index(
+    await fts.for_repository(r_b.id).index(
         "file_page:repo-b/service.py",
         "service.py",
         "Handles background queue jobs in repo-b",

@@ -77,8 +77,8 @@ provider.
 
 ## Recipe A: adding an indexing backend
 
-The worked reference is `core/providers/llm/opencode.py`. The steps below use
-`copilot_cli` as the example name. Name the module after the provider: the
+The worked reference is `core/providers/llm/opencode.py`. The steps below follow
+`copilot_cli`, which ships, as if you were adding it now. Name the module after the provider: the
 provider-name guard (see [Guards](#guards-you-will-hit)) lets a provider's own
 module spell its name, matched by file stem.
 
@@ -186,9 +186,8 @@ ProviderSpec(
 
 Agent CLIs keep `rate_limit=None`, `api_key_envs=()` and `autodetect_rank=None`.
 
-Ranks must stay unique. Today opencode is 8, ollama 9, openrouter 10 and
-litellm 11. Giving `copilot_cli` rank 9 puts it right after opencode, so
-change ollama to 10, openrouter to 11 and litellm to 12.
+Ranks must stay unique. `copilot_cli` took rank 9 to sit right after opencode
+(8), so ollama moved to 10, openrouter to 11 and litellm to 12.
 
 ### Step 3: link the identity
 
@@ -385,11 +384,12 @@ The `repowise init` checklist only offers targets that have an
 other target is wired with `repowise agents add --target=<id>`, so add a row to
 the host table in `docs/start/QUICKSTART.md`.
 
-### Step 4: the README badge and the matrix
+### Step 4: the README count and the matrix
 
-Add a badge to the `## Supported agents and editors` section of `README.md`,
-under the row for the tier `derive_tier` gives it, and update the count in the
-sentence above the badges. Then:
+Update the agent count in `README.md` ("nine agents wired end to end"), and in
+`docs/README.md` and `docs/start/QUICKSTART.md`, which publish it too. If the
+agent has its own page in `docs/agent/`, add it to `GUIDES` in the generator.
+Then:
 
 ```bash
 python scripts/gen_agent_matrix.py
@@ -415,8 +415,8 @@ is covered without new test code.
 
 A target reaches Full only when its identity names both adapters. Declare only
 what is implemented and verified against the host's docs or real data. A name
-on the identity is a public claim: it moves the agent to the Full row of the
-README and the matrix.
+on the identity is a public claim: `derive_tier` reads it, and naming both
+publishes the agent as Full in the matrix.
 
 ### Hook adapter
 
@@ -475,8 +475,7 @@ Set `session_adapter="<adapter name>"` on the identity, and add
 - `docs/agent/INTEGRATIONS.md` must match `python scripts/gen_agent_matrix.py`
   output. Run the script; never edit the file. `--check` reports drift
   without writing.
-- The README badge rows must match the derived tiers, and the headline count
-  must match the registry.
+- The agent count in `README.md` must match the registry.
 - A target's `Capability.HOOKS` must agree with its `hook_adapter`.
 
 `tests/unit/cli/test_agent_identity.py` fails when an identity names a hook or

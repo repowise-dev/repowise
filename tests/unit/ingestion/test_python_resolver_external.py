@@ -431,12 +431,12 @@ def test_an_imported_stdlib_name_does_not_bind_a_same_named_repo_symbol(tmp_path
     assert not {e for e in edges if e[1] in ("pkg/utils.py::unquote", "pkg/types.py::Path")}
 
 
-def test_an_unimported_name_still_reaches_the_repo_symbol(tmp_path) -> None:
+def test_an_unimported_name_is_not_the_repo_symbol(tmp_path) -> None:
     edges = _call_edges(
         tmp_path,
         {**_SHADOWED, "pkg/paths.py": "def mk(s):\n    return Path(s)\n"},
     )
-    assert ("pkg/paths.py::mk", "pkg/types.py::Path") in edges
+    assert ("pkg/paths.py::mk", "pkg/types.py::Path") not in edges
 
 
 def test_graph_does_not_call_a_vendored_stdlib_shadow(tmp_path) -> None:

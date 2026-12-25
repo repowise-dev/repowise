@@ -291,7 +291,10 @@ def apply_outline_labels(rows: list, product: str = "") -> None:
             return done[row.id]
         parent = by_id.get(row.parent_page_id or "")
         parent_label = ""
-        if parent is not None and parent.nav_title and parent.id not in seen:
+        # The overview names the whole wiki, not a part a row can fold into:
+        # "Flask" under it in the flask repository keeps its word.
+        is_part = parent is not None and not parent.id.startswith("repo_overview:")
+        if is_part and parent.nav_title and parent.id not in seen:
             parent_label = label(parent, seen | {row.id})
         done[row.id] = contextual_label(row.nav_title, parent_label, product)
         return done[row.id]

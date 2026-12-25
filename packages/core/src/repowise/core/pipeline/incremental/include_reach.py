@@ -59,8 +59,6 @@ from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES
 
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
-# Drawn by the whole-graph dispatch pass from heritage, never by resolving a site.
-_DERIVED_EDGE_TYPES = frozenset({"dispatches_to", "method_implements"})
 _FUNCTION_KINDS = frozenset({"function", "method"})
 
 
@@ -103,6 +101,13 @@ def _reach_edge_types() -> frozenset[str | None]:
     return IMPORT_TARGET_EDGE_TYPES | {None}
 
 
+def _derived_edge_types() -> frozenset[str]:
+    """Edge types a pass reads off the graph, never by resolving a site."""
+    from repowise.core.ingestion.graph._passes import GO_INTERFACES, OVERRIDE_DISPATCH
+
+    return GO_INTERFACES.edge_types | OVERRIDE_DISPATCH.edge_types
+
+
 def _file_of(node: str) -> str:
     return node.partition("::")[0]
 
@@ -113,6 +118,7 @@ def _scan(
 ) -> _Scan:
     scan = _Scan({}, {}, {}, {})
     reach_types = _reach_edge_types()
+    derived_types = _derived_edge_types()
     for source, target, attrs in edges:
         edge_type = attrs.get("edge_type")
         if edge_type in reach_types and source != target and _carries_reach(attrs):
@@ -123,7 +129,7 @@ def _scan(
         owner, user = _file_of(target), _file_of(source)
         if edge_type in _HERITAGE_EDGE_TYPES:
             scan.bases.setdefault(user, set()).add((source, target, edge_type))
-        if owner != user and edge_type not in _DERIVED_EDGE_TYPES:
+        if owner != user and edge_type not in derived_types:
             scan.users.setdefault(owner, set()).add(user)
             node = attrs_of(target)
             key = (node.get("parent_name"), node.get("name"))

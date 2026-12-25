@@ -17,7 +17,6 @@ from sqlalchemy import select
 
 from repowise.core.persistence.crud import (
     replace_dead_code_findings,
-    save_dead_code_findings,
 )
 from repowise.core.persistence.models import DeadCodeFinding
 from tests.unit.persistence.helpers import insert_repo
@@ -80,7 +79,7 @@ async def test_stale_verdict_on_an_unchanged_file_is_corrected(async_session):
     its stale finding survived every update until a full re-index.
     """
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(
+    await replace_dead_code_findings(
         async_session, repo.id, [_finding("a.py", "fa"), _finding("b.py", "stale")]
     )
     await async_session.commit()
@@ -106,7 +105,7 @@ async def test_dismissed_finding_is_not_resurrected(async_session):
     dismissal would be undone on every single update.
     """
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(
+    await replace_dead_code_findings(
         async_session, repo.id, [_finding("a.py", "fa"), _finding("b.py", "fb")]
     )
     await async_session.commit()
@@ -138,7 +137,7 @@ async def test_scope_holds_back_files_the_caller_cannot_speak_for(async_session)
     neither deleted nor inserted, and the file keeps what it had.
     """
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(
+    await replace_dead_code_findings(
         async_session, repo.id, [_finding("in.py", "keep"), _finding("out.py", "untouched")]
     )
     await async_session.commit()
@@ -162,7 +161,7 @@ async def test_an_empty_scope_writes_nothing_at_all(async_session):
     """The floor: a run that could score no file leaves the index exactly as
     it found it rather than clearing it."""
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(async_session, repo.id, [_finding("a.py", "fa")])
+    await replace_dead_code_findings(async_session, repo.id, [_finding("a.py", "fa")])
     await async_session.commit()
 
     await replace_dead_code_findings(
@@ -175,7 +174,7 @@ async def test_an_empty_scope_writes_nothing_at_all(async_session):
 
 async def test_scope_none_still_means_the_whole_repository(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(
+    await replace_dead_code_findings(
         async_session, repo.id, [_finding("a.py", "fa"), _finding("b.py", "stale")]
     )
     await async_session.commit()
@@ -188,7 +187,7 @@ async def test_scope_none_still_means_the_whole_repository(async_session):
 
 async def test_a_dismissal_outside_the_scope_is_left_alone(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(async_session, repo.id, [_finding("out.py", "fo")])
+    await replace_dead_code_findings(async_session, repo.id, [_finding("out.py", "fo")])
     await async_session.commit()
     row = (await _rows(async_session, repo.id))[0]
     row.status = "ignored"
@@ -211,7 +210,7 @@ async def test_a_dismissal_outside_the_scope_is_left_alone(async_session):
 
 async def test_replace_clears_a_file_that_is_now_clean(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(async_session, repo.id, [_finding("a.py", "fa")])
+    await replace_dead_code_findings(async_session, repo.id, [_finding("a.py", "fa")])
     await async_session.commit()
 
     await replace_dead_code_findings(async_session, repo.id, [])
@@ -223,7 +222,7 @@ async def test_replace_clears_a_file_that_is_now_clean(async_session):
 async def test_replace_does_not_touch_another_repository(async_session):
     repo = await insert_repo(async_session)
     other = await insert_repo(async_session, name="other", local_path="/tmp/other")
-    await save_dead_code_findings(async_session, other.id, [_finding("x.py", "fx")])
+    await replace_dead_code_findings(async_session, other.id, [_finding("x.py", "fx")])
     await async_session.commit()
 
     await replace_dead_code_findings(async_session, repo.id, [_finding("a.py", "fa")])
@@ -238,7 +237,7 @@ async def test_dismissal_is_keyed_on_file_kind_and_symbol(async_session):
     symbol in the same file, and the same symbol under a different kind, are
     both still written."""
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(async_session, repo.id, [_finding("a.py", "one")])
+    await replace_dead_code_findings(async_session, repo.id, [_finding("a.py", "one")])
     await async_session.commit()
 
     row = (await _rows(async_session, repo.id))[0]
@@ -379,7 +378,7 @@ async def test_summary_uses_shared_confidence_thresholds(async_session, monkeypa
         low_boundary,
     ]
 
-    await save_dead_code_findings(async_session, repo.id, findings)
+    await replace_dead_code_findings(async_session, repo.id, findings)
 
     summary = await dead_code_crud.get_dead_code_summary(async_session, repo.id)
 
@@ -436,7 +435,7 @@ async def test_unknown_line_count_is_stored_as_null_and_summed_as_nothing(async_
     known["lines"] = 19
     unknown = _finding("unknown.py", "unknown")
     unknown["lines"] = None
-    await save_dead_code_findings(async_session, repo.id, [known, unknown])
+    await replace_dead_code_findings(async_session, repo.id, [known, unknown])
 
     by_file = {r.file_path: r.lines for r in await _rows(async_session, repo.id)}
     assert by_file == {"known.py": 19, "unknown.py": None}
@@ -451,7 +450,7 @@ async def test_unknown_line_count_is_stored_as_null_and_summed_as_nothing(async_
 async def test_unknown_line_count_is_stored_as_null(async_session):
     repo = await insert_repo(async_session)
     finding = {**_finding("a.py", "fa"), "lines": None}
-    await save_dead_code_findings(async_session, repo.id, [finding])
+    await replace_dead_code_findings(async_session, repo.id, [finding])
     assert [r.lines for r in await _rows(async_session, repo.id)] == [None]
 
 
@@ -471,7 +470,7 @@ async def test_legacy_not_null_store_still_accepts_an_unknown_count(async_sessio
     await async_session.execute(text(ddl.replace("lines INTEGER,", "lines INTEGER NOT NULL,")))
     repo = await insert_repo(async_session)
     findings = [{**_finding("a.py", "fa"), "lines": None}, _finding("b.py", "fb")]
-    await save_dead_code_findings(async_session, repo.id, findings)
+    await replace_dead_code_findings(async_session, repo.id, findings)
     await replace_dead_code_findings(async_session, repo.id, findings)
     assert sorted(r.lines for r in await _rows(async_session, repo.id)) == [0, 1]
 
@@ -483,8 +482,8 @@ async def test_scoped_replace_past_one_delete_chunk_keeps_exactly_the_right_rows
     repo = await insert_repo(async_session)
     other = await insert_repo(async_session, name="other", local_path="/tmp/other")
     paths = [f"f{i}.py" for i in range(1200)]
-    await save_dead_code_findings(async_session, repo.id, [_finding(p, "s") for p in paths])
-    await save_dead_code_findings(async_session, other.id, [_finding("f0.py", "s")])
+    await replace_dead_code_findings(async_session, repo.id, [_finding(p, "s") for p in paths])
+    await replace_dead_code_findings(async_session, other.id, [_finding("f0.py", "s")])
     await async_session.commit()
     for row in await _rows(async_session, repo.id):
         if row.file_path in {"f3.py", "f1100.py"}:

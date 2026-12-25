@@ -15,7 +15,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
-from .base import Claim, ServiceNameSource, SourceFile, join_config_path
+from .base import Claim, ServiceNameSource, SourceFile, Workload, join_config_path
 
 _ADD_PROJECT_RE = re.compile(
     r"\.Add(?:Dotnet)?Project\s*(?:<\s*(?:global::)?([\w.]+)\s*>)?\s*\(\s*"
@@ -44,7 +44,13 @@ def _generated_types(apphost_dir: Path) -> dict[str, Path]:
     return types
 
 
-def read(file: SourceFile) -> Iterable[Claim]:
+def read(file: SourceFile) -> Iterable[Claim | Workload]:
+    for claim in _claims(file):
+        yield claim
+        yield Workload(name=claim.name, at=claim.at)
+
+
+def _claims(file: SourceFile) -> Iterable[Claim]:
     apphost_dir = file.path.parent
     types: dict[str, Path] | None = None
     for type_name, name, path in _ADD_PROJECT_RE.findall(file.text):

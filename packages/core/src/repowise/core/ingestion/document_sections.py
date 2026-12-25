@@ -20,7 +20,6 @@ from repowise.core.ingestion.document_extractors import is_extracted_document, s
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.markdown_fence import fence_after
 from repowise.core.ingestion.source_reader import read_source
-from repowise.core.persistence.batches import scalars_in
 from repowise.core.persistence.models import Page
 
 _log = logging.getLogger("repowise.core.ingestion.document_sections")
@@ -400,6 +399,7 @@ def _find_candidate_paths(root: Path, file_map: dict[str, Any]) -> set[str]:
 
 async def _tombstone_deleted_files(
     session: AsyncSession,
+    repo_id: str,
     root: Path,
     candidate_paths: set[str],
     existing_by_path: dict[str, list[ExistingSection]],
@@ -423,7 +423,7 @@ async def _tombstone_deleted_files(
     if tombstone_ids:
         await session.execute(
             update(Page)
-            .where(Page.id.in_(tombstone_ids))
+            .where(Page.repository_id == repo_id, Page.id.in_(tombstone_ids))
             .values(freshness_status="tombstone")
         )
     return obsolete
@@ -449,12 +449,7 @@ async def _sync_file_sections(
     current_ids = {page.id for page in new_pages}
     # Replace the file's rows wholesale: one DELETE and one INSERT batch rather
     # than a primary-key SELECT per section through ``session.merge``.
-    await _delete_section_rows(session, [op.id for op in old_pages])
-    # A page id does not name its repository, so in a shared database another
-    # repository can hold the same id. Its row stays and this section is left
-    # out, until ``wiki_pages`` is keyed per repository (#2532).
-    held = set(await scalars_in(session, select(Page.id), Page.id, current_ids))
-    new_pages = [page for page in new_pages if page.id not in held]
+    await _delete_section_rows(session, repo_id, [op.id for op in old_pages])
     session.add_all(new_pages)
     await session.flush()
     rows = [
@@ -464,9 +459,11 @@ async def _sync_file_sections(
     return rows, [op.id for op in old_pages if op.id not in current_ids]
 
 
-async def _delete_section_rows(session: AsyncSession, ids: list[str]) -> None:
+async def _delete_section_rows(session: AsyncSession, repo_id: str, ids: list[str]) -> None:
     if ids:
-        await session.execute(delete(Page).where(Page.id.in_(ids)))
+        await session.execute(
+            delete(Page).where(Page.repository_id == repo_id, Page.id.in_(ids))
+        )
 
 
 def _resolve_file_map(parsed_files: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, Any]:
@@ -536,7 +533,7 @@ async def sync_document_sections_sql(
 
     new_pages: list[SectionRow] = []
     obsolete_ids: list[str] = await _tombstone_deleted_files(
-        session, root, candidate_paths, existing_by_path, file_map
+        session, repo_id, root, candidate_paths, existing_by_path, file_map
     )
     for rel_path in sorted(candidate_paths):
         created, removed = await _sync_candidate(
@@ -566,7 +563,7 @@ async def _sync_candidate(
     raw_bytes, fp = item
     if code_origin(rel_path, raw_bytes, repo_root=root) in _SKIPPED_ORIGINS:
         stale = [op.id for op in old_pages]
-        await _delete_section_rows(session, stale)
+        await _delete_section_rows(session, repo_id, stale)
         return [], stale
     if old_pages and all(p.source_hash == fp and p.freshness_status == "fresh" for p in old_pages):
         return [], []

@@ -132,6 +132,7 @@ export function ContractDrawerProvider({
         error={notFound}
         links={detail.data?.links ?? []}
         unmatchedReason={detail.data?.unmatched_reason ?? null}
+        missingRoute={detail.data?.missing_route ?? null}
         schema={asContractSchema(detail.data?.contract_schema ?? null)}
         breakingChanges={
           ref

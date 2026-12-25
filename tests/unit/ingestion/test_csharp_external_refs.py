@@ -562,3 +562,13 @@ def test_project_wide_aliases(tmp_path: Path) -> None:
         },
     )
     assert _refs(builder, "A/C.cs") == {(2, "type", "System.Uri", "")}
+
+
+def test_a_call_on_an_unnamed_object_is_no_static_import_call(tmp_path: Path) -> None:
+    source = (
+        "using static System.Math;\nclass C {\n  void M(object[] a) {\n"
+        "    a[0].Max(1, 2);\n    (await b).Max(1, 2);\n    base.Max(1, 2);\n    Max(1, 2);\n  }\n}\n"
+    )
+    builder = _build(tmp_path, {"A/A.csproj": _csproj(), "A/C.cs": source})
+    calls = {ref for ref in _refs(builder, "A/C.cs") if ref[3] == "Max"}
+    assert calls == {(7, "static_call", "System.Math", "Max")}

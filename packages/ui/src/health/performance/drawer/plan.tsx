@@ -120,7 +120,7 @@ function StepCheck({ verify }: { verify: StepVerify | undefined }) {
   if (verify.coverage === "none") {
     return (
       <p className="mt-1 font-sans text-xs text-[var(--color-text-tertiary)]">
-        No test reaches this step.
+        No known test runs this step.
       </p>
     );
   }

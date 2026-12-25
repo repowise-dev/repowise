@@ -22,6 +22,7 @@ _KOTLIN = (
     "class Store {\n    fun current() {}\n}\n"
     "class Builder {\n    fun build(): Other = Other()\n}\n"
     "class Other {\n    fun current() {}\n}\n"
+    "class Holder(val held: Store)\n"
     "class Use {\n{decl}\n    fun go() {\n        store.current()\n    }\n}\n"
 )
 _SWIFT = (
@@ -67,6 +68,8 @@ def _current_callees(tmp_path: Path, language: str, decl: str) -> set[str]:
     [
         ("kotlin", "    private val store = Store()"),
         ("kotlin", "    var store = Store()"),
+        # A constructor's parameter types a chain too.
+        ("kotlin", "    private val store = Holder(Store()).held"),
         ("swift", "    let store = Store()"),
         ("swift", "    var store = Store()"),
     ],
@@ -80,7 +83,6 @@ def test_a_constructed_property_types_its_calls(tmp_path: Path, language: str, d
     ("language", "decl"),
     [
         # A chain is not a construction, at class scope as in a body.
-        ("kotlin", "    private val store = Builder().build()"),
         ("swift", "    let store = Builder().build()"),
         # A local of a block that runs at class scope is no field.
         ("kotlin", "    val handler = { val store = Store() }"),
@@ -96,6 +98,11 @@ def test_no_field_without_a_class_scope_construction(
     tmp_path: Path, language: str, decl: str
 ) -> None:
     assert _current_callees(tmp_path, language, decl) == set()
+
+
+def test_a_kotlin_property_takes_the_type_of_a_chain(tmp_path: Path) -> None:
+    decl = "    private val store = Builder().build()"
+    assert _current_callees(tmp_path, "kotlin", decl) == {"a.kt::Other::current"}
 
 
 def test_a_primary_constructor_property_is_still_a_field(tmp_path: Path) -> None:

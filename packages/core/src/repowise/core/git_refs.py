@@ -8,6 +8,7 @@ Every call degrades to an empty value instead of raising.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -121,6 +122,12 @@ def remote_name(repo_path: str) -> str:
         return ref.repo
     name = url.rstrip("/").replace("\\", "/").replace(":", "/").rsplit("/", 1)[-1]
     return name[: -len(".git")] if name.endswith(".git") else name
+
+
+def project_name(repo_path: str | os.PathLike[str]) -> str:
+    """The name ``code_origin`` tells the repository's own release banner by: the
+    ``origin`` remote's, which holds in a worktree, else the checkout folder's."""
+    return remote_name(str(repo_path)) or Path(repo_path).name
 
 
 def remote_owner(repo_path: str) -> str:

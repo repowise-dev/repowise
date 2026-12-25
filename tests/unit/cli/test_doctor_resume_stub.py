@@ -79,7 +79,7 @@ async def _build_repo(tmp_path: Path, *, embed_stub: bool) -> Path:
             )
         await session.commit()
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     for page_id, path in ((WRITTEN, "src/written"), (STUB, "src/stub")):
         await fts.index(page_id, f"Module: {path}", BODY, summary="", target_path=path)

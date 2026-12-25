@@ -1130,7 +1130,7 @@ describe("PerformanceView drawer plan steps and validation", () => {
     expect(within(second).queryByRole("button", { name: "Copy command" })).toBeNull();
     expect(within(second).queryByText(/No test reaches/)).toBeNull();
     const third = step(/Batch the third call/);
-    expect(within(third).getByText("No test reaches this step.")).toBeTruthy();
+    expect(within(third).getByText("No known test runs this step.")).toBeTruthy();
     expect(within(third).queryByRole("button", { name: "Copy command" })).toBeNull();
   });
 

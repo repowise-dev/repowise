@@ -290,6 +290,7 @@ class _Reader:
                 self.manager_models.setdefault(name, []).append(model)
         self._returns: dict[tuple[str, str], _Value] = {}
         self._returning: set[tuple[str, str]] = set()
+        self._inner_imports: dict[str, frozenset[str]] = {}
         self.labels = {
             (label, model.name.lower()): model
             for model in models.models.values()
@@ -302,6 +303,18 @@ class _Reader:
             for names in c.managers.values():
                 if self.models._is_manager(names):
                     yield from (name for name in names if self.models.named(name) is not None)
+
+    def inner_imports(self, mod: _Module) -> frozenset[str]:
+        """Names a ``from x import y`` below *mod*'s top level binds: no
+        function needs to be searched for an import of any other."""
+        if mod.path not in self._inner_imports:
+            self._inner_imports[mod.path] = frozenset(
+                alias.asname or alias.name
+                for node, parent in mod.parents.items()
+                if isinstance(node, ast.ImportFrom) and parent is not mod.tree
+                for alias in node.names
+            )
+        return self._inner_imports[mod.path]
 
     def method_returns(self, owner: tuple[_QS, ...], method: str) -> _Value | object:
         """What a method the repo's manager or QuerySet class defines returns
@@ -347,10 +360,10 @@ class _Reader:
                 yield (mod, *node)
 
     def _read_returns(self, mod: _Module, cls: ast.ClassDef, fn: ast.AST) -> _Value:
-        nodes = list(_own(fn))
+        nodes = _own(fn)
         if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in nodes):
             return None
-        scope = _Scope(_ModuleReader(self, mod), fn, cls)
+        scope = _Scope(_ModuleReader(self, mod), fn, cls, nodes)
         values = [
             _NEUTRAL if n.value is None or (isinstance(n.value, ast.Constant) and n.value.value is None)
             else scope.value(n.value)
@@ -668,31 +681,39 @@ def _accessors(models: DjangoModels, rel: DjangoRelation) -> Iterator[tuple[str,
 # ---------------------------------------------------------------------------
 
 
-def _own(node: ast.AST) -> Iterator[ast.AST]:
+#: Nodes :func:`_own` does not look inside: another scope, or one with no
+#: child but its ``ctx``.
+_NOT_ENTERED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Name, ast.Constant)
+
+
+def _own(node: ast.AST) -> list[ast.AST]:
     """Nodes of a scope (a function body, a module), not those of functions or classes in it."""
+    out: list[ast.AST] = []
     stack = list(ast.iter_child_nodes(node))
     while stack:
         cur = stack.pop()
-        yield cur
-        if not isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        out.append(cur)
+        if not isinstance(cur, _NOT_ENTERED):
             stack.extend(ast.iter_child_nodes(cur))
+    return out
 
 
-def _scopes(tree: ast.Module) -> Iterator[tuple[ast.AST, ast.ClassDef | None]]:
-    """Every scope with the class directly holding it (a method's class)."""
+def _scopes(tree: ast.Module) -> Iterator[tuple[ast.AST, ast.ClassDef | None, list[ast.AST]]]:
+    """Every scope with the class directly holding it (a method's class) and its own nodes."""
     stack: list[tuple[ast.AST, ast.ClassDef | None]] = [(tree, None)]
     while stack:
         node, cls = stack.pop()
-        yield node, cls
-        stack.extend(_child_scopes(node, cls))
+        nodes = _own(node)
+        yield node, cls, nodes
+        stack.extend(_child_scopes(node, cls, nodes))
 
 
 def _child_scopes(
-    node: ast.AST, cls: ast.ClassDef | None
+    node: ast.AST, cls: ast.ClassDef | None, nodes: list[ast.AST]
 ) -> Iterator[tuple[ast.AST, ast.ClassDef | None]]:
-    """The functions and classes directly in scope *node*, each with the class holding it."""
+    """The functions and classes among scope *node*'s own *nodes*, each with the class holding it."""
     holder = cls if isinstance(node, ast.ClassDef) else None
-    for child in _own(node):
+    for child in nodes:
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
             yield child, holder
         elif isinstance(child, ast.ClassDef):
@@ -705,19 +726,18 @@ class _ModuleReader:
         self.mod = mod
         self.models = reader.models
         self.migration = is_migration_path(mod.path)
+        self.inner_imports = reader.inner_imports(mod)
 
     def read(self) -> None:
-        for node in ast.walk(self.mod.tree):
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr in self.r.accessors
-                and isinstance(node.ctx, ast.Load)
-            ):
+        for node in self.mod.nodes:
+            if not isinstance(node, ast.Attribute):
+                continue
+            if node.attr in self.r.accessors and isinstance(node.ctx, ast.Load):
                 self.r.found.reads.setdefault(node.attr, []).append((self.mod.path, node.lineno))
-            elif isinstance(node, ast.Attribute) and node.attr in _VALIDATING:
+            elif node.attr in _VALIDATING:
                 self.r.found.validates = True
-        for scope, cls in _scopes(self.mod.tree):
-            _Scope(self, scope, cls).read()
+        for scope, cls, nodes in _scopes(self.mod.tree):
+            _Scope(self, scope, cls, nodes).read()
 
     def model_of(self, name: str, at: ast.AST) -> DjangoModel | None:
         """The repo model *name* spells in this module: defined here, imported, or the one of that name."""
@@ -726,7 +746,8 @@ class _ModuleReader:
         here = self.models.models.get(f"{self.mod.path}::{name}")
         if here is not None:
             return here
-        imported = _import_of(self.mod, at, name)
+        inner = name in self.inner_imports
+        imported = _import_of(self.mod, at, name) if inner else self.mod.imports.get(name)
         if imported is not None:
             source, original = imported
             return self._from_module(source, original)
@@ -947,6 +968,7 @@ class _Scope:
         mr: _ModuleReader,
         node: ast.AST,
         cls: ast.ClassDef | None,
+        nodes: list[ast.AST],
         bound: dict[str, _Value] | None = None,
         depth: int = 0,
     ) -> None:
@@ -965,12 +987,10 @@ class _Scope:
         self.merged: dict[str, _Value] = {}
         self.each: dict[str, list[_Value]] = {}
         self.busy: set[str] = set()
-        self.nodes = list(_own(node)) if self.function else self._outer_nodes()
+        #: The scope's own nodes (:func:`_own`).
+        self.nodes = nodes
         if self.function:
             self._read_binds()
-
-    def _outer_nodes(self) -> list[ast.AST]:
-        return list(_own(self.node))
 
     # -- bindings -------------------------------------------------------------
 
@@ -1455,7 +1475,7 @@ class _Scope:
                 self._string(node)
             elif isinstance(
                 node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)
-            ) and isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
+            ) and not isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del)):
                 self._read_value(node)
 
     def _read_value(self, node: ast.Name | ast.Attribute | ast.Call | ast.Subscript) -> None:
@@ -1588,7 +1608,8 @@ class _Scope:
         if index >= len(params):
             return False
         name = params[index]
-        callee = _Scope(self.mr, target, None, {name: self.value(arg)}, self.depth + 1)
+        bound = {name: self.value(arg)}
+        callee = _Scope(self.mr, target, None, _own(target), bound, self.depth + 1)
         if name in callee.binds:
             return False  # reassigned there: its value is not one
         callee.read()

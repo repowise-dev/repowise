@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ....code_origin import is_build_file
 from ....entry_candidacy import is_reachability_root
+from ....ids import framework_asset_path
 from ....ingestion.build_roots import BuildRoots
 from ....ingestion.package_roots import package_manifest_names
 from ...published_packages import BuildFacts, jvm_deployed_modules
@@ -161,7 +162,8 @@ class ZombiePackagePass:
                     # Third-party imports don't count as cross-package
                     # importers; framework: synthetic anchors do.
                     continue
-                pred_parts = Path(pred_str).parts
+                # A scene sits in a package like a file does.
+                pred_parts = Path(framework_asset_path(pred_str) or pred_str).parts
                 if len(pred_parts) > 0 and pred_parts[0] != pkg:
                     return True
         return False

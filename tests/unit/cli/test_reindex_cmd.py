@@ -19,27 +19,13 @@ class _DummyEngine:
         self.disposed = True
 
 
-class _EmptyResult:
-    def scalars(self) -> _EmptyResult:
-        return self
+def _index_holds(monkeypatch, pages: list[Any], decisions: list[Any]) -> None:
+    """Make ``_reindex`` find *pages* and *decisions* in the index."""
 
-    def all(self) -> list[Any]:
-        return []
+    async def rows(*_args: object) -> tuple[list[Any], list[Any]]:
+        return pages, decisions
 
-
-class _Session:
-    async def __aenter__(self) -> _Session:
-        return self
-
-    async def __aexit__(self, *args: object) -> None:
-        return None
-
-    async def execute(self, _stmt: object) -> _EmptyResult:
-        return _EmptyResult()
-
-
-def _sessionmaker(*_args: object, **_kwargs: object):
-    return _Session
+    monkeypatch.setattr(reindex_cmd, "_load_reindex_rows", rows)
 
 
 async def test_reindex_uses_shared_database_engine(
@@ -65,7 +51,7 @@ async def test_reindex_uses_shared_database_engine(
         fake_create_engine,
     )
     monkeypatch.setattr("repowise.core.persistence.database.init_db", fake_init_db)
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _sessionmaker)
+    _index_holds(monkeypatch, [], [])
 
     await reindex_cmd._reindex(tmp_path, "openai", batch_size=20)
 
@@ -139,7 +125,7 @@ async def test_reindex_aborts_when_every_item_failed(
         fake_create_engine,
     )
     monkeypatch.setattr("repowise.core.persistence.database.init_db", fake_init_db)
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _sessionmaker)
+    _index_holds(monkeypatch, [], [])
 
     # No pages in the DB → nothing to index, nothing failed → no abort.
     await reindex_cmd._reindex(tmp_path, "openai", batch_size=20)
@@ -172,34 +158,7 @@ async def test_reindex_aborts_when_every_item_failed(
         metadata_json = "{}"
         decision = "a decision"
 
-    class _FailingSession:
-        async def __aenter__(self) -> _FailingSession:
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-        async def execute(self, _stmt: object) -> _EmptyResult:
-            return _EmptyResult()
-
-    class _FailingResult(_EmptyResult):
-        def all(self) -> list[Any]:
-            return [_Page()]
-
-    class _FailingSession2:
-        async def __aenter__(self) -> _FailingSession2:
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-        async def execute(self, _stmt: object) -> _FailingResult:
-            return _FailingResult()
-
-    def _failing_sessionmaker(*_args: object, **_kwargs: object):
-        return _FailingSession2
-
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _failing_sessionmaker)
+    _index_holds(monkeypatch, [_Page()], [_Page()])
     store = _FailingStore()
     monkeypatch.setattr(
         "repowise.core.persistence.vector_store.NumpyVectorStore",
@@ -472,7 +431,7 @@ async def test_an_explicit_mock_still_means_mock(monkeypatch, tmp_path: Path) ->
         return None
 
     monkeypatch.setattr("repowise.core.persistence.database.init_db", fake_init_db)
-    monkeypatch.setattr("sqlalchemy.ext.asyncio.async_sessionmaker", _sessionmaker)
+    _index_holds(monkeypatch, [], [])
 
     # No Abort and no Exit: reaches the normal empty-database path and returns.
     await reindex_cmd._reindex(tmp_path, "mock", batch_size=20)
@@ -551,7 +510,11 @@ async def _seed_vectors(tmp_path: Path, width: int) -> Path:
 
 
 async def _seed_pages(
-    tmp_path: Path, pages: dict[str, str], *, tombstoned: tuple[str, ...] = ()
+    tmp_path: Path,
+    pages: dict[str, str],
+    *,
+    tombstoned: tuple[str, ...] = (),
+    local_path: Path | None = None,
 ) -> str:
     """Create the wiki database with one page per ``path: title``; return its URL."""
     from sqlalchemy import text
@@ -568,7 +531,7 @@ async def _seed_pages(
     engine = create_engine(db_url)
     await init_db(engine)
     async with get_session(create_session_factory(engine)) as session:
-        repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
+        repo = await upsert_repository(session, name="r", local_path=str(local_path or tmp_path))
         for path, title in pages.items():
             await upsert_page(
                 session,
@@ -592,6 +555,33 @@ async def _seed_pages(
         await session.commit()
     await engine.dispose()
     return db_url
+
+
+async def test_reindex_reads_this_repositorys_rows_only(tmp_path: Path) -> None:
+    from repowise.core.persistence.crud import get_repository_by_path, upsert_decision
+    from repowise.core.persistence.database import (
+        create_engine,
+        create_session_factory,
+        get_session,
+    )
+
+    own, other = tmp_path / "own", tmp_path / "other"
+    for root, name in ((own, "own.py"), (other, "other.py")):
+        db_url = await _seed_pages(tmp_path, {name: name}, local_path=root)
+    engine = create_engine(db_url)
+    factory = create_session_factory(engine)
+    try:
+        async with get_session(factory) as session:
+            repo = await get_repository_by_path(session, str(other))
+            await upsert_decision(session, repository_id=repo.id, title="Theirs")
+        pages, decisions = await reindex_cmd._load_reindex_rows(factory, own)
+        assert [p.id for p in pages] == ["file_page:own.py"]
+        assert decisions == []
+        assert [d.title for d in (await reindex_cmd._load_reindex_rows(factory, other))[1]] == [
+            "Theirs"
+        ]
+    finally:
+        await engine.dispose()
 
 
 async def test_reindex_skips_tombstoned_pages(monkeypatch, tmp_path: Path) -> None:

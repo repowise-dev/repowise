@@ -6,7 +6,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, not_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
@@ -32,6 +32,7 @@ from ...batches import scalars_in
 from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
+from .index_presence import finding_in_index, untriaged
 from .shown import gated_counts, shown, ungated
 
 
@@ -130,27 +131,6 @@ def _new_rows(findings: list[Any], repository_id: str, *, null_lines_as_zero: bo
     return rows
 
 
-async def save_dead_code_findings(
-    session: AsyncSession,
-    repository_id: str,
-    findings: list[dict],
-) -> None:
-    """Persist dead code findings, replacing any existing open findings for the repo."""
-    await session.execute(
-        delete(DeadCodeFinding).where(
-            DeadCodeFinding.repository_id == repository_id,
-            DeadCodeFinding.status == "open",
-        )
-    )
-
-    null_lines_as_zero = await _lines_column_rejects_null(session)
-    for i in range(0, len(findings), _BATCH_SIZE):
-        batch = findings[i : i + _BATCH_SIZE]
-        session.add_all(_new_rows(batch, repository_id, null_lines_as_zero=null_lines_as_zero))
-        await session.flush()
-    await stamp_analysis_ran(session, repository_id, "dead_code")
-
-
 def _finding_identity(finding: Any) -> tuple:
     """The (file, kind, symbol) triple that makes two findings the same finding.
 
@@ -186,18 +166,18 @@ async def replace_dead_code_findings(
     *scope* is the set of file paths the caller can actually speak for, and
     ``None`` means all of them. It is not a performance knob and not a
     threshold: dead-code confidence is scored from per-file git metadata, and
-    a file the caller has no metadata for scores 0.7 with
-    ``safe_to_delete=True`` however actively it is committed to. Writing that
-    would be worse than writing nothing, so a caller holding partial metadata
-    passes the part it has and every other file keeps its stored verdict.
+    a file the caller has no metadata for is scored on a guess, however
+    actively it is committed to. Writing that would be worse than writing
+    nothing, so a caller holding partial metadata passes the part it has and
+    every other file keeps its stored verdict.
     Rows outside *scope* are neither deleted nor inserted.
 
     Findings the user has acted on are not resurrected. The delete is scoped
     to ``status == "open"``, so a dismissed or resolved row survives it, and
     any incoming finding matching such a row by (file, kind, symbol) is
     dropped rather than re-inserted as a fresh ``open`` duplicate. Without
-    that second half a repo-wide write would re-open every dismissal on every
-    update, which the old change-scoped write only did for changed files.
+    that second half every repo-wide write, a full run included, would re-open
+    every dismissal.
 
     There is no unique constraint on that triple (and ``symbol_name`` is
     nullable, so one would not bite without a functional index), hence
@@ -230,11 +210,11 @@ async def _replace_open_rows(
     repo = DeadCodeFinding.repository_id == repository_id
     acted = await session.execute(
         select(DeadCodeFinding.file_path, DeadCodeFinding.kind, DeadCodeFinding.symbol_name).where(
-            repo, DeadCodeFinding.status != "open"
+            repo, not_(untriaged(DeadCodeFinding))
         )
     )
     acted_on = {tuple(r) for r in acted if scope is None or r[0] in scope}
-    is_open = DeadCodeFinding.status == "open"
+    is_open = untriaged(DeadCodeFinding)
     if scope is None:
         await session.execute(delete(DeadCodeFinding).where(repo, is_open))
     else:
@@ -261,7 +241,8 @@ async def get_dead_code_findings(
     """Return dead code findings filtered by kind, confidence, and status.
 
     ``status=None`` reads every status, for a lookup by id that must still
-    answer once a finding was resolved, dismissed or acknowledged.
+    answer once a finding was resolved, dismissed or acknowledged, or its file
+    left the index.
 
     Kinds the finding-type registry withholds are left out unless
     ``include_withheld``; naming a provisional ``kind`` is an explicit request.
@@ -279,7 +260,7 @@ async def get_dead_code_findings(
         DeadCodeFinding.confidence >= min_confidence,
     )
     if status is not None:
-        q = q.where(DeadCodeFinding.status == status)
+        q = q.where(DeadCodeFinding.status == status, finding_in_index(DeadCodeFinding))
     if kind is not None:
         q = q.where(DeadCodeFinding.kind == kind)
     if not include_withheld:

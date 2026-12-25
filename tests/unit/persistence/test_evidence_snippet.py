@@ -27,7 +27,7 @@ _TAIL = " Trailing prose. " * 40
 
 @pytest.fixture
 async def fts(async_engine):
-    fs = FullTextSearch(async_engine)
+    fs = FullTextSearch(async_engine, repository_id="r")
     await fs.ensure_index()
     return fs
 

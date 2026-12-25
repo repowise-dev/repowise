@@ -1,2 +1,3 @@
 recursive-include packages/core/src/repowise/core/ingestion/queries *.scm
+recursive-include packages/core/src/repowise/core/ingestion/type_engine/stubs *
 recursive-include packages/core/src/repowise/core/generation/templates *.j2

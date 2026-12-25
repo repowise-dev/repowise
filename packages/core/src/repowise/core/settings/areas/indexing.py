@@ -274,9 +274,10 @@ SETTINGS: tuple[Setting, ...] = (
     _s(
         "contracts.in_repo",
         "bool",
-        False,
+        True,
         "Extract this repo's HTTP, gRPC, socket and topic contracts into "
-        ".repowise/contracts.json on init and update, and link callers to routes across its services.",
+        ".repowise/contracts.json on init and update, and link callers to routes across its "
+        "services. Unset, a workspace member is left out: its workspace links the same calls.",
         # Read by the next init or update. wiki.db does not depend on it, so
         # turning it on or off rebuilds nothing (``state_only`` in repo_config).
     ),

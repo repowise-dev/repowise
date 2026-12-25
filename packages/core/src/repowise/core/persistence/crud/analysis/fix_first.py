@@ -779,7 +779,9 @@ async def _store_judgements(
             )
         )
     ).all()
-    await _write_changed(session, o, ((r, refactoring.get(r.opportunity_id)) for r in stored))
+    await _write_changed(
+        session, repo_id, o, ((r, refactoring.get(r.opportunity_id)) for r in stored)
+    )
     eligible = {i for i, j in refactoring.items() if j.reason is None}
     planned = {r.file_path for r in stored if r.opportunity_id in eligible}
     # Hidden types are read so a lead's gain is priced with them, and are
@@ -795,7 +797,9 @@ async def _store_judgements(
         hot_cuts=await _hot_cuts(session, repo_id),
         planned_files=planned,
     )
-    await _write_changed(session, HealthFinding, ((f, judged.get(f.id)) for f in findings))
+    await _write_changed(
+        session, repo_id, HealthFinding, ((f, judged.get(f.id)) for f in findings)
+    )
 
 
 _NOT_IN_QUEUE = Judgement(NOT_IN_QUEUE)
@@ -806,7 +810,10 @@ def _queue_columns(model: Any) -> tuple[Any, ...]:
 
 
 async def _write_changed(
-    session: AsyncSession, model: Any, rows: Iterable[tuple[Any, Judgement | None]]
+    session: AsyncSession,
+    repo_id: str,
+    model: Any,
+    rows: Iterable[tuple[Any, Judgement | None]],
 ) -> None:
     changed = []
     for row, judgement in rows:
@@ -815,7 +822,9 @@ async def _write_changed(
         if any(getattr(row, name) != value for name, value in values.items()):
             changed.append({"id": row.id, **values})
     if changed:
-        await session.execute(update(model), changed)
+        await session.execute(
+            update(model), changed, execution_options={"repository_id": repo_id}
+        )
 
 
 async def _judged_findings(session: AsyncSession, repo_id: str) -> list[Any]:

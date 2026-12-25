@@ -88,9 +88,8 @@
 ; no receiver at all and resolves by bare name.
 ;
 ; The TRAILING constant is captured rather than the whole path, because that is
-; the name the class index holds — so no receiver normalizer is needed (contrast
-; ``_normalize_php_receiver``). The collapse is lossy and its cost is known and
-; stated: ``A::Foo`` and ``B::Foo`` both offer ``Foo``, so a short class name
+; the name the class index holds — so no receiver normalizer is needed. The
+; collapse is lossy and its cost is known and stated: ``A::Foo`` and ``B::Foo`` both offer ``Foo``, so a short class name
 ; reused across sibling gems in one repo can bind to the wrong namespace. Fixing
 ; that needs Ruby module nesting in the index, which this does not build.
 (call

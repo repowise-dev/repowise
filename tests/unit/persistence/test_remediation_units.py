@@ -37,7 +37,7 @@ from repowise.core.report.remediation.units import (
     semver_distance,
     size,
 )
-from tests.unit.persistence.helpers import insert_repo
+from tests.unit.persistence.helpers import add_file_nodes, insert_repo
 
 FIXTURE = Path(__file__).parents[2] / "fixtures" / "remediation" / "document_v1.json"
 
@@ -84,6 +84,7 @@ async def _seed(session) -> str:
         )
         for p, o in _ORIGINS.items()
     )
+    await add_file_nodes(session, rid, *_ORIGINS)
     # One person holds every production file of the critical component; the
     # test file's other owner must not lift its bus factor.
     session.add_all(
@@ -740,6 +741,7 @@ async def test_test_gap_rows_are_the_findings_every_surface_serves(ctx) -> None:
 
     repo = await ctx.session.get(Repository, ctx.repository_id)
     repo.settings_json = json.dumps({"exclude_patterns": ["src/skipped/**"]})
+    await add_file_nodes(ctx.session, ctx.repository_id, "src/pay_b.py", "src/pay_c.py")
     for n, (path, status) in enumerate(
         (
             ("src/skipped/a.py", "open"),

@@ -50,7 +50,7 @@ async def _store(repo_path: Path, findings: list[dict]) -> None:
         init_db,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import save_dead_code_findings
+    from repowise.core.persistence.crud import replace_dead_code_findings
 
     db_path = repo_path / ".repowise" / "wiki.db"
     engine = create_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
@@ -58,7 +58,7 @@ async def _store(repo_path: Path, findings: list[dict]) -> None:
         await init_db(engine)
         async with get_session(create_session_factory(engine)) as session:
             repo = await upsert_repository(session, name="repo", local_path=str(repo_path))
-            await save_dead_code_findings(session, repo.id, findings)
+            await replace_dead_code_findings(session, repo.id, findings)
     finally:
         await engine.dispose()
 

@@ -201,6 +201,7 @@ def test_a_synthesized_private_symbol_is_not_judged_by_the_internal_pass() -> No
 
     ctx = SimpleNamespace(
         graph=None,
+        _parsed_files={},
         _name_matches_dynamic=lambda *_: False,
         _apex=lambda: SimpleNamespace(reached_by_runtime=lambda _: False),
         _framework_meta_annotations=lambda _: set(),

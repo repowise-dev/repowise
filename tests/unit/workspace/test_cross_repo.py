@@ -361,6 +361,36 @@ class TestCrossRepoCoChanges:
         pair_files = {(r.source_file, r.target_file) for r in results}
         assert ("src/api.py", "src/client.ts") in pair_files
 
+    @staticmethod
+    def _coupled_and_swept(repos: int) -> dict[str, list[_GitCommit]]:
+        """One person couples api.py and client.ts twice; a bot edits every repo twice."""
+        now = int(time.time())
+        week = 7 * 86400
+        logs = {}
+        for r in range(repos):
+            entries = [("bot@co.com", now - i * week + r, [f"src/f{r}.py"]) for i in range(2)]
+            if r < 2:
+                file = ["src/api.py", "src/client.ts"][r]
+                entries += [("alice@co.com", now - i * week + r, [file]) for i in range(2)]
+                # The sweep edits the coupled files too.
+                entries += [("bot@co.com", now - i * week + r, [file]) for i in range(2)]
+            logs[f"r{r:02d}"] = _make_commits(f"r{r:02d}", entries)
+        return logs
+
+    def test_a_session_across_many_repos_is_a_sweep_not_coupling(self) -> None:
+        results = self._detect_with_mocked_logs(self._coupled_and_swept(11))
+
+        assert [(r.source_file, r.target_file, r.frequency) for r in results] == [
+            ("src/api.py", "src/client.ts", 2)
+        ]
+        # 2 of 2 of alice's sessions: the sweeps are not in the denominator.
+        assert results[0].strength > 0.55
+
+    def test_a_change_across_every_repo_of_a_small_workspace_still_counts(self) -> None:
+        results = self._detect_with_mocked_logs(self._coupled_and_swept(10))
+
+        assert len({(r.source_repo, r.target_repo) for r in results}) == 45
+
     def test_sustained_coupling_outranks_coincidence(self) -> None:
         """5-of-6 sessions must outrank a 2-of-2 coincidence (smoothing)."""
         now = int(time.time())

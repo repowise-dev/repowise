@@ -40,6 +40,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.changes import interface as iface
 from repowise.core.changes.structure import MEASURED, UNCERTAIN, certainty_of
 
 logger = structlog.get_logger(__name__)
@@ -375,6 +376,64 @@ async def fill_shapes(
     return len(shapes)
 
 
+async def fill_facts(
+    session: Any, repo_id: str, repo_root: Path | str, facts: WindowFacts
+) -> None:
+    """Read and keep what *facts* still lacks: the pending shapes, and the
+    interface compare of the window's two ends. No compare is made while an
+    index runs, as none is kept then (:func:`fill_shapes`)."""
+    from repowise.core.pipeline.commit_health_drain import _run_active
+
+    await fill_shapes(session, repo_id, repo_root, facts.pending)
+    if facts.interface is not None or facts.ends is None or _run_active(Path(repo_root)):
+        return
+    try:
+        found = await iface.compare_window(
+            session, repo_id, repo_root, facts.ends, facts.rows
+        )
+    except Exception as exc:
+        logger.debug("window_interface_failed", error=f"{type(exc).__name__}: {exc}")
+        iface.failed(repo_id, facts.ends)
+        return
+    if _run_active(Path(repo_root)):
+        return
+    try:
+        await iface.keep(session, repo_id, facts.ends, found, SHAPE_VERSION)
+        await session.commit()
+    except Exception as exc:  # a busy store: the next request reads it again
+        logger.debug("window_interface_keep_failed", error=str(exc))
+        await session.rollback()
+
+
+async def _interface(
+    session: Any, repo_id: str, repo_root: Path | str, rows: Sequence[Any]
+) -> tuple[iface.Ends | None, iface.Interface | None]:
+    """The window's two ends and the compare kept for them: ``None`` when it is
+    still to make, a reason when it cannot be made."""
+    from repowise.core.persistence.crud import get_repository
+
+    if not rows:
+        return None, iface.Interface([])
+    indexed = getattr(await get_repository(session, repo_id), "head_commit", None)
+    root = str(repo_root)
+    unreadable = iface.Interface(reason=iface.UNREADABLE, failed=True)
+    try:
+        ends = await asyncio.to_thread(iface.window_ends, root, rows, indexed)
+    except Exception as exc:
+        logger.debug("window_ends_failed", error=f"{type(exc).__name__}: {exc}")
+        return None, unreadable
+    if ends is None:
+        return None, iface.Interface(reason=iface.NOT_HERE)
+    if (found := await iface.kept(session, repo_id, ends, SHAPE_VERSION)) is not None:
+        return ends, found
+    try:
+        missing = await asyncio.to_thread(iface.missing_history, root, ends, rows)
+    except Exception as exc:
+        logger.debug("window_history_failed", error=f"{type(exc).__name__}: {exc}")
+        return ends, unreadable
+    return ends, iface.Interface(reason=missing) if missing else None
+
+
 @dataclass(frozen=True, slots=True)
 class WindowFacts:
     """Everything the ranking and a briefing read about one window."""
@@ -388,6 +447,10 @@ class WindowFacts:
     coverage: Coverage
     #: The rows whose structure is still to read (:func:`fill_shapes`).
     pending: list[Any] = field(default_factory=list)
+    #: The window's two commits, and what the public interface lost between
+    #: them; ``interface`` is ``None`` while that is still to read.
+    ends: iface.Ends | None = None
+    interface: iface.Interface | None = None
 
     by_id: dict[str, ChangeFacts] = field(default_factory=dict)
 
@@ -396,6 +459,11 @@ class WindowFacts:
 
     def change(self, change_id: str) -> ChangeFacts:
         return self.by_id[change_id]
+
+    @property
+    def unread(self) -> bool:
+        """Whether :func:`fill_facts` has something left to read."""
+        return bool(self.pending) or (self.ends is not None and self.interface is None)
 
 
 async def window_facts(
@@ -415,6 +483,8 @@ async def window_facts(
     # catalog as it is now, so a renamed component never ranks.
     paths = {f["path"] for fs in files.values() for f in fs}
     paths |= {p for s in shapes.values() for p in _shape_paths(s)}
+    ends, found = await _interface(session, repo_id, repo_root, rows)
+    paths |= {r["path"] for r in (found.rows if found else None) or ()}
     origins = await file_origins(session, repo_id, sorted(paths))
     component_of, known = await components_of(session, repo_id, repo_root, sorted(paths))
     summaries = await summaries_for(session, repo_id, [r.head_sha for r in rows])
@@ -448,7 +518,9 @@ async def window_facts(
         failed,
     )
     components = {c.name: {"title": c.title, "root": c.root} for c in known}
-    return WindowFacts(rows, changes, component_of, components, summaries, coverage, pending)
+    return WindowFacts(
+        rows, changes, component_of, components, summaries, coverage, pending, ends, found
+    )
 
 
 #: The reason a might-break row gains when its symbol was born inside the window.
@@ -639,6 +711,7 @@ __all__ = [
     "RankedComponent",
     "Shape",
     "WindowFacts",
+    "fill_facts",
     "fill_shapes",
     "highlight_count",
     "is_visible",

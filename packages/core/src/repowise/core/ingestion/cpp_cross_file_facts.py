@@ -4,7 +4,10 @@ The call resolver reads a few facts straight from a C/C++ file's source while
 it resolves *other* files: whether a member declaration is pure virtual
 (``= 0``), the type parameters of a class template, the ``using``/``typedef``
 aliases an includer follows, and how a member function's first line is written
-(``friend``, a ``#define``, ``Owner::name``). The parse records none of them,
+(``friend``, a ``#define``, ``Owner::name``), how often a macro is defined,
+whether it calls the function it is named after, whether another ``#if`` arm
+leaves it to a library's header, and whether a library name is defined under an
+``#if`` or inside a namespace. The parse records none of them,
 so an edit that changes only these still changes how other files resolve.
 :func:`cpp_cross_file_facts` lists them as ``(name, fact)`` pairs, *name*
 being the identifier another file spells to reach the fact, so an update can
@@ -14,9 +17,17 @@ compare them before and after an edit.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from .call_receiver_typing._shared import _FUNCTION_KINDS, _TYPE_KINDS
+from .lang_helpers.preproc_twins import (
+    defined_under_condition,
+    macro_calls_itself,
+    macro_definitions,
+    macros_an_include_replaces,
+)
+from .language_data import get_builtin_calls
 
 _C_LANGUAGES = frozenset({"c", "cpp"})
 _ALIAS_START = re.compile(r"\b(?:using\s+\w+\s*=|typedef\b)")
@@ -54,7 +65,28 @@ def cpp_cross_file_facts(parsed: Any, text: str) -> Facts | None:
                 facts.add((sym.name, f"pure {sym.id} {_is_pure(lines, sym)}"))
             facts.add((sym.name, f"head {sym.id} {member_head_flags(lines, sym)}"))
     facts.update(_alias_facts(lines, parsed.symbols))
+    facts.update(_macro_facts(text, lines, parsed))
     return frozenset(facts)
+
+
+def _macro_facts(text: str, lines: list[str], parsed: Any) -> set[tuple[str, str]]:
+    """What a caller's include tier reads of the file's ``#define``s, under the macro's name."""
+    counts = Counter(macro_definitions(text))
+    facts = {(name, f"defined {count} times") for name, count in counts.items() if count > 1}
+    facts.update((name, "left to an include") for name in macros_an_include_replaces(text))
+    library = get_builtin_calls("c") | get_builtin_calls("cpp")
+    blocks = [s for s in parsed.symbols if s.kind == "module"]
+    for sym in parsed.symbols:
+        if sym.name in library:
+            around = [b.name for b in blocks if b.start_line <= sym.start_line <= b.end_line]
+            facts.add((sym.name, f"in {around}"))
+        if sym.name not in counts or sym.kind != "function":
+            continue
+        if macro_calls_itself(lines, sym):
+            facts.add((sym.name, "calls itself"))
+        if sym.name in library and defined_under_condition(text.encode(), sym.start_line, sym.name):
+            facts.add((sym.name, "conditional"))
+    return facts
 
 
 def _alias_facts(lines: list[str], symbols: Any) -> set[tuple[str, str]]:

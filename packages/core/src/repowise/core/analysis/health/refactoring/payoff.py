@@ -19,7 +19,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ingestion.symbol_identity import base_symbol_id, file_of_symbol, id_segment_name
 
 # Wire vocabulary, mirrored in ``packages/types/src/refactoring.ts``.
 APPLIED = "applied"
@@ -68,6 +68,10 @@ def measures_by_file(
     return out
 
 
+def _name_of(symbol_id: str) -> str:
+    return id_segment_name(symbol_id.rsplit("::", 1)[-1])
+
+
 def target_symbol(
     functions: Mapping[str, FunctionMeasures], name: str
 ) -> FunctionMeasures | None:
@@ -76,7 +80,7 @@ def target_symbol(
     Symbol ids are ``path::Outer::name``; two functions sharing a last name
     (methods of two classes) are ambiguous and answer ``None``.
     """
-    hits = [m for sid, m in functions.items() if sid.rsplit("::", 1)[-1] == name]
+    hits = [m for sid, m in functions.items() if _name_of(sid) == name]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -137,9 +141,11 @@ def _helper(
     The plan's suggested name, else the new function whose size fits the
     extracted slice most closely. Any new function is not enough.
     """
-    fresh = [after[sid] for sid in sorted(set(after) - set(before))]
+    # A second member of a name gives the first one a new id, and no new function.
+    known = {base_symbol_id(sid) for sid in before}
+    fresh = [after[sid] for sid in sorted(after) if base_symbol_id(sid) not in known]
     for m in fresh:
-        if suggested_name and m.symbol_id.rsplit("::", 1)[-1] == suggested_name:
+        if suggested_name and _name_of(m.symbol_id) == suggested_name:
             return m.symbol_id
     fitting = [m for m in fresh if _fits_slice(m.nloc, slice_nloc)]
     if not fitting:

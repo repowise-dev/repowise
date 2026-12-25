@@ -69,7 +69,7 @@ def _ts_nested_object_method_owner(
     its existing id), or when the nearest owner has no plain name (a string
     key, a destructuring pattern), since an unqualified id could collide.
     """
-    if def_node.type != "method_definition":
+    if def_node.type not in ("method_definition", "pair"):
         return None
     parent = def_node.parent
     if parent is None or parent.type != "object":
@@ -89,7 +89,78 @@ def _ts_nested_object_method_owner(
         if symbol_kinds.get(ancestor.type) in _CALLABLE_KINDS:
             under_callable = True
         ancestor = ancestor.parent
-    return owner if under_callable else None
+    return owner if under_callable or def_node.type == "pair" else None
+
+
+# What a returned object, list or name can be wrapped in.
+_TS_VALUE_SHELLS = frozenset(
+    {"parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression"}
+)
+
+
+def handed_out_owner(def_node: Node, name: str) -> str | None:
+    """The module's function that returns its own function *name*, defined by *def_node*:
+    ``useApi`` for the ``get`` of ``return { get, post }``.
+
+    Callers elsewhere run it, so it is a symbol, which a function's other locals are not.
+    None for any other definition, and for what ``useMemo`` keeps: the function in it is
+    run at once, not handed out.
+    """
+    scope = _ts_scope_around(def_node)
+    if scope is None or _ts_scope_around(scope) is not None or _ts_given_to_memo(def_node):
+        return None
+    owner, body = _ts_function_name(scope), scope.child_by_field_name("body")
+    if owner is None or body is None or name.encode() not in _ts_returned_names(body):
+        return None
+    return owner
+
+
+def _ts_given_to_memo(function: Node) -> bool:
+    call = function.parent.parent if function.parent is not None else None
+    callee = call.child_by_field_name("function") if call is not None else None
+    return callee is not None and (callee.text or b"").rpartition(b".")[2] == b"useMemo"
+
+
+def _ts_function_name(function: Node) -> str | None:
+    """The name a function that is no method is declared or kept under."""
+    if function.type == "method_definition":
+        return None
+    name = function.child_by_field_name("name")
+    if name is None and function.parent is not None and function.parent.type == "variable_declarator":
+        name = function.parent.child_by_field_name("name")
+    return name.text.decode() if name is not None and name.type == "identifier" and name.text else None
+
+
+def _ts_scope_around(node: Node) -> Node | None:
+    """The function whose body *node* stands in."""
+    ancestor = node.parent
+    while ancestor is not None and ancestor.type not in _TS_FUNCTION_SCOPES:
+        ancestor = ancestor.parent
+    return ancestor
+
+
+def _ts_returned_names(body: Node) -> set[bytes]:
+    """The names a function hands back, alone or in an object or list."""
+    found: set[bytes] = set()
+    pending = [body]
+    while pending:
+        node = pending.pop()
+        if node.type == "return_statement":
+            found |= _ts_names_in_value(node.named_children[0]) if node.named_children else set()
+        elif node.type not in _TS_FUNCTION_SCOPES and not node.type.endswith("expression"):
+            pending += node.named_children
+    return found
+
+
+def _ts_names_in_value(value: Node) -> set[bytes]:
+    while value.type in _TS_VALUE_SHELLS and value.named_children:
+        value = value.named_children[0]
+    if value.type == "identifier":
+        return {value.text or b""}
+    parts = value.named_children if value.type in ("object", "array") else []
+    held = [part.child_by_field_name("value") if part.type == "pair" else part for part in parts]
+    plain = ("identifier", "shorthand_property_identifier")
+    return {part.text or b"" for part in held if part is not None and part.type in plain}
 
 
 # Scopes whose body runs when called. An assignment in one binds per call, not

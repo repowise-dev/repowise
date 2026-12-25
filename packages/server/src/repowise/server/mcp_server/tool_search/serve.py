@@ -247,7 +247,7 @@ def _hydrate_section_meta(item: dict, ptype: str | None, raw_meta: str | None) -
 
 
 async def _load_page_info(
-    session, output: list[dict], *, with_git: bool = False
+    session, repo_id: str, output: list[dict], *, with_git: bool = False
 ) -> tuple[dict, set, dict]:
     """Batch-load target paths, tombstones, and git.
 
@@ -263,7 +263,7 @@ async def _load_page_info(
             Page.freshness_status,
             Page.page_type,
             Page.metadata_json,
-        ).where(Page.id.in_(page_ids))
+        ).where(Page.repository_id == repo_id, Page.id.in_(page_ids))
     )
     rows = res.all()
     page_info = {row[0]: row[1] for row in rows}
@@ -280,7 +280,10 @@ async def _load_page_info(
         target_paths = [tp for tp in page_info.values() if tp]
         if target_paths:
             git_res = await session.execute(
-                select(GitMetadata).where(GitMetadata.file_path.in_(target_paths))
+                select(GitMetadata).where(
+                    GitMetadata.repository_id == repo_id,
+                    GitMetadata.file_path.in_(target_paths),
+                )
             )
             git_map = {g.file_path: g for g in git_res.scalars().all()}
     return page_info, tombstoned, git_map

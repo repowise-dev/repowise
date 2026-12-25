@@ -275,7 +275,7 @@ async def test_patch_coverage_reads_stored_coverage(
     client: AsyncClient, session, git_repo: Path, tmp_path: Path
 ) -> None:
     from repowise.core.analysis.health.coverage import file_coverage
-    from repowise.core.persistence.crud import save_coverage_files
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     base = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=git_repo, check=True, capture_output=True, text=True
@@ -289,7 +289,7 @@ async def test_patch_coverage_reads_stored_coverage(
     assert empty.status_code == 200 and empty.json() is None
 
     async def _ingest(commit: str) -> None:
-        await save_coverage_files(
+        await save_indexed_coverage(
             session,
             repo["id"],
             [file_coverage("src/a.py", [1, 2], [1, 2, 3])],
@@ -351,14 +351,15 @@ async def test_patch_coverage_rows_carry_index_risk(
     client: AsyncClient, session, git_repo: Path, tmp_path: Path
 ) -> None:
     from repowise.core.analysis.health.coverage import file_coverage
-    from repowise.core.persistence.crud import save_coverage_files, upsert_git_metadata
+    from repowise.core.persistence.crud import upsert_git_metadata
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     base = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=git_repo, check=True, capture_output=True, text=True
     ).stdout.strip()
     head = _commit(git_repo, {"src/a.py": "x = 1\ny = 2\nz = 3\n"}, "feat: add a")
     repo = await _register(client, tmp_path)
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo["id"],
         [file_coverage("src/a.py", [1, 2], [1, 2, 3])],
@@ -386,7 +387,7 @@ async def test_patch_coverage_compares_the_ingest_at_the_merge_base(
     client: AsyncClient, session, git_repo: Path, tmp_path: Path
 ) -> None:
     from repowise.core.analysis.health.coverage import parse_lcov, resolve_reports
-    from repowise.core.persistence.crud import save_coverage_files
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     base = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=git_repo, check=True, capture_output=True, text=True
@@ -398,7 +399,7 @@ async def test_patch_coverage_compares_the_ingest_at_the_merge_base(
     async def _ingest(commit: str, hits: str) -> None:
         lcov = f"SF:src/a.py\nDA:1,1\nDA:2,{hits}\nDA:3,0\nend_of_record\n"
         resolved = resolve_reports([parse_lcov(lcov)], {"src/a.py"})
-        await save_coverage_files(
+        await save_indexed_coverage(
             session,
             repo["id"],
             resolved.files,

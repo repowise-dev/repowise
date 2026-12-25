@@ -1,8 +1,10 @@
 """Laravel (PHP) HTTP provider dialect — ``Route::get('/path', ...)``.
 
-The route call is recognised by ``ingestion.framework_routes``, shared with the
-graph-edge builder that reads the same call for its controller class. Where a
-route file is served (``routes/api.php`` under ``/api``, or whatever
+The handler is the controller method the call names, as written
+(``UserController::show``). The route call is recognised by
+``ingestion.framework_routes``, shared with the graph-edge builder that reads
+the same call for its controller class. Where a route file is served
+(``routes/api.php`` under ``/api``, or whatever
 ``bootstrap/app.php`` or a route provider declares) is collected repo-wide
 through the orchestrator's mount pass, under keys no router variable can take.
 """
@@ -63,6 +65,9 @@ class LaravelDialect:
                 path_raw=route.path,
                 framework="laravel",
                 line=line_at(ctx.content, route.offset),
+                handler=f"{route.handler}::{route.action}"
+                if route.handler and route.action
+                else None,
             )
             if c is not None:
                 out.append(c)

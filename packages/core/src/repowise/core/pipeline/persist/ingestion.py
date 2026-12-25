@@ -71,6 +71,30 @@ async def persist_external_call_sites(session: Any, repo_id: str, graph_builder:
         raise
 
 
+async def persist_open_calls(session: Any, repo_id: str, graph_builder: Any) -> None:
+    """Store the calls *graph_builder*'s graph could not decide (``open_calls``).
+
+    Skipped when no build ran in this process: a graph read back from SQL carries no
+    records, which is not the same as calls nobody read. A failed write drops the stored
+    records, so they never answer for a newer graph: the calls read as not read until the
+    next update that has work to do.
+    """
+    if getattr(graph_builder, "external_call_sites", None) is None:
+        return
+    from repowise.core.persistence.crud import clear_open_calls, replace_open_calls
+
+    try:
+        async with session.begin_nested():
+            await replace_open_calls(session, repo_id, graph_builder.graph())
+    except Exception:
+        try:
+            async with session.begin_nested():
+                await clear_open_calls(session, repo_id)
+        except Exception as exc:  # keep the write's error, the root cause
+            logger.warning("open_calls_not_cleared", error=repr(exc))
+        raise
+
+
 async def persist_ingestion(
     result: Any, session: Any, repo_id: str, *, timings: Any | None = None
 ) -> int:
@@ -127,15 +151,19 @@ async def persist_ingestion(
     await prune_absent_graph_rows(session, repo_id, set(graph.nodes), edges)
     # The store now holds exactly this build's graph, whatever it held before, so
     # it is parser-current and can be stamped.
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
-    await stamp_edges_parser_fingerprint(session, repo_id, parser_fingerprint())
+    await stamp_edges_parser_fingerprint(session, repo_id, graph_fingerprint())
 
     await persist_build_units(session, repo_id, result.graph_builder)
     try:
         await _persist.persist_external_call_sites(session, repo_id, result.graph_builder)
     except Exception as exc:  # a derived table never fails an index
         logger.warning("external_call_sites_not_written", error=repr(exc))
+    try:
+        await _persist.persist_open_calls(session, repo_id, result.graph_builder)
+    except Exception as exc:
+        logger.warning("open_calls_not_written", error=repr(exc))
 
     # ---- External systems (C4 L1) -------------------------------------------
     # Persist before symbols so the FK linkage step below sees the IDs.

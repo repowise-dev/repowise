@@ -15,12 +15,12 @@ The shape follows what the readers were already doing:
 
     repo overview
       onboarding pages          (canonical reading order)
+        flow pages              (the walkthroughs, under How It Works)
       module pages              (reading order; stamped with their layer)
         module pages            (under the module heading their directory)
         file pages              (under the nearest module, by member or path)
         api contracts, infra pages (under the module for their directory)
           symbol spotlights     (under the file they document)
-      flow pages                (the walkthroughs, after the sections)
       cycle pages               (stamped with the layer they belong to)
       project activity          (closes the outline)
       anything unplaced
@@ -50,7 +50,12 @@ from ..ids import is_external
 from .layers import import_balance, is_support_layer, reading_bucket
 from .models import GeneratedPage
 from .nav_titles import contextual_label, nav_label
-from .onboarding.slots import NAV_SECTION_ACTIVITY, SLOT_ACTIVE_LANDSCAPE
+from .onboarding.slots import (
+    NAV_SECTION_ACTIVITY,
+    SLOT_ACTIVE_LANDSCAPE,
+    SLOT_HOW_IT_WORKS,
+    WALKTHROUGHS_KEY,
+)
 
 
 @dataclass
@@ -80,8 +85,8 @@ _TYPE_RANK: dict[str, int] = {
     "onboarding": 0,
     "architecture_diagram": 1,
     "module_page": 2,
-    # Walkthroughs follow the sections they cross: a reader meets "what happens
-    # when you run init" after the parts it walks through have names.
+    # Under How It Works, which introduces them. A wiki without that page lists
+    # them after the sections they cross.
     "flow_page": 3,
     "scc_page": 4,
     "api_contract": 5,
@@ -107,8 +112,7 @@ _UNRANKED = len(_TYPE_RANK)
 _UNRANKED_READER = (2,)
 
 # Page types that sit directly under the overview whatever their files say: the
-# reading path, and the walkthroughs a reader-facing tree groups after the
-# sections.
+# reading path, and the walkthroughs when no How It Works page holds them.
 _START_HERE_TYPES: tuple[str, ...] = ("onboarding", "flow_page", "architecture_diagram")
 
 
@@ -691,6 +695,13 @@ def assign_page_tree(
     for page_type in _START_HERE_TYPES:
         for page in by_type.get(page_type, []):
             page.parent_page_id = root_id
+    how_it_works = _how_it_works(by_type.get("onboarding", []))
+    if how_it_works is not None:
+        order = how_it_works.metadata.get(WALKTHROUGHS_KEY) or []
+        reader_rank |= {page_id: (index,) for index, page_id in enumerate(order)}
+        for page in by_type.get("flow_page", []):
+            page.parent_page_id = how_it_works.page_id
+            reader_rank.setdefault(page.page_id, (len(order),))
 
     if root is not None:
         root.parent_page_id = None
@@ -706,6 +717,13 @@ def assign_page_tree(
             page.parent_page_id = root_id if page.page_id != root_id else None
 
     _number(pages, root_id, reader_rank)
+
+
+def _how_it_works(
+    onboarding: list[GeneratedPage] | list[TreeNode],
+) -> GeneratedPage | TreeNode | None:
+    """The page the walkthroughs sit under."""
+    return next((p for p in onboarding if onboarding_slot(p) == SLOT_HOW_IT_WORKS), None)
 
 
 def _grouped_at_top(page: TreeNode | GeneratedPage, reader_rank: dict[str, tuple[int, ...]]) -> bool:
@@ -771,10 +789,11 @@ def _number(
 
     Every placed page gets a ``display_order``. Only the outline is numbered,
     and only two levels deep: the reading path and the sections ("1", "4"),
-    the parts of a section ("4.2"), and the walkthroughs as one more section
-    after the last ("12.1", "12.2"), which is how a reader-facing tree groups
-    them. Reference pages (files, symbols, contracts, infra, cycles), project
-    activity and anything deeper carry no number.
+    the parts of a section ("4.2") and the walkthroughs under How It Works
+    ("2.1"). Without that page they are one more section after the last
+    ("12.1", "12.2"), which is how a reader-facing tree groups them. Reference
+    pages (files, symbols, contracts, infra, cycles), project activity and
+    anything deeper carry no number.
     """
     children: dict[str | None, list[GeneratedPage]] = {}
     for page in pages:

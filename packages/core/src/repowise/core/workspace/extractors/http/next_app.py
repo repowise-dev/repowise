@@ -16,9 +16,11 @@ from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.framework_routes import (
     HTTP_METHODS,
+    next_listed_handlers,
     next_route_path,
     next_route_verbs,
 )
+from repowise.core.ingestion.framework_routes_js import js_imports
 from repowise.core.ingestion.framework_routes_next_pages import (
     next_pages_api_path,
     next_pages_api_verbs,
@@ -51,20 +53,41 @@ class NextAppDialect:
             path = next_pages_api_path(ctx.rel_path)
             framework = "next-pages"
             verbs = (next_pages_api_verbs(ctx.content) or []) if path is not None else []
+        # A verb exported under another name (``export { handler as GET }``) says
+        # which; one exported as itself is found by its line.
+        listed = _listed_handlers(ctx) if framework == "next-app" else {}
         out: list[Contract] = []
         for verb, offset in verbs:
             if verb not in _ANY_VERB:
                 continue
-            # Bound by line, not by `handler=verb`: every route handler in the
-            # repo exports the same few names, so a repo-wide lookup by name
-            # would bind to whichever one it reached first.
+            line = line_at(ctx.content, offset)
             c = build_provider_contract(
                 ctx,
                 method=verb,
                 path_raw=path,
                 framework=framework,
-                line=line_at(ctx.content, offset),
+                line=line,
+                handler=listed.get((verb, line)),
             )
             if c is not None:
                 out.append(c)
         return out
+
+
+def _listed_handlers(ctx: ScanContext) -> dict[tuple[str, int], str]:
+    """``(verb, line) -> local name`` of each verb an export list or alias exports.
+
+    Without a verb a line exports twice, or a local another module declares:
+    a function of the same name here is not it.
+    """
+    found: dict[tuple[str, int], set[str]] = {}
+    for verb, local, offset in next_listed_handlers(ctx.content):
+        found.setdefault((verb, line_at(ctx.content, offset)), set()).add(local)
+    if not found:
+        return {}
+    imported = js_imports(ctx.content)
+    return {
+        key: local
+        for key, (local, *others) in found.items()
+        if not others and local not in imported
+    }

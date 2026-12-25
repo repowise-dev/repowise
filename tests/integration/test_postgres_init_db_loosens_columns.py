@@ -28,7 +28,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from repowise.core.persistence.database import init_db
-from repowise.core.persistence.models import Base
+from tests.integration.postgres_reset import reset_database
 
 PG_URL = os.environ.get("REPOWISE_TEST_PG_URL")
 
@@ -72,19 +72,7 @@ def _init_db() -> None:
 
 @pytest.fixture
 def empty_pg() -> None:
-    # Everything is dropped, so refuse a database not named like a scratch one.
-    database = (PG_URL or "").rsplit("/", 1)[-1].split("?")[0]
-    if "test" not in database and "scratch" not in database:
-        pytest.skip(f"refusing to drop tables in {database!r}: name it *test* or *scratch*")
-
-    async def drop() -> None:
-        engine = create_async_engine(PG_URL or "")
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-            await conn.execute(text("DROP TABLE IF EXISTS alembic_version"))
-        await engine.dispose()
-
-    asyncio.run(drop())
+    reset_database(PG_URL or "")
 
 
 def test_database_at_0093_accepts_unscored_health_rows(

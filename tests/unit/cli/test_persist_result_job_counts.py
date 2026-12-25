@@ -47,6 +47,7 @@ def _result(pages: list[GeneratedPage]) -> SimpleNamespace:
     return SimpleNamespace(
         repo_name="r",
         index_persisted_incrementally=True,
+        graph_builder=None,
         parsed_files=[],
         file_infos=[],
         generated_pages=pages,

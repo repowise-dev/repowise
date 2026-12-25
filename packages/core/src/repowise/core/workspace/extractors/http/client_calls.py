@@ -22,7 +22,15 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import line_at
-from ..strings import Arg, StringSyntax, literal_span, resolve_string, select_argument
+from ..js_scopes import constants_at
+from ..strings import (
+    Arg,
+    StringSyntax,
+    literal_span,
+    resolve_string,
+    select_argument,
+    url_on_base,
+)
 from .dialect import build_consumer_contract, method_from_callee
 
 if TYPE_CHECKING:
@@ -91,7 +99,7 @@ def method_from_argument(text: str) -> str | None:
 _METHOD_KEY = Arg(keys=("method",))
 # TypeScript casts and checks after a value or an options object (`'DELETE' as
 # const`, `{ ... } as unknown as RequestInit`, `{ ... } satisfies RequestInit`).
-_TS_CAST_RE = re.compile(r"(?:\s+(?:as|satisfies)\s+[\w.<>\[\]]+)+\s*$")
+TS_CAST_RE = re.compile(r"(?:(?<!\s)\s+(?:as|satisfies)\s+[\w.<>\[\]]+)+\s*$")
 
 
 def method_from_options(args: list[str]) -> str | None:
@@ -103,8 +111,8 @@ def method_from_options(args: list[str]) -> str | None:
     an HTTP verb counts: a body passed as the second argument may carry its
     own ``method`` field (``{ method: 'card' }``).
     """
-    methods = select_argument([_TS_CAST_RE.sub("", a) for a in args], _METHOD_KEY)
-    return method_from_argument(_TS_CAST_RE.sub("", methods[0]).strip()) if methods else None
+    methods = select_argument([TS_CAST_RE.sub("", a) for a in args], _METHOD_KEY)
+    return method_from_argument(TS_CAST_RE.sub("", methods[0]).strip()) if methods else None
 
 
 # ---------------------------------------------------------------------------
@@ -158,9 +166,12 @@ def consumer_contracts(
     for m in matches:
         if ctx.in_comment(m.offset):
             continue
-        url = resolve_string(m.url, syntax, constants)
+        here = constants_at(constants or {}, ctx.content, m.offset, syntax)
+        url = resolve_string(m.url, syntax, here)
         if url is None or (path_only and "/" not in url):
             continue  # judged on what the call itself names, before a base joins it
+        if here:
+            url = url_on_base(url, syntax, here, ctx.content)
         if m.compose is not None:
             url = m.compose(url)
         if rooted_only and not is_rooted_url(url):
@@ -214,6 +225,7 @@ def matches_in(
 
 
 __all__ = [
+    "TS_CAST_RE",
     "VERBS",
     "ClientCallMatch",
     "consumer_contracts",

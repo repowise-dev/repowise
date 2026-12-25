@@ -9,10 +9,16 @@ Ceilings, each a missing type unless it says wrong:
 - A builder class written by hand inside a class with Lombok's ``@Builder``: the file then
   declares two types of the name.
 - A type that only a one-segment wildcard import (``import m.*;``) brings in.
+- A name that only a wildcard import brings in, other than a top-level type's supertype, in a file
+  where a type, or a repo parent of one, extends a type outside the repository: a member type of
+  that outside type may be the name.
+- A top-level type's supertype named like a member type that a type of its file declares.
 - A name that wildcard imports of two packages bring in, where one declares it package-private
   and the file cannot use it.
 - Wrong: a name that ``import q.Outer.Mid.*;``, or a wildcard import of a class two files
   declare, brings in is read as one of the one wildcard import of a package outside the repository.
+- Wrong: a name that a one-segment wildcard import (``import m.*;``) may bring in, beside one other
+  wildcard import, is read as the other's.
 - Wrong: a ``protected`` member type counts as accessible from a file of another package.
 - Wrong: ``Holder.Item`` in a file that imports ``p.Holder`` by a single, wildcard or static
   wildcard import of its class while its own package holds a ``Holder``.
@@ -98,7 +104,7 @@ class JavaTypeVisibility:
         """
         if bare in self._externally_bound_names(file_path):
             return None
-        declared = self._kotlin_platform_declaration(file_path, self._declared_types_named(bare))
+        declared = self._declared_types_named(bare)
         if len(declared) != 1 or bare in self._java_type_parameters(file_path, caller_id):
             return None
         type_file, (type_id, *_), _ = declared[0]
@@ -110,25 +116,6 @@ class JavaTypeVisibility:
         if hit is not None and self._is_expect(hit):
             hit = self._kotlin_platform_member(file_path, hit)
         return None if hit is None else (hit, "global")
-
-    def _kotlin_platform_declaration(
-        self, file_path: str, declared: list[tuple[str, tuple[str, ...], int]]
-    ) -> list[tuple[str, tuple[str, ...], int]]:
-        """*declared*, narrowed to the one a Kotlin Multiplatform caller compiles against.
-
-        An ``expect`` type and its ``actual`` twins are one type to the compiler,
-        so the caller's source set picks among them (see ``_most_visible``).
-        Any other set of same-named types is left as it is.
-        """
-        if len(declared) < 2 or self._language_of(file_path) != "kotlin":
-            return declared
-        expect = [ident[0] for _, ident, _ in declared if self._is_expect(ident[0])]
-        if len(expect) != 1 or not all(
-            self._platform_twin(expect[0], ident[0]) for _, ident, _ in declared
-        ):
-            return declared
-        chosen = self._most_visible(file_path, ((path, ident[0]) for path, ident, _ in declared))
-        return [entry for entry in declared if entry[1][0] == chosen]
 
     def _kotlin_platform_member(self, file_path: str, expect_id: str) -> str | None:
         """The twin of the ``expect`` member *expect_id* that *file_path*'s source set sees.
@@ -516,8 +503,9 @@ class JavaTypeVisibility:
         if found.binding != "explicit" and self._repo_type_visible(file_path, head):
             return None
         # A member type a non-repo superclass declares (``Thread.State``) is
-        # in scope by name, ahead of any on-demand import.
-        if found.binding == "wildcard" and self._java_extends_outside_repo(file_path):
+        # in scope by name, ahead of any on-demand import, in a type's body only.
+        in_body = scope_id in self._symbols_by_id
+        if found.binding == "wildcard" and in_body and self._java_extends_outside_repo(file_path):
             return None
         return found
 
@@ -564,8 +552,7 @@ class JavaTypeVisibility:
         The lookup runs only when the repo declares a type of the name.
         """
         return (
-            scope_id in self._symbols_by_id
-            and bool(self._declared_types_named(name))
+            bool(self._declared_types_named(name))
             and self._java_class_named(file_path, scope_id, name) is not None
         )
 

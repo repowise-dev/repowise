@@ -71,7 +71,7 @@ def _callees(
 
 
 HELPER = "package b\n\nfun registerRoutes(x: Int) = x\n"
-CALLER = "package a\n\nfun main() {\n    registerRoutes(1)\n}\n"
+CALLER = "package a\n\nimport b.registerRoutes\n\nfun main() {\n    registerRoutes(1)\n}\n"
 
 
 class TestBuildRoots:

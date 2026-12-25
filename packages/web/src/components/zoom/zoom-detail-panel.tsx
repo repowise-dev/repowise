@@ -32,6 +32,7 @@ import { healthBandTextColor } from "@repowise-dev/ui/health";
 import { useTranslations } from "next-intl";
 import { ZoomDetailC4 } from "./zoom-detail-c4";
 import { ZoomDetailActions } from "./zoom-detail-actions";
+import { ZoomEntryFiles } from "./zoom-entry-files";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
 
 interface ZoomDetailPanelProps {
@@ -195,9 +196,7 @@ export function ZoomDetailPanel({
               tone="text-[var(--color-success)]"
             />
           )}
-          {m.on_flow_count > 0 && (
-            <Row label={t("detail.onFlow")} value={m.on_flow_count} />
-          )}
+          {!isFile && <ZoomEntryFiles node={node} repoId={repoId} />}
           {m.dead_count > 0 && <Row label={t("detail.dead")} value={m.dead_count} />}
         </div>
 

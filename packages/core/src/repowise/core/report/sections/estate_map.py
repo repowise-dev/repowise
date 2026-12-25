@@ -96,7 +96,8 @@ def _architecture(ctx: WorkspaceReportContext, graph: Any) -> dict[str, Any]:
     return check(
         "architecture",
         reason=f"{metrics.architecture_type}, scored {metrics.score:g} of 10"
-        + evidence_note(ctx.evidence()),
+        + evidence_note(ctx.evidence())
+        + f"; {ctx.evidence().coverage}",
         score=metrics.score,
         details=details,
         method=_ARCHITECTURE,

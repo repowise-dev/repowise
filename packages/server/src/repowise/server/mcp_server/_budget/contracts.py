@@ -153,6 +153,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "in_repo_breaks",
             "measured.functions[]",
             "measured",
+            # Each row keeps its totals.
+            "health_delta.changed_symbols[].callers",
             "patch_coverage.files[]",
             "patch_coverage",
             "impacted_tests",
@@ -482,7 +484,15 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
         "blocks",
         ("role_breakdown",),
         expansion_argument=None,
-        protected=("summary", "architecture_type", "score", "core_members", "evidence", "error"),
+        protected=(
+            "summary",
+            "architecture_type",
+            "score",
+            "score_coverage",
+            "core_members",
+            "evidence",
+            "error",
+        ),
     ),
     "get_conformance": ResponseBudgetContract(
         "blocks",

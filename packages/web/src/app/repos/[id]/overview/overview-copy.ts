@@ -1,4 +1,4 @@
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import type { OverviewBodyCopy } from "@repowise-dev/ui/overview";
 import { attentionSourceLabel } from "@repowise-dev/ui/dashboard/attention-href";
 import {
@@ -30,6 +30,7 @@ export async function overviewRelativeTime(): Promise<(iso: string) => string> {
 export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
   const t = await getTranslations("overview");
   const tBand = await getTranslations("welcome.repo.band");
+  const locale = await getLocale();
   // The named cleanup reads as the Commits page words it.
   const tPeriod = await getTranslations("views.commits.periodLede");
   return {
@@ -90,6 +91,17 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       docsModules: (modules) => t("reads.docsModules", { modules }),
       docsProseBar: t("reads.docsProseBar"),
       docsIndexBar: t("reads.docsIndexBar"),
+      cardHowItWorks: t("cards.howItWorks"),
+      howItWorksStarts: (starts) =>
+        starts == null
+          ? t("cards.howItWorksEmpty")
+          : t("cards.startsFrom", {
+              starts: new Intl.ListFormat(locale).format(
+                starts.programs.length
+                  ? starts.programs
+                  : starts.kinds.map((k) => t("cards.startCount", k)),
+              ),
+            }),
       cardHealth: t("cards.health"),
       cardOwnership: t("cards.ownership"),
       cardArchitecture: t("cards.architecture"),
@@ -100,8 +112,7 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       healthHotspots: (hotspots, files) => t("cards.healthHotspots", { hotspots, files }),
       ownershipEmpty: t("cards.ownershipEmpty"),
       ownershipSole: (files, total) => t("cards.ownershipSole", { files, total }),
-      architectureModules: (modules, entryPoints) =>
-        t("cards.architectureModules", { modules, entryPoints }),
+      architectureModules: (modules) => t("cards.architectureModules", { modules }),
       decisionsEmpty: t("cards.decisionsEmpty"),
       decisionsInForce: (toReview) => t("cards.decisionsInForce", { toReview }),
       refactoringEmpty: t("cards.refactoringEmpty"),
@@ -125,7 +136,7 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       },
       exploreDocs: (pages, modules) => t("explore.docs", { pages, modules }),
       exploreFiles: (files) => t("explore.files", { files }),
-      exploreArchitecture: (entryPoints) => t("explore.architecture", { entryPoints }),
+      exploreArchitecture: t("explore.architecture"),
       exploreCodeHealth: (findings) => t("explore.codeHealth", { findings }),
       exploreChat: t("explore.chat"),
       exploreKnowledgeGraph: t("explore.knowledgeGraph"),

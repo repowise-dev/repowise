@@ -9,7 +9,7 @@ from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import ScanContext, line_at
 from ..langs import JAVA
-from .dialect import build_table_consumer
+from .dialect import build_table_consumer, dedup_consumers
 from .sql_strings import SqlStringsDialect
 
 if TYPE_CHECKING:
@@ -86,35 +86,18 @@ class MyBatisDialect:
         return out
 
     def _extract_java(self, ctx: ScanContext) -> list[Contract]:
-        out: list[Contract] = []
+        found: list[tuple[str, str, int]] = []
         sql_strings = SqlStringsDialect()
-        seen: set[str] = set()
 
         for m in _ARRAY_ANN_RE.finditer(ctx.content):
             if ctx.in_comment(m.start()):
                 continue
-            items = m.group("items")
-            parts = _STRING_LITERAL_RE.findall(items)
-            if not parts:
-                continue
-            query = " ".join(parts)
-            query = _PARAM_RE.sub("?", query)
+            query = _PARAM_RE.sub("?", " ".join(_STRING_LITERAL_RE.findall(m.group("items"))))
             line = line_at(ctx.content, m.start())
-            ann_verb = m.group("ann").lower()
-
-            for table_raw, verb in sql_strings._tables_in(query):
-                key = table_raw.lower()
-                if key in seen:
-                    continue
-                seen.add(key)
-                contract = build_table_consumer(
-                    ctx,
-                    table_raw=table_raw,
-                    verb=verb or ann_verb,
-                    client=self.name,
-                    line=line,
-                    origin=ContractOrigin.SQL_STRING,
-                )
-                if contract is not None:
-                    out.append(contract)
-        return out
+            found += [
+                (table_raw, verb or m.group("ann").lower(), line)
+                for table_raw, verb in sql_strings._tables_in(query)
+            ]
+        return dedup_consumers(
+            ctx, self.name, found, origin=ContractOrigin.SQL_STRING, per_verb=False
+        )

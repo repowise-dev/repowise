@@ -298,7 +298,7 @@ async def test_no_cursor_is_handed_out_while_an_index_runs(store, monkeypatch):
     r, factory, repo_id = store
     r.commit("src/a.py", "feat: a (#1)", at=T0)
     await _index(factory, repo_id, r, rebuild=True)
-    monkeypatch.setattr(br, "_index_running", lambda _root: True)
+    monkeypatch.setattr(br, "index_running", lambda _root: True)
     out = await br.briefing(factory, repo_id, r.root, br.Request(), wait=0)
     assert out["window"]["cursor"] is None
 
@@ -529,6 +529,8 @@ def test_a_cursor_is_checked():
         br.Request(window="since", since=datetime.now(UTC), after="garbage")
     with pytest.raises(ValueError):
         br.Request(window="7d", after=br.format_cursor(datetime.now(UTC), "ab" * 20))
+    with pytest.raises(ValueError):  # before the first year in UTC
+        br.parse_cursor(f"0001-01-01T00:00:00+05:00~{'ab' * 20}")
     at = datetime(2026, 3, 10, 12, 0, 0, 123456, tzinfo=UTC)
     assert br.parse_cursor(br.format_cursor(at, "ab" * 20)) == (at, "ab" * 20)
 
@@ -556,3 +558,315 @@ async def test_opening_another_window_leaves_a_windows_ranking_as_it_was(store, 
     assert again["coverage"] == first["coverage"]
     assert again["ranked"] == first["ranked"]
     assert again["shape"] == first["shape"]
+
+
+# -- what the window did to the public interface ----------------------------------------
+
+
+def _write(r: _Repo, files: dict[str, str], message: str, *, at: int) -> str:
+    for path, text in files.items():
+        file = r.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, "utf-8")
+    r.git("add", "-A", at=at)
+    r.git("commit", "-q", "-m", message, at=at)
+    return r.git("rev-parse", "HEAD")
+
+
+@pytest.mark.asyncio
+async def test_what_might_break_is_the_difference_between_the_windows_two_ends(store):
+    r, factory, repo_id = store
+    day = 86_400
+    base = "def keep():\n    pass\n\n\ndef old():\n    pass\n\n\ndef back():\n    pass\n"
+    _write(r, {"src/api.py": base, "src/other.py": "x = 1\n"}, "feat: api (#1)", at=T0 - 20 * day)
+    born = base + "\n\ndef brief():\n    pass\n"
+    _write(r, {"src/api.py": born.replace("def back", "def gone")}, "feat: brief (#2)", at=T0 - 3 * day)
+    gone = base.replace("def old():\n    pass\n\n\n", "")
+    _write(r, {"src/api.py": gone}, "refactor: drop (#3)", at=T0 - 2 * day)
+    # Newer changes to the file, and elsewhere, that broke nothing.
+    _write(r, {"src/api.py": gone + "\n\nLATER = 1\n"}, "feat: later (#4)", at=T0 - day)
+    _write(r, {"src/other.py": "x = 2\n"}, "fix: other (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+
+    out = await _brief(factory, repo_id, r)
+    # ``brief`` was born and removed inside the window, ``back`` was removed
+    # and restored: neither breaks a reader who was on its first commit.
+    assert [(b["symbol"], b["change_id"], b["certainty"]) for b in out["might_break"]] == [
+        ("old", "pr-3", "measured")
+    ]
+    assert out["coverage"]["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_break_inside_a_merged_branch_is_named_by_the_change_that_carried_it(store):
+    r, factory, repo_id = store
+    two = "def one():\n    pass\n\n\ndef two():\n    pass\n"
+    _write(r, {"src/api.py": two}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    r.git("checkout", "-q", "main", at=T0)
+    r.commit("src/main.py", "feat: main (#7)", at=T0 + 60)
+    r.merge("release", "Merge branch 'release'", at=T0 + 7_200)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", "pr-5")]
+
+
+@pytest.mark.asyncio
+async def test_a_window_from_the_first_commit_breaks_nobody(store, tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.core.changes import interface
+
+    r, _factory, _repo_id = store
+    head = r.commit("src/a.py", "feat: a (#1)", at=T0)
+    first = r.git("rev-parse", "HEAD^")
+
+    def rows(root: Path) -> list:
+        shas = r.git("rev-list", "HEAD").split() if root == r.root else [head]
+        return [SimpleNamespace(change_id=s, head_sha=s, merged_at=None) for s in shas]
+
+    ends = interface.window_ends(str(r.root), rows(r.root))
+    assert (ends.base, ends.head) == ("", head)
+    assert (await interface.compare_window(None, "r", r.root, ends, [])).rows == []
+    newest = interface.window_ends(str(r.root), rows(r.root)[:1])
+    assert (newest.base, newest.head) == (first, head)
+    # A shallow clone's first commit is only where its history was cut.
+    cut = tmp_path / "cut"
+    r.git("clone", "-q", "--depth", "1", r.root.as_uri(), str(cut))
+    ends = interface.window_ends(str(cut), rows(cut))
+    assert "history starts inside" in interface.missing_history(str(cut), ends, [])
+    gone = SimpleNamespace(change_id="x", head_sha="0" * 40, merged_at=None)
+    assert interface.missing_history(str(cut), ends, [gone]) == interface.NOT_HERE
+
+
+_TWO = "def one():\n    pass\n\n\ndef two():\n    pass\n"
+
+
+@pytest.mark.asyncio
+async def test_a_checkout_that_left_the_indexed_commit_does_not_move_the_window(store):
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import Repository
+
+    r, factory, repo_id = store
+    start = _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    head = _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    async with get_session(factory) as session:
+        (await session.get(Repository, repo_id)).head_commit = head
+    # A branch from before the window, with work of its own.
+    r.git("checkout", "-q", "-b", "feature", start)
+    _write(r, {"src/api.py": "def two():\n    pass\n"}, "wip", at=T0 + 60)
+
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", "pr-5")]
+    assert out["coverage"]["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_window_with_a_change_off_the_main_line_is_not_compared(store):
+    from repowise.core.changes.brief_text import brief_lines
+
+    r, factory, repo_id = store
+    start = _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    r.git("checkout", "-q", "-b", "feature", start)  # and no indexed commit is stored
+
+    out = await _brief(factory, repo_id, r)
+    cov = out["coverage"]
+    assert (out["might_break"], cov["api_checked"], cov["complete"]) == ([], 0, False)
+    assert cov["structure_pending"] == 0
+    text = "\n".join(brief_lines(out))
+    assert br.NOTHING_BREAKS not in text
+    assert "were not checked: not every commit of this window is in this clone." in text
+
+
+@pytest.mark.asyncio
+async def test_of_two_changes_one_merge_carried_the_one_that_broke_it_is_named(store):
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    one = "def one():\n    pass\n"
+    _write(r, {"src/api.py": one}, "fix: drop two (#5)", at=T0)
+    _write(r, {"src/api.py": one + "\n\nLATER = 1\n"}, "feat: later (#6)", at=T0 + 60)
+    r.git("checkout", "-q", "main", at=T0)
+    r.commit("src/main.py", "feat: main (#7)", at=T0 + 120)
+    r.merge("release", "Merge branch 'release'", at=T0 + 7_200)
+    # A newer change that drops a line only naming the symbol.
+    _write(r, {"src/api.py": one + "\n\n# was: two\n"}, "docs: note (#8)", at=T0 + 8_000)
+    _write(r, {"src/api.py": one}, "docs: drop the note (#9)", at=T0 + 9_000)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", "pr-5")]
+
+
+@pytest.mark.asyncio
+async def test_a_file_rewritten_under_a_new_name_names_the_change_that_renamed_it(store):
+    r, factory, repo_id = store
+    body = _TWO + "\n\ndef three():\n    return [1, 2, 3]\n"
+    _write(r, {"src/api.py": body}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": body + "\n\nLATER = 1\n"}, "feat: later (#2)", at=T0 - 60)
+    (r.root / "src/api.py").unlink()
+    _write(r, {"src/new.py": body}, "refactor: rename (#3)", at=T0)
+    # Rewritten since, so the two ends do not read as one renamed file.
+    _write(r, {"src/new.py": "".join(f"def n{i}():\n    pass\n" for i in range(30))}, "feat: new (#4)", at=T0 + 60)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert {(b["symbol"], b["change_id"]) for b in out["might_break"]} == {
+        ("one", "pr-3"), ("two", "pr-3"), ("three", "pr-3")
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_compare_that_failed_is_made_again_after_its_wait(store, monkeypatch):
+    from repowise.core.changes import interface
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+
+    async def broken(*_args):
+        raise OSError("git is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(interface, "compare_window", broken)
+        out = await _brief(factory, repo_id, r)
+    assert "could not be read" in out["coverage"]["api_reason"]
+    interface._RUNS.failures.clear()
+    out = await _brief(factory, repo_id, r)
+    assert [b["symbol"] for b in out["might_break"]] == ["two"]
+
+
+@pytest.mark.asyncio
+async def test_a_window_whose_commits_arrive_later_is_compared_then(store, monkeypatch):
+    from repowise.core.changes import interface
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(interface, "missing_history", lambda *_args: interface.NOT_HERE)
+        out = await _brief(factory, repo_id, r)
+    assert out["coverage"]["api_reason"] == interface.NOT_HERE
+    out = await _brief(factory, repo_id, r)
+    assert [b["symbol"] for b in out["might_break"]] == ["two"]
+
+
+@pytest.mark.asyncio
+async def test_a_git_that_fails_is_not_read_as_a_missing_commit(store, monkeypatch):
+    from repowise.core.changes import interface
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+
+    def broken(*_args):
+        raise ValueError("git is locked")
+
+    monkeypatch.setattr(interface, "_main_line", broken)
+    out = await _brief(factory, repo_id, r)
+    assert out["coverage"]["api_reason"] == interface.UNREADABLE
+
+
+@pytest.mark.asyncio
+async def test_a_break_no_change_of_the_window_made_is_counted(store, monkeypatch):
+    from repowise.core.changes import interface
+    from repowise.core.changes.brief_text import brief_lines
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    monkeypatch.setattr(interface, "change_behind", lambda _root, _ends, api, *_rest: [None] * len(api))
+    out = await _brief(factory, repo_id, r)
+    cov = out["coverage"]
+    assert (out["might_break"], cov["api_outside"], cov["complete"]) == ([], 1, False)
+    text = "\n".join(brief_lines(out))
+    assert "Not listed: 1 break made by commits outside this window's changes." in text
+
+
+@pytest.mark.asyncio
+async def test_a_removal_the_merge_itself_made_is_named_by_the_merge(store):
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO, "src/b.py": "b = 1\n"}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    _write(r, {"src/b.py": "b = 2\n"}, "fix: b (#5)", at=T0)
+    _write(r, {"src/api.py": _TWO + "\n\nLATER = 1\n"}, "feat: later (#6)", at=T0 + 60)
+    # No change claims this one, so the merge stays a change of its own.
+    _write(r, {"src/c.py": "c = 1\n"}, "wip", at=T0 + 90)
+    r.git("checkout", "-q", "main", at=T0)
+    r.commit("src/main.py", "feat: main (#7)", at=T0 + 120)
+    r.git("merge", "--no-ff", "--no-commit", "release", at=T0 + 7_200)
+    merge = _write(r, {"src/api.py": "def one():\n    pass\n"}, "Merge branch 'release'", at=T0 + 7_200)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", f"merge-{merge}")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_patch_read_names_no_change_and_is_made_again(store, monkeypatch):
+    from repowise.core.changes import interface
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+
+    def broken(*_args):
+        raise ValueError("git log failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(interface, "_patches", broken)
+        out = await _brief(factory, repo_id, r)
+    assert (out["might_break"], out["coverage"]["complete"]) == ([], False)
+    interface._RUNS.failures.clear()
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", "pr-5")]
+
+
+def test_a_commit_outside_the_window_owns_a_row_only_by_its_declaration(tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.core.changes.interface import Ends, change_behind
+
+    r = _Repo(tmp_path / "r")
+    sign = "def two(\n    a{},\n):\n    pass\n"
+    base = _write(r, {"src/api.py": sign.format("=1") + "\n\ndef old():\n    pass\n"}, "a", at=T0)
+    ours = _write(r, {"src/api.py": sign.format("") + "\n\ndef old():\n    pass\n"}, "b", at=T0 + 1)
+    head = _write(r, {"src/api.py": sign.format("") + "\n\nY = 1\n"}, "c", at=T0 + 2)
+    row = SimpleNamespace(change_id="ours", head_sha=ours, files_json='[{"path": "src/api.py"}]')
+    api = [
+        {"symbol": "two", "change": "signature", "path": "src/api.py"},
+        {"symbol": "old", "change": "removed", "path": "src/api.py", "symbol_id": "old"},
+    ]
+    signs = {"old": "def old()"}
+    found = change_behind(str(r.root), Ends(base, head), api, [row], signatures=signs)
+    assert found == ["ours", None]
+
+
+def test_a_symbol_whose_name_is_part_of_its_keyword_still_finds_its_declaration():
+    from repowise.core.changes.interface import _Seek
+
+    seek = _Seek({"symbol": "on", "change": "removed"}, {"a.ts"}, "export function on(x: string)")
+    seek.read("newer", "a.ts", ["-  call(on);"])
+    seek.read("older", "a.ts", ["-export function on(x: string) {"])
+    assert seek.found == "older"
+
+
+@pytest.mark.asyncio
+async def test_a_break_made_between_two_renames_is_kept(store):
+    r, factory, repo_id = store
+    body = _TWO + "\n\ndef three():\n    return [1, 2, 3]\n"
+    _write(r, {"src/a.py": body}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    r.git("mv", "src/a.py", "src/b.py")
+    _write(r, {}, "refactor: b (#2)", at=T0 - 60)
+    _write(r, {"src/b.py": body.replace("def two():\n    pass\n\n\n", "")}, "fix: drop two (#3)", at=T0)
+    r.git("mv", "src/b.py", "src/c.py")
+    _write(r, {}, "refactor: c (#4)", at=T0 + 60)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [b["symbol"] for b in out["might_break"]] == ["two"]

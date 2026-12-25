@@ -17,8 +17,8 @@ repo.
 
 So the split is: keep cohesion edges in the graph, where reachability needs them,
 and drop them at the cycle boundary only. Every synthesising pass already stamps
-``hint_source``; this module turns that stamp into the single predicate both
-cycle definitions share. A new language pass joins by adding its hint to
+``hint_source``; this module turns that stamp into the predicate
+:mod:`.cycles` applies. A new language pass joins by adding its hint to
 :data:`COHESION_HINTS` — there is no per-language cycle logic to write.
 """
 
@@ -141,8 +141,8 @@ def is_cohesion_edge(data: Any) -> bool:
 def cannot_close_cycle(data: Any) -> bool:
     """True if *data* is an edge no runtime import cycle can run through.
 
-    The one predicate both cycle definitions share (``cycle_subgraph`` and
-    ``refactoring.graph_signals``): cohesion edges, type-only imports, deferred
+    Applied by :func:`~repowise.core.ingestion.cycles.closes_cycle`, which owns
+    the edge types. True for cohesion edges, type-only imports, deferred
     (function-local) imports, guarded imports (a ``try`` body with an ``except
     ImportError`` fallback, so the module survives the import failing), and
     ``dynamic_uses`` hints, which match a type by short name rather than resolve

@@ -543,6 +543,23 @@ class TestEveryRequestForm:
         assert ("test_marks.py::TestGroup::test_in_class", "conftest.py::client") in stamped
         assert ("test_marks.py::test_runtime", "conftest.py::client") in stamped
 
+    @pytest.mark.parametrize("base", ["", "(Foreign)"])
+    def test_a_class_in_a_function_does_not_stand_in_for_a_collected_one(
+        self, tmp_path: Path, base: str
+    ) -> None:
+        (tmp_path / "conftest.py").write_text(
+            "import pytest\n\n\n@pytest.fixture(params=[1])\ndef db(request):\n    return 1\n"
+        )
+        (tmp_path / "test_marks.py").write_text(
+            "import pytest\n\n\n"
+            '@pytest.mark.usefixtures("db")\nclass TestB:\n    def test_y(self):\n        pass\n\n\n'
+            f"def helper():\n    class TestB{base}:\n        def test_z(self, db):\n            pass\n\n"
+            "    return TestB\n"
+        )
+        assert self._stamped(_build(tmp_path)) == {
+            ("test_marks.py::TestB::test_y", "conftest.py::db")
+        }
+
     def test_an_overriding_fixture_requests_the_one_it_overrides(self, tmp_path: Path) -> None:
         (tmp_path / "conftest.py").write_text(
             "import pytest\n\n\n@pytest.fixture\ndef db():\n    return 1\n"

@@ -165,12 +165,30 @@ checkout with `uv run repowise impacted-tests origin/main...HEAD`.
   so the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use.
   They are staged once per job with retries and cached on `uv.lock`.
 
+## Zero egress test
+
+`tests/integration/test_offline_zero_egress.py` runs `init`, `update`, a `serve`
+startup and an MCP tool call under a socket guard that fails on any
+non-loopback connect or DNS lookup. CI runs it on Linux and Windows.
+
 ## Test selection rules
 
 This section is for contributors to `repowise impacted-tests`. The user guide is
 [Selecting the tests a change needs](../start/CI.md#selecting-the-tests-a-change-needs),
 and the numbered full-run list in the `repowise.core.analysis.test_selection`
 module docstring is the source of truth.
+
+**What runs everything.** Selection fails closed, so anything it cannot vouch
+for runs the whole suite, and the reasons say why. The common causes:
+
+- an empty change
+- a build, CI, Docker or tool config file, root-level config, a dependency
+  lockfile or manifest no narrower scope covers, `.repowise/config.yaml`, or a
+  path `tests.full_run_on` matches
+- a non-code file in a test tree, or a test helper no test imports
+- a changed or deleted file with no known test, or only a filename guess
+- a missing or unreadable index, an index too far behind the change's base, or
+  a per-test map at its row cap
 
 **Further full-run causes.** A file new in the change that no changed file
 names and no existing code sits beside. A route through a test helper no test
@@ -180,6 +198,30 @@ of the repository (`pytest_plugins`, `-p name`). An installed plugin or a
 pytest builtin such as `pytester` does not count. A deleted file no known test
 used. A query or data file no code names. A manifest named by over 200
 non-test files outside its scope.
+
+**What a changed file selects.**
+
+| Changed file | Selects |
+|--------------|---------|
+| nested `package.json`, lockfile or `go.mod` | tests under its directory and those reaching code there |
+| root lockfile, manifest or runner config, `tsconfig`, a jest or vitest config | its whole ecosystem |
+| production package `__init__.py` | tests reaching any module under it |
+| code file new in the change | tests reaching the files that name it and the existing code in its directory |
+| doc, template, query, stylesheet, image or data file | tests reaching code that names it, else its package's tests |
+| `conftest.py`, test package `__init__.py`, imported test helper | tests under or importing it |
+| `docs/` or root README, CHANGELOG, LICENSE, CONTRIBUTING no code names | nothing |
+
+Tests the graph cannot see into join every subset with a reason: tests not
+indexed, tests that list and read source files, tests that run the project in
+a child process, and Java or Kotlin `@SpringBootTest`. JSON counts tests
+reached only through distant imports as `selected.import_closure`, tests a
+conftest adds as `selected.broadcast`, and gives `selected.basis` (what drove
+each pick) and `selected.why` (the `--explain` answer).
+
+**Not seen by the graph.** A test globbing docs or templates in another package,
+on the JVM and .NET a same-package test linked only by an unresolved call, or a
+test reaching the change through a string-loaded plugin, a child process in a
+shared helper, or another language. Those belong in `tests.always_run`.
 
 **Naming rules.**
 
@@ -267,6 +309,8 @@ build or test config, or `.repowise/config.yaml`.
 - Risky files without an index, or new files, use the top quartile of
   recency-weighted bug-fix weight among files with bug-fix history, and the
   report names the basis when rows differ.
+- Path-scoped gates use the whole change's small-change tolerance, so a small
+  slice of a big change is still judged. The headline names the failing gate.
 - Path-scoped gates: the summary lists failing gates first, and GitHub gets an
   `::error::` per failing gate and a `::notice::` per informational gate below
   threshold. Changed files the report does not measure count apart as

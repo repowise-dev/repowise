@@ -8,6 +8,7 @@ from typing import Any
 
 from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline.index_ahead import IndexAhead
 
 from .config_changes import ConfigChanges
 
@@ -56,7 +57,10 @@ class UpdateRun:
     index_only: bool = False
     # None when the index has no commit to diff from and diffs content instead.
     base_ref: str | None = field(init=False, repr=False)
+    # What a stopped docs run left in the index that this run must re-read.
+    index_ahead: IndexAhead | None = None
     defer_docs: bool = False
+    dry_run: bool = False
     head: str | None = None
     # The workspace whose lock this run took (#5341), released when run_update returns.
     workspace_lock_root: Path | None = None
@@ -171,7 +175,12 @@ class DocsPass:
     decision_vector_store: Any = None
     prior_pages: dict = field(default_factory=dict)
     generated_pages: list = field(default_factory=list)
+    # Planned pages whose generation raised: their stored version stays stale.
+    failed_page_ids: list[str] = field(default_factory=list)
     full_stats: dict = field(default_factory=dict)
     db_total_pages: int = 0
-    # Range-scoped persist steps that failed; they become the repair marker.
+    # Range-scoped persist steps that failed, the index write's included; they
+    # become the repair marker.
     failed_steps: list[str] = field(default_factory=list)
+    #: The run's finished index write (``full_persist.IndexSave``).
+    index: Any = None

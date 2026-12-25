@@ -80,7 +80,7 @@ def atomic_write_text(
             if fsync:
                 f.flush()
                 os.fsync(f.fileno())
-        Path(tmp).replace(path)
+        replace_with_retry(tmp, path)
     except Exception:
         Path(tmp).unlink(missing_ok=True)
         raise

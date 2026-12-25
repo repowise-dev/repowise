@@ -12,7 +12,7 @@ from tests.unit.persistence.test_function_blame_commit_shas_migration import _al
 def test_wait_share_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "wiki.db"
     config = _alembic_config(path)
-    command.upgrade(config, "0167")
+    command.upgrade(config, "0169")
     with closing(sqlite3.connect(path)) as db:
         db.execute(
             "INSERT INTO workload_hotness "
@@ -20,16 +20,16 @@ def test_wait_share_round_trip(tmp_path: Path) -> None:
             "VALUES ('repo', 'r1', 'm.py::f', 1, 'ranked', 'current', 0)"
         )
         db.commit()
-        command.upgrade(config, "0168")
+        command.upgrade(config, "0170")
         query = "SELECT rank, tier, wait_share FROM workload_hotness"
         assert db.execute(query).fetchall() == [(1, "ranked", None)]
         db.execute("UPDATE workload_hotness SET wait_share = 0.6534")
         db.commit()
         assert db.execute(query).fetchall() == [(1, "ranked", 0.6534)]
-        command.downgrade(config, "0167")
+        command.downgrade(config, "0169")
         assert "wait_share" not in {r[1] for r in db.execute("PRAGMA table_info(workload_hotness)")}
         assert db.execute("SELECT rank, tier FROM workload_hotness").fetchall() == [(1, "ranked")]
-        command.upgrade(config, "0168")
+        command.upgrade(config, "0170")
         assert db.execute(query).fetchall() == [(1, "ranked", None)]
 
 
@@ -40,7 +40,7 @@ def test_upgrade_after_init_db_has_reconciled_the_column(tmp_path: Path) -> None
 
     path = tmp_path / "wiki.db"
     config = _alembic_config(path)
-    command.upgrade(config, "0167")
+    command.upgrade(config, "0169")
 
     async def reconcile() -> None:
         engine = create_engine(f"sqlite+aiosqlite:///{path}")
@@ -53,14 +53,14 @@ def test_upgrade_after_init_db_has_reconciled_the_column(tmp_path: Path) -> None
     with closing(sqlite3.connect(path)) as db:
         columns = {r[1]: r[2:5] for r in db.execute("PRAGMA table_info(workload_hotness)")}
         assert columns["wait_share"] == ("FLOAT", 0, None)
-    command.upgrade(config, "0168")
-    command.upgrade(config, "0169")
+    command.upgrade(config, "0170")
+    command.upgrade(config, "0171")
 
 
 def test_symbol_wait_share_migrates_only_the_matching_basis(tmp_path: Path) -> None:
     path = tmp_path / "wiki.db"
     config = _alembic_config(path)
-    command.upgrade(config, "0168")
+    command.upgrade(config, "0170")
     with closing(sqlite3.connect(path)) as db:
         db.execute(
             "INSERT INTO symbol_hotness (repository_id, symbol_id, run_id, rank, wait_share, built_at) "
@@ -74,10 +74,10 @@ def test_symbol_wait_share_migrates_only_the_matching_basis(tmp_path: Path) -> N
             "('repo', 'g', 'new', 1, 'ranked', 'current', 0, 0.4)"
         )
         db.commit()
-        command.upgrade(config, "0169")
+        command.upgrade(config, "0171")
         query = "SELECT wait_share, own_wait_share FROM symbol_hotness ORDER BY symbol_id"
         assert db.execute(query).fetchall() == [(0.9, 0.65), (0.9, None)]
-        command.downgrade(config, "0168")
+        command.downgrade(config, "0170")
         assert "own_wait_share" not in {r[1] for r in db.execute("PRAGMA table_info(symbol_hotness)")}
-        command.upgrade(config, "0169")
+        command.upgrade(config, "0171")
         assert db.execute(query).fetchall() == [(0.9, 0.65), (0.9, None)]

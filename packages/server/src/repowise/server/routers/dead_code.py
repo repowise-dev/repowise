@@ -16,7 +16,12 @@ from repowise.core.analysis.dead_code.serving import (
 )
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import finding_origins
-from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
+from repowise.server.deps import (
+    cross_repo_cut_inputs,
+    get_db_session,
+    may_reach_object_repo,
+    verify_api_key,
+)
 from repowise.server.routers._unverified import UnverifiedQuery
 from repowise.server.schemas import (
     DeadCodeAnalyzeResponse,
@@ -163,7 +168,8 @@ async def resolve_finding(
         )
 
     finding = await crud.update_dead_code_status(session, finding_id, body.status, body.note)
-    if finding is None:
+    # Raising rolls the update back.
+    if finding is None or not await may_reach_object_repo(request, session, finding.repository_id):
         raise HTTPException(status_code=404, detail="Finding not found")
     repo_id = finding.repository_id
     return _response(serve_findings([finding], **cross_repo_cut_inputs(request, repo_id))[0])

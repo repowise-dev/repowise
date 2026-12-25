@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from repowise.core.workspace.breaking_change import (
     SEVERITY_BREAKING,
     SEVERITY_WARNING,
@@ -19,6 +21,7 @@ from repowise.core.workspace.breaking_change import (
 )
 from repowise.core.workspace.contract_schema import ContractSchema, SchemaField
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.origins import LinkStrategy
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -102,6 +105,158 @@ def test_schema_diff_reports_uncertainty_for_mismatched_comparison_fidelity():
 
 def _kinds(report):
     return sorted(c.kind for c in report.changes)
+
+
+# ---------------------------------------------------------------------------
+# Who serves a contract, and which repos can be compared
+# ---------------------------------------------------------------------------
+
+
+def _provided_link(cid, repo, ctype="http", service=None, c_repo="web"):
+    return replace(_link(cid, ctype, c_repo=c_repo), provider_repo=repo, provider_service=service)
+
+
+@pytest.mark.parametrize("order", [("orders", "front"), ("front", "orders")])
+def test_a_removed_endpoint_is_reported_when_another_repo_serves_the_same_path(order):
+    cid = "http::POST::/orders"
+    previous = _store(
+        [_provider(cid, repo=r) for r in order], [_provided_link(cid, "orders", c_repo="front")]
+    )
+    current = _store([_provider(cid, repo="front")], [_provided_link(cid, "front", c_repo="web")])
+
+    [change] = detect_breaking_changes(previous, current).changes
+
+    assert (change.kind, change.provider_repo) == ("removed_endpoint", "orders")
+    # Its own caller, not whoever calls the other repo's copy.
+    assert [ic.repo for ic in change.impacted_consumers] == ["front"]
+
+
+def test_a_consumer_that_only_names_the_table_alike_is_marked():
+    cid = "db::users"
+    report = detect_breaking_changes(
+        _store(
+            [_provider(cid, ctype="db")],
+            [
+                replace(_link(cid, "db", c_repo="named"), strategy=LinkStrategy.SHARED_TABLE),
+                replace(_link(cid, "db", c_repo="queries"), strategy=LinkStrategy.EXACT_ID),
+                # One file that does both uses the table, whichever link comes first.
+                replace(_link(cid, "db", c_repo="both"), strategy=LinkStrategy.SHARED_TABLE),
+                replace(_link(cid, "db", c_repo="both"), strategy=LinkStrategy.EXACT_ID),
+            ],
+        ),
+        _store(),
+    )
+    kept = BreakingChangeReport.from_dict(report.to_dict())
+    assert {ic.repo: ic.same_name for ic in kept.changes[0].impacted_consumers} == {
+        "named": True,
+        "queries": False,
+        "both": False,
+    }
+
+
+def test_each_repo_s_schema_is_compared_with_its_own():
+    cid = "http::POST::/orders"
+    wide = _schema(response=[SchemaField("id", "string"), SchemaField("sum", "string")])
+    narrow = _schema(response=[SchemaField("id", "string")])
+    a, b = _provider(cid, repo="a", schema=wide), _provider(cid, repo="b", schema=narrow)
+
+    assert detect_breaking_changes(_store([b, a]), _store([a, b])).changes == []
+
+
+def test_a_provider_whose_service_boundary_moved_was_not_removed():
+    cid = "http::GET::/users"
+    before = _store([_provider(cid, service=None)], [_link(cid)])
+    after = _store([_provider(cid, service="src")], [_provided_link(cid, "api", service="src")])
+
+    assert detect_breaking_changes(before, after).changes == []
+
+
+def test_a_renamed_service_folder_removes_nothing():
+    cid = "http::POST::/orders"
+    before = _store([_provider(cid, file="svc/orders/a.py", service="svc/orders")])
+    after = _store([_provider(cid, file="svc/order-api/a.py", service="svc/order-api")])
+
+    assert detect_breaking_changes(before, after).changes == []
+
+
+def test_a_route_moved_to_another_service_that_stays_beside_the_old_one_is_removed():
+    cid = "http::POST::/orders"
+    health = _provider("http::GET::/health", file="a/h.py", service="a")
+    before = _store([health, _provider(cid, file="a/o.py", service="a")])
+    after = _store([health, _provider(cid, file="b/o.py", service="b")])
+
+    [change] = detect_breaking_changes(before, after).changes
+    assert (change.contract_id, change.provider_service) == (cid, "a")
+
+
+def test_two_services_merged_into_one_remove_nothing():
+    cid = "http::GET::/health"
+    files = {"a": "a/x.py", "b": "b/y.py"}
+    before = _store([_provider(cid, file=f, service=s) for s, f in files.items()])
+    after = _store([_provider(cid, file=f, service=None) for f in files.values()])
+
+    assert detect_breaking_changes(before, after).changes == []
+
+
+@pytest.mark.parametrize("ctype", ["topic", "data"])
+def test_a_shared_topic_or_table_is_gone_only_when_nobody_declares_it(ctype):
+    cid = f"{ctype}::orders"
+    a, b = _provider(cid, ctype, repo="a"), _provider(cid, ctype, repo="b")
+
+    assert detect_breaking_changes(_store([a, b]), _store([b])).changes == []
+    assert _kinds(detect_breaking_changes(_store([a, b]), _store())) == ["removed_endpoint"] * 2
+
+
+def test_a_manual_link_names_the_consumer_of_a_provider_in_a_service():
+    cid = "http::GET::/users"
+    manual = replace(_link(cid, match="manual"), provider_file="")
+
+    [change] = detect_breaking_changes(
+        _store([_provider(cid, service="svc")], [manual]), _store([], [manual])
+    ).changes
+
+    assert [ic.repo for ic in change.impacted_consumers] == ["web"]
+
+
+def _read(store, **indexed):
+    """*store* stamped as having read each repo, with (True) or without its wiki.db."""
+    store.repo_provenance = {
+        repo: {"head": "h", "indexed": "1" if ok else ""} for repo, ok in indexed.items()
+    }
+    return store
+
+
+def test_a_repo_that_was_not_read_is_not_a_breaking_change(tmp_path, caplog):
+    a, b = _provider("http::GET::/a", repo="a"), _provider("http::GET::/b", repo="b")
+    previous = _read(_store([a, b]), a=True, b=True)
+
+    # b lost its index, or its wiki.db could not be opened.
+    for current in (_read(_store([a]), a=True), _read(_store([a]), a=True, b=False)):
+        caplog.clear()
+        report = run_breaking_change_detection(tmp_path, previous, current)
+        assert report.changes == []
+        assert "not compared for b" in caplog.text
+
+    # A real removal in a repo that was read is still reported beside it.
+    report = detect_breaking_changes(previous, _read(_store(), a=True))
+    assert [c.provider_repo for c in report.changes] == ["a"]
+
+
+def test_a_baseline_without_provenance_is_compared_with_what_was_read():
+    a, b = _provider("http::GET::/a", repo="a"), _provider("http::GET::/b", repo="b")
+
+    report = detect_breaking_changes(_store([a, b]), _read(_store(), a=False))
+
+    assert [c.provider_repo for c in report.changes] == ["a"]
+
+
+def test_a_shared_topic_an_unread_repo_declared_is_not_gone():
+    cid = "topic::orders"
+    a, b = _provider(cid, "topic", repo="a"), _provider(cid, "topic", repo="b")
+
+    report = detect_breaking_changes(_read(_store([a, b]), a=True, b=True), _read(_store(), a=True))
+
+    assert report.changes == []
 
 
 # ---------------------------------------------------------------------------
@@ -471,3 +626,33 @@ def test_mono_a_route_two_services_serve_breaks_when_one_drops_it() -> None:
     [brk] = change.breaking
     assert (brk.kind, brk.provider_service) == ("removed_endpoint", "api")
     assert [ic.service for ic in brk.impacted_consumers] == ["web"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (None, "src/Orders.API"),
+        ("examples/orders", None),
+        ("src", "src/Orders.API"),
+        ("src/Orders.API", "src/Orders.API/pyproject.toml"),
+    ],
+)
+def test_a_route_whose_service_was_renamed_is_not_removed(
+    before: str | None, after: str | None
+) -> None:
+    """The first update after services are read another way moves rows, not endpoints."""
+    kept, dropped = "http::GET::/orders", "http::GET::/old"
+
+    def store(service: str | None, *cids: str) -> ContractStore:
+        return _store(
+            [_provider(c, repo="mono", service=service) for c in cids],
+            [_provided_link(c, "mono", service=service) for c in cids],
+        )
+
+    report = detect_breaking_changes(store(before, kept), store(after, kept))
+    assert report.changes == []
+
+    # A route that really went is still found, with who called it.
+    [change] = detect_breaking_changes(store(before, kept, dropped), store(after, kept)).changes
+    assert (change.kind, change.contract_id) == ("removed_endpoint", dropped)
+    assert [ic.repo for ic in change.impacted_consumers] == ["web"]

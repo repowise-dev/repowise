@@ -44,6 +44,11 @@ def in_scope(path: str, scope: str | None) -> bool:
     return any(under.startswith(f"{p.rstrip('/')}/") for p in scope.split(SCOPE_SEPARATOR) if p)
 
 
+def scope_label(scope: str) -> str:
+    """A canonical scope as a reply names it: ``pkg/a/, pkg/b/``."""
+    return ", ".join(f"{p}/" for p in scope.split(SCOPE_SEPARATOR))
+
+
 # Page types whose ``target_path`` is a real repository-relative file path.
 #
 # ``symbol_spotlight`` is included because its target_path is ``file.py::Sym``:

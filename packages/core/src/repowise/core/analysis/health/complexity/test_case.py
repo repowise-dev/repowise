@@ -15,9 +15,9 @@ Each language answers it a different way, and a row states which way:
 
 A name-prefix or callback-callee language is one row and nothing else. An
 annotation language is not: ``_annotation_names`` reads Java's ``modifiers``
-subtree, so a language that spells annotations differently (C#'s
-``[Fact]`` under ``attribute_list``) needs that function taught the shape as
-well as a row.
+subtree, so the health walk finds no case in a language that spells them
+differently (C#'s ``[Fact]`` under ``attribute_list``). The graph keeps the
+marker text for both, which :func:`test_case_by_marker` reads.
 
 Three deliberate exclusions, each of which would otherwise be a false positive
 the marker could never defend:
@@ -39,6 +39,8 @@ gate stays in the biomarker, which sees ``ctx.file_path``.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -49,6 +51,17 @@ if TYPE_CHECKING:
 #: ``"it callback"``. The text before it is the callee's dotted path
 #: (``it.each`` for ``it.each([...])``), arguments left out.
 _CALLBACK_SUFFIX = " callback"
+
+# What an annotation's text quotes or comments out: a text block, a C#
+# verbatim string, a string, a character, then both comment forms. One pattern,
+# so a quote inside a comment opens nothing, nor a comment inside a string.
+_QUOTED = re.compile(
+    r"""("{3,}).*?\1|@"(?:[^"]|"")*"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|//[^\n]*|/\*.*?\*/""",
+    re.DOTALL,
+)
+# An innermost argument list, of values or of types.
+_ARGUMENTS = re.compile(r"\([^()]*\)|<[^<>]*>")
+_MARKER_NAME = re.compile(r"(?:^|[,@])\s*@?((?:\w|\.|::)+)")
 
 _JAVA_MODIFIERS = "modifiers"
 _JAVA_ANNOTATION_KINDS = ("marker_annotation", "annotation")
@@ -76,6 +89,13 @@ class TestCaseDialect:
     #: qualified ``@org.junit.jupiter.api.Test`` matches the same row.
     annotations: frozenset[str] = frozenset()
 
+    #: Endings of annotation names, case kept, for a framework whose users
+    #: subclass its marker and keep the word (``[SkippableFact]``, not ``[Artifact]``).
+    annotation_endings: tuple[str, ...] = ()
+
+    #: An ending an annotation's name may be written with or without.
+    optional_ending: str = ""
+
     #: Lowercase modifier keywords that mark a case: Apex's legacy
     #: ``static testMethod void t()``, read from the same ``modifiers`` subtree.
     modifiers: frozenset[str] = frozenset()
@@ -100,6 +120,14 @@ _JAVA = TestCaseDialect(
     annotations=frozenset(
         {"test", "parameterizedtest", "repeatedtest", "testfactory", "testtemplate"}
     )
+)
+
+# NUnit's ``[Test]`` / ``[TestCase]`` and MSTest's ``[TestMethod]``; xunit's two
+# go by their ending.
+_CSHARP = TestCaseDialect(
+    annotations=frozenset({"test", "testcase", "testcasesource", "testmethod", "datatestmethod"}),
+    annotation_endings=("Fact", "Theory"),
+    optional_ending="Attribute",
 )
 
 # Apex: ``@IsTest`` on the method or the legacy ``testMethod`` modifier; a
@@ -132,6 +160,7 @@ _CPP = TestCaseDialect(
 TEST_CASE_DIALECTS: dict[str, TestCaseDialect] = {
     "apex": _APEX,
     "cpp": _CPP,
+    "csharp": _CSHARP,
     "go": _GO,
     "java": _JAVA,
     "javascript": _JS_TS,
@@ -188,6 +217,31 @@ def test_case_by_name(name: str, language: str | None) -> bool | None:
     if dialect is None or dialect.annotations or dialect.callback_callees:
         return None
     return _named_case(name, dialect)
+
+
+def _marker_names(marker: str) -> Iterator[str]:
+    """The annotation names in a stored *marker*: Java's modifiers text
+    (``@org.junit.Test(...) public``) or C#'s list (``Theory, InlineData("a")``).
+    Arguments, strings and comments are skipped."""
+    outside = _QUOTED.sub(" ", marker)
+    while (shorter := _ARGUMENTS.sub("", outside)) != outside:
+        outside = shorter
+    for name in _MARKER_NAME.findall(outside):
+        yield re.split(r"\.|::", name)[-1]
+
+
+def test_case_by_marker(markers: Iterable[str], language: str | None) -> bool:
+    """:func:`is_test_case` for a graph symbol of an annotation language, read off
+    the annotation texts its node keeps (``decorators``)."""
+    dialect = TEST_CASE_DIALECTS.get(language or "")
+    if dialect is None or not (dialect.annotations or dialect.annotation_endings):
+        return False
+    return any(
+        name.lower() in dialect.annotations or name.endswith(dialect.annotation_endings)
+        for marker in markers
+        for written in _marker_names(marker)
+        for name in (written.removesuffix(dialect.optional_ending),)
+    )
 
 
 def runs_module_callbacks(language: str | None) -> bool:

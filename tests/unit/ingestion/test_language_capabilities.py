@@ -129,10 +129,12 @@ class TestParityGoldens:
         camel = REGISTRY.camel_test_res_by_extension()
         assert set(camel) == {
             ".java", ".kt", ".kts", ".scala", ".cs", ".swift", ".php",
-            ".hs", ".lhs", ".vb", ".m", ".mm", ".cls", ".trigger", ".apex",
+            ".hs", ".lhs", ".vb", ".m", ".mm", ".cls", ".trigger", ".apex", ".rs",
         }
         assert camel[".java"].pattern == r"(?<=[a-z0-9])(?:Tests|Test|IT)$"
         assert camel[".scala"].pattern == r"(?<=[a-z0-9])(?:Suite|Spec|Test)$"
+        # `latests.rs` is no test: the Rust suffix carries its own underscore.
+        assert camel[".rs"].pattern == r"(?<=[a-z0-9])(?:_tests)$"
 
     def test_camel_prefix_extension_map(self) -> None:
         # Case-sensitive camel-boundary test prefixes per language -- the

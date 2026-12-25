@@ -178,9 +178,10 @@ async def _seed_overview(root: Path, name: str) -> None:
         await engine.dispose()
     with closing(sqlite3.connect(root / ".repowise" / "wiki.db")) as conn:
         conn.execute(
-            "INSERT INTO page_fts(page_id, title, content, summary, target_path, vocabulary, digest)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (f"repo_overview:{name}", "Overview", "text", "summary", name, "", ""),
+            "INSERT INTO page_fts(page_id, title, content, summary, target_path, repository_id)"
+            " SELECT id, 'Overview', 'text', 'summary', ?, repository_id FROM wiki_pages"
+            " WHERE id = ?",
+            (name, f"repo_overview:{name}"),
         )
         conn.commit()
 

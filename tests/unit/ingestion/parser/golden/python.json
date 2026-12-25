@@ -264,6 +264,8 @@
       "do_work"
     ],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
@@ -633,6 +635,8 @@
     "type_mentions": [],
     "local_refs": [],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
@@ -696,6 +700,8 @@
     "type_mentions": [],
     "local_refs": [],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
@@ -813,6 +819,8 @@
     "type_mentions": [],
     "local_refs": [],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
@@ -903,6 +911,8 @@
     "type_mentions": [],
     "local_refs": [],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
@@ -993,6 +1003,8 @@
     "type_mentions": [],
     "local_refs": [],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
@@ -1706,7 +1718,8 @@
         "receiver_call": {
           "target_name": "execute",
           "receiver_name": "session",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 1457,
         "scope_name": null,
@@ -1800,7 +1813,8 @@
         "receiver_call": {
           "target_name": "select",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 1838,
         "scope_name": null,
@@ -1858,7 +1872,8 @@
         "receiver_call": {
           "target_name": "open",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 2228,
         "scope_name": null,
@@ -1880,6 +1895,8 @@
     "type_mentions": [],
     "local_refs": [],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,
@@ -2292,6 +2309,8 @@
     "type_mentions": [],
     "local_refs": [],
     "registrars": [],
+    "celery_names": [],
+    "task_uses": [],
     "references": [],
     "schema_refs": [],
     "grammar_missing": false,

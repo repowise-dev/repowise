@@ -122,7 +122,7 @@ def test_a_batch_with_no_reaching_test_runs_the_characterization_test():
     assert [p for p in recipe["preconditions"] if p["kind"] == "characterization"]
     batch = stage_batches(detail, recipe["steps"])[0]
     assert batch["tests"] == [] and batch["commands"] == []
-    assert "the test you added before the edit" in batch["text"]
+    assert "the test you found or added before the edit" in batch["text"]
 
 
 def test_unlisted_reaching_tests_point_at_verify():

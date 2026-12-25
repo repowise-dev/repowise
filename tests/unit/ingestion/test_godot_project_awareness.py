@@ -456,7 +456,7 @@ def _connection_edges(tmp_path: Path, files: dict[str, str]) -> nx.DiGraph:
                     name = line[5:].split("(", 1)[0].strip()
                     sym_id = f"{rel}::{name}"
                     symbols.append(
-                        SimpleNamespace(id=sym_id, name=name, kind="function")
+                        SimpleNamespace(id=sym_id, name=name, kind="function", modifiers=[])
                     )
                     graph.add_node(sym_id, node_type="symbol")
         elif language == "csharp":
@@ -587,12 +587,12 @@ class TestSceneParsing:
         assert nodes["."].instance_id == "1"
         assert godot_edges.resolve_handler_node(".", nodes) == ("2", "ok")
 
-    def test_an_instanced_root_is_refused(self) -> None:
-        _, nodes, _ = godot_edges.parse_scene(INSTANCED_ROOT_SCENE)
-        assert godot_edges.resolve_handler_node(".", nodes) == (
-            None,
-            "instanced_scene",
-        )
+    def test_an_instanced_node_names_its_scene(self) -> None:
+        text = INSTANCED_ROOT_SCENE + '[node name="Kid" type="Node" parent="."]\n'
+        _, nodes, _ = godot_edges.parse_scene(text)
+        assert godot_edges.resolve_handler_node(".", nodes) == ("1", "instanced_scene")
+        # The root of that scene is not what runs a node below the instance.
+        assert godot_edges.resolve_handler_node("Kid", nodes) == (None, "instanced_scene")
 
     def test_a_scene_with_no_script_anywhere_is_refused(self) -> None:
         text = '[node name="Root" type="Node"]\n[node name="Kid" parent="."]\n'
@@ -651,12 +651,12 @@ class TestSceneConnectionEdges:
         )
         assert graph.has_edge("client.tscn::__module__", "hud.gd::_on_start_pressed")
 
-    def test_an_instanced_root_gets_no_edge(self, tmp_path: Path) -> None:
+    def test_an_instance_of_a_scene_without_a_script_gets_no_edge(self, tmp_path: Path) -> None:
         graph = _connection_edges(
             tmp_path,
             {
                 "main.tscn": INSTANCED_ROOT_SCENE,
-                "player.tscn": ROOT_SCRIPT_SCENE,
+                "player.tscn": '[gd_scene format=3]\n[node name="Root" type="Node"]\n',
                 "hud.gd": HUD_GD,
             },
         )

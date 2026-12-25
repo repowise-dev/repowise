@@ -7,9 +7,9 @@ the declaration.
 
 Explicit names (``__tablename__``, ``@Table(name=...)``,
 ``self.table_name``, ``db_table``) are extracted verbatim at high confidence.
-Convention-derived names (JPA entity class, ActiveRecord class, EF ``DbSet``
-property) are emitted at lower confidence: a wrong guess costs a missed link
-(the key just never matches), not a false one.
+Convention-derived names (JPA entity class, ActiveRecord class) are emitted at
+lower confidence: a wrong guess costs a missed link (the key just never
+matches), not a false one.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import ScanContext, line_at
-from ..langs import CSHARP, JAVA, KOTLIN, PYTHON, RUBY
+from ..langs import JAVA, KOTLIN, PYTHON, RUBY
 from ..strings import call_arguments
 from .ddl import ddl_targets
 from .dialect import _Found, dedup_emit, found_names
@@ -166,22 +166,6 @@ class JpaDialect:
             found = found_names(
                 self._ENTITY_CLASS_RE, ctx.content, ContractOrigin.NAME_CONVENTION, snake_case
             )
-        return dedup_emit(ctx, self.name, found)
-
-
-class EfCoreDialect:
-    """EF Core: ``[Table("x")]`` attributes and ``DbSet<T> Props`` (table = property)."""
-
-    name = "efcore"
-    extensions = CSHARP
-    requires = ("[Table(", "DbSet<")
-
-    _TABLE_ATTR_RE = re.compile(r"\[Table\(\s*\"([^\"]+)\"")
-    _DBSET_RE = re.compile(r"\bDbSet<\s*\w+\s*>\s+(\w+)")
-
-    def extract(self, ctx: ScanContext) -> list[Contract]:
-        found = found_names(self._TABLE_ATTR_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE)
-        found += found_names(self._DBSET_RE, ctx.content, ContractOrigin.NAME_CONVENTION)
         return dedup_emit(ctx, self.name, found)
 
 

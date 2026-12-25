@@ -12,6 +12,10 @@ import re
 from repowise.core.ingestion.languages.registry import REGISTRY as _REGISTRY
 
 JS_TS = _REGISTRY.extensions_for(["javascript", "typescript"])
+# A component file, read as the TypeScript its script and expressions hold.
+JS_COMPONENTS = {
+    ext: tag for tag in ("vue", "svelte") for ext in _REGISTRY.extensions_for([tag])
+}
 PYTHON = _REGISTRY.extensions_for(["python"])
 JAVA = _REGISTRY.extensions_for(["java"])
 KOTLIN = _REGISTRY.extensions_for(["kotlin"])

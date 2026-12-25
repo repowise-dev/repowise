@@ -65,6 +65,7 @@ from . import (
     test_runner_setup,
     trpc,
     typo3,
+    unity,
     visualforce,
     vscode_extension,
 )
@@ -92,6 +93,7 @@ _HANDLERS: list[FrameworkHandler] = [
     *aspnet.HANDLERS,  # ASP.NET edges, then the any-C# extension-method scan
     *dotnet_discovery.HANDLERS,  # types a .NET framework finds by assembly scan
     *dotnet_roots.HANDLERS,
+    *unity.HANDLERS,  # scenes, prefabs and assets to the scripts they use
     *rails.HANDLERS,
     *laravel.HANDLERS,
     *symfony.HANDLERS,

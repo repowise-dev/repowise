@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal, get_args
+from itertools import chain
+from sys import intern
+from typing import Any, Literal, get_args
 
 from .languages.registry import REGISTRY as _REGISTRY
 
@@ -256,7 +258,7 @@ class Symbol:
     is_async: bool = False
     complexity_estimate: int = 1  # cyclomatic complexity
     language: str = ""
-    parent_name: str | None = None  # for methods: the containing class name
+    parent_name: str | None = None  # containing class, or a Python function's lexical owner
     # True when a language-level export marker is present (e.g. C/C++
     # ``__declspec(dllexport)`` / ``__attribute__((visibility("default")))``).
     # Used by dead-code analysis to whitelist exported entry points.
@@ -308,7 +310,7 @@ class Symbol:
     alias_of: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class NamedBinding:
     """One resolved name from an import statement.
 
@@ -331,7 +333,7 @@ class NamedBinding:
     column: int | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class Import:
     """An import statement extracted from a source file."""
 
@@ -379,7 +381,7 @@ class Import:
         return [b.local_name for b in self.bindings] or list(self.imported_names)
 
 
-@dataclass
+@dataclass(slots=True)
 class GlobImport(Import):
     """A Vite ``import.meta.glob`` call: it loads every indexed file its patterns match.
 
@@ -390,7 +392,7 @@ class GlobImport(Import):
     glob_patterns: tuple[str, ...] = ()
 
 
-@dataclass
+@dataclass(slots=True)
 class CallReceiver:
     """A call expression used as the receiver of another call.
 
@@ -401,6 +403,9 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
+    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
+    # that resolves it is still no bare ``m()``.
+    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names
@@ -414,10 +419,6 @@ CallSiteEdgeType = Literal["calls", "references"]
 #: no name can be spelled this way, and receiver typing reads it as ``String``.
 STRING_LITERAL_RECEIVER = '""'
 
-#: The argument type of a C# unsuffixed integer constant, which converts to any
-#: numeric type its value fits, unlike an ``int`` value.
-CSHARP_INTEGER_CONSTANT = "int constant"
-
 #: A C++ argument that cannot be a ``va_list``: a literal, a call's result, or
 #: a name its caller declares with another type.
 CPP_NOT_VA_LIST = "not va_list"
@@ -429,7 +430,11 @@ CPP_TEMPORARY = "temporary"
 CPP_EXPRESSION = "="
 
 
-@dataclass
+#: The ``start_byte`` of a site no parser recorded, such as a decorator read as text.
+UNPLACED = -1
+
+
+@dataclass(slots=True)
 class CallSite:
     """A function or method call extracted from a source file.
 
@@ -454,7 +459,7 @@ class CallSite:
     namespace: str | None = None
     edge_type: CallSiteEdgeType = "calls"  # see ``CallSiteEdgeType``
     supplied_props: set[str] | None = None  # prop names supplied in JSX element (None if unknown/spread)
-    # The grammar's bare-call pattern also matched this member call (Java
+    # The grammar's any-object pattern also matched this member call (C#, Java
     # ``obj.m()``, Ruby ``obj.m(x)``). Its bare-name reading is asked only
     # when no receiver strategy answers, never beside one. With no receiver
     # it means ``on_unnamed_object`` instead.
@@ -467,22 +472,24 @@ class CallSite:
     # Java: each argument's type where it is a literal (``"String"``, ``"int"``,
     # ``"null"``), a class literal (``"Class"``), a String concatenation or a
     # lambda (``"->0:value"``), else None; None overall when no argument is one.
-    # C# writes a lambda's or a construction's shape here (``"=>2"``, ``"async =>2"``,
-    # ``"new Foo"``), after the parameter a named argument names (``"onRetry:=>2"``).
+    # Empty where a C++ call writes template arguments, which choose before the others do.
     argument_types: tuple[str | None, ...] | None = None
-    # Java and C#: each argument that is a bare name (``start``), or in C# a member
-    # of one (``strategy.GetKey``), else None; None overall when no argument is one.
+    # Java: each argument that is a bare name (``start``), else None; None overall
+    # when no argument is one.
     # The resolver reads its declared type.
     argument_names: tuple[str | None, ...] | None = None
+    # Swift: the argument labels written in parentheses, then those of the trailing closures.
+    argument_labels: tuple[tuple[str | None, ...], tuple[str | None, ...]] | None = None
     # Syntax records an object construction (e.g. C# ``new Foo()``): bare-name
     # resolution must not bind it to a same-named member method.
     is_construction: bool = False
 
     @property
     def on_unnamed_object(self) -> bool:
-        """A Java call on an object no pattern names (``a.b.m()``, ``arr[0].m()``).
+        """A Java, C#, Rust or Swift call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
-        Only repo-wide uniqueness binds it. A call with a receiver never is one.
+        Only repo-wide uniqueness binds a Java one, and only the object's type a
+        C# one. A call with a receiver never is one.
         """
         return self.bare_name_fallback and not (self.receiver_name or self.receiver_call)
 
@@ -494,7 +501,7 @@ HeritageKind = Literal["extends", "implements", "trait_impl", "mixin", "derive"]
 HERITAGE_KIND_VALUES: frozenset[str] = frozenset(get_args(HeritageKind))
 
 
-@dataclass
+@dataclass(slots=True)
 class HeritageRelation:
     """A class/struct/impl inheritance or interface implementation relationship.
 
@@ -506,7 +513,7 @@ class HeritageRelation:
     parent_name: str  # superclass, interface, or trait name
     kind: HeritageKind  # relationship type
     line: int  # 1-indexed line of the class definition
-    written: str = ""  # the parent as a Java heading writes it
+    written: str = ""  # the parent as a Java heading, or a dotted Python one, writes it
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +583,10 @@ EdgeType = Literal[
     # that something holds a handle to it, which is enough to make deleting it
     # unsafe.
     "references",
+    # A function puts a job on a queue (``send_email.delay()``, see ``celery_jobs``).
+    # Symbol → symbol, and not ``calls``: a worker runs the target later, in a
+    # process of its own, so nothing the sender does waits for it or sees it fail.
+    "starts_job",
     # A document links to or names a repository file; source is always a Markdown node.
     "documents",
 ]
@@ -621,10 +632,6 @@ ResolutionOrigin = Literal[
     # named for Rust trait impls but is gated on no language.
     "receiver_global",
     "global_unique",  # 0.50 — the name is unique repo-wide. A guess.
-    # 0.50 — Python: the name is imported only inside another function of
-    # this file, so here it is a local or a global that import never binds.
-    # The one such import is read as a guess.
-    "import_elsewhere",
     # The four below reach the same scopes as their untyped twins, but through
     # a receiver whose type was read off its declaration rather than written at
     # the call. They share their twin's confidence deliberately: the inferred
@@ -643,19 +650,12 @@ ResolutionOrigin = Literal[
     "receiver_field_same_package",  # 0.90 (JVM)
     "receiver_field_import",  # 0.88
     "receiver_field_global",  # 0.75
-    # The same four scopes once more, for a receiver a framework decorator
-    # retyped — `@shared_task def add` is a `Task`, so `add.s()` is `Task::s`.
-    # Separate because the evidence is a decorator table, not a declaration.
-    "receiver_framework_same_file",  # 0.93
-    "receiver_framework_same_package",  # 0.90
-    "receiver_framework_import",  # 0.88
-    "receiver_framework_global",  # 0.75
-    # A C# extension method, reached through the type its ``this`` parameter
-    # names rather than the static class holding it. One family, not a fourth
-    # set of four: no same-package tier reaches the extension index. Separable
-    # because the holder class is a file no call site names.
+    # An extension function (Kotlin, Dart, Pascal), reached through the type it
+    # extends. One family, not a fourth set of four: no same-package tier
+    # reaches the extension index. Separable because the file declaring it is
+    # one no call site names.
     "receiver_extension_same_file",  # 0.93
-    "receiver_extension_import",  # 0.88 — the holder class's file is imported
+    "receiver_extension_import",  # 0.88 — the declaring file is imported
     "receiver_extension_global",  # 0.75 — declared somewhere; a name match
     # A dotted receiver (`this.a.b.m()`) typed hop by hop through each class's
     # declared fields. No global tier: every hop's type must be bound by an
@@ -674,6 +674,12 @@ ResolutionOrigin = Literal[
     # the language would not actually dispatch to.
     "self_inherited",  # 0.90 — explicit self/this receiver, or Python super()
     "enclosing_inherited",  # 0.90 — implicit receiver, bare call
+    # 0.93 — the type engine (C#): the receiver and the arguments were typed and
+    # the language's overload rules leave this one member. Where they leave
+    # several there is no edge, so no weaker form of it exists.
+    "type_engine",
+    # 1.0 — a Pascal property and the accessor its `read`/`write` clause names.
+    "pascal_property_accessor",
 ]
 
 RESOLUTION_ORIGIN_VALUES: frozenset[str] = frozenset(get_args(ResolutionOrigin))
@@ -771,18 +777,29 @@ SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
         # is never called anywhere a parser can see, and treating that as "no
         # use" reported entire registration layers as safe to delete (#1602).
         "references",
+        # A task is used by the code that queues it.
+        "starts_job",
     }
 )
 
 
+# Who may run a symbol in the caller's own process, a mention included. The cost of a
+# task is its worker's, not that of the code that queued it.
+CALLER_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES - {"starts_job"}
+
+
+# What sets a symbol running, for "who triggers this": a call, or code that queues it.
+TRIGGER_EDGE_TYPES: frozenset[str] = frozenset({"calls", "starts_job"})
+
+
 # Symbol → symbol edges along which control can actually reach the target, for
 # the question "would running this test execute that code?". The reachability
-# view minus the one that records a mention rather than a transfer of control:
-# `references` is a name sitting in a dispatch table and does not run the thing
-# it names. Narrower than SYMBOL_USE_EDGE_TYPES on purpose — dead code asks
-# "is this used", which a mention answers, and the inferred test map asks "is
-# this run", which it does not.
-EXECUTION_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES - {"references"}
+# view minus the two that transfer no control: `references` is a name sitting in a
+# dispatch table and does not run the thing it names, and a `starts_job` target
+# runs in a worker, not in the code that queued it. Narrower than
+# SYMBOL_USE_EDGE_TYPES on purpose — dead code asks "is this used", which a
+# mention answers, and the inferred test map asks "is this run", which it does not.
+EXECUTION_EDGE_TYPES: frozenset[str] = CALLER_EDGE_TYPES - {"references"}
 
 
 # "Does anything use this symbol at all?" — the reachability view. Adds
@@ -799,6 +816,10 @@ REACHABILITY_USE_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES | {"type_use
 # the function runs.
 REGISTRATION_HINT = "decorator_registration"
 TARGET_OWNED_HINTS: frozenset[str] = frozenset({REGISTRATION_HINT})
+
+
+# ``hint_source`` of the edges to a Celery task (see ``celery_jobs``).
+CELERY_HINT = "celery"
 
 
 def is_dynamic_edge(edge_type: str | None) -> bool:
@@ -835,7 +856,7 @@ def combine_load_kinds(
     return type_only, not type_only, False
 
 
-@dataclass
+@dataclass(slots=True)
 class TypeReference:
     """A non-import type reference extracted from a source file.
 
@@ -926,8 +947,9 @@ class ParsedFile:
     symbols: list[Symbol]
     imports: list[Import]
     exports: list[str]  # names exported by this file
-    # Go's package clause affects the names callers use after importing a
-    # directory, but it is not a Symbol. Store it for incremental surface checks.
+    # What the header names the file to others, which is not a Symbol: Go's
+    # package clause, a JVM file's package and a Kotlin file's class. Store it
+    # for incremental surface checks.
     module_name: str | None = None
     # ``{exported name: local name}`` where a TS/JS module publishes a symbol
     # it declares under a different name (``export { stringType as string }``).
@@ -951,6 +973,12 @@ class ParsedFile:
     # Top-level functions that store and return the function they decorate
     # (Python only); see ``python_registrars``.
     registrars: frozenset[str] = field(default_factory=frozenset)
+    # Module-level names that may lead to a Celery task decorator (Python only);
+    # see ``celery_jobs.celery_names``.
+    celery_names: frozenset[tuple[str, str, str]] = field(default_factory=frozenset)
+    # The calls that start or name a Celery task if their receiver is one (Python
+    # only); see ``celery_jobs.task_uses``.
+    task_uses: list[CallSite] = field(default_factory=list)
     # C/C++ sites that name a function without calling it: a dispatch table
     # entry, a callback field, an argument to a registration macro. Reuses
     # ``CallSite`` because resolving one is the identical problem — a name, the
@@ -965,6 +993,9 @@ class ParsedFile:
     # The grammar the file was read with, ``"tsx"`` for a ``.ts`` file the parser read again
     # as TSX because it holds JSX. Empty where no grammar read the file.
     grammar_tag: str = ""
+    # What the type engine reads of the file, packed (``type_engine.facts``). None for a
+    # language without an engine, and for a file that could not be lowered.
+    flow: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def symbol_count(self) -> int:
@@ -987,3 +1018,24 @@ def symbol_id_language(parsed_files: dict[str, ParsedFile], symbol_id: str) -> s
 def compute_content_hash(source: bytes) -> str:
     """Return the SHA-256 hex digest of *source*."""
     return hashlib.sha256(source).hexdigest()
+
+
+def share_names(parsed: ParsedFile) -> None:
+    """Hold each name *parsed* writes once for the whole repository, whose files call and
+    import the same few over and over."""
+
+    def share(record: Any, *fields: str) -> None:
+        for field_ in fields:
+            text = getattr(record, field_)
+            if text is not None:
+                setattr(record, field_, intern(text))
+
+    for site in chain(parsed.calls, parsed.references):
+        share(site, "target_name", "receiver_name")
+        if site.receiver_call is not None:
+            share(site.receiver_call, "target_name", "receiver_name")
+    for held in parsed.imports:
+        share(held, "raw_statement", "module_path")
+        held.imported_names[:] = map(intern, held.imported_names)
+        for binding in held.bindings:
+            share(binding, "local_name", "exported_name")

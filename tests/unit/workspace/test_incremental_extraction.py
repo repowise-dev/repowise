@@ -18,7 +18,9 @@ under. Every way of disagreeing resolves toward re-extraction.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,14 @@ import pytest
 from repowise.core.workspace import contracts as contracts_mod
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
-from repowise.core.workspace.update.phases import analysis_config_changed, stamp_analysis_config
+from repowise.core.workspace.system_graph import load_system_graph
+from repowise.core.workspace.update.phases import (
+    analysis_config_changed,
+    run_cross_repo_hooks,
+    stamp_analysis_config,
+)
+
+from ._repo_index import make_repo_index
 
 REPO_SOURCE = {
     "svc/api.py": ('router = APIRouter(prefix="/api")\n\n\n@router.get("/users")\ndef users(): ...\n'),
@@ -198,6 +207,30 @@ async def test_moved_head_is_re_extracted_even_when_not_in_changed_repos(
     assert sorted(extracted) == ["alpha", "beta"]
 
 
+async def test_changed_rust_query_updates_like_a_full_run(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    alpha = tmp_path / "alpha"
+    code = alpha / "svc" / "db.rs"
+    code.write_text(
+        'const Q: &str = "SELECT id FROM orders";\nfn a() { query(Q); }\n', encoding="utf-8"
+    )
+    _git(alpha, "add", "-A")
+    _git(alpha, "commit", "-q", "-m", "rust")
+    first = await _first_run(workspace, tmp_path)
+    code.write_text(
+        'const Q: &str = "DELETE FROM orders";\n\nfn a() { query(Q); }\n', encoding="utf-8"
+    )
+    _git(alpha, "commit", "-qam", "second")
+
+    updated = await run_contract_extraction(workspace, tmp_path, ["alpha"], None, first)
+    full = await _first_run(workspace, tmp_path)
+
+    assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
+    (row,) = [c for c in updated.contracts if c.file_path == "svc/db.rs"]
+    assert (row.contract_id, row.meta["verb"], row.line) == ("data::orders", "delete", 3)
+
+
 async def test_missing_provenance_forces_re_extraction(
     workspace: WorkspaceConfig, tmp_path: Path, no_save: None, extracted: list[str]
 ) -> None:
@@ -347,6 +380,59 @@ async def test_unindexed_repo_leaves_no_phantom_rows(
 
     assert second.rows_for_repo("beta") == []
     assert "beta" not in second.repo_provenance
+
+
+async def test_a_folder_that_cannot_be_listed_keeps_the_system_graph(
+    workspace: WorkspaceConfig, tmp_path: Path, deny_listing: Callable
+) -> None:
+    """Extraction stops there; the graph is rebuilt from the contracts still on disk."""
+
+    def ends() -> tuple[int, int]:
+        """The contract ends on the graph's nodes."""
+        graph = load_system_graph(tmp_path)
+        assert graph is not None
+        return sum(n.provider_count for n in graph.nodes), sum(
+            n.consumer_count for n in graph.nodes
+        )
+
+    await run_cross_repo_hooks(workspace, tmp_path, ["alpha", "beta"])
+    before = ends()
+    assert all(before)
+
+    deny_listing(tmp_path / "alpha" / "svc")
+    await run_cross_repo_hooks(workspace, tmp_path, ["alpha"])
+
+    assert ends() == before
+
+
+@pytest.mark.parametrize("damage", ["wiki.db cannot be read", "no .repowise folder"])
+async def test_a_member_whose_index_is_lost_is_not_a_breaking_change(
+    tmp_path: Path, damage: str
+) -> None:
+    from repowise.core.workspace.breaking_change import load_breaking_change_report
+
+    aliases = ("alpha", "beta", "gamma")
+    for alias in aliases:
+        repo = _make_git_repo(tmp_path / alias, alias)
+        index = await make_repo_index(repo, {}, alias=alias)
+        await index.close()
+    config = WorkspaceConfig(repos=[RepoEntry(path=a, alias=a) for a in aliases])
+    await run_cross_repo_hooks(config, tmp_path, list(aliases))
+
+    index_dir = tmp_path / "beta" / ".repowise"
+    if damage == "no .repowise folder":
+        shutil.rmtree(index_dir)
+    else:
+        (index_dir / "wiki.db").write_text("not a database", encoding="utf-8")
+        # Stands in for the rows only the index can give.
+        (tmp_path / "beta" / "svc" / "api.py").unlink()
+    (tmp_path / "gamma" / "svc" / "api.py").unlink()
+    await run_cross_repo_hooks(config, tmp_path, list(aliases))
+
+    report = load_breaking_change_report(tmp_path)
+    assert report is not None and report.ran
+    # gamma was read both times, so the route it dropped is still reported.
+    assert {c.provider_repo for c in report.changes} == {"gamma"}
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +613,64 @@ async def test_walk_count_scales_with_changed_repos_not_workspace_size(
     full_total = sum(s.get("files_walked", 0) for s in first.extraction_stats.values())
     assert 0 < walked_this_run < full_total
     assert second.extraction_stats["alpha"]["walks"] == 1  # still one walk per repo
+
+
+async def test_table_named_in_another_file_updates_like_a_full_run(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    """Only the entity's file changes, and the row of its EF Core context follows."""
+    alpha = tmp_path / "alpha"
+    (alpha / "Db.cs").write_text(
+        "class Db : DbContext { public DbSet<User> Users { get; set; } }\n", encoding="utf-8"
+    )
+    user = alpha / "User.cs"
+    user.write_text("public class User { }\n", encoding="utf-8")
+    _commit_all(alpha, message="context")
+    first = await _first_run(workspace, tmp_path)
+
+    user.write_text('[Table("Customer")]\npublic class User { }\n', encoding="utf-8")
+    _commit_all(alpha, message="name the table")
+    updated = await run_contract_extraction(workspace, tmp_path, ["alpha"], None, first)
+    full = await _first_run(workspace, tmp_path)
+
+    def tables(store: ContractStore) -> list[tuple[str, str]]:
+        rows = store.rows_for_repo("alpha")
+        return sorted((c.file_path, c.contract_id) for c in rows if c.file_path.endswith(".cs"))
+
+    assert tables(first) == [("Db.cs", "data::users")]
+    assert tables(updated) == [("Db.cs", "data::customer"), ("User.cs", "data::customer")]
+    assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
+
+
+async def test_a_repo_that_starts_its_own_database_updates_like_a_full_run(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    """A migration for other tables settles whose ``users`` the model names."""
+    alpha, beta = tmp_path / "alpha", tmp_path / "beta"
+    (beta / "schema.sql").write_text("CREATE TABLE users (id int);\n", encoding="utf-8")
+    tables = ("users", "pages", "links")
+    (alpha / "models.py").write_text(
+        "".join(f"class {t.title()}:\n    __tablename__ = '{t}'\n" for t in tables),
+        encoding="utf-8",
+    )
+    _commit_all(alpha, beta, message="tables")
+    first = await _first_run(workspace, tmp_path)
+
+    (alpha / "0001_first.py").write_text(
+        "op.create_table('pages')\nop.create_table('links')\n", encoding="utf-8"
+    )
+    _commit_all(alpha, message="migrate")
+    updated = await run_contract_extraction(workspace, tmp_path, ["alpha"], None, first)
+    full = await _first_run(workspace, tmp_path)
+
+    def between(store: ContractStore) -> set[str]:
+        found = [lk for lk in store.contract_links if lk.contract_type == "data"]
+        return {lk.consumer_file for lk in found if lk.consumer_repo != lk.provider_repo}
+
+    assert between(first) == {"models.py", "svc/db.py"}
+    assert between(updated) == set()
+    assert updated.contract_links == full.contract_links
+    assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
 
 
 # ---------------------------------------------------------------------------

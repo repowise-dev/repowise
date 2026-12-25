@@ -10,8 +10,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from pathspec import PathSpec
 from sqlalchemy import select
 
+from repowise.core.ids import ASSET_NODE_TYPE, framework_asset_id
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 from repowise.server.mcp_server.tool_risk.assessment import (
@@ -160,3 +162,30 @@ async def test_assessment_normalizes_target_before_dependency_lookup(
     assert normalized["dependents_total"] == 3
     for field in ("dependents", "dependents_total", "impact_surface"):
         assert variant[field] == normalized[field]
+
+
+@pytest.mark.asyncio
+async def test_a_unity_scene_is_a_dependent_under_its_own_path(factory, graph_repo):
+    scene = framework_asset_id("unity", "Assets/Main.unity")
+    async with factory() as s:
+        node = {"repository_id": "r", "language": "external", "created_at": _NOW}
+        s.add(GraphNode(id="scene", node_id=scene, node_type=ASSET_NODE_TYPE, **node))
+        s.add(
+            GraphEdge(
+                id="uses",
+                repository_id="r",
+                source_node_id=scene,
+                target_node_id="a.py",
+                imported_names_json='["Player"]',
+                edge_type="framework",
+                created_at=_NOW,
+            )
+        )
+        await s.commit()
+        scoped = await _load_dependency_graph(s, graph_repo, {"a.py"})
+
+    rows = _dependency_population("a.py", scoped.reverse_deps, scoped.node_meta)
+    assert [r["file_path"] for r in rows if r["direct"]] == ["Assets/Main.unity", "b.py", "e.py"]
+    excluded = PathSpec.from_lines("gitwildmatch", ["Assets/"])
+    kept = _dependency_population("a.py", scoped.reverse_deps, scoped.node_meta, excluded)
+    assert "Assets/Main.unity" not in {r["file_path"] for r in kept}

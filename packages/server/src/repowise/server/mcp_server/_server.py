@@ -28,6 +28,7 @@ from repowise.core.persistence.database import (
     init_db,
     resolve_db_url,
 )
+from repowise.core.persistence.page_key import PageKeyError
 from repowise.core.persistence.search import FullTextSearch
 from repowise.core.persistence.vector_store import InMemoryVectorStore
 from repowise.core.platform.telemetry import GROUP_LEAF_TYPES_ATTR
@@ -82,6 +83,10 @@ class StoreUnavailableError(RuntimeError):
 _NO_INDEX_DB_URL = "sqlite+aiosqlite:///:memory:"
 
 
+#: What opening a store raises when it cannot be served as it stands.
+STORE_OPEN_ERRORS = (OSError, OperationalError, PageKeyError)
+
+
 def _store_unavailable(
     where: str | None,
     repo_path: str | None,
@@ -91,6 +96,8 @@ def _store_unavailable(
 ) -> StoreUnavailableError:
     """``where`` is the repo-local directory, or None when an env URL is in use;
     a configured database gets its own remedy, not the directory one."""
+    if isinstance(exc, PageKeyError):  # its message holds the remedy
+        return StoreUnavailableError(f"repowise MCP: {exc}", reason=reason)
     if where is None:
         return StoreUnavailableError(
             f"repowise MCP: cannot open the configured database: {exc}. "
@@ -381,7 +388,7 @@ async def _open_store(db_url: str) -> Any:
     engine = create_engine(db_url, short_lived=False)
     try:
         await init_db(engine)
-    except (OSError, OperationalError):
+    except STORE_OPEN_ERRORS:
         await engine.dispose()
         raise
     return engine
@@ -419,7 +426,7 @@ async def _open_single_repo_store(
                     repowise_dir,
                 )
         return await _open_store(db_url or resolve_db_url(_state._repo_path)), None
-    except (OSError, OperationalError) as exc:
+    except STORE_OPEN_ERRORS as exc:
         # A read-only or missing directory, or a .repowise that is a file.
         return None, _store_unavailable(store_location, _state._repo_path, exc)
 
@@ -650,7 +657,7 @@ async def _lifespan(server: FastMCP):
         # cancelled by hand or they outlive the loop.
         try:
             default_ctx = await registry.get_default()
-        except (OSError, OperationalError, LookupError) as exc:
+        except (*STORE_OPEN_ERRORS, LookupError) as exc:
             # LookupError: the shared store has no row for the default repo.
             store_error = _store_unavailable(
                 None if shared_db_url else str(ws_root),
@@ -878,7 +885,7 @@ class _RepowiseMCP(FastMCP):
             # here. Unreadable, an id stays unknown and its check refuses.
             try:
                 await _state._registry.ensure_repo_ids()
-            except (OSError, OperationalError):
+            except STORE_OPEN_ERRORS:
                 _log.warning("repowise MCP: could not read repository ids", exc_info=True)
         binding = None
         if "repo" in arguments and not arguments["repo"]:

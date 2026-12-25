@@ -159,3 +159,10 @@ def test_a_scoped_conformance_view_keeps_the_workspace_cycle_total():
     assert view["cycles"] == []
     assert view["total_cycles"] == 4
     assert conformance_view({"cycles": [{"nodes": ["a"]}]})["total_cycles"] == 1
+
+
+def test_a_scoped_conformance_view_keeps_what_was_said_of_the_rule_names():
+    names = {"empty_matchers": [{"where": "Rule a !-> b", "matcher": "b"}], "pattern_changes": ["x"]}
+    view = conformance_view({"generated_at": "t", **names}, repo="web")
+    assert {key: view[key] for key in names} == names
+    assert "renamed_matchers" not in view

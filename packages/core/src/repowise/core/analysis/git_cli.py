@@ -280,6 +280,30 @@ def untracked_paths(
     return [path for path in listing.split("\0") if path and not skip.match_file(path)]
 
 
+def clean_blobs(repo_path: str, pathspecs: Sequence[str]) -> dict[str, str]:
+    """``{path: blob id}`` of the tracked files under *pathspecs* unchanged on disk.
+
+    A content key for a file that is too large to read on every run. Paths are
+    relative to *repo_path*. Empty when git cannot answer: the caller then reads the files.
+    """
+    try:
+        listed = run_git(["ls-files", "-s", "-z", "--", *pathspecs], repo_path)
+        changed = run_git(["diff", "--name-only", "--relative", "-z", "--", *pathspecs], repo_path)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if listed.returncode or changed.returncode:
+        return {}
+    blobs: dict[str, str] = {}
+    for record in listed.stdout.split("\0"):
+        meta, _, path = record.partition("\t")
+        # ``<mode> <blob> <stage>``; a stage above 0 is an unresolved merge.
+        if path and meta.endswith(" 0"):
+            blobs[path] = meta.split()[1]
+    for path in changed.stdout.split("\0"):
+        blobs.pop(path, None)
+    return blobs
+
+
 def generated_worktree_paths(repo_path: str) -> tuple[str, ...]:
     """Root-anchored patterns for managed files whose uncommitted change is repowise's alone.
 

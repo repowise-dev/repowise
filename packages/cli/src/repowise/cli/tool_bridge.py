@@ -169,12 +169,14 @@ async def _open_workspace(repo_path: Path, ws_root: Path) -> Any:
     when *repo_path* is not a member, and when its store cannot open, where
     the single-repo wiring reports why as it always has.
     """
-    from sqlalchemy.exc import OperationalError
-
     from repowise.core.persistence.database import get_configured_db_url
     from repowise.core.workspace import WorkspaceConfig
     from repowise.server.mcp_server import _state
-    from repowise.server.mcp_server._server import publish_workspace_state, workspace_registry
+    from repowise.server.mcp_server._server import (
+        STORE_OPEN_ERRORS,
+        publish_workspace_state,
+        workspace_registry,
+    )
 
     ws_config = WorkspaceConfig.load(ws_root)
     here = repo_path.resolve()
@@ -192,7 +194,7 @@ async def _open_workspace(repo_path: Path, ws_root: Path) -> Any:
         with contextlib.suppress(Exception):
             await registry.close()
         # The lifespan's "store cannot open" set: served without the workspace.
-        if isinstance(exc, (OSError, OperationalError, LookupError)):
+        if isinstance(exc, (*STORE_OPEN_ERRORS, LookupError)):
             return None
         raise
     publish_workspace_state(registry, default_ctx, ws_root)

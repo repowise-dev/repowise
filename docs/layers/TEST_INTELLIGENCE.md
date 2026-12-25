@@ -55,12 +55,14 @@ each function as runnable selectors
 
 #### Reach states
 
-Each inferred answer about a file is one of six states
+Each inferred answer about a file is one of these states, the same on the Tests page, a
+file's page, Fix first, `get_risk` and `get_context`
 ([how each is decided](../architecture/test-intelligence.md#one-walk-two-graph-sources)):
 
 | State | Meaning |
 |---|---|
-| `reached` | Tests reach the file. The answer names them and how |
+| `reached` | Tests reach the file, or are named for it. The answer names them and how |
+| `cannot_tell` | Only a longer chain of imports links a test to the file, so it may be tested. A coverage report answers it. Java loads a class only when something uses it, so there such a file is `unreached` |
 | `unreached` | No walk reaches the file |
 | `new` | The index has not seen the file |
 | `no_signal` | The index holds no tests |
@@ -275,7 +277,10 @@ running and against a function body running. Recall counts the 1,935.
 | Question | Claims | A line ran | A function body ran | Recall |
 |---|---:|---:|---:|---:|
 | "A test calls into this file" (suppresses `untested_hotspot`) | 1,515 | 100% | 97.7% | 76.5% |
-| "A test reaches this file" (the Tests page and a file's page) | 2,191 | 99.9% | 88.3% | 99.9% |
+| A test reaches this file, any chain of imports included | 2,191 | 99.9% | 88.3% | 99.9% |
+
+The second row was measured while every chain of imports counted. The Tests page and a
+file's page now say "cannot tell" where only a longer chain leads to the file.
 
 A second measurement, on a slice with complete per-test attribution (37 test
 files, 159 production files), puts `tests_to_run` at 97.5% precision.
@@ -295,7 +300,7 @@ files, 159 production files), puts `tests_to_run` at 97.5% precision.
   there are three, leaving partial ingests out.
 
 Method: [architecture/test-intelligence.md](../architecture/test-intelligence.md) and,
-across layers, [BENCHMARKS.md](../BENCHMARKS.md).
+across layers, [How we measured](../BENCHMARKS_METHODS.md).
 
 ## Where it shows up
 
@@ -322,8 +327,8 @@ change, a candidate, not proof.
   ([payload](../architecture/test-intelligence.md#the-impacted_tests-payload)).
   Its `line_coverage` holds `untested_changes` (the strong signal: in the map,
   but nothing covers the touched lines), `stale_test_candidates` (covered lines
-  whose guarding test is absent from the diff) and `no_coverage_data` (not in
-  the map).
+  whose guarding test is absent from the diff) and `no_coverage_data_total`, the number of
+  files not in the map (`include=["diagnostics"]` lists them as `no_coverage_data`).
 - **Self-check before a push:** `get_change_risk` without a `revspec` measures
   `patch_coverage` over what a push would bring (the working tree with
   untracked files, or `HEAD`) from the merge-base with CI's branch. Uncommitted

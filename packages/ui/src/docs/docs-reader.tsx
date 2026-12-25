@@ -104,6 +104,16 @@ export const DEFAULT_DOCS_READER_COPY: DocsReaderCopy = {
   moreRelated: (n) => `+ ${n} more`,
 };
 
+const DIAGRAM_LINK_RE = /^[ \t]*click \S+ "\?(page=[^"]+)".*\n?/gm;
+
+// A diagram carries its own links to pages. Drop the ones to removed pages.
+export function dropRemovedDiagramLinks(content: string, removed: ReadonlySet<string>): string {
+  if (removed.size === 0) return content;
+  return content.replace(DIAGRAM_LINK_RE, (line, query: string) =>
+    removed.has(new URLSearchParams(query).get("page") ?? "") ? "" : line,
+  );
+}
+
 // Remove the level-1 heading a body opens with. The reader renders the page
 // title as the H1 above the body, so a second H1 is the same page named twice,
 // and when the writer worded it differently ("repowise: overview" under
@@ -403,7 +413,7 @@ function ReaderSkeleton() {
 
 function DocsReaderBody({
   page,
-  pages,
+  pages: allPages,
   repoId,
   sidebarOpen,
   scrollRef,
@@ -440,8 +450,21 @@ function DocsReaderBody({
   freshnessLabels?: FreshnessLabels | undefined;
   c: DocsReaderCopy;
 }) {
+  // A removed page keeps its row in the listing. Nothing here may lead to one,
+  // and a page that names it was written before it went.
+  const removed = useMemo(
+    () => new Set(allPages.filter((p) => p.freshness_status === "tombstone").map((p) => p.id)),
+    [allPages],
+  );
+  const pages = useMemo(
+    () => allPages.filter((p) => p.id === page.id || !removed.has(p.id)),
+    [allPages, removed, page.id],
+  );
   const nav = useMemo(() => computeDocNav(page, pages), [page, pages]);
-  const wikiLinks = useMemo(() => getWikiLinks(page.metadata), [page.metadata]);
+  const wikiLinks = useMemo(
+    () => getWikiLinks(page.metadata).filter((link) => !removed.has(link.target_page_id)),
+    [page.metadata, removed],
+  );
 
   // A page with no model behind it. Structural pages are templates by design
   // and always will be; a model-written page that is still a template has
@@ -459,8 +482,8 @@ function DocsReaderBody({
   // templates do), so the page is named twice. Drop the body's opening H1
   // before anything else reads the content.
   const bodyContent = useMemo(
-    () => stripLeadingTitleHeading(page.content),
-    [page.content],
+    () => dropRemovedDiagramLinks(stripLeadingTitleHeading(page.content), removed),
+    [page.content, removed],
   );
 
   const visibleContent = useMemo(
@@ -739,7 +762,7 @@ function DocsReaderBody({
                 <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2 text-xs text-[var(--color-text-secondary)]">
                   <ChevronRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)] transition-transform group-open/toc:rotate-90" />
                   <span>
-                    {c.builtFromSources(sources.length)}
+                    {c.builtFromSources(new Set(sources.map((s) => s.path)).size)}
                   </span>
                   <span className="ml-auto truncate font-mono text-[10px] text-[var(--color-text-tertiary)]">
                     {sources
@@ -952,7 +975,7 @@ function DocsReaderBody({
             <RelatedList links={relatedLinks} goToPageId={goToPageId} c={c} />
 
             <BacklinksPanel
-              backlinks={getBacklinks(page.metadata)}
+              backlinks={getBacklinks(page.metadata).filter((b) => !removed.has(b.source_page_id))}
               repoId={repoId}
               buildHref={(_rid, pid) => buildPageHref(pid)}
               renderLink={({ href, className, title, children }) => (

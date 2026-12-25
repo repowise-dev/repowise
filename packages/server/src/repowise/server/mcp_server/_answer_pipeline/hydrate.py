@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, Page
+from repowise.server.mcp_server._helpers import _get_repo
 from repowise.server.mcp_server._page_paths import PAGELESS_FILE, in_scope, pageless_path
 
 _log = logging.getLogger("repowise.mcp.answer")
@@ -35,6 +36,7 @@ def _parse_section_meta(raw_meta: str | None, m: dict[str, Any]) -> None:
 async def _page_meta_by_id(ctx: Any, page_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Path, summary, type and freshness of each page id that has a page row."""
     async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
         res = await session.execute(
             select(
                 Page.id,
@@ -43,7 +45,7 @@ async def _page_meta_by_id(ctx: Any, page_ids: list[str]) -> dict[str, dict[str,
                 Page.page_type,
                 Page.freshness_status,
                 Page.metadata_json,
-            ).where(Page.id.in_(page_ids))
+            ).where(Page.repository_id == repository.id, Page.id.in_(page_ids))
         )
         out: dict[str, dict[str, Any]] = {}
         for row in res.all():
@@ -123,11 +125,12 @@ async def hydrate_hits(hits: list[dict], ctx: Any, *, scope: str | None = None) 
     return out
 
 
-async def _file_pageranks(ctx: Any, paths: list[str]) -> dict[str, float]:
+async def _file_pageranks(ctx: Any, repo_id: str, paths: list[str]) -> dict[str, float]:
     """PageRank of each file node among *paths*."""
     async with get_session(ctx.session_factory) as session:
         res = await session.execute(
             select(GraphNode.node_id, GraphNode.pagerank).where(
+                GraphNode.repository_id == repo_id,
                 GraphNode.node_id.in_(paths),
                 GraphNode.node_type == "file",
             )
@@ -143,7 +146,7 @@ def _max_page_rank(hits: list[dict], pr_by_path: dict[str, float]) -> float:
     return max_pr or max(pr_by_path.values(), default=0.0)
 
 
-async def apply_pagerank_bias(hits: list[dict], ctx: Any) -> None:
+async def apply_pagerank_bias(hits: list[dict], ctx: Any, repo_id: str) -> None:
     """Multiply each hit's score by a PageRank bias, then re-sort (in place).
 
     Normalised within the candidates, not the whole graph, so a famous but
@@ -154,7 +157,7 @@ async def apply_pagerank_bias(hits: list[dict], ctx: Any) -> None:
     paths = [h.get("target_path") for h in hits if h.get("target_path")]
     if not paths:
         return
-    pr_by_path = await _file_pageranks(ctx, paths)
+    pr_by_path = await _file_pageranks(ctx, repo_id, paths)
     if not pr_by_path:
         return
     max_pr = _max_page_rank(hits, pr_by_path)

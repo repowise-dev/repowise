@@ -1,8 +1,9 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
 import { BellOff, Check, PanelRight, X } from "lucide-react";
 import { toast } from "sonner";
+import { withInlineCode } from "../shared/inline-code";
 import {
   ACTION_TIER_LABELS,
   ACTION_TIER_ORDER,
@@ -196,18 +197,7 @@ export function useActionPrompt(): {
   return { openActionPrompt, promptModal };
 }
 
-/** Split a title on backticks so paths and symbols set in mono. */
-export function renderActionTitle(title: string): ReactNode {
-  return title.split("`").map((part, i) =>
-    i % 2 === 1 ? (
-      <code key={i} className="font-mono text-[0.85em] [overflow-wrap:anywhere]">
-        {part}
-      </code>
-    ) : (
-      <Fragment key={i}>{part}</Fragment>
-    ),
-  );
-}
+export { withInlineCode as renderActionTitle };
 
 // en-US grouping, as the server writes `{n:,}`, so a local sentence reads the same.
 function plural(n: number, noun: string): string {
@@ -583,7 +573,7 @@ export function NextActions({
         loadPrompt={loadPrompt}
         showCliCommands={showCliCommands}
         LinkComponent={LinkComponent}
-        renderTitle={renderActionTitle}
+        renderTitle={withInlineCode}
       />
       {promptModal}
     </OverviewSection>
@@ -681,7 +671,7 @@ export function ActionRow({
             />
           )}
           <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:text-[var(--color-accent-primary)]">
-            {renderActionTitle(action.title)}
+            {withInlineCode(action.title)}
           </p>
         </div>
         {location ? (
@@ -692,7 +682,7 @@ export function ActionRow({
         {/* One line of impact; the figures behind it (gain, finding, size,
             severity) live in the drawer the row opens, so the list stays a scan. */}
         <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
-          {renderActionTitle(action.impact)}
+          {withInlineCode(action.impact)}
         </p>
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">

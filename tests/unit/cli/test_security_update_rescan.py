@@ -93,10 +93,10 @@ def _persist_index_only(tmp_path, parsed_files, source_map, graph_builder, chang
 
 
 def _persist_docs_mode(tmp_path, parsed_files, source_map, graph_builder, changed):
-    from repowise.cli.commands.update_cmd.persistence import _persist_full_update_async
+    from tests.unit._docs_update import write_docs_update
 
     asyncio.run(
-        _persist_full_update_async(
+        write_docs_update(
             repo_path=tmp_path,
             repo_name=tmp_path.name,
             generated_pages=[],

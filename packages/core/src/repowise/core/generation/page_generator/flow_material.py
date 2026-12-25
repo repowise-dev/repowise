@@ -23,7 +23,10 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..flow_entries import CLI, DocSection, LineReader
+from repowise.core.entries.model import CLI, PROGRAM
+from repowise.core.entries.source import LineReader
+
+from ..flow_entries import DocSection
 from ..flow_pages import FlowPlan
 from ..flow_trace import FlowStep
 
@@ -211,7 +214,7 @@ def _capped(out: list[str]) -> str:
 def _surface(plan: FlowPlan, graph: Any, read: LineReader) -> str:
     root = plan.steps[0]
     if root.path.endswith(".go"):
-        return go_flags_summary(read(root.path)) if plan.kind == CLI else ""
+        return go_flags_summary(read(root.path)) if plan.kind in (PROGRAM, CLI) else ""
     attrs = graph.nodes.get(root.symbol_id, {}) if root.symbol_id in graph else {}
     return options_summary(attrs.get("decorators") or ())
 
@@ -234,10 +237,10 @@ def _phrases(plan: FlowPlan) -> tuple[list[str], list[str]]:
     """(phrases to count in a section, words to look for in its heading)."""
     public = plan.public or plan.steps[0].name
     last = re.split(r"[ .]", public)[-1]
-    if plan.kind == CLI and " " not in public:
+    if plan.kind in (PROGRAM, CLI) and " " not in public:
         # The bare program name: plain mentions are everywhere, so only typed forms count.
         return [f"`{public}`", f"`{public} ", f"$ {public}", f"\n{public} "], ["commands"]
-    if plan.kind == CLI:
+    if plan.kind in (PROGRAM, CLI):
         return [public, f"`{public}`"], [last]
     if "." in public:
         return [public, f".{last}("], [last]

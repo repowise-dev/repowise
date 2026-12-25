@@ -11,14 +11,8 @@ from typing import Any
 
 import structlog
 
-from repowise.core.analysis.dead_code.file_reachability import (
-    ReachabilityRescues,
-    build_package_file_map,
-    file_dependency_neighbors,
-    is_file_reachable,
-)
-from repowise.core.analysis.execution_flows import rank_by_importance
-from repowise.core.ids import file_path_of, is_external
+from repowise.core.analysis.dead_code.file_reachability import file_dependency_neighbors
+from repowise.core.ids import is_external
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANGUAGES
 from repowise.core.ingestion.models import ParsedFile, RepoStructure, Symbol
 from repowise.core.ingestion.package_roots import (
@@ -236,34 +230,6 @@ def build_concept_index(
         for _, name, path in candidates[:_MAX_CONCEPT_ROWS]
     ]
     return rows, len(candidates) - len(rows)
-
-
-def _flow_entry_is_reachable(flow: Any, graph: Any, rescues: ReachabilityRescues) -> bool:
-    """Can anything actually get to this flow's entry point?
-
-    Execution-flow scoring treats zero inbound calls as its strongest positive
-    signal, because a symbol nothing calls looks like a front door. File-level
-    reachability reads the same evidence in the opposite direction: a file
-    nothing imports is ``unreachable_file``. So a file with no importers was
-    promoted to Primary Execution Flow #1 *and* reported as dead code, from
-    the same fact, on the same index.
-
-    Dead code is right in that argument and the flow is wrong, so drop the
-    flow. Which files that argument spares is not decided here: it is
-    :func:`is_file_reachable`, the same predicate the dead-code pass asks, so
-    the two cannot drift. This function only resolves a flow to a file path.
-
-    An unresolvable entry point stays. That is the one rescue local to this
-    caller, and it is the only forgiving-by-default limb left now that the
-    caller supplies the package map: a missed drop leaves one wrong flow on the
-    page, while an over-eager drop empties the section. Same asymmetry
-    ``ReachabilityRescues`` records for ``package_files``.
-    """
-    node = graph.nodes.get(flow.entry_point_id, {})
-    path = node.get("file_path") or file_path_of(flow.entry_point_id) or ""
-    if not path:
-        return True
-    return is_file_reachable(path, graph, rescues)
 
 
 # ---------------------------------------------------------------------------
@@ -929,7 +895,6 @@ class ContextAssembler:
 
         # Community metadata from graph builder
         communities_list: list[dict] = []
-        execution_flows_list: list[dict] = []
         if graph_builder is not None:
             try:
                 # ``community_info()`` maps community id to ``CommunityInfo``.
@@ -947,77 +912,9 @@ class ContextAssembler:
                 communities_list.sort(key=lambda c: (-c["size"], c["id"]))
                 communities_list = communities_list[:10]
             except Exception as exc:
-                # Same silent shape as the flow block below, which is how that
-                # one went a year unnoticed. Say something.
+                # An empty section is a fine outcome, a silent one is not.
                 log.warning(
                     "overview_communities_unavailable",
-                    error=str(exc),
-                    error_type=type(exc).__name__,
-                )
-
-            try:
-                flow_report = graph_builder.execution_flows()
-                if flow_report and hasattr(flow_report, "flows"):
-                    # Most important first: the templates render the first
-                    # five, so the order here is the selection.
-                    ranked = rank_by_importance(flow_report.flows)
-                    flow_graph = graph_builder.graph()
-                    # The package map is supplied, so a Go / JVM / C-C++ file
-                    # is answered for rather than assumed reachable. It used to
-                    # be withheld because the file-level cost looked large, but
-                    # the file-level cost is the wrong quantity: a flow's entry
-                    # point is a function in a file something imports, so the
-                    # flipped files are mostly not flow entries. Measured over
-                    # the indexed repositories by tracing flows for real, the
-                    # map costs **1 flow of 1,416 kept**, on one repository,
-                    # changes no rendered top five and empties no section.
-                    #
-                    # Residual risk this does not remove, and no test can: on a
-                    # repository where every traced flow starts in a package
-                    # with no live sibling, this empties the section rather
-                    # than showing wrong flows. The corpus holds no such
-                    # repository, but "measured on 42" is not "cannot happen",
-                    # which is what the log below is for.
-                    #
-                    # Built once, and only when there is something to filter:
-                    # three passes over the node ids of a graph that can reach
-                    # 175k nodes.
-                    flow_rescues = ReachabilityRescues(
-                        repo_root=self._repo_path,
-                        package_files=build_package_file_map(flow_graph) if ranked else None
-                    )
-                    kept = [
-                        f for f in ranked if _flow_entry_is_reachable(f, flow_graph, flow_rescues)
-                    ]
-                    if len(kept) != len(ranked):
-                        # The section disappears when this empties it, and a
-                        # silently empty section is the failure the comment
-                        # below was written to end. Say how many and why.
-                        log.info(
-                            "overview_flows_dropped_unreachable",
-                            dropped=len(ranked) - len(kept),
-                            kept=len(kept),
-                        )
-                    ranked = kept
-                    for flow in ranked[:5]:
-                        execution_flows_list.append(
-                            {
-                                "entry_point": flow.entry_point_id,
-                                "entry_point_name": flow.entry_point_name,
-                                "score": round(flow.entry_point_score, 3),
-                                "trace_length": len(flow.trace) if hasattr(flow, "trace") else 0,
-                            }
-                        )
-            except Exception as exc:
-                # This was a bare ``except: pass`` reading ``flow.entry_point``
-                # and ``flow.score`` off a dataclass whose fields are
-                # ``entry_point_id`` and ``entry_point_score``. The
-                # AttributeError was swallowed, the list stayed empty, and the
-                # template's ``{% if %}`` guard dropped the section — so no
-                # overview has ever carried an execution flow. An empty
-                # section is a fine outcome; a silent one is not.
-                log.warning(
-                    "overview_execution_flows_unavailable",
                     error=str(exc),
                     error_type=type(exc).__name__,
                 )
@@ -1042,7 +939,6 @@ class ContextAssembler:
             top_files_by_pagerank=top_files,
             circular_dependency_count=circular_count,
             communities=communities_list,
-            execution_flows=execution_flows_list,
             external_systems=external_systems or [],
             decision_records=decision_records or [],
             package_stats=package_stats,

@@ -753,7 +753,7 @@ wires the four action callbacks.
 ### `graph/graph-toolbar` — `GraphToolbar`
 
 Top-right toolbar exposing view mode, color mode, hide-tests toggle,
-fit-view, path-finder toggle, flows toggle, and a search input. Also
+fit-view, path-finder toggle, and a search input. Also
 exports the `ColorMode` (`language` / `community` / `risk`) and
 `ViewMode` (`module` / `full` / `architecture` / `dead` / `hotfiles`)
 unions consumed by `GraphLegend` and the host.
@@ -765,7 +765,6 @@ unions consumed by `GraphLegend` and the host.
 | `hideTests` / `onHideTestsChange` | `boolean` / `(v) => void` | yes |
 | `onFitView` | `() => void` | yes |
 | `showPathFinder` / `onTogglePathFinder` | `boolean` / `() => void` | yes |
-| `showFlows` / `onToggleFlows` | `boolean` / `() => void` | yes |
 | `searchQuery` / `onSearchChange` | `string` / `(q) => void` | yes |
 
 ### `graph/graph-legend` — `GraphLegend`
@@ -987,16 +986,6 @@ available.
 | Prop | Type | Required |
 |------|------|----------|
 | `moduleGraph` | `ModuleGraph` (`@repowise-dev/types/graph`) | yes |
-
-### `dashboard/execution-flows-panel` — `ExecutionFlowsPanel`
-
-Top-8 execution flows with collapsible call traces. `repoId` is
-accepted for parity with other dashboard tiles but currently unused.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `flows` | `ExecutionFlowEntry[]` (`@repowise-dev/types/graph`) | yes |
-| `repoId` | `string` | yes |
 
 ### `dashboard/health-score-ring` — `HealthScoreRing`
 
@@ -1461,7 +1450,7 @@ Also exported: `buildCodeGraphTree(nodes, links)` (the pure builder),
 
 The full graph canvas. Presentational shell over Sigma that handles
 view-mode, drill-down, search, hover/selection, context menu,
-execution-flow highlighting, constellation hubs, and layout. The
+constellation hubs, and layout. The
 consumer supplies every dataset (one per view mode) and renders the
 data-coupled child panels (path-finder, community-panel) via slot
 render props. The component does NOT read `window.location` — initial
@@ -1481,7 +1470,6 @@ URL-derived state arrives via `initialViewMode` / `initialColorMode` /
 | `hotFilesGraph` | `GraphExport \| undefined` | yes | Hot-files-only graph. |
 | `isLoadingHotFilesGraph` | `boolean` | yes | |
 | `communities` | `CommunitySummaryItem[]` | no | Used for the legend's community labels. |
-| `executionFlows` | `ExecutionFlows` | no | Backs the flows side panel + trace highlighting. |
 | `constellationGraph` / `constellationSlices` / `onExpandedHubsChange` | see types | no | Radial Knowledge-Graph scope: community super-graph, expanded-hub member slices, and the fetch trigger. |
 | `initialViewMode` | `ViewMode` | no | Initial scope (incl. `dead` / `hotfiles` / `unified`, which seed the signal overlays). |
 | `initialColorMode` | `ColorMode` | no | Initial node color mode; hosts derive it from their URL state. |

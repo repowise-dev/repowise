@@ -65,7 +65,7 @@ def _factory(session: _FakeSession):
 
 async def test_pg_embed_batch_single_executemany() -> None:
     session = _FakeSession()
-    store = PgVectorStore(_factory(session), MockEmbedder())
+    store = PgVectorStore(_factory(session), MockEmbedder(), repository_id="r")
 
     await store.embed_batch([("p1", "alpha", {}), ("p2", "beta", {}), ("p3", "gamma", {})])
 
@@ -74,13 +74,13 @@ async def test_pg_embed_batch_single_executemany() -> None:
     assert "UPDATE wiki_pages SET embedding" in stmt
     assert isinstance(params, list) and len(params) == 3
     assert [p["pid"] for p in params] == ["p1", "p2", "p3"]
-    assert all(p["emb"].startswith("[") for p in params)
+    assert all(p["emb"].startswith("[") and p["repo_id"] == "r" for p in params)
     assert session.commits == 1
 
 
 async def test_pg_embed_batch_empty_is_noop() -> None:
     session = _FakeSession()
-    store = PgVectorStore(_factory(session), MockEmbedder())
+    store = PgVectorStore(_factory(session), MockEmbedder(), repository_id="r")
     await store.embed_batch([])
     assert session.executed == []
 
@@ -98,14 +98,14 @@ async def test_pg_batch_summaries_single_query_first_row_wins() -> None:
         ("c.py", "", {}),  # empty summary dropped
     ]
     session = _FakeSession(rows=rows)
-    store = PgVectorStore(_factory(session), MockEmbedder())
+    store = PgVectorStore(_factory(session), MockEmbedder(), repository_id="r")
 
     out = await store.get_page_summaries_by_paths(["a.py", "b.py", "c.py"])
 
     assert len(session.executed) == 1
     stmt, params = session.executed[0]
     assert "target_path IN" in stmt
-    assert params == {"paths": ["a.py", "b.py", "c.py"]}
+    assert params == {"repo_id": "r", "paths": ["a.py", "b.py", "c.py"]}
     assert out == {
         "a.py": {"summary": "Summary of a", "key_exports": ["A"]},
         "b.py": {"summary": "Summary of b", "key_exports": ["B1", "B2"]},
@@ -114,7 +114,7 @@ async def test_pg_batch_summaries_single_query_first_row_wins() -> None:
 
 async def test_pg_batch_summaries_empty_paths() -> None:
     session = _FakeSession()
-    store = PgVectorStore(_factory(session), MockEmbedder())
+    store = PgVectorStore(_factory(session), MockEmbedder(), repository_id="r")
     assert await store.get_page_summaries_by_paths([]) == {}
     assert session.executed == []
 
@@ -179,7 +179,7 @@ async def test_in_memory_delete_many_empty_is_noop() -> None:
 
 async def test_pg_delete_many_single_update_with_in_params() -> None:
     session = _FakeSession()
-    store = PgVectorStore(_factory(session), MockEmbedder())
+    store = PgVectorStore(_factory(session), MockEmbedder(), repository_id="r")
 
     await store.delete_many(["p1", "p2", "p3"])
 
@@ -187,13 +187,13 @@ async def test_pg_delete_many_single_update_with_in_params() -> None:
     stmt, params = session.executed[0]
     assert "UPDATE wiki_pages SET embedding = NULL" in stmt
     assert "id IN" in stmt
-    assert params == {"ids": ["p1", "p2", "p3"]}
+    assert params == {"repo_id": "r", "ids": ["p1", "p2", "p3"]}
     assert session.commits == 1
 
 
 async def test_pg_delete_many_empty_is_noop() -> None:
     session = _FakeSession()
-    store = PgVectorStore(_factory(session), MockEmbedder())
+    store = PgVectorStore(_factory(session), MockEmbedder(), repository_id="r")
     await store.delete_many([])
     assert session.executed == []
     assert session.commits == 0

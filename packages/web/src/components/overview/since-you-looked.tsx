@@ -38,8 +38,9 @@ import type {
 import { briefingPending, useChangeBriefing } from "@/lib/hooks/use-change-briefing";
 import { pageHref } from "@/lib/utils/page-href";
 import { useCanAsk } from "@/components/setup/use-setup";
-import { apiAnchor, commitsViewHref } from "@/lib/changes";
-import { defaultWindow, keepSeenMarker, markerDate, readVisitMarker, windowCoversVisit } from "@/lib/since-marker";
+import { apiAnchor, changeHref, commitsViewHref, shortChangeId } from "@/lib/changes";
+import { useKeepSeen, useSinceWindow } from "@/lib/hooks/use-since-window";
+import { markerDate } from "@/lib/since-marker";
 
 type Briefing = ChangeBriefingResponse;
 type T = ReturnType<typeof useTranslations<"overview.since">>;
@@ -49,20 +50,11 @@ const SIGNALS = ["lines", "changes", "visible", "files_added", "links", "depende
 /** Rows the server lists before it caps (`FACT_ROWS`); a list this long may hold more. */
 const FACT_ROWS = 20;
 
-export function changeHref(repoId: string, changeId: string): string {
-  return `/repos/${repoId}/changes/${encodeURIComponent(changeId)}`;
-}
-
 /** The knowledge graph in "since" mode for the same window, with `component` selected when named. */
 export function graphHref(repoId: string, kind: BriefingWindowKind, component?: string): string {
   const q = new URLSearchParams({ since: "true", window: kind });
   if (component) q.set("component", component);
   return `/repos/${repoId}/knowledge-graph?${q.toString()}`;
-}
-
-/** A change id as a reader scans it: a full commit sha cut to seven characters. */
-export function shortChangeId(id: string): string {
-  return id.replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/g, "$1");
 }
 
 /** The prose with each cited change id (`[pr-12]`) linked to its change page. */
@@ -84,18 +76,11 @@ export function SinceYouLooked({
   /** Its figures: the health score folds into the briefing's numbers line, so the page has one "what changed" block. */
   week?: WeekChange | undefined;
 }) {
-  // undefined until read: storage exists only in the browser.
-  const [marker, setMarker] = useState<string | null | undefined>(undefined);
-  const [kind, setKind] = useState<BriefingWindowKind>("7d");
+  const { marker, kind, setKind } = useSinceWindow(repoId);
   const [depth, setDepth] = useState<BriefingDepth>("plain");
   // The open full-briefing section belongs to the window and depth it was read in.
   const [, setBriefingParam] = useQueryState("briefing");
   const canAsk = useCanAsk(repoId);
-  useEffect(() => {
-    const stored = readVisitMarker(repoId);
-    setMarker(stored);
-    setKind(defaultWindow(stored));
-  }, [repoId]);
 
   const { briefing, error, notFound, stalled } = useChangeBriefing(
     marker === undefined ? null : repoId,
@@ -103,13 +88,7 @@ export function SinceYouLooked({
     depth,
     marker ?? null,
   );
-  // Only once a briefing has rendered, and only one that reaches back to the
-  // visit's marker, does the reader count as having seen it.
-  useEffect(() => {
-    if (briefing && marker !== undefined && windowCoversVisit(marker, briefing.window)) {
-      keepSeenMarker(repoId, briefing.window);
-    }
-  }, [repoId, briefing, marker]);
+  useKeepSeen(repoId, marker, briefing?.window);
 
   // Once any briefing has shown this visit, a failed request keeps the panel
   // and its controls (a failed poll keeps its briefing; a failed switch says so).
@@ -248,6 +227,8 @@ type Coverage = Briefing["coverage"] & {
   api_eligible?: number;
   /** Checked changes with a file parsed on one side only, so compared in part. */
   api_partial?: number;
+  /** Breaks left out, as a commit that landed no change of the window made them. */
+  api_outside?: number;
   complete?: boolean;
 };
 
@@ -356,9 +337,11 @@ export function apiCoverage(
 export function coverageLine(b: Briefing, t: T): string {
   const cov = apiCoverage(b);
   if (!cov) return "";
-  return cov.partial > 0
+  const line = cov.partial > 0
     ? t("coverageCheckedPartial", { checked: cov.checked, eligible: cov.eligible, partial: cov.partial })
     : t("coverageChecked", { checked: cov.checked, eligible: cov.eligible });
+  const outside = (b.coverage as Coverage).api_outside ?? 0;
+  return outside > 0 ? `${line} ${t("coverageOutside", { count: outside })}` : line;
 }
 
 /** What an empty might-break list may honestly say: "nothing" only when every change was checked. */
@@ -593,6 +576,11 @@ function BriefingBody({
   );
 }
 
+/** Changes whose structure is still to read: the pending compare of the window's two ends is none. */
+function changesPending(b: Briefing): number {
+  return b.coverage.structure_pending - (b.coverage.api_pending ? 1 : 0);
+}
+
 function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   const notes: string[] = [];
   // History rewritten (a force-push) since the visit: the window is what is stored now.
@@ -602,7 +590,8 @@ function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   else if (w.history_reset) notes.push(t("historyReset"));
   // Indexed history starts inside the window: say what it really covers.
   if (w.history_from) notes.push(t("historyFrom", { date: formatDate(w.history_from) }));
-  if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
+  const reading = changesPending(b);
+  if (reading > 0) notes.push(t("structurePending", { count: reading }));
   if ((b.coverage.structure_failed ?? 0) > 0) notes.push(t("structureFailed", { count: b.coverage.structure_failed ?? 0 }));
   if (b.prose_status === "writing" && !stalled) notes.push(t("proseWriting"));
   if (b.prose_status === "failed") notes.push(t("proseFailed"));
@@ -1185,7 +1174,7 @@ function shapeText(b: Briefing, t: T): string {
   const scoped = read !== undefined && read < b.window.changes;
   if (!parts.length) {
     if (scoped && read === 0) {
-      return b.coverage.structure_pending > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
+      return changesPending(b) > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
     }
     return scoped ? t("shapeNoneScoped", { read, total: b.window.changes }) : t("shapeNone");
   }

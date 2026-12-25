@@ -422,7 +422,7 @@ export const GraphLegend = memo(function GraphLegend({
   // read; and toggling a community that is not drawn changes nothing while
   // leaving its swatch filled. Community filtering is a whole-repo grammar, so
   // the scoped key drops it and keys what is on the canvas — following
-  // `health/map/legend.tsx` and `system-map-legend.tsx`, where the key reads
+  // `health/map/legend.tsx`, where the key reads
   // the same source the marks do.
   if (scopeLabel) {
     const members = sliceCounts?.members ?? nodeCount;

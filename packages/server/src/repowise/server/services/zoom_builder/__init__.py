@@ -21,14 +21,23 @@ from dataclasses import dataclass, replace
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
+from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_repo_services
 from repowise.server.services.c4_builder.architecture import build_architecture_view
 from repowise.server.services.c4_builder.models import ArchitectureView
 
 from .calls import cached_projected_calls
 from .containers import build_containers
 from .externals import build_externals, resolve_imports
-from .metrics import rollup_health, rollup_metrics
-from .models import ZoomContainer, ZoomExternal, ZoomMap, ZoomNode, ZoomRelation, evolve
+from .metrics import name_entry_files, rollup_health, rollup_metrics
+from .models import (
+    ZoomContainer,
+    ZoomEntryFile,
+    ZoomExternal,
+    ZoomMap,
+    ZoomNode,
+    ZoomRelation,
+    evolve,
+)
 from .relations import aggregate_relations
 from .scoring import FileStat, compute_file_signals, score_tree
 from .technology import TECHNOLOGY_LIMIT, file_technologies, rollup_labels
@@ -39,6 +48,7 @@ __all__ = [
     # calls ``assemble_zoom_map`` directly rather than porting it.
     "ModuleInfo",
     "ZoomContainer",
+    "ZoomEntryFile",
     "ZoomExternal",
     "ZoomMap",
     "ZoomNode",
@@ -65,7 +75,8 @@ def assemble_zoom_map(
     health: dict[str, tuple[float, int]] | None = None,
     modules: dict[str, ModuleInfo] | None = None,
     call_edges: list[tuple[str, str, str]] | None = None,
-    checkout: str | None = None,
+    services: RepoServices = NO_SERVICES,
+    walkthroughs: dict[str, str] | None = None,
 ) -> ZoomMap:
     """Pure assembly: ``ArchitectureView`` -> ``ZoomMap``. No DB.
 
@@ -84,10 +95,13 @@ def assemble_zoom_map(
     so both endpoints of a symbol edge are filtered out before it arrives -- so
     they come in beside it. Optional for the same reasons as the two above.
 
-    External systems, containers and technologies need nothing beyond the view
-    (its ``external_systems``, its ``external:*`` import edges and its file
-    paths), so a view without them yields empty lists. ``checkout`` is the
-    repository on disk, read only to name a container after its manifest.
+    ``walkthroughs`` maps an entry file to the page that follows what it starts.
+    Without it the entry files are named and lead to their file pages.
+
+    External systems and technologies need nothing beyond the view (its
+    ``external_systems``, its ``external:*`` import edges and its file paths),
+    so a view without them yields empty lists. ``services`` are the
+    repository's, from its build units, and each is a container.
     """
     health = health or {}
     # The view is loaded file-only, but the curated node_type can be
@@ -162,10 +176,11 @@ def assemble_zoom_map(
 
     root_id, nodes = build_tree(view.project_name, layers, leaf_info, modules)
     nodes = rollup_metrics(root_id, nodes)
+    nodes = name_entry_files(nodes, view.entry_points, walkthroughs or {})
     nodes = rollup_health(root_id, nodes)
     nodes = score_tree(root_id, nodes, signals)
     relations = aggregate_relations(nodes, edges)
-    nodes, boundary = _annotate_boundaries(view, root_id, nodes, edges, checkout)
+    nodes, boundary = _annotate_boundaries(view, root_id, nodes, edges, services)
 
     # Honest count of files actually placed in the tree (a file the view knows
     # about but that curation assigned to no layer is not in the tree, so
@@ -207,7 +222,7 @@ def _annotate_boundaries(
     root_id: str,
     nodes: dict[str, ZoomNode],
     edges: list[tuple[str, str, str]],
-    checkout: str | None,
+    services: RepoServices,
 ) -> tuple[dict[str, ZoomNode], _Boundaries]:
     """Fill technologies and container ids on the nodes; build externals and containers."""
     leaves = {n.path: n for n in nodes.values() if n.kind == "file"}
@@ -215,7 +230,7 @@ def _annotate_boundaries(
     externals, ext_relations = build_externals(nodes, imports)
     file_techs = file_technologies(nodes, imports)
     containers, owner = build_containers(
-        # Every indexed file, so a manifest no layer claims still marks its root.
+        services,
         (
             n.id
             for n in view.nodes
@@ -229,7 +244,6 @@ def _annotate_boundaries(
         edges=edges,
         entry_points=view.entry_points,
         project_name=view.project_name,
-        checkout=checkout,
     )
     file_containers = {leaves[path].id: (cid,) for path, cid in owner.items()}
     techs = rollup_labels(root_id, nodes, file_techs, TECHNOLOGY_LIMIT)
@@ -328,10 +342,8 @@ async def build_zoom_map(
 ) -> ZoomMap:
     """Derive the zoom map for ``repo_id`` from the persisted graph."""
     from repowise.core.persistence import crud
-    from repowise.server.services.c4_builder import load_repo
 
     view = await build_architecture_view(session, repo_id, include_symbols=False)
-    repo = await load_repo(session, repo_id)
     modules = await _load_module_names(session, repo_id)
     # The view is file-only, so the whole symbol-level execution graph was
     # filtered out of it. Read it back and project it onto file pairs.
@@ -362,8 +374,28 @@ async def build_zoom_map(
         health=health,
         modules=modules,
         call_edges=call_edges,
-        checkout=repo.local_path if repo else None,
+        services=await load_repo_services(session, repo_id) or NO_SERVICES,
+        walkthroughs=await _load_walkthroughs(session, repo_id),
     )
+
+
+async def _load_walkthroughs(session: AsyncSession, repo_id: str) -> dict[str, str]:
+    """File -> the walkthrough page that starts in it, the first in reading order."""
+    from sqlalchemy import select
+
+    from repowise.core.ids import file_path_of
+    from repowise.core.persistence.crud.tombstoned_pages import live_page
+    from repowise.core.persistence.models import Page
+
+    rows = await session.execute(
+        select(Page.target_path, Page.id)
+        .where(Page.repository_id == repo_id, Page.page_type == "flow_page", live_page())
+        .order_by(Page.display_order, Page.id)
+    )
+    pages: dict[str, str] = {}
+    for target_path, page_id in rows:
+        pages.setdefault(file_path_of(target_path), page_id)
+    return pages
 
 
 async def _load_module_names(session: AsyncSession, repo_id: str) -> dict[str, ModuleInfo]:

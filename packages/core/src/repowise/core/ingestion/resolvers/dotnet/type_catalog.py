@@ -170,6 +170,22 @@ class TypeCatalog:
                 return held & relevant == relevant
         return False
 
+    def may_have(
+        self, full_name: str, member: str, arguments: int | None, *, static: bool = False
+    ) -> bool | None:
+        """Whether *full_name* or a base has a method *member* in any framework version,
+        one some overload of which takes that many *arguments* if they are given. With
+        *static* any static member counts too. None where one of the types is not here."""
+        unread = self.split(full_name) is None
+        for namespace, name in self._chain(full_name):
+            for column in (2, 3) if static else (3,):
+                for taken in self._taken(namespace, name, column, member):
+                    if arguments is None or not taken.arguments or arguments in taken.arguments:
+                        return True
+            bases = self._types[namespace][name][1].split()
+            unread = unread or any(self.split(base) is None for base in bases)
+        return None if unread else False
+
     def nested_in(self, full_name: str, member: str) -> bool:
         """Whether *full_name* or a base declares the nested type *member*."""
         return any(

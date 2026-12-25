@@ -17,7 +17,7 @@
         "confidence": "medium",
         "measured": false,
         "role": "request",
-        "prerequisite": "No test reaches `usage_statistics`; add a characterization test before the edit."
+        "prerequisite": "Check whether a test runs `usage_statistics`; if none does, add a characterization test before the edit."
       }
     },
     {

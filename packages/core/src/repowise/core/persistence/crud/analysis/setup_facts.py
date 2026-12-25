@@ -40,6 +40,7 @@ from repowise.core.analysis.actions.setup import (
 
 from ...models import ActionState, CoverageFile, EvidenceRun, GitCommit, Repository
 from .actions import set_action_state
+from .index_presence import on_indexed_file
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +149,9 @@ async def decisions_seed_declined(session: AsyncSession, repo_id: str) -> bool:
 
 async def _coverage_ingested(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     row = await session.execute(
-        select(CoverageFile.id).where(CoverageFile.repository_id == repo_id).limit(1)
+        select(CoverageFile.id)
+        .where(CoverageFile.repository_id == repo_id, on_indexed_file(CoverageFile))
+        .limit(1)
     )
     return {"coverage_ingested": row.first() is not None}
 

@@ -19,8 +19,7 @@ Internal layout (Phase 1 refactor):
                             them, framework decorators, fixture path segments,
                             non-code languages.
 - ``file_reachability.py`` — ``is_file_reachable``, the one answer to "can
-                            anything reach this file", shared with the
-                            repo-overview assembler.
+                            anything reach this file".
 - ``dynamic_markers.py``  — ``_DYNAMIC_IMPORT_MARKERS`` source-text dict
                             + ``find_dynamic_import_files()`` scanner.
                             Phase 2 (A1/A2) work lands here.

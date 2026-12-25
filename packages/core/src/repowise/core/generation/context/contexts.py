@@ -213,7 +213,6 @@ class RepoOverviewContext:
     circular_dependency_count: int
     # Graph intelligence enrichment
     communities: list[dict] = field(default_factory=list)
-    execution_flows: list[dict] = field(default_factory=list)
     # Phase 2: third-party dependencies + headline architectural decisions
     external_systems: list[dict] = field(default_factory=list)
     decision_records: list[dict] = field(default_factory=list)

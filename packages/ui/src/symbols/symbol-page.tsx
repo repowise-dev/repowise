@@ -1,3 +1,5 @@
+"use client";
+
 import { Flame } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { fileEntityPath, symbolEntityPath } from "../shared/entity/routes";

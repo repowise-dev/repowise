@@ -73,9 +73,7 @@ async def test_co_change_edge_is_not_a_dependency_path(setup_mcp, factory):
 
 
 @pytest.mark.asyncio
-async def test_a_node_with_only_temporal_edges_still_reaches_the_fallbacks(
-    setup_mcp, factory
-):
+async def test_a_node_with_only_temporal_edges_still_reaches_the_fallbacks(setup_mcp, factory):
     """Filtering edges must not delete nodes.
 
     The graph is built from edge endpoints, so a file whose only edges were
@@ -153,4 +151,32 @@ async def test_real_import_path_still_resolves(setup_mcp, factory):
         "src/auth/middleware.py",
         "src/auth/service.py",
         _TARGET,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_hop_through_a_guessed_call_says_so(setup_mcp, factory):
+    from repowise.server.mcp_server import get_dependency_path
+
+    async with factory() as s:
+        s.add(
+            GraphEdge(
+                id="ge-guess-path",
+                repository_id=setup_mcp,
+                source_node_id=_TARGET,
+                target_node_id="src/auth/middleware.py",
+                imported_names_json="[]",
+                edge_type="calls",
+                resolution_origin="receiver_global",
+                created_at=_NOW,
+            )
+        )
+        await s.commit()
+
+    result = await get_dependency_path(_TARGET, "src/auth/service.py")
+
+    assert [(h["node"], h.get("guess")) for h in result["path"]] == [
+        (_TARGET, True),
+        ("src/auth/middleware.py", None),
+        ("src/auth/service.py", None),
     ]

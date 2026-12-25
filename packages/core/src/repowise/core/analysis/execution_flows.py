@@ -52,7 +52,6 @@ _TIER3_NAMES = re.compile(
     re.IGNORECASE,
 )
 
-# Files to exclude from entry point scoring — test, demo, fixture, etc.
 # ---------------------------------------------------------------------------
 # Why a trace stopped
 # ---------------------------------------------------------------------------
@@ -73,7 +72,7 @@ FlowTermination = Literal[
     # Every successor sat below the confidence floor; `termination_detail`
     # carries which origins were declined.
     "confidence_filtered",
-    # Every successor was a test/demo/fixture node.
+    # Every successor was in a file a flow leaves out.
     "excluded_target",
     # No outgoing execution edges were recorded. Deliberately not called a leaf: a
     # symbol whose calls we failed to resolve looks exactly like this, and
@@ -203,6 +202,7 @@ def execution_flow_signature(graph: nx.DiGraph, community_map: dict[str, int]) -
             d.get("visibility"),
             d.get("name"),
             bool(d.get("is_entry_point")),
+            is_excluded_node(graph, node_id),
             community_map.get(node_id),
         )
         h.update(repr(row).encode("utf-8", "replace"))
@@ -244,18 +244,16 @@ def build_call_degree_maps(
 
 
 def is_excluded_node(graph: nx.DiGraph, node_id: str) -> bool:
-    """True if the node lives in a test/demo/fixture/script path.
+    """True if the node sits in a file a flow leaves out.
 
-    Only symbol nodes carry a ``file_path`` attribute, so the id is the
-    fallback. That covers a file node — whose id *is* its path — and an
-    unresolved call target, where the bare name is all we have. Both were
-    previously read as "no path" and so never excluded, which let
-    ``scripts/build.py`` and a mis-resolved ``test_helper`` into traces this
-    function exists to keep production-only.
+    The file node's stored ``is_test`` decides for tests. Only symbol nodes
+    carry ``file_path``: a file node's id is its path, and an unresolved call
+    target has only its bare name.
     """
     data = graph.nodes.get(node_id, {})
     file_path = data.get("file_path") or file_path_of(node_id) or ""
-    return is_excluded_execution_path(file_path)
+    is_test = graph.nodes.get(file_path, {}).get("is_test")
+    return is_excluded_execution_path(file_path, is_test=is_test)
 
 
 def _score_entry_point(
@@ -268,11 +266,10 @@ def _score_entry_point(
     """Score a symbol as a potential entry point. Returns 0.0-1.0."""
     data = graph.nodes.get(node_id, {})
 
-    # Skip external nodes and test files
+    # Skip external nodes and files a flow leaves out
     if data.get("node_type") == "external":
         return 0.0
-    file_path = data.get("file_path", "") or ""
-    if is_excluded_execution_path(file_path):
+    if is_excluded_node(graph, node_id):
         return 0.0
 
     # Signal 1: Fan-out ratio (weight 0.35)
@@ -311,7 +308,7 @@ def _score_entry_point(
 
     # Signal 5: Framework entry point hint (weight 0.05)
     # Check if the containing file is marked as an entry point
-    file_node_data = graph.nodes.get(file_path, {})
+    file_node_data = graph.nodes.get(data.get("file_path") or "", {})
     framework_signal = 1.0 if file_node_data.get("is_entry_point", False) else 0.0
 
     score = (
@@ -346,7 +343,7 @@ def call_successors(
 ) -> _Successors:
     """Get outgoing call targets, sorted by out-degree descending.
 
-    Test/demo/fixture nodes are dropped so traces stay on production code
+    Files a flow leaves out are dropped so traces stay on production code
     even when an execution edge mis-resolves to a test fake (e.g. a fake
     ``fetchall`` in a unit test).
     """

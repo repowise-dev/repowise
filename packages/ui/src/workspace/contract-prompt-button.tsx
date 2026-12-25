@@ -14,6 +14,7 @@ export function ContractPromptButton({
   contract,
   links,
   unmatchedReason = null,
+  missingRoute = null,
   breakingChanges = [],
 }: Omit<BuildContractPromptOptions, "flavor">) {
   const [open, setOpen] = useState(false);
@@ -27,7 +28,7 @@ export function ContractPromptButton({
         title="AI prompt for this contract"
         description="The contract, where it lives, how it was found and what sits on the other side, written up so an agent can verify it and act."
         getPrompt={(flavor) =>
-          buildContractAiPrompt({ contract, links, unmatchedReason, breakingChanges, flavor })
+          buildContractAiPrompt({ contract, links, unmatchedReason, missingRoute, breakingChanges, flavor })
         }
       />
     </>

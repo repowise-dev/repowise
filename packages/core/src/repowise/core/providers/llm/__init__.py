@@ -9,8 +9,8 @@ to instantiate a provider by name — this is the preferred entry point.
     response = await provider.generate(system_prompt="...", user_prompt="...")
 
 Built-in providers:
-    anthropic  — claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5
-    openai     — gpt-5.6-luna, gpt-6-luna, gpt-6-sol
+    anthropic  — claude-haiku-5-5, claude-sonnet-5-6, claude-opus-5-6
+    openai     — gpt-5.6-luna, gpt-6-luna, gpt-6.1-terra, gpt-6-sol
     gemini     — gemini-3.5-flash-lite, gemini-4-argon, gemini-3.8-flash
     openrouter — 200+ models via OpenRouter (anthropic/claude-sonnet-4.6, etc.)
     deepseek   — deepseek-flash, deepseek-v4-pro via api.deepseek.com

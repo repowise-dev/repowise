@@ -14,8 +14,8 @@ from typing import Any
 
 from repowise.core.changes.briefing import (
     _CITATION,
-    NOTHING_BREAKS,
     coverage_line,
+    no_breaks,
     shape_line,
     signals_text,
 )
@@ -54,7 +54,9 @@ def theme_lines(themes: list[dict], plain: bool, href: Href | None = None) -> li
     return lines
 
 
-def break_lines(rows: list[dict], href: Href | None = None) -> list[str]:
+def break_lines(
+    rows: list[dict], href: Href | None = None, coverage: dict | None = None
+) -> list[str]:
     lines = ["Might break for you:"]
     for r in rows:
         # A row the comparison could not confirm is said as possible, as the web
@@ -68,7 +70,7 @@ def break_lines(rows: list[dict], href: Href | None = None) -> list[str]:
         name = r.get("qualified") or r.get("symbol")
         path = _link(str(r.get("path")), "file", r, href)
         lines.append(f"     {_ref(r, href)}  {name} in {path}{what}{why}")
-    return lines if rows else [*lines, f"     {NOTHING_BREAKS}"]
+    return lines if rows else [*lines, f"     {no_breaks(coverage)}"]
 
 
 def coverage_lines(coverage: dict) -> list[str]:
@@ -78,7 +80,9 @@ def coverage_lines(coverage: dict) -> list[str]:
     added" and "Nothing measured removes or breaks a public declaration" as if measured.
     """
     lines = []
-    if pending := coverage.get("structure_pending"):
+    # The pending compare is no change, and is said under "Might break for you".
+    pending = coverage.get("structure_pending", 0) - bool(coverage.get("api_pending"))
+    if pending > 0:
         lines.append(
             f"The structure of {pending} larger change(s) is not read yet, "
             "so these counts may grow."
@@ -118,7 +122,7 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     if shape["dependencies"]:
         deps = ", ".join(f"{d['change']} {d['name']}" for d in shape["dependencies"])
         lines.append(f"     Dependencies: {deps}")
-    lines += break_lines(out["might_break"], href)
+    lines += break_lines(out["might_break"], href, out.get("coverage"))
     if (more := out.get("might_break_total", 0) - len(out["might_break"])) > 0:
         lines.append(f"     and {more} more")
     if "api_eligible" in (out.get("coverage") or {}):

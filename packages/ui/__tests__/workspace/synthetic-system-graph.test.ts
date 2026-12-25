@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildLevelView } from "../../src/workspace/system-map/levels";
+import { buildSystemView } from "../../src/workspace/system-map/system-view";
 import { ESHOP_KIND_MIX, makeSyntheticSystemGraph } from "./fixtures/synthetic-system-graph";
 
 describe("makeSyntheticSystemGraph", () => {
@@ -34,8 +34,8 @@ describe("makeSyntheticSystemGraph", () => {
     }
     // Package edges land only on library repos, which concentrates them in hubs.
     expect(g.edges.filter((e) => e.kind === "package").every((e) => e.target.includes(".lib"))).toBe(true);
-    // The levels model reads it like a real artifact.
-    expect(buildLevelView(g).nodes.length).toBeGreaterThan(0);
+    // The page's model reads it like a real artifact.
+    expect(buildSystemView(g).links.length).toBeGreaterThan(0);
   });
 
   it("tags groups only when asked for more than one", () => {

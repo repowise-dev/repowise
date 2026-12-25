@@ -135,23 +135,9 @@ async def _extract_external_systems(run: PipelineRun) -> list[dict]:
     if progress:
         progress.on_phase_start("external_systems", None)
     try:
-        from repowise.core.ingestion.external_systems import extract_external_systems
+        from repowise.core.ingestion.external_systems import external_system_rows
 
-        records = await asyncio.to_thread(extract_external_systems, run.repo_path)
-        external_systems = [
-            {
-                "name": r.name,
-                "display_name": r.display_name,
-                "ecosystem": r.ecosystem,
-                "category": r.category,
-                "io_kind": r.io_kind,
-                "version": r.version,
-                "declared_in": r.declared_in,
-                "is_dev_dep": r.is_dev_dep,
-                "package": r.package,
-            }
-            for r in records
-        ]
+        external_systems = await asyncio.to_thread(external_system_rows, run.repo_path)
         if progress and external_systems:
             progress.on_message(
                 "info",

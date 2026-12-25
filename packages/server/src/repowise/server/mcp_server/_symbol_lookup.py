@@ -35,6 +35,7 @@ from repowise.core.ingestion.symbol_identity import (
 )
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 
 # Separators used between name segments AFTER the file path.
 NAME_SEPARATORS = (".", "::", "/")
@@ -177,6 +178,14 @@ def is_header_declaration(path: str | None, kind: str | None, language: str | No
     )
 
 
+def _is_python_inner(kind: str | None, language: str | None, parent_name: str | None) -> bool:
+    """Whether a Python class or function sits inside another definition, or a
+    method belongs to a class that a function defines (``make::Store``)."""
+    if language != "python" or not parent_name:
+        return False
+    return kind in ("class", "function") or "::" in parent_name
+
+
 def symbol_rank_key(
     query: str,
     *,
@@ -185,26 +194,31 @@ def symbol_rank_key(
     kind: str | None,
     path: str | None,
     language: str | None = None,
+    parent_name: str | None = None,
     centrality: float = 0.0,
     by_origin: bool = True,
+    is_test: bool | None = None,
 ) -> tuple:
     """Sort key (ascending) for symbols competing for one name, best first.
 
     Exact case, then exact name (a ``Class.method`` query matches the tail of
     a module-prefixed qualified name), then production code over test,
-    docs-example and other origins (``code_origin``), then kind (class >
-    interface > function > method > variable), then a C/C++ definition over
-    its header declaration, then file centrality, then the shorter path. Shared by every surface that picks among same-named symbols,
-    so they agree on which one a name means. ``by_origin=False`` puts kind
+    docs-example and other origins (``code_origin``), then what a Python file
+    defines at its top level over what a function or class in it does, then kind
+    (class > interface > function > method > variable), then a C/C++ definition
+    over its header declaration, then file centrality, then the shorter path.
+    Shared by every surface that picks among same-named symbols, so they agree
+    on which one a name means. ``by_origin=False`` puts kind
     before origin, for a search whose query asks for tests.
     """
     match = _names_query(query, name, qualified_name)
     path = path or ""
-    not_production = path_origin(path) != "production"
+    not_production = path_origin(path, is_test=is_test) != "production"
     return (
         match is not True,
         match is None,
         not_production and by_origin,
+        _is_python_inner(kind, language, parent_name),
         _KIND_RANK.get(kind or "", _OTHER_KIND_RANK),
         not_production,
         is_header_declaration(path, kind, language),
@@ -214,8 +228,21 @@ def symbol_rank_key(
     )
 
 
+async def order_indexed_candidates(
+    session, repo_id: str, rows: list[WikiSymbol], file_path: str | None, query: str | None
+) -> list[WikiSymbol]:
+    """Rank ambiguous definitions by the files that own them."""
+    if len(rows) <= 1:
+        return rows
+    flags = await file_test_flags(session, repo_id, (r.file_path for r in rows))
+    return order_candidates(rows, file_path, query, flags)
+
+
 def order_candidates(
-    rows: list[WikiSymbol], queried_file_path: str | None, query: str | None = None
+    rows: list[WikiSymbol],
+    queried_file_path: str | None,
+    query: str | None = None,
+    flags: FileTestFlags | None = None,
 ) -> list[WikiSymbol]:
     """Deterministically order a candidate list, best match first.
 
@@ -243,6 +270,8 @@ def order_candidates(
                 kind=r.kind,
                 path=r.file_path,
                 language=r.language,
+                parent_name=r.parent_name,
+                is_test=flags.get(r.file_path) if flags else None,
             )
             if query
             else ()
@@ -305,7 +334,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         if base_symbol_id(row.symbol_id) in variants or untyped_symbol_id(row.symbol_id) in variants
     ]
     if rows:
-        return order_candidates(rows, file_path, name)
+        return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     variants = name_variants(name)
 
@@ -320,7 +349,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
         # 3. Match on (file_path, name) — last segment of qualified name.
         res = await session.execute(
@@ -332,7 +361,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     # 4. Suffix file-path match — the caller passed a bare filename or partial
     #    path ("answer.py::get_answer") instead of the full indexed path.
@@ -353,7 +382,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     # 5. A qualified name with no file ("Client.send", "Command::Find"): the
     #    head is a class, not a path, so match the qualified_name tail
@@ -372,7 +401,8 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
                 ),
             )
         )
-        return order_candidates(_exact_case_first(list(res.scalars().all()), dotted), None, dotted)
+        rows = _exact_case_first(list(res.scalars().all()), dotted)
+        return await order_indexed_candidates(session, repo_id, rows, None, dotted)
 
     return []
 

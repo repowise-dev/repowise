@@ -42,8 +42,9 @@ FILE_SCOPED = [
     (HealthFileMetric, HealthFileMetric.file_path),
     (HealthFinding, HealthFinding.file_path),
     (GitMetadata, GitMetadata.file_path),
-    (CoverageFile, CoverageFile.file_path),
 ]
+# The tables whose rows can wait for the file to return.
+OUTLIVES_FILE = (DeadCodeFinding, HealthFinding, CoverageFile)
 
 
 def _git(repo: Path, *args: str) -> None:

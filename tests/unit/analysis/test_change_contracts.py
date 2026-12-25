@@ -545,3 +545,39 @@ def test_apex_parameter_rename_is_compatible_not_breaking():
     assert len(impact.changes) == 1
     assert impact.changes[0].is_breaking is False
     assert impact.changes[0].signature_effect == "compatible"
+
+
+def _link(source, origin, target="lib/a.rb::run"):
+    return {
+        "source": source,
+        "target": target,
+        "edge_type": "calls",
+        "resolution_origin": origin,
+    }
+
+
+def test_callers_matched_by_name_come_last_and_are_counted():
+    base = [_file("lib/a.rb", [_sym("run", path="lib/a.rb", sig="def run(a)")])]
+    head = [_file("lib/a.rb", [_sym("run", path="lib/a.rb", sig="def run(a, b)")])]
+    graph = {
+        "links": [
+            _link("lib/b.rb::guess", "global_unique"),
+            _link("lib/c.rb::sure", "import_scoped"),
+            _link("test/a_test.rb::guess", "global_unique"),
+        ]
+    }
+    (change,) = analyze_contract_impact(
+        graph=graph,
+        base_parsed=base,
+        head_parsed=head,
+        changed_set={"lib/a.rb"},
+        added_ranges_by_file={},
+    ).changes
+    assert change.outside_production_callers == ["lib/c.rb::sure", "lib/b.rb::guess"]
+    assert change.outside_production_callers_total == 2
+    assert change.outside_production_guessed_total == 1
+
+
+def test_a_name_match_from_typescript_is_no_caller():
+    graph = {"links": [_link("web/x.tsx::X", "global_unique", "web/a.ts::describe")]}
+    assert caller_index(graph) == {}

@@ -476,6 +476,20 @@ async def get_refactoring_suggestion(
     return result.scalar_one_or_none()
 
 
+def decided_plan() -> Any:
+    """Current-model plans whose status a person gave."""
+    from ....analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
+
+    p = RefactoringSuggestion
+    return and_(
+        p.model_version == REFACTORING_MODEL_VERSION,
+        or_(
+            p.status.in_(("acknowledged", "false_positive")),
+            and_(p.status == "resolved", p.status_reason == "user"),
+        ),
+    )
+
+
 def _registry_shown_plan() -> Any:
     return or_(
         RefactoringSuggestion.source_biomarker.is_(None),
@@ -659,7 +673,7 @@ async def store_plan_ranks(
     ]
     statement = (
         update(table)
-        .where(table.c.id == bindparam("plan_id"))
+        .where(table.c.repository_id == repository_id, table.c.id == bindparam("plan_id"))
         .values(
             rank_position=bindparam("position"),
             blast_size=bindparam("surface"),

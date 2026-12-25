@@ -349,6 +349,17 @@ MCP tools or retrieval. It checks each default tool's response size against
 with `REPOWISE_REWRITE_GOLDEN=1 uv run pytest tests/integration/mcp/test_response_gate.py`
 and commit the budget diff.
 
+### Graph accuracy gate
+
+A change under `packages/core/src/repowise/core/ingestion/` is graded against
+compiler answer keys for 22 pinned repositories in 11 languages. It fails when a
+repository loses 3 correct call edges or gains 3 wrong ones, or 0.3% of either.
+An intended change updates `scripts/graph_accuracy/baseline.json` in the same
+pull request.
+The keys are not public, so a maintainer runs it for a pull request from a fork.
+How to run it and read a failure:
+[scripts/graph_accuracy/README.md](../scripts/graph_accuracy/README.md).
+
 ## Pull Request Guidelines
 
 - Keep PRs focused on a single change

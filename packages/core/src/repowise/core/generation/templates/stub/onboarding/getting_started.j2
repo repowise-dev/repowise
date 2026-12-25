@@ -19,6 +19,17 @@
 {% endfor %}
 {% endif %}
 
+{% if ctx.introduction and not ctx.user_docs %}
+## From the README
+
+Quoted verbatim, from the top.
+{% for s in ctx.introduction %}
+### {{ s.heading or s.path }} (`{{ s.cite }}`)
+
+{{ s.text | trim }}
+{% endfor %}
+{% endif %}
+
 {% if ctx.user_docs %}
 ## From the documentation
 
@@ -45,6 +56,15 @@ Quoted verbatim from the contributor documentation.
 ## Declared scripts
 {% for s in ctx.manifest_scripts %}
 - From `{{ s.working_directory }}`: `{{ s.invocation }}` (declared by `{{ s.manifest_path }}` as `{{ s.command }}`)
+{% endfor %}
+{% endif %}
+
+{% if ctx.stated_commands %}
+## Commands the build files and the pull request CI state
+
+Each runs from the repository's root.
+{% for c in ctx.stated_commands %}
+- `{{ c.command }}` (`{{ c.cite }}`)
 {% endfor %}
 {% endif %}
 

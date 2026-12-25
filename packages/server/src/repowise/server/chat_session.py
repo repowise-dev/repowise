@@ -511,6 +511,9 @@ class _Turn:
                     for out in self._on_provider_event(event, pending):
                         emitted = True
                         yield out
+                if attempt:
+                    # Tied to the shortened history; the next call sends the full one.
+                    self.provider_content = None
                 return
             except Exception as exc:
                 # A provider failure is the person's to fix; anything else is a bug.

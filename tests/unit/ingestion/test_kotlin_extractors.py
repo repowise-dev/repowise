@@ -363,7 +363,7 @@ class Job {
         )
         assert edge is not None
         assert edge["edge_type"] == "calls"
-        assert edge["confidence"] == 0.95
+        assert edge["resolution_origin"] == "type_engine"
 
     @pytest.mark.parametrize(
         "kw", ["open", "final", "abstract", "override", "private", "public", "inline", "lateinit"]

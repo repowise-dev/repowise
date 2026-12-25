@@ -58,7 +58,9 @@ class TopicCall:
     last segment). ``pattern`` is the subscription-pattern syntax of a
     consumer whose name may carry wildcards. ``declared`` reads a queue
     named through its declaration's result (``q.Name``): the ``queue`` of a
-    binding, else the ``name``.
+    binding, else the ``name``. ``arg_counts`` are the argument counts the row
+    reads, for an overload whose count decides what the first argument is
+    (empty: any).
     """
 
     head: re.Pattern[str]
@@ -75,6 +77,7 @@ class TopicCall:
     requires: tuple[str, ...] = ()
     normalize: Callable[[str], str | None] | None = None
     pattern: str = ""
+    arg_counts: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -240,6 +243,8 @@ class TopicDialect:
         # Typed rows first: a call both read is kept with the typed row's origin.
         calls = [*self._typed_calls(ctx), *self.calls]
         for call, args, m, strings in call_sites(ctx, calls):
+            if call.arg_counts and len(args) not in call.arg_counts:
+                continue
             out.extend(call_contracts(ctx, self.name, call, args, m.start(), strings, m.end() - 1))
         return out
 

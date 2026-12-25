@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -419,3 +420,31 @@ def dry_violation_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     from repowise.core.analysis import finding_registry
 
     monkeypatch.delitem(finding_registry.REGISTRY, "dry_violation")
+
+
+@pytest.fixture
+def deny_listing(monkeypatch: pytest.MonkeyPatch):
+    """``deny(path, error)`` makes listing *path* raise *error*; ``deny(path, None)`` allows it again.
+
+    ``os.walk`` sees the same failure on every system, where a real permission
+    change needs a non-root POSIX user or a Windows ACL.
+    """
+    denied: dict[str, type[OSError]] = {}
+    real = os.scandir
+
+    def scandir(path="."):
+        error = None if isinstance(path, int) else denied.get(os.path.normcase(os.path.abspath(path)))
+        if error is not None:
+            code = {PermissionError: errno.EACCES, FileNotFoundError: errno.ENOENT}[error]
+            raise error(code, os.strerror(code), os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    def deny(path: Path, error: type[OSError] | None = PermissionError) -> None:
+        key = os.path.normcase(os.path.abspath(path.resolve()))
+        denied.pop(key, None)
+        if error is not None:
+            denied[key] = error
+
+    return deny

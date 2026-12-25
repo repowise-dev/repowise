@@ -1,15 +1,9 @@
-"""Package manifests across a workspace: one table keyed by ecosystem.
+"""Package dependencies between the repos of a workspace, read from manifests.
 
-Each :class:`Ecosystem` names the files that mark a directory as a service root
-(read by :mod:`.extractors.service_boundary`) and, where it has one, the scanner
-that turns its manifests into cross-repo package edges (read by
-:func:`detect_package_dependencies_with_diagnostics`). Adding an ecosystem is
-one row; the two consumers cannot drift apart.
-
-Service markers are deliberately not the language registry's package-root
-manifests: a ``Dockerfile`` or ``requirements.txt`` marks a deployable service
-without being a package, while build files such as ``*.csproj`` mark packages
-inside one service.
+Each of :data:`SCANNERS` turns one ecosystem's manifests into cross-repo package
+edges (read by :func:`detect_package_dependencies_with_diagnostics`). Which
+folders are services is not decided here: see
+:mod:`repowise.core.build_units.services`.
 
 :func:`_index_manifests` reads every repo once up front: one pruned walk finds
 the .NET, Maven, CMake and composer manifests, the declared npm workspace gives the
@@ -612,32 +606,18 @@ def _scan_dotnet(index: _ManifestIndex, alias: str, repo_path: Path) -> list[Cro
 Scanner = Callable[[_ManifestIndex, str, Path], Iterable[CrossRepoPackageDep | None]]
 
 
-@dataclass(frozen=True, slots=True)
-class Ecosystem:
-    name: str
-    #: Files whose presence (next to source) marks a directory as a service root.
-    markers: tuple[str, ...]
-    #: Per-repo cross-repo edge scanner. Maven has none here: a coordinate only
-    #: resolves against every repo's reactor at once, so it runs as one
-    #: workspace pass after the table.
-    scan: Scanner | None = None
-
-
-ECOSYSTEMS: tuple[Ecosystem, ...] = (
-    Ecosystem("npm", (PACKAGE_JSON,), _scan_npm),
-    Ecosystem("composer", (COMPOSER_JSON,), _scan_composer),
-    Ecosystem("python", ("pyproject.toml", "requirements.txt"), _scan_python),
-    Ecosystem("cargo", ("Cargo.toml",), _scan_cargo),
-    Ecosystem("go", ("go.mod",), _scan_go_mod),
-    Ecosystem("dotnet", (), _scan_dotnet),
-    Ecosystem("cmake", (), _scan_cmake),
-    Ecosystem("maven", ("pom.xml",)),
-    Ecosystem("gradle", ("build.gradle", "build.gradle.kts")),
-    Ecosystem("mix", ("mix.exs",)),
-    Ecosystem("container", ("Dockerfile",)),
+#: One per ecosystem that can name another repo's package. Maven has none here:
+#: a coordinate only resolves against every repo's reactor at once, so it runs
+#: as one workspace pass after these.
+SCANNERS: tuple[Scanner, ...] = (
+    _scan_npm,
+    _scan_composer,
+    _scan_python,
+    _scan_cargo,
+    _scan_go_mod,
+    _scan_dotnet,
+    _scan_cmake,
 )
-
-SERVICE_MARKERS: frozenset[str] = frozenset(m for eco in ECOSYSTEMS for m in eco.markers)
 
 
 # ---------------------------------------------------------------------------
@@ -673,10 +653,8 @@ def detect_package_dependencies_with_diagnostics(
     index = _index_manifests(resolved_repo_paths)
 
     for alias, path in resolved_repo_paths.items():
-        for eco in ECOSYSTEMS:
-            if eco.scan is None:
-                continue
-            for dep in eco.scan(index, alias, path):
+        for scan in SCANNERS:
+            for dep in scan(index, alias, path):
                 if dep is not None:
                     results.setdefault(_dep_key(dep), dep)
 

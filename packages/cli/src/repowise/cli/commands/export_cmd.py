@@ -241,7 +241,8 @@ def export_command(
                 # Dead code findings
                 dc = await session.execute(
                     select(DeadCodeFinding).where(
-                        DeadCodeFinding.repository_id == repo.id
+                        DeadCodeFinding.repository_id == repo.id,
+                        DeadCodeFinding.status == "open",
                     )
                 )
                 from repowise.cli._helpers.paths import find_workspace_root

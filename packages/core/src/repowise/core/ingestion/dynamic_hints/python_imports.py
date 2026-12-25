@@ -63,7 +63,7 @@ from ..languages.python_strings import PY_DYNAMIC_LOAD_MARKERS, defines_top_leve
 from ..source_text import source_bytes
 from .base import DynamicEdge, DynamicHintExtractor
 from .python_package_listing import OWN_LISTING_RE, listed_children, listing_inputs
-from .python_path_loads import path_load_candidates
+from .python_path_loads import may_load_by_path, path_load_candidates
 
 # Dotted strings only produce edges from files that load modules at run time,
 # so plain dotted strings elsewhere never create spurious reachability.
@@ -302,9 +302,10 @@ class PythonDynamicHints(DynamicHintExtractor):
                 continue
             if module_index:
                 edges.extend(self._module_string_edges(rel, blob, resolver))
-            candidates = path_load_candidates(blob, rel, package_dir)
-            if candidates and code_origin(rel) == "production":
-                loads[rel] = candidates
+            if may_load_by_path(blob) and code_origin(rel) == "production":
+                candidates = path_load_candidates(blob, rel, package_dir)
+                if candidates:
+                    loads[rel] = candidates
         if loads:
             edges.extend(self._path_load_edges(repo_root, loads))
         return edges

@@ -130,6 +130,8 @@ def csharp_synthetic_symbols(
 ) -> list[Symbol]:
     """Emit synthetic symbols for CommunityToolkit MVVM attributes."""
     out: list[Symbol] = []
+    if _OBSERVABLE_PROPERTY not in src and _RELAY_COMMAND not in src:
+        return out
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()

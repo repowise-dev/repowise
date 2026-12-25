@@ -66,9 +66,9 @@ async def _run_dead_code_analysis(
     try:
         from repowise.core.analysis.dead_code import DeadCodeAnalyzer
 
-        # Four detectors run sequentially inside analyze(); drive a
+        # Five detectors run sequentially inside analyze(); drive a
         # determinate bar so users see progress instead of "0".
-        dead_code_steps = 4
+        dead_code_steps = 5
         if progress:
             progress.on_phase_start("dead_code", dead_code_steps)
 

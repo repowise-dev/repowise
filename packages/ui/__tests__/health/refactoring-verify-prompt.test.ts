@@ -78,7 +78,7 @@ describe("Verify section", () => {
       ),
     });
     expect(prompt).toContain(
-      "No guarding tests found: add a test for `walk_file` before changing it.",
+      "No guarding tests found: check that a test runs `walk_file`, and add one where none does, before any change.",
     );
   });
 
@@ -134,7 +134,7 @@ describe("Verify section", () => {
     const prompt = buildRefactoringOpportunityPrompt({ opportunity });
     expect(prompt).toContain("## Verify");
     expect(prompt).toContain(
-      "No guarding tests found: add a test for `walk_file` before changing it.",
+      "No guarding tests found: check that a test runs `walk_file`, and add one where none does, before any change.",
     );
   });
 
@@ -175,7 +175,7 @@ describe("Verify section", () => {
       },
     });
     expect(bare).toContain(
-      "No guarding tests found: add a test for `sync_links_from_record` before changing it.",
+      "No guarding tests found: check that a test runs `sync_links_from_record`, and add one where none does, before any change.",
     );
   });
 });

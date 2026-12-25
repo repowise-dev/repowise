@@ -794,7 +794,7 @@ class DjangoModels:
 
     def _table(self, cls: DjangoClass, label: str | None) -> str | None:
         db_table = cls.meta.get("db_table")
-        if isinstance(db_table, str):
+        if isinstance(db_table, str) and db_table != "?":
             return db_table.lower()
         if "db_table" in cls.meta or label is None:
             return None
@@ -838,7 +838,7 @@ class DjangoModels:
     def _app_label(self, cls: DjangoClass) -> str | None:
         """``Meta.app_label`` when a literal, else its module's app label; None when not read."""
         app_label = cls.meta.get("app_label")
-        if isinstance(app_label, str):
+        if isinstance(app_label, str) and app_label != "?":
             return app_label
         return None if "app_label" in cls.meta else self.label(cls.path)
 

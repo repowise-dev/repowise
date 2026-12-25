@@ -96,7 +96,8 @@ def _tier(confidence: float) -> str:
     description="One row per open dead-code finding (what get_dead_code reads).",
     fields={
         "kind": DatasetField(
-            "text", "unreachable_file, unused_export, unused_internal or zombie_package"
+            "text",
+            "unreachable_file, unused_export, unused_internal, unused_method or zombie_package",
         ),
         "tier": DatasetField("text", "confidence tier: high, medium or low"),
         "confidence": DatasetField("number", "the engine's confidence, 0 to 1", ("avg", "min", "max")),

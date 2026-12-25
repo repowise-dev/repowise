@@ -20,7 +20,6 @@ function mockHost(): { host: WebviewHost; api: Record<string, ReturnType<typeof 
     communitySlice: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
     deadCodeGraph: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
     hotFilesGraph: vi.fn().mockResolvedValue({ nodes: [], links: [] }),
-    executionFlows: vi.fn().mockResolvedValue({ total_entry_points: 0, flows: [] }),
   };
   const host = {
     api: api as unknown as WebviewHost["api"],
@@ -48,7 +47,6 @@ const FILES: ArchitectureDataInput = {
   narrowingPopulation: undefined,
   activeCommunity: null,
   graphLimit: undefined,
-  flowsRequested: false,
 };
 
 describe("useArchitectureData", () => {
@@ -63,7 +61,6 @@ describe("useArchitectureData", () => {
     expect(api.deadCodeGraph).not.toHaveBeenCalled();
     expect(api.hotFilesGraph).not.toHaveBeenCalled();
     expect(api.communitySlice).not.toHaveBeenCalled();
-    expect(api.executionFlows).not.toHaveBeenCalled();
   });
 
   it("fetches the constellation with the population on the Communities scope", async () => {

@@ -951,6 +951,20 @@ def is_test_related_path(
     return _classify(path, language, roots, dotnet_projects, phpunit_roots, package_root) != ""
 
 
+# Whole folder names only. Ceiling: a double beside product code
+# (``mock_client.go``) is not seen; its name alone also fits product files.
+_DOUBLE_DIRS: frozenset[str] = frozenset({"mock", "mocks", "fake", "fakes"})
+
+
+def is_test_double_path(path: str) -> bool:
+    """Whether *path* sits in a folder of test doubles, in a test tree or not.
+
+    Apart from :func:`is_test_related_path`, which stamps ``is_test``: such a
+    folder can ship with the product, but no product flow runs through it.
+    """
+    return not _DOUBLE_DIRS.isdisjoint(_parts(path)[1][:-1])
+
+
 def in_test_tree(path: str, language: str | None = None) -> bool:
     """Whether a directory alone makes *path* test material, whatever its name.
 
@@ -1164,6 +1178,8 @@ _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
     ".hs": ("Spec",),
     # Apex names are case-insensitive and the corpora write all of these.
     ".cls": ("Test", "Tests", "_Test", "_Tests", "_TEST"),
+    # A Rust unit-test module in its own file: ``parser_tests.rs``.
+    ".rs": ("_tests",),
 }
 
 

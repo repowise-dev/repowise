@@ -1,0 +1,153 @@
+# The repositories the contract scoreboard reads, each at a pinned commit.
+# A new or moved pin needs its labels read again (README.md). Repositories that
+# share the part before "/" are one system: links are drawn across them.
+
+[apollo]
+url = "https://github.com/apolloconfig/apollo"
+commit = "3e4d1524fc13e8edd4cb34ec2eb3d6294fa2907f"
+
+[bank-of-anthos]
+url = "https://github.com/GoogleCloudPlatform/bank-of-anthos"
+commit = "f9ae0bf6e63dec647fda4fc8ea0d1e28d3c9bf99"
+
+[cbioportal]
+url = "https://github.com/cBioPortal/cbioportal"
+commit = "eff228ce7536215efdbcfb59584d27bab3a76382"
+
+[eShop]
+url = "https://github.com/dotnet/eShop"
+commit = "f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd"
+
+[flagsmith]
+url = "https://github.com/Flagsmith/flagsmith"
+commit = "6bcd09ce8b7cb2995b08843cf46e3d388c53db31"
+
+[Kavita]
+url = "https://github.com/Kareadita/Kavita"
+commit = "40032ff080376b316b4f21ad019b046e1f7efad4"
+
+[mealie]
+url = "https://github.com/mealie-recipes/mealie"
+commit = "0a33f31f87c353c7cb55c4295c664684522dea66"
+
+[open-webui]
+url = "https://github.com/open-webui/open-webui"
+commit = "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4"
+
+[openlmis-requisition]
+url = "https://github.com/OpenLMIS/openlmis-requisition"
+commit = "f1dbb997ac51c6307f862a7255025fc03c06fd47"
+
+["sockshop/carts"]
+url = "https://github.com/microservices-demo/carts"
+commit = "f4e80051668c6a83359c41b03a27baefa590adc8"
+
+["sockshop/catalogue"]
+url = "https://github.com/microservices-demo/catalogue"
+commit = "925e08ee17c28b94b87160e1ae5e03da7f61cf84"
+
+["sockshop/front-end"]
+url = "https://github.com/microservices-demo/front-end"
+commit = "52dee656f4423be041619bbb090205f912e00113"
+
+["sockshop/orders"]
+url = "https://github.com/microservices-demo/orders"
+commit = "546a10c92d1ff9998c21f3849f5b95a0f14430a0"
+
+["sockshop/payment"]
+url = "https://github.com/microservices-demo/payment"
+commit = "384e33447dda5334187517dda09566c9a17fd6af"
+
+["sockshop/queue-master"]
+url = "https://github.com/microservices-demo/queue-master"
+commit = "7dc33721c765e5af415c9d244d84637ff2d510cd"
+
+["sockshop/shipping"]
+url = "https://github.com/microservices-demo/shipping"
+commit = "9c0fbfa31895dd029d44d3434de93f64cd71f87b"
+
+["sockshop/user"]
+url = "https://github.com/microservices-demo/user"
+commit = "e1a79e77860734cacc3f64cabff1487e22a442a4"
+
+# Read for the connections between services (connections.txt, workspaces.toml).
+
+[bindery]
+url = "https://github.com/vavallee/bindery"
+commit = "766456a540c0c79daf0c8a63936c80f7f64a716a"
+
+[catalyst]
+url = "https://github.com/derekbar90/catalyst"
+commit = "76687c85f96d756e4783860a0bc828232ee36e32"
+
+[coolstore-microservices]
+url = "https://github.com/vietnam-devs/coolstore-microservices"
+commit = "2fe75484298968b68a767b351871d32d93632aa3"
+
+[edge-proxy]
+url = "https://github.com/Flagsmith/edge-proxy"
+commit = "d70683fe40474f8bd763cffd7924f62823c2d462"
+
+[flagsmith-engine]
+url = "https://github.com/Flagsmith/flagsmith-engine"
+commit = "25957beb80948f2f34c2581e6b961d78eced5f70"
+
+[go-micro-boilerplate]
+url = "https://github.com/begmaroman/go-micro-boilerplate"
+commit = "056fa98c1d27fc40fff0cfffea69eb64a45cd6ce"
+
+["gsrs/gsrs-spring-module-adverse-events"]
+url = "https://github.com/ncats/gsrs-spring-module-adverse-events"
+commit = "f5240ffb83ebf74b092b4da192664165bab72a52"
+
+["gsrs/gsrs-spring-module-clinical-trials"]
+url = "https://github.com/ncats/gsrs-spring-module-clinical-trials"
+commit = "e4fd4a7e60c1b21a5c4823b53336a7b9b2f2e422"
+
+["gsrs/gsrs-spring-module-drug-applications"]
+url = "https://github.com/ncats/gsrs-spring-module-drug-applications"
+commit = "381d6dd5ed4a26fa5cadb457904b44ef5e5dbdb5"
+
+["gsrs/gsrs-spring-module-drug-products"]
+url = "https://github.com/ncats/gsrs-spring-module-drug-products"
+commit = "e2f04a159097bed64646e89271ac92d51b001448"
+
+["gsrs/gsrs-spring-module-substances"]
+url = "https://github.com/ncats/gsrs-spring-module-substances"
+commit = "516157ffaadcb145c3b36bdf7157e44533e370f6"
+
+["gsrs/gsrs-spring-starter"]
+url = "https://github.com/ncats/gsrs-spring-starter"
+commit = "07d0227d433bbf2e77f8de7382ad14da756f6d06"
+
+["gsrs/gsrs3-main-deployment"]
+url = "https://github.com/ncats/gsrs3-main-deployment"
+commit = "ec4e719cbbe89739512c07b2b06e23838a456e18"
+
+["gsrs/GSRSFrontend"]
+url = "https://github.com/ncats/GSRSFrontend"
+commit = "75a06bc544635e12e44a178df6b6a43b116f330e"
+
+[mlToolKits]
+url = "https://github.com/learningOrchestra/mlToolKits"
+commit = "084699b830dc6d9d18b245625c77271156250b78"
+
+["openlmis/openlmis-buq"]
+url = "https://github.com/OpenLMIS/openlmis-buq"
+commit = "a4ee91a322a7d44d0125f6c3c126258b73fc554b"
+
+["openlmis/openlmis-cce"]
+url = "https://github.com/OpenLMIS/openlmis-cce"
+commit = "0f4efb13a3a83c5de4166b00b29aed746e48988f"
+
+["openlmis/openlmis-service-util"]
+url = "https://github.com/OpenLMIS/openlmis-service-util"
+commit = "6f865dc1ab18b6fa2fee5a51c91184db38c8c5fe"
+
+[sample-spring-microservices-kubernetes]
+url = "https://github.com/piomin/sample-spring-microservices-kubernetes"
+commit = "467808525186f108d89b56fe06b2e5f905f7a954"
+
+[VN-Law-Advisor]
+url = "https://github.com/CTU-LinguTechies/VN-Law-Advisor"
+commit = "17d8a88eb6cf3775b5ba4f214a9e3bfe8fb7aeaf"

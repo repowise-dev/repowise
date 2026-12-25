@@ -324,3 +324,19 @@ def _definitions_starting_in(
         m = _match_definition(raw, nxt)
         if m is not None:
             yield line_no, m
+
+
+def whole_body_step(body: dict) -> str:
+    """The next step after a body served whole."""
+    return (
+        f"Read the {body['name']} body in symbol_bodies: it is the "
+        "full live source, so no follow-up call is needed."
+    )
+
+
+def cut_body_step(body: dict) -> str:
+    """The next step after a body served in part, with nothing more precise to read."""
+    return (
+        f"{body['name']} was served through line {body['lines'][1]}; read "
+        f"{body['continuation']} for the rest of it."
+    )

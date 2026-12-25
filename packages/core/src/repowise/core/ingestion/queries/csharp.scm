@@ -232,9 +232,8 @@
 ; wrapping a `member_binding_expression`, not a `member_access_expression`, so
 ; none of the member-call patterns above can match it and the call site is
 ; never produced at all rather than produced unresolved.
-; Scoped to the plain identifier receiver: a chained or constructed receiver
-; inside the conditional access raises its own receiver-typing question, which
-; belongs with the patterns that already answer it.
+; Scoped to the plain identifier receiver; the pattern for any other object
+; below takes the rest.
 (invocation_expression
   function: (conditional_access_expression
     condition: (identifier) @call.receiver
@@ -245,6 +244,29 @@
       ]
     )
   )
+  arguments: (argument_list) @call.arguments
+) @call.site
+
+; Any other object: base.M(), items[i].M(), (await x).M(), x!.M(), "s".M().
+; These also match the calls above; that copy is dropped, since theirs names the
+; receiver. What is left carries no receiver, and only the object's type binds it.
+(invocation_expression
+  function: [
+    (member_access_expression
+      name: [
+        (identifier) @call.target
+        (generic_name (identifier) @call.target)
+      ]
+    )
+    (conditional_access_expression
+      (member_binding_expression
+        name: [
+          (identifier) @call.target
+          (generic_name (identifier) @call.target)
+        ]
+      )
+    )
+  ]
   arguments: (argument_list) @call.arguments
 ) @call.site
 

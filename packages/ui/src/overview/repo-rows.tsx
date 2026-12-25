@@ -111,7 +111,7 @@ export interface RepoRowsProps {
  * index states come first: a repository that is not there, or has no index,
  * cannot also be behind.
  */
-function StatusMark({ repo, copy }: { repo: RepoRow; copy: RepoRowsCopy }) {
+export function StatusMark({ repo, copy }: { repo: RepoRow; copy: RepoRowsCopy }) {
   if (repo.status === "missing_dir") {
     return <Mark color="var(--color-error)" label={copy.markMissing} />;
   }
@@ -153,12 +153,12 @@ function Mark({ color, label }: { color: string; label: string }) {
 
 /** Whether the row has figures worth quoting. A first index still running, or
  *  one that failed, has none: zeros would read as an empty repository. */
-function hasFigures(repo: RepoRow): boolean {
+export function hasFigures(repo: RepoRow): boolean {
   return repo.status === "indexed" && !(repo.activity && repo.fileCount === 0);
 }
 
 /** What a row with no figures says instead: the state, and what to do about it. */
-function stateLine(repo: RepoRow, copy: RepoRowsCopy): string {
+export function stateLine(repo: RepoRow, copy: RepoRowsCopy): string {
   if (repo.status === "missing_dir") return copy.lineMissing;
   if (repo.activity?.kind === "failed") return copy.lineFailed(repo.activity.reason);
   if (repo.activity?.kind === "indexing") return copy.lineIndexing;

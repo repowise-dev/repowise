@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 
+import networkx as nx
 import pytest
 
 from repowise.core.generation.entry_points import orientation_entry_points
@@ -140,7 +141,7 @@ def _onboarding_entry_points(slot: str) -> list[str]:
         source_map={},
         graph_builder=SimpleNamespace(
             community_info=lambda: {},
-            execution_flows=lambda: SimpleNamespace(flows=[]),
+            graph=nx.DiGraph,
         ),
         pagerank={},
         betweenness={},

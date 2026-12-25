@@ -226,6 +226,7 @@ async def persist_skipped_generated_placeholders(
         return []
     from sqlalchemy import delete, select
 
+    from repowise.core.persistence.crud.analysis.index_presence import untriaged
     from repowise.core.persistence.models import HealthFileMetric, HealthFinding
 
     metric_paths = [m.file_path for m in gen_metrics]
@@ -264,6 +265,7 @@ async def persist_skipped_generated_placeholders(
         delete(HealthFinding).where(
             HealthFinding.repository_id == repo_id,
             HealthFinding.file_path.in_(metric_paths),
+            untriaged(HealthFinding),
         )
     )
     await session.flush()
@@ -425,6 +427,30 @@ async def _refresh_governance_best_effort(session: Any, repo_id: str) -> None:
         logger.warning("governance_findings_skipped", error=str(exc))
 
 
+async def _governance_rows(session: Any, repo_id: str) -> list[tuple]:
+    """What the refactoring queue can read of the stored governance findings."""
+    from sqlalchemy import select
+
+    from repowise.core.analysis.health.governance import GOVERNANCE_BIOMARKERS
+    from repowise.core.persistence.models import HealthFinding as Finding
+
+    rows = await session.execute(
+        select(
+            Finding.public_id,
+            Finding.file_path,
+            Finding.severity,
+            Finding.health_impact,
+            Finding.line_start,
+            Finding.reason,
+            Finding.status,
+        ).where(
+            Finding.repository_id == repo_id,
+            Finding.biomarker_type.in_(list(GOVERNANCE_BIOMARKERS)),
+        )
+    )
+    return sorted(map(tuple, rows), key=repr)
+
+
 async def refresh_governance_findings(
     session: Any, repo_id: str, *, recompose_queue: bool = True
 ) -> int:
@@ -435,9 +461,9 @@ async def refresh_governance_findings(
     the full health re-score, whose findings replace deletes these rows along
     with every other open finding. Returns the number of findings written.
 
-    ``recompose_queue`` re-folds the refactoring queue when findings were
-    written, since it is composed over the stored findings and may have been
-    built before these rows existed. Only that queue: the performance
+    ``recompose_queue`` re-folds the refactoring queue when the stored rows
+    moved, a last one that went included: it is composed over the stored
+    findings and was built before this write. Only that queue: the performance
     finalizer reads ``performance`` findings, and every governance biomarker
     is ``organizational``. A caller that finalizes the queue next anyway
     passes ``False``.
@@ -470,8 +496,9 @@ async def refresh_governance_findings(
             decisions=decisions,
             scored_paths=await get_scored_file_paths(session, repo_id),
         )
+        before = await _governance_rows(session, repo_id) if recompose_queue else None
         await replace_governance_findings(session, repo_id, findings)
-        if findings and recompose_queue:
+        if recompose_queue and before != await _governance_rows(session, repo_id):
             await finalize_refactoring_opportunities(
                 session, repo_id, analyzed_commit=await _persist._analyzed_commit(session, repo_id)
             )

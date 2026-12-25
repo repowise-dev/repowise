@@ -1298,3 +1298,12 @@ def test_a_cake_dotnet_core_pack_call_packs_the_project_it_names(tmp_path: Path)
     _project(tmp_path, "src/Lib/Lib.csproj")
     _project(tmp_path, "src/Other/Other.csproj")
     assert _held(tmp_path, "src/Lib/Api.cs", "src/Other/Api.cs") == [True, False]
+
+
+def test_a_project_that_puts_a_file_into_its_package_ships(tmp_path: Path) -> None:
+    project = tmp_path / "src/Lib/Lib.csproj"
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+    item = '<ItemGroup><None Include="icon.png" Pack="true" PackagePath="\\" /></ItemGroup></Project>'
+    project.write_text(project.read_text(encoding="utf-8").replace("</Project>", item), encoding="utf-8")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [True]

@@ -23,9 +23,9 @@ variable: a module that a build puts in its place from another folder, or from i
 without the key, a module of its folder that sets its exports in another form
 (``export default``, ``exports.k =``, ``module.exports = require(...)``), and a write to the
 environment through an alias of ``process.env``, a destructured ``env``, ``||=``, ``??=``,
-``&&=``, ``delete``, ``Object.defineProperty`` or ``Reflect.set``. A fallback or a TypeScript
-assertion (``as string``, ``!``) around the read gives no member; a template around it is a
-string member like any other.
+``&&=``, ``delete``, ``Object.defineProperty`` or ``Reflect.set``, and a write in a string that
+``eval`` or ``new Function`` runs. A fallback or a TypeScript assertion (``as string``, ``!``)
+around the read gives no member; a template around it is a string member like any other.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ import json
 import posixpath
 import re
 from typing import TYPE_CHECKING
+
+from repowise.core.ingestion.commonjs_exports import EXPORTS_RE
 
 from ..langs import JS_EXTENSION_RE
 from ..strings import (
@@ -56,9 +58,7 @@ if TYPE_CHECKING:
 _KEY = "commonjs-exports:"
 # Present when any file of the repo exports members, so a file is only looked up then.
 _ANY = "commonjs-exports"
-_EXPORTS_RE = re.compile(r"module\.exports\s*=\s*\{")
-_EXPORTS_WORD_RE = re.compile(r"(?<![\w$])exports(?![\w$])")
-_EXPORTS_NAMED_RE = re.compile(r"""\bmodule\s*[\[,]\s*(['"`])exports\1""")
+_EXPORTS_OBJECT_RE = re.compile(r"module\.exports\s*=\s*\{")
 _PROCESS_ENV_NAMED_RE = re.compile(r"""\bprocess\s*\[\s*(['"`])env\1""")
 _HEADER_OPEN_RE = re.compile(r"(?<![\w$.])(?:if|for(?:\s+await)?|while|with)\s*\(")
 # The end of the code before a statement that a control header or an expression holds.
@@ -86,8 +86,7 @@ def _sole_exports(ctx: ScanContext, at: int) -> bool:
         _HELD_RE.search(head, head.rfind("\n") + 1)
         or (head.endswith(")") and _ends_header(code, head))
         or _block_end(code, at, len(code)) < len(code)
-        or len(_EXPORTS_WORD_RE.findall(code)) > 1
-        or _EXPORTS_NAMED_RE.search(ctx._mask() or "")
+        or sum(not ctx.in_string(e.start()) for e in EXPORTS_RE.finditer(ctx._mask() or "")) > 1
         or _PROCESS_ENV_NAMED_RE.search(ctx._mask() or "")
         or _js_rebinding_re("process.env").search(code)
     )
@@ -125,7 +124,7 @@ def exports_mounts(ctx: ScanContext) -> dict[str, str]:
     if "module.exports" not in ctx.content:
         return {}
     content = ctx.content
-    m = _EXPORTS_RE.search(content)
+    m = _EXPORTS_OBJECT_RE.search(content)
     if m is None or ctx.in_comment(m.start()):
         return {}
     constants = string_constants(content, JS_SYNTAX)

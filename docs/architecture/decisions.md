@@ -43,15 +43,18 @@ or `update` will run.
 | `agent` | yes | no | always (not switchable) |
 
 A source with no deterministic stage reports `skipped_no_provider` when no
-model is configured; a hybrid source falls back to its deterministic stage.
+model is configured; a hybrid source falls back to its deterministic stage. For
+`session` that stage only stages candidates, which wait for a model before they
+can become records.
 A stored preset that enumerates its sources does not silently gain
 `session_discovery` or `conventions`.
 
 Source details:
 
-- **ADR** (`adr.py`): files in a fixed set of ADR directories, the folder an
-  adr-tools `.adr-dir` file names, and numbered files one subfolder below
-  either; up to 60, highest number first within a folder. README, index,
+- **ADR** (`adr.py`): files in a fixed set of ADR directories (`adr/`,
+  `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/decisions/`, `decisions/`,
+  `decision-records/`, `architecture/`, `doc/adr/`), the folder an adr-tools
+  `.adr-dir` file names, and numbered files one subfolder below either; up to 60, highest number first within a folder. README, index,
   overview and template pages are skipped. Nygard and MADR headings plus YAML
   frontmatter map to record fields; headings are read past numbering,
   decoration and bracketed translations, with a small map for Chinese section
@@ -65,8 +68,9 @@ Source details:
   resolve through the parsed symbols to exactly one production definition
   (`Owner.member` by its class or module). Rejected options and negated
   sentences are dropped first;
-  the scope is capped by `scope.bind_scope_files` and keeps the empty, binding
-  scope basis. Self-acceptance happens in
+  the scope is capped at 20 files by `scope.bind_scope_files` and keeps the
+  empty, binding scope basis. An ADR whose decision names no such file is
+  scoped by the folders its text names. Self-acceptance happens in
   `persistence/crud/decision_ingest.py`: only `adr` is a tracked-artifact
   source, and only when git tracks the evidence file.
 - **Inline markers** (`markers.py`): `WHY|DECISION|TRADEOFF|ADR|RATIONALE|REJECTED`
@@ -82,6 +86,28 @@ Source details:
 - **Conventions** (`conventions.py`): a wrapper of an I/O library that most
   files reach the library through while few import it directly. Go and Java
   are counted by package. Up to 10 per index.
+
+### ADR records follow their file
+
+Every `init` and `update` checks each ADR record against its file at HEAD. A
+renamed ADR keeps its record, which points at the new path. A deleted ADR's
+record is deprecated, out of force and out of the review queue, and `get_why`
+shows it as background labelled with the commit and date that removed the file.
+If the file comes back, so does the record. `update` re-reads added or modified
+ADRs and the inline markers on changed files.
+
+### The discover prompt
+
+`repowise decision discover` hands the agent at most 10 background records on
+production files, each with its decision sentence. Records with the most
+evidence come first (a stated rationale, independent commits, more sources, the
+strongest source), then those on the busiest files, with at most 2 from one
+directory while others wait. The prompt says that most records fail the test
+and that the run edits no code. If fewer than 5 decisions are in force
+afterwards, the agent goes on to record up to 5 rules the busiest ungoverned
+files clearly follow, each backed by a commit and a verbatim quote, and none if
+it finds none. With no background records it does only that. It ends with a
+table of what it did.
 
 ## Rationale comments without a record
 
@@ -177,8 +203,12 @@ Three stages:
 The `session` source ships off. In a measured run on the Repowise repository it produced 139
 records, none with a context and 115 with neither context nor rationale.
 
-Staging lives in `.repowise/sessions/sessions.db`. Transcripts never leave the
-machine; only distilled decision text is stored. The same switch gates
+Staging lives in `.repowise/sessions/sessions.db`. Transcript files are read
+locally, and decision records keep only the distilled text. The model stages do
+send text to the configured provider: structuring sends each candidate's clipped
+quotes and file names, and [broad discovery](#broad-discovery) sends the newly
+read prose. With `session.llm: false`, `decision llm --off` or no provider,
+nothing from a transcript leaves the machine. The same switch gates
 injected-decision feedback and update-time hook-efficacy replay.
 
 ### Broad discovery

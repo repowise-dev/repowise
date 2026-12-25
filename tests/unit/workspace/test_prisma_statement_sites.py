@@ -267,6 +267,22 @@ export async function emails() {
 """,
     }
     assert _named(files, FIND_BY_EMAIL) == "src/lib/db.ts::paged"
+    # One run of the helper reads one caller's model, so its sites say who chose it.
+    vias = {s.line: s.via for s in read_sites({**files, "prisma/schema.prisma": SCHEMA})}
+    assert vias == {4: "passed", 7: "model"}
+
+
+def test_a_model_the_function_names_itself_is_not_passed() -> None:
+    code = """
+const client = new PrismaClient();
+export async function all() {
+  await client.post.findMany({});
+  const model = 'user';
+  return client[model].findMany({});
+}
+"""
+    files = {"src/q.ts": code, "prisma/schema.prisma": SCHEMA}
+    assert {(s.name, s.via) for s in read_sites(files)} == {("posts", "model"), ("users", "model")}
 
 
 def test_an_include_the_reader_cannot_see_keeps_every_reachable_read_open() -> None:
@@ -594,3 +610,59 @@ export async function raw() {
 }
 """
     assert _named(code, v8) == "ambiguous"
+
+
+def test_a_name_with_an_escape_is_read_as_the_source_writes_it() -> None:
+    # JavaScript takes both spellings for one name; the reader compares them as
+    # written, so it follows the same spelling and never the other one.
+    plain, escaped = "caf\u00e9", "caf\\u00e9"
+
+    def sites(declared: str, used: str) -> list[tuple[str, int, str, list[str]]]:
+        files = {
+            "prisma/schema.prisma": SCHEMA,
+            "src/db.ts": f"""
+export async function {declared}(criteria: any) {{
+  return prisma.user.findMany(criteria);
+}}
+""",
+            "src/alias.ts": f"""
+import {{ {used} as listed }} from './db';
+export async function aliased() {{
+  return listed({{ where: {{ email: 'a' }} }});
+}}
+""",
+            "src/caller.ts": f"""
+import {{ {used} }} from './db';
+export async function called() {{
+  return {used}({{ where: {{ name: 'a' }} }});
+}}
+""",
+            "src/declared.ts": f"""
+export async function local() {{
+  const {declared}Args = {{ where: {{ published: true }} }};
+  {used}Args.take = 5;
+  return prisma.post.findMany({used}Args);
+}}
+""",
+            "src/constant.ts": f"""
+const PLAIN_SQL = 'SELECT id FROM posts';
+const {declared}_SQL = 'SELECT id, title FROM posts WHERE author_id = $1';
+export async function raw(id: number) {{
+  return run({used}_SQL, id);
+}}
+""",
+        }
+        return sorted(
+            (s.file_path, s.line, s.via, sorted(s.filters.optional if s.filters else ()))
+            for s in read_sites(files)
+        )
+
+    for name in (plain, escaped):
+        assert sites(name, name) == [
+            ("src/constant.ts", 5, "constant", []),
+            ("src/db.ts", 3, "model", ["?", "email"]),
+            ("src/db.ts", 3, "model", ["?", "full_name"]),
+            ("src/declared.ts", 5, "model", ["?", "published"]),
+        ]
+    assert sites(plain, escaped) == []
+    assert sites(escaped, plain) == []

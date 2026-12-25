@@ -101,8 +101,17 @@ def _fts_columns(repo_path: Path) -> list[str]:
 
 
 def test_the_drift_is_reported(tmp_path: Path) -> None:
-    """The check runs on the old column set — it reads ``page_id`` only."""
+    """Orphans on the current column set. Opening the old one already clears them."""
     repo_path = asyncio.run(_build_drifted_repo(tmp_path))
+    repo_checks._run_repo_checks(repo_path, repair=False)
+    conn = sqlite3.connect(repo_path / ".repowise" / "wiki.db")
+    conn.executemany(
+        "INSERT INTO page_fts(page_id, title, repository_id) "
+        "SELECT ?, 'swept', id FROM repositories",
+        [(f"module:legacy/pkg_{i}",) for i in range(ORPHANS)],
+    )
+    conn.commit()
+    conn.close()
 
     _all_ok, checks = repo_checks._run_repo_checks(repo_path, repair=False)
     rows = {c.name: (c.ok, c.detail) for c in checks}

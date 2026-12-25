@@ -21,9 +21,8 @@ def _module_form(source: str) -> dict[str, bool]:
 
 
 def _static_only(builder) -> list[bool]:
-    sub = builder.cycle_subgraph()
     return [
-        is_static_only_cycle(d for _, _, d in sub.subgraph(scc).edges(data=True))
+        is_static_only_cycle(d for _, _, d in builder.graph().subgraph(scc).edges(data=True))
         for scc in builder.strongly_connected_components()
     ]
 

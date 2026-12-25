@@ -3,7 +3,7 @@
 One helper cannot take a CCN 30+ function under the bar, so the plan cuts its
 effective body (under a dominant ``try`` / ``with`` wrapper) into stages, each
 a helper with CCN <= 10 and NLOC <= 60, and credits the summed drop. The
-fixture mirrors ``update_cmd/persistence.py::_persist_full_update_async``: an
+fixture has the shape of a large persistence function: an
 ``async with`` session inside a ``try``, sections each wrapped in
 ``try / except: _skip(...); if strict: raise``, a list that sections extend.
 """

@@ -73,7 +73,7 @@
       "testManyAsserts",
       "testFewAsserts"
     ],
-    "module_name": null,
+    "module_name": "AssertionsKt",
     "export_aliases": {},
     "calls": [
       {
@@ -90,10 +90,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -111,10 +108,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -132,10 +126,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -153,10 +144,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -174,10 +162,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -195,10 +180,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -216,10 +198,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -237,10 +216,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -258,10 +234,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -279,10 +252,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -300,10 +270,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -321,10 +288,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -342,10 +306,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -363,10 +324,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -384,10 +342,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -405,10 +360,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -426,10 +378,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -447,14 +396,8 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          null,
-          "Int"
-        ],
-        "argument_names": [
-          "x",
-          null
-        ],
+        "argument_types": null,
+        "argument_names": null,
         "is_construction": false
       }
     ],
@@ -1000,7 +943,7 @@
       "shallow",
       "manyBranches"
     ],
-    "module_name": null,
+    "module_name": "NestedKt",
     "export_aliases": {},
     "calls": [],
     "heritage": [],

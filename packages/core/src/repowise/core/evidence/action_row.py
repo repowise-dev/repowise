@@ -38,6 +38,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.ingestion.symbol_identity import (
     constructed_class,
     constructs_label,
@@ -220,6 +221,9 @@ class ActionRow:
     lines: list[int] | None = None
     #: Production callers by the call graph; ``None`` when it does not know the function.
     callers_total: int | None = None
+    #: How many of them only a guess joins to the function and the run did not
+    #: measure either. They come last in ``callers``.
+    guessed_callers: int = 0
     #: At most :data:`ROW_CALLERS`, the ones the run measured first.
     callers: list[str] = field(default_factory=list)
     caller_shares: dict[str, float] = field(default_factory=dict)
@@ -318,6 +322,8 @@ class ActionRow:
             out["relationship"] = self.relationship
         if self.driven_through:
             out["driven_through"] = self.driven_through
+        if self.guessed_callers:
+            out["guessed_callers"] = self.guessed_callers
         if self.constructed_by:
             out["constructed_by"] = self.constructed_by
         if self.closure is not None:
@@ -383,6 +389,7 @@ def action_row(
     relationship: Mapping[str, Any] | None = None,
     driven_through: Mapping[str, Mapping[str, Any]] | None = None,
     constructors: Collection[str] = (),
+    guessed: Collection[str] = (),
     inside_json: str | None = None,
     database: Mapping[str, Any] | None = None,
 ) -> ActionRow:
@@ -412,7 +419,8 @@ def action_row(
     (:func:`relationship_facts`) makes a statement row a relationship's.
     *driven_through* is :func:`.covering.pass_through_drivers` over its run,
     kept for the listed callers only. *constructors* are the *callers* that
-    reach a Python ``__init__`` only by constructing its class. *database*
+    reach a Python ``__init__`` only by constructing its class, *guessed* those
+    only a guess joins to it (``ingestion.resolution_basis.is_guess``). *database*
     (:func:`.measured_fold.database_time`) is a profile row's database time.
     *inside_json* is what its run measured inside it, read for :func:`row_closure`.
     """
@@ -426,6 +434,8 @@ def action_row(
             if isinstance(d, Mapping) and isinstance(d.get("symbol"), str)
         ]
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
+    # A caller the run measured is no guess, whatever joined it.
+    ran = weighted_callers(callers, drivers_json, len(callers))[1] if guessed else {}
     verify, basis = row_verify(
         benchmark, workload_name, workload_class, tests.tests, workload_command
     )
@@ -445,6 +455,7 @@ def action_row(
         freshness=measured.freshness,
         lines=list(lines) if lines is not None else None,
         callers_total=callers_total,
+        guessed_callers=sum(c in guessed and c not in ran for c in callers),
         callers=listed,
         caller_shares=shares,
         driven_through=_listed_through(driven_through, shares),
@@ -650,7 +661,7 @@ def _tests_words(row: Mapping[str, Any]) -> str:
         return "tests not mapped"
     if tests:
         return f"{'test that ran it' if ran else 'nearest test by call graph'} {tests[0]}"
-    return "no test ran it" if ran else "no test reaches it"
+    return "no test ran it" if ran else "no test found by call graph"
 
 
 def _profile_words(row: Mapping[str, Any]) -> list[str]:
@@ -686,7 +697,9 @@ def _facts(row: Mapping[str, Any]) -> str:
         parts.append(_samples_words(row["samples"]))
     callers = row.get("callers_total")
     if callers is not None:
-        parts.append(f"{callers} caller{'s' if callers != 1 else ''}")
+        guesses = row.get("guessed_callers")
+        note = f" ({guesses} {GUESS_PHRASE})" if guesses else ""
+        parts.append(f"{callers} caller{'s' if callers != 1 else ''}{note}")
     if row.get("owner"):
         parts.append(f"owner {row['owner']['name']}")
     if row.get("last_change"):

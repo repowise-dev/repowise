@@ -87,19 +87,23 @@ _cache_lock = threading.Lock()
 
 
 def load_repo_contracts(repo_path: Any) -> RepoContracts | None:
-    """The repo's contract links, or None without a store or without links.
+    """The repo's contract links, or None without a store, without links, or
+    where the repo keeps none (an earlier run can have left a store).
 
     Re-read when the file changes (an update rewrites it), else served from
     memory. Never raises.
     """
     if repo_path is None:
         return None
+    from repowise.core.workspace.config import in_repo_contracts_on
     from repowise.core.workspace.repo_contracts import repo_contracts_path
 
     path = repo_contracts_path(Path(repo_path))
     try:
         stat = path.stat()
     except OSError:
+        return None
+    if not in_repo_contracts_on(repo_path):
         return None
     stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     key = str(path)
@@ -295,6 +299,12 @@ def attach_contract_lines(response: dict[str, Any], repo_path: Any, include: set
         _log.debug("in-repo contract lines failed", exc_info=True)
 
 
+def _registers(links: list[dict]) -> bool:
+    """Whether a symbol's *links* reach it as the function that registers their routes: a
+    handler's links carry its id."""
+    return not any(lk.get("provider_symbol_id") for lk in links)
+
+
 def _attach_one(store: RepoContracts, target: str, card: dict, include: set[str]) -> None:
     parts: list[str] = []
     for want, key, build, links in (
@@ -304,6 +314,8 @@ def _attach_one(store: RepoContracts, target: str, card: dict, include: set[str]
         if not links:
             continue
         text, rows = build(store, links, None if want in include else want)
+        if text and want == "callers" and "::" in target and _registers(links):
+            text = f"registers {text}"
         if text:
             parts.append(text)
         if want in include and rows:

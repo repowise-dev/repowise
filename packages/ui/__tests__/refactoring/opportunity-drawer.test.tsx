@@ -139,7 +139,7 @@ describe("OpportunityDrawer reach, verification and code", () => {
     const verify = screen.getByRole("button", { name: /Verify/ });
     expect(verify.getAttribute("aria-expanded")).toBe("true");
     expect(verify.textContent).toContain("none guarding");
-    expect(screen.getByText(/Write one that pins the current behaviour/)).toBeTruthy();
+    expect(screen.getByText(/write one that pins the current behaviour/)).toBeTruthy();
   });
 
   it("keeps Verify collapsed when tests guard the file, counting each test once", () => {

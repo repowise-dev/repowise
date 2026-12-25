@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from .jvm_gradle import declaration_rank, get_or_build_source_set_graph
+from .jvm_wildcards import wildcard_files
 from .jvm_workspace import classify_jvm_import, get_or_build_jvm_index
 from .kotlin_gradle import resolve_via_kotlin_index
 
@@ -31,8 +32,8 @@ def resolve_kotlin_import_all(
 ) -> tuple[str, ...]:
     """Resolve a Kotlin import to all matching repo-relative file paths.
 
-    Fan-out semantics mirror Java: wildcard imports expand to all
-    package files; single-class imports resolve across both .kt and
+    Fan-out semantics mirror Java: wildcard imports expand to the
+    package files whose names the importer writes; single-class imports resolve across both .kt and
     .java files in the same package.
     """
     if not module_path:
@@ -53,9 +54,9 @@ def resolve_kotlin_import_all(
     if local == "*":
         pkg_fqn = ".".join(parts[:-1])
         if pkg_fqn:
-            files = jvm_index.wildcard_expand(pkg_fqn)
-            if files:
-                return files
+            used = wildcard_files(pkg_fqn, importer_path, jvm_index, ctx)
+            if used is not None:
+                return used
             # ``import okio.ByteString.Companion.*`` — the prefix is a
             # type (or nested object), not a package.
             files = jvm_index.files_for_fqn(pkg_fqn) or jvm_index.files_for_member_fqn(pkg_fqn)

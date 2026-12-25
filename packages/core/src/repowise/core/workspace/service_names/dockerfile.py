@@ -7,6 +7,9 @@ or a consumer's ``${CATALOGUE_HOST}`` resolves through it. Both the
 :func:`.base.host_of` reads as addresses. A compose or deploy value that sets
 the same key to another host makes the key ambiguous, so it is dropped rather
 than resolved to the image default.
+
+The file is also an :class:`.base.Image`: what it is built from, the program it
+starts and the ports it exposes.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import re
 import shlex
 from collections.abc import Iterable, Iterator
 
-from .base import Claim, ServiceNameSource, SourceFile, env_claims
+from .base import Claim, Image, ServiceNameSource, SourceFile, env_claims, port_numbers
 
 _CONTINUATION_RE = re.compile(r"\\\r?\n")
 _ENV_RE = re.compile(r"^\s*ENV\s+(.+)$", re.IGNORECASE | re.MULTILINE)
@@ -37,14 +40,51 @@ def _pairs(args: str) -> Iterator[tuple[str, str]]:
             yield key, value
 
 
-def read(file: SourceFile) -> Iterable[Claim]:
-    for m in _ENV_RE.finditer(_CONTINUATION_RE.sub(" ", file.text)):
+_FROM_RE = re.compile(
+    r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.IGNORECASE | re.MULTILINE
+)
+_START_RE = re.compile(r"^\s*(ENTRYPOINT|CMD)\s+(.+)$", re.IGNORECASE | re.MULTILINE)
+_EXPOSE_RE = re.compile(r"^\s*EXPOSE\s+(.+)$", re.IGNORECASE | re.MULTILINE)
+
+
+def _image(text: str) -> Image | None:
+    # What ships is the last stage and the stages it starts from, not those it copies from.
+    stage: re.Match[str] | None = None
+    before = list(_FROM_RE.finditer(text))
+    end = len(text)
+    ports: list[str] = []
+    starts: dict[str, str] = {}
+    while before and (stage is None or before[-1].group(2)):
+        found = before.pop()
+        body, end = text[found.end() : end], found.start()
+        if stage is not None and (found.group(2) or "").lower() != stage.group(1).lower():
+            continue
+        stage = found
+        if "ENTRYPOINT" not in starts:  # one set later drops the CMD it started with
+            own = {word.upper(): args for word, args in _START_RE.findall(body)}
+            starts = {**own, **starts}
+        ports += [p.split("/", 1)[0] for line in _EXPOSE_RE.findall(body) for p in line.split()]
+    if stage is None:
+        return None
+    command = " ".join(starts[word] for word in ("ENTRYPOINT", "CMD") if word in starts)
+    return Image(
+        base=stage.group(1),
+        command=" ".join(re.sub(r'[\[\]",]+', " ", command).split()),
+        ports=port_numbers(ports),
+    )
+
+
+def read(file: SourceFile) -> Iterable[Claim | Image]:
+    text = _CONTINUATION_RE.sub(" ", file.text)
+    if (image := _image(text)) is not None:
+        yield image
+    for m in _ENV_RE.finditer(text):
         yield from env_claims(_pairs(m.group(1)))
 
 
 SOURCE = ServiceNameSource(
     name="dockerfile_env",
     filenames=("Dockerfile", "Dockerfile.*", "*.Dockerfile"),
-    marker="ENV",
+    marker="FROM",
     read=read,
 )

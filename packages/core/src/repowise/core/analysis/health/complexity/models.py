@@ -539,6 +539,9 @@ class FileComplexity:
     # Performance-risk occurrences (whole-tree perf pass). Empty when the
     # language opts out of the perf pass (no ``call_kinds``) or parsing failed.
     perf_hits: list[PerfHit] = field(default_factory=list)
+    # ``perf.unbounded_reduction`` hits. Apart from ``perf_hits`` because the
+    # cross-function and promotion passes run on those first.
+    unbounded_reductions: list[PerfHit] = field(default_factory=list)
     # Names imported from an I/O-typed library in this file, mapped to their
     # boundary kind (db / network / filesystem / subprocess / lock). The
     # per-file import bridge; PR4's cross-function reachability consumes it.

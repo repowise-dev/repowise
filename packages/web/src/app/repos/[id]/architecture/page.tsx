@@ -156,7 +156,7 @@ export default function ArchitecturePage({
   const redirectsToKnowledgeGraph = KNOWLEDGE_GRAPH_VIEWS.has(rawView);
   useEffect(() => {
     if (redirectsToKnowledgeGraph) {
-      router.replace(`/repos/${repoId}/knowledge-graph`);
+      router.replace(`/repos/${repoId}/knowledge-graph?view=code`);
     }
   }, [redirectsToKnowledgeGraph, repoId, router]);
 

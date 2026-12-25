@@ -18,7 +18,7 @@ from repowise.core.persistence.search import FullTextSearch, SearchResult
 @pytest.fixture
 async def fts(async_engine):
     """FullTextSearch instance tied to the in-memory engine."""
-    fs = FullTextSearch(async_engine)
+    fs = FullTextSearch(async_engine, repository_id="r")
     await fs.ensure_index()
     return fs
 
@@ -161,7 +161,7 @@ async def test_index_many_writes_the_same_rows_as_indexing_one_at_a_time(async_e
         for i in range(20)
     ]
 
-    one_at_a_time = FullTextSearch(async_engine)
+    one_at_a_time = FullTextSearch(async_engine, repository_id="r")
     await one_at_a_time.ensure_index()
     for page in pages:
         await one_at_a_time.index(page[0], page[1], page[2], summary=page[3], target_path=page[4])
@@ -297,8 +297,12 @@ async def test_full_text_search_repository_id_filter(async_engine, async_session
 
     fts = FullTextSearch(async_engine)
     await fts.ensure_index()
-    await fts.index("p-a", "Worker Service", "Handles background queue jobs in worker service.")
-    await fts.index("p-b", "Queue Handler", "Handles background queue jobs in queue handler.")
+    await fts.for_repository(repo_a.id).index(
+        "p-a", "Worker Service", "Handles background queue jobs in worker service."
+    )
+    await fts.for_repository(repo_b.id).index(
+        "p-b", "Queue Handler", "Handles background queue jobs in queue handler."
+    )
 
     # Unscoped returns both
     all_hits = await fts.search("queue")

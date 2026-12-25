@@ -160,7 +160,8 @@ def _run(*, repo_path: Path | None) -> SimpleNamespace:
         tour_stops=(),
         kg_ctx=None,
         on_subphase=None,
-        flow_plans=lambda: [],
+        titled_flow_plans=lambda: [],
+        kept_titles=lambda: [],
         _emit=lambda page_id: True,
     )
 

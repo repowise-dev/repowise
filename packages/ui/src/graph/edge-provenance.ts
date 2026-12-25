@@ -16,6 +16,9 @@ import type { FlowTermination, ResolutionOrigin } from "@repowise-dev/types/grap
  * `direct` and `scoped` differ in where the evidence came from, not in how
  * good it is: both required a real language rule to reach the target.
  * `name_match` had no such rule. That is the one line worth drawing on screen.
+ *
+ * The tier knows the origin and not the language, and some languages prove by a
+ * name what others guess. A row that carries `guess` is marked from that.
  */
 export type OriginTier = "direct" | "scoped" | "name_match";
 
@@ -59,11 +62,6 @@ const ORIGINS = {
   receiver_field_same_file: {
     label: "Field type, same file",
     because: "the receiver is a field whose type is a class in this file",
-    tier: "direct",
-  },
-  receiver_framework_same_file: {
-    label: "Framework type, same file",
-    because: "a framework decorator retyped the receiver, and that class is in this file",
     tier: "direct",
   },
   receiver_extension_same_file: {
@@ -158,16 +156,6 @@ const ORIGINS = {
     because: "the receiver is a field whose type was found in an imported file",
     tier: "scoped",
   },
-  receiver_framework_same_package: {
-    label: "Framework type, same package",
-    because: "a framework decorator retyped the receiver, and that class is in the same package",
-    tier: "scoped",
-  },
-  receiver_framework_import: {
-    label: "Framework type, imported",
-    because: "a framework decorator retyped the receiver, and that class was found in an imported file",
-    tier: "scoped",
-  },
   receiver_chain_import: {
     label: "Field chain, imported",
     because: "each field on the receiver's path has a declared type, bound by an import",
@@ -193,6 +181,16 @@ const ORIGINS = {
     because: "a bare call the caller's class inherits from one ancestor",
     tier: "scoped",
   },
+  type_engine: {
+    label: "Typed call",
+    because: "the types of the receiver and the arguments leave this one member",
+    tier: "scoped",
+  },
+  pascal_property_accessor: {
+    label: "Property accessor",
+    because: "the property's read or write clause names this member",
+    tier: "direct",
+  },
 
   // --- name_match: no scope evidence, only a name -----------------------
   receiver_global: {
@@ -215,11 +213,6 @@ const ORIGINS = {
     because: "the field's type and method pair exists somewhere in the repo",
     tier: "name_match",
   },
-  receiver_framework_global: {
-    label: "Name match",
-    because: "the framework type and method pair exists somewhere in the repo",
-    tier: "name_match",
-  },
   return_type_global: {
     label: "Name match",
     because: "the returned type and method pair exists somewhere in the repo",
@@ -230,16 +223,11 @@ const ORIGINS = {
     because: "the name is unique across the repo, so nothing else could match",
     tier: "name_match",
   },
-  import_elsewhere: {
-    label: "Name match",
-    because: "the name is imported only inside another function of this file",
-    tier: "name_match",
-  },
 } as const satisfies Record<ResolutionOrigin, OriginDescriptor>;
 
 /** An index outlives the bundle reading it, so a newer indexer can stamp a
- *  word this build predates. We know it resolved and not how, so it never
- *  wears the name-match mark. */
+ *  word this build predates. We know it resolved and not how. Whether the link
+ *  is a guess is the server's to say (`guess`), so a row can still be marked. */
 const UNRECOGNISED: OriginDescriptor = {
   label: "Resolved",
   because: "this build does not recognise how it was resolved",
@@ -292,8 +280,9 @@ const TERMINATIONS = {
     isLimit: true,
   },
   excluded_target: {
-    label: "Test or fixture",
-    sentence: "Every next step was a test, demo or fixture, which traces do not follow.",
+    label: "Not product code",
+    sentence:
+      "Every next step was in a test, a test double, an example, or a tooling or build file, which traces do not follow.",
     isLimit: false,
   },
   no_callees: {

@@ -127,6 +127,27 @@ def test_a_masked_tier_falls_through_to_a_test_that_runs_the_file() -> None:
     assert rows["src/a.py"].reached.via == "import-graph"
 
 
+def test_a_helper_shared_with_a_replacing_test_still_reaches() -> None:
+    # The replacing test imports the helper too. It stays a test, so the helper
+    # is still one only tests import.
+    g = _graph(
+        {},
+        imports=(
+            ("tests/test_mock.py", "src/a.py"),
+            ("tests/test_mock.py", "tests/support.py"),
+            ("tests/test_run.py", "tests/support.py"),
+            ("tests/support.py", "src/a.py"),
+        ),
+    )
+    for test in ("tests/test_mock.py", "tests/test_run.py"):
+        g.add_node(test, node_type="file", is_test=True)
+    for path in ("tests/support.py", "src/a.py"):
+        g.add_node(path, node_type="file", is_test=False)
+    masks = {"tests/test_mock.py": {"src/a.py"}}
+    row = reach_states(build_walk_maps(g), ["src/a.py"], masks=masks)["src/a.py"]
+    assert (row.state, row.reached.tests) == ("reached", ["tests/test_run.py"])
+
+
 def test_a_replacing_test_is_dropped_from_a_tier_another_test_answers() -> None:
     g = _graph({"tests/test_a.py": "src/a.py", "tests/test_b.py": "src/a.py"})
     rows = reach_states(build_walk_maps(g), ["src/a.py"], masks={"tests/test_a.py": {"src/a.py"}})

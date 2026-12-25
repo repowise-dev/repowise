@@ -16,7 +16,7 @@ the ecosystem marks private (Go ``internal/``, a Python ``_module``) to None.
 What counts as published, per ecosystem:
 
 - .NET: a project that opts into packing (``IsPackable``, ``PackageId``,
-  ``GeneratePackageOnBuild``), or keeps a public-API baseline
+  ``GeneratePackageOnBuild``, an item with ``Pack="true"``), or keeps a public-API baseline
   (``PublicAPI.Shipped.txt``). A library project ships too when the
   ``Directory.Build.props`` it inherits sets ``IsPackable`` true, when a CI
   workflow or build script runs ``dotnet pack`` on it (by name or as a member

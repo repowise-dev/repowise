@@ -12,11 +12,13 @@ import logging
 import os
 import subprocess
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from ...forges import read_remote_url, strip_credentials
 from ...git_head import read_head_commit, resolve_git_dir
@@ -31,10 +33,11 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
-from ._shared import _VALID_JOB_STATUSES
+from ._shared import _VALID_JOB_STATUSES, run_sync
 from .page_rekey import rekey_repo_level_pages
 
 _log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 # ---------------------------------------------------------------------------
 # Repository CRUD
@@ -471,6 +474,20 @@ async def get_repository(session: AsyncSession, repo_id: str) -> Repository | No
     return await session.get(Repository, repo_id)
 
 
+async def own_store_repository(session: AsyncSession) -> Repository | None:
+    """The only row of a store that sits in the checkout the row names, else None.
+
+    Such a store has nothing to relocate, so a reader with no path in mind
+    (a workspace member opened under the root's path) needs no lookup by path.
+    Another spelling of the checkout does: the lookup rewrites it.
+    """
+    store_dir = _store_dir(session)
+    if store_dir is None:
+        return None
+    rows = (await session.scalars(select(Repository).limit(2))).all()
+    return rows[0] if len(rows) == 1 and rows[0].local_path == str(store_dir) else None
+
+
 async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repository | None:
     """Return the Repository at *local_path*, or None.
 
@@ -489,6 +506,47 @@ async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repo
     if repo is not None:
         return repo
     return await _adopt_relocated_row(session, local_path)
+
+
+def read_repo_store(
+    repo_path: Path, read: Callable[[AsyncSession, Repository], Awaitable[_T]]
+) -> _T | None:
+    """What *read* gives for *repo_path*'s row, or None without a store or a row. For sync code.
+
+    A store an older repowise wrote can lack a column the models read; it is
+    brought up to date first, as every update does.
+    """
+    from sqlalchemy.exc import OperationalError
+
+    from ..database import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        has_db_store,
+        init_db,
+        resolve_db_url,
+        schema_behind,
+    )
+
+    async def _ask(engine: AsyncEngine) -> _T | None:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            return None if repo is None else await read(session, repo)
+
+    async def _read() -> _T | None:
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            try:
+                return await _ask(engine)
+            except OperationalError:
+                if not await schema_behind(engine):
+                    raise
+            await init_db(engine)
+            return await _ask(engine)
+        finally:
+            await engine.dispose()
+
+    return run_sync(_read) if has_db_store(repo_path) else None
 
 
 async def _adopt_relocated_row(session: AsyncSession, local_path: str) -> Repository | None:

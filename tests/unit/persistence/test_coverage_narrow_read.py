@@ -16,9 +16,9 @@ from repowise.core.analysis.health.coverage import CoverageProvenance
 from repowise.core.persistence.crud import (
     get_coverage_summary,
     load_coverage_for_repo,
-    save_coverage_files,
     upsert_repository,
 )
+from tests.unit.persistence.helpers import save_indexed_coverage
 
 _FILES = [
     {"file_path": "src/a.py", "line_coverage_pct": 20.0, "covered_lines": [1, 2],
@@ -42,7 +42,7 @@ _READ_BY_CALLERS = (
 @pytest.fixture
 async def repo(async_session, tmp_path):
     r = await upsert_repository(async_session, name="repo", local_path=str(tmp_path))
-    await save_coverage_files(async_session, r.id, _FILES, source_format="lcov")
+    await save_indexed_coverage(async_session, r.id, _FILES, source_format="lcov")
     return r
 
 
@@ -133,7 +133,7 @@ async def test_summary_reports_mapping_partial_when_ingest_was_fragment(
     """Issue #1746: a partial ingest stamps every row, and the summary surfaces
     it so consumers don't present the mapped subset as repository coverage."""
     r = await upsert_repository(async_session, name="partial", local_path=str(tmp_path))
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session,
         r.id,
         _FILES,

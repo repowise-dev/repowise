@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import networkx as nx
 
+from repowise.core.build_units.model import BuildUnitIndex
 from repowise.core.generation.page_generator.system_map import build_run_system_map
+from tests.unit._build_units import units_at
 
 
 def _run(files: dict[str, str], edges: list[tuple[str, str]], entry_points: list[str]):
@@ -22,9 +24,11 @@ def _run(files: dict[str, str], edges: list[tuple[str, str]], entry_points: list
             *((f"{d}/pyproject.toml", "toml") for d in ("cli", "core", "api")),
         ]
     ]
+    paths = [pf.file_info.path for pf in parsed]
+    units = BuildUnitIndex.from_units(units_at(paths), paths)
     return SimpleNamespace(
         parsed_files=parsed,
-        graph_builder=SimpleNamespace(graph=lambda: graph),
+        graph_builder=SimpleNamespace(graph=lambda: graph, build_units=units),
         external_systems=[],
         repo_path=None,
         repo_name="demo",

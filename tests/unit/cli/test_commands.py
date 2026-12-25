@@ -500,7 +500,7 @@ def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypa
         config=SimpleNamespace(generation_changed=True),
         **{
             name: None
-            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "cfg", "degraded", "dead_code_report"]
+            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "git_decay_map", "cfg", "degraded", "dead_code_report"]
         },
         affected=SimpleNamespace(regenerate=[]),
     )

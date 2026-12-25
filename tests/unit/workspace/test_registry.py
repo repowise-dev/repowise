@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,8 +13,10 @@ from sqlalchemy.pool import StaticPool
 
 from repowise.core.persistence.database import init_db
 from repowise.core.persistence.models import Page, Repository
+from repowise.core.persistence.search import FullTextSearch, opens_unchanged
+from repowise.core.registry.storage_migrations import storage_migrations
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
-from repowise.core.workspace.registry import RepoContext, RepoRegistry
+from repowise.core.workspace.registry import RepoContext, RepoRegistry, open_repo_db
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -362,6 +366,105 @@ class TestLRUEviction:
         assert "other1" not in registry._contexts
 
         await registry.close()
+
+
+# ---------------------------------------------------------------------------
+# Reopening a member with nothing to repair
+# ---------------------------------------------------------------------------
+
+
+def _sql(repo_path: Path, *statements: str) -> list:
+    """Run *statements* on a member's index; the rows of the last one."""
+    with contextlib.closing(sqlite3.connect(repo_path / ".repowise" / "wiki.db")) as conn:
+        for statement in statements:
+            rows = conn.execute(statement).fetchall()
+        conn.commit()
+    return rows
+
+
+class TestReopen:
+    @pytest.fixture
+    async def member(self, tmp_path: Path) -> Path:
+        """An indexed member, opened once in full, with one searchable page."""
+        config = _make_workspace(tmp_path, ["backend"])
+        await _seed_repo_db(tmp_path / "backend", "backend")
+        registry = RepoRegistry(tmp_path, config)
+        ctx = await registry.get("backend")
+        await ctx.fts.for_repository("repo-backend").index(
+            "repo_overview:backend", "backend Overview", "Overview of backend", "", "backend"
+        )
+        await registry.close()
+        return tmp_path / "backend"
+
+    @pytest.fixture
+    def repairs(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Which of the two opening passes ran."""
+        ran: list[str] = []
+
+        async def counted_init(engine):
+            ran.append("init_db")
+            await init_db(engine)
+
+        ensure_index = FullTextSearch.ensure_index
+
+        async def counted_index(self):
+            ran.append("ensure_index")
+            await ensure_index(self)
+
+        monkeypatch.setattr("repowise.core.persistence.database.init_db", counted_init)
+        monkeypatch.setattr(FullTextSearch, "ensure_index", counted_index)
+        return ran
+
+    async def _hits(self, member: Path) -> list[str]:
+        registry = RepoRegistry(member.parent, WorkspaceConfig.load(member.parent))
+        try:
+            ctx = await registry.get("backend")
+            return [hit.page_id for hit in await ctx.fts.search("overview")]
+        finally:
+            await registry.close()
+
+    async def test_a_current_store_skips_both_passes(self, member, repairs) -> None:
+        assert await self._hits(member) == ["repo_overview:backend"]
+        assert repairs == []
+
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            "PRAGMA user_version = 0",
+            "DROP TABLE page_fts",
+            "DROP TABLE wiki_symbols",
+            "ALTER TABLE repositories DROP COLUMN head_commit",
+        ],
+    )
+    async def test_a_store_off_the_current_schema_is_repaired(self, member, repairs, damage):
+        _sql(member, damage)
+        await self._hits(member)
+        assert repairs == ["init_db", "ensure_index"]
+        assert opens_unchanged(member / ".repowise" / "wiki.db")
+
+    async def test_a_page_that_went_without_its_index_row_is_pruned(self, member, repairs):
+        _sql(member, "DELETE FROM wiki_pages")
+        assert await self._hits(member) == []
+        assert repairs == ["init_db", "ensure_index"]
+        assert _sql(member, "SELECT count(*) FROM page_fts") == [(0,)]
+
+    async def test_a_pending_plugin_revision_opens_in_full(self, member, repairs, monkeypatch):
+        engine, _ = await open_repo_db(member, init=False)
+        store = engine.url.render_as_string(hide_password=True)
+        await engine.dispose()
+        monkeypatch.setitem(storage_migrations._pending, ("another store", "acme"), "pending")
+        await self._hits(member)
+        assert repairs == []
+        monkeypatch.setitem(storage_migrations._pending, (store, "acme"), "pending")
+        await self._hits(member)
+        assert repairs == ["init_db", "ensure_index"]
+
+    def test_a_store_that_cannot_be_read_is_not_unchanged(self, tmp_path: Path) -> None:
+        damaged = tmp_path / "damaged.db"
+        damaged.write_text("not a database, only text " * 50)
+        assert not opens_unchanged(damaged)
+        assert not opens_unchanged(tmp_path / "absent.db")
+        assert not (tmp_path / "absent.db").exists()
 
 
 # ---------------------------------------------------------------------------
