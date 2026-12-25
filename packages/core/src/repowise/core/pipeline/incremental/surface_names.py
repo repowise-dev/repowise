@@ -40,7 +40,7 @@ _JS_CONSTRUCTOR_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _INCLUDE_LANGUAGES = frozenset({"c", "cpp"})
 
-_GO_TYPE_KINDS = _TYPE_KINDS | {"type_alias"}
+_DECLARED_TYPE_KINDS = _TYPE_KINDS | {"type_alias"}
 
 #: What holds functions of its own without being a type: an object, a function.
 _VALUE_KINDS = frozenset({"constant", "variable", "function", "method"})
@@ -64,6 +64,9 @@ class SurfaceKeys:
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     retyped: frozenset[str] = frozenset()
     value_members: frozenset[str] = frozenset()
+    languages: frozenset[str] = frozenset()
+    counted_names: frozenset[str] = frozenset()
+    counted_types: frozenset[str] = frozenset()
 
 
 def _words(*values: Any) -> Iterator[str]:
@@ -223,7 +226,7 @@ def _go_retyped(before: Any | None, after: Any | None) -> set[str]:
     def entries(parsed: Any | None) -> set[tuple]:
         if parsed is None:
             return set()
-        types = [s for s in parsed.symbols if s.kind in _GO_TYPE_KINDS]
+        types = [s for s in parsed.symbols if s.kind in _DECLARED_TYPE_KINDS]
         declared = {(parsed.module_name, s.name, str(s.kind), s.signature) for s in types}
         return declared | {
             (rel.child_name, rel.child_name, rel.parent_name) for rel in parsed.heritage
@@ -321,6 +324,8 @@ def surface_keys(
     switched: dict[str, tuple[tuple, tuple]] = {}
     retyped: set[str] = set()
     value_members: set[str] = set()
+    counted: set[str] = set()
+    counted_types: set[str] = set()
     for path, (before, after) in surface_edits.items():
         edit_names, via_importers, module_import_changed, imported = _edit_names(before, after)
         if (after or before).file_info.language == "go":
@@ -338,6 +343,9 @@ def surface_keys(
         else:
             names |= edit_names
         value_members |= {name for name, _ in _value_members(before) ^ _value_members(after)}
+        declared = _declared_names(before, after)
+        counted |= declared
+        counted_types |= declared & _type_names(before, after)
         if via_importers:
             importers_of.add(path)
         if module_import_changed:
@@ -346,6 +354,7 @@ def surface_keys(
             stems.update(_stem_words(path))
     parses = [*parsed_files, *(before for before, _ in surface_edits.values() if before)]
     names = _with_inherited_members(names, parses)
+    counted |= _with_inherited_members(counted_types, parses)
     # A member of a touched class is reached through the calls naming it.
     site_names |= _with_inherited_members(include_names, parses) - include_names
     return SurfaceKeys(
@@ -360,19 +369,49 @@ def surface_keys(
         switched=tuple(switched.items()),
         retyped=frozenset(_hierarchy(retyped, _class_index(parses)[1]) if retyped else ()),
         value_members=frozenset(value_members),
+        languages=frozenset(
+            (after or before).file_info.language for before, after in surface_edits.values()
+        ),
+        counted_names=frozenset(counted),
+        counted_types=frozenset(counted_types),
     )
 
 
-def _declared_names(before: Any | None, after: Any | None) -> set[str]:
-    """Names of the symbols a C/C++ edit added, removed or re-filed (kind, owner, body).
+def _type_names(before: Any | None, after: Any | None) -> set[str]:
+    """Names of the types either side of an edit declares."""
+    return {
+        sym.name
+        for parsed in (before, after)
+        for sym in (parsed.symbols if parsed is not None else ())
+        if str(sym.kind) in _DECLARED_TYPE_KINDS
+    }
 
-    Another language meets a C/C++ declaration only in the repo-wide name
-    tiers, which count the symbols of a name before keeping one of its own
-    language: an edit reaches it only by changing that count.
+
+def _declared_names(before: Any | None, after: Any | None) -> set[str]:
+    """Names of the symbols an edit added, removed or re-filed: another kind or owner, or
+    whatever else the name tiers leave a symbol out for (a property's setter, an alias,
+    a value that holds no function).
+
+    A language that cannot call the edited one meets its declaration only in the
+    repo-wide name tiers, which count the symbols of a name before keeping one of
+    its own language: an edit reaches it only by changing that count.
     """
     def entries(parsed: Any | None) -> set[tuple]:
         symbols = parsed.symbols if parsed is not None else ()
-        return {(s.name, s.id, str(s.kind), s.parent_name, s.is_declaration) for s in symbols}
+        return {
+            (
+                s.name,
+                s.id,
+                str(s.kind),
+                s.parent_name,
+                s.is_declaration,
+                s.alias_of,
+                s.visibility,
+                tuple(s.decorators),
+                None if str(s.kind) in ("function", "method") else s.signature,
+            )
+            for s in symbols
+        }
 
     return {entry[0] for entry in entries(before) ^ entries(after)}
 

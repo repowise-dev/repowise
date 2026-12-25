@@ -628,6 +628,48 @@ def _files_under_moved_mocks(
     }
 
 
+def _site_words(parsed: Any) -> Iterator[str]:
+    """The words of everything *parsed* looks up by name: calls, value references, bases, types."""
+    for site in (*parsed.calls, *parsed.references):
+        while site is not None:
+            for value in (site.target_name, site.receiver_name, getattr(site, "scope_name", None)):
+                yield from _NAME_WORD.findall(value or "")
+            site = getattr(site, "receiver_call", None)
+    for name in (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs)):
+        yield from _NAME_WORD.findall(name)
+
+
+def _reached_abroad(parsed: Any, text: bytes | None, plan: Any, types: re.Pattern[bytes] | None) -> bool:
+    """Whether an edit reaches *parsed*, in a language that can call none of the edited ones.
+
+    Such a file meets a declaration only where names are counted over the whole
+    repository: a second ``Foo`` makes a lookup of ``Foo`` ambiguous whatever its
+    language, and a second ``foo.*`` file a lookup of the type by file name. A type
+    is counted wherever the source spells it, everything else at a parsed site.
+    """
+    return (
+        _spells(text, types, None)
+        or not plan.counted_names.isdisjoint(_site_words(parsed))
+        or any(w.lower() in plan.stems for t in parsed.type_refs for w in _NAME_WORD.findall(t.type_name))
+    )
+
+
+def _without_other_languages(
+    found: set[str], plan: Any, edited: Collection[str], parsed_files: dict[str, Any], source_map: dict[str, bytes]
+) -> set[str]:
+    """*found* without the files that only spell a name another language's edit touched."""
+    from repowise.core.ingestion.languages.families import can_call
+
+    languages = plan.languages | {parsed_files[p].file_info.language for p in edited if p in parsed_files}
+    types = _word_pattern(plan.counted_types)
+    return {
+        path
+        for path in found
+        if any(can_call(parsed_files[path].file_info.language, language) for language in languages)
+        or _reached_abroad(parsed_files[path], source_map.get(path), plan, types)
+    }
+
+
 def _spells(
     text: bytes | None, exact: re.Pattern[bytes] | None, folded: re.Pattern[bytes] | None
 ) -> bool:
@@ -804,7 +846,9 @@ def expand_scope(
     # The calls of a file whose reads are kept are reached through those reads.
     unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
-    scope |= _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    edited = {*plan.scope, *rerouted}
+    scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
     scope |= _files_typed_by_name(kept, names, plan.stems)
     scope |= _files_under_moved_mocks(kept, plan, resolutions)
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
