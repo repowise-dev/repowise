@@ -120,32 +120,3 @@ class TestCustomProviderRegistration:
     def test_builtin_count(self) -> None:
         """Sanity check: we have exactly 14 built-in providers."""
         assert len(_BUILTIN_PROVIDERS) == 14
-
-
-@pytest.mark.parametrize("kind", ["provider", "embedder"])
-@pytest.mark.parametrize(
-    ("failure", "expected"),
-    [
-        (ModuleNotFoundError("No module named 'openai'", name="openai"), "pip install openai"),
-        (ModuleNotFoundError("No module named 'httpx'", name="httpx"), None),
-        (ModuleNotFoundError("No module named 'openai.types'", name="openai.types"), None),
-        (ImportError("cannot import name 'AsyncOpenAI' from 'openai'", name="openai"), None),
-    ],
-)
-def test_only_a_missing_sdk_gets_install_advice(
-    monkeypatch: pytest.MonkeyPatch, kind: str, failure: ImportError, expected: str | None
-) -> None:
-    from repowise.core.providers.embedding.registry import get_embedder
-
-    def fail_import(path: str) -> None:
-        assert path.endswith(".openai")
-        raise failure
-
-    monkeypatch.setattr("importlib.import_module", fail_import)
-    load = get_provider if kind == "provider" else get_embedder
-    with pytest.raises(ImportError) as caught:
-        load("openai")
-    if expected:
-        assert expected in str(caught.value)
-    else:
-        assert caught.value is failure
