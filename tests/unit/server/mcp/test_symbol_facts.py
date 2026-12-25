@@ -22,7 +22,7 @@ from repowise.core.persistence.models import (
     Repository,
     WikiSymbol,
 )
-from repowise.server.mcp_server._symbol_facts import symbol_card_facts
+from repowise.server.mcp_server._symbol_facts import _guessed_selectors, symbol_card_facts
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -129,7 +129,13 @@ async def _seed(session, tmp_path) -> str:
             ccn=3,
             tests_json=json.dumps(
                 # The chainless two-hop test comes first: it must not take the slot.
-                [[DIRECT_TEST, 1], [LOST_TEST, 2], [LOST_TEST + "_b", 2], [CHAIN_TEST, 2], [FAR_TEST, 3]]
+                [
+                    [DIRECT_TEST, 1],
+                    [LOST_TEST, 2],
+                    [LOST_TEST + "_b", 2],
+                    [CHAIN_TEST, 2],
+                    [FAR_TEST, 3],
+                ]
             ),
         )
     )
@@ -246,7 +252,10 @@ async def test_typescript_used_by_drops_global_unique_users(setup_mcp, session):
                 created_at=_NOW,
             )
         )
-    for source, origin in (("web/src/a.tsx::A", "import_scoped"), ("web/src/b.tsx::B", "global_unique")):
+    for source, origin in (
+        ("web/src/a.tsx::A", "import_scoped"),
+        ("web/src/b.tsx::B", "global_unique"),
+    ):
         session.add(
             GraphEdge(
                 id=f"ts_{source}",
@@ -333,3 +342,8 @@ async def test_a_test_link_resting_on_a_guess_is_marked(setup_mcp, session, tmp_
         DIRECT_TEST: True,
         CHAIN_TEST: True,
     }
+
+
+def test_a_guessed_call_of_a_test_known_by_its_marker_keeps_its_own_id():
+    java, csharp = "t/FooTest.java::FooTest::parses", "t/BarTests.cs::BarTests::Adds"
+    assert _guessed_selectors({java: True, csharp: False}) == {java}
