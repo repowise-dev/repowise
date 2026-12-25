@@ -871,20 +871,20 @@ class GitIndexer:
         if owner_task is not None:
             owner_task.add_done_callback(_cleanup_executor)
 
-        inputs = _FilePassInputs(
-            commit_index=commit_index,
-            fallback_files=fallback_files,
-            history_only=history_changed,
-            include_blame=self.tier.includes_blame,
-            as_of_ts=as_of_ts,
-            provenance_classifier=prov_clf,
-            note_agents=fallback_note_agents,
-            trace_index=trace_index,
-            shallow_roots=shallow_roots(str(self.repo_path)),
-            resolve=people,
-            line_history=await self._changed_line_history(repo, changed_file_paths, timings),
-        )
         try:
+            inputs = _FilePassInputs(
+                commit_index=commit_index,
+                fallback_files=fallback_files,
+                history_only=history_changed,
+                include_blame=self.tier.includes_blame,
+                as_of_ts=as_of_ts,
+                provenance_classifier=prov_clf,
+                note_agents=fallback_note_agents,
+                trace_index=trace_index,
+                shallow_roots=shallow_roots(str(self.repo_path)),
+                resolve=people,
+                line_history=await self._changed_line_history(repo, changed_file_paths, timings),
+            )
             with timed(timings, "rebuild.git.changed_files"):
                 results_raw = await self._run_per_file_pool(
                     [*changed_file_paths, *sorted(history_changed)],

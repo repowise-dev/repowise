@@ -813,6 +813,36 @@ def test_a_cancelled_index_stops_the_pass_and_its_git(
     assert list(scratch_home.iterdir()) == []
 
 
+def test_an_update_cancelled_during_the_pass_closes_the_repository(
+    shaped: tuple[Path, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, files = shaped
+    closed: list[bool] = []
+
+    async def cancelled() -> None:
+        indexer = GitIndexer(root)
+        repo = indexer._get_repo()
+        close = repo.close
+        monkeypatch.setattr(repo, "close", lambda: closed.append(True) or close())
+        monkeypatch.setattr(indexer, "_get_repo", lambda: repo)
+        waiting = asyncio.Event()
+
+        async def stuck(*_args) -> None:
+            waiting.set()
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(indexer, "_changed_line_history", stuck)
+        task = asyncio.create_task(indexer.index_changed_files(files, set(files)))
+        await asyncio.wait_for(waiting.wait(), 60)
+        assert not closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancelled())
+    assert closed == [True]
+
+
 def test_an_interrupted_pass_removes_its_scratch(
     shaped: tuple[Path, list[str]], scratch_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
