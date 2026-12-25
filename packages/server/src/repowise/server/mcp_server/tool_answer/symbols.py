@@ -738,7 +738,7 @@ _MENTIONS_ARGS = ("grep", "-l", "-z", "-i", "-I", "-E", "--no-color", "--untrack
 def _any_spelling(name: str) -> str:
     """A pattern, for git and Python alike, for *name* up to its plural ending."""
     # Before the split, where the plural of an acronym (``userIDs``) is still whole.
-    singular = re.sub(r"(?<=\w{2})(?:ices|ies|es|s)$", "", name, flags=re.IGNORECASE)
+    singular = re.sub(r"(?<=\w{2})(?:ices|ves|ies|es|s)$", "", name, flags=re.IGNORECASE)
     spelled = "[-_ ]?".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", singular))
     # ``RowIndices`` of ``RowIndex``, ``Matrices`` of ``Matrix``, ``Services`` of ``Service``.
     return f"{spelled}(ic|ex|ix)" if name.lower() == f"{singular}ices".lower() else spelled
