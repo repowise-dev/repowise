@@ -1,8 +1,8 @@
 """FastAPI / Python HTTP provider dialect — ``@app.get('/path')``.
 
 Resolves the real route path by stitching three segments where present:
-a cross-file ``include_router(prefix=...)`` mount, the in-file
-``APIRouter(prefix=...)`` binding, and the decorator path itself.
+a cross-file ``include_router(prefix=...)`` (or sub-application ``mount(path, app)``)
+mount, the in-file ``APIRouter(prefix=...)`` binding, and the decorator path itself.
 """
 
 from __future__ import annotations
@@ -52,6 +52,12 @@ _FASTAPI_RE = re.compile(
 # <receiver>.include_router(...): a router mounted on an app or a parent router.
 _INCLUDE_ROUTER_RE = re.compile(r"""(?:(\w+)\s*\.\s*)?include_router\s*\(""")
 _FIRST_ARG_RE = re.compile(r"""\s*([\w.]+)""")
+# <receiver>.mount("/path", sub_app): a sub-application served under a path.
+# Only a name is followed; `StaticFiles(...)` and other inline apps are not.
+_MOUNT_RE = re.compile(r"""(\w+)\s*\.\s*mount\s*\(""")
+_MOUNT_ARGS_RE = re.compile(
+    r"""\s*(?:path\s*=\s*)?['"]([^'"]*)['"]\s*,\s*(?:app\s*=\s*)?([\w.]+)\s*(?:,|$)"""
+)
 _PREFIX_KW_RE = re.compile(r"""prefix\s*=\s*['"]([^'"]+)['"]""")
 
 _DEFAULT_ROUTER_NAMES = frozenset({"app", "router"})
@@ -129,6 +135,19 @@ class FastApiDialect:
                 # lives in its file and is not composed here.
                 parent = _router_identity(ctx, receiver, imports) or ""
             add_mounts(out, declare_module_mount(_NAMESPACE, target, prefix, parent))
+        for m in code_matches(ctx, _MOUNT_RE):
+            args_m = _MOUNT_ARGS_RE.match(balanced_args(ctx.content, m.end() - 1))
+            if not args_m:
+                continue
+            if imports is None:
+                imports = _python_imports(ctx.content)
+                own = router_bindings(ctx, imports, "APIRouter")
+            target = _router_identity(ctx, args_m.group(2), imports)
+            if target is None:
+                continue
+            receiver = m.group(1)
+            parent = _router_key(ctx.rel_path, receiver) if receiver in own else ""
+            add_mounts(out, declare_module_mount(_NAMESPACE, target, args_m.group(1), parent))
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:

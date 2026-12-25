@@ -282,6 +282,35 @@ async def purchase(): ...
         assert "http::POST::/api/roadmap/purchase" in ids
         assert "http::POST::/api/v1/study-plan/api/roadmap/purchase" not in ids
 
+    def test_fastapi_mounted_sub_application_serves_under_its_path(self, tmp_path: Path) -> None:
+        # `app.mount("/v2", v2_app)` serves the sub-application's routes under
+        # /v2, in the same file and from another module; an inline ASGI app
+        # (StaticFiles) is not followed.
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from app.v2 import app as v2_app
+app = FastAPI()
+admin = FastAPI()
+
+@admin.get("/stats")
+async def stats(): ...
+
+app.mount("/admin", admin)
+app.mount("/v2", v2_app)
+app.mount("/static", StaticFiles(directory="static"), name="static")
+""")
+        self._write_file(tmp_path, "app/v2.py", """
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/items")
+async def items(): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert {"http::GET::/admin/stats", "http::GET::/v2/items"} <= ids
+        assert not ids & {"http::GET::/stats", "http::GET::/items"}
+
     def test_fastapi_nested_router_prefixes_compose(self, tmp_path: Path) -> None:
         # main mounts api_router at /api/v1; api_router (own prefix /x) mounts
         # users.router at /users through a relative import.
