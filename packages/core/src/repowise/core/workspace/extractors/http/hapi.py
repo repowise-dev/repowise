@@ -86,9 +86,14 @@ class HapiDialect:
             path = prefix_text(strings, expr) if expr else route.path
             if not path or route.verb not in _VERBS or ctx.in_comment(route.offset):
                 continue
-            inner = next((p for o, c, p in local if o < route.offset < c), "")
-            if inner is None:
+            # Every local plugin holding the route, outermost first: a plugin
+            # nested in another is served under both prefixes.
+            held = sorted((o, p) for o, c, p in local if o < route.offset < c)
+            if any(p is None for _o, p in held):
                 continue  # registered under a prefix this cannot read
+            inner = ""
+            for _o, p in held:
+                inner = compose_prefix(inner, p) if p else inner
             c = build_provider_contract(
                 ctx,
                 method=route.verb,
@@ -116,7 +121,7 @@ def _local_plugin_prefixes(
         spec, name = mount.target
         if spec is not None:
             continue
-        obj = js_object_named(ctx.content, name)
+        obj = js_object_named(ctx.content, name, skip=ctx.in_comment)
         if obj is None:
             continue
         found.setdefault((obj.open, obj.close), set()).add(prefix_text(strings, mount.prefix))
