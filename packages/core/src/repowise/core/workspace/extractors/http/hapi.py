@@ -14,7 +14,11 @@ from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.framework_routes_fastify import fastify_file
 from repowise.core.ingestion.framework_routes_hapi import hapi_file, hapi_mounts, hapi_routes
-from repowise.core.ingestion.framework_routes_js import module_key, resolve_module
+from repowise.core.ingestion.framework_routes_js import (
+    js_object_named,
+    module_key,
+    resolve_module,
+)
 
 from ..base import line_at
 from ..calls import file_strings, outside_comments
@@ -34,6 +38,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from ..base import ScanContext
+    from ..calls import FileStrings
 
 _NAMESPACE = "hapi"
 _VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "*"})
@@ -75,18 +80,47 @@ class HapiDialect:
         if not mounted and alias_mounted(ctx.mounts, _NAMESPACE, module):
             return []  # registered through an alias this cannot follow
         strings = file_strings(ctx)
+        local = _local_plugin_prefixes(ctx, strings)
         out: list[Contract] = []
         for route, expr in hapi_routes(ctx.content):
             path = prefix_text(strings, expr) if expr else route.path
             if not path or route.verb not in _VERBS or ctx.in_comment(route.offset):
                 continue
+            inner = next((p for o, c, p in local if o < route.offset < c), "")
+            if inner is None:
+                continue  # registered under a prefix this cannot read
             c = build_provider_contract(
                 ctx,
                 method=route.verb,
-                path_raw=compose_prefix(prefix, path),
+                path_raw=compose_prefix(prefix, compose_prefix(inner, path)),
                 framework="hapi",
                 line=line_at(ctx.content, route.offset),
             )
             if c is not None:
                 out.append(c)
         return out
+
+
+def _local_plugin_prefixes(
+    ctx: ScanContext, strings: FileStrings | None
+) -> list[tuple[int, int, str | None]]:
+    """``(open, close, prefix)`` of each plugin object this file declares and registers.
+
+    ``const users = {name, register}`` registered with
+    ``server.register(users, {routes: {prefix: '/api'}})`` serves the routes
+    inside the object under ``/api``. The prefix is None when it cannot be
+    read, or when the plugin is registered more than once with different ones.
+    """
+    found: dict[tuple[int, int], set[str | None]] = {}
+    for mount in outside_comments(ctx, hapi_mounts(ctx.content)):
+        spec, name = mount.target
+        if spec is not None:
+            continue
+        obj = js_object_named(ctx.content, name)
+        if obj is None:
+            continue
+        found.setdefault((obj.open, obj.close), set()).add(prefix_text(strings, mount.prefix))
+    return [
+        (open_, close, next(iter(prefixes)) if len(prefixes) == 1 else None)
+        for (open_, close), prefixes in found.items()
+    ]
