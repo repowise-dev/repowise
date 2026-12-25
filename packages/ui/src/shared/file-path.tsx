@@ -10,7 +10,7 @@
  *   tells the set apart, from {@link disambiguateBasenames} computed once by
  *   the caller and passed as `labels`.
  * - `stacked` (narrow panels): the name on its own line, the directory below.
- *   With `labels`, the folders that tell siblings apart never clip.
+ *   With `labels`, the folders that tell siblings apart clip last, from the start.
  * - `full` (drawers, headers): every segment, wrapping only after a slash.
  * - `middle-ellipsis` (one-line inline mentions): the path in reading order,
  *   clipped in the middle by the box width, never by a character count.

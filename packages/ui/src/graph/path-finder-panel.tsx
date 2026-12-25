@@ -174,13 +174,14 @@ function NodeAutocomplete({
           setShowDropdown(true);
         }}
         onFocus={() => setShowDropdown(true)}
-        onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
+        // At once, or the lists of both fields share the slot for a moment. Choosing is on mouse down, before the blur.
+        onBlur={() => setShowDropdown(false)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             setShowDropdown(false);
             onSubmit?.();
           } else if (e.key === "Escape" && listOpen) {
-            // The list first, the panel on the next press.
+            // Only the list closes.
             e.stopPropagation();
             setShowDropdown(false);
           }
@@ -270,7 +271,7 @@ export function PathFinderPanel({
   }, [initialTo]);
 
   const handleFind = useCallback(async () => {
-    if (!from.trim() || !to.trim()) return;
+    if (loading || !from.trim() || !to.trim()) return;
     setLoading(true);
     setError(null);
     setResult(null);
@@ -288,7 +289,7 @@ export function PathFinderPanel({
     } finally {
       setLoading(false);
     }
-  }, [from, to, findPath, onPathFound, onClear, copy.noPath]);
+  }, [loading, from, to, findPath, onPathFound, onClear, copy.noPath]);
 
   const handleClear = useCallback(() => {
     setFrom("");
