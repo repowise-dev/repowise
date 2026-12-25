@@ -188,7 +188,8 @@ def build_quotes(hits: list[dict], answer_text: str) -> list[dict]:
     publish a cited claim without any verification Read — the quote IS the
     verification. Requires a name long enough that substring containment is
     meaningful: a 1-2 char constant (``T``, ``e``) would "appear" in almost any
-    answer and attach an irrelevant quote.
+    answer and attach an irrelevant quote. A minified line is quoted by its
+    parts, with ``...`` where text is left out (:func:`with_statement`).
     """
     quotes: list[dict] = []
     for h in hits[:_ENRICH_TOP_N_HITS]:
