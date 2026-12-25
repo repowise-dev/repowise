@@ -263,27 +263,48 @@ def test_a_parent_the_writer_cannot_see_does_not_qualify():
     )
 
 
-def test_each_writer_is_read_once(monkeypatch):
+@pytest.mark.parametrize(
+    ("body", "refers"),
+    [
+        ("import org.sample.a._\n\nval f = Foo()", True),
+        ("import\nimport org.sample.a.*\n\nval f = Foo()", True),
+        ("val f = org.sample.a.Foo()", True),
+        ("val f = xorg.sample.a.Foo()", False),
+        ("val f = org.sample.a.Foobar + Foo()", False),
+        ("import org.sample.a.*\n\nenum class Foo { A }", False),
+        ("import org.sample.a.*\n\nactual\nclass Foo", False),
+        ("import org.sample.a.*\n\nactual class Foo", True),
+        ("import org.sample.a.*\n\nactual class Foo\nclass Foo", False),
+        ("import org.sample.a.Foo\nimport org.sample.b.Foo", False),
+    ],
+)
+def test_what_a_writer_declares_and_imports(body: str, refers: bool):
+    assert _scope_refers(f"package org.sample.c\n\n{body}\n".encode()) is refers
+
+
+def test_each_writer_is_read_once_for_all_names(monkeypatch):
     from repowise.core.analysis.dead_code import jvm_name_scope
 
-    calls = 0
-    declares = jvm_name_scope._declares
-
-    def counting(text: str, name: str) -> bool:
-        nonlocal calls
-        calls += 1
-        return declares(text, name)
-
-    monkeypatch.setattr(jvm_name_scope, "_declares", counting)
-    source_map = {_OTHER: b"package org.sample.b;\n\npublic class Foo {}\n"}
+    read: list[str] = []
+    real = jvm_name_scope._read_names
+    monkeypatch.setattr(jvm_name_scope, "_read_names", lambda text: read.append(text) or real(text))
+    names = ("Foo", "Bar", "Baz")
+    body = "\n".join(f"class {name} {{}}" for name in names)
+    source_map = {
+        _OTHER: f"package org.sample.b;\n\n{body}\n".encode(),
+        _DECLARING: f"package org.sample.a;\n\n{body}\n".encode(),
+    }
     source_map.update(
-        {f"x/X{i}.java": f"package org.sample.x{i};\n\nclass X{i} {{ Foo f; }}\n".encode() for i in range(300)}
+        {
+            f"x/X{i}.java": f"package org.sample.x{i};\n\nclass X{i} {{ Foo f; Bar b; Baz z; }}\n".encode()
+            for i in range(50)
+        }
     )
-    source_map[_DECLARING] = b"package org.sample.a;\n\npublic class Foo {}\n"
     scope = jvm_name_scope.JvmNameScope(source_map)
     writers = set(source_map)
-    assert not any(scope.can_refer("Foo", _DECLARING, writers, w) for w in writers - {_DECLARING})
-    assert calls <= len(writers)
+    for name in names:
+        assert not any(scope.can_refer(name, _DECLARING, writers, w) for w in writers - {_DECLARING})
+    assert len(read) == len(writers)
 
 
 _SERVLET_FILES = {
