@@ -64,7 +64,7 @@ def story_lines(stories: list[dict], href: Href | None = None) -> list[str]:
         refs = ", ".join(_ref(c, href) for c in s["changes"][:STORY_REFS])
         more = s["change_count"] - STORY_REFS
         rest = f" and {more} more" if more > 0 else ""
-        lines.append(f"  {s['title']}: {s['change_count']} changes ({refs}{rest})")
+        lines.append(f"  {s['title']}: {s['why'].rstrip('.')} ({refs}{rest})")
     return ["Main stories:", *lines] if lines else []
 
 

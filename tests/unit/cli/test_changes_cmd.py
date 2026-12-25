@@ -496,3 +496,15 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
     assert "[src/a\\].py](https://x/f%28a%29)" in brief_lines(
         {**out, "might_break": [odd]}, lambda kind, item: "https://x/f(a)" if kind == "file" else None
     )[-1]
+
+
+def test_a_story_line_says_its_share_and_main_thread():
+    from repowise.core.changes.brief_text import story_lines
+
+    changes = [{"id": f"pr-{i}", "title": "t", "ref": f"#{i}"} for i in range(7)]
+    why = "7 of 40 changes (18%), 5 of them on “resolve calls”."
+    story = {"title": "Ingestion", "change_count": 7, "changes": changes, "why": why}
+    assert story_lines([story]) == [
+        "Main stories:",
+        "  Ingestion: 7 of 40 changes (18%), 5 of them on “resolve calls” (#0, #1, #2, #3, #4 and 2 more)",
+    ]
