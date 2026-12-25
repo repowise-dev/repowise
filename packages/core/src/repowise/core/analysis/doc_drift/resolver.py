@@ -80,16 +80,21 @@ _READER_CREATES_RE = re.compile(
     r"\bcreate:?\s+(?:(?:an?|the|new)\s+)*(?:[^.!?`]{0,60}\b(?:at|named|called)\s+)?`\Z", re.I
 )
 
-# ``settings.local.json``, ``.env.local.yml``: one machine's own copy, kept out of the repository.
-_LOCAL_COPY_RE = re.compile(r"\.local\.[a-z0-9]+$", re.I)
+# ``.claude/settings.local.json``: one person's copy of a tool's settings. A
+# ``docker-compose.local.yml`` outside such a folder is often committed.
+_LOCAL_COPY_RE = re.compile(r"(?:^|/)\.[^/]+/[^/]*\.local\.[a-z0-9]+$", re.I)
 
 # ``src/foo.py``: a name nobody gives a real file. Not ``bar``, a common chart folder.
 _INVENTED_NAME_RE = re.compile(r"(?:^|[/:])(?:foo|baz|qux)(?=[./]|$)|:X$")
 
 # Prose around a path or command that makes no claim about this repository.
-# "(e.g. `src/mine.py`)", "Example (`tools/mine.py`):".
+# "(e.g. `src/mine.py`)", "For example, put it at `src/mine.py`", "Example
+# (`tools/mine.py`):". Not "For example, retries live in `src/retry.py`".
 _EXAMPLE_BEFORE_RE = re.compile(
-    r"(?:\bfor (?:example|instance)\b|\be\.g\.)[^.!?)]*\Z|^\W*example\b[^.!?]*[:(]\W*\Z", re.I
+    r"(?:\bfor (?:example|instance)|\be\.g\.)"
+    r"(?:(?:[\s,:]|\band\b|\bor\b){0,9}|,?\s+(?:add|create|place|put|save)\b[^.!?)]{0,80})`?\Z"
+    r"|^\W{0,9}example\b[^.!?:(]{0,80}[:(]\W{0,9}\Z",
+    re.I,
 )
 # "There is no `x`", "are no longer registered in `x`": right because it is absent.
 _ABSENT_BEFORE_RE = re.compile(
@@ -135,7 +140,7 @@ _SENTENCE_END_RE = re.compile(r"[!?]|\.(?![^\W_])")
 _SETEXT_UNDERLINE_RE = re.compile(r"^(?:=+|-{2,})\s*$")
 
 # ``<h3>Sponsors</h3>``: GitHub gives it an id as it does ``### Sponsors``.
-_HTML_HEADING_RE = re.compile(r"<h([1-6])\b[^>]*>(.+?)</h\1>", re.I)
+_HTML_HEADING_RE = re.compile(r"<h([1-6])\b[^>]*>(.{1,300}?)</h\1>", re.I)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 # Explicit anchors. A document that writes an <a id="..."> above a section is
@@ -206,9 +211,9 @@ class RepoIndex:
     """
     by_basename: dict[str, list[str]] = field(default_factory=dict)
     make_targets: frozenset[str] = frozenset()
-    make_open: bool = False
-    """Some make target is declared where :attr:`make_targets` cannot see it, so
-    a target missing from it proves nothing; see :func:`_make_is_open`."""
+    open_make_folders: frozenset[str] = frozenset()
+    """Folders where make knows targets :attr:`make_targets` cannot see, so a
+    target missing from it proves nothing there."""
     npm_scripts: frozenset[str] = frozenset()
     renderers: RendererMap = field(default_factory=lambda: RendererMap([]))
     on_disk: Callable[[str], bool] | None = field(default=None, repr=False)
@@ -260,7 +265,7 @@ class RepoIndex:
             indexed_suffixes=frozenset(_suffix(f) for f in files) - {""},
             by_basename=by_basename,
             make_targets=make_targets,
-            make_open=_make_is_open(by_basename, manifest_text or {}),
+            open_make_folders=_open_make_folders(by_basename, manifest_text or {}),
             npm_scripts=npm_scripts,
             renderers=RendererMap.detect(files, on_disk),
             on_disk=on_disk,
@@ -349,18 +354,34 @@ def _suffix(path: str) -> str:
 #: Files a build turns into the Makefile a document's ``make`` runs.
 _MAKEFILE_SOURCES = ("CMakeLists.txt", "Makefile.am", "Makefile.in")
 # ``include common.mk`` brings in another file's targets; a bare ``%:`` rule,
-# as in the Makefile Sphinx writes, accepts every target.
-_MAKE_OPEN_RE = re.compile(r"^(?:[-s]?include\s+\S|%\s*:)", re.M)
+# as in the Makefile Sphinx writes, accepts every target. A ``.env`` has none.
+_MAKE_OPEN_RE = re.compile(r"^(?:[-s]?include\s+(?!\S*\.env\S*\s*$)\S|%\s*:)", re.M)
 
 
-def _make_is_open(by_basename: dict[str, list[str]], manifest_text: dict[str, str]) -> bool:
-    """Whether the repository declares make targets its Makefiles do not list."""
-    if any(name in by_basename for name in _MAKEFILE_SOURCES):
-        return True
-    return any(
-        _MAKE_OPEN_RE.search(text)
+def _open_make_folders(
+    by_basename: dict[str, list[str]], manifest_text: dict[str, str]
+) -> frozenset[str]:
+    """Folders where ``make`` knows targets their Makefile does not list."""
+    generated = [rel for name in _MAKEFILE_SOURCES for rel in by_basename.get(name, ())]
+    written = [
+        rel
         for rel, text in manifest_text.items()
-        if not rel.endswith("package.json")
+        if not rel.endswith("package.json") and _MAKE_OPEN_RE.search(text)
+    ]
+    return frozenset(rel.rpartition("/")[0] for rel in (*generated, *written))
+
+
+def _may_run_open_make(idx: RepoIndex, doc: str) -> bool:
+    """Whether a ``make`` in *doc* may run in one of :attr:`RepoIndex.open_make_folders`.
+
+    That is the root, a folder *doc* sits in, or one *doc* says to ``cd`` into.
+    """
+    text = idx._doc_text.get(doc, "")
+    return any(
+        not folder
+        or doc.startswith(f"{folder}/")
+        or re.search(rf"(?:\bcd|-C)\s+(?:\./)?{re.escape(folder)}(?![\w/-]*\w)", text)
+        for folder in idx.open_make_folders
     )
 
 
@@ -513,10 +534,10 @@ def candidate_paths(idx: RepoIndex, ref: DocReference, target: str) -> tuple[str
 
 def _not_a_claim(ref: DocReference) -> str:
     """Why the document does not say this repository holds what *ref* names, or ``""``."""
-    if _LOCAL_COPY_RE.search(ref.target):
-        return "local-copy"
     if ref.kind is DriftKind.LINK:
         return ""  # Whatever the sentence says, a link is there to be followed.
+    if _LOCAL_COPY_RE.search(ref.target):
+        return "local-copy"
     before, _, after = ref.context.partition(ref.raw)
     prose = _CODE_SPAN_RE.sub(" ", before)  # A dot in a file name ends no sentence.
     if _READER_CREATES_RE.search(before):
@@ -663,7 +684,7 @@ def _resolve_command(idx: RepoIndex, ref: DocReference) -> Resolution:
         if not idx.make_targets:
             return Resolution(ref, DriftVerdict.UNCHECKABLE, "no-makefile")
         found = name in idx.make_targets
-        if not found and idx.make_open:
+        if not found and _may_run_open_make(idx, ref.doc_path):
             return Resolution(ref, DriftVerdict.UNCHECKABLE, "make-target-elsewhere")
     else:
         if not idx.npm_scripts:

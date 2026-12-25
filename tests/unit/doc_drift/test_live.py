@@ -15,6 +15,7 @@ from repowise.core.analysis.doc_drift.live import (
     collect_live_inputs,
     run_live,
 )
+from repowise.core.analysis.doc_drift.suggest import git_ignored
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
@@ -144,3 +145,9 @@ def test_repowise_reports_are_not_the_repositorys_prose(repo):
     path.parent.mkdir(parents=True)
     path.write_text("Deleted `src/gone.py`.\n", encoding="utf-8")
     assert ".repowise/reports/repo-report.md" not in collect_live_inputs(repo).source_map
+
+
+def test_one_path_git_refuses_does_not_lose_the_other_ignored_ones(repo):
+    (repo / ".gitignore").write_text("gen/\n", encoding="utf-8")
+    paths = ["src/a.py", "gen/a.py", ":(bad)x", "gen/b.py"]
+    assert git_ignored(repo, paths) == {"gen/a.py", "gen/b.py"}

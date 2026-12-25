@@ -802,7 +802,7 @@ def _verdicts(text: str, doc: str, tree: set[str], manifests: dict[str, str] | N
         ("Create a story following `src/mine.py`.", DriftVerdict.MISSING),
         ("Create one. See `src/mine.py`.", DriftVerdict.MISSING),
         ("This creates `src/mine.py`.", DriftVerdict.MISSING),
-        ("Private rules go in `src/config.local.json`.", DriftVerdict.UNCHECKABLE),
+        ("Private rules go in `src/.tool/config.local.json`.", DriftVerdict.UNCHECKABLE),
         ("Read `src/local.json`.", DriftVerdict.MISSING),
     ],
 )
@@ -833,9 +833,11 @@ def test_an_image_kept_under_another_folder_is_ambiguous(link, verdict):
         ("build:\n\techo\n", None, DriftVerdict.MISSING),
         ("include mk/common.mk\nbuild:\n\techo\n", None, DriftVerdict.UNCHECKABLE),
         ("-include local.mk\nbuild:\n\techo\n", None, DriftVerdict.UNCHECKABLE),
+        ("-include .env\nbuild:\n\techo\n", None, DriftVerdict.MISSING),
         ("build:\n\techo\n%: Makefile\n\tsphinx-build $@\n", None, DriftVerdict.UNCHECKABLE),
         ("build:\n\techo\n%.o: %.c\n\tcc $<\n", None, DriftVerdict.MISSING),
         ("build:\n\techo\n", "CMakeLists.txt", DriftVerdict.UNCHECKABLE),
+        ("build:\n\techo\n", "vendor/z/CMakeLists.txt", DriftVerdict.MISSING),
     ],
 )
 def test_a_make_target_declared_elsewhere_is_uncheckable(makefile, extra, verdict):
@@ -855,6 +857,8 @@ def test_a_command_pattern_is_not_one_target():
         ("Add yours (e.g. `src/mine.py`).", DriftVerdict.UNCHECKABLE),
         ("Two files, e.g. `src/app.py` and `src/mine.py`.", DriftVerdict.UNCHECKABLE),
         ("For example, put it at `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("For example `src/mine.py`.", DriftVerdict.UNCHECKABLE),
+        ("Personal settings go in `.tool/config.local.json`.", DriftVerdict.UNCHECKABLE),
         ("#### Example Script (`src/mine.py`):", DriftVerdict.UNCHECKABLE),
         ("- **Example**: `src/mine.py` for rotating", DriftVerdict.UNCHECKABLE),
         ("A change to `src/foo.py`.", DriftVerdict.UNCHECKABLE),
@@ -862,6 +866,9 @@ def test_a_command_pattern_is_not_one_target():
         ("There is no `src/mine.py`.", DriftVerdict.UNCHECKABLE),
         ("They are no longer registered in `src/mine.py`.", DriftVerdict.UNCHECKABLE),
         # Near misses that do claim the file.
+        ("For example, retries live in `src/mine.py`.", DriftVerdict.MISSING),
+        ("Jobs, e.g. nightly ones, start in `src/mine.py`.", DriftVerdict.MISSING),
+        ("Start `src/compose.local.py`.", DriftVerdict.MISSING),
         ("See the example in `src/mine.py`.", DriftVerdict.MISSING),
         ("Pick one, e.g. a tool. Then edit `src/mine.py`.", DriftVerdict.MISSING),
         ("This is no longer slow, see `src/mine.py`.", DriftVerdict.MISSING),
@@ -871,7 +878,7 @@ def test_a_command_pattern_is_not_one_target():
     ],
 )
 def test_prose_that_does_not_claim_the_file_exists(text, verdict):
-    assert _verdicts(text, "docs/a.md", {"src/app.py"})[-1] == verdict
+    assert _verdicts(text, "docs/a.md", {"src/app.py", ".tool/a.json"})[-1] == verdict
 
 
 def test_an_example_link_is_still_followed():
@@ -896,3 +903,19 @@ def test_an_html_heading_declares_an_anchor():
     idx = _index(tree=frozenset({"README.md"}), docs={"README.md": text})
     verdicts = [resolve(idx, ref).verdict for ref in extract(text, "README.md")]
     assert verdicts == [DriftVerdict.RESOLVED, DriftVerdict.MISSING]
+
+
+@pytest.mark.parametrize(
+    ("doc", "text", "verdict"),
+    [
+        ("README.md", "Run `make html`.", DriftVerdict.MISSING),
+        ("README.md", "`cd docs`, then `make html`.", DriftVerdict.UNCHECKABLE),
+        ("README.md", "`make -C docs html` or `make html`", DriftVerdict.UNCHECKABLE),
+        ("README.md", "`cd docs/api`, then `make html`.", DriftVerdict.MISSING),
+        ("docs/README.md", "Run `make html`.", DriftVerdict.UNCHECKABLE),
+    ],
+)
+def test_an_open_makefile_speaks_for_the_documents_that_run_it(doc, text, verdict):
+    manifests = {"Makefile": "build:\n\techo\n", "docs/Makefile": "%: Makefile\n\tsphinx $@\n"}
+    idx = _index(tree=frozenset({doc, *manifests}), docs={doc: text}, manifests=manifests)
+    assert resolve(idx, extract(text, doc)[-1]).verdict == verdict

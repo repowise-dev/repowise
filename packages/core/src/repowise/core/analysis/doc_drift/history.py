@@ -17,8 +17,6 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-from .constants import HISTORICAL_STEM_RE
-
 # ``2026-04-02``, ``2026_04``, ``20260402``: a calendar date standing apart from
 # the letters and digits around it. Year and month need a separator, so a
 # number that merely starts like a year is not a date.
@@ -39,11 +37,15 @@ _PLAN_STEM_RE = re.compile(
     r"(?:^|_)PLAN$|^(?i:design|implementation|migration|refactor(?:ing)?|rollout)[-_](?i:plan)$"
 )
 
+_ARCHIVED_DIR_RE = re.compile(r"^(?:archived(?:[-_].+)?|_posts)$", re.I)
+
 # Folders whose documents are records. ``plans/`` and ``design-plans/`` hold
 # what somebody intended: a path in one may be a file the plan deletes, or one
-# that was built under another name.
+# that was built under another name. An app or package may carry the same name
+# (``apps/blog``, ``src/billing/plans``), so these count only where documents
+# are kept, and never for the README that describes the folder.
 _RECORD_DIR_RE = re.compile(
-    r"^(?:archived(?:[-_].+)?|(?:.+[-_])?plans?|_?blogs?|_posts|"
+    r"^(?:_?archives?|(?:(?:design|implementation|migration|test)[-_])?plans?|_?blogs?|"
     r"\.?changesets?|change[-_]?logs?(?:\.d)?|release[-_]?notes?)$",
     re.I,
 )
@@ -52,13 +54,14 @@ _RECORD_DIR_RE = re.compile(
 # major (``v2/``) is as often the current API, so it does not count.
 _RELEASE_DIR_RE = re.compile(r"^(?:v|version[-_]?)?\d+\.\d+(?:\.\d+)*(?:\.x)?$", re.I)
 
-# ``archive/`` is also what a package that handles archives is called, so it
-# counts only at the top of the tree or somewhere below one of these.
-_ARCHIVE_DIR_RE = re.compile(r"^_?archives?$", re.I)
-_PROSE_DIR_RE = re.compile(r"^(?:docs?|documentation|openspec|specs|notes|rfcs?|adrs?)$", re.I)
+# Where documents are kept: at or below one of these, or in a tool's own folder
+# (``.agents/``, ``.changeset/``).
+_PROSE_DIR_RE = re.compile(
+    r"^(?:docs?|documentation|openspec|specs|notes|rfcs?|adrs?|content|site|web-?site|\..+)$", re.I
+)
 
-_RECORD_STEMS = (HISTORICAL_STEM_RE, _VERSION_LOG_STEM_RE, _PLAN_STEM_RE, _DATE_RE)
-_RECORD_FOLDERS = (_RECORD_DIR_RE, _RELEASE_DIR_RE, _DATE_RE)
+_RECORD_STEMS = (_VERSION_LOG_STEM_RE, _PLAN_STEM_RE, _DATE_RE)
+_RECORD_FOLDERS = (_ARCHIVED_DIR_RE, _RELEASE_DIR_RE, _DATE_RE)
 
 
 @lru_cache(maxsize=4096)
@@ -69,13 +72,14 @@ def is_historical_record(rel_path: str) -> bool:
     return (
         any(pattern.search(stem) for pattern in _RECORD_STEMS)
         or any(pattern.search(folder) for folder in folders for pattern in _RECORD_FOLDERS)
-        or _in_archive(folders)
+        or (stem.lower() != "readme" and _in_record_folder(folders))
     )
 
 
-def _in_archive(folders: list[str]) -> bool:
-    """Whether an ``archive/`` folder among *folders* holds old documents, not a package."""
-    depth = next((i for i, folder in enumerate(folders) if _ARCHIVE_DIR_RE.match(folder)), None)
-    if depth is None:
-        return False
-    return depth == 0 or any(_PROSE_DIR_RE.match(folder) for folder in folders[:depth])
+def _in_record_folder(folders: list[str]) -> bool:
+    """Whether *folders* pass through one of records, at the top of the tree or among documents."""
+    return any(
+        _RECORD_DIR_RE.match(folder)
+        and (depth == 0 or any(_PROSE_DIR_RE.match(f) for f in folders[: depth + 1]))
+        for depth, folder in enumerate(folders)
+    )

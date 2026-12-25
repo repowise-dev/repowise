@@ -35,7 +35,8 @@ from repowise.core.analysis.doc_drift.symbols import SymbolRecheck
         "docs/versioned_docs/version-0.6.x/guide.md",
         "website/MIGRATION_PLAN.md",
         "docs/implementation-plan.md",
-        "CHANGELOG.md",
+        "blog/hello.md",
+        "website/blog/hello.md",
     ],
 )
 def test_records_of_the_past(path: str):
@@ -54,6 +55,13 @@ def test_records_of_the_past(path: str):
         "docs/explanations/setup.md",
         # The current API as often as an old one.
         "docs/v2/setup.md",
+        # Apps and packages that share a record folder's name, and its index.
+        "apps/blog/README.md",
+        "examples/blog/setup.md",
+        "packages/changelog/usage.md",
+        "src/billing/plans/tiers.md",
+        "docs/pricing-plans/api.md",
+        "docs/plans/README.md",
         # A package that handles archives, and one about history.
         "packages/archive/README.md",
         "src/history/README.md",

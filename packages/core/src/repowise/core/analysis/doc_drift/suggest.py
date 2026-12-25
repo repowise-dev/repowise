@@ -289,12 +289,19 @@ def git_ignored(root: Path, paths: Sequence[str]) -> frozenset[str]:
     Only rules committed with the repository count, not a user's global ignore
     file or ``.git/info/exclude``, so CI and a laptop give one answer.
     """
-    wanted = [path for path in paths if _pathspec_safe(path)]
+    return _git_ignored(root, [path for path in paths if _pathspec_safe(path)])
+
+
+def _git_ignored(root: Path, wanted: list[str]) -> frozenset[str]:
     if not wanted:
         return frozenset()
     stdin = "".join(f"{path}\0" for path in wanted).encode("utf-8", "surrogateescape")
     # Not a pathspec command: git refuses it under ``GIT_LITERAL_PATHSPECS``.
     ran = git_run(root, "check-ignore", "-v", "-z", "--stdin", stdin=stdin, pathspec_magic=True)
+    if ran is not None and ran[0] == 128 and len(wanted) > 1 and (root / ".git").exists():
+        # One path git refuses (say, below a symlink) fails the whole call: find it by halves.
+        half = len(wanted) // 2
+        return _git_ignored(root, wanted[:half]) | _git_ignored(root, wanted[half:])
     if ran is None or ran[0] != 0:  # 1: nothing is ignored
         return frozenset()
     fields = ran[1].decode("utf-8", errors="surrogateescape").split("\0")
