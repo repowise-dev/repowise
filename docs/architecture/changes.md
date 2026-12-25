@@ -279,6 +279,11 @@ The REST route answers at once with what is ready and carries on reading in the 
 (`coverage.structure_pending`, `prose_status: "writing"`). The CLI waits for all of it. Nothing runs
 during an index or update.
 
+A process that must end in time calls `window_briefing(..., deadline=<time.monotonic() value>)`. It waits for no
+read past it and returns the window with `coverage.structure_pending` and `coverage.api_pending`
+set. Each change's structure is kept as soon as it is read, so the next call goes on from there. The interface
+compare comes last and is kept whole or not at all.
+
 ### The reader's place
 
 The dashboard keeps in the browser how far the change store had got when it last showed a briefing

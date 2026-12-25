@@ -1140,7 +1140,12 @@ async def _built(root: Path, window: Window, facts: WindowFacts, depth: str) -> 
 
 
 async def window_briefing(
-    factory: Any, repo_id: str, repo_root: Path | str, req: Request
+    factory: Any,
+    repo_id: str,
+    repo_root: Path | str,
+    req: Request,
+    *,
+    deadline: float | None = None,
 ) -> WindowBriefing | None:
     """The window's briefing with its structure read first, and the material
     and key its prose would be written from; no model is called and no prose
@@ -1153,6 +1158,11 @@ async def window_briefing(
     then ``coverage.structure_pending`` stays above 0, :func:`prose_from`
     writes nothing for it, and ``window.cursor`` is ``None`` (the store is
     mid-rewrite, so no reader's place may move to it).
+
+    With a *deadline* (a :func:`time.monotonic` time), no structure is waited
+    for past it: the briefing comes back with what was read, and says so in
+    ``coverage.structure_pending`` and ``coverage.api_pending``. What was read
+    is kept, so the next call goes on from there.
     """
     from repowise.core.persistence.database import get_session
 
@@ -1160,7 +1170,7 @@ async def window_briefing(
     window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
     if facts is not None and facts.unread:
         async with get_session(factory) as session:
-            await fill_facts(session, repo_id, root, facts)
+            await fill_facts(session, repo_id, root, facts, deadline)
         window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
     if window is None or facts is None or not facts.rows:
         return None
