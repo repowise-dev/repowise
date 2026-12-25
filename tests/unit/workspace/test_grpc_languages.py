@@ -293,6 +293,17 @@ class TestNodeGrpcClient:
         )
         assert rows == []
 
+    def test_services_named_test_or_http_are_read(self) -> None:
+        rows = _extract(
+            ".ts",
+            self._IMPORT
+            + "const t = new TestRunnerServiceClient(a, c);\nconst h = new HttpGatewayServiceClient(a, c);\n",
+        )
+        assert [r[0] for r in rows] == ["grpc::TestRunnerService/*", "grpc::HttpGatewayService/*"]
+
+    def test_a_grpc_string_that_is_not_an_import_reads_no_client(self) -> None:
+        assert not _extract(".ts", "const transport = 'grpc';\nconst s = new StripeClient(key);\n")
+
 
 class TestCSharpGeneratedClients:
     """gRPC-dotnet nests the client in its service's class: `Basket.BasketClient`."""
