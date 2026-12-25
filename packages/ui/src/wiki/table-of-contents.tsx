@@ -73,12 +73,13 @@ export function TableOfContents({
         last = el;
         if (el.getBoundingClientRect().top <= line) current = index;
       });
-      // At the end of the page a short last section never reaches the line.
       const pane = event?.target === document ? document.scrollingElement : event?.target;
+      // Another pane scrolled (the pages tree, a wide code block): nothing moved here.
+      if (last && pane instanceof Element && !pane.contains(last)) return;
+      // At the end of the page a short last section never reaches the line.
       if (
         pane instanceof Element &&
         last &&
-        pane.contains(last) &&
         pane.scrollTop > 0 &&
         pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4
       ) {

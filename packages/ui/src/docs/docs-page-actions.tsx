@@ -15,6 +15,7 @@ import { Spinner } from "../ui/spinner";
 import { Button } from "../ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { ConfidenceBadge } from "../wiki/confidence-badge";
+import { DOCS_BAR_CONTROL } from "./docs-more-menu";
 import { READER_PERSONAS, type ReaderPersona } from "./reader-persona";
 import { cn } from "../lib/cn";
 
@@ -55,11 +56,7 @@ export const TreeToggle = forwardRef<HTMLButtonElement, TreeToggleProps>(
         aria-expanded={open ?? undefined}
         aria-controls={controlsId}
         title={label}
-        className={cn(
-          "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
-          open &&
-            "bg-[var(--color-bg-elevated)] text-[var(--color-text-primary)] lg:bg-transparent",
-        )}
+        className={cn(DOCS_BAR_CONTROL, open && "max-lg:text-[var(--color-text-primary)]")}
       >
         {open === null ? (
           <>
@@ -159,12 +156,8 @@ export function SidebarToggle({
   return (
     <button
       onClick={onToggle}
-      className={cn(
-        "hidden 2xl:inline-flex rounded-md p-1.5 transition-colors",
-        open
-          ? "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
-          : "text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]",
-      )}
+      type="button"
+      className={cn(DOCS_BAR_CONTROL, "hidden 2xl:flex")}
       title={open ? "Hide insights" : "Show insights"}
       aria-label="Insights"
       aria-expanded={open}

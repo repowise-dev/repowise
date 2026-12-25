@@ -1713,11 +1713,9 @@
       "hideTree": "隐藏页面树",
       "showTree": "显示页面树",
       "pagesToggle": "页面",
-      "askQuestion": "结合源码解释「{title}」，并列出它所依赖的文件。",
-      "askLabel": "就 {title} 提问",
-      "askPlaceholder": "就本页提问",
       "more": "更多",
       "menu": {
+        "search": "搜索页面正文",
         "exportPage": "导出此页面（Markdown）",
         "exportAll": "导出全部页面（Markdown）",
         "exportZip": "下载 ZIP 压缩包",

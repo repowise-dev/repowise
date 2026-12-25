@@ -1900,11 +1900,9 @@
       "hideTree": "Hide pages tree",
       "showTree": "Show pages tree",
       "pagesToggle": "Pages",
-      "askQuestion": "Explain \"{title}\" using the source code, and name the files it rests on.",
-      "askLabel": "Ask about {title}",
-      "askPlaceholder": "Ask about this page",
       "more": "More",
       "menu": {
+        "search": "Search page text",
         "exportPage": "Export this page (Markdown)",
         "exportAll": "Export all pages (Markdown)",
         "exportZip": "Download ZIP archive",
