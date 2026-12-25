@@ -242,7 +242,9 @@ async def load_stored_file_signals(
                 for row in sorted(rows, key=lambda row: row.status == "open"):
                     details = detail_map(row)
                     if row.biomarker_type != DRY_VIOLATION.name:
-                        partners.setdefault(row.file_path, set()).add(details.get("partner_file"))
+                        # A triaged row outlives its clone, and would name a file long gone.
+                        if row.status == "open" and (partner := details.get("partner_file")):
+                            partners.setdefault(row.file_path, set()).add(partner)
                         continue
                     lines = {"line_start": row.line_start, "line_end": row.line_end}
                     dry[row.file_path] = ({**details, **lines}, row.status != "open")

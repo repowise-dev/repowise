@@ -17,14 +17,6 @@ _PATH = "src/a.py"
 _DETAILS = {"worst_clone_co_change": 3}
 
 
-def _evaluator(*, pairs: list, pct: float | None) -> SimpleNamespace:
-    return SimpleNamespace(
-        clones=lambda _path: (pairs, pct),
-        run=SimpleNamespace(file_disabled=lambda _path: frozenset()),
-        git_meta={},
-    )
-
-
 def _moved(was: StoredFile, *, pairs: list, is_test: bool = False, known: bool = False) -> set[str]:
     file = SimpleNamespace(
         file_info=SimpleNamespace(path=_PATH, language="python", is_test=is_test)
