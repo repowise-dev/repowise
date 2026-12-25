@@ -94,6 +94,9 @@ _OTHER_REPOSITORY_AFTER_RE = re.compile(
 # A code span, blanked before looking for a sentence end: the dot in
 # `tools/validate.py` does not end a sentence.
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
+# A dot with a letter or digit after it is inside a name (``acme/scanner.js``).
+# Any other dot ends the sentence, also before closing marks ("project.** The").
+_SENTENCE_END_RE = re.compile(r"[!?]|\.(?![^\W_])")
 
 # Setext headings. ``Title`` over ``=====`` or ``-----`` is a heading, and
 # GitHub gives it an anchor exactly as it does an ATX one; recognising only
@@ -383,37 +386,36 @@ def _foreign_project(ref: DocReference) -> str:
     ``"reader-project"`` for the reader's own, ``"other-repository"`` for
     another repository the sentence names or points at.
 
-    The current source line and its immediately preceding prose line are
-    searched together, using a substring lookup rather than ``ref.column``:
-    ``context`` is stripped for display while ``column`` indexes the unstripped
-    line, so the two offsets can differ for list items and blockquotes.
+    The path is found by a substring search rather than ``ref.column``:
+    ``context`` is the source line stripped of leading whitespace, while
+    ``column`` indexes the unstripped one, so the two differ by the indentation
+    a list item or a block quote adds.
 
-    Scoped to the current sentence (back to the nearest sentence-ending
-    ``.``/``!``/``?`` outside a code span) so
+    Scoped to the current sentence (see :func:`_sentence_start`) so
     "This mirrors your project's layout. See ``src/gone.ts`` for details."
-    still reports the real miss in its own, unrelated sentence. Another
-    repository may also be named right after the path ("``tools/x.py`` in that
-    repository").
+    still reports the real miss in its own, unrelated sentence. A sentence that
+    began on the line above is read from there. Another repository may also be
+    named right after the path ("``tools/x.py`` in that repository").
     """
-    context = " ".join(part for part in (ref.previous_context, ref.context) if part)
-    current_start = len(context) - len(ref.context)
-    idx = context.find(ref.raw, current_start)
-    preceding = context[:idx] if idx != -1 else context
-    prose = _CODE_SPAN_RE.sub(lambda m: " " * len(m.group()), preceding)
-    # A dot inside a dotted identifier (for example ``scanner.js``) is not
-    # sentence punctuation. Only treat it as a boundary when it is followed
-    # by whitespace or the end of the available prose. Code spans have already
-    # been blanked, so do not require a word character before the period.
-    boundaries = [m.end() for m in re.finditer(r"[!?]|\.(?=\s|$)", prose)]
-    sentence_start = max(boundaries, default=0)
-    sentence = preceding[sentence_start:]
+    idx = ref.context.find(ref.raw)
+    preceding = ref.context[:idx] if idx != -1 else ref.context
+    start = _sentence_start(preceding)
+    sentence = preceding[start:]
+    if start == 0 and ref.previous_context:
+        wrapped = ref.previous_context[_sentence_start(ref.previous_context) :]
+        sentence = f"{wrapped} {sentence.lstrip('> ')}"
     if _READER_PROJECT_RE.search(sentence):
         return "reader-project"
-    current_idx = idx - current_start if idx != -1 else -1
-    following = ref.context[current_idx + len(ref.raw) :] if current_idx != -1 else ""
+    following = ref.context[idx + len(ref.raw) :] if idx != -1 else ""
     if _OTHER_REPOSITORY_RE.search(sentence) or _OTHER_REPOSITORY_AFTER_RE.match(following):
         return "other-repository"
     return ""
+
+
+def _sentence_start(text: str) -> int:
+    """Where the last sentence of *text* begins, reading no end inside a code span."""
+    prose = _CODE_SPAN_RE.sub(lambda m: " " * len(m.group()), text)
+    return max((m.end() for m in _SENTENCE_END_RE.finditer(prose)), default=0)
 
 
 def readings(doc: str, raw: str, target: str, *, is_link: bool) -> tuple[str, ...]:

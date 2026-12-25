@@ -400,6 +400,37 @@ _IGNORE_RE = re.compile(r"<!--\s*repowise-drift-ignore(-file)?\s*-->")
 _CODE_SPAN_RE = re.compile(r"(`+).+?\1")
 
 
+# Block quote markers and indentation, which say nothing about the sentence.
+_LINE_PREFIX_RE = re.compile(r"[\s>]*")
+_LIST_ITEM_RE = re.compile(r"(?:[-*+\u2022]|\d{1,9}[.)])\s")
+# Lines that are a block of their own: a heading, HTML, a link or footnote
+# definition, an admonition (``:::`` or ``!!!`` or ``???``).
+_OWN_BLOCK_RE = re.compile(r"#{1,6}\s|<|\[[^\]]+\]:|:{3}|!{3}|\?{3}")
+# Two spaces, a backslash or ``<br>`` at the end of a line break it on purpose.
+_HARD_BREAK_RE = re.compile(r"(?: {2}|\\|<br\s*/?>\s*)$", re.I)
+
+
+def _stands_alone(text: str) -> bool:
+    """Whether *text* is a line no neighbour continues: its own block or a table row."""
+    return bool(_OWN_BLOCK_RE.match(text)) or "|" in _CODE_SPAN_RE.sub("", text)
+
+
+def _continued_text(previous: str, line: str) -> str:
+    """What *previous* says when *line* carries on its paragraph, else ``""``.
+
+    A sentence wraps only inside one paragraph. Joining across blocks would let
+    a phrase about the reader's project hide a missing path in the next one, so
+    every doubtful case reads as a new block.
+    """
+    before, after = _LINE_PREFIX_RE.match(previous), _LINE_PREFIX_RE.match(line)
+    if before[0].count(">") != after[0].count(">") or _HARD_BREAK_RE.search(previous):
+        return ""
+    text, current = previous[before.end() :], line[after.end() :]
+    if _LIST_ITEM_RE.match(current) or _stands_alone(current) or _stands_alone(text):
+        return ""
+    return text.strip()
+
+
 def extract(text: str, doc_path: str) -> list[DocReference]:
     """Every checkable assertion *text* makes, deduplicated, in document order.
 
@@ -424,20 +455,10 @@ def extract_with_suppressed(
     ignore_file = False
     ignored_lines: set[int] = set()
     trail = _SectionTrail()
-    previous_text = ""
     in_paragraph = False
     previous_line = 0
-    lines = list(prose_lines(text))
-    for index, (lineno, line) in enumerate(lines):
-        is_atx_heading = re.match(r"^\s{0,3}#{1,6}(?:\s|$)", line) is not None
-        is_setext_underline = re.match(r"^\s{0,3}(?:=+|-{2,})\s*$", line) is not None
-        is_setext_title = (
-            index + 1 < len(lines)
-            and re.match(r"^\s{0,3}(?:=+|-{2,})\s*$", lines[index + 1][1]) is not None
-        )
-        is_heading = is_atx_heading or is_setext_title or is_setext_underline
-        if is_heading:
-            previous_text = ""
+    previous = ""
+    for lineno, line in prose_lines(text):
         marker = "<!--" in line and _IGNORE_RE.search(_CODE_SPAN_RE.sub("", line))
         if marker:
             if marker.group(1):
@@ -456,18 +477,18 @@ def extract_with_suppressed(
         if not in_paragraph or lineno > previous_line + 1:
             definition = definition_destination(line)
         in_paragraph = bool(line.strip()) and not heading and definition is None and not marker
-        previous_line = lineno
+        carried = _continued_text(previous, line) if lineno == previous_line + 1 else ""
+        previous_line, previous = lineno, line
         for ref in chain(
             _from_links(line, lineno, doc_path, definition),
             _from_inline_code(line, lineno, doc_path),
             _from_commands(line, lineno, doc_path),
         ):
-            ref = replace(ref, section=section, previous_context=previous_text.strip())
+            ref = replace(ref, section=section, previous_context=carried)
             if ref in seen:
                 continue
             seen.add(ref)
             (suppressed if lineno in ignored_lines else out).append(ref)
-        previous_text = "" if is_heading else line
     if ignore_file:
         return [], sorted(out + suppressed, key=lambda ref: ref.line)
     return out, suppressed

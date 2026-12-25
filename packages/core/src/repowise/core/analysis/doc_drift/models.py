@@ -80,7 +80,8 @@ class DocReference:
     """0-based offset of ``raw`` in the untrimmed line, or -1 when unknown.
     Outside equality, so one reference repeated on a line still dedupes."""
     previous_context: str = field(default="", compare=False)
-    """The preceding prose line, used only for context-sensitive classification."""
+    """The line above, without its quote markers, when this one carries on its
+    paragraph. Only the resolver reads it, to judge a sentence that wraps."""
 
 
 @dataclass
