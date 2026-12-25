@@ -344,18 +344,12 @@ def _rust_writes_link(
     return _rust_reaches(path, bound, target, ctx.parsed_files or {}, defined_names)
 
 
-_RUST_MOD_NAME_RE = re.compile(r"\bmod\s+(?:r#)?(\w+)")
-
-
 def _rust_bound_names(imp: Import) -> list[str]:
-    """The names *imp* binds.
+    """The names *imp* binds: ``mod child;`` is stored as a wildcard and binds its own."""
+    from .call_receiver_typing.rust_scope import declared_module
 
-    ``mod child;`` is stored as a wildcard and binds the module's own name, read
-    off the statement: under ``#[path]`` the stored module path is a file's.
-    """
-    if not imp.is_module_declaration:
-        return imp.imported_names
-    return _RUST_MOD_NAME_RE.findall(imp.raw_statement)[:1]
+    module = declared_module(imp)
+    return [module] if module else imp.imported_names
 
 
 def _rust_reaches(

@@ -141,7 +141,7 @@ def test_a_reexport_inside_a_macro_still_leads_to_the_type(
     tmp_path: Path, use: str, guess: bool
 ) -> None:
     files = {
-        "src/models/mod.rs": "mod user;\ncfg_rt! {\n    pub use user::User;\n}\n",
+        "src/models/mod.rs": "cfg_rt! {\n    mod user;\n    pub use user::User;\n}\n",
         "src/api.rs": f"{use}\npub struct Api;\npub fn get(u: User) {{}}\n",
     }
     graph = _graph(tmp_path, {**_USER, **files})
