@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.ingestion.source_mask import mask_source
+from repowise.core.ingestion.source_mask import can_mask, mask_source
 
 
 def test_an_apostrophe_in_jsx_text_does_not_mask_the_next_line() -> None:
@@ -95,3 +95,13 @@ def test_a_slash_in_a_character_class_does_not_end_a_regex_literal() -> None:
 
 def test_a_regex_literal_keeps_an_escaped_line_end() -> None:
     assert mask_source("r = /a\\\nb/;\n", ".js") == "r = /  \n  ;\n"
+
+
+@pytest.mark.parametrize("suffix", [".mts", ".cts", ".cjs"])
+def test_js_module_suffixes_are_masked(suffix: str) -> None:
+    assert can_mask(suffix)
+    text = "// closing brace } in comment\nconst x = 'secret';\n"
+    assert mask_source(text, suffix) == "                             \nconst x = 'secret';\n"
+    assert mask_source(text, suffix, strings=True) == (
+        "                             \nconst x = '      ';\n"
+    )
