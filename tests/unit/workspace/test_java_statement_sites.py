@@ -940,3 +940,21 @@ def test_jpql_inherited_entity_table_is_not_guessed(inheritance: str) -> None:
         "Poodle.java": '@Entity class Poodle extends Dog {}',
     }
     assert _sites(texts, JPA_POM) == []
+
+
+@pytest.mark.parametrize("query", [
+    "delete Customer c where c.expired = true",
+    "delete Customer",
+    "DELETE FROM Customer c WHERE c.expired = true",
+    "  DeLeTe   Customer c where c.expired = true",
+])
+def test_jpql_delete_with_optional_from_resolves_root_table(query: str) -> None:
+    texts = {
+        REPO: 'import org.springframework.data.jpa.repository.Query; interface Customers {'
+        f'@Query("{query}") void remove();' + '}',
+        "Customer.java": '@Entity @Table(name="customers") class Customer {}',
+    }
+    sites = _sites(texts, JPA_POM)
+    assert [(s.name, s.verb, s.via, s.symbol_id) for s in sites] == [
+        ("customers", "delete", "open", _method("remove", owner="Customers")),
+    ]

@@ -1008,7 +1008,7 @@ def _jpql_site(path: str, line: int, text: str, guard: _Guard) -> StatementSite 
     if "#{" in text:
         return None
     match = re.match(
-        r"(?is)\s*(select\s+[^'\"]*?\bfrom|delete\s+from|update)\s+([\w$]+)(?=\s|$)",
+        r"(?is)\s*(select\s+[^'\"]*?\bfrom|delete(?:\s+from)?|update)\s+([\w$]+)(?=\s|$)",
         text,
     )
     if not match or not (table := guard.entities.get(match[2])):
