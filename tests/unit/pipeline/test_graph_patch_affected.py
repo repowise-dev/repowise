@@ -522,14 +522,15 @@ def test_languages_outside_the_set_still_fall_back(
 
 
 def test_a_reached_file_outside_the_patchable_languages_falls_back(tmp_path: Path) -> None:
-    files = {**_PY, "scripts/build.pl": "sub slug { return 1; }\nslug();\n"}
+    """Luau cannot call Python: only the number of ``slug`` in the repository reaches it."""
+    files = {**_PY, "scripts/build.luau": "local function slug()\n  return 1\nend\nslug()\n"}
     tree, seed = _index(tmp_path, files)
-    _edit(pkg__helpers_DOT_py="def slug(text):\n    return text\n")(tree)
+    _edit(pkg__more_DOT_py="def slug(text):\n    return text\n")(tree)
 
     patched = _patch(tree, seed)
 
     assert not patched.patch_plan.eligible
-    assert "scripts/build.pl: a perl file the edit affects is not patched" in (patched.patch_plan.reason or "")
+    assert "scripts/build.luau: a luau file the edit affects is not patched" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path)
 
 
