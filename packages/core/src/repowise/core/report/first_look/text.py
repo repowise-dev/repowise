@@ -239,13 +239,25 @@ def _stale_decision(item: Item) -> str:
 
 def _cycle(item: Item) -> str:
     n = int(item.title_facts.get("files") or item.locations_total or 2)
-    static = (
-        ", static only: unlikely to fail at import" if item.title_facts.get("static_only") else ""
-    )
     return (
-        f"Import cycle between {_num(n)} files{static}. Move what they share into a module "
-        "neither imports back."
+        f"{_num(n)} files in different folders import each other in a loop, so none can be moved "
+        f"or tested without the rest. {_cut(item.title_facts)}"
     )
+
+
+def _cut(f: Mapping[str, Any]) -> str:
+    """The link that opens the loop, where one is enough."""
+    if not f.get("cut_in"):
+        return "Move what they share into a module none of them imports back."
+    names = ", ".join(code(n) for n in f.get("imports_only") or ())
+    link = _link(f["cut_in"], f["cut_import_of"], f"only {names} from " if names else "")
+    if not f.get("or_cut_in"):
+        return f"One link opens it: {link}."
+    return f"Either of two links opens it: {link}, or {_link(f['or_cut_in'], f['or_cut_import_of'])}."
+
+
+def _link(importer: str, imported: str, only: str = "") -> str:
+    return f"{code(basename(importer))} imports {only}{code(basename(imported))}"
 
 
 def _vendored(item: Item) -> str:
@@ -434,19 +446,17 @@ def _decisions_intro(block: SectionBlock) -> str:
 
 def _hygiene_intro(block: SectionBlock) -> str:
     cycles = sum(1 for i in block.items if i.rule == "import_cycle")
-    static_only = sum(
-        1 for i in block.items if i.rule == "import_cycle" and i.title_facts.get("static_only")
-    )
+    inside = int(block.facts.get("cycles_inside_folder") or 0)
     vendored = sum(
         int(i.title_facts.get("files") or 0) for i in block.items if i.rule == "vendored_in_tree"
     )
     parts = []
     if cycles:
-        of_them = f", {_num(static_only)} of them static only," if static_only else ""
-        tie = "ties" if cycles == 1 else "tie"
+        ties = "ties folders" if cycles == 1 else "tie folders"
+        more = f" {_num(inside)} more {'stays' if inside == 1 else 'stay'} inside one folder."
         parts.append(
-            f"{plural(cycles, 'static import cycle')}{of_them} {tie} modules together "
-            "that should depend one way."
+            f"{plural(cycles, 'static import cycle')} {ties} together that should depend one "
+            f"way.{more if inside else ''}"
         )
     if vendored:
         parts.append(f"{plural(vendored, 'vendored file')} inside the code tree.")

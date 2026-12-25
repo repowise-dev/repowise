@@ -17,7 +17,7 @@ pass (`HealthAnalyzer` in `analysis/health/engine.py`) on data already computed.
 | `extract_method.py` | Intra-procedural dataflow (CFG, def/use, reaching definitions, liveness) over functions already flagged `large_method`, `brain_method` or `complex_method`. Spans must be single-exit and statement-bounded; the behavior-preservation gate suppresses what it cannot prove. |
 | `extract_helper.py` | Rabin-Karp clone pairs, clustered transitively; the helper site is the community centroid of the involved files. |
 | `move_method.py` | Jaccard distance between a method's entity set and each class; fires only when a foreign class is clearly nearer and draws more of its calls. |
-| `break_cycle.py` | Import-graph SCCs (one repo-wide index per pass); greedy minimum feedback arc set picks the cut edges. |
+| `break_cycle.py` | Import-graph SCCs (one repo-wide index per pass); the lightest single import where one opens the cycle, else a greedy minimum feedback arc set. |
 | `split_file.py` | Community detection (Leiden via the shared graph helpers) over a weighted intra-file symbol graph of calls, shared helpers, shared imports and co-change; emitted only above a modularity gate. |
 | `performance_fix.py` | Wraps causal performance opportunities that have a supported shared intervention. |
 
@@ -212,6 +212,12 @@ type-only, and an import inside a function body is deferred (it runs on first
 call, the usual way to break a cycle on purpose). Neither closes a cycle. Only
 a plain `TYPE_CHECKING` or `module.TYPE_CHECKING` condition counts; a negated
 or aliased flag is read as a runtime import.
+
+Where one import opens the cycle, the plan names the one that brings in the
+fewest names (`names`, up to three) and lists any other as light under
+`equal_cuts`. A whole-module import, whose names are unknown, comes last. A
+cycle that stays inside one folder, or a folder and its sub-folder, carries
+`inside_folder` and low confidence: the plan is optional.
 
 ## Test commands
 

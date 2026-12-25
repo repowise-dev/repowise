@@ -20,6 +20,7 @@ from repowise.core.persistence.models import (
     GraphNodeMembership,
     HealthFileMetric,
     PerformanceOpportunity,
+    RefactoringSuggestion,
     Repository,
     SecurityFinding,
 )
@@ -43,7 +44,7 @@ _ORIGINS = {
     "src/maybe.py": "production",
     "src/repo.py": "production",
     "web/a.ts": "production",
-    "web/b.ts": "production",
+    "ui/b.ts": "production",
     "web/c.ts": "production",
     "scripts/tool.py": "tooling",
     "scripts/dead_tool.py": "tooling",
@@ -116,7 +117,8 @@ async def _seed(session) -> str:
             *(
                 GraphNodeMembership(repository_id=rid, node_id=n, node_type="file", scc_id=scc,
                                     scc_size=2)
-                for scc, members in ((1, ("web/a.ts", "web/b.ts")), (2, ("web/c.ts", "scripts/tool.py")))
+                for scc, members in ((1, ("web/a.ts", "ui/b.ts")), (2, ("web/c.ts", "scripts/tool.py")),
+                                     (3, ("web/d.ts", "web/e.ts")))
                 for n in members
             ),
         ]
@@ -170,7 +172,8 @@ async def test_every_section_reads_the_rows_next_reads(async_session) -> None:
     assert [i.locations[0].path for i in sections["docs"]] == ["docs/guide.md"]
 
     hygiene = {i.rule: i for i in sections["hygiene"]}
-    assert [loc.path for loc in hygiene["import_cycle"].locations] == ["web/a.ts", "web/b.ts"]
+    assert [loc.path for loc in hygiene["import_cycle"].locations] == ["ui/b.ts", "web/a.ts"]
+    assert report.section("hygiene").facts == {"cycles_inside_folder": 1}
     assert [loc.path for loc in hygiene["vendored_in_tree"].locations] == ["lib/json.hpp"]
     assert len(sections["hygiene"]) == 2
 
@@ -244,7 +247,7 @@ async def test_prompts_resolve_through_their_renderers(async_session) -> None:
     perf = await render_item_prompt(async_session, rid, sections["performance"][0])
     assert "Batch the query" in perf and "src/repo.py:40" in perf
     cycle = next(i for i in sections["hygiene"] if i.rule == "import_cycle")
-    assert "web/b.ts" in await render_item_prompt(async_session, rid, cycle)
+    assert "ui/b.ts" in await render_item_prompt(async_session, rid, cycle)
     whole = render_report_prompt(report)
     assert all(i.id in whole for i in report.items())
 
@@ -432,3 +435,24 @@ async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> Non
     assert item.link.params == {"path": caller, "line": 3042}
     prompt = await render_item_prompt(async_session, rid, item)
     assert f"{iface}:3042" not in prompt and f"{caller}:3042" in prompt
+
+
+async def test_a_cycle_names_the_cut_its_plan_found(async_session) -> None:
+    rid = await _seed(async_session)
+    plan = {
+        "cycle": ["ui/b.ts", "web/a.ts"],
+        "cut_edges": [{"from": "web/a.ts", "to": "ui/b.ts", "names": ["Badge"]}],
+        "equal_cuts": [{"from": "ui/b.ts", "to": "web/a.ts"}],
+    }
+    async_session.add(
+        RefactoringSuggestion(repository_id=rid, file_path="ui/b.ts", refactoring_type="break_cycle",
+                              target_symbol="cycle[2]", confidence="high", plan_json=json.dumps(plan))
+    )
+    await async_session.commit()
+    sections = _by_section(await collect_first_look(async_session, rid, now=NOW))
+    cycle = next(i for i in sections["hygiene"] if i.rule == "import_cycle")
+    assert cycle.title_facts == {
+        "files": 2, "cut_in": "web/a.ts", "cut_import_of": "ui/b.ts", "imports_only": ["Badge"],
+        "or_cut_in": "ui/b.ts", "or_cut_import_of": "web/a.ts",
+    }
+    assert cycle.link.params["path"] == cycle.locations[0].path == "web/a.ts"

@@ -263,25 +263,40 @@ def test_stored_prose_keeps_its_text_and_gaps_read_the_template() -> None:
     assert prose["items"][item.id] == item_text(item)
 
 
-def test_a_static_only_cycle_is_labelled_in_its_text_and_the_section_count() -> None:
+def test_a_cycle_names_the_link_that_opens_it() -> None:
     import dataclasses
 
     plain = _item("hygiene", "import_cycle", "src/a.py")
-    static = dataclasses.replace(
-        _item("hygiene", "import_cycle", "src/b.py"),
-        title_facts={"files": 2, "static_only": True},
+    cut = {"files": 4, "cut_in": "app/ui/Crumb.tsx", "cut_import_of": "app/menus/useMenu.ts",
+           "imports_only": ["useMenu"]}
+    one = dataclasses.replace(plain, title_facts=cut)
+    two = dataclasses.replace(
+        plain, title_facts={**cut, "or_cut_in": "app/menus/useMenu.ts", "or_cut_import_of": "app/ui/Crumb.tsx"}
     )
-    assert "static only" not in item_text(plain)
-    assert item_text(static).startswith(
-        "Import cycle between 2 files, static only: unlikely to fail at import."
+    lead = (
+        "4 files in different folders import each other in a loop, so none can be moved or tested "
+        "without the rest. "
     )
-    intro = template_prose(_report([plain, static]))["sections"]["hygiene"]
-    assert intro == (
-        "2 static import cycles, 1 of them static only, tie modules together that should "
-        "depend one way."
+    assert item_text(plain).endswith("Move what they share into a module none of them imports back.")
+    assert item_text(one) == (
+        lead + "One link opens it: `Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
     )
-    assert template_prose(_report([plain]))["sections"]["hygiene"] == (
-        "1 static import cycle ties modules together that should depend one way."
+    assert item_text(two) == (
+        lead + "Either of two links opens it: `Crumb.tsx` imports only `useMenu` from "
+        "`useMenu.ts`, or `useMenu.ts` imports `Crumb.tsx`."
+    )
+
+
+def test_cycles_inside_one_folder_are_a_count() -> None:
+    import dataclasses
+
+    report = _report([_item("hygiene", "import_cycle", "src/a.py")])
+    lead = "1 static import cycle ties folders together that should depend one way."
+    assert template_prose(report)["sections"]["hygiene"] == lead
+    block = dataclasses.replace(report.sections[0], facts={"cycles_inside_folder": 6})
+    counted = dataclasses.replace(report, sections=(block,))
+    assert template_prose(counted)["sections"]["hygiene"] == (
+        f"{lead} 6 more stay inside one folder."
     )
 
 

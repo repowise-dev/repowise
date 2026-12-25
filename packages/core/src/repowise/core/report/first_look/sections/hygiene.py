@@ -1,14 +1,17 @@
 """Repo hygiene: import cycles and vendored code in the code tree.
 
-Cycles are the stored file-level strongly connected components of two to four
-production files (``graph_node_membership``); one made only of Python
-``import b`` edges is marked static only, unlikely to fail at import.
+Cycles are the stored import loops of production files
+(``graph_node_membership``). One that runs between folders is listed, with the
+link its Break Cycle plan would cut; those inside one folder are a count.
 Vendored files are the stored origin ``vendored`` outside a directory the
 index already skips as vendor code. Here the origin is the finding, so it is
 the one section that lists code that is not production.
 """
 
 from __future__ import annotations
+
+import json
+from typing import Any
 
 from repowise.core.analysis.actions.model import fingerprint
 from repowise.core.fs_walk import POLICY_BLOCKED_DIRS
@@ -27,43 +30,69 @@ from ..model import (
 )
 
 SECTION = "hygiene"
-#: Cycle sizes listed: a larger one is architecture work, not a quick fix.
-CYCLE_SIZES = range(2, 5)
 
 
-async def _cycles(ctx: FirstLookContext) -> list[Item]:
-    from repowise.core.persistence.crud.graph import get_scc_members, get_static_only_scc_ids
+async def _cycles(ctx: FirstLookContext) -> tuple[list[Item], int]:
+    """The loops between folders, and how many stay inside one."""
+    from repowise.core.ingestion.cycles import between_folders
+    from repowise.core.persistence.crud.graph import get_scc_members
 
-    sccs = {
-        scc_id: members
-        for scc_id, members in (await get_scc_members(ctx.session, ctx.repository_id)).items()
-        if len(members) in CYCLE_SIZES and all(ctx.is_production(m) for m in members)
+    sccs = [
+        members
+        for members in (await get_scc_members(ctx.session, ctx.repository_id)).values()
+        if all(ctx.is_production(m) for m in members)
+    ]
+    crossing = [members for members in sccs if between_folders(members)]
+    cuts = await _cuts(ctx) if crossing else {}
+    return [_cycle(m, cuts.get(tuple(m), {})) for m in crossing], len(sccs) - len(crossing)
+
+
+async def _cuts(ctx: FirstLookContext) -> dict[tuple[str, ...], dict[str, Any]]:
+    """What to cut in each loop that one link opens, as item facts, by the loop's files."""
+    from repowise.core.persistence.crud.analysis.refactoring import get_refactoring_suggestions
+
+    rows = await get_refactoring_suggestions(
+        ctx.session, ctx.repository_id, refactoring_type="break_cycle", include_unverified=True
+    )
+    plans = [json.loads(row.plan_json or "{}") for row in rows]
+    return {
+        tuple(plan.get("cycle") or ()): _cut_facts(plan)
+        for plan in plans
+        if len(plan.get("cut_edges") or ()) == 1
     }
-    static_only = await get_static_only_scc_ids(ctx.session, ctx.repository_id, sccs)
-    items = []
-    for scc_id, members in sccs.items():
-        facts: dict = {"files": len(members)}
-        if scc_id in static_only:
-            facts["static_only"] = True
-        items.append(
-            Item(
-                id=item_id(SECTION, "import_cycle", members[0], ",".join(members)),
-                section=SECTION,
-                rule="import_cycle",
-                title_facts=facts,
-                locations=tuple(Location(m) for m in members),
-                locations_total=len(members),
-                confidence="high",
-                basis="inferred",
-                severity="plan",
-                effort="M",
-                link=file_link(members[0]),
-                prompt=PromptRef("first_look_item"),
-                fingerprint=fingerprint(*members),
-                origin="production",
-            )
-        )
-    return sorted(items, key=lambda i: i.locations[0].path)
+
+
+def _cut_facts(plan: dict[str, Any]) -> dict[str, Any]:
+    """Flat, since the item's prompt lists each fact on a line of its own."""
+    (cut,) = plan["cut_edges"]
+    facts = {"cut_in": cut["from"], "cut_import_of": cut["to"], "imports_only": cut.get("names")}
+    equal = plan.get("equal_cuts") or ()
+    if len(equal) == 1:
+        facts |= {"or_cut_in": equal[0]["from"], "or_cut_import_of": equal[0]["to"]}
+    return {k: v for k, v in facts.items() if v}
+
+
+def _cycle(members: list[str], cut: dict[str, Any]) -> Item:
+    # The file to edit leads, so the item opens where the work is.
+    lead = cut.get("cut_in") or members[0]
+    locs, total = locations([Location(m) for m in sorted(members, key=lambda m: m != lead)])
+    return Item(
+        id=item_id(SECTION, "import_cycle", members[0], ",".join(members)),
+        section=SECTION,
+        rule="import_cycle",
+        title_facts={"files": total, **cut},
+        locations=locs,
+        locations_total=total,
+        confidence="high",
+        basis="inferred",
+        severity="plan",
+        effort="M",
+        link=file_link(lead),
+        prompt=PromptRef("first_look_item"),
+        fingerprint=fingerprint(*members),
+        origin="production",
+        weight=-float(total),  # the smallest loop is the quickest to open
+    )
 
 
 def _vendored(ctx: FirstLookContext) -> list[Item]:
@@ -96,7 +125,10 @@ def _vendored(ctx: FirstLookContext) -> list[Item]:
 
 
 async def collect(ctx: FirstLookContext) -> Collected:
-    return Collected(tuple(await _cycles(ctx) + _vendored(ctx)))
+    cycles, inside = await _cycles(ctx)
+    return Collected(
+        tuple(cycles + _vendored(ctx)), {"cycles_inside_folder": inside} if inside else {}
+    )
 
 
 first_look_sections.register(SECTION, FirstLookSection(SECTION, collect))
