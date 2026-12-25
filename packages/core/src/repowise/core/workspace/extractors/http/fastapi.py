@@ -56,7 +56,11 @@ _FIRST_ARG_RE = re.compile(r"""\s*([\w.]+)""")
 # Only a name is followed; `StaticFiles(...)` and other inline apps are not.
 _MOUNT_RE = re.compile(r"""(\w+)\s*\.\s*mount\s*\(""")
 _MOUNT_ARGS_RE = re.compile(
-    r"""\s*(?:path\s*=\s*)?['"]([^'"]*)['"]\s*,\s*(?:app\s*=\s*)?([\w.]+)\s*(?:,|$)"""
+    r"""\s*(?:path\s*=\s*)?['"](?P<path>[^'"]*)['"]\s*,\s*(?:app\s*=\s*)?(?P<app>[\w.]+)\s*(?:,|$)"""
+)
+# The same call with the keywords the other way round: `mount(app=sub, path="/v2")`.
+_MOUNT_KW_REVERSED_RE = re.compile(
+    r"""\s*app\s*=\s*(?P<app>[\w.]+)\s*,\s*path\s*=\s*['"](?P<path>[^'"]*)['"]\s*(?:,|$)"""
 )
 _PREFIX_KW_RE = re.compile(r"""prefix\s*=\s*['"]([^'"]+)['"]""")
 
@@ -93,6 +97,8 @@ class FastApiDialect:
     # A route's receiver is `app`, `router` or a name bound to one of the two
     # classes; a mount is an `include_router`.
     requires = ("@app.", "@router.", "APIRouter", "FastAPI", "include_router")
+    # A file that only mounts a sub-application it imports names none of those.
+    mount_requires = (*requires, ".mount(")
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
         """Find ``include_router(target, prefix=...)`` mounts declared in the file.
@@ -136,18 +142,26 @@ class FastApiDialect:
                 parent = _router_identity(ctx, receiver, imports) or ""
             add_mounts(out, declare_module_mount(_NAMESPACE, target, prefix, parent))
         for m in code_matches(ctx, _MOUNT_RE):
-            args_m = _MOUNT_ARGS_RE.match(balanced_args(ctx.content, m.end() - 1))
+            args = balanced_args(ctx.content, m.end() - 1)
+            args_m = _MOUNT_ARGS_RE.match(args) or _MOUNT_KW_REVERSED_RE.match(args)
             if not args_m:
                 continue
             if imports is None:
                 imports = _python_imports(ctx.content)
                 own = router_bindings(ctx, imports, "APIRouter")
-            target = _router_identity(ctx, args_m.group(2), imports)
+            target = _router_identity(ctx, args_m.group("app"), imports)
             if target is None:
                 continue
             receiver = m.group(1)
-            parent = _router_key(ctx.rel_path, receiver) if receiver in own else ""
-            add_mounts(out, declare_module_mount(_NAMESPACE, target, args_m.group(1), parent))
+            if receiver in own:
+                parent = _router_key(ctx.rel_path, receiver)
+            elif receiver in imports:
+                # Mounted on an app another module defines: that app's own
+                # mount comes first, as for an imported include_router parent.
+                parent = _router_identity(ctx, receiver, imports) or ""
+            else:
+                parent = ""
+            add_mounts(out, declare_module_mount(_NAMESPACE, target, args_m.group("path"), parent))
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
