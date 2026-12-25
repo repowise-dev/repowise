@@ -226,12 +226,20 @@ class _Run:
         queue: deque[int],
         in_flight: dict[Future, tuple[int, float]],
         limit: int,
-    ) -> None:
+    ) -> bool:
         # In flight never exceeds the worker count, so every in-flight task is
-        # running and its clock is its own parse time.
+        # running and its clock is its own parse time. A worker can die while
+        # this loop is between waits, making the pool broken before ``wait``
+        # ever reports it; keep the task queued and report the break.
         while queue and len(in_flight) < limit:
             idx = queue.popleft()
-            in_flight[pool.submit(self.fn, self.items[idx])] = (idx, time.monotonic())
+            try:
+                fut = pool.submit(self.fn, self.items[idx])
+            except BrokenProcessPool:
+                queue.appendleft(idx)
+                return True
+            in_flight[fut] = (idx, time.monotonic())
+        return False
 
     def start(self, pool: ProcessPoolExecutor) -> None:
         """Run a no-op in *pool*; raise when it cannot, so the caller falls back.
@@ -246,7 +254,9 @@ class _Run:
         except Exception:
             if self.pool_has_run:
                 while self.suspects:
-                    self.finish(self.suspects.popleft(), ParseWorkerCrashError("parse worker crashed"))
+                    self.finish(
+                        self.suspects.popleft(), ParseWorkerCrashError("parse worker crashed")
+                    )
             raise
         self.pool_has_run = True
 
@@ -261,7 +271,9 @@ class _Run:
         try:
             self.start(pool)
             while queue or in_flight:
-                self.dispatch(pool, queue, in_flight, limit)
+                if self.dispatch(pool, queue, in_flight, limit):
+                    self.on_broken(in_flight, solo)
+                    return
                 done, _ = wait(in_flight, self.wait_budget(in_flight), FIRST_COMPLETED)
                 # A first Ctrl-C drops the queue; the ``finally`` kills the running workers.
                 check_cancelled()
@@ -281,9 +293,12 @@ class _Run:
     def on_broken(self, in_flight: dict[Future, tuple[int, float]], solo: bool) -> None:
         if solo:
             # Alone in its pool, so this task is the one that killed it.
-            (idx, _started) = next(iter(in_flight.values()))
-            in_flight.clear()
-            self.finish(idx, ParseWorkerCrashError("parse worker crashed"))
+            if in_flight:
+                (idx, _started) = next(iter(in_flight.values()))
+                in_flight.clear()
+                self.finish(idx, ParseWorkerCrashError("parse worker crashed"))
+            # Otherwise the pool broke before the sole suspect was submitted;
+            # it stays at the head of ``suspects`` and gets a fresh pool.
         else:
             self.requeue(in_flight, suspect=True)
 
