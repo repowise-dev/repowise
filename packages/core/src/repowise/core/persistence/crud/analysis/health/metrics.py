@@ -3,9 +3,10 @@ over stored rows, and the worst-first read."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
@@ -19,6 +20,9 @@ from .....analysis.health.complexity.languages import has_health_dialect
 from .....analysis.health.ranking import sort_metrics_worst_first
 from .....analysis.health.scope import scores_language
 from .....analysis.health.scoring import SCORE_FIELDS
+from .....code_origin import code_origin
+from .....copied_code import read_head
+from .....git_refs import project_name
 from .....test_paths import is_test_related_path
 from ....batches import chunked, scalars_in
 from ....models import GraphNode, HealthFileMetric, HealthFinding, _new_uuid
@@ -193,6 +197,77 @@ async def backfill_is_test(session: AsyncSession, repository_id: str) -> int:
         row.is_test = is_test_related_path(row.file_path, languages.get(row.file_path))
     await session.flush()
     return len(rows)
+
+
+def _classification_matches(stored_test: bool | None, origin: str | None, graph_test: bool) -> bool:
+    if stored_test != graph_test or origin is None:
+        return False
+    if graph_test:
+        return origin in {"test", "build", "generated", "vendored"}
+    return origin != "test"
+
+
+def _refreshed_origin(
+    path: str, origin: str | None, graph_test: bool, root: Path | None, project: str | None
+) -> str:
+    # These origins may have been identified from content unavailable in the path.
+    if origin in {"generated", "vendored"}:
+        return origin
+    source = None
+    if root:
+        try:
+            source_path = (root / path).resolve()
+        except (OSError, RuntimeError):
+            source_path = None
+        if source_path is not None and source_path.is_relative_to(root):
+            source = read_head(str(source_path), 4096)
+    return code_origin(path, source, is_test=graph_test, project=project, repo_root=root)
+
+
+async def refresh_health_classifications(
+    session: AsyncSession, repository_id: str, *, repo_root: Any = None
+) -> int:
+    """Align stored health rows with the current graph, including unchanged files.
+
+    A change to test configuration can reclassify files without changing their
+    contents. Preserve content-derived origins and leave rows without a graph
+    node alone. Only write rows whose classification moved.
+    """
+    rows = (
+        await session.execute(
+            select(
+                HealthFileMetric.id,
+                HealthFileMetric.file_path,
+                HealthFileMetric.is_test,
+                HealthFileMetric.code_origin,
+                GraphNode.is_test,
+            )
+            .join(
+                GraphNode,
+                and_(
+                    GraphNode.repository_id == HealthFileMetric.repository_id,
+                    GraphNode.node_id == HealthFileMetric.file_path,
+                    GraphNode.node_type == "file",
+                ),
+            )
+            .where(HealthFileMetric.repository_id == repository_id)
+        )
+    ).all()
+    root = Path(repo_root).resolve() if repo_root else None
+    project = None
+    changed = []
+    for row_id, path, stored_test, stored_origin, graph_test in rows:
+        if _classification_matches(stored_test, stored_origin, graph_test):
+            continue
+        if root and project is None:
+            project = project_name(root)
+        origin = _refreshed_origin(path, stored_origin, graph_test, root, project)
+        if stored_test != graph_test or stored_origin != origin:
+            changed.append({"id": row_id, "is_test": graph_test, "code_origin": origin})
+
+    for batch in chunked(changed):
+        await session.execute(update(HealthFileMetric), batch)
+    return len(changed)
 
 
 async def prune_unscored_health_rows(session: AsyncSession, repository_id: str) -> int:

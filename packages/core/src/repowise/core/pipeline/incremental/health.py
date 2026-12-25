@@ -224,6 +224,7 @@ async def persist_partial_health(
         PayoffContext,
         finalize_performance_opportunities,
         finalize_refactoring_opportunities,
+        refresh_health_classifications,
         upsert_health_findings,
         upsert_health_metrics,
         upsert_refactoring_suggestions,
@@ -241,6 +242,9 @@ async def persist_partial_health(
         repo_path=repo_path,
         analyzed_commit=await _analyzed_commit(session, repo_id),
     )
+
+    # Graph classification can change even when no source file was analysed.
+    await refresh_health_classifications(session, repo_id, repo_root=repo_path)
 
     changed_paths = sorted(
         set(getattr(report, "authoritative_paths", None) or ())

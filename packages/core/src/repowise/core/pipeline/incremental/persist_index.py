@@ -328,6 +328,14 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
         # snapshot with stored rows and only writes nodes whose values changed.
         await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings)
 
+    # A config-only or deletion-only update may have no partial health report.
+    # In that case the health writer will not run to align stored classifications.
+    if ctx.partial_health_report is None:
+        from repowise.core.persistence.crud import refresh_health_classifications
+
+        with timed(ctx.timings, "persist.health.classifications"):
+            await refresh_health_classifications(ctx.session, ctx.repo_id, repo_root=ctx.repo_path)
+
 
 async def persist_health(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.health"):
