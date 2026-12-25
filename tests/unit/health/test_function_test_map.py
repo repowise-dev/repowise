@@ -44,7 +44,7 @@ def test_only_collected_tests_are_selectors() -> None:
     assert runnable_selector("pkg/a_test.go::TestParse") == "pkg/a_test.go::TestParse"
     assert runnable_selector("pkg/a_test.go::TestMain") is None
     assert runnable_selector("pkg/a_test.go::testHelper") is None
-    # A case marked by an annotation cannot be read off a name: never guessed.
+    # A case marked by an annotation is not read off its name.
     assert runnable_selector("src/FooTest.java::FooTest::testParse") is None
     assert runnable_selector("src/lib_test.rs::test_parse") is None
     # C++ ``TEST(...)`` / ``TEST_CASE(...)`` bodies sit on the module too; a named
@@ -87,6 +87,59 @@ def test_nearest_tests_walk_through_test_helpers_and_stop_at_three_hops() -> Non
     assert not any(node.startswith(T) for node in found)
 
 
+def test_java_and_csharp_cases_are_found_by_their_marker() -> None:
+    java, csharp = "src/test/java/FooTest.java", "tests/BarTests.cs"
+    markers = {
+        f"{java}::FooTest::parses": ["@Test\n  public"],
+        f"{java}::FooTest::each": ['@ParameterizedTest(name = "a, b") @ValueSource(ints = {1})'],
+        f"{java}::FooTest::setUp": ["@BeforeEach"],
+        f"{java}::FooTest::named": ['@DisplayName("not a @Test")'],
+        f"{java}::FooTest::quoted": ["@Sep(value = ')', other = @Test) public"],
+        f"{java}::FooTest::noted": ["@Override // was @Test, test\n /* @Test */ public"],
+        f"{java}::FooTest::suffixed": ["@TestAttribute"],
+        f"{java}::FooTest::linked": ['@See("http://a") // it\'s\n @Test public'],
+        f"{csharp}::BarTests::Opens": ["InlineData('('), InlineData(@\"C:\\\"), Theory"],
+        f"{csharp}::BarTests::Adds": ['InlineData("x)"), Theory(Skip = null)'],
+        f"{csharp}::BarTests::Skips": ["Xunit.SkippableFactAttribute"],
+        f"{csharp}::BarTests::Global": ["Obsolete, global::Xunit.Fact"],
+        f"{csharp}::BarTests::Make": ["SetUp"],
+        f"{csharp}::BarTests::Publish": ["Artifact, AutoData<Foo, Test>"],
+        f"{csharp}::BarTests::Raw": ['Note(""""a"""), Fact, ("""")'],
+    }
+    names = {symbol: symbol.rpartition("::")[2] for symbol in markers}
+    index = _index({symbol: [f"src/Core::{name}"] for symbol, name in names.items()})
+    found = function_test_map(
+        index, {java, csharp}, nodes={s: {"decorators": m} for s, m in markers.items()}
+    )
+    cases = {f"src/Core::{names[s]}": s for s in markers if names[s] not in _NOT_CASES}
+    assert found == {function: (MappedTest(case, 1),) for function, case in cases.items()}
+    # Without the markers no case is found, and nothing is called untested.
+    assert function_test_map(index, {java, csharp}) == {}
+
+
+_NOT_CASES = {"setUp", "named", "quoted", "noted", "suffixed", "Make", "Publish", "Raw"}
+
+
+def test_a_method_without_a_body_is_not_given_a_test() -> None:
+    test, source = "src/test/java/FooTest.java", "src/main/java/Foo.java"
+    case = f"{test}::FooTest::runs"
+    methods = {
+        f"{source}::Store::save": (),
+        f"{source}::Store::saveAll": ("default",),
+        f"{source}::Base::open": ("protected", "abstract"),
+        f"{source}::Base::close": ("public",),
+    }
+    nodes = {method: {"kind": "method", "modifiers": m} for method, m in methods.items()}
+    nodes[f"{source}::Outer::Store"] = {"kind": "interface", "name": "Store", "file_path": source}
+    nodes[case] = {"kind": "method", "decorators": ["@Test"]}
+    found = function_test_map(_index({case: list(methods)}), {test}, nodes=nodes)
+    assert set(found) == {f"{source}::Store::saveAll", f"{source}::Base::close"}
+    # A nested class of the interface's name: its methods may be the ones called.
+    nodes[f"{source}::Memory::Store"] = {"kind": "class", "name": "Store", "file_path": source}
+    found = function_test_map(_index({case: list(methods)}), {test}, nodes=nodes)
+    assert set(found) == set(methods) - {f"{source}::Base::open"}
+
+
 def test_cpp_test_macros_map_through_the_test_files_module() -> None:
     test = "UnitTests/ShapeTests.cpp"
     index = _index(
@@ -118,7 +171,12 @@ def test_each_function_keeps_k_tests_nearest_first_naming_it_first() -> None:
     assert all(t.hops == 1 for t in found["core.py::parse"])
     # A test named for the file ranks before a stranger at the same distance.
     named = function_test_map(
-        _index({"tests/test_x.py::test_a": ["core.py::f"], "tests/test_core.py::test_b": ["core.py::f"]}),
+        _index(
+            {
+                "tests/test_x.py::test_a": ["core.py::f"],
+                "tests/test_core.py::test_b": ["core.py::f"],
+            }
+        ),
         {"tests/test_x.py", "tests/test_core.py"},
         k=1,
     )
@@ -145,6 +203,18 @@ def test_the_analyzer_maps_tests_over_the_whole_graph() -> None:
         "core.py::parse": (MappedTest(f"{T}::test_parse", 1),)
     }
     assert HealthAnalyzer(None).test_index.function_tests() is None
+
+
+def test_the_analyzer_reads_the_markers_off_the_graph() -> None:
+    graph = nx.DiGraph()
+    test, case = "src/test/java/FooTest.java", "src/test/java/FooTest.java::FooTest::parses"
+    graph.add_node(test, node_type="file", is_test=True)
+    graph.add_node(case, node_type="symbol", name="parses", file_path=test, decorators=["@Test"])
+    graph.add_edge(test, case, edge_type="defines")
+    graph.add_edge(case, "src/main/java/Foo.java::Foo::parse", edge_type="calls")
+    assert HealthAnalyzer(graph).test_index.function_tests() == {
+        "src/main/java/Foo.java::Foo::parse": (MappedTest(case, 1),)
+    }
 
 
 @pytest.fixture
@@ -237,9 +307,7 @@ async def test_tests_in_files_constrains_graph_nodes_by_repository(store) -> Non
         GraphNode(repository_id=repo, node_id="x.py::f", node_type="symbol", file_path="x.py")
     )
     session.add(
-        FunctionFact(
-            repository_id=repo, symbol_id="x.py::f", tests_json=encode_tests(target_tests)
-        )
+        FunctionFact(repository_id=repo, symbol_id="x.py::f", tests_json=encode_tests(target_tests))
     )
     other = await upsert_repository(session, name="other_repo", local_path="/tmp/other")
     session.add(
@@ -332,7 +400,12 @@ def test_a_plan_quotes_the_test_functions_that_call_its_function() -> None:
         f"{T}::test_parse": "calls parse",
         "tests/test_io.py::test_read": "calls parse",
     }
-    assert (plan.basis, plan.via, plan.total, plan.prerequisite) == ("inferred", "call-graph", 2, None)
+    assert (plan.basis, plan.via, plan.total, plan.prerequisite) == (
+        "inferred",
+        "call-graph",
+        2,
+        None,
+    )
     # The file's own reach stays on the target row.
     assert plan.targets[0].tests == ["tests/test_core.py", "tests/test_misc.py"]
 
@@ -348,7 +421,8 @@ def test_a_function_no_test_reaches_asks_for_a_characterization_test_in_a_tested
     plan = build_validation_plan(_extract(), {}, _FILE_REACH, evidence=_evidence(()))
     assert plan.tests == ["tests/test_core.py", "tests/test_misc.py"]
     assert plan.prerequisite == (
-        "No test reaches `parse` (2 reach its file); add a characterization test first."
+        "Check whether a test runs `parse`, starting with the 2 that reach its file; "
+        "if none does, add a characterization test first."
     )
 
 
@@ -370,7 +444,9 @@ def test_measured_coverage_outranks_the_map() -> None:
 
 def test_a_capped_list_quotes_the_nearest_and_counts_the_rest() -> None:
     near = (MappedTest(f"{T}::test_parse", 1), MappedTest("tests/test_io.py::test_load", 1))
-    plan = build_validation_plan(_extract(), {}, _FILE_REACH, test_limit=1, evidence=_evidence(near))
+    plan = build_validation_plan(
+        _extract(), {}, _FILE_REACH, test_limit=1, evidence=_evidence(near)
+    )
     assert plan.tests == [f"{T}::test_parse"]
     assert plan.truncated is True
     assert plan.commands == [f"pytest {T}"]

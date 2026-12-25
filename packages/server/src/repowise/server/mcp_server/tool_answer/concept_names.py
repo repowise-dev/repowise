@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from repowise.core.code_origin import prefer_production
 from repowise.core.persistence.models import GraphNode, WikiSymbol
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._helpers import is_excluded
 from repowise.server.mcp_server._query_terms import STOPWORDS
 from repowise.server.mcp_server.tool_answer.config import _ANCHOR_KINDS
@@ -100,15 +101,18 @@ async def concept_defining_files(
         return []
     paths = sorted({p for rows in by_phrase.values() for _, p in rows})
     ranks = await _file_pageranks(session, repo_id, paths)
+    flags = await file_test_flags(session, repo_id, paths)
     # Longest phrase first; a file two phrases name keeps its first place.
-    ranked = (_ranked_files(by_phrase[w], ranks) for w in phrases if w in by_phrase)
+    ranked = (_ranked_files(by_phrase[w], ranks, flags) for w in phrases if w in by_phrase)
     return list(dict.fromkeys(p for files in ranked for p in files))[:_MAX_FILES]
 
 
-def _ranked_files(rows: list[tuple[str, str]], ranks: dict[str, float]) -> list[str]:
+def _ranked_files(
+    rows: list[tuple[str, str]], ranks: dict[str, float], flags: FileTestFlags
+) -> list[str]:
     """One phrase's ``(kind, path)`` definitions as files, best first; none when
     production code defines it in more files than one phrase can name."""
-    files = prefer_production(sorted({p for _, p in rows}))
+    files = prefer_production(sorted({p for _, p in rows}), test_flags=flags)
     if len(files) > _MAX_DEFINING_FILES:
         return []
     callable_in = {p for kind, p in rows if kind in _CALLABLE_KINDS}

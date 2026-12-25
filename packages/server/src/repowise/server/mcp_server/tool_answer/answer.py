@@ -29,7 +29,8 @@ search → context → read loop with one tool call that returns:
 
 Answer-by-union: when the question names a symbol with N>=2 definitions no
 qualifier disambiguates (``_severity_for`` x 4), the tool returns the UNION of
-their bodies in ``symbol_bodies`` (grounding="exact_symbol", confidence="high")
+their bodies in ``symbol_bodies`` (grounding="exact_symbol"; confidence="high"
+when the question asks for the definitions and none is cut, else "medium")
 rather than a best_guesses pointer list (the pointer list is what triggers the
 agent's get_symbol/get_context drill). A qualified miss (``Parent.leaf`` matching
 no def) returns not-found instead of guessing a same-named symbol elsewhere.
@@ -104,6 +105,7 @@ from repowise.server.mcp_server._entry_trace import (
     expand_via_entry_trace as _expand_via_entry_trace,
 )
 from repowise.server.mcp_server._flow_path import expand_via_flow_path as _expand_via_flow_path
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -385,7 +387,7 @@ async def _run_retrieval_pipeline(
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
         await _apply_pagerank_bias(hits, ctx, repo_id)
-    # 1-hop walk rescues "right module, wrong file" near-misses.
+    # 1-hop walk fills the slots search left empty with neighbours of the top hits.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
     # Graph expansion can pull excluded neighbors back in; re-filter before the cap.
@@ -406,6 +408,7 @@ async def _run_retrieval_pipeline(
                     session_factory=ctx.session_factory,
                     question=question,
                     scope=scope,
+                    flags=await graph_file_tests(session, repo_id),
                 )
     # Concept anchoring: a why/value question pinning a number to a behaviour
     # anchors the file whose source comment justifies that number.

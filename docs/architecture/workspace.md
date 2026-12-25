@@ -56,6 +56,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `graph_evidence.py` | `measured` / `partial` / `insufficient` for one graph |
 | `network_probe.py` | Counts files that call out but yielded no consumer contract |
 | `diagnostics.py` | Per-repo counts, unmatched reasons, coverage |
+| `missing_routes.py`, `missing_route_evidence.py` | Which unmatched HTTP calls surely have no route: the first picks them from stored facts, the second reads the checkout and the index to confirm each |
 | `cycles.py`, `conformance.py`, `architecture_metrics.py`, `blast_radius.py`, `breaking_change.py`, `test_impact.py` | The views over the graph and the links |
 | `reads.py` | Read projections shared by REST and MCP |
 | `store.py` | `workspace.db`, a derived lookup store rebuilt from each repo's `wiki.db` |
@@ -374,13 +375,15 @@ What it leaves out:
 How the System Map words it:
 
 - The map uses the run view when it finds at least two connected services.
+- When it does not, the map shows the system graph's services with the outside systems of the
+  run view in one folded row, each linked to the service whose code calls it.
 - A line without an arrow head means the configuration names a store but not which way the
   data goes.
 - A call opens to the file and line it was read from, on both sides when the code that
   serves it was found.
 - A service no deploy file starts says "Can run, no deploy file found", and an image no code
   was matched to is named as "Not placed" under the map.
-- When nothing was found to or from a service, **If it changes** says it cannot tell instead
+- When nothing was found to or from a service, **What if this changes?** says it cannot tell instead
   of counting zero.
 - Links made for the earlier map open the same service or system when it is on this one, and
   the page says so when it is not.
@@ -828,7 +831,7 @@ The service-name reading also says which programs the workspace runs, what code 
 - A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
 - A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
 - A file that cannot be opened, is over 512 KB or that a reader fails on is skipped, and the other files are still read. The run view counts such files in a note (`unread_files`). A file that is no valid YAML or JSON says nothing and is not counted.
-- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
+- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file. `build`, `image`, `ports` and `expose` take the file as it is on disk. `environment` takes it as committed, so every checkout gives the same connections, and only the host of an address is kept.
 
 ### System-graph groups
 
@@ -837,6 +840,10 @@ Groups form only past 40 services (`grouping.MIN_SERVICES_TO_GROUP`) and when at
 ### Diagnostics coverage
 
 HTTP coverage is calls resolved over calls located, plus one per file making a network call no dialect read (counted once per file). Files classed as tooling or build (`scripts/`, `.github/`, migrations, build configs) are left out of the probe, and a call from one that linked nothing is left out of every count. `http_link_coverage` uses the same denominator. Unmatched table reads collapse to one line per repo, and an orphan table declared in a model and a migration lists the second file under `other_files`.
+
+### Calls with no route
+
+`system_graph.py::run_system_graph_build` runs `mark_missing_routes` over the whole workspace on every update, after the diagnostics. It is not scoped to the repos that changed, because a route added in one repo clears a claim about a call in another. The stored facts leave few calls to ask about, and only those cost a `git grep`. When git or an index cannot answer, nothing is said.
 
 ## Limits
 

@@ -106,7 +106,9 @@ def clear_stale_update_pending(repo_path: Path, indexed_head: str | None) -> Non
         except Exception:
             pass
     with suppress(OSError):
-        pending_path.unlink(missing_ok=True)
+        # A commit turned away while git answered has replaced it: that one is waiting.
+        if pending_path.read_text(encoding="utf-8").strip() == pending_head:
+            pending_path.unlink(missing_ok=True)
 
 
 def read_index_synced_at(repo_path: Path) -> str | None:

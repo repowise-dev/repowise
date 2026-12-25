@@ -508,7 +508,7 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
             _log.info("'%s' keeps its services until it is indexed again", alias)
         return services
 
-    return await _read_each(repo_paths, load, no_index=NO_SERVICES)
+    return await read_each_index(repo_paths, load, no_index=NO_SERVICES)
 
 
 async def load_libraries_by_repo(
@@ -529,7 +529,7 @@ async def load_libraries_by_repo(
         for alias, path in repo_paths.items()
         if alias in services_by_repo and services_by_repo[alias].paths
     }
-    return await _read_each(split, load, no_index=None)
+    return await read_each_index(split, load, no_index=None)
 
 
 async def load_package_dependencies_by_repo(
@@ -547,7 +547,7 @@ async def load_package_dependencies_by_repo(
         return await load_package_dependencies(session, repo_id, services) if services.paths else {}
 
     known = {alias: path for alias, path in repo_paths.items() if alias in services_by_repo}
-    return await _read_each(known, load, no_index=None)
+    return await read_each_index(known, load, no_index=None)
 
 
 async def load_starts_by_repo(
@@ -564,14 +564,14 @@ async def load_starts_by_repo(
         services = services_by_repo.get(alias, NO_SERVICES)
         return await load_service_starts(session, repo_id, repo_paths[alias], services)
 
-    return await _read_each(repo_paths, load, no_index=None)
+    return await read_each_index(repo_paths, load, no_index=None)
 
 
-async def _read_each(
+async def read_each_index(
     repo_paths: Mapping[str, Path],
     load: Callable[[str, Any, str], Awaitable[_T | None]],
     *,
-    no_index: _T | None,
+    no_index: _T | None = None,
 ) -> dict[str, _T]:
     """*load* over each repo's index, at once. One that failed or gave None is left out."""
     from .registry import open_repo_db, repo_db_path
@@ -588,7 +588,7 @@ async def _read_each(
             finally:
                 await _close_index_db(session, engine)
         except Exception:
-            _log.warning("Could not read the build units of '%s'", alias, exc_info=True)
+            _log.warning("Could not read the index of '%s'", alias, exc_info=True)
             return None
 
     found = await asyncio.gather(*[read(a, p) for a, p in repo_paths.items()])

@@ -215,20 +215,24 @@ def test_a_measured_topic_under_a_heading_inside_a_section_is_dropped(heading):
 
 
 def test_the_prose_key_moves_with_what_its_measured_sections_say():
+    from repowise.core.changes.interface import Interface
     from repowise.core.changes.ranking import ChangeFacts, Coverage, Shape, WindowFacts
 
     when = datetime(2026, 3, 10, tzinfo=UTC)
     row = SimpleNamespace(change_id="pr-1", category="fix", forge_ref="#1", files_json="[]")
 
-    def key(shape: Shape) -> str:
-        change = ChangeFacts("pr-1", "t", when, {"core": 5}, shape=shape)
-        return br.window_key(WindowFacts([row], [change], {}, {}, {}, Coverage(1, 1, 0)), "plain")
+    def key(api: list[dict], dependencies: list | None) -> str:
+        change = ChangeFacts("pr-1", "t", when, {"core": 5}, shape=Shape(dependencies=dependencies))
+        facts = WindowFacts(
+            [row], [change], {}, {}, {}, Coverage(1, 1, 0), interface=Interface(api)
+        )
+        return br.window_key(facts, "plain")
 
     removed = {**_REMOVED, "change_id": "pr-1"}
-    base = key(Shape(api=[removed], dependencies=[]))
-    assert key(Shape(api=[removed], dependencies=None)) != base  # an unread manifest
-    assert key(Shape(api=[{**removed, "reason": "moved"}], dependencies=[])) != base
-    assert key(Shape(api=[removed], dependencies=[])) == base  # same data, same key
+    base = key([removed], [])
+    assert key([removed], None) != base  # an unread manifest
+    assert key([{**removed, "reason": "moved"}], []) != base
+    assert key([removed], []) == base  # same data, same key
 
 
 def test_the_shape_line_says_unmeasured_never_none():
@@ -470,7 +474,7 @@ async def test_prose_waits_for_structure_a_running_index_kept_from_being_kept(se
     monkeypatch.setattr("repowise.core.pipeline.commit_health_drain._run_active", lambda _p: True)
     busy = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
     # Nothing kept beside the index, and no prose that would say nothing breaks.
-    assert busy["coverage"]["structure_pending"] == 1
+    assert busy["coverage"]["structure_pending"] == 2  # the change, and the window's compare
     assert busy["prose"] is None and busy["prose_status"] == "writing"
     assert provider.calls == []
 
@@ -491,7 +495,9 @@ async def test_a_failed_structure_read_is_kept_as_unknown_and_not_read_again(see
     got = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
     assert got["coverage"]["structure_failed"] == 1 and got["coverage"]["structure_read"] == 0
     assert got["coverage"]["structure_pending"] == 0
-    assert got["might_break"] == [] and got["themes"][0]["signals"]["lines"] == 4
+    assert got["shape"]["read"] == 0 and got["themes"][0]["signals"]["lines"] == 4
+    # The interface is read apart, over the window's two ends.
+    assert [r["symbol"] for r in got["might_break"]] == ["a"]
     await br.briefing(factory, repo_id, root, br.Request(), wait=None)
     assert len(calls) == 1
 
@@ -634,6 +640,7 @@ def test_a_link_lands_in_its_importers_component_and_is_said_as_either_direction
 
 
 def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
+    from repowise.core.changes.interface import Interface
     from repowise.core.changes.ranking import ChangeFacts, Coverage, Shape, WindowFacts
 
     when = datetime(2026, 3, 10, tzinfo=UTC)
@@ -662,11 +669,11 @@ def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
         ChangeFacts("pr-2", "small", when, {"(outside components)": 3}, shape=Shape(api=[])),
         ChangeFacts("pr-3", "big", when, {"(outside components)": 900}, shape=None),
     ]
-    facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(3, 1, 0))
+    facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(3, 1, 0), interface=Interface([]))
     text = br.material(facts, [], "plain")
     assert "Numbers: 3 changes, 2 to production code" in text and "1 of the 2" in text
     assert "Kinds: fix 2, feature 1." in text
-    assert "Checked 1 of 2 production changes" in text
+    assert "Checked all 2 production changes" in text
     # The structural totals the model reads carry their scope.
     assert "totals: In the 1 of 3 changes read for structure:" in text
     assert "[pr-1] (fix) notes | edited docs/UPGRADING.md" in text
@@ -765,33 +772,40 @@ async def test_a_raising_provider_still_cools_down(seeded, monkeypatch):
     br._RUNS.failures.clear()
 
 
-def test_a_partly_compared_change_leaves_coverage_incomplete():
+def test_a_file_that_could_not_be_compared_leaves_coverage_incomplete():
+    from repowise.core.changes.interface import Ends, Interface
     from repowise.core.changes.ranking import ChangeFacts, Coverage, WindowFacts
 
     when = datetime(2026, 3, 10, tzinfo=UTC)
-    shape = SimpleNamespace(failed=False, api=[], api_partial=True)
-    facts = WindowFacts(
-        [SimpleNamespace(change_id="pr-1")],
-        [ChangeFacts("pr-1", "t", when, {"core": 5}, shape=shape)],
-        {},
-        {},
-        {},
-        Coverage(1, 1, 0),
-    )
-    cov = br.coverage(facts)
-    assert (cov["api_checked"], cov["api_partial"], cov["complete"]) == (1, 1, False)
-    assert "some files could not be compared" in br.coverage_line(cov)
-    # Kept prose is keyed by it: a window compared in full later is a new briefing.
-    from repowise.core.changes.ranking import Shape
+    ends = Ends("a", "b")
 
-    def key(partial: bool) -> str:
-        row = SimpleNamespace(change_id="pr-1", category="fix", forge_ref="#1", files_json="[]")
-        change = ChangeFacts(
-            "pr-1", "t", when, {"core": 5}, shape=Shape(api=[], api_partial=partial)
+    def facts(interface: Interface | None) -> WindowFacts:
+        rows = [
+            SimpleNamespace(
+                change_id=cid, category="fix", forge_ref="#1", files_json=json.dumps([{"path": path}])
+            )
+            for cid, path in (("pr-1", "src/a.py"), ("pr-2", "src/b.py"))
+        ]
+        changes = [ChangeFacts(r.change_id, "t", when, {"core": 5}) for r in rows]
+        return WindowFacts(
+            rows, changes, {}, {}, {}, Coverage(2, 0, 0), ends=ends, interface=interface
         )
-        return br.window_key(WindowFacts([row], [change], {}, {}, {}, Coverage(1, 1, 0)), "plain")
 
-    assert key(True) != key(False)
+    def checked(cov: dict) -> tuple:
+        return cov["api_checked"], cov["api_eligible"], cov["api_partial"], cov["complete"]
+
+    partly, whole = facts(Interface([], unparsed=["src/a.py"])), facts(Interface([]))
+    cov = br.coverage(partly)
+    assert checked(cov) == (2, 2, 1, False)
+    assert "some files could not be compared" in br.coverage_line(cov)
+    assert checked(br.coverage(whole)) == (2, 2, 0, True)
+    # Kept prose is keyed by it: a window compared in full later is a new briefing.
+    assert br.window_key(partly, "plain") != br.window_key(whole, "plain")
+
+    # A compare that could not be made checked nothing; one still to make is pending.
+    assert checked(br.coverage(facts(Interface(reason="too many files")))) == (0, 2, 0, False)
+    waiting = br.coverage(facts(None))
+    assert checked(waiting) == (0, 2, 0, False) and waiting["structure_pending"] == 1
 
 
 def test_a_summary_run_just_spawned_counts_as_running(tmp_path, monkeypatch):

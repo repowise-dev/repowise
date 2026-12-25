@@ -33,11 +33,12 @@ from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.fs_walk import PRUNED_DIRS, iter_glob
 from repowise.core.ingestion.celery_jobs import START_METHODS
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, effective_char_budget
 from repowise.server.mcp_server._c_masks import c_family_masks
@@ -1339,6 +1340,7 @@ class _EdgeFacts(NamedTuple):
 
     call_lines: dict[str, set[int]]
     uncertain: bool
+    guessed: bool
     dynamic: bool
     unlined: bool
 
@@ -1366,6 +1368,7 @@ async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> l
         GraphEdge.imported_names_json,
         GraphEdge.call_lines_json,
         GraphEdge.confidence,
+        GraphEdge.resolution_origin,
     )
     return (
         await session.execute(
@@ -1424,8 +1427,8 @@ async def _importer_files(
 def _edge_facts(edges: list[Any], node: GraphNode, name: str, files: set[str]) -> _EdgeFacts:
     """Call lines per file from the call edges; adds each calling file to *files*."""
     call_lines: dict[str, set[int]] = {}
-    uncertain = dynamic = unlined = False
-    for src, tgt, etype, names_json, lines_json, conf in edges:
+    uncertain = guessed = dynamic = unlined = False
+    for src, tgt, etype, names_json, lines_json, conf, origin in edges:
         if etype == "dynamic_uses":
             names = _edge_names(names_json)
             if tgt == node.node_id or not names or name in names:
@@ -1443,7 +1446,9 @@ def _edge_facts(edges: list[Any], node: GraphNode, name: str, files: set[str]) -
         call_lines.setdefault(src_file, set()).update(lines)
         if (conf or 0) < _MIN_CALL_CONFIDENCE:
             uncertain = True
-    return _EdgeFacts(call_lines, uncertain, dynamic, unlined)
+        if is_guess(origin, src):
+            guessed = True
+    return _EdgeFacts(call_lines, uncertain, guessed, dynamic, unlined)
 
 
 async def _node_language(session: AsyncSession, repo_id: str, node: GraphNode) -> str:
@@ -1716,6 +1721,8 @@ def _evidence_reasons(scan: _ScanResult, facts: _EdgeFacts) -> list[str]:
         reasons.append("call edges without line numbers")
     if facts.uncertain:
         reasons.append("low-confidence call edges")
+    if facts.guessed:
+        reasons.append(f"a call {GUESS_PHRASE}")
     if facts.dynamic:
         reasons.append("dynamic use of the symbol or its file")
     return reasons
@@ -1962,27 +1969,26 @@ def _dispatch_reasons(bases: list[str], overrides: list[str]) -> list[str]:
     return reasons
 
 
-def _site_order(site: dict[str, Any]) -> tuple[Any, ...]:
+def _site_order(site: dict[str, Any], flags: FileTestFlags) -> tuple[Any, ...]:
     """The definition first, code before other definitions and documents,
     production before tests."""
     return (
         site["kind"] != "definition",
         _TRAILING_KINDS.get(site["kind"], 0),
-        is_test_related_path(site["path"]),
+        flags.is_test_material(site["path"]),
         site["path"],
         site["line"],
     )
 
 
 def _served_sites(sites: list[dict[str, Any]], reasons: list[str]) -> dict[str, Any]:
-    """Sort and cap *sites* into the flat reply search_codebase merges."""
+    """Cap the ordered *sites* into the flat reply search_codebase merges."""
     for site in sites:
         # Facts the edit-set block reads; a flat row keeps its structural kind.
         site.pop("alias", None)
         site.pop("prose", None)
         site.pop("cols", None)
         site.pop("source", None)
-    sites.sort(key=_site_order)
     if len(sites) > MAX_SITES:
         reasons.append(f"over {MAX_SITES} sites")
     out: dict[str, Any] = {"sites": sites[:MAX_SITES], "complete": not reasons}
@@ -2009,6 +2015,7 @@ async def _edit_set(
     *,
     wider: bool,
     exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """``(sites, reasons)``: every live site naming *node*, uncapped, and why
     the list may not be all of them.
@@ -2098,6 +2105,9 @@ async def _edit_set(
         reasons += await _widen(
             session, repo_id, root, node, name, ordered + unindexed, scan.sites, spec
         )
+    if flags is None:
+        flags = await file_test_flags(session, repo_id, (s["path"] for s in scan.sites))
+    scan.sites.sort(key=lambda site: _site_order(site, flags))
     return scan.sites, reasons
 
 
@@ -2116,6 +2126,7 @@ async def reference_edit_set(
     *,
     wider: bool = False,
     exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> dict[str, Any]:
     """Every live site naming *node*, classified, with a completeness verdict.
 
@@ -2127,7 +2138,7 @@ async def reference_edit_set(
     these rows; get_context serves :func:`edit_set_block`.
     """
     sites, reasons = await _edit_set(
-        session, repo_id, repo_root, node, wider=wider, exclude_spec=exclude_spec
+        session, repo_id, repo_root, node, wider=wider, exclude_spec=exclude_spec, flags=flags
     )
     return _served_sites(sites, reasons)
 
@@ -2144,7 +2155,7 @@ def _file_lines(
     """``(lines by kind per file, prose lines left out)``, files in serving order."""
     by_file: dict[str, dict[str, list[int]]] = {}
     left_out = 0
-    for site in sorted(sites, key=_site_order):
+    for site in sites:
         kind = _block_kind(site)
         if kind == "prose" and not prose:
             left_out += 1

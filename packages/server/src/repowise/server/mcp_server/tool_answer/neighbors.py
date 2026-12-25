@@ -16,10 +16,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.ingestion.models import TRIGGER_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
-from repowise.core.test_paths import is_test_path
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._budget import cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line, import_sites
 from repowise.server.mcp_server._helpers import (
@@ -32,7 +33,7 @@ from repowise.server.mcp_server._wrapper_callers import (
     forwarding_wrapper_callers,
     imported_names,
 )
-from repowise.server.mcp_server.tool_answer.callers import caller_row, short_id
+from repowise.server.mcp_server.tool_answer.callers import caller_row, guess_note, short_id
 
 #: Kinds of use, strongest first; a file using the lead several ways keeps its strongest row.
 _USE_RANK = {"calls": 0, "starts_job": 1, "dynamic_imports": 2, "references": 3, "imports": 4}
@@ -113,7 +114,7 @@ async def neighbor_evidence(
     repo_root: str | Path | None = None,
 ) -> list[dict]:
     """Rows for the files that call, start, import, load or reference *lead*, production first."""
-    if not lead or is_test_path(lead) or is_excluded(lead, exclude_spec):
+    if not lead or is_excluded(lead, exclude_spec):
         return []
     res = await session.execute(
         select(GraphNode).where(
@@ -158,6 +159,7 @@ async def neighbor_evidence(
                 e.target_node_id,
                 e.edge_type,
                 first_call_line(e.call_lines_json),
+                guess=is_guess(e.resolution_origin, e.source_node_id),
             )
         )
     for target_id in sorted(focus, key=focus.get)[:_MAX_FOCUS]:
@@ -179,6 +181,7 @@ async def neighbor_evidence(
                 target_id,
                 h.get("edge_type") or "imports",
                 h.get("call_line"),
+                guess=bool(h.get("guess")),
             )
             if h.get("wholesale"):
                 row["wholesale"] = True
@@ -193,8 +196,11 @@ async def neighbor_evidence(
             row["wholesale"] = True
         candidates.append(row)
 
+    flags = await file_test_flags(session, repo_id, {lead} | {r["file"] for r in candidates})
+    if flags.is_test(lead):
+        return []
     for row in candidates:
-        if is_test_path(row["file"]):
+        if flags.is_test(row["file"]):
             row["test"] = True
     candidates = filter_dicts_by_key(candidates, "file", exclude_spec)
 
@@ -204,6 +210,7 @@ async def neighbor_evidence(
             _USE_RANK.get(row["edge_type"], len(_USE_RANK)),
             "via_wrapper" in row,
             bool(row.get("wholesale")),
+            bool(row.get("guess")),
             focus.get(row["target"], len(focus)),
         )
 
@@ -232,6 +239,10 @@ async def neighbor_evidence(
 
 
 def _use(row: dict) -> str:
+    return _statement(row) + guess_note(row)
+
+
+def _statement(row: dict) -> str:
     where = row["file"]
     if line := row.get("call_line") or row.get("line"):
         where = f"{where}:{line}"

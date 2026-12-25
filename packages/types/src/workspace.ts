@@ -236,6 +236,11 @@ export type SystemEdgeFamily = "runtime" | "data" | "build" | "history";
 /** How confidently an edge was matched. Behavioral co-change edges are `inferred`. */
 export type SystemEdgeMatchType = "exact" | "candidate" | "manual" | "inferred";
 
+/** What a part is. `service` and `store` also stand for "not known more exactly". */
+export type PartKind =
+  | "service" | "frontend" | "cli" | "gateway" | "worker" | "job" | "library" | "plugin"
+  | "database" | "cache" | "search" | "queue" | "store" | "external";
+
 /** A service in the workspace (or a repo-root node when the repo is undivided). */
 export interface SystemNode {
   /** Stable id: `"repo"` or `"repo::service/path"`. */
@@ -246,7 +251,7 @@ export interface SystemNode {
   service_path: string | null;
   /** Display name (service directory basename, or repo alias). */
   name: string;
-  kind: "service" | "frontend" | "worker" | "library" | "external";
+  kind: PartKind;
   provider_count: number;
   consumer_count: number;
   contract_types: string[];
@@ -375,6 +380,22 @@ export interface RepoDiagnostics {
   topic_names_unresolved?: number;
 }
 
+/** Who uses the function that makes a call with no route; `unknown` when none is proven. */
+export type RouteCallerUsage = "unused" | "used" | "tests_only" | "unknown";
+
+/** What is known of an HTTP call that surely has no route in the repo that should serve it. */
+export interface MissingRoute {
+  repo: string;
+  /** The commit that repo's routes were read at. */
+  commit: string | null;
+  line: number | null;
+  /** The function that makes the call. */
+  function: string | null;
+  usage: RouteCallerUsage;
+  /** Files outside tests that use the function. */
+  used_in: string[];
+}
+
 export interface UnmatchedConsumer {
   repo: string;
   file_path: string;
@@ -383,6 +404,8 @@ export interface UnmatchedConsumer {
   reason: UnmatchedReason;
   /** Places in the file that make this same call. */
   sites?: number;
+  /** Set only when the call surely has no route; absent, it is only unmatched. */
+  missing_route?: MissingRoute | null;
 }
 
 /** Consumers that matched no provider; calls to outside hosts are counted apart. */
@@ -484,7 +507,7 @@ export interface ImpactedNode {
   id: string;
   repo: string;
   name: string;
-  kind: "service" | "frontend" | "worker" | "library" | "external";
+  kind: PartKind;
   /** Hops from the nearest changed node (1 = a direct dependent). */
   distance: number;
   /** 0-1 ranked impact, with distance decay and behavioral weighting baked in. */

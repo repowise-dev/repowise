@@ -214,6 +214,20 @@ def _no_answer_payload(note: str, *, repository, t0: float) -> dict:
 
 # --- Answer-by-union ---------------------------------------------------------
 
+# A whole question the list of definitions answers: where one name is defined, or
+# which definitions of it exist. Not what they do, nor where something else is:
+# the union can serve ``run`` for "run.caller", so a dotted name does not count.
+_ONE_NAME = r"(?:the )?[`'\"]?[\w$]+(?:\(\))?[`'\"]?(?: (?:class|constant|function|method|symbol|type)(?:s|es)?)?"
+_ASKS_DEFINITIONS_RE = re.compile(
+    rf"(?:{_ONE_NAME}"
+    rf"|where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
+    r"|(?:which|what(?: are)?|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
+    rf" of {_ONE_NAME}(?: (?:exist|are there))?"
+    rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare)s? {_ONE_NAME}"
+    r")(?: in (?:this|the) (?:repo|repository|codebase|project))?\s*[.?]?",
+    re.IGNORECASE,
+)
+
 
 def _union_answer_payload(
     question: str,
@@ -253,9 +267,12 @@ def _union_answer_payload(
     cited = sorted({b["path"] for b in union_bodies})
     # Returns before synthesis, so no confidence gate sees it. The withheld
     # dependency test cannot fire here (the question names the SERVED symbol),
-    # and the bodies ARE the answer, so truncation alone caps the grade.
+    # so a cut body and a question about something else are what cap the grade.
     union_truncated = any(b.get("truncated") for b in union_bodies)
-    _union_confidence = "medium" if union_truncated else "high"
+    # "Pick the one for your context" answers a question about the definitions.
+    # For any other question the caller still has to work it out from them.
+    asks_for_them = _ASKS_DEFINITIONS_RE.fullmatch(" ".join(question.split())) is not None
+    _union_confidence = "high" if asks_for_them and not union_truncated else "medium"
     note = (
         f"{total} definition(s) of {', '.join(names)} exist (exact-name "
         f"index scan; this is the complete set of DEFINITIONS). "

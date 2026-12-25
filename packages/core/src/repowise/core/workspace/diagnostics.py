@@ -118,6 +118,53 @@ class RepoDiagnostics:
         return asdict(self)
 
 
+class RouteCallerUsage:
+    """Who uses the function that makes a call with no route."""
+
+    #: No caller in the workspace, nor any sign that a framework runs it.
+    UNUSED = "unused"
+    #: Called or referenced from code outside tests.
+    USED = "used"
+    TESTS_ONLY = "tests_only"
+    #: None of these is proven, so nothing is said about its use.
+    UNKNOWN = "unknown"
+
+
+#: The closed set, for the wire copies that have to agree with it.
+ROUTE_CALLER_USAGE_VALUES = (
+    RouteCallerUsage.UNUSED,
+    RouteCallerUsage.USED,
+    RouteCallerUsage.TESTS_ONLY,
+    RouteCallerUsage.UNKNOWN,
+)
+
+
+@dataclass
+class MissingRoute:
+    """What is known of an HTTP call that surely has no route (:mod:`.missing_routes`)."""
+
+    #: The repo that should serve the call, and the commit its routes were read at.
+    repo: str
+    commit: str | None = None
+    line: int | None = None
+    #: The function that makes the call, when the index knows it.
+    function: str | None = None
+    usage: str = RouteCallerUsage.UNKNOWN
+    #: Files outside tests that use the function.
+    used_in: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> MissingRoute:
+        return cls(
+            repo=data["repo"],
+            commit=data.get("commit"),
+            line=data.get("line"),
+            function=data.get("function"),
+            usage=data.get("usage", RouteCallerUsage.UNKNOWN),
+            used_in=list(data.get("used_in", [])),
+        )
+
+
 @dataclass
 class UnmatchedConsumer:
     """A consumer contract that did not link to any provider, with the reason."""
@@ -129,9 +176,15 @@ class UnmatchedConsumer:
     reason: str  # one of UnmatchedReason
     #: Places in the file that make this same call. One row, however many.
     sites: int = 1
+    #: Set only when the call surely has no route. Absent, the call is no more
+    #: than unmatched, and no surface may say that its route is missing.
+    missing_route: MissingRoute | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        row = asdict(self)
+        if self.missing_route is None:
+            del row["missing_route"]
+        return row
 
 
 @dataclass
@@ -609,6 +662,9 @@ def _unmatched_from_dict(u: dict[str, Any]) -> UnmatchedConsumer:
         contract_type=u.get("contract_type", ""),
         reason=u.get("reason", UnmatchedReason.NO_PROVIDER),
         sites=u.get("sites", 1),
+        missing_route=MissingRoute.from_dict(missing)
+        if (missing := u.get("missing_route"))
+        else None,
     )
 
 

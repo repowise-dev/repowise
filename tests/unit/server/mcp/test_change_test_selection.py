@@ -237,6 +237,33 @@ async def test_change_risk_selects_tests_once_while_it_scores(
 
 
 @pytest.mark.asyncio
+async def test_a_change_that_only_deletes_lines_still_selects_its_tests(
+    engine, tmp_path, monkeypatch
+) -> None:
+    two = {**_STATUS, "src/status.py": "def status():\n    x = 1\n    return 1\n"}
+    repo, base = _repo(tmp_path, two)
+    _commit(repo, {"src/status.py": _STATUS["src/status.py"]}, "fix: drop a line")
+    nodes = {"src/status.py": False, "tests/test_status.py": True, "tests/test_walks.py": True}
+    edges = [("tests/test_status.py", "src/status.py", "imports")]
+    factory = await _index(engine, base, nodes, edges)
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+    assert (it["status"], it["run_all"]) == ("selected", False)
+    assert it["tests_to_run"] == ["tests/test_status.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_docs_only_change_needs_no_tests(engine, tmp_path, monkeypatch) -> None:
+    repo, base = _repo(tmp_path, {**_STATUS, "README.md": "one\ntwo\n"})
+    _commit(repo, {"README.md": "one\n"}, "docs: trim")
+    nodes = {"src/status.py": False, "tests/test_status.py": True}
+    factory = await _index(
+        engine, base, nodes, [("tests/test_status.py", "src/status.py", "imports")]
+    )
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+    assert (it["status"], it["run_all"], it["tests_to_run"]) == ("selected", False, []), it
+
+
+@pytest.mark.asyncio
 async def test_a_change_past_the_ceiling_runs_every_test_without_selecting(
     engine, tmp_path, monkeypatch
 ) -> None:
@@ -350,7 +377,8 @@ async def test_a_manifest_change_runs_everything_on_both_tools(engine, tmp_path,
     assert it["status"] == "run_all"
     assert it["reasons"][0].startswith("package.json changed:")
     assert it["tests_to_run"] == []
-    assert result["directive"]["next_actions"][-1].startswith("Run every test: package.json")
+    assert result["directive"]["next_actions"][-1] == "Run every test: see impacted_tests."
+    assert result["impacted_tests"]["reasons"][0].startswith("package.json")
 
     directive = await _risk_directive(monkeypatch, repo, factory, ["package.json"])
     assert directive["tests_run_all"] is True
@@ -755,6 +783,62 @@ def test_the_broadcast_and_import_closure_are_counted_apart_from_the_headline(tm
     assert "import_closure_total" not in full
 
 
+def test_an_agents_list_ends_with_tests_counted_apart_where_it_has_room(tmp_path) -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._budget import OmissionCollector
+    from repowise.server.mcp_server._test_selection import selection_block
+
+    collector = OmissionCollector("get_change_risk", store_path=tmp_path / "omissions.db")
+    suite = tuple(f"tests/test_{i:02}.py" for i in range(20))
+
+    def block(held=5, reached=1, *, limit=10, direct=(), gap=False):
+        """*held* tests of the suite: the *reached* ones, two of a conftest's, the rest by imports."""
+        tests = suite[:held]
+        chain = tests[reached + 2 :]
+        selection = Selection(
+            run_all=False,
+            reasons=(),
+            tests=tests,
+            test_files=tests,
+            known_tests=suite,
+            why=dict.fromkeys(tests, "src/a.py changed (import-graph)"),
+            broadcast=dict.fromkeys(tests[reached : reached + 2], "tests/conftest.py"),
+            import_closure=dict.fromkeys(chain, 3),
+        )
+        result = {"index_gap": ["src/b.py"]} if gap else {}
+        return selection_block(
+            result, selection, collector, limit=limit, label="impacted_tests", direct=direct
+        )
+
+    got = block()
+    # The reached test, those of the import chain, then the conftest's.
+    assert got["tests_to_run"] == [suite[i] for i in (0, 3, 4, 1, 2)]
+    assert got["total"] == 1 and got["truncated"] is False
+    assert got["broadcast_total"] == 2 and got["import_closure_total"] == 2
+    assert got["summary"].endswith(" The list ends with 4 of the tests that must still run.")
+    assert "showing" not in got["summary"]
+    none_reached = block(4, 0)
+    assert none_reached["tests_to_run"] == [suite[i] for i in (2, 3, 0, 1)]
+    assert none_reached["summary"].startswith("No test the change reaches directly.")
+    assert "The list ends" not in block(limit=1)["summary"]
+
+    # A reached test the head left out for its length comes before any of them.
+    long = [f"{suite[0]}::test_{name * 40}" for name in "xy"]
+    cut = block(8, 4, direct=long)
+    assert cut["tests_to_run"][-7:] == [suite[i] for i in (1, 2, 3, 6, 7, 4, 5)]
+    assert cut["truncated"] is False and "showing" not in cut["summary"]
+    full = block(9, 6, direct=long, limit=4)
+    assert not {*full["tests_to_run"]} & {*suite[6:9]} and full["truncated"] is True
+
+    # Most of the suite: the count of what to run first is the list's own.
+    share = block(12)
+    assert share["run_all"] is True and len(set(share["tests_to_run"])) == 10
+    assert share["summary"].startswith("Run these 10 first")
+    stale = block(12, gap=True)
+    assert stale["status"] == "degraded" and len(set(stale["tests_to_run"])) == 10
+    assert "run the whole suite" in stale["summary"]
+
+
 def test_get_risk_counts_the_broadcast_and_import_closure_apart(tmp_path) -> None:
     from repowise.server.mcp_server._budget import OmissionCollector
     from repowise.server.mcp_server.tool_risk.directives import ChangeTests, _tests_to_run
@@ -910,9 +994,9 @@ def test_a_direct_selector_stands_for_its_file(tmp_path) -> None:
         direct=["tests/test_a.py::t"],
     )
 
-    # The id stands for its file, which is not listed again; test_b.py would
-    # take the head past the characters the two files take, so it waits.
-    assert block["tests_to_run"] == ["tests/test_a.py::t"]
+    # The id stands for its file, which is not listed again; test_b.py takes
+    # one of the places left.
+    assert block["tests_to_run"] == ["tests/test_a.py::t", "tests/test_b.py"]
     assert block["truncated"] is True
     assert block["summary"].startswith("3 test(s) to run for this change")
 
@@ -931,11 +1015,157 @@ def test_direct_test_links_lead_the_listed_tests(tmp_path) -> None:
         direct=["tests/test_b.py::test_edit"],
     )
 
-    # The test id leads; the head never takes more characters than the file
-    # list it replaces ("tests/test_a.py" + "tests/test_b.py"), so it stops there.
-    assert block["tests_to_run"] == ["tests/test_b.py::test_edit"]
+    # The test id leads, and the other reached test takes the place left.
+    assert block["tests_to_run"] == ["tests/test_b.py::test_edit", "tests/test_a.py"]
     assert block["tests_to_run_kind"] == "test_id"
     assert block["total"] == 3 and block["truncated"] is True
+
+
+def test_tests_the_change_edits_lead_without_crowding_out_direct_ones(tmp_path) -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._budget import OmissionCollector
+    from repowise.server.mcp_server._test_selection import selection_block
+
+    edited = tuple(f"tests/test_e{i}.py" for i in range(4))
+    suite = ("tests/test_a0.py", "tests/test_b0.py", *edited)
+    selection = Selection(
+        run_all=True,
+        reasons=("an index-gap reason",),
+        tests=suite,
+        test_files=suite,
+        basis={"src/a.py": "call-graph", **dict.fromkeys(edited, "changed-test")},
+        why=dict.fromkeys(suite, "src/a.py changed (call-graph)"),
+    )
+    collector = OmissionCollector("get_change_risk", store_path=tmp_path / "omissions.db")
+    block = selection_block(
+        {}, selection, collector, limit=4, label="t",
+        direct=["tests/test_e0.py::t", "tests/test_b0.py"],
+    )
+
+    # test_e0.py is listed whole, so the selector inside it is not repeated.
+    assert block["tests_to_run"] == [*edited[:2], "tests/test_b0.py", edited[2]]
+    assert block["run_all"] is True and block["reasons"] == ["an index-gap reason"]
+    assert block["summary"] == "Run these 4 first, then every other test, here or in CI."
+
+
+def test_a_selector_too_long_for_the_head_is_listed_as_its_file() -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._test_selection import agent_head
+
+    suite = ("tests/test_auth.py", "tests/test_login.py")
+    selection = Selection(
+        run_all=False,
+        reasons=(),
+        tests=suite,
+        test_files=suite,
+        basis={"src/a.py": "call-graph", "tests/test_auth.py": "changed-test"},
+        why=dict.fromkeys(suite, "src/a.py changed (call-graph)"),
+    )
+    direct = ["tests/test_login.py::test_login_rejects_a_wrong_password"]
+    assert agent_head(selection, list(suite), direct, 10) == (list(suite), [])
+
+
+def test_a_file_listed_whole_stands_for_its_tests() -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._test_selection import agent_head
+
+    suite = ("tests/test_b.py::t1", "tests/test_a.py::t2", "tests/test_a.py::t3", "tests/test_b.py::t4")
+    selection = Selection(
+        run_all=False,
+        reasons=(),
+        tests=suite,
+        test_files=("tests/test_a.py", "tests/test_b.py"),
+        basis={"src/a.py": "coverage"},
+        why=dict.fromkeys(("tests/test_a.py", "tests/test_b.py"), "src/a.py changed (coverage)"),
+    )
+    direct = ["tests/test_b.py::t1", f"tests/test_a.py::test_{'long_' * 30}"]
+    head, rest = agent_head(selection, list(suite), direct, 2)
+    assert head == ["tests/test_b.py::t1", "tests/test_a.py"]
+    assert rest == ["tests/test_b.py::t4"]
+
+
+def test_edited_tests_leave_room_for_a_direct_test_with_a_long_path() -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._test_selection import agent_head
+
+    edited = [f"tests/test_e{i:02}.py" for i in range(8)]
+    far = f"tests/{'deep/' * 20}test_far.py"
+    suite = (*edited, "tests/test_a.py", "tests/test_b.py", far)
+    selection = Selection(
+        run_all=True,
+        reasons=(),
+        tests=suite,
+        test_files=suite,
+        basis={"src/a.py": "call-graph", **dict.fromkeys(edited, "changed-test")},
+        why=dict.fromkeys(suite, "src/a.py changed (call-graph)"),
+    )
+    head, rest = agent_head(selection, list(suite), [f"{far}::test_x"], 10)
+
+    assert head[:3] == [*edited[:2], f"{far}::test_x"]
+    assert far not in rest
+    assert sum(map(len, head)) <= sum(map(len, suite[:10]))
+
+
+def test_an_edited_test_with_the_longer_path_still_leads() -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._test_selection import agent_head
+
+    suite = ("tests/test_authentication.py", "tests/test_login.py")
+    selection = Selection(
+        run_all=False,
+        reasons=(),
+        tests=suite,
+        test_files=suite,
+        basis={"src/a.py": "call-graph", suite[0]: "changed-test"},
+        why=dict.fromkeys(suite, "src/a.py changed (call-graph)"),
+    )
+    direct = ["tests/test_login.py::test_login_rejects_bad_password"]
+    assert agent_head(selection, list(suite), direct, 10) == (list(suite), [])
+    # A direct test inside the edited file leaves the file whole: it may hold a new test.
+    inside = [f"{suite[0]}::test_old"]
+    assert agent_head(selection, [suite[0]], inside, 10) == ([suite[0]], [])
+
+
+def test_a_lagging_index_names_the_first_tests_and_keeps_its_reason_in_the_summary() -> None:
+    from repowise.core.analysis.change_health.models import ChangeHealthDelta
+    from repowise.core.analysis.review_directive import review_directive
+    from repowise.server.mcp_server._change_health import _render_actions, _test_evidence
+
+    block = {
+        "status": "degraded",
+        "run_all": False,
+        "reasons": [],
+        "tests_to_run": ["tests/test_a.py"],
+        "summary": "The index lags; run the whole suite, or `repowise update` to narrow it.",
+    }
+    evidence = _test_evidence(block)
+    assert evidence.run_all == block["summary"]
+    decided = review_directive(
+        ChangeHealthDelta("available", "", None, None, "", None), evidence
+    )
+    assert _render_actions(decided, run_all=True) == [
+        "Run impacted_tests.tests_to_run first, then every other test, here or in CI."
+    ]
+    # With no test to name, the block still says why: a lagging index only in its summary.
+    decided = review_directive(
+        ChangeHealthDelta("available", "", None, None, "", None),
+        _test_evidence({**block, "tests_to_run": []}),
+    )
+    assert _render_actions(decided, run_all=True) == ["Run every test: see impacted_tests."]
+
+
+def test_running_every_test_always_has_a_reason(tmp_path) -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._budget import OmissionCollector
+    from repowise.server.mcp_server._test_selection import selection_block
+
+    collector = OmissionCollector("get_change_risk", store_path=tmp_path / "omissions.db")
+    silent = Selection(run_all=True, reasons=())
+    block = selection_block({}, silent, collector, limit=10, label="impacted_tests", direct=[])
+    assert (block["reasons"], block["summary"]) == (
+        ["the selection could not vouch"],
+        "Run every test: see reasons.",
+    )
 
 
 def test_get_risk_never_lists_a_rule_selected_test(tmp_path) -> None:
@@ -960,7 +1190,6 @@ async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp
     """One-hop tests of the functions whose lines changed, in a run the selection makes."""
     import json
 
-    from repowise.core.analysis.changed_lines import ChangeSet, FileDiff
     from repowise.core.persistence.models import FunctionFact, WikiSymbol
     from repowise.server.mcp_server._test_selection import direct_test_selectors
 
@@ -980,15 +1209,48 @@ async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp
             )
             s.add(FunctionFact(repository_id="repo1", symbol_id=sid, tests_json=json.dumps(tests)))
         await s.commit()
-    change = ChangeSet(
-        files={"src/a.py": FileDiff(path="src/a.py", new_lines={3, 21})},
-        deleted=set(), label="HEAD", base=None, head=None,
-    )
-
-    selectors = await direct_test_selectors(factory, change, _with_rule_tests())
+    selectors = await direct_test_selectors(factory, {"src/a.py": {3, 21}}, _with_rule_tests())
 
     # test_far is two hops out; test_other.py is not in the selection's run.
     assert selectors == ["tests/test_a.py::test_edited"]
+
+
+@pytest.mark.asyncio
+async def test_the_edited_functions_test_leads_when_the_change_shifts_lines(
+    engine, tmp_path, monkeypatch
+) -> None:
+    """The index has ``g`` on lines 5 and 6; the change edits it on line 10, where it has ``h``."""
+    import json
+
+    from repowise.core.persistence.models import FunctionFact, WikiSymbol
+
+    source = "".join(f"def {n}():\n    return {n!r}\n\n\n" for n in "fgh")
+    tests = {f"tests/test_{n}.py": f"from src.a import {n}\n" for n in "fgh"}
+    repo, base = _repo(tmp_path, {"src/a.py": source, **tests})
+    _commit(repo, {"src/a.py": "import os\n" * 4 + source.replace("'g'", "'gg'")}, "fix: g")
+    factory = await _index(
+        engine,
+        base,
+        {"src/a.py": False, **dict.fromkeys(tests, True)},
+        [(path, "src/a.py", "imports") for path in tests],
+    )
+    async with factory() as s:
+        for i, n in enumerate("fgh"):
+            sid = f"src/a.py::{n}"
+            s.add(
+                WikiSymbol(
+                    repository_id="repo1", file_path="src/a.py", symbol_id=sid, name=n,
+                    qualified_name=n, kind="function", start_line=1 + 4 * i, end_line=2 + 4 * i,
+                )
+            )
+            links = json.dumps([[f"tests/test_{n}.py::test_{n}", 1]])
+            s.add(FunctionFact(repository_id="repo1", symbol_id=sid, tests_json=links))
+        await s.commit()
+
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+
+    assert it["tests_to_run"][0] == "tests/test_g.py::test_g"
+    assert not {"tests/test_f.py::test_f", "tests/test_h.py::test_h"} & set(it["tests_to_run"])
 
 
 def test_a_test_the_change_edits_is_listed_whatever_rule_runs_it(tmp_path) -> None:

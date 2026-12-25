@@ -362,6 +362,8 @@ export interface CallerCalleeEntry {
   confidence: number;
   /** Absent on an index built before origins were stamped. */
   resolution_origin?: ResolutionOriginWire | null;
+  /** Matched by name alone, so the row says so. Absent from an older server. */
+  guess?: boolean;
 }
 
 export interface CallersCallees {

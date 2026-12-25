@@ -122,6 +122,23 @@ def test_a_marker_replaced_while_it_is_checked_is_kept(tmp_path: Path, monkeypat
     assert read_update_pending(repo) == c2
 
 
+def test_core_keeps_a_marker_replaced_while_it_is_checked(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.workspace.update import clear_stale_update_pending, state
+
+    repo, c0, c1, c2 = _repo_with_three_commits(tmp_path)
+    write_update_pending(repo, c0)
+    run_git = state.run_git
+
+    def check(args, *rest, **kwargs):
+        if args[0] == "merge-base":
+            write_update_pending(repo, c2)
+        return run_git(args, *rest, **kwargs)
+
+    monkeypatch.setattr(state, "run_git", check)
+    clear_stale_update_pending(repo, c1)
+    assert read_update_pending(repo) == c2
+
+
 def _consumers() -> list:
     from repowise.core.workspace.update import clear_stale_update_pending
 

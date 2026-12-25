@@ -527,6 +527,9 @@ export interface BriefingCoverage {
   api_eligible?: number;
   api_checked?: number;
   api_partial?: number;
+  api_outside?: number;
+  api_pending?: boolean;
+  api_reason?: string | null;
   complete?: boolean;
 }
 
@@ -664,6 +667,7 @@ export interface CallerCalleeEntry {
   edge_type: string;
   confidence: number;
   resolution_origin?: string | null;
+  guess?: boolean;
 }
 
 export interface CallersCalleesResponse {
@@ -3670,6 +3674,7 @@ export interface MeasuredRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -5351,6 +5356,7 @@ export interface RouteRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -6071,6 +6077,7 @@ export interface StatementRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -6974,6 +6981,16 @@ export interface WorkspaceLinksBetweenResponse {
   totals: WorkspaceServiceLinksTotal[];
 }
 
+/** What is known of an HTTP call that surely has no route in the repo that should serve it. */
+export interface WorkspaceMissingRoute {
+  repo: string;
+  commit?: string | null;
+  line?: number | null;
+  function?: string | null;
+  usage?: string;
+  used_in?: string[];
+}
+
 export interface WorkspaceNodeArchitectureRole {
   id: string;
   repo?: string;
@@ -7312,6 +7329,7 @@ export interface WorkspaceUnmatchedConsumer {
   contract_type: string;
   reason: string;
   sites?: number;
+  missing_route?: WorkspaceMissingRoute | null;
 }
 
 /** Consumers that matched no provider; calls to outside hosts are counted apart. */

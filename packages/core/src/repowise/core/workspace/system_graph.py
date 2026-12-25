@@ -57,6 +57,7 @@ from repowise.core.workspace.contracts import (
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.diagnostics import ExtractionDiagnostics, build_diagnostics
 from repowise.core.workspace.grouping import ServiceGroup, group_services
+from repowise.core.workspace.missing_route_evidence import mark_missing_routes
 from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
 from repowise.core.workspace.repo_index import (
     load_package_dependencies_by_repo,
@@ -960,6 +961,7 @@ async def run_system_graph_build(
     )
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
+    await mark_missing_routes(diagnostics, store, repo_paths)
     graph = build_system_graph(
         store.contracts,
         store.contract_links,

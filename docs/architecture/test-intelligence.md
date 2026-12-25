@@ -109,9 +109,11 @@ The reverse walks are written once and run over the stored graph or an in-memory
 
 ### Reach states
 
-`reach_states` types each file ([the six states](../layers/TEST_INTELLIGENCE.md#reach-states)).
-A file is `unreached` only when the call walk, the helper and barrel hop and the whole
-import closure all miss it. A test the change adds or edits that is named for the file or
+`reach_states` types each file ([the states](../layers/TEST_INTELLIGENCE.md#reach-states)).
+A file is `unreached` only when the call walk, the helper and barrel hop, the test names
+and the whole import closure all miss it. The closure alone makes it `cannot_tell`:
+importing a module runs its body, not its functions. In Java a class loads when it
+is used, so there the closure counts for nothing and the file is `unreached`. A test the change adds or edits that is named for the file or
 imports it counts as reaching it, as do the file's inline tests (Rust `#[cfg(test)]`, a
 Go `_test.go` beside it).
 
@@ -188,10 +190,12 @@ selects the tests whose fixtures use it, plus one import check.
 Each index keeps the few test functions nearest every function in the call graph, which
 refactoring plans quote as runnable selectors; they are inferred like the rest. A
 function with no resolved caller, or in a language whose tests cannot be told apart by
-name (Java's `@Test`, Rust's `#[test]`), is unknown, not untested. C++ `TEST(...)` /
+name (Rust's `#[test]`), is unknown, not untested. Java and C# tests are known by their
+marker (`@Test`, `[Fact]`), and a method declared without a body gets no test, since the
+test runs an implementation. C++ `TEST(...)` /
 `TEST_CASE(...)` bodies have no function of their own, so the test file is the selector, as
-for a JavaScript `it` callback. A C++ function only gets a positive answer: one no test
-reaches stays unknown, since C++ calls resolve less often than the tests run them.
+for a JavaScript `it` callback. A C++, Java or C# function only gets a positive answer: one
+no test reaches stays unknown, since those calls resolve less often than the tests run them.
 
 ## The `impacted_tests` payload
 
@@ -212,17 +216,17 @@ reaches stays unknown, since C++ calls resolve less often than the tests run the
     "untested_changes": [{"source_file": "...", "uncovered_lines": [...]}],
     "stale_test_candidates": [...],
     "covered": [...],
-    "no_coverage_data": [...]
+    "no_coverage_data_total": 3
   },
-  "summary": "23 test(s) to run for this change (9 of 412 test files); showing first 10; the rest can be skipped."
+  "summary": "23 test(s) to run for this change (9 of 412 test files); showing 10, edited and direct tests first; the rest can be skipped."
 }
 ```
 
 Statuses other than `selected` carry `run_all: true`: `run_all` (`reasons` says why;
 `tests_to_run` is what to run first), `no_index`, `unknown` (git or index read failed),
 `config_invalid` (`tests.*` does not parse), `timeout` (over 30 seconds;
-`repowise impacted-tests` gives the same answer), `busy` (a selection is still running),
-`no_source_line_changes`.
+`repowise impacted-tests` gives the same answer), `busy` (a selection is still running).
+A change that only deletes lines, or edits only docs, is `selected` like any other.
 
 ## Matching changed lines
 

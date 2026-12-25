@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..context import HISTORY_TOO_SHORT, RepoContext
-from ..facts import MOCKED_ONLY_VIA, FileFacts, RepoFacts
+from ..facts import CANNOT_TELL_VIA, MOCKED_ONLY_VIA, FileFacts, RepoFacts
 from ..model import (
     SEVERITY_VALUE,
     Action,
@@ -337,6 +337,8 @@ def _coverage_fact(f: FileFacts, facts: RepoFacts) -> WhyFact:
 def _reach_fact(f: FileFacts) -> WhyFact:
     if f.tests_reaching_via == MOCKED_ONLY_VIA:
         return WhyFact("tests that reach it", "Only tests that replace it reach it", "inferred")
+    if f.tests_reaching_via == CANNOT_TELL_VIA:
+        return WhyFact("tests that reach it", "The code graph cannot tell", "inferred")
     if not f.tests_reaching:
         return WhyFact("tests that reach it", "None in the code graph", "inferred")
     via = (f.tests_reaching_via or "code graph").replace("-", " ")
@@ -367,7 +369,7 @@ def _fragile_step(f: FileFacts) -> tuple[str, str, str] | None:
             "Line coverage on this file reaches 80%.",
             "raise",
         )
-    if cov is None and f.tests_reaching is None:
+    if cov is None and f.tests_reaching is None and f.tests_reaching_via != CANNOT_TELL_VIA:
         # Unknown is not zero: with no coverage and no test map, neither "add
         # tests" nor "tests reach it" is a claim the facts support.
         return None
@@ -394,8 +396,10 @@ def _fragile_step(f: FileFacts) -> tuple[str, str, str] | None:
 
 
 def _lead_step(f: FileFacts, *, measured: bool) -> tuple[str, str, str]:
-    """:func:`_fragile_step` for a tested file with a lead finding."""
+    """:func:`_fragile_step` for a file with a lead finding that no fact calls untested."""
     tested = "it is tested" if measured else "tests reach it"
+    if f.tests_reaching_via == CANNOT_TELL_VIA and not measured:
+        tested = "a test may reach it"
     if not f.lead or not f.lead.worth:
         return (
             f"Review why fixes keep landing in {code(f.path)}: {tested}",

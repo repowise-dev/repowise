@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 import structlog
@@ -79,6 +79,11 @@ from repowise.core.pipeline.incremental.prune import (
     PruneHoldError,
     clear_prune_refusal,
 )
+from repowise.core.pipeline.index_ahead import (
+    clear_index_ahead,
+    read_index_ahead,
+    record_index_ahead,
+)
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.settings.model import flag
 
@@ -135,6 +140,9 @@ from .stale_targets import (
 )
 from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
 from .workspace import _print_member_error, _workspace_update
+
+if TYPE_CHECKING:
+    from .full_persist import IndexSave
 
 log = structlog.get_logger(__name__)
 
@@ -994,6 +1002,7 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
     )
     if not run.index_only and PRUNE_REFUSED_AT in state:
         _defer_docs_while_prune_held(run)
+    run.index_ahead = read_index_ahead(state, docs=not (run.index_only or opts.defer_docs))
     # ``or``, not a ``get`` default: ``last_docs_commit`` can be an explicit null.
     base_ref = opts.since or (
         state.get("last_sync_commit")
@@ -1024,19 +1033,10 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
 
 
 def _defer_docs_while_prune_held(run: UpdateRun) -> None:
-    """Run a held retry index-only, so no model is paid for a write that may roll back.
+    """Run a held retry index-only: its commit is stamped only once all of it is published.
 
-    The prune decides inside the persist transaction, after generation. If it
-    refuses again, the transaction rolls back and every page this run paid
-    for is thrown away, on every commit the hook sees until the hold clears.
-    Index-only, the prune still decides on the index alone. A clean prune
-    advances ``last_sync_commit`` and leaves ``last_docs_commit`` where it is,
+    A clean prune advances ``last_sync_commit`` and leaves ``last_docs_commit`` where it is,
     so the first update after the hold regenerates the pages for the range.
-
-    Deliberately not a dry run of the floor first: a copy of the rule run on
-    the stored rows reads a different set than the prune does mid-transaction,
-    and the case where it says "clear" while the prune refuses is the case
-    that pays for pages again on every run.
     """
     console.print(
         "[yellow]The deleted-file prune is unresolved, so this update re-checks the "
@@ -1140,7 +1140,7 @@ def _check_config_and_renderer(run: UpdateRun) -> None:
     repo_path = run.repo_path
     # The tolerant loader: a malformed file warns and falls back to defaults.
     run.cfg = load_config(repo_path)
-    run.config = classify_config_changes(repo_path, run.state, run.cfg)
+    run.config = classify_config_changes(repo_path, run.state, run.cfg, run.index_ahead)
 
     # A renderer upgrade retires the "up to date" shortcut for one run so stale
     # structural pages re-render.
@@ -1276,8 +1276,11 @@ def _at_sync_base(run: UpdateRun) -> bool:
     """HEAD is the synced commit, or with no commit the files match the baseline.
 
     A commit that appeared since a content-synced index is never current: the
-    run must go on to record it as ``last_sync_commit``.
+    run must go on to record it as ``last_sync_commit``. Nor is an index that a
+    stopped docs run left ahead: the files it holds may have gone back.
     """
+    if run.index_ahead is not None:
+        return False
     if run.content_baseline is not None:
         return run.head is None and not run.content_diffs
     return bool(run.head and run.head == run.base_ref)
@@ -1488,9 +1491,11 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
         except Exception as exc:
             release_update_lock(run.repo_path)
             _raise_git_diff_failed(run, exc)
-    run.file_diffs = run.detector.with_claim_changes(
-        merge_file_diffs(changed, run.working_tree_diffs), run.claim_changes
-    )
+    changed = merge_file_diffs(changed, run.working_tree_diffs)
+    if run.index_ahead is not None:
+        known = {path for diff in changed for path in (diff.path, diff.old_path) if path}
+        changed = changed + run.detector.stale_working_tree_diffs(run.index_ahead.paths, known)
+    run.file_diffs = run.detector.with_claim_changes(changed, run.claim_changes)
     if run.claim_changes:
         console.print(
             "[yellow]Document extractors changed since this index was built; "
@@ -1745,6 +1750,7 @@ def _nothing_to_do(run: UpdateRun) -> bool:
     # that finishes it instead of stamping every bucket as current (#5944).
     return not (
         run.file_diffs
+        or run.index_ahead is not None
         or run.config.changed
         or run.config.generation_changed
         or rework_pending(run)
@@ -1805,6 +1811,7 @@ def _config_change_only(run: UpdateRun) -> bool:
     config = run.config
     return config.changed and not (
         run.file_diffs
+        or run.index_ahead is not None
         or config.git_changed
         or run.full_generation
         or PRUNE_REFUSED_AT in run.state
@@ -1938,6 +1945,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
+        and run.index_ahead is None
         and not (
             run.config.health_changed
             or run.full_generation
@@ -2580,25 +2588,24 @@ def _embed_config_pages(vector_store, pages: list) -> tuple[int, str | None]:
 
 
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
-    """Model-backed update: decisions, page generation, persist, then state."""
+    """Model-backed update: save the index, then decisions, pages, and save those."""
     repo_path = run.repo_path
+    prior = dict(run.state)
+    # Before the provider, so a missing key or a stopped model run costs no index.
+    index = _save_index(run)
     docs = _start_docs_pass(opts, run)
+    docs.index = index
+    docs.failed_steps = index.failed_steps
     run_decision_passes(opts, run, docs)
     generate_pages(opts, run, docs)
     render_stale_structure(opts, run, docs)
 
-    # One transaction, outside the contended generation window.
     from repowise.cli.providers import flush_cost_tracker
 
+    # Cost rows go through their own connection, so before the docs write.
     flush_cost_tracker(docs.cost_tracker)
     _enrich_knowledge_graph(run, docs)
     _persist_docs(run, docs)
-    _rescore_after_persist(run, docs)
-
-    # The persist above only rescanned the changed files.
-    if run.scanner_changed:
-        with timed(run.timings, "security_rescan"):
-            rescan_security_if_changed(repo_path, run.state, run.exclude_patterns)
 
     if run.full_git_summaries:
         _stamp_git_history(run.state, run.full_git_summaries[0], docs.failed_steps)
@@ -2607,7 +2614,7 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
         # With the first save below, whose ``graph_update`` record says the graph was
         # built: what reads the state next must see that it was not all stored.
-        record_repair_marker(run.state, dict(run.state), docs.failed_steps)
+        record_repair_marker(run.state, prior, docs.failed_steps)
     # Saved before the editor files quote it.
     _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
@@ -2622,6 +2629,63 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if not opts.skip_cross_repo_hooks:
         _run_cross_repo_hooks(run)
     return _report_docs_outcome(opts, run, docs)
+
+
+def _covered_paths(run: UpdateRun) -> list[str]:
+    """The files this run writes rows for: a config scope change re-covers every one."""
+    if run.config.traversal_changed:
+        return [parsed.file_info.path for parsed in run.parsed_files]
+    return persisted_paths(run.file_diffs, run.graph_builder)
+
+
+def _save_index(run: UpdateRun) -> IndexSave:
+    """Commit the rebuilt index, its re-scores and its sync pointer.
+
+    One short transaction before the first model call: held open across
+    generation it would block every write a model call makes.
+    """
+    from .full_persist import IndexSave, save_index
+    from .persistence import save_index_state
+
+    write = IndexSave(
+        repo_path=run.repo_path,
+        graph_builder=run.graph_builder,
+        git_meta_map=run.persisted_git_meta,
+        dead_code_report=run.dead_code_report,
+        dead_code_failed=run.dead_code_failed,
+        partial_health_report=run.partial_health_report,
+        doc_drift_report=run.doc_drift_report,
+        file_diffs=run.file_diffs,
+        changed_paths=_covered_paths(run),
+        parsed_files=run.parsed_files,
+        source_map=run.source_map,
+        git_decay_map=run.git_decay_map,
+        full_git_summary=(run.full_git_summaries[0] if run.full_git_summaries else None),
+        history_window_changed=run.config.git_changed,
+        reconcile_full_scope=run.config.traversal_changed,
+        rewritten_paths=run.affected.regenerate,
+        decayed_paths=run.affected.decay_only,
+        require_config_rebuild_success=run.config.rebuild_required,
+        log=console.print,
+        degraded=run.degraded,
+        failed_steps=[],
+        timings=run.timings,
+    )
+    _stage(run, "persist")
+    # On the stored state now, and on the run's for every later save of it.
+    stored = load_state(run.repo_path)
+    for state in (stored, run.state):
+        record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
+    save_state(run.repo_path, stored)
+    with _errors_reported(run):
+        run_async(save_index(write))
+    _rescore_after_persist(run, write.failed_steps)
+    # The write above only rescanned the changed files.
+    if run.scanner_changed:
+        with timed(run.timings, "security_rescan"):
+            rescan_security_if_changed(run.repo_path, run.state, run.exclude_patterns)
+    save_index_state(run, write.failed_steps)
+    return write
 
 
 def _start_docs_pass(opts: UpdateOptions, run: UpdateRun) -> DocsPass:
@@ -2722,43 +2786,48 @@ def _enrich_knowledge_graph(run: UpdateRun, docs: DocsPass) -> None:
 
 def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
     """Persist in one transaction: pages fail loudly, derived layers degrade."""
-    from .persistence import _persist_full_update
+    from .full_persist import DocsSave, save_docs
 
-    config = run.config
+    write = DocsSave(
+        repo_path=run.repo_path,
+        repo_name=run.repo_path.name,
+        generated_pages=docs.generated_pages,
+        pending_page_ids=[
+            page_id
+            for page_id in docs.index.pending_page_ids
+            if page_id not in docs.failed_page_ids
+        ],
+        captured_shas=docs.index.captured_shas,
+        # Again: only this write has the configured store, the index write no
+        # more than the one on disk.
+        vector_cleanup_ids=set(docs.index.vector_cleanup_ids),
+        file_diffs=run.file_diffs,
+        git_meta_map=run.persisted_git_meta,
+        changed_paths=_covered_paths(run),
+        new_decision_markers=[*docs.new_decision_markers, *docs.session_decisions],
+        decision_vector_store=docs.decision_vector_store,
+        provider=docs.provider,
+        graph_builder=run.graph_builder,
+        knowledge_graph_result=run.knowledge_graph_result,
+        decay_paths=run.affected.decay_only,
+        parsed_files=run.parsed_files,
+        source_map=run.source_map,
+        reconcile_full_generation=run.full_generation,
+        full_generation_page_ids=(
+            {page.page_id for page in docs.generated_pages} if run.full_generation else None
+        ),
+        require_config_rebuild_success=run.config.rebuild_required,
+        # Only a full re-mine replaces the mined history records; without
+        # one (update mining off) they are kept as they are.
+        require_decision_persist_success=docs.git_history_remined,
+        log=console.print,
+        degraded=run.degraded,
+        failed_steps=docs.failed_steps,
+        timings=run.timings,
+    )
     _stage(run, "persist")
     with _errors_reported(run), timed(run.timings, "persist"):
-        docs.db_total_pages = _persist_full_update(
-            repo_path=run.repo_path,
-            repo_name=run.repo_path.name,
-            generated_pages=docs.generated_pages,
-            file_diffs=run.file_diffs,
-            git_meta_map=run.persisted_git_meta,
-            new_decision_markers=[*docs.new_decision_markers, *docs.session_decisions],
-            decision_vector_store=docs.decision_vector_store,
-            provider=docs.provider,
-            partial_health_report=run.partial_health_report,
-            dead_code_report=run.dead_code_report,
-            dead_code_failed=run.dead_code_failed,
-            graph_builder=run.graph_builder,
-            knowledge_graph_result=run.knowledge_graph_result,
-            degraded=run.degraded,
-            doc_drift_report=run.doc_drift_report,
-            decay_paths=run.affected.decay_only,
-            parsed_files=run.parsed_files,
-            source_map=run.source_map,
-            git_decay_map=run.git_decay_map,
-            full_git_summary=(run.full_git_summaries[0] if run.full_git_summaries else None),
-            reconcile_full_scope=config.traversal_changed,
-            reconcile_full_generation=run.full_generation,
-            require_config_rebuild_success=config.rebuild_required,
-            # Only a full re-mine replaces the mined history records; without
-            # one (update mining off) they are kept as they are.
-            require_decision_persist_success=docs.git_history_remined,
-            history_window_changed=config.git_changed,
-            failed_steps=docs.failed_steps,
-            retry_prune=PRUNE_REFUSED_AT in run.state,
-            timings=run.timings,
-        )
+        docs.db_total_pages = run_async(save_docs(write))
 
 
 def _full_rescore_this_run(run: UpdateRun) -> bool:
@@ -2772,7 +2841,7 @@ def _full_rescore_this_run(run: UpdateRun) -> bool:
     )
 
 
-def _rescore_after_persist(run: UpdateRun, docs: DocsPass) -> None:
+def _rescore_after_persist(run: UpdateRun, failed_steps: list[str]) -> None:
     """Re-score every file off this run's graph: weekly, or forced by a config or parser change."""
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
@@ -2791,7 +2860,7 @@ def _rescore_after_persist(run: UpdateRun, docs: DocsPass) -> None:
             )
     # Scored over git rows that did not land: not stamped, so the next update
     # re-scores after the repair.
-    if rescored and "Git persist" not in docs.failed_steps:
+    if rescored and "Git persist" not in failed_steps:
         # No timestamp (git unavailable): keep the existing stamp.
         if run.head_ts is not None:
             run.state["last_full_rescore_at"] = run.head_ts
@@ -2827,6 +2896,10 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     if head and not (run.content_snapshot is not None and docs.failed_steps):
         state["last_sync_commit"] = head
         state["last_docs_commit"] = head
+    # After a failed step only a repair range is left, which names neither files that
+    # went back since an earlier stopped run nor files without a commit.
+    if not docs.failed_steps or (run.index_ahead is None and run.content_snapshot is None):
+        clear_index_ahead(state)
     # The DB total; regeneration upserts existing pages.
     state["total_pages"] = docs.db_total_pages
     record_wiki_rebuilt(run, clean=not docs.failed_steps)
@@ -3126,11 +3199,30 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _update_changed_files(opts, run)
 
 
+def _index_moved_ahead(run: UpdateRun) -> bool:
+    """Whether another docs update stopped since this run read the state.
+
+    One that finished is no reason to wait: this run re-reads what it had left.
+    """
+    docs = not (run.index_only or run.defer_docs)
+    ahead = read_index_ahead(load_state(run.repo_path), docs=docs)
+    return ahead is not None and ahead != run.index_ahead
+
+
 def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """Under the update lock: detect the changes, rebuild the index, write the pages."""
     deferred = _acquire_update_lock(run)
     if deferred is not None:
         return deferred
+    if _index_moved_ahead(run):
+        # Saving what this run read earlier would undo that update's record.
+        release_update_lock(run.repo_path)
+        _leave_head_pending(run)
+        console.print(
+            "[yellow]Another update changed this index while this one was starting. "
+            "Nothing was written: run `repowise update` again.[/yellow]"
+        )
+        return _emit_done(run, UpdateOutcome.DEFERRED)
     if not opts.dry_run:
         # Temp files killed cache writes left; the age guard spares one in flight.
         sweep_orphan_temps(get_repowise_dir(run.repo_path))

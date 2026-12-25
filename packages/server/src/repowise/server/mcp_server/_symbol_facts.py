@@ -23,11 +23,13 @@ Which caller counts is ``resolution_basis.link_level``'s answer.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from repowise.core.analysis.execution_graph import is_reliable_execution_edge
 from repowise.core.code_origin import path_origin
@@ -38,15 +40,13 @@ from repowise.core.ingestion.models import (
 from repowise.core.ingestion.resolution_basis import (
     STRONG_CALL_ORIGINS,
     STRONG_CALL_ORIGINS_BY_LANGUAGE,
+    is_guess,
     link_level,
 )
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
 from repowise.core.persistence.models import FunctionFact, GraphEdge, GraphNode, HealthFileMetric
 from repowise.server.mcp_server._helpers import node_is_excluded
 from repowise.server.mcp_server._references import symbol_identity
-
-if TYPE_CHECKING:
-    from repowise.core.analysis.function_test_map import MappedTest
 
 #: Test links the card shows, nearest first.
 MAX_TEST_LINKS = 3
@@ -100,20 +100,28 @@ async def _caller_fact(
     """``"N resolved callers, M in tests"`` over strong-origin ``calls`` edges.
 
     Test callers are judged by the caller file's stored code origin, read in the
-    same query, and by its path where the file has no stored row. A caller in a
+    same query, then the owning file flag and finally the path. A caller in a
     file the repo rules exclude is not counted.
     """
+    owner = aliased(GraphNode)
     rows = await session.execute(
         select(
             GraphEdge.source_node_id,
             GraphEdge.resolution_origin,
             HealthFileMetric.code_origin,
             HealthFileMetric.is_test,
+            owner.is_test,
         )
         .outerjoin(
             GraphNode,
             (GraphNode.repository_id == GraphEdge.repository_id)
             & (GraphNode.node_id == GraphEdge.source_node_id),
+        )
+        .outerjoin(
+            owner,
+            (owner.repository_id == GraphEdge.repository_id)
+            & (owner.node_type == "file")
+            & (owner.node_id == GraphNode.file_path),
         )
         .outerjoin(
             HealthFileMetric,
@@ -132,12 +140,14 @@ async def _caller_fact(
     from repowise.core.analysis.finding_registry import stored_origin
 
     origins: dict[str, str] = {}
-    for source, edge_origin, code_origin, is_test in rows.all():
+    for source, edge_origin, code_origin, is_test, file_test in rows.all():
         if not _counts_as_caller(source, edge_origin, symbol_id, exclude_spec):
             continue
         has_row = code_origin is not None or is_test is not None
         origins[source] = (
-            stored_origin(code_origin, is_test) if has_row else path_origin(file_of_symbol(source))
+            stored_origin(code_origin, is_test)
+            if has_row
+            else path_origin(file_of_symbol(source), is_test=file_test)
         )
     if not origins:
         return None
@@ -152,57 +162,73 @@ def _test_node(selector: str) -> str:
     return selector if "::" in selector else module_symbol_id(selector)
 
 
-async def _via_symbols(
+async def _links_into(
+    session: AsyncSession, repo_id: str, targets: Collection[str], sources: Collection[str] | None
+) -> dict[tuple[str, str], bool]:
+    """``{(source, target): guess}`` over the reliable execution edges the test map walked.
+
+    A pair with one known edge is no guess. *sources* narrows the read when given.
+    """
+    stmt = select(
+        GraphEdge.source_node_id,
+        GraphEdge.target_node_id,
+        GraphEdge.edge_type,
+        GraphEdge.resolution_origin,
+    ).where(
+        GraphEdge.repository_id == repo_id,
+        GraphEdge.target_node_id.in_(sorted(targets)),
+        GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
+    )
+    if sources is not None:
+        stmt = stmt.where(GraphEdge.source_node_id.in_(sorted(sources)))
+    out: dict[tuple[str, str], bool] = {}
+    for source, target, edge_type, origin in (await session.execute(stmt)).all():
+        if is_reliable_execution_edge(edge_type, origin):
+            pair = (source, target)
+            out[pair] = out.get(pair, True) and is_guess(origin, source)
+    return out
+
+
+def _test_link(selector: str, guess: bool, **via: str) -> dict[str, Any]:
+    return {"run": selector, **via, **({"guess": True} if guess else {})}
+
+
+def _guessed_selectors(into: dict[str, bool]) -> set[str]:
+    """The selectors whose every call is a guess: *into* is ``{caller: guess}``.
+
+    Several symbols of a file can share one selector (its test macros). A caller
+    whose name does not say it is a test (Java, C#) is quoted by its own id.
+    """
+    from repowise.core.analysis.function_test_map import runnable_selector
+
+    known = {runnable_selector(s) or s for s, guess in into.items() if not guess}
+    return {runnable_selector(s) or s for s, guess in into.items() if guess} - known
+
+
+async def _two_hop_links(
     session: AsyncSession,
     repo_id: str,
     symbol_id: str,
-    two_hop: list[MappedTest],
-    exclude_spec: Any = None,
-) -> dict[str, str]:
-    """``{selector: X}`` for tests that run *symbol_id* through one function X.
-
-    X is a caller of the symbol the test calls directly, over the same reliable
-    execution edges the test map walked. A test with no such X found is left
-    out rather than shown unlabelled.
-    """
-    if not two_hop:
-        return {}
-    inbound = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.edge_type, GraphEdge.resolution_origin).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.target_node_id == symbol_id,
-            GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
+    selectors: list[str],
+    middles: dict[str, bool],
+) -> list[dict[str, Any]]:
+    """Links of the tests that call the symbol through one of *middles*, ``{caller: guess}``."""
+    if not selectors or not middles:
+        return []
+    chains = await _links_into(session, repo_id, middles, {_test_node(t) for t in selectors})
+    links = []
+    for selector in selectors:
+        # A known chain first; then sorted, so the same index always names the same function.
+        found = sorted(
+            (guess or middles[x], x)
+            for (s, x), guess in chains.items()
+            if s == _test_node(selector)
         )
-    )
-    middles = {
-        source
-        for source, edge_type, origin in inbound.all()
-        if source != symbol_id
-        and is_reliable_execution_edge(edge_type, origin)
-        and not node_is_excluded(source, exclude_spec)
-    }
-    if not middles:
-        return {}
-    starts = {_test_node(t.selector): t.selector for t in two_hop}
-    outbound = await session.execute(
-        select(
-            GraphEdge.source_node_id,
-            GraphEdge.target_node_id,
-            GraphEdge.edge_type,
-            GraphEdge.resolution_origin,
-        ).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.source_node_id.in_(sorted(starts)),
-            GraphEdge.target_node_id.in_(sorted(middles)),
-            GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
-        )
-    )
-    via: dict[str, str] = {}
-    # Sorted, so the same index always names the same X.
-    for source, target, edge_type, origin in sorted(outbound.all()):
-        if is_reliable_execution_edge(edge_type, origin):
-            via.setdefault(starts[source], symbol_identity(target))
-    return via
+        if found:
+            guess, x = found[0]
+            via = _short_via(symbol_identity(x), selector, symbol_id)
+            links.append(_test_link(selector, guess, via=via))
+    return links
 
 
 async def _test_links(
@@ -211,26 +237,33 @@ async def _test_links(
     symbol_id: str,
     fact: FunctionFact | None,
     exclude_spec: Any = None,
-) -> list[dict[str, str]]:
-    """Runnable selectors of the tests that call the symbol, or call it through one function."""
+) -> list[dict[str, Any]]:
+    """Runnable selectors of the tests that call the symbol, or call it through one function.
+
+    A two-hop test names that function, a caller of the symbol the test calls directly. One
+    with no such function found is left out rather than shown unlabelled. ``guess`` marks a
+    link that rests on a guessed call.
+    """
     from repowise.core.analysis.function_test_map import decode_tests
 
     mapped = decode_tests(fact.tests_json if fact is not None else None) or ()
     # A test in a file the repo rules exclude is not one to run.
     mapped = [t for t in mapped if not node_is_excluded(t.selector, exclude_spec)]
-    direct = [t for t in mapped if t.hops == 1]
-    links = [{"run": t.selector} for t in direct[:MAX_TEST_LINKS]]
+    if not mapped:
+        return []
+    into = {s: g for (s, _), g in (await _links_into(session, repo_id, [symbol_id], None)).items()}
+    guessed = _guessed_selectors(into)
+    direct = [t.selector for t in mapped if t.hops == 1][:MAX_TEST_LINKS]
+    links = [_test_link(t, t in guessed) for t in direct]
     if len(links) == MAX_TEST_LINKS:
         return links
     # Every two-hop test is looked up, so one with no chain found never takes
     # the slot of a later one that has it. At most k=5 are stored.
-    two_hop = [t for t in mapped if t.hops == 2]
-    via = await _via_symbols(session, repo_id, symbol_id, two_hop, exclude_spec)
-    links += [
-        {"run": t.selector, "via": _short_via(via[t.selector], t.selector, symbol_id)}
-        for t in two_hop
-        if t.selector in via
-    ]
+    two_hop = [t.selector for t in mapped if t.hops == 2]
+    middles = {
+        s: g for s, g in into.items() if s != symbol_id and not node_is_excluded(s, exclude_spec)
+    }
+    links += await _two_hop_links(session, repo_id, symbol_id, two_hop, middles)
     return links[:MAX_TEST_LINKS]
 
 
