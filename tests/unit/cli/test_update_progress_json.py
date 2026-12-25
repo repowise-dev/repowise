@@ -327,6 +327,7 @@ class TestRunUpdateSequence:
 
         def _slow_contracts(_repo) -> None:
             persisted.update(json.loads(state_file.read_text(encoding="utf-8")))
+            os.utime(state_file, (1_000_000_000, 1_000_000_000))
             persisted["mtime"] = state_file.stat().st_mtime_ns
             time.sleep(0.3)
 
@@ -366,6 +367,21 @@ class TestRunUpdateSequence:
         assert rows["run"] >= persisted["phase_timings"]["run"] + 0.25
         # A file edited during those steps still counts as not indexed.
         assert state_file.stat().st_mtime_ns == persisted["mtime"]
+
+    def test_timings_that_cannot_be_stored_do_not_fail_the_update(self, monkeypatch, tmp_path):
+        from repowise.cli.commands.update_cmd import command
+        from repowise.core.pipeline.phase_timing import PhaseTimings
+
+        repo = _indexed_repo(tmp_path)
+        state_file = repo / ".repowise" / "state.json"
+        before = state_file.read_bytes()
+
+        def _full_disk(*_args, **_kwargs) -> None:
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(command, "save_state", _full_disk)
+        command._record_timings(repo, PhaseTimings())
+        assert state_file.read_bytes() == before
 
     def test_already_up_to_date_early_return(self, monkeypatch, tmp_path):
         repo = _indexed_repo(tmp_path)

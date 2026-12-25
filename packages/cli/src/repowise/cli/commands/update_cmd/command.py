@@ -266,11 +266,15 @@ def _record_timings(repo_path: Any, timings: PhaseTimings) -> None:
 
     ``state.json`` keeps its write time: readers take a working-tree file edited
     after it as one the index has not seen, and the closing steps index nothing.
+    The update is done by now, so a failed write costs only the timings.
     """
     path = get_repowise_dir(repo_path) / STATE_FILENAME
-    written = path.stat()
-    save_state(repo_path, {**load_state(repo_path), "phase_timings": timings.totals})
-    os.utime(path, ns=(written.st_atime_ns, written.st_mtime_ns))
+    try:
+        written = path.stat()
+        save_state(repo_path, {**load_state(repo_path), "phase_timings": timings.totals})
+        os.utime(path, ns=(written.st_atime_ns, written.st_mtime_ns))
+    except OSError as exc:
+        log.debug("update.timings_not_stored", error=str(exc))
 
 
 def _refresh_editor_stamp(
