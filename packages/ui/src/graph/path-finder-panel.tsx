@@ -113,10 +113,18 @@ function NodeAutocomplete({
       setResults(null);
       return;
     }
+    // An answer for older text must not replace a newer one.
+    let stale = false;
+    const show = (found: NodeSearchResult[]) => {
+      if (!stale) setResults(found);
+    };
     search
       .current(debounced, 12)
-      .then(setResults)
-      .catch(() => setResults([]));
+      .then(show)
+      .catch(() => show([]));
+    return () => {
+      stale = true;
+    };
   }, [debounced]);
 
   const displayResults = results ?? topNodes;

@@ -105,4 +105,29 @@ describe("PathFinderPanel", () => {
       vi.useRealTimers();
     }
   });
+
+  it("ignores the answer to an older text that arrives last", async () => {
+    vi.useFakeTimers();
+    try {
+      // The first search answers after the second.
+      const search = (q: string) =>
+        new Promise<{ node_id: string; language: string; symbol_count: number }[]>((done) =>
+          setTimeout(() => done([{ node_id: `src/${q || "top"}.ts`, language: "typescript", symbol_count: 1 }]), q === "old" ? 2000 : 10),
+        );
+      render(
+        <PathFinderPanel searchNodes={search} findPath={vi.fn()} onPathFound={vi.fn()} onClear={vi.fn()} onClose={vi.fn()} />,
+      );
+      const from = screen.getByPlaceholderText("From file...");
+      fireEvent.focus(from);
+      fireEvent.change(from, { target: { value: "old" } });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      fireEvent.change(from, { target: { value: "newer" } });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(screen.getByRole("button", { name: /newer\.ts/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /old\.ts/ })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
