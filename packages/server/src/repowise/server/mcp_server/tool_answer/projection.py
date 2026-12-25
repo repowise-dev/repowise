@@ -1232,7 +1232,8 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         await attach_errors(payload, repo, question, scope)
         await attach_submodules_note(payload, repo, question)
         # After every block that names files, so a file any of them lists is not repeated.
-        await attach_named_lines(payload, repo, scope, names)
+        listed = [*_served_paths(payload), *(payload.get("candidate_files") or [])]
+        await attach_named_lines(payload, repo, scope, names, listed)
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)

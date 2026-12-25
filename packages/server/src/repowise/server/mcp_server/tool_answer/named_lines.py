@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.code_origin import unscored_origin
+from repowise.server.mcp_server._helpers import read_repo_file_text
 from repowise.server.mcp_server._line_hits import (
     _definition_rows,
     _exact_symbols,
@@ -24,6 +25,7 @@ from repowise.server.mcp_server._line_hits import (
     _literal,
     _order_and_filter_files,
     _scan_rank,
+    _word_bounded,
     line_read_memo,
     scan_flags,
     scan_literal,
@@ -43,10 +45,15 @@ _COPIED = frozenset({"generated", "vendored"})
 
 
 async def attach_named_lines(
-    payload: dict[str, Any], repo: str | None, scope: str | None, names: tuple[str, ...]
+    payload: dict[str, Any],
+    repo: str | None,
+    scope: str | None,
+    names: tuple[str, ...],
+    listed: list[str],
 ) -> None:
     """Add ``identifiers_elsewhere`` (a line for a name only unlisted files hold)
-    and ``identifiers_not_found`` (names no file holds) to *payload*.
+    and ``identifiers_not_found`` (names no file holds) to *payload*, whose
+    files are *listed*.
 
     Nothing is added for a name a listed file holds, one written in too many
     files to point at, or one the lookup could not settle. Never raises.
@@ -55,7 +62,7 @@ async def attach_named_lines(
     if not words or repo == "all" or payload.get("error"):
         return
     try:
-        elsewhere, missing = await _look_up(payload, repo, scope, words)
+        elsewhere, missing = await _look_up(payload, repo, scope, words, listed)
     except Exception:
         _log.debug("get_answer: named lines skipped", exc_info=True)
         return
@@ -80,7 +87,11 @@ async def attach_named_lines(
 
 
 async def _look_up(
-    payload: dict[str, Any], repo: str | None, scope: str | None, names: list[str]
+    payload: dict[str, Any],
+    repo: str | None,
+    scope: str | None,
+    names: list[str],
+    listed: list[str],
 ) -> tuple[dict[str, tuple[str, int]], list[str]]:
     """``({name: (path, line)}, names no file holds)``, both in the caller's order."""
     from repowise.core.evidence.ingest import load_origins
@@ -103,6 +114,10 @@ async def _look_up(
         if not served:
             return {}, []
         root = Path(served)
+        # Reading the few listed files settles most names without a grep.
+        names = await asyncio.to_thread(_not_in, root, listed, names)
+        if not names:
+            return {}, []
         held = await _holders(root, names)
         defs = {n: await _exact_symbols(session, repository.id, n, [n]) for n in held}
         for name, nodes in defs.items():
@@ -136,6 +151,13 @@ async def _look_up(
         )
     found = zip(open_names, places, strict=True)
     return {n: at for n, at in found if isinstance(at, tuple)}, missing
+
+
+def _not_in(root: Path, files: list[str], names: list[str]) -> list[str]:
+    """Those of *names* that none of *files* holds as a whole word."""
+    texts = [t for f in files if (t := read_repo_file_text(root, f, allow_extracted=False))]
+    words = {n: re.compile(_word_bounded(n)) for n in names}
+    return [n for n, word in words.items() if not any(word.search(t) for t in texts)]
 
 
 async def _holders(root: Path, names: list[str]) -> dict[str, list[str]]:
