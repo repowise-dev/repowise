@@ -14,6 +14,7 @@ import sys
 
 import pytest
 
+from repowise.core import procutils
 from repowise.core.procutils import (
     ancestor_chain,
     parent_pid,
@@ -126,3 +127,59 @@ def test_ancestor_chain_excludes_self_and_has_no_duplicates() -> None:
     pids = [info.pid for info in chain]
     assert os.getpid() not in pids
     assert len(pids) == len(set(pids))
+
+
+class TestAvailableMemory:
+    """Linux counts what it can free, and a container counts its own limit."""
+
+    def test_page_cache_counts_as_available(self, tmp_path):
+        meminfo = tmp_path / "meminfo"
+        meminfo.write_text("MemTotal: 16000 kB\nMemFree: 100 kB\nMemAvailable: 9000 kB\n")
+        assert procutils._proc_mem_available(meminfo) == 9000 * 1024
+        assert procutils._proc_mem_available(tmp_path / "none") is None
+
+    @pytest.mark.parametrize(
+        ("folder", "names", "cache_key"),
+        [
+            ("", ("memory.max", "memory.current"), "inactive_file"),
+            (
+                "memory",
+                ("memory.limit_in_bytes", "memory.usage_in_bytes"),
+                "total_inactive_file",
+            ),
+        ],
+        ids=["v2", "v1"],
+    )
+    def test_a_container_limit_less_its_use(self, tmp_path, folder, names, cache_key):
+        group = tmp_path / folder
+        group.mkdir(exist_ok=True)
+        (group / names[0]).write_text("1000\n")
+        (group / names[1]).write_text("700\n")
+        assert procutils._container_memory_left(tmp_path) == 300
+        (group / "memory.stat").write_text(f"anon 5\n{cache_key} 200\n")
+        assert procutils._container_memory_left(tmp_path) == 500
+
+    @pytest.mark.parametrize("limit", ["max", str(9223372036854771712)])
+    def test_no_limit_is_unknown(self, tmp_path, limit):
+        (tmp_path / "memory.max").write_text(limit)
+        (tmp_path / "memory.current").write_text("700")
+        assert procutils._container_memory_left(tmp_path) is None
+        assert procutils._container_memory_left(tmp_path / "none") is None
+
+    def test_a_file_that_cannot_be_read_is_unknown(self, tmp_path):
+        (tmp_path / "memory.max").write_text("1000")
+        (tmp_path / "memory.current").mkdir()  # opening it fails for every user, root too
+        assert procutils._container_memory_left(tmp_path) is None
+        assert procutils._proc_mem_available(tmp_path / "memory.current") is None
+
+    def test_unreadable_statistics_leave_the_cache_as_used(self, tmp_path):
+        (tmp_path / "memory.max").write_text("1000")
+        (tmp_path / "memory.current").write_text("700")
+        (tmp_path / "memory.stat").mkdir()
+        assert procutils._container_memory_left(tmp_path) == 300
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows asks the kernel directly")
+    def test_the_smaller_one_counts(self, monkeypatch):
+        monkeypatch.setattr(procutils, "_proc_mem_available", lambda: 900)
+        monkeypatch.setattr(procutils, "_container_memory_left", lambda: 300)
+        assert procutils.available_memory_bytes() == 300

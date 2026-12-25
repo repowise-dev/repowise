@@ -401,12 +401,60 @@ def available_memory_bytes() -> int | None:
                 return int(status.available_physical)
         except (AttributeError, OSError, TypeError, ValueError):
             return None
+    known = [n for n in (_proc_mem_available(), _container_memory_left()) if n is not None]
+    if known:
+        return min(known)
     try:
-        pages = os.sysconf("SC_AVPHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        return int(pages) * int(page_size)
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, OSError, TypeError, ValueError):
         return None
+
+
+def _proc_mem_available(meminfo: Path = Path("/proc/meminfo")) -> int | None:
+    """Linux's own estimate, which counts the page cache it can drop; the free pages do not."""
+    try:
+        for line in meminfo.read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+# Limit, usage and statistics files of a container's own memory group: v2, then v1.
+_MEMORY_GROUPS = (
+    ("memory.max", "memory.current", "memory.stat", "inactive_file"),
+    (
+        "memory/memory.limit_in_bytes",
+        "memory/memory.usage_in_bytes",
+        "memory/memory.stat",
+        "total_inactive_file",
+    ),
+)
+
+
+def _container_memory_left(root: Path = Path("/sys/fs/cgroup")) -> int | None:
+    """What this container may still take; None without a limit.
+
+    Reads the group mounted at *root*, which is the container's own. A limit on
+    a nested group of a plain host (a systemd slice) is not looked for.
+    """
+    for limit, usage, stat, cache_key in _MEMORY_GROUPS:
+        try:
+            allowed = int((root / limit).read_text(encoding="ascii"))  # "max" is no limit
+            used = int((root / usage).read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            continue
+        if allowed >= 1 << 60:  # v1 spells "no limit" as a huge number
+            continue
+        cache = 0
+        with contextlib.suppress(OSError, ValueError):
+            for line in (root / stat).read_text(encoding="ascii").splitlines():
+                key, _, value = line.partition(" ")
+                if key == cache_key:
+                    cache = int(value)
+        return max(0, allowed - used + cache)
+    return None
 
 
 def try_lock_file(fh: Any) -> bool:
