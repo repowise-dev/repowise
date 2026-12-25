@@ -800,7 +800,8 @@ def _without_guessed_counts(text: str, material: str) -> str:
     "fixes" when nothing read says so, and the sentence stays. A count of a kind
     (fixes, features) must be given as one; a count of changes or commits may be
     a limit the product has, so its number anywhere in the material will do.
-    Ceiling: a number in words, or a total of anything but changes, is not read."""
+    Ceiling: a count of one, a number in words, or a total of anything but changes
+    is not read."""
     numbers = {n.replace(",", "") for n in _NUMBER.findall(material)}
     kinds = {
         (m["n"].replace(",", ""), m["kind"].lower()) for m in _COUNT.finditer(material) if m["kind"]
