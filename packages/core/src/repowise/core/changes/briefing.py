@@ -407,6 +407,16 @@ def break_rows(facts: WindowFacts, refs: Mapping[str, Any] = {}) -> list[dict[st
     return sorted(rows, key=lambda r: r["certainty"] != MEASURED)
 
 
+def break_groups(facts: WindowFacts, rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """How many of *rows* each component holds, most first: a total alone reads
+    as one problem when most of it is one package's."""
+    count = Counter(r["component"] for r in rows)
+    return [
+        {"component": c, "title": (facts.components.get(c) or {}).get("title"), "count": n}
+        for c, n in sorted(count.items(), key=lambda x: (-x[1], x[0]))
+    ]
+
+
 def coverage(facts: WindowFacts) -> dict[str, Any]:
     """How much of the window was measured. The interface is compared once for
     the whole window, so ``api_checked`` is every production change or none.
@@ -489,6 +499,7 @@ def build_briefing(
         "themes": [_theme(facts, rc, refs) for rc in themes],
         "might_break": breaking[:FACT_ROWS],
         "might_break_total": len(breaking),
+        "might_break_groups": break_groups(facts, breaking),
         "might_break_measured": sum(r["certainty"] == MEASURED for r in breaking),
         "shape": _shape(facts),
         "other_changes": len(facts.rows) - len(in_themes),

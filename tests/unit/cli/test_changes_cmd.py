@@ -477,6 +477,9 @@ def test_brief_text_links_with_href_and_says_an_uncertain_change_as_possible():
     rebuilt = {**out, "window": {**out["window"], "kind": "since", "history_reset": True, "history_rebuilt": True}}
     assert any(line.startswith("The index was rebuilt") for line in brief_lines(rebuilt))
     assert "     and 4 more" in brief_lines({**out, "might_break_total": 5})
+    groups = [{"component": f"c{i}", "title": None, "count": 9 - i} for i in range(7)]
+    said = brief_lines({**out, "might_break_total": 42, "might_break_groups": groups})
+    assert "     By component: c0 9, c1 8, c2 7, c3 6, c4 5 and 7 in 2 more" in said
     # A removal the comparison could not confirm is possible too, with its reason.
     moved = {**out["might_break"][0], "change": "removed", "reason": "moved to api/v2.py"}
     assert (

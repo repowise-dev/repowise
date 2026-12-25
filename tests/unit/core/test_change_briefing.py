@@ -681,6 +681,41 @@ def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
     assert others.index("[pr-3]") < others.index("[pr-2]")  # largest first, not newest
 
 
+def test_what_might_break_is_counted_by_component_over_every_row():
+    from repowise.core.changes.interface import Interface
+    from repowise.core.changes.ranking import Coverage, WindowFacts
+
+    when = datetime(2026, 3, 1, tzinfo=UTC)
+    rows = [
+        {
+            "change_id": "pr-1",
+            "symbol_id": f"{path}::f{i}",
+            "symbol": f"f{i}",
+            "path": path,
+            "change": "removed",
+            "certainty": "measured",
+        }
+        for path, n in (("web/a.ts", 1), ("ui/a.ts", 30), ("loose.ts", 2))
+        for i in range(n)
+    ]
+    facts = WindowFacts(
+        [SimpleNamespace(change_id="pr-1", forge_ref="#1", merged_at=when, files_json="[]")],
+        [],
+        {"web/a.ts": "web", "ui/a.ts": "ui"},
+        {"ui": {"title": "UI kit", "root": "ui"}},
+        {},
+        Coverage(1, 0, 0),
+        interface=Interface(rows),
+    )
+    built = br.build_briefing(br.Window("7d", when, anchor=when), facts, [], "plain")
+    assert len(built["might_break"]) == br.FACT_ROWS and built["might_break_total"] == 33
+    assert built["might_break_groups"] == [
+        {"component": "ui", "title": "UI kit", "count": 30},
+        {"component": "(outside components)", "title": None, "count": 2},
+        {"component": "web", "title": None, "count": 1},
+    ]
+
+
 def test_the_briefing_carries_its_stories_with_every_change_counted():
     from repowise.core.changes.ranking import ChangeFacts, Coverage, WindowFacts
 
