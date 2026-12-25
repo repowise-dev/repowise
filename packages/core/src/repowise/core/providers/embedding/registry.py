@@ -121,7 +121,7 @@ _MISSING_PACKAGE = {
 
 
 def import_builtin_embedder(name: str) -> Any:
-    """Import built-in embedder *name*'s module, or raise ImportError naming the install.
+    """Import a built-in embedder, suggesting an install only for a missing SDK.
 
     Shared by :func:`get_embedder` and ``repowise doctor``, so both print the
     same install line.
@@ -130,8 +130,11 @@ def import_builtin_embedder(name: str) -> Any:
     apply_offline_env()
     try:
         return importlib.import_module(_BUILTIN_EMBEDDERS[name][0])
-    except ImportError as exc:
-        package = _MISSING_PACKAGE.get(name, name)
+    except ModuleNotFoundError as exc:
+        package = _MISSING_PACKAGE.get(name)
+        # An extra installs the module named by the embedder, not "repowise".
+        if not package or exc.name != (name if package.startswith("repowise[") else package):
+            raise
         raise ImportError(
             f"Embedder {name!r} requires the '{package}' package. "
             f"Install it with: pip install {install_spec(name)}"

@@ -286,8 +286,9 @@ def get_provider(
         require(spec.extra, f"The {name} provider")
     try:
         module = importlib.import_module(spec.module_path)
-    except ImportError as exc:
-        if not spec.package:
+    except ModuleNotFoundError as exc:
+        # A missing dependency inside an installed SDK needs its own diagnostic.
+        if not spec.package or exc.name != spec.package:
             raise
         package = spec.package
         raise ImportError(
