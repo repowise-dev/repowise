@@ -39,6 +39,7 @@ from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._line_hits import _files_holding
 from repowise.server.mcp_server._origin_rank import file_origins
+from repowise.server.mcp_server._query_shape import _unmistakably_code
 from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server._unresolved_calls import unresolved_files, unresolved_sentence
 from repowise.server.mcp_server._wrapper_callers import forwarding_wrapper_callers
@@ -674,12 +675,18 @@ async def _attach_empty_bases(run: _CallGraphRun) -> None:
 async def _attach_unresolved(run: _CallGraphRun) -> None:
     """Say beside listed callers that other production files call the name, unresolved.
 
-    An empty list has its basis (:func:`_attach_empty_bases`).
+    An empty list has its basis (:func:`_attach_empty_bases`). A one-word name
+    (``get``, ``connect``) is skipped: most calls of it are another symbol's.
     """
-    callers = run.result_data.get("callers")
-    if not callers or run.repo_root is None or run.node.kind not in ("function", "method"):
+    callers, name = run.result_data.get("callers"), run.node.name
+    if (
+        not callers
+        or run.repo_root is None
+        or run.node.kind not in ("function", "method")
+        or not _unmistakably_code(name)
+    ):
         return
-    root, name = Path(run.repo_root), run.node.name
+    root = Path(run.repo_root)
     files = await unresolved_files(
         run.session,
         run.repository.id,
@@ -690,7 +697,8 @@ async def _attach_unresolved(run: _CallGraphRun) -> None:
         await graph_file_tests(run.session, run.repository.id),
     )
     if files:
-        origins = await _row_origins(run, callers)
+        # A row through a wrapper need not call the name itself.
+        origins = await _row_origins(run, [r for r in callers if "via_wrapper" not in r])
         run.result_data["callers_unresolved"] = unresolved_sentence(
             name, files, more="production" in origins.values()
         )
