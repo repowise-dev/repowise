@@ -326,8 +326,11 @@ def _rust_writes_link(
     from .resolvers.rust import resolve_rust_import
 
     path = f"{ref.qualifier}::{bare}" if ref.qualifier else bare
-    first = path.split("::", 1)[0]
-    bound = {imp.resolved_file for imp in parsed.imports if first in imp.imported_names}
+    bound = {
+        imp.resolved_file
+        for imp in parsed.imports
+        if any(f"{path}::".startswith(f"{name}::") for name in imp.imported_names)
+    }
     if not bound and ref.qualifier:
         bound = {resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)}
     if target in bound:
