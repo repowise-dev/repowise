@@ -187,9 +187,9 @@ def test_seed_snapshots_live_session_database(
     base_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_writer: bool
 ) -> None:
     """The last session may close between directory enumeration and the copy."""
-    import shutil
+    import os
     import sqlite3
-    from contextlib import closing
+    from contextlib import closing, contextmanager
 
     from repowise.cli.worktree import seed_index_from_base
 
@@ -206,17 +206,25 @@ def test_seed_snapshots_live_session_database(
         writer.commit()
         assert (sessions / "sessions.db-wal").stat().st_size > 0
 
-        copyfile = shutil.copyfile
+        scandir = os.scandir
+        closed = False
 
-        def copy(src, dst, **kwargs):
-            if close_writer and Path(src) == sessions / "sessions.db-wal":
+        @contextmanager
+        def scan(path):
+            nonlocal closed
+            with scandir(path) as entries:
+                yield entries
+            # copytree has listed the session files but has yet to copy them.
+            if close_writer and not isinstance(path, int) and Path(path) == sessions:
                 writer.close()
-            return copyfile(src, dst, **kwargs)
+                assert not (sessions / "sessions.db-wal").exists()
+                closed = True
 
-        monkeypatch.setattr(shutil, "copyfile", copy)
+        monkeypatch.setattr(os, "scandir", scan)
         assert seed_index_from_base(
             root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
         )
+        assert closed == close_writer
         copied = wt / ".repowise" / "sessions"
         assert sorted(p.name for p in copied.iterdir()) == ["keep.db", "sessions.db"]
         with closing(sqlite3.connect(copied / db.name)) as reader:
