@@ -438,7 +438,7 @@ def test_same_document_anchor_does_not_decode_literal_percent_in_document_path()
 
     res = resolve(idx, ref)
 
-    assert anchor_host(ref) == doc
+    assert anchor_host(idx, ref) == doc
     assert res.verdict is DriftVerdict.RESOLVED
 
 
@@ -581,7 +581,7 @@ def test_anchor_host_and_the_link_verdict_read_the_same_file(tree):
     refs = extract("[g](guide.md#h)", "docs/a.md")
     anchor, link = (next(r for r in refs if r.kind is k) for k in (DriftKind.ANCHOR, DriftKind.LINK))
     idx = _index(tree=tree)
-    host = anchor_host(anchor)
+    host = anchor_host(idx, anchor)
     assert host == "docs/guide.md"
     assert (host in idx.files) is (resolve(idx, link).verdict is DriftVerdict.RESOLVED)
 
@@ -781,3 +781,69 @@ def test_probe_is_asked_only_about_would_be_misses():
     resolve(idx, _ref("src/app.py"))
     resolve(idx, _ref("CLAUDE.md"))
     assert asked == []
+
+
+# ---------------------------------------------------------------------------
+# Claims the tree cannot answer
+# ---------------------------------------------------------------------------
+
+
+def _verdicts(text: str, doc: str, tree: set[str], manifests: dict[str, str] | None = None):
+    idx = _index(tree=frozenset(tree | {doc}), manifests=manifests or {})
+    return [resolve(idx, ref).verdict for ref in extract(text, doc)]
+
+
+@pytest.mark.parametrize(
+    ("text", "verdict"),
+    [
+        ("Create `src/mine.py`:", DriftVerdict.UNCHECKABLE),
+        ("- Create a new `src/mine.py`", DriftVerdict.UNCHECKABLE),
+        ("Create a workflow file at `src/mine.py` with this.", DriftVerdict.UNCHECKABLE),
+        ("Create a story following `src/mine.py`.", DriftVerdict.MISSING),
+        ("Create one. See `src/mine.py`.", DriftVerdict.MISSING),
+        ("This creates `src/mine.py`.", DriftVerdict.MISSING),
+        ("Private rules go in `src/config.local.json`.", DriftVerdict.UNCHECKABLE),
+        ("Read `src/local.json`.", DriftVerdict.MISSING),
+    ],
+)
+def test_a_file_nobody_commits_is_uncheckable(text, verdict):
+    assert _verdicts(text, "docs/a.md", {"src/app.py", "src/x.json"}) == [verdict]
+
+
+@pytest.mark.parametrize(
+    ("link", "verdict"),
+    [
+        ("images/a.png", DriftVerdict.AMBIGUOUS),
+        ("images/gone.png", DriftVerdict.MISSING),
+        # Half the path is not the whole path, and `../` says exactly where to look.
+        ("shots/a.png", DriftVerdict.MISSING),
+        ("../images/a.png", DriftVerdict.MISSING),
+        # A page is followed from the document: only images are placed by the app.
+        ("pages/b.md", DriftVerdict.MISSING),
+    ],
+)
+def test_an_image_kept_under_another_folder_is_ambiguous(link, verdict):
+    tree = {"app/webapp/images/a.png", "app/webapp/pages/b.md"}
+    assert _verdicts(f"![x]({link})", "app/content/a.md", tree) == [verdict]
+
+
+@pytest.mark.parametrize(
+    ("makefile", "extra", "verdict"),
+    [
+        ("build:\n\techo\n", None, DriftVerdict.MISSING),
+        ("include mk/common.mk\nbuild:\n\techo\n", None, DriftVerdict.UNCHECKABLE),
+        ("-include local.mk\nbuild:\n\techo\n", None, DriftVerdict.UNCHECKABLE),
+        ("build:\n\techo\n%: Makefile\n\tsphinx-build $@\n", None, DriftVerdict.UNCHECKABLE),
+        ("build:\n\techo\n%.o: %.c\n\tcc $<\n", None, DriftVerdict.MISSING),
+        ("build:\n\techo\n", "CMakeLists.txt", DriftVerdict.UNCHECKABLE),
+    ],
+)
+def test_a_make_target_declared_elsewhere_is_uncheckable(makefile, extra, verdict):
+    tree = {"Makefile"} | ({extra} if extra else set())
+    found = _verdicts("Run `make build`, then `make html`.", "docs/a.md", tree, {"Makefile": makefile})
+    assert found == [DriftVerdict.RESOLVED, verdict]
+
+
+def test_a_command_pattern_is_not_one_target():
+    refs = extract("`make image-*`, `npm run serve:[app]`, `make image`", "docs/a.md")
+    assert [ref.target for ref in refs] == ["make:image"]
