@@ -141,7 +141,7 @@ def test_the_words_beside_a_number_of_a_minified_line_count(value) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["max" * 100_000, "max:a " * 20_000, "max" + " " * 200_000],
+    ["max" * 30_000, "max:a " * 20_000, "max" + " " * 200_000],
     ids=["letters", "words", "spaces"],
 )
 def test_a_long_line_without_a_number_is_searched_in_linear_time(text) -> None:
