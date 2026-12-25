@@ -97,6 +97,8 @@ _IMPORT_SCOPED_LANGUAGES = frozenset({"python", "typescript", "javascript"})
 # declaring it (any of these languages can share it).
 _DIRECTORY_PACKAGE_LANGUAGES = frozenset({"go", "java", "kotlin"})
 _JVM = ("java", "kotlin", "scala", "groovy")
+_JVM_EXTENSIONS = REGISTRY.extensions_for(_JVM)
+_JVM_TYPE_KINDS = frozenset({"class", "interface", "enum", "record", "object", "trait"})
 _PACKAGE_LINE = re.compile(r"^\s*package\s+([\w.]+)")
 _JVM_NAME = re.compile(r'^\s*@file\s*:\s*JvmName\s*\(\s*"(\w+)"')
 _PYTHON_EXTENSIONS = REGISTRY.extensions_for(("python",))
@@ -234,6 +236,27 @@ def first_call_line(lines_json: str | None) -> int | None:
 def _word(name: str) -> re.Pattern[str]:
     """*name* as a whole identifier."""
     return re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
+
+
+def _spelling(node: GraphNode) -> re.Pattern[str]:
+    """*node*'s name as the live files spell it: a whole identifier and, for a
+    JVM type, its part of a binary name (``pkg.Outer$Inner``), as reflection
+    configs, shrinker rules and ``Class.forName`` write it.
+
+    A nested type is read only behind its own outer type, and an outer one only
+    before a name shaped like a type, so a ``$variable`` of another language is
+    neither. Ceiling: an outer type before an all-capitals one (``Outer$URI``).
+    """
+    name = _bare_name(node)
+    word = _word(name)
+    if node.kind not in _JVM_TYPE_KINDS or PurePosixPath(node.file_path).suffix not in _JVM_EXTENSIONS:
+        return word
+    n = re.escape(name)
+    forms = [word.pattern, rf"(?<![\w$]){n}(?=\$[A-Z]\w*[a-z])"]
+    owners = node.node_id.split("::")[1:-1]
+    if owners:
+        forms.append(rf"(?<=\b{re.escape(id_segment_name(owners[-1]))}\$){n}(?!\w)")
+    return re.compile("|".join(forms))
 
 
 def _renames(
@@ -857,6 +880,8 @@ class _Judge(NamedTuple):
 
     member: bool
     own: set[int]
+    # The symbol's own spellings (:func:`_spelling`).
+    word: re.Pattern[str]
     # A Go target's package (:class:`GoTarget`): import-qualified uses are judged.
     go: Any = None
     # The definition file's unrelated same-named members, for a member.
@@ -889,6 +914,8 @@ class _Scope(NamedTuple):
     """What decides which uses in a file are the symbol's."""
 
     member: bool
+    # The symbol's own spellings (:func:`_spelling`).
+    word: re.Pattern[str]
     # Files holding a base method the symbol answers for, or an override of it.
     kin: frozenset[str]
     go: Any = None
@@ -961,7 +988,7 @@ def _scan(
             own.append(rel)
         found, missed, through_object = _file_sites(
             rel, lines, imports, name, local, definition, graph_calls, live,
-            _Judge(scope.member, own_lines, scope.go, scope.twins),
+            _Judge(scope.member, own_lines, scope.word, scope.go, scope.twins),
         )
         sites += found
         stale += missed
@@ -1000,7 +1027,7 @@ def _file_sites(
     itself (:class:`_Foreign`); for a member, another class's own member of
     that name (:class:`_OwnMember`).
     """
-    word = _word(name)
+    word = judge.word
     # A rename outside an import already marks the file; its spelling is
     # not listed, since an object key (``{ name: vi.fn() }``) reads the same.
     spellings = [word] + [_word(a) for a in local]
@@ -1289,7 +1316,7 @@ def _jvm_package_files(
     from repowise.server.mcp_server._line_hits import _files_holding
 
     def_file = node.file_path
-    exts = REGISTRY.extensions_for(_JVM)
+    exts = _JVM_EXTENSIONS
     top = id_segment_name(node.node_id.split("::")[1]) if "::" in node.node_id else _bare_name(node)
     needles = [f"package {package}", f"{package}.{top}"]
     if PurePosixPath(def_file).suffix == ".kt":
@@ -1829,10 +1856,10 @@ def _defines_own(lines: list[str], name: str) -> bool:
 
 
 def _unscanned_hits(
-    root: Path, name: str, candidates: list[str], member_exts: frozenset[str] | None
+    root: Path, node: GraphNode, candidates: list[str], member_exts: frozenset[str] | None
 ) -> tuple[str | None, list[str], int]:
     """``(first same-family file, other files, unverified rest)`` among
-    *candidates* that name *name* as a word.
+    *candidates* that name *node*.
 
     *member_exts* is the member's language-family extensions, or ``None``
     for a symbol that is not a member. A same-family file naming a member
@@ -1845,7 +1872,7 @@ def _unscanned_hits(
     been read. The rest are only known to hold the name as text, and are
     counted, not read.
     """
-    word = _word(name)
+    name, word = _bare_name(node), _spelling(node)
     if member_exts is not None:
         candidates = sorted(
             candidates, key=lambda rel: PurePosixPath(rel).suffix not in member_exts
@@ -1875,7 +1902,6 @@ def _unscanned_hits(
 def _unscanned_reasons(
     root: Path,
     node: GraphNode,
-    name: str,
     language: str,
     scanned: set[str],
     held: set[str] | None,
@@ -1901,7 +1927,7 @@ def _unscanned_reasons(
     if held is None:
         return []
     candidates = [rel for rel in sorted(held - scanned) if _may_hold_a_site(rel)]
-    member_hit, others, more = _unscanned_hits(root, name, candidates, exts if member else None)
+    member_hit, others, more = _unscanned_hits(root, node, candidates, exts if member else None)
     return _unscanned_phrases(member_hit, others, more)
 
 
@@ -2068,6 +2094,7 @@ async def _edit_set(
     bases, overrides = await _dispatch_kin(session, repo_id, node, spec)
     scope = _Scope(
         node.kind in _MEMBER_KINDS or node.node_id.count("::") > 1,
+        _spelling(node),
         frozenset(file_of_symbol(i) for i in bases + overrides),
         await asyncio.to_thread(_go_scope, root, node, language),
         await sibling_twins(
@@ -2095,7 +2122,6 @@ async def _edit_set(
         _unscanned_reasons,
         root,
         node,
-        name,
         language,
         scanned | set(unindexed) | set(scan.unreadable),
         held,

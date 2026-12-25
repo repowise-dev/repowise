@@ -1211,6 +1211,74 @@ async def test_java_same_package_subclasses_are_listed_and_complete(session, rep
     assert out["complete"] is True, out.get("reasons")
 
 
+_CLI = "src/main/java/org/sp/cli"
+_TEMPLATE = (
+    "package org.sp.cli;\n\npublic class Template {\n    static class TemplateList {\n    }\n}\n"
+)
+
+
+async def _nested_type_with(session, repo_id, tmp_path, files, name="Template::TemplateList"):
+    lines = (3, 6) if name == "Template" else (4, 5)
+    node = await _seed_package(
+        session,
+        repo_id,
+        tmp_path,
+        {f"{_CLI}/Template.java": _TEMPLATE, **files},
+        "java",
+        (f"{_CLI}/Template.java", name, *lines),
+    )
+    node.name = name.split("::")[-1]
+    return await reference_edit_set(session, repo_id, tmp_path, node)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Template", "Template::TemplateList"])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("src/native-image/reflect.json", '[{"name": "org.sp.cli.Template$TemplateList"}]\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Template$TemplateList$Row"]\n'),
+        ("app/proguard-rules.pro", "-keep class org.sp.cli.Template$TemplateList { *; }\n"),
+    ],
+)
+async def test_a_jvm_type_a_config_names_by_its_binary_name_is_incomplete(
+    session, repo_id, tmp_path, name, path, text
+):
+    out = await _nested_type_with(session, repo_id, tmp_path, {path: text}, name)
+
+    assert out["complete"] is False
+    assert out["reasons"] == [f"an unscanned file names it: {path}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Template", "Template::TemplateList"])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("bin/run.sh", 'echo "$TemplateList Template$suffix Template$HOME other$TemplateList"\n'),
+        ("web/page.php", '<?php echo "$Template Template$name", $TemplateList;\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateListing"]\n'),
+        ("src/native-image/reflect.json", '["org.sp.cli.Other$TemplateList"]\n'),
+    ],
+)
+async def test_a_dollar_that_is_no_binary_name_leaves_a_jvm_type_complete(
+    session, repo_id, tmp_path, name, path, text
+):
+    out = await _nested_type_with(session, repo_id, tmp_path, {path: text}, name)
+
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+async def test_a_binary_name_in_a_java_string_is_a_site(session, repo_id, tmp_path):
+    user = f"{_CLI}/Loader.java"
+    text = 'package org.sp.cli;\nclass Loader {\n  String n = "org.sp.cli.Template$TemplateList";\n}\n'
+
+    out = await _nested_type_with(session, repo_id, tmp_path, {user: text})
+
+    assert (user, 3, "string") in _sites(out)
+
+
 @pytest.mark.asyncio
 async def test_java_package_without_git_to_search_is_incomplete(session, repo_id, tmp_path):
     node = await _seed_package(
