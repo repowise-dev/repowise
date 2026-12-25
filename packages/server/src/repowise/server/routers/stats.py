@@ -37,10 +37,6 @@ router = APIRouter(
     dependencies=[Depends(verify_api_key)],
 )
 
-# Blame rows read for the most-rewritten award. Ordered by the indexed
-# mod_count, so this only needs headroom for non-production functions to be skipped.
-_BLAME_CANDIDATES = 50
-
 
 async def _rows(session: AsyncSession, stmt: Any) -> list[Any]:
     return list((await session.execute(stmt)).mappings().all())
@@ -115,7 +111,10 @@ async def _most_central(
 async def _symbol_records(
     session: AsyncSession, repo_id: str, production: Callable[[str], bool]
 ) -> dict[str, Any]:
-    """Function, symbol-shape and function-blame records."""
+    """Function, symbol-shape and function-blame records.
+
+    The blame query has no limit, for the same reason as in ``_most_central``.
+    """
     functions = await _rows(
         session,
         select(
@@ -151,8 +150,7 @@ async def _symbol_records(
             # The churn the biomarkers scored, as before rows kept for owners only.
             GitFunctionBlame.history_only.is_(False),
         )
-        .order_by(GitFunctionBlame.mod_count.desc())
-        .limit(_BLAME_CANDIDATES),
+        .order_by(GitFunctionBlame.mod_count.desc()),
     )
     out = sh.build_function_records(functions, production)
     optional = {

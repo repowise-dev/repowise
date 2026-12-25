@@ -15,6 +15,7 @@ from httpx import AsyncClient
 from repowise.core.persistence.crud import upsert_git_commits_bulk
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import (
+    GitFunctionBlame,
     GraphMetric,
     GraphNode,
     HealthFileMetric,
@@ -310,3 +311,34 @@ async def test_route_ranks_production_code_past_the_first_ten(
         records = (await stats_highlights(repo["id"], session))["records"]
     assert records["most_central_file"]["path"] == "app/db.py"
     assert records["longest_function"]["file_path"] == "app/db.py"
+
+
+@pytest.mark.asyncio
+async def test_route_finds_the_most_patched_function_below_many_others(
+    client: AsyncClient, app
+) -> None:
+    """Sixty test and generated functions with more commits do not hide the
+    production function (#8098)."""
+    others = [(f"tests/test_m{i}.py", f"test_{i}") for i in range(30)]
+    others += [(f"app/proto/m{i}_pb2.py", f"parse_{i}") for i in range(30)]
+    repo = await create_test_repo(client)
+    async with get_session(app.state.session_factory) as session:
+        for rank, (path, name) in enumerate([*others, ("app/db.py", "run")]):
+            session.add(
+                GitFunctionBlame(
+                    repository_id=repo["id"],
+                    symbol_id=f"{path}::{name}",
+                    file_path=path,
+                    function_name=name,
+                    mod_count=100 - rank,
+                )
+            )
+        await session.commit()
+
+    async with get_session(app.state.session_factory) as session:
+        records = (await stats_highlights(repo["id"], session))["records"]
+    assert records["most_patched_function"] == {
+        "name": "run",
+        "file_path": "app/db.py",
+        "mod_count": 40,
+    }
