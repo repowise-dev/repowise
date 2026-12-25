@@ -1132,7 +1132,85 @@
     },
     "docDrift": {
       "cleanTitle": "未发现文档漂移",
-      "cleanBody": "文档中提到的每个文件路径仍然有效。每次更新都会重新检查，重命名或移动文件后值得再看一次。"
+      "cleanBody": "文档中能够检查的引用全部仍然有效。每次更新都会重新检查。",
+      "summary": "{documents, number} 个文档中有 {findings, number} 处引用与仓库不符",
+      "coverage": "只统计能够检查的引用，因此可能还有遗漏。",
+      "caution": "每一处都值得看一看，但不一定是错误。",
+      "newSinceUpdate": "上次更新后新增 {count, number} 处。",
+      "showing": "仅显示前 {shown, number} 处，共 {total, number} 处。",
+      "kindFilter": "引用类型",
+      "allKinds": "全部类型",
+      "kinds": {
+        "path": "文件",
+        "link": "链接",
+        "anchor": "标题",
+        "command": "命令",
+        "symbol": "代码中的名称"
+      },
+      "sentence": {
+        "path": "提到 <name></name>，但这个文件不存在",
+        "link": "链接到 <name></name>，但这个文件不存在",
+        "heading": "链接到标题 <name></name>，但本文档中没有这个标题",
+        "headingElsewhere": "链接到标题 <name></name>，但 <document></document> 中没有这个标题",
+        "command": "提到命令 <name></name>，但这个命令不存在",
+        "symbol": "提到 <name></name>，但代码中已没有这个名称",
+        "other": "提到 <name></name>，但找不到它"
+      },
+      "line": "第 {line} 行",
+      "isNew": "新增",
+      "mayBeExample": "可能只是示例",
+      "lessCertain": "把握较低",
+      "likelyNow": "现在可能是",
+      "fixAll": "用 AI 修复这些",
+      "fixOne": "用 AI 修复",
+      "fixOneNamed": "用 AI 修复 {document}:{line}",
+      "onlyDocument": "仅显示 <document></document>。",
+      "showAll": "显示全部文档",
+      "nothingHere": "这里没有需要修复的内容",
+      "loadError": "无法加载文档漂移",
+      "refreshError": "无法刷新列表",
+      "staleRows": "下面的列表是之前的结果。",
+      "retry": "重试",
+      "asWritten": "原文",
+      "where": "在文档中的位置",
+      "checked": "检查内容",
+      "looked": {
+        "path": "仓库中没有同名文件。",
+        "link": "链接指向的路径上没有文件。",
+        "heading": "本文档中没有标题对应这个锚点。",
+        "headingElsewhere": "链接的文档存在，但其中没有标题对应这个锚点。",
+        "command": "Makefile 目标和 package.json 脚本中都没有这个名称。",
+        "symbol": "代码中现在没有这个名称。"
+      },
+      "definedIn": "写下这一行时，它定义在 <place></place>（提交 <commit></commit>）。",
+      "suggestionBasis": {
+        "package_split": "已变成一个包",
+        "git_rename": "在 git 中重命名",
+        "similar_heading": "相似的标题",
+        "similar_target": "相似的目标",
+        "symbol_rename": "符号已重命名"
+      },
+      "openDocument": "打开文档",
+      "promptTitle": "文档修复提示词",
+      "promptDescription": "把这一行、检查内容和修复规则交给智能体。",
+      "unavailable": {
+        "not_computed": {
+          "title": "尚未检查文档",
+          "description": "此索引中没有这项检查的结果，因此无法判断文档是否正确。检查会在更新时运行。"
+        },
+        "index_predates_doc_drift": {
+          "title": "此索引早于文档检查功能",
+          "description": "目前没有可读取的结果。请重新索引仓库以运行检查。"
+        },
+        "drift_read_failed": {
+          "title": "无法读取结果",
+          "description": "索引存在但读取失败，通常是因为数据库被其他进程锁定。重新索引没有帮助，请稍后再试。"
+        },
+        "unknown": {
+          "title": "文档漂移不可用",
+          "description": "索引给出了此版本无法识别的原因。更新 Repowise 后可能会有说明。"
+        }
+      }
     },
     "docsTabs": {
       "explorer": "浏览",
