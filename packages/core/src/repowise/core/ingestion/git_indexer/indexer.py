@@ -1196,7 +1196,7 @@ class GitIndexer:
                 )
             except Exception as exc:
                 # This file keeps its stored row; the others still age.
-                logger.debug("idle_refresh_failed", path=fp, error=str(exc))
+                logger.warning("idle_refresh_failed", path=fp, error=repr(exc))
                 continue
             meta["change_entropy"] = walk.entropy.get(fp, 0.0)
             meta["co_change_partners_json"] = json.dumps(walk.partners.get(fp, []))
