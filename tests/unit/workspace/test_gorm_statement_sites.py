@@ -55,7 +55,10 @@ func Log(db *gorm.DB) error {
 
 
 def _sites(files: dict[str, str]) -> list[tuple[str, str | None, int]]:
-    return [(s.verb or "", s.name, s.line) for s in read_gorm_sites({"go.mod": GO_MOD, **files}, None, UnreadFiles())]
+    return [
+        (s.verb or "", s.name, s.line)
+        for s in read_gorm_sites({"go.mod": GO_MOD, **files}, None, UnreadFiles())
+    ]
 
 
 def test_the_repro_names_each_table_and_verb() -> None:
@@ -64,7 +67,9 @@ def test_the_repro_names_each_table_and_verb() -> None:
         ("select", "users", 15),
         ("update", "users", 10),
     ]
-    sites = read_gorm_sites({"go.mod": GO_MOD, "models/user.go": MODELS, "store/users.go": STORE}, None, UnreadFiles())
+    sites = read_gorm_sites(
+        {"go.mod": GO_MOD, "models/user.go": MODELS, "store/users.go": STORE}, None, UnreadFiles()
+    )
     assert all(s.via == "open" for s in sites)
 
 
@@ -72,10 +77,10 @@ def test_model_wins_over_the_variable_type_and_bindings_are_followed() -> None:
     files = {
         "models/user.go": "package models\n\ntype User struct{ ID uint }\n",
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) {\n"
             "\tq := db.Model(&models.User{})\n"
-            "\tq.Update(\"name\", 1)\n"
+            '\tq.Update("name", 1)\n'
             "\tvar u []models.User\n"
             "\tdb.Find(&u)\n"
             "}\n"
@@ -88,7 +93,7 @@ def test_each_finisher_verb() -> None:
     files = {
         "models/order.go": "package models\n\ntype Order struct{ ID uint }\n",
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) {\n"
             "\tvar o []models.Order\n"
             "\tdb.Find(&o)\n"
@@ -106,7 +111,7 @@ def test_a_default_table_is_snake_case_plural() -> None:
     files = {
         "models/user.go": "package models\n\ntype AuditLog struct{ ID uint }\n",
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) { db.Find(&[]models.AuditLog{}) }\n"
         ),
     }
@@ -120,7 +125,7 @@ def test_a_literal_table_name_wins() -> None:
             'func (AuditLog) TableName() string { return "audit_trail" }\n'
         ),
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) { e := models.AuditLog{}; db.Create(&e) }\n"
         ),
     }
@@ -130,12 +135,12 @@ def test_a_literal_table_name_wins() -> None:
 def test_custom_naming_strategy_gives_nothing() -> None:
     files = {
         "db/db.go": (
-            "package db\n\nimport \"gorm.io/gorm\"\n\n"
+            'package db\n\nimport "gorm.io/gorm"\n\n'
             "func Open() *gorm.DB { return gorm.Open(nil, &gorm.Config{NamingStrategy: ns}) }\n"
         ),
         "models/user.go": "package models\n\ntype User struct{ ID uint }\n",
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) { db.Find(&[]models.User{}) }\n"
         ),
     }
@@ -149,14 +154,14 @@ def test_computed_table_name_and_uncertain_default_give_nothing() -> None:
             "func (User) TableName() string { return prefix() }\n"
         ),
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) { db.Find(&[]models.User{}) }\n"
         ),
     }
     person = {
         "models/p.go": "package models\n\ntype Person struct{ ID uint }\n",
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) { db.Find(&[]models.Person{}) }\n"
         ),
     }
@@ -168,7 +173,7 @@ def test_a_module_without_gorm_gives_nothing() -> None:
     files = {
         "go.mod": "module example.com/shop\n",
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) { db.Find(&[]models.User{}) }\n"
         ),
     }
@@ -195,7 +200,7 @@ def test_touches_follows_a_changed_model_and_a_new_file(tmp_path: Path) -> None:
     (tmp_path / "models/user.go").write_text("package models\n\ntype User struct{ ID uint }\n")
     (tmp_path / "store").mkdir()
     (tmp_path / "store/q.go").write_text(
-        "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+        'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
         "func L(db *gorm.DB) { db.Find(&[]models.User{}) }\n"
     )
     inputs: dict[str, list[str]] = {}
@@ -205,7 +210,7 @@ def test_touches_follows_a_changed_model_and_a_new_file(tmp_path: Path) -> None:
     (tmp_path / "store/new.go").write_text("package store\n\nfunc X() {}\n")
     assert _touches(tmp_path, ["store/new.go"], inputs) is False
     (tmp_path / "store/new.go").write_text(
-        "package store\n\nimport \"gorm.io/gorm\"\n\nfunc Y(db *gorm.DB) { db.Find(nil) }\n"
+        'package store\n\nimport "gorm.io/gorm"\n\nfunc Y(db *gorm.DB) { db.Find(nil) }\n'
     )
     assert _touches(tmp_path, ["store/new.go"], inputs)
 
@@ -215,7 +220,7 @@ def test_a_call_in_a_closure_is_read_once() -> None:
         "go.mod": GO_MOD,
         "models/user.go": "package models\n\ntype User struct{ ID uint }\n",
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) {\n"
             "\treturn db.Transaction(func(tx *gorm.DB) error {\n"
             "\t\ttx.Create(&models.User{})\n"
@@ -241,11 +246,10 @@ def test_model_with_a_variable_does_not_fall_back_to_the_finisher_type() -> None
     # `stats` (a different struct) must not be used instead.
     files = {
         "models/m.go": (
-            "package models\n\ntype User struct{ ID uint }\n\n"
-            "type UserStats struct{ Total int }\n"
+            "package models\n\ntype User struct{ ID uint }\n\ntype UserStats struct{ Total int }\n"
         ),
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB) {\n"
             "\tvar u models.User\n"
             "\tvar stats models.UserStats\n"
@@ -259,11 +263,10 @@ def test_model_with_a_variable_does_not_fall_back_to_the_finisher_type() -> None
 def test_a_range_variable_drops_an_earlier_type_of_the_same_name() -> None:
     files = {
         "models/m.go": (
-            "package models\n\ntype User struct{ ID uint }\n\n"
-            "type Order struct{ ID uint }\n"
+            "package models\n\ntype User struct{ ID uint }\n\ntype Order struct{ ID uint }\n"
         ),
         "store/q.go": (
-            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            'package store\n\nimport (\n\t"example.com/shop/models"\n\t"gorm.io/gorm"\n)\n\n'
             "func L(db *gorm.DB, orders []models.Order) {\n"
             "\tu := models.User{}\n"
             "\tfor _, u := range orders {\n"

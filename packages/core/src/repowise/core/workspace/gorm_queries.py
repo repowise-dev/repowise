@@ -66,12 +66,48 @@ _UNCERTAIN = "\0"
 #: default name is not certain.
 _IRREGULAR = frozenset(
     {
-        "person", "child", "man", "woman", "mouse", "goose", "foot", "tooth",
-        "ox", "datum", "criterion", "phenomenon", "analysis", "basis", "crisis",
-        "thesis", "axis", "index", "matrix", "vertex", "leaf", "life", "knife",
-        "wife", "half", "shelf", "wolf", "self", "calf", "loaf", "thief",
-        "species", "series", "fish", "sheep", "deer", "news", "police",
-        "equipment", "information", "money", "rice",
+        "person",
+        "child",
+        "man",
+        "woman",
+        "mouse",
+        "goose",
+        "foot",
+        "tooth",
+        "ox",
+        "datum",
+        "criterion",
+        "phenomenon",
+        "analysis",
+        "basis",
+        "crisis",
+        "thesis",
+        "axis",
+        "index",
+        "matrix",
+        "vertex",
+        "leaf",
+        "life",
+        "knife",
+        "wife",
+        "half",
+        "shelf",
+        "wolf",
+        "self",
+        "calf",
+        "loaf",
+        "thief",
+        "species",
+        "series",
+        "fish",
+        "sheep",
+        "deer",
+        "news",
+        "police",
+        "equipment",
+        "information",
+        "money",
+        "rice",
     }
 )
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -122,7 +158,9 @@ def _first_arg(arguments: Any) -> Any:
     return next((c for c in arguments.named_children if c.type != "comment"), None)
 
 
-def _expr_model(file: _File, node: Any, env: Mapping[str, tuple[str, str] | None]) -> tuple[str, str] | None:
+def _expr_model(
+    file: _File, node: Any, env: Mapping[str, tuple[str, str] | None]
+) -> tuple[str, str] | None:
     """The model a ``&T{}`` / ``T{}`` / typed-name expression names."""
     if node is None:
         return None
@@ -199,9 +237,7 @@ def _table_literal(file: _File, method: Any) -> str | None:
     return text[1:-1] if len(text) >= 2 else _UNCERTAIN
 
 
-def _collect_models(
-    files: list[_File], custom_naming: bool
-) -> dict[tuple[str, str], str | None]:
+def _collect_models(files: list[_File], custom_naming: bool) -> dict[tuple[str, str], str | None]:
     """``(package, type) -> table`` for every struct, None where the table is not certain."""
     structs: set[tuple[str, str]] = set()
     named: dict[tuple[str, str], str] = {}
@@ -246,7 +282,10 @@ def _scope(
 ) -> tuple[dict[str, tuple[str, str] | None], dict[str, tuple[str, str] | None]]:
     """``(type env, model bindings)`` of one function's locals and parameters."""
     scope = _Scope()
-    for holder in (function.child_by_field_name("receiver"), function.child_by_field_name("parameters")):
+    for holder in (
+        function.child_by_field_name("receiver"),
+        function.child_by_field_name("parameters"),
+    ):
         _scan_params(file, holder, scope)
     body = function.child_by_field_name("body")
     for node in file.walk(body) if body is not None else ():
