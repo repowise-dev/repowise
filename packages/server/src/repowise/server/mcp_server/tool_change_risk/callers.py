@@ -163,14 +163,15 @@ def _row(
 ) -> dict[str, Any]:
     """The fields of one symbol with *count* undecided calls; a zero only where it is known."""
     row: dict[str, Any] = {}
-    if callers or (not unseen and (count or resolved)):
+    # A file whose calls went unread may hold one, so there is no zero to state.
+    known = all_read and not unseen
+    if callers or (known and (count or resolved)):
         surest = sorted(callers, key=lambda c: (callers[c][0], c))[:CALLERS_LIMIT]
         row["callers"] = [_caller(c, callers[c]) for c in surest]
         row["callers_total"] = len(callers)
     if guesses := sum(sure == _GUESS for sure, _ in callers.values()):
         row["guessed_callers"] = guesses
-    # A file whose calls went unread may hold one, so there is no zero to state.
-    if count or (not unseen and resolved and all_read):
+    if count or (known and resolved):
         row["unresolved_call_sites"] = count
     return row
 

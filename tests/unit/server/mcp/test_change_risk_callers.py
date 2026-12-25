@@ -147,8 +147,8 @@ async def test_callers_outside_the_change_are_named_the_surest_first(
     assert rows["serve"]["callers_total"] == 4 and rows["serve"]["guessed_callers"] == 1
     # This index recorded no undecided calls, so it does not claim there are none.
     assert "unresolved_call_sites" not in rows["serve"]
-    assert rows["near"]["callers"] == [] and rows["near"]["callers_total"] == 0
-    assert "guessed_callers" not in rows["near"]
+    # Nor that nothing calls the one it found no caller of.
+    assert not {"callers", "callers_total", "guessed_callers"} & rows["near"].keys()
     # The change added one, and the other is a class: their callers say nothing about it.
     assert "callers" not in rows["fresh"] and "callers" not in rows["Kind"]
     assert await symbols(factory, include=()) == {}
@@ -199,8 +199,9 @@ async def test_no_zero_is_stated_while_a_file_went_unread(engine, symbols, edite
 
     row = (await symbols(factory))["serve"]
 
-    assert row["callers"] == []
-    assert row.get("unresolved_call_sites") == (None if unread else 0)
+    zero = None if unread else 0
+    assert row.get("callers_total") == zero and row.get("unresolved_call_sites") == zero
+    assert ("callers" in row) is not unread
 
 
 @pytest.mark.asyncio
@@ -273,6 +274,7 @@ async def test_a_typescript_method_nothing_calls_states_no_zero(engine, symbols,
             _node("web/a.ts::f", **ts),
             _edge("web/a.ts::f", "box.ts::Box::grow"),
         ],
+        {APP: [], OTHER: [], USE: []},
     )
 
     rows = await symbols(factory)
