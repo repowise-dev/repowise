@@ -169,6 +169,19 @@ def test_two_folders_of_one_name_are_told_apart():
     assert [s.title for s in stories.window_stories(changes)] == ["api/billing", "web/billing"]
 
 
+def test_two_scopes_of_one_name_are_told_apart():
+    same = [_ch(f"{a}{i}", f"fix({a}/auth): seal {i}") for a in ("api", "web") for i in range(3)]
+    found = stories.window_stories([*_others(), *same])
+    assert [s.title for s in found] == ["api/auth", "web/auth"]
+
+
+@pytest.mark.parametrize("scope", ["python3.12", "解析器", "docs-infra"])
+def test_a_scope_that_looks_like_a_version_or_a_kind_is_an_area(scope):
+    three = [_ch(f"c{i}", f"{scope}: seal {i}") for i in range(3)]
+    [story] = stories.window_stories([*_others(), *three])
+    assert len(story.changes) == 3
+
+
 def test_a_folder_of_chores_is_no_story():
     here = [
         _ch(f"m{i}", f"Seal {i}", "src/tax/a.py", category="chore" if i else "fix")

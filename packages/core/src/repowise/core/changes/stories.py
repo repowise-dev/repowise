@@ -54,8 +54,8 @@ QUIET_CATEGORIES = frozenset({"deps", "docs", "test", "chore"})
 #: What a title opens with that says the kind of change, or its state, not where it is.
 _KINDS = frozenset(
     """
-    add added backport breaking bug bugfix build changed chore ci cleanup deprecated deps docs doc
-    draft enhancement feat feature fix fixed fixes hotfix improvement main maintenance major master
+    add added backport breaking bug bugfix build changed chore ci cleanup deprecated deps deps-dev docs
+    doc draft enhancement feat feature fix fixed fixes hotfix improvement main maintenance major master
     merge minor misc new note patch perf poc re refactor release removed revert security skip style
     test tests todo update wip
     """.split()  # noqa: SIM905
@@ -68,7 +68,7 @@ _MARK = re.compile(r"^(?:\s|:[\w+-]+:|[^\x00-\x7f\w\s])+")
 #: ``type(scope)!:``, ``[scope]`` or ``scope:``.
 _DECLARED = re.compile(
     r"(?:(?P<type>[a-z]+)\((?P<scope>[^)]*)\)!?:|\[(?P<tag>[^\]]*)\]:?"
-    r"|(?P<name>[a-z][\w./+-]*(?:, ?[\w./+-]+)*)!?:(?=\s))\s*",
+    r"|(?P<name>[^\W\d_][\w./+-]*(?:, ?[\w./+-]+)*)!?:(?=\s))\s*",
     re.IGNORECASE,
 )
 #: "Fixes #12:", ``[ABC-12]``: an issue, ahead of the title proper.
@@ -77,7 +77,7 @@ _ISSUE = re.compile(
     r"|[\[(]?\b[A-Z][A-Z0-9]+-\d+\b[\])]?:?\s*)+"
 )
 #: ``v2``, ``5.2.x``, ``release/9.0``: where a change goes to, not what it is on.
-_VERSION = re.compile(r"^v?\d+$|\d\.[\dx]")
+_VERSION = re.compile(r"^(?:[a-z]+[/ -])?v?\d+(?:\.[\dx]+)*$")
 #: What git or a person's name puts in a title: never part of a phrase.
 _NOT_SAID = re.compile(r"\(?(?:\bgh-|[#!])\d+\)?|@[\w-]+")
 _ROUTINE = re.compile(r"^\s*merge\s+(?:branch|commit|pull request|remote|tag)\b", re.IGNORECASE)
@@ -127,7 +127,7 @@ def _split(title: str) -> tuple[str | None, str]:
         first = said.split(",")[0].strip().lower().lstrip("@")
         named = first[:1].isalpha() and first.split()[0] not in _KINDS
         if area is None and named and not _VERSION.search(first):
-            area = first
+            area = re.sub(r"[_\s]+", "-", first)  # ``dead_code`` is ``dead-code``
         rest = _bare(rest[found.end() :])
     return area, "" if _ROUTINE.match(rest) else rest
 
@@ -189,7 +189,7 @@ def _by_folder(told: Sequence[_Told], floor: float) -> dict[str, list[_Told]]:
     areas: dict[str, list[_Told]] = defaultdict(list)
     for c in placed:
         for folder in _above(c.folder):
-            if PurePosixPath(folder).name not in no_name:
+            if not {(name := PurePosixPath(folder).name), name.lower()} & no_name:
                 areas[folder].append(c)
     kept: dict[str, list[_Told]] = {}
     for folder in sorted(areas, key=len, reverse=True):
@@ -275,21 +275,21 @@ def window_stories(changes: Sequence[ChangeFacts]) -> list[Story]:
 
     if len(changes) < QUIET_WINDOW:
         return []
-    told = [_told(c) for c in changes if c.category != "deps" and not _REVERT.match(c.title)]
-    scoped = sum(c.scope is not None for c in told) >= SCOPED_SHARE * len(told)
+    told = [_told(c) for c in changes if not _REVERT.match(c.title)]
+    work = [c for c in told if not c.quiet]
+    scoped = sum(c.scope is not None for c in work) >= SCOPED_SHARE * len(work)
     floor = max(AREA_CHANGES, AREA_SHARE * len(changes))
-    found = _by_scope(told) if scoped else _by_folder(told, floor)
-    areas: dict[str, list[str]] = defaultdict(list)
-    for name in sorted(found):
-        title = recase(subject_title(name))
-        areas[title.upper() if len(title) < 3 else title].append(name)
-    if not scoped:  # two folders of one name are two areas, each told by its path
-        areas = {t if len(n) == 1 else f: [f] for t, n in areas.items() for f in n}
-    shown = []
-    for title, names in areas.items():  # ``dead-code`` and ``dead_code`` are one
-        members = [c for name in names for c in found[name]]
+    named: dict[str, list[tuple[str, list[_Told]]]] = defaultdict(list)
+    for name, members in (_by_scope(told) if scoped else _by_folder(told, floor)).items():
         if len(members) >= floor and 2 * sum(c.quiet for c in members) < len(members):
-            shown.append((title, members, () if scoped else names))
+            title = recase(subject_title(name))
+            named[title.upper() if len(title) < 3 else title].append((name, members))
+    # Two areas of one title ("web/auth", "api/auth") are each told by their path.
+    shown = [
+        (title if len(same) == 1 else name, members, () if scoped else (name,))
+        for title, same in named.items()
+        for name, members in same
+    ]
     shown.sort(key=lambda a: (-len(a[1]), a[0]))
     return [_tell(*area, len(changes)) for area in shown[:STORIES_MAX]]
 

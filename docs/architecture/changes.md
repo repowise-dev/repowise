@@ -199,12 +199,12 @@ drown the rest.
 `changes/stories.py` says which areas of the code the window worked on, with no model.
 
 - **The area is the author's own word**, when at least half of the titles declare one: `fix(workspace):`,
-  `[material-ui]` or `parser:`. A type (`fix:`), a version bump or a revert is no area.
+  `[material-ui]` or `parser:`. A type (`fix:`), a version (`[5.2.x]`) or a revert is no area.
 - **Otherwise it is a folder**: the deepest one that holds most of a change's code. A folder is left out when it
   holds more than half of the window, or when its name says nothing (`src`, `core`, a segment most of the
   paths share). It gives way to the folders inside it when they hold half of its changes.
-- An area needs 3 changes and 5% of the window, and is left out when half or more of its changes are docs, tests or
-  chores. Dependency bumps are never counted. The largest 3 are shown.
+- An area needs 3 changes and 5% of the window, and is left out when half or more of its changes are docs, tests,
+  chores, builds or dependency bumps. The largest 3 are shown.
 - Its **main thread** is the phrase its titles share ("resolve … calls by type"), over at least 3 titles
   and 10% of the area. Language names may differ between them, and read as "…". The thread's changes come first in `changes`, and `why` names it.
 
