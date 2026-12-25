@@ -761,7 +761,7 @@ def _cut_body(entry: dict[str, Any], chars: int, root: Path | None) -> int:
     start, end = entry["lines"]
     prior = entry.get("continuation")
     span = _parse_continuation(prior)
-    # A cut inside a minified line points at that line, not at the body's end.
+    # A body with a cut minified line points at that line, not past its end.
     indexed_end = max(span[2], end) if span else end
     new_end = start + kept - 1
     entry["source"] = "\n".join(lines[:kept])
@@ -770,8 +770,9 @@ def _cut_body(entry: dict[str, Any], chars: int, root: Path | None) -> int:
         entry.pop(key, None)
     prior_withheld = entry.pop("withheld_symbols", None)
     attach_truncation_contract(entry, indexed_end=indexed_end, end_served=new_end, repo_root=root)
-    if prior and "continuation" not in entry:
-        entry |= {"truncated": True, "continuation": prior}
+    if span and span[1] <= new_end:
+        last = indexed_end if indexed_end > new_end else span[2]
+        entry |= {"truncated": True, "continuation": f"{span[0]}:{span[1]}-{last}"}
     # Without a readable root the prior list is still true: it covers a suffix of the new range.
     if prior_withheld and "withheld_symbols" not in entry:
         entry["withheld_symbols"] = prior_withheld

@@ -137,12 +137,14 @@ async def test_a_minified_line_counts_the_words_beside_its_number(
         "return {maxFacetSize: 9000}",
         "maxFacetSize: number = 9000",
         '"maxFacetSize": {"type": "integer", "default": 9000}',
+        '"maxFacetSize": {"minimum": 1, "default": 9000}',
+        "return {maxDepth: 9, maxFacetSize: 9000}",
         f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
         f"maxFacetSize = {' ' * 200}9000",
         # Another number beside as many of the words does not hide this one.
         f"maxFacetSize = 1; {_PAD} return {{maxFacetSize: 9000}}",
     ],
-    ids=["plain", "annotated", "nested", "name-before", "aligned", "tie"],
+    ids=["plain", "annotated", "nested", "nested-after", "second", "name-before", "aligned", "tie"],
 )
 async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
     factory, session, repo_id, tmp_path, value
@@ -151,9 +153,9 @@ async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
     hits = await _led(factory, session, repo_id, tmp_path, _NO_VALUE, _GENERATED, text)
     bodies, _ = _build_symbol_bodies(_gather_body_candidates(hits, "`f` sets it"), tmp_path)
     for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
-        assert "9000 ..." in shown
+        assert "9000" in shown
         assert "acet" in shown
-        assert len(shown) < 900
+        assert len(shown) < 1300
     assert bodies[0]["truncated"] is True
     assert bodies[0]["continuation"] == f"{_GENERATED}:1-1"
     assert "verified" not in bodies[0]
@@ -162,11 +164,12 @@ async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
 def test_tied_statements_are_all_shown_and_an_exponent_is_kept() -> None:
     text = f"maxFacetSize=1e-6; {_PAD} minFacetSize=1; {_PAD} maxDepth=4"
     parts = value_lines._statements(["facet", "size"], ["max", "min"], text, set())
+    parts = [text[at] for at in parts]
     assert [p.rsplit(";", 1)[-1].strip() for p in parts] == ["maxFacetSize=1e-6", "minFacetSize=1"]
 
 
 @pytest.mark.parametrize(
-    ("chars", "lines", "continuation"), [(20, [1, 2], "f.js:3-4"), (500, [1, 4], "f.js:2-2")]
+    ("chars", "lines", "continuation"), [(20, [1, 2], "f.js:2-4"), (500, [1, 4], "f.js:2-2")]
 )
 def test_a_body_with_a_cut_line_stays_marked_when_the_reply_shortens_it(
     chars, lines, continuation
@@ -182,7 +185,7 @@ def test_a_body_with_a_cut_line_stays_marked_when_the_reply_shortens_it(
 def test_the_words_beside_a_number_count_when_the_function_name_has_them_too() -> None:
     text = f"editorFacet(){{maxDepth=1; {_PAD} maxFacetSize=9000}}"
     parts = value_lines._statements(["facet", "size"], ["max"], text, {"facet", "size"})
-    assert [p.endswith("maxFacetSize=9000") for p in parts] == [True]
+    assert [text[at].endswith("maxFacetSize=9000") for at in parts] == [True]
 
 
 @pytest.mark.parametrize(

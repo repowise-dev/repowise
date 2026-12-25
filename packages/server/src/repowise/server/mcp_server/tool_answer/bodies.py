@@ -165,14 +165,15 @@ def _build_symbol_bodies(
             "lines": [start, end_served],
             "source": body,
         }
-        if body != whole:
-            line = s["_statement"][0]
-            entry |= {"truncated": True, "continuation": f"{path}:{line}-{line}"}
-        elif verified:
+        if verified and body == whole:
             entry["verified"] = True
         attach_truncation_contract(
             entry, indexed_end=sym_end, end_served=end_served, repo_root=repo_root
         )
+        if body != whole:
+            line = s["_statement"][0]
+            entry["truncated"] = True
+            entry["continuation"] = f"{path}:{line}-{sym_end if sym_end > end_served else line}"
         symbol_bodies.append(entry)
         seen.add((path, name))
         if tier == 0 and not body_leaves_out(question, {**s, "source": body}, served_stems):
