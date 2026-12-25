@@ -2350,8 +2350,7 @@ _ORDER_TREE = {
     "pkg/base.py": "from pkg.query import Query\nfrom pkg import VERSION\n\ndef b():\n    return Query()\n",
     "pkg/manager.py": "from pkg.query import Query\n\ndef m():\n    return Query()\n",
     "pkg/query.py": "class Query:\n    pass\n",
-    # An unresolved reference: a file added anywhere could become its target,
-    # so a refreshing patch re-resolves the page.
+    # Spells the edited name in its text only, and waits for a script.
     "tests/files/strip.html": '<p>VERSION</p><script src="../../pkg/x.js"></script>\n',
 }
 
@@ -2371,7 +2370,7 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
     full = _full(tree, tmp_path / "order-oracle")
 
     assert patched.patch_plan.refresh, patched.patch_plan.reason
-    assert set(patched.patch_plan.scope) == {"pkg/__init__.py", "tests/files/strip.html"}
+    assert set(patched.patch_plan.scope) == {"pkg/__init__.py"}
     target = "pkg/query.py"
     # The raw order differs: __init__.py was re-resolved, the others were seeded.
     assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
@@ -2383,6 +2382,25 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
         ).dependents
 
     assert dependents(patched) == dependents(full) == ["pkg/__init__.py", "pkg/base.py", "pkg/manager.py"]
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["added", "removed"])
+def test_a_script_a_page_names_is_found_or_lost_by_a_patch(tmp_path: Path, present: bool) -> None:
+    tree = tmp_path / "page"
+    script = {"pkg/x.js": "export function strip() { return 1; }\n"}
+    files = {**_ORDER_TREE, "pkg/other.js": "export const other = 1;\n"}
+    _write(tree, {**files, **(script if present else {})})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    if present:
+        (tree / "pkg/x.js").unlink()
+    else:
+        _write(tree, script)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert (("tests/files/strip.html", "pkg/x.js") in patched.graph().edges) is not present
+    _assert_equals_full(tree, patched, tmp_path)
 
 
 _PACKAGE_CALLER = {
