@@ -34,11 +34,13 @@ send takes it as it is and no interpolation follows its table.
 
 from __future__ import annotations
 
+import math
 import posixpath
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cache
 from typing import Any
 
 from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
@@ -100,6 +102,10 @@ _WRAPPERS = frozenset(
         "type_assertion",
     }
 )
+#: Up to this many children are listed rather than searched.
+_FEW_CHILDREN = 8
+#: Nodes kept with one file at most (:meth:`_File.holding`); past it they are looked for again.
+_MAX_KEPT = 50_000
 _MAX_HOPS = 3
 _MAX_SCOPES = 64
 #: A helper whose name more files than this hold is not followed to its
@@ -163,8 +169,11 @@ class _File:
         language = _get_language(tag) or _get_language("typescript")
         self.path = path
         self.source = text.encode("utf-8", "replace")
+        self._language = language
         self.root = Parser(language).parse(self.source).root_node if language else None
         self._function_names: list[str | None] | None = None
+        self._holding: dict[tuple[int, str], list[Any]] = {}
+        self._kept = 0
 
     def text(self, node: Any) -> str:
         return self.source[node.start_byte : node.end_byte].decode("utf-8", "replace")
@@ -175,13 +184,12 @@ class _File:
         if self.root is None:
             return
         starts = self.starts(names, self.root) if names is not None else None
-        stack = [self.root]
-        while stack:
-            node = stack.pop()
-            if starts is not None and not _holds(node, starts):
-                continue
-            yield node
-            stack.extend(reversed(node.named_children))
+        yield from _holders(self.root, starts)
+
+    def sql_literals(self) -> Iterator[Any]:
+        """The nodes, in source order, that hold a word a SQL text starts with."""
+        if self.root is not None:
+            yield from _holders(self.root, [m.start() for m in _SQL_WORD_RE.finditer(self.source)])
 
     def starts(self, names: Iterable[str], within: Any) -> list[int] | None:
         """Where the bytes of *names* start in *within*, in order. Names are
@@ -199,14 +207,31 @@ class _File:
                 at = self.source.find(word, at + 1, within.end_byte)
         return sorted(out)
 
+    def holding(self, name: str, within: Any) -> list[Any]:
+        """The nodes under *within* that hold *name* (:func:`_walk`), looked for once."""
+        key = (within.id, name)
+        if (found := self._holding.get(key)) is None:
+            found = list(_walk(within, self.starts((name,), within)))
+            if self._kept + len(found) <= _MAX_KEPT:
+                self._kept += len(found)
+                self._holding[key] = found
+        return found
+
     def function_names(self) -> list[str | None]:
         """The name of each function (:func:`_function_name`), read once: it may
         sit outside the function (``const list = () => ...``)."""
         if self._function_names is None:
-            self._function_names = [
-                _function_name(n, self) for n in self.walk() if n.type in _FUNCTIONS
-            ]
+            self._function_names = [_function_name(n, self) for n in self._functions()]
         return self._function_names
+
+    def _functions(self) -> list[Any]:
+        """Every function of the file, in no set order."""
+        from tree_sitter import QueryCursor
+
+        if self.root is None:
+            return []
+        query = _functions_query(self._language)
+        return QueryCursor(query).captures(self.root).get("function", [])
 
 
 @dataclass(frozen=True)
@@ -361,6 +386,7 @@ class _Reader:
         self._defs: dict[str, list[str]] = {}
         self._callers: dict[str, list[tuple[_File, Any]] | None] = {}
         self._holding: dict[str, list[str]] = {}
+        self._words: dict[str, list[str]] | None = None
         self._modules: dict[tuple[str, str], list[str] | None] = {}
         self._stems = [(p, _stem(p)) for p in texts]
         self.parsed: set[str] = set()
@@ -379,9 +405,19 @@ class _Reader:
         """The code files that hold *name* as a word."""
         if name not in self._holding:
             word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
-            # The plain substring test is the cheap one, and rules out nearly every file.
-            self._holding[name] = [p for p, t in self.texts.items() if name in t and word.search(t)]
+            # Every file that holds it is listed under it; a longer word (``éname``) may be too.
+            listed = self.words().get(name, ()) if _WORD_RE.fullmatch(name) else self.texts
+            self._holding[name] = [p for p in listed if word.search(self.texts[p])]
         return self._holding[name]
+
+    def words(self) -> dict[str, list[str]]:
+        """The code files each word stands in, in the order of the files."""
+        if self._words is None:
+            self._words = {}
+            for path, text in self.texts.items():
+                for word in set(_WORD_RE.findall(text)):
+                    self._words.setdefault(word, []).append(path)
+        return self._words
 
     def defined(self, name: str) -> list[str]:
         """The files of the functions called *name*, once per function."""
@@ -982,7 +1018,7 @@ class _Reader:
     def _sql_texts(self, file: _File, whole_texts: set[int]) -> list[StatementSite]:
         """SQL in a string or template literal inside a function: what it sends at least."""
         out = []
-        for node in file.walk():
+        for node in file.sql_literals():
             if node.type not in ("string", "template_string") or node.id in whole_texts:
                 continue
             if _function_of(node) is None:
@@ -1211,19 +1247,60 @@ def _entry(fn: Any, file: _File, name: str) -> bool:
 
 def _walk(node: Any, starts: list[int] | None = None) -> Iterator[Any]:
     """*node* and what is under it; with *starts*, only nodes that hold one."""
-    stack = [node]
+    stack = [node] if starts is None or _next_start(starts, node.start_byte) < node.end_byte else []
     while stack:
         node = stack.pop()
-        if starts is not None and not _holds(node, starts):
-            continue
         yield node
-        stack.extend(node.named_children)
+        stack.extend(node.named_children if starts is None else _children_holding(node, starts))
 
 
-def _holds(node: Any, starts: list[int]) -> bool:
-    """Whether one of *starts* (:meth:`_File.starts`) sits in *node*."""
-    i = bisect_left(starts, node.start_byte)
-    return i < len(starts) and starts[i] < node.end_byte
+def _holders(root: Any, starts: list[int] | None) -> Iterator[Any]:
+    """:func:`_walk` in source order."""
+    stack = [root] if starts is None or _next_start(starts, root.start_byte) < root.end_byte else []
+    while stack:
+        node = stack.pop()
+        yield node
+        children = node.named_children if starts is None else _children_holding(node, starts)
+        stack.extend(reversed(children))
+
+
+def _next_start(starts: list[int], at: int) -> float:
+    """The first of *starts* (:meth:`_File.starts`) not before *at*."""
+    i = bisect_left(starts, at)
+    return starts[i] if i < len(starts) else math.inf
+
+
+def _children_holding(node: Any, starts: list[int]) -> list[Any]:
+    """The named children of *node* that hold one of *starts*. Of a long list only
+    those are built: most of a file's time went into the children passed over."""
+    count = node.named_child_count
+    if count <= _FEW_CHILDREN:
+        return [c for c in node.named_children if _next_start(starts, c.start_byte) < c.end_byte]
+    out: list[Any] = []
+    end = node.end_byte
+    at = _next_start(starts, node.start_byte)
+    i = 0
+    while at < end:
+        # The first child that ends after *at*: siblings stand in source order.
+        i = bisect_right(range(count), at, lo=i, key=lambda n: node.named_child(n).end_byte)
+        if i == count:
+            break
+        child = node.named_child(i)
+        if child.start_byte <= at:
+            out.append(child)
+            i += 1
+            at = _next_start(starts, child.end_byte)
+        else:
+            at = _next_start(starts, child.start_byte)
+    return out
+
+
+@cache
+def _functions_query(language: Any) -> Any:
+    from tree_sitter import Query
+
+    kinds = [k for k in sorted(_FUNCTIONS) if language.id_for_node_kind(k, True)]
+    return Query(language, "[" + " ".join(f"({k})" for k in kinds) + "] @function")
 
 
 def _stem(path: str) -> str:
@@ -1362,7 +1439,7 @@ def _declaration(within: Any, name: str, file: _File, use: Any) -> Any:
     found = None
     added: list[tuple[str, Any]] = []
     # Whatever declares or changes *name* writes it, so only nodes holding it count.
-    for node in _walk(within, file.starts((name,), within)):
+    for node in file.holding(name, within):
         if node == within:
             continue
         if node.type == "variable_declarator":
@@ -1577,6 +1654,12 @@ _V8_CHAIN_RE = re.compile(r"\.(?:orm|sql)\.[A-Za-z_$][\w$]*\.[A-Za-z_$]")
 #: A module-level constant that may hold SQL.
 _SQL_CONST_RE = re.compile(
     r"(?im)^(?:export\s+)?const\s+[\w$]+\s*=\s*[`'\"]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b"
+)
+#: What a SQL text starts with (:data:`_SQL_TEXT_RE`), before a space, an escape for one or
+#: an interpolation. That pattern takes ``\u017f`` for ``s``, ``\u0130`` and ``\u0131`` for ``i``.
+_SQL_WORD_RE = re.compile(
+    rb"(?i)(?:(?:S|\xc5\xbf)ELECT|(?:I|\xc4\xb0|\xc4\xb1)N(?:S|\xc5\xbf)ERT|UPDATE|DELETE)"
+    rb"(?![\w:;,.?!=()\[\]{}'\"`])"
 )
 _WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
 #: ``$extends`` helpers that change no statement's text (read replicas, Accelerate's cache).
@@ -2341,10 +2424,9 @@ def read_prisma_sites(
             out.extend(reader.sites(reader.file(path), found))
     # A delegate handed on may be in a file with no query of its own.
     roots = {r.split(".")[0].split("[")[0] for r in reader.receivers}
-    for path in sorted(code):
-        if roots & set(_WORD_RE.findall(code[path])):
-            with unread.reading(path):
-                out.extend(reader.escapes(reader.file(path)))
+    for path in sorted({p for root in roots for p in reader.words().get(root, ())}):
+        with unread.reading(path):
+            out.extend(reader.escapes(reader.file(path)))
     out.extend(reader.constants(unread))
     for path in sorted(code):
         if _V8_CHAIN_RE.search(code[path]):
