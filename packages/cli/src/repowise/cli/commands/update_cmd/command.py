@@ -1501,6 +1501,11 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
             "[yellow]Document extractors changed since this index was built; "
             "re-reading the files they claim.[/yellow]"
         )
+    if not opts.include_working_tree and run.state.get("working_tree_paths"):
+        # A --working-tree run records its own list in ``_collect_working_tree``.
+        run.state["working_tree_paths"] = run.detector.unsettled_working_tree_paths(
+            run.state["working_tree_paths"], run.file_diffs
+        )
 
     # Loaded already when git is current; otherwise load now so old structural
     # debt is carried forward.

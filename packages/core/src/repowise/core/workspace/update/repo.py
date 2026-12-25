@@ -130,8 +130,8 @@ class RepoUpdateResult:
     # Repo-relative paths this run indexed from the working tree rather than
     # from a commit. Persisted as state.json "working_tree_paths" so the next
     # run can tell which of them have since been reverted or deleted — working
-    # tree state has no ``last_sync_commit`` to diff against. None on the
-    # commit-anchored path, which leaves the stored list alone.
+    # tree state has no ``last_sync_commit`` to diff against. A commit-anchored
+    # run only drops the paths it settled; None leaves the stored list alone.
     working_tree_paths: list[str] | None = None
     # Seconds per phase of the incremental path (``PhaseTimings.totals``):
     # ``run`` for the whole update and the CLI update's phase names below it.
@@ -488,8 +488,9 @@ def _changed_file_diffs(
     *claim_changes* (a :class:`~repowise.core.ingestion.extractor_claims.ClaimChanges`)
     adds the files whose document extractor moved since the last index.
 
-    Returns ``(file_diffs, working_tree_paths)``; the paths are ``None`` on the
-    commit-anchored path.
+    Returns ``(file_diffs, working_tree_paths)``. On the commit-anchored path the
+    paths are the recorded ones this run leaves unsettled, or ``None`` when none
+    were recorded.
     """
     from ...ingestion.change_detector import ChangeDetector, merge_file_diffs
 
@@ -517,7 +518,12 @@ def _changed_file_diffs(
         detector.get_changed_files(base_ref, head),
         working_tree_diffs,
     )
-    return detector.with_claim_changes(file_diffs, claim_changes), working_tree_paths
+    file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
+    if not include_working_tree and state.get("working_tree_paths"):
+        working_tree_paths = detector.unsettled_working_tree_paths(
+            state["working_tree_paths"], file_diffs
+        )
+    return file_diffs, working_tree_paths
 
 
 async def _partial_analysis(
