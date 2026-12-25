@@ -38,7 +38,8 @@ _METHOD_CASE_RE = re.compile(rf"""\bcase\s+['"`](?P<verb>{_VERBS})['"`]\s*:""")
 # which the handler then compares or switches on directly, as Next.js's own
 # api-routes example does.
 _DESTRUCTURE_RE = re.compile(r"\b(?:const|let|var)\s*(?P<brace>\{)")
-_METHOD_KEY_RE = re.compile(r"(?<![\w$.])method\s*(?::\s*(?P<alias>[\w$]+)\s*)?(?=[,}])")
+# A key, not a value: `{ query: method }` binds `query`, not the method.
+_METHOD_KEY_RE = re.compile(r"(?:^|,)\s*method\s*(?::\s*(?P<alias>[\w$]+)\s*)?(?=[,}])")
 _INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 _ASSIGNED_RE = re.compile(r"\s*=(?!=)")
 _DEFAULT_EXPORT_RE = re.compile(r"^[^\S\n]*(?:export\s+default\b|module\.exports\s*=)", re.MULTILINE)

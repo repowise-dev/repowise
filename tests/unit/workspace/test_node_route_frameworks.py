@@ -571,6 +571,12 @@ class TestNextPagesApi:
             "  const { body: { method } } = req;\n"
             "  if (method === 'DELETE') return res.json({});\n  res.end();\n}\n"
         )] == ["*"]
+        # Nor is a local named `method` that holds another property.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  const { query: method } = req;\n"
+            "  if (method === 'DELETE') return res.json({});\n  res.end();\n}\n"
+        )] == ["*"]
 
     def test_contracts(self, tmp_path: Path) -> None:
         root = _write(
