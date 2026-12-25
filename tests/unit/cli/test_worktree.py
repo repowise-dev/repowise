@@ -198,6 +198,9 @@ def test_seed_snapshots_live_session_database(
     sessions.mkdir()
     db = sessions / "sessions.db"
     (sessions / "keep.db").write_text("keep", encoding="utf-8")
+    directory = sessions / "archive.db"
+    directory.mkdir()
+    (directory / "note").write_text("keep", encoding="utf-8")
     with closing(sqlite3.connect(db)) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
         writer.execute("CREATE TABLE visits (id INTEGER)")
@@ -226,9 +229,36 @@ def test_seed_snapshots_live_session_database(
         )
         assert closed == close_writer
         copied = wt / ".repowise" / "sessions"
-        assert sorted(p.name for p in copied.iterdir()) == ["keep.db", "sessions.db"]
+        assert sorted(p.name for p in copied.iterdir()) == ["archive.db", "keep.db", "sessions.db"]
+        assert (copied / "archive.db" / "note").read_text(encoding="utf-8") == "keep"
         with closing(sqlite3.connect(copied / db.name)) as reader:
             assert reader.execute("SELECT id FROM visits").fetchall() == [(42,)]
+
+
+def test_snapshot_stops_when_the_writer_keeps_its_lock(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from repowise.cli.worktree import _snapshot_database
+
+    source = tmp_path / "busy.db"
+    with closing(sqlite3.connect(source)) as writer:
+        writer.execute("PRAGMA journal_mode=DELETE")
+        writer.execute("CREATE TABLE visits (id INTEGER)")
+        writer.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(TimeoutError, match="Database busy"):
+            _snapshot_database(source, tmp_path / "copy.db")
+
+
+def test_snapshot_does_not_create_a_missing_database(tmp_path: Path) -> None:
+    import sqlite3
+
+    from repowise.cli.worktree import _snapshot_database
+
+    source = tmp_path / "gone.db"
+    with pytest.raises(sqlite3.OperationalError):
+        _snapshot_database(source, tmp_path / "copy.db")
+    assert not source.exists()
 
 
 def test_seed_recovers_a_hot_rollback_journal(base_repo: Path, tmp_path: Path) -> None:
