@@ -1864,11 +1864,38 @@ export REPOWISE_POSTGRES_COMMAND_TIMEOUT=600   # optional, seconds
   these startup parameters (for example with PgBouncer's
   `ignore_startup_parameters`). Repowise does not detect poolers.
 
+### One database for a workspace
+
+On a server, every repo of a [workspace](../scale/WORKSPACES.md) can live in one database. With `REPOWISE_DB_URL` set, the workspace MCP server reads every member from that database instead of each repo's `.repowise/wiki.db`, matched by checkout path. A member not indexed yet answers "not indexed" until its first index lands, with no restart. Repositories with the same file paths each keep their own pages, versions and notes.
+
+Put the workspace file in a directory above the checkouts, index each checkout with the same `REPOWISE_DB_URL`, and start the server in the default repo:
+
+```yaml
+# /srv/repowise/.repowise-workspace.yaml
+version: 1
+default_repo: app
+repos:
+  - {path: repos/app, alias: app}
+  - {path: docs-mirror, alias: docs}
+```
+
+```bash
+export REPOWISE_DB_URL=postgresql+asyncpg://repowise:secret@db:5432/repowise
+repowise init /srv/repowise/repos/app --no-prose --yes --no-editor-setup
+repowise init /srv/repowise/docs-mirror --no-prose --yes --no-editor-setup
+repowise mcp /srv/repowise/repos/app --transport streamable-http --host 0.0.0.0
+```
+
+A running server picks up what `repowise update --workspace` writes from another process or container, with no restart. Restart it after you add a repository to the workspace.
+
+Scoped tokens hold per repo. A token whose `repos` lists `app` reaches `app`, is refused on `docs`, and gets answers that leave out other members' files. `repo="all"`, workspace chat, the workspace-wide MCP tools, the workspace pages and the `GET /api/workspace` routes need a token that lists every member. Syncing or removing a member through `/api/workspace` needs a token without `repos`. What happens when members
+change is in [architecture/workspace.md](../architecture/workspace.md#serving-a-workspace-that-another-process-updates).
+
 ## Workspace config (`.repowise-workspace.yaml`)
 
 A multi-repo [workspace](../scale/WORKSPACES.md) is configured at its root.
 Beside the repo list it takes `repos[].tags`, `conformance:`, and a
-`contracts:` block that tunes cross-repo contract detection.
+`contracts:` block that tunes cross-repo contract detection ([every key](WORKSPACE_CONTRACTS.md#the-contracts-settings)).
 
 For explicit cross-repo dependencies, including a C/C++ repo using sibling headers, see [manual links](../scale/WORKSPACES.md#manual-links) and their [contract type to edge kind mapping](WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
 
