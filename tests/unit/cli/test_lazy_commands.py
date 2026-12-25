@@ -13,6 +13,7 @@ and ``--help`` must still list every command.
 
 from __future__ import annotations
 
+import gc
 import subprocess
 import sys
 
@@ -227,12 +228,14 @@ def test_the_root_group_leaves_wildcard_arguments_to_the_commands(monkeypatch) -
     assert seen["windows_expand_args"] is False
 
 
-@pytest.mark.parametrize(("command", "frozen"), [("update", True), ("init", True), ("status", False)])
+@pytest.mark.parametrize(
+    ("command", "frozen"), [("update", True), ("init", True), ("status", False)]
+)
 def test_only_index_commands_skip_the_collections_at_exit(command: str, frozen: bool) -> None:
     """Exit handlers still run, whichever command it was."""
     script = (
         "import atexit, gc, sys\n"
-        "atexit.register(lambda: print('objects at exit', len(gc.get_objects())))\n"
+        "atexit.register(lambda: print('frozen at exit', gc.get_freeze_count()))\n"
         "from repowise.cli.main import cli\n"
         "cli(sys.argv[1:])\n"
     )
@@ -240,5 +243,6 @@ def test_only_index_commands_skip_the_collections_at_exit(command: str, frozen: 
         [sys.executable, "-c", script, command, "--help"], capture_output=True, text=True
     )
     assert done.returncode == 0, done.stderr
-    left = int(done.stdout.rsplit("objects at exit", 1)[1].split()[0])
-    assert (left < 1000) is frozen
+    count = int(done.stdout.rsplit("frozen at exit", 1)[1].split()[0])
+    # Some interpreters start with a few objects frozen.
+    assert (count > gc.get_freeze_count() + 1000) is frozen
