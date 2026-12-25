@@ -797,7 +797,7 @@ def _point_guidance_at_cuts(
     if not isinstance(hint, str):
         return
     for row, served, continuation in cuts:
-        if row is first and hint == whole_body_step(row) and row.get("continuation"):
+        if row is first and hint == whole_body_step(row):
             hint = cut_body_step(row)
             break
         hint = hint.replace(served, f"{row['name']} was served through line {row['lines'][1]};")
@@ -844,7 +844,9 @@ def _budget_keyless_bodies(payload: dict[str, Any], root: Path | None) -> bool:
         served = f"{row.get('name')} was served through line {row['lines'][1]};"
         continuation = row.get("continuation") or ""
         budget = max(0, budget - _cut_body(row, budget, root))
-        cuts.append((row, served, continuation))
+        # A single line over the budget stays whole. Every real cut has a continuation.
+        if row["source_lines_served"] < row["source_lines"]:
+            cuts.append((row, served, continuation))
     _point_guidance_at_cuts(payload, cuts, first)
     return True
 

@@ -251,3 +251,15 @@ def test_the_hint_follows_its_own_body_not_one_of_the_same_name(
         assert out["next_action_hint"] == cut_body_step(hinted)
     else:
         assert out["next_action_hint"] == whole_body_step(hinted)
+
+
+def test_one_line_over_the_budget_stays_whole_and_keeps_its_hint(tmp_path: Path) -> None:
+    line = "function run(){" + "step();" * 2_000 + "}"
+    raw = _raw(tmp_path)
+    raw["symbol_bodies"] = [{"path": "a.js", "name": "run", "lines": [1, 1], "source": line}]
+    raw["next_action_hint"] = whole_body_step(raw["symbol_bodies"][0])
+
+    out = project_answer_payload(raw, question="which file runs", repo_root=tmp_path)
+
+    assert out["symbol_bodies"][0]["source"] == line
+    assert out["next_action_hint"] == whole_body_step(raw["symbol_bodies"][0])
