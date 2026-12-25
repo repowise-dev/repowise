@@ -224,6 +224,52 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert "data::owners" in {c.contract_id for c in contracts}
 
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            pytest.param(
+                '"orders",\n        sa.Column("id"),  # the customer\'s order\n        schema="shop",',
+                id="apostrophe",
+            ),
+            pytest.param(
+                '"orders",\n        sa.Column("id"),  # 1) primary key\n        schema="shop",',
+                id="closing-paren",
+            ),
+            pytest.param(
+                '# one row per order\n        "orders",\n        sa.Column("id"),\n        schema="shop",',
+                id="before-the-name",
+            ),
+            pytest.param(
+                '"orders",\n        sa.Column("id"),\n        # beside the ledger\n        schema="shop",',
+                id="before-the-schema",
+            ),
+        ],
+    )
+    def test_alembic_comment_inside_create_table_changes_nothing(
+        self, tmp_path: Path, arguments: str
+    ) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            f"def upgrade():\n    op.create_table(\n        {arguments}\n    )\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [(c.contract_id, c.line) for c in contracts] == [("data::shop.orders", 2)]
+
+    def test_alembic_comment_inside_op_execute_changes_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_views.py",
+            "def upgrade():\n"
+            "    op.execute(\n"
+            "        # the customer's open orders\n"
+            '        "CREATE VIEW open_orders AS SELECT id FROM orders"\n'
+            "    )\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        providers = [(c.contract_id, c.line) for c in contracts if c.role == "provider"]
+        assert providers == [("data::open_orders", 2)]
+
     def test_alembic_op_execute_create_view_records_a_provider(self, tmp_path: Path) -> None:
         # `op.execute` carries raw DDL `op.create_table` never sees.
         _write(
