@@ -385,7 +385,7 @@ async def _run_retrieval_pipeline(
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
         await _apply_pagerank_bias(hits, ctx, repo_id)
-    # 1-hop walk rescues "right module, wrong file" near-misses.
+    # 1-hop walk fills the slots search left empty with neighbours of the top hits.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
     # Graph expansion can pull excluded neighbors back in; re-filter before the cap.

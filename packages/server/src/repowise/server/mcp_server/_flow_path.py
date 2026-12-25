@@ -491,6 +491,9 @@ async def expand_via_flow_path(
     hit_by_path = {h.get("target_path"): h for h in hits}
     parent_score = parent.get("score", 0.0)
     flow_score = parent_score * _FLOW_DAMPING
+    # The score is a share of the parent's, so it is read on the parent's
+    # confidence scale: unscaled, a placed file could tie the page it hangs off.
+    scale = parent.get("_confidence_score_factor", 1.0)
 
     # A path file already in the candidate set is usually ranked below the cap
     # (that is the whole flow-miss failure: the far endpoint was retrieved but
@@ -516,8 +519,13 @@ async def expand_via_flow_path(
     for path in path_nodes:
         existing_hit = hit_by_path.get(path)
         if existing_hit is not None:
-            if existing_hit.get("score", 0.0) < flow_score:
+            found = existing_hit.get("score", 0.0)
+            if found < flow_score:
+                # Never below the confidence search gave it: that would widen the
+                # parent's lead because of a link.
+                own = found * existing_hit.get("_confidence_score_factor", 1.0) / flow_score
                 existing_hit["score"] = flow_score
+                existing_hit["_confidence_score_factor"] = max(scale, own)
                 existing_hit.setdefault("_sources", set()).add("graph_path")
                 touched = True
             continue
@@ -535,6 +543,7 @@ async def expand_via_flow_path(
                 "score": flow_score,
                 "_sources": {"graph_path"},
                 "_expanded_from": "flow",
+                "_confidence_score_factor": scale,
             }
         )
         touched = True
