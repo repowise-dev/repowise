@@ -864,16 +864,15 @@ class _RepowiseMCP(FastMCP):
         return [t for t in tools if listed(t.name)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
-        from repowise.server.mcp_server import (
-            _argument_shapes,
-            _tool_loading,
-            _tool_selection,
-            _warmup,
-        )
-        from repowise.server.mcp_server._enrichment import reload_if_changed
+        from repowise.server.mcp_server import _tool_loading, _warmup
 
         _warmup.call_started()
+        # First, so this thread imports nothing while the worker thread does.
         await _tool_loading.ready()
+
+        from repowise.server.mcp_server import _argument_shapes, _tool_selection
+        from repowise.server.mcp_server._enrichment import reload_if_changed
+
         tool = self._tool_manager.get_tool(name)
         if tool is not None and isinstance(arguments, dict):
             arguments = _argument_shapes.normalize(
@@ -1162,8 +1161,8 @@ class _ClientSession(ServerSession):
         ):
             from repowise.server.mcp_server import _tool_loading, _warmup
 
-            _tool_loading.start()
             _warmup.start()
+            _tool_loading.start()
 
 
 # The low-level server builds each session from this module name; there is no
