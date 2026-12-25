@@ -44,7 +44,7 @@ from repowise.core.analysis.health.complexity.test_case import (
     test_case_by_name,
 )
 from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
-from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.test_paths import paired_test_names
 
 # How many tests each function keeps. Measured on this repository and hermes:
@@ -172,7 +172,7 @@ def _declared_only(symbols: Iterable[str], nodes: Nodes) -> set[str]:
     for symbol in asked:
         path, *scope = symbol.split("::")
         modifiers = set((nodes.get(symbol) or {}).get("modifiers") or ())
-        member = len(scope) > 1 and (path, scope[-2]) in interfaces
+        member = len(scope) > 1 and (path, id_segment_name(scope[-2])) in interfaces
         if "abstract" in modifiers or (member and not modifiers & _WITH_BODY):
             out.add(symbol)
     return out
