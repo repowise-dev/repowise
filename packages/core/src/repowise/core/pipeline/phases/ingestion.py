@@ -23,8 +23,6 @@ import structlog
 from repowise.core.cancellation import check_cancelled
 from repowise.core.pipeline.parse_pool import (
     PENDING,
-    ParseTimeoutError,
-    ParseWorkerCrashError,
     parse_timeout_s,
     run_with_deadline,
 )
@@ -810,14 +808,17 @@ def _with_facts(item: tuple, macro_facts: Any) -> tuple:
 def report_parse_failures(to_parse: list[tuple], results: list[Any]) -> str | None:
     """Log each file the pool gave up on; one sentence naming them, or None.
 
-    Ordinary parse errors stay at debug (they are routine); a timeout, a
-    crashed worker or a worker out of memory means a file is missing from the
-    index for a reason the user can act on, such as excluding it.
+    Source with syntax errors still parses and is not among them: a timeout, a
+    crashed worker, a worker out of memory or a parser that raised leaves the
+    file out of the index, which the user can act on.
     """
     failed: list[tuple[str, str]] = []
     for (_idx, (fi, _src), _h), result in zip(to_parse, results, strict=True):
-        if isinstance(result, ParseTimeoutError | ParseWorkerCrashError | MemoryError):
-            reason = str(result) or "parse ran out of memory"
+        # A worker sends an exception back as ``(path, message)``.
+        if isinstance(result, tuple | Exception):
+            reason = str(result[1] if isinstance(result, tuple) else result)
+            if isinstance(result, MemoryError):
+                reason = reason or "parse ran out of memory"
             logger.warning("parse_file_abandoned", path=fi.path, reason=reason)
             failed.append((fi.path, reason))
     if not failed:
