@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -284,28 +284,27 @@ def _record_context(repo: object, head: str) -> str:
         r"|submodule\..*\.ignore$|i18n\.logoutputencoding$)"
     )
     settings = _git_or_empty(git.config, "--get-regexp", names)
-    # The last one given wins, as git has it.
-    values = dict(line.partition(" ")[::2] for line in settings.split("\n"))
     parts = [
         _git_or_empty(git.rev_parse, "-q", "--verify", f"{head}:.mailmap"),
         settings,
         _git_or_empty(git.for_each_ref, "refs/replace"),
         _read_or_empty(_git_dir(repo), "info", "grafts"),
     ]
-    if blob := values.get("mailmap.blob"):
+    if blob := "mailmap.blob" in settings and _git_or_empty(git.config, "--get", "mailmap.blob"):
         parts.append(_git_or_empty(git.rev_parse, "-q", "--verify", blob))
-    if files := _files_git_reads(repo, values):
+    if files := _files_git_reads(repo, settings):
         parts.append(files)
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
-def _files_git_reads(repo: object, settings: Mapping[str, str]) -> str:
+def _files_git_reads(repo: object, settings: str) -> str:
     """The files on disk that decide any commit's names and line counts; ``""`` without one.
 
     A ``.gitattributes`` counts in each folder of the working tree with a tracked
-    file, tracked itself or not, and a ``.mailmap`` before it is committed. One
-    never committed, in a folder that has only deleted files, is not seen:
-    finding those means walking the whole disk tree.
+    file, tracked itself or not, and a ``.mailmap`` before it is committed. A
+    ``.gitattributes`` never committed, in a folder that has only deleted files,
+    is not seen: finding those means walking the whole disk tree.
+    *settings* is git's own listing: it is asked for a path only where one is set.
     """
     git = repo.git  # type: ignore[attr-defined]
     root = getattr(repo, "working_tree_dir", None) or ""
@@ -325,13 +324,12 @@ def _files_git_reads(repo: object, settings: Mapping[str, str]) -> str:
         names = [f"{folder}/.gitattributes" for folder in sorted(folders) if folder]
         for name in (".mailmap", ".gitmodules", ".gitattributes", *names):
             found[name] = Path(root, name)
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    own = settings.get("core.attributesfile")
-    found["core.attributesfile"] = Path(
-        root, os.path.expanduser(own) if own else config / "git" / "attributes"
-    )
-    if mailmap := settings.get("mailmap.file"):
-        found["mailmap.file"] = Path(root, os.path.expanduser(mailmap))
+    home = os.environ.get("HOME") or Path.home()  # as git: Windows may have both
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path(home, ".config"))
+    found["core.attributesfile"] = config / "git" / "attributes"
+    for name in ("core.attributesfile", "mailmap.file"):
+        if name in settings and (own := _git_or_empty(git.config, "--type=path", "--get", name)):
+            found[name] = Path(root, own)
     for name, path in found.items():
         with contextlib.suppress(OSError):  # most folders have none
             digests.append(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")
