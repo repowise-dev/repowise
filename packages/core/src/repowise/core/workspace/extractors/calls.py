@@ -16,9 +16,9 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
+from .js_scopes import constants_at
 from .strings import (
     call_arguments,
-    constants_at,
     inline_names,
     match_paren,
     resolve_argument,
@@ -86,7 +86,7 @@ class FileStrings:
         self._pos = 0
 
     def at(self, pos: int) -> FileStrings:
-        """These strings as a use at *pos* reads them (:func:`..strings.constants_at`)."""
+        """These strings as a use at *pos* reads them (:func:`..js_scopes.constants_at`)."""
         here = FileStrings(self.content, self.syntax, self._code, self.settled)
         here._whole, here._pos = self, pos
         return here

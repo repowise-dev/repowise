@@ -22,10 +22,10 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import line_at
+from ..js_scopes import constants_at
 from ..strings import (
     Arg,
     StringSyntax,
-    constants_at,
     literal_span,
     resolve_string,
     select_argument,
