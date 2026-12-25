@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from repowise.core.test_paths import is_skippable_test_path
 
-from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST
+from .langs import APEX, CSHARP, GO, JAVA, JS_COMPONENTS, JS_TS, KOTLIN, PHP, PROTO, RUST
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
@@ -136,8 +136,8 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
-    ``imports`` says which file of the repo a JS or TS import names, from the importing
-    file and the specifier as written; None for a package or a module nobody has.
+    ``imports`` says which file of the repo a JS or TS import, or a Rust path, names, from the
+    importing file and the specifier as written; None for a package or a module nobody has.
 
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
@@ -252,10 +252,12 @@ def select_files(
     traversed and every matching file re-read once per extractor. The
     orchestrator now walks once and passes the result down; *files* being None
     keeps the standalone call (and every direct test) working unchanged.
+    A component goes only to a caller whose *extensions* name it, not to all that read ``.ts``.
     """
     if files is None:
         return list(iter_source_files(repo_path, extensions, exclude))
-    return [f for f in files if f[1] in extensions]
+    unasked = tuple(JS_COMPONENTS.keys() - extensions)
+    return [f for f in files if f[1] in extensions and not f[0].lower().endswith(unasked)]
 
 
 def iter_source_files(
@@ -279,7 +281,8 @@ def iter_source_files(
     nested git repos and honours ``.gitignore``, so the scanned set matches the
     repo's actual index.
 
-    Only files whose lower-cased suffix is in *extensions* are yielded.
+    Only files whose lower-cased suffix is in *extensions* are yielded, a
+    component file (``.vue``, ``.svelte``) with the suffix ``.ts``.
     Oversized, binary, generated, and ignored files are already excluded by the
     traverser. Unreadable files are silently skipped.
 
@@ -321,10 +324,23 @@ def walk_source_files(
         return
     # A contract format no language parses (`schema.prisma`) is still read here.
     for info in FileTraverser(
-        root, keep_unparsed=extensions, unparsed_size_limits=unparsed_size_limits
+        root,
+        keep_unparsed=extensions,
+        unparsed_size_limits=unparsed_size_limits,
+        js_test_configs=False,
     ).traverse():
         if os.path.splitext(info.path)[1].lower() in extensions:
             yield info
+
+
+def _as_code(suffix: str, raw: bytes) -> tuple[str, bytes]:
+    """The suffix and bytes a dialect reads: a component is TypeScript, its markup blanked in place."""
+    language = JS_COMPONENTS.get(suffix)
+    if language is None:
+        return suffix, raw
+    from repowise.core.ingestion.sfc_source import prepare_source
+
+    return ".ts", prepare_source(language, raw)
 
 
 def _decoded(raw: bytes) -> str:
@@ -355,6 +371,7 @@ def held_source_files(
                 raw = (root / path).read_bytes()
             except OSError:
                 continue
+        suffix, raw = _as_code(suffix, raw)
         yield path, suffix, _decoded(raw)
 
 
@@ -374,9 +391,11 @@ def read_source_files(
         if exclude is not None and exclude(info.path):
             continue
         try:
-            content = _decoded(Path(info.abs_path).read_bytes())
+            raw = Path(info.abs_path).read_bytes()
         except OSError:
             continue
+        suffix, raw = _as_code(suffix, raw)
+        content = _decoded(raw)
         if compact_sql and suffix == ".sql":
             from .data.dialect import compact_sql_source
 

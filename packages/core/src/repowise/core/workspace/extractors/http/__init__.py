@@ -15,6 +15,7 @@ the one gate and comment check every contract type shares.
 from __future__ import annotations
 
 import logging
+import os
 from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,8 +25,8 @@ from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
 from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
 
 from ..base import ScanContext, select_files
-from ..dialect import ContractDialect, run_dialect, union_extensions
-from ..langs import PYTHON
+from ..dialect import ContractDialect, read_or_skip, run_dialect, union_extensions
+from ..langs import JS_COMPONENTS, PYTHON
 from .aiohttp_web import AiohttpWebDialect
 from .apex_callouts import ApexCalloutsDialect
 from .apex_rest import ApexRestDialect
@@ -162,7 +163,7 @@ def _file_mounts(dialects: tuple[ContractDialect, ...], ctx: ScanContext) -> lis
             continue
         # A collector may gate its repo-wide pass apart from extraction.
         if ctx.has_any(getattr(dialect, "mount_requires", dialect.requires)):
-            found = collect(ctx)
+            found = read_or_skip(dialect, collect, ctx)
             if found:
                 out.append(found)
     return out
@@ -174,6 +175,11 @@ def _mounts_in(
     """*ctx*'s entries from *dialects*, out of *reads* while they stand."""
     collect = partial(_file_mounts, dialects)
     return collect(ctx) if reads is None else reads.mounts(ctx, world, collect)
+
+
+def _is_component(rel_path: str) -> bool:
+    """Whether *rel_path* is a component (``.vue``), which calls routes and serves none."""
+    return os.path.splitext(rel_path)[1].lower() in JS_COMPONENTS
 
 
 def _count(stats: dict[str, int], key: str, found: int) -> None:
@@ -237,9 +243,10 @@ class HttpExtractor:
         per_file: list[dict[str, str]] = []
         for rel_path, suffix, content in scanned:
             ctx = context(rel_path, suffix, content)
-            found = _mounts_in(ctx, world, self.provider_dialects, route_reads)
-            route_maps += found
-            per_file += found
+            if not _is_component(rel_path):
+                found = _mounts_in(ctx, world, self.provider_dialects, route_reads)
+                route_maps += found
+                per_file += found
             per_file += _mounts_in(ctx, world, self.consumer_dialects, call_reads)
         mounts = merge_mount_maps(per_file)
         world.set_mounts(mounts, merge_mount_maps(route_maps))
@@ -248,7 +255,9 @@ class HttpExtractor:
         for rel_path, suffix, content in scanned:
             ctx = context(rel_path, suffix, content, mounts, repo_index)
             from_parse, declared, unplaced = (
-                self._file_routes(ctx)
+                ([], [], 0)
+                if _is_component(rel_path)
+                else self._file_routes(ctx)
                 if route_reads is None
                 else route_reads.rows(ctx, world, self._file_routes)
             )

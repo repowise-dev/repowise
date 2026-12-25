@@ -390,7 +390,7 @@ async def readers(
 
     Each importer taking a changed name (or the module whole) is followed:
     a test file joins as a reader; a test helper passes it on to the tests
-    importing the helper; a production module joins, and the names it binds
+    importing the helper (and joins too when it is a test itself); a production module joins, and the names it binds
     at module level from a changed one (a re-export, ``X = changed * 2``)
     are followed in turn. Not told: a conftest taking a changed name (its
     fixtures run for tests the map cannot name), a removed name still
@@ -415,8 +415,9 @@ async def readers(
                 return step
             if step is None:
                 continue
-            if step[0] == "test":
+            if step[0] != "module" and is_test(imp.path):
                 tests.add(imp.path)
+            if step[0] == "test":
                 continue
             if step[0] == "module":
                 modules.add(imp.path)
@@ -467,7 +468,7 @@ def _step(
         return None
     if module == path and taken & change.removed:
         return f"{imp.path} imports a name the change removes"
-    if is_test(imp.path):
+    if is_test(imp.path) and not is_support(imp.path):
         return ("test", None)
     if PurePosixPath(imp.path).name == "conftest.py":
         return f"{imp.path} takes a changed name"
@@ -633,6 +634,7 @@ async def module_scoped_tests(
     repo_keys: Collection[str],
     read_source: Callable[[str], str | None] | None = None,
     is_test: Callable[[str], bool],
+    is_support: Callable[[str], bool],
 ) -> dict[str, frozenset[str]]:
     """``{changed file: the test files its module-level change needs}`` for *paths*.
 
@@ -643,7 +645,6 @@ async def module_scoped_tests(
     names each takes; *read_source* reads an importer as the checkout holds it.
     """
     from ..persistence.crud import tests_covering_files
-    from ..test_paths import is_test_related_path
     from .function_hunks import read_sides, run_once_symbols
     from .import_drift import import_resolver, rewiring
     from .test_reach.db import imported_names, load_time_importers
@@ -698,7 +699,7 @@ async def module_scoped_tests(
             read,
             new_text=new,
             is_test=is_test,
-            is_support=lambda p: is_test_related_path(p) and not is_test(p),
+            is_support=is_support,
             once=once,
         )
         if isinstance(seen, Readers):

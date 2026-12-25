@@ -262,6 +262,19 @@ def test_a_library_name_binds_only_what_the_includes_define(
     assert "free" not in rows
 
 
+def test_two_bodies_of_a_library_name_stay_undecided(tmp_path: Path) -> None:
+    body = '#include "mem.h"\nvoid free(void *p) { (void)p; }\n'
+    files = {
+        "mem.h": "void free(void *p);\n",
+        "a.c": body,
+        "run.c": '#include "mem.h"\nvoid run(void *p) { free(p); }\n',
+    }
+    assert _callees(_graph(tmp_path / "one", files), "run.c::run") == {"a.c::free"}
+    graph = _graph(tmp_path / "two", files | {"b.c": body})
+    assert _callees(graph, "run.c::run") == set()
+    assert _open(graph, "run.c")["free"] == ("a.c::free", "b.c::free")
+
+
 def test_a_system_header_is_not_the_repositorys_file_of_that_name(tmp_path: Path) -> None:
     graph = _graph(
         tmp_path,
@@ -352,6 +365,14 @@ def test_template_calls_are_sites_and_comparisons_are_not() -> None:
     assert _calls("a.cpp", "cpp", text) == [
         (None, "g"), ("ns", "h"), (None, "m"), (None, "k"),
     ]  # fmt: skip
+
+
+def test_a_built_in_type_marks_a_template_call_written_with_a_space() -> None:
+    text = (
+        "void f(int a, int b, int size_t) { g <int>(a); g <unsigned long>(a); g <wchar_t>(a);\n"
+        "  a < b > (c); a < size_t > (c); a < int(b) > (c); a < int{0} > (c); }\n"
+    )
+    assert _calls("a.cpp", "cpp", text) == [(None, "g")] * 3
 
 
 @pytest.mark.parametrize(("name", "language"), [("a.c", "c"), ("a.cpp", "cpp")])

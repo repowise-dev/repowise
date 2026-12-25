@@ -24,6 +24,7 @@ from repowise.cli.helpers import (
     err_console,
     head_commit_ts,
     load_config,
+    load_state,
     run_async,
     save_state,
 )
@@ -35,7 +36,6 @@ from repowise.core.ingestion.git_indexer import (
     git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
-from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     PruneHoldError,
@@ -844,6 +844,7 @@ def _persist_index_only_update(
     ``last_docs_commit`` lagging behind would in git mode.
     """
     from repowise.core.pipeline.incremental import persist_incremental_index
+    from repowise.core.pipeline.index_ahead import settle_index_ahead
 
     degraded = degraded if degraded is not None else []
     # Failures whose input was this commit range, kept apart from ``degraded``
@@ -985,6 +986,7 @@ def _persist_index_only_update(
     content_clean = not (failed_steps or prune_refusals or content_docs_pending)
     _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
     if not (failed_steps or prune_refusals):
+        settle_index_ahead(new_state)
         # Files an extractor change added or dropped are in this persist; a run
         # that left work behind keeps the old stamp so the next one re-covers them.
         from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
@@ -1170,167 +1172,38 @@ class PageCheckpointer:
             await self._engine.dispose()
 
 
-def _persist_full_update(
-    *,
-    repo_path: Any,
-    repo_name: str,
-    generated_pages: list,
-    file_diffs: list,
-    git_meta_map: dict,
-    new_decision_markers: list,
-    decision_vector_store: Any | None,
-    provider: Any,
-    partial_health_report: Any,
-    dead_code_report: Any,
-    graph_builder: Any,
-    knowledge_graph_result: Any | None,
-    degraded: list[str],
-    dead_code_failed: bool = False,
-    doc_drift_report: Any | None = None,
-    decay_paths: list[str] | None = None,
-    parsed_files: list | None = None,
-    source_map: dict | None = None,
-    git_decay_map: dict | None = None,
-    full_git_summary: Any | None = None,
-    reconcile_full_scope: bool = False,
-    reconcile_full_generation: bool = False,
-    require_config_rebuild_success: bool = False,
-    require_decision_persist_success: bool = False,
-    history_window_changed: bool = False,
-    failed_steps: list[str] | None = None,
-    retry_prune: bool = False,
-    prune_refusals: list[str] | None = None,
-    timings: PhaseTimings | None = None,
-) -> int:
-    """Persist a full (LLM-regenerating) update in one transaction.
+#: What the index write settles; every other stamp of the run waits for the docs write.
+_INDEX_STAMPS = (
+    "graph_update",
+    "last_full_rescore_at",
+    "health_analyzer_version",
+    "security_scanner_version",
+    "working_tree_paths",
+)
 
-    Mirrors :func:`repowise.core.pipeline.incremental.persist_incremental_index`:
-    one engine, one session, so a crash rolls the whole batch back instead of
-    leaving pages committed but health/git/graph rows from the previous
-    commit (the old shape here was eight separate auto-committing sessions).
-    Page upserts fail loudly — pages are the point of docs mode; every other
-    step degrades into ``degraded`` with a logged warning. FTS indexing stays
-    outside the transaction: it is rebuildable and non-transactional anyway.
 
-    Returns the repository's total page count after the write, so the caller
-    can stamp ``state["total_pages"]`` with the real DB total (regeneration
-    upserts existing pages, so accumulating ``len(generated_pages)`` inflates
-    the count forever).
+def save_index_state(run: Any, failed_steps: list[str]) -> None:
+    """Record a docs-mode update's index write, before its pages are written.
 
-    ``failed_steps`` (when supplied) collects the range-scoped failed steps,
-    as :func:`~repowise.core.pipeline.incremental.persist_incremental_index` does.
+    Built on the stored state, not the run's: the page plan, config, renderer,
+    extractor and history stamps say the documentation followed too, and a run
+    stopped from here on must still find that work owed. ``last_docs_commit``
+    stays, so the next docs update covers the same range again.
     """
-    return run_async(
-        _persist_full_update_async(
-            repo_path=repo_path,
-            repo_name=repo_name,
-            generated_pages=generated_pages,
-            file_diffs=file_diffs,
-            git_meta_map=git_meta_map,
-            new_decision_markers=new_decision_markers,
-            decision_vector_store=decision_vector_store,
-            provider=provider,
-            partial_health_report=partial_health_report,
-            dead_code_report=dead_code_report,
-            dead_code_failed=dead_code_failed,
-            graph_builder=graph_builder,
-            knowledge_graph_result=knowledge_graph_result,
-            degraded=degraded,
-            doc_drift_report=doc_drift_report,
-            decay_paths=decay_paths,
-            parsed_files=parsed_files,
-            source_map=source_map,
-            git_decay_map=git_decay_map,
-            full_git_summary=full_git_summary,
-            reconcile_full_scope=reconcile_full_scope,
-            reconcile_full_generation=reconcile_full_generation,
-            require_config_rebuild_success=require_config_rebuild_success,
-            require_decision_persist_success=require_decision_persist_success,
-            history_window_changed=history_window_changed,
-            failed_steps=failed_steps,
-            retry_prune=retry_prune,
-            prune_refusals=prune_refusals if prune_refusals is not None else [],
-            timings=timings,
-        )
-    )
-
-
-async def _persist_full_update_async(
-    *,
-    repo_path: Any,
-    repo_name: str,
-    generated_pages: list,
-    file_diffs: list,
-    git_meta_map: dict,
-    new_decision_markers: list,
-    decision_vector_store: Any | None,
-    provider: Any,
-    partial_health_report: Any,
-    dead_code_report: Any,
-    graph_builder: Any,
-    knowledge_graph_result: Any | None,
-    degraded: list[str],
-    dead_code_failed: bool = False,
-    doc_drift_report: Any | None = None,
-    decay_paths: list[str] | None = None,
-    parsed_files: list | None = None,
-    source_map: dict | None = None,
-    git_decay_map: dict | None = None,
-    full_git_summary: Any | None = None,
-    reconcile_full_scope: bool = False,
-    reconcile_full_generation: bool = False,
-    require_config_rebuild_success: bool = False,
-    require_decision_persist_success: bool = False,
-    history_window_changed: bool = False,
-    failed_steps: list[str] | None = None,
-    retry_prune: bool = False,
-    prune_refusals: list[str] | None = None,
-    timings: PhaseTimings | None = None,
-) -> int:
-    from .full_persist import FullUpdatePersist, write_full_update
-
-    ctx = FullUpdatePersist(
-        repo_path=repo_path,
-        repo_name=repo_name,
-        generated_pages=generated_pages,
-        file_diffs=file_diffs,
-        git_meta_map=git_meta_map,
-        new_decision_markers=new_decision_markers,
-        decision_vector_store=decision_vector_store,
-        provider=provider,
-        partial_health_report=partial_health_report,
-        dead_code_report=dead_code_report,
-        dead_code_failed=dead_code_failed,
-        graph_builder=graph_builder,
-        knowledge_graph_result=knowledge_graph_result,
-        doc_drift_report=doc_drift_report,
-        decay_paths=decay_paths,
-        parsed_files=parsed_files,
-        source_map=source_map,
-        git_decay_map=git_decay_map,
-        full_git_summary=full_git_summary,
-        reconcile_full_scope=reconcile_full_scope,
-        reconcile_full_generation=reconcile_full_generation,
-        full_generation_page_ids=(
-            {page.page_id for page in generated_pages} if reconcile_full_generation else None
-        ),
-        require_config_rebuild_success=require_config_rebuild_success,
-        require_decision_persist_success=require_decision_persist_success,
-        history_window_changed=history_window_changed,
-        # A config scope change re-covers every parsed file, not just the diff.
-        changed_paths=(
-            [parsed.file_info.path for parsed in parsed_files or []]
-            if reconcile_full_scope
-            else persisted_paths(file_diffs, graph_builder)
-        ),
-        log=console.print,
-        degraded=degraded,
-        failed_steps=failed_steps,
-        retry_prune=retry_prune,
-        prune_refusals=prune_refusals if prune_refusals is not None else [],
-        timings=timings,
-    )
-    return await write_full_update(ctx)
+    stored = load_state(run.repo_path)
+    state = {**stored, **{key: run.state[key] for key in _INDEX_STAMPS if key in run.state}}
+    backfill_docs_pointer(state, stored)
+    # An index synced by file content has no range to come back to: a commit
+    # here beside a null docs pointer would read as documented.
+    if run.head and run.content_snapshot is None:
+        state["last_sync_commit"] = run.head
+    if failed_steps:
+        record_repair_marker(state, stored, failed_steps)
+    save_state(run.repo_path, state)
+    # A later save of the run's own state must not take the store back a commit.
+    for pointer in ("last_sync_commit", "last_docs_commit"):
+        if pointer in state:
+            run.state[pointer] = state[pointer]
 
 
 async def _rescore_health_from_db(

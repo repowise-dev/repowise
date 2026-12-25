@@ -26,7 +26,10 @@ from repowise.core.generation.onboarding.subkinds.active_landscape import (
     HotDir,
     HotFile,
 )
-from repowise.core.generation.onboarding.subkinds.getting_started import GettingStartedContext
+from repowise.core.generation.onboarding.subkinds.getting_started import (
+    GettingStartedContext,
+    listed_entry_points,
+)
 from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.structural_labels import structural_page_title
 from repowise.core.providers.llm.template import TemplateProvider
@@ -79,6 +82,24 @@ def test_getting_started_renders(generator):
     assert "**uv**" in page.content
     assert "Run `uv sync`." in page.content
     assert "`httpx`" in page.content
+
+
+@pytest.mark.parametrize("entries", [[], ["src/main.py"], ["a b/`x`.py", "cmd/api/main.go"]])
+@pytest.mark.parametrize("managers", [[], ["uv", "npm"]])
+def test_getting_started_tells_which_entry_points_it_lists(generator, entries, managers):
+    # A quoted document can hold a section of the same name.
+    quoted = "```md\n## Entry points\n- `other.py`\n```"
+    ctx = GettingStartedContext(
+        repo_name="demo",
+        package_managers=managers,
+        user_docs=[DocSection("README.md", "Setup", 3, 9, quoted, ())],
+        entry_points=entries,
+    )
+    page = generator._stub_onboarding_page(
+        _onboarding_spec("getting_started", "getting_started.j2"), ctx, "onboarding/getting_started"
+    )
+
+    assert listed_entry_points(page.content) == entries
 
 
 def test_active_landscape_renders(generator):

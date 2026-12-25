@@ -10,10 +10,10 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable
 from typing import Any
 
+from ..part_kinds import GATEWAY, MIN_ROUTED, SERVICE
+
 Row = dict[str, Any]
 
-#: How many programs a gateway forwards to. One forwarded path is a program with a proxy in it.
-MIN_ROUTED = 2
 #: Node kinds that are a name several repos can write.
 SHARED = frozenset({"topic", "outside"})
 _RUNNING = frozenset({"app", "worker", "job", "gateway"})
@@ -72,8 +72,8 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
     What was read from one place (a program, a store, an image) needs every repo
     it was read from. A topic or an outside system is a name that several repos
     write, and needs one of them. A topic needs one that names it itself
-    (``named_by``): the name can be found in another repo. ``says_own`` and
-    ``provides_own`` stand in for what was told with the help of another repo. A
+    (``named_by``): the name can be found in another repo. ``says_own``,
+    ``part_kind_own`` and ``provides_own`` stand in for what was told with the help of another repo. A
     view stored without these marks may name one, so its topics are left out and
     its evidence is a file and a line without words. A row read from a file at the
     workspace root (``root_file``) can name any repo, so only a reader of every
@@ -91,10 +91,7 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
         and edge["target"] in nodes
         and (row := _visible_edge(edge, allowed)) is not None
     ]
-    routed = Counter(e["source"] for e in edges if e["kind"] == "routes")
-    for node in nodes.values():
-        if node["kind"] == "gateway" and routed[node["id"]] < MIN_ROUTED:
-            node["kind"] = "app"
+    _lower_gateways(nodes, edges)
 
     # What no deploy file starts is listed for its links. Alone, it would tell
     # that a hidden repo has the other end.
@@ -108,6 +105,17 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
         "edges": edges,
         "notes": [n for n in view["notes"] if n["repo"] in allowed],
     }
+
+
+def _lower_gateways(nodes: dict[str, Row], edges: Iterable[Row]) -> None:
+    """A gateway whose visible *edges* do not say so is a program like any other."""
+    routed = Counter(e["source"] for e in edges if e["kind"] == "routes")
+    for node in nodes.values():
+        if routed[node["id"]] < MIN_ROUTED:
+            if node["kind"] == "gateway":
+                node["kind"] = "app"
+            if node.get("part_kind") == GATEWAY:
+                node["part_kind"] = SERVICE
 
 
 def _visible_node(node: Row, allowed: frozenset[str]) -> Row | None:
@@ -124,6 +132,8 @@ def _visible_node(node: Row, allowed: frozenset[str]) -> Row | None:
             return None
     if (provides := row.pop("provides_own", None)) is not None:
         row["provides"] = provides
+    if (part_kind := row.pop("part_kind_own", None)) is not None:
+        row["part_kind"] = part_kind
     if shared:
         # Read from any of its repos. "No reader found" may be false, and
         # leaving it out for some topics only would tell which.
@@ -157,4 +167,4 @@ def _with_visible_evidence(row: Row, allowed: frozenset[str]) -> Row | None:
     return {**shown, "evidence_more": more} if more else shown
 
 
-__all__ = ["MIN_ROUTED", "services_first", "visible_run_view"]
+__all__ = ["services_first", "visible_run_view"]

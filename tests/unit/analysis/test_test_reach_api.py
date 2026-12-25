@@ -431,10 +431,7 @@ def test_unreached_needs_the_whole_import_closure_to_miss() -> None:
     maps = build_walk_maps(g)
     assert "src/c/leaf.py" not in reaching_by_tier(maps, ["src/c/leaf.py"])
     rows = reach_states(maps, ["src/c/leaf.py", "src/d/alone.py"])
-    assert rows["src/c/leaf.py"].state == "reached"
-    assert rows["src/c/leaf.py"].reached.entries == {
-        "tests/test_top.py": frozenset({"src/a/top.py"})
-    }
+    assert rows["src/c/leaf.py"].state == "cannot_tell"
     assert rows["src/d/alone.py"].state == "unreached"
 
 

@@ -238,8 +238,9 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
 - A workspace repo without `.repowise/` gets first-time indexing (index-only, free).
 
-**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is local
-only and **off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)).
+**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is
+**off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)). The files are read
+on your machine, and the model you configured gets short quotes from them ([details](../layers/DECISIONS.md)).
 
 **Bounded rendering.** With `--render-budget`, completed template pages are committed as they finish. Rerun the same
 command to continue after an interruption; pages whose source and renderer revisions are current are skipped. The
@@ -773,7 +774,7 @@ an expiry. Commit the file with the change.
 
 ```bash
 repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
-repowise security dismiss --paths "examples/**" --kinds sql_fstring --reason accepted_risk --note "Samples." --expires 180d
+repowise security dismiss --paths "examples/**" --kinds fstring_sql --reason accepted_risk --note "Samples." --expires 180d
 ```
 
 | Flag | What it does | Default |
@@ -1701,8 +1702,8 @@ repowise report estate --format html --out estate.html
 A section reads `unresolved` when its evidence is insufficient.
 
 Outside a workspace it exits 1. A member with no index, an index from an older repowise, or an unreadable index is
-listed as such. The local server returns the same document at `GET /api/workspace/estate`, and the web UI shows it on
-the workspace **Estate report** page.
+listed as such. The local server returns the same document at `GET /api/workspace/estate`. The web UI's **Workspace
+report** page is a shorter one, to read at a glance and pass on: health, the last seven days and what to do next.
 
 ---
 

@@ -11,12 +11,14 @@ step sees the difference and reads the routes again.
 
 Nothing is held on a resumed or test run, without build units, or when the read
 failed. ``GraphBuilder.routes_not_held`` says why, the route table is read from
-the store, and pages are planned without routes.
+the store, and pages are planned without routes. An index that is there already
+has the last run's entry list, and ``GraphBuilder.stored_entries`` holds that.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,44 +34,6 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-class RunOrigins(Mapping[str, str]):
-    """``code_origin`` of the files a run parsed, as its health pass stores it."""
-
-    def __init__(
-        self,
-        repo_path: Path,
-        parsed_files: Iterable[Any],
-        source_map: Mapping[str, bytes],
-        generated: Iterable[str] = (),
-    ) -> None:
-        from repowise.core.git_refs import project_name
-
-        self._root = repo_path
-        self._project = project_name(repo_path)
-        self._files = {pf.file_info.path: pf.file_info for pf in parsed_files}
-        self._sources = source_map
-        self._read: dict[str, str] = dict.fromkeys(generated, "generated")
-
-    def __getitem__(self, path: str) -> str:
-        from repowise.core.code_origin import code_origin
-
-        if path not in self._read:
-            self._read[path] = code_origin(
-                path,
-                self._sources.get(path),
-                is_test=bool(self._files[path].is_test),
-                project=self._project,
-                repo_root=self._root,
-            )
-        return self._read[path]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter({**self._files, **self._read})
-
-    def __len__(self) -> int:
-        return len({**self._files, **self._read})
-
-
 def _run_index(
     repo_path: Path,
     graph: Any,
@@ -79,6 +43,7 @@ def _run_index(
 ) -> RepoIndex:
     """The index :meth:`RepoIndex._load` will read once the run is stored."""
     from repowise.core.ingestion.symbol_identity import id_holders
+    from repowise.core.run_origins import RunOrigins
     from repowise.core.workspace.repo_index import (
         EXTERNAL_PREFIX,
         ExternalImport,
@@ -121,22 +86,6 @@ def _run_index(
     )
 
 
-def _services(graph_builder: Any) -> RepoServices:
-    """The services ``load_repo_services`` will read once the run is stored."""
-    if getattr(graph_builder, "build_units", None) is None:
-        raise ValueError("no build units were read")
-    from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
-    from repowise.core.build_units.services import services_of_index
-
-    files = (
-        node
-        for node, data in graph_builder.graph().nodes(data=True)
-        if data.get("node_type") == "file"
-        and data.get("language", "unknown") not in IMPORT_TARGET_LANGUAGES
-    )
-    return services_of_index(graph_builder.build_units, files)
-
-
 async def _read(
     repo_path: Path,
     graph_builder: Any,
@@ -156,6 +105,8 @@ async def _read(
         routes_fingerprint,
     )
 
+    if getattr(graph_builder, "build_units", None) is None:
+        raise ValueError("no build units were read")
     index = _run_index(
         repo_path,
         graph_builder.graph(),
@@ -185,16 +136,59 @@ def _graph_whole(graph_builder: Any, parsed_files: list[Any]) -> bool:
     return not has_go or _graph_is_complete(graph_builder, parsed_files)
 
 
+@asynccontextmanager
+async def _open_index(repo_path: Path) -> AsyncIterator[tuple[Any, str] | None]:
+    """A session on the stored index of *repo_path* and its id there, None without one."""
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.database import has_db_store, resolve_db_url
+
+    if not has_db_store(repo_path):
+        yield None
+        return
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            yield None if repo is None else (session, repo.id)
+    finally:
+        await engine.dispose()
+
+
 def _hold_none(graph_builder: Any, reason: str) -> None:
     graph_builder.routes_not_held = reason
     logger.warning("routes_not_held", reason=reason)
 
 
+async def _hold_last_entries(graph_builder: Any, session: Any, repo_id: str) -> None:
+    """Without routes the run cannot list its entries: hold the list the last one stored."""
+    from repowise.core.entries.store import load_entries
+
+    try:
+        graph_builder.stored_entries = await load_entries(session, repo_id)
+    except Exception as exc:
+        logger.warning("stored_entries_not_held", error=repr(exc))
+
+
+async def _hold_last_entries_of(repo_path: Any, graph_builder: Any) -> None:
+    try:
+        async with _open_index(Path(repo_path)) as index:
+            if index is not None:
+                await _hold_last_entries(graph_builder, *index)
+    except Exception as exc:
+        logger.warning("stored_entries_not_held", error=repr(exc))
+
+
 async def hold_routes_of_run(run: Any) -> None:
     """Read the routes of a full index (:class:`~._run.state.PipelineRun`) once it is analysed."""
     builder = run.graph_builder
+    if run.skip_index and builder.held_routes is not None:
+        return  # the stored ones, read back with the graph
     if run.skip_index or run.test_run:
-        return _hold_none(builder, "resumed run" if run.skip_index else "test run")
+        _hold_none(builder, "resumed run" if run.skip_index else "test run")
+        return await _hold_last_entries_of(run.repo_path, builder)
+    from repowise.core.build_units.services import services_of_build
+
     from .held_files import held_by_run
 
     try:
@@ -205,11 +199,12 @@ async def hold_routes_of_run(run: Any) -> None:
             run.source_map,
             held_by_run(run),
             run.traversal_stats,
-            _services(builder),
+            services_of_build(builder),
             reuse=False,
         )
     except Exception as exc:
         _hold_none(builder, repr(exc))
+        await _hold_last_entries_of(run.repo_path, builder)
 
 
 async def hold_routes_of_update(
@@ -224,12 +219,14 @@ async def hold_routes_of_update(
     An update that can move no route holds the stored rows, and the route table
     step then skips as it would have.
     """
+    from repowise.core.build_units.services import services_of_build
+
     from .held_files import held_by_build
     from .incremental.routes import moved_paths
 
     try:
         repo_path = Path(repo_path)
-        services = _services(graph_builder)
+        services = services_of_build(graph_builder)
         stored = await _stored_if_unmoved(repo_path, services, moved_paths(file_diffs))
         graph_builder.held_routes = stored or await _read(
             repo_path,
@@ -243,6 +240,7 @@ async def hold_routes_of_update(
         )
     except Exception as exc:
         _hold_none(graph_builder, repr(exc))
+        await _hold_last_entries_of(repo_path, graph_builder)
 
 
 async def _stored_if_unmoved(
@@ -251,10 +249,7 @@ async def _stored_if_unmoved(
     """The stored routes, when no changed path can move one and this build's code built the
     graph they were read against; None to read them."""
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-    from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.crud.http_routes import list_http_routes
-    from repowise.core.persistence.database import has_db_store, resolve_db_url
     from repowise.core.workspace.repo_routes import (
         HeldRoutes,
         routes_fingerprint,
@@ -262,21 +257,43 @@ async def _stored_if_unmoved(
         update_skips,
     )
 
-    if routes_relevant(changed_paths) or not has_db_store(repo_path):
+    if routes_relevant(changed_paths):
         return None
-    engine = create_engine(resolve_db_url(repo_path))
+    async with _open_index(repo_path) as index:
+        if index is None:
+            return None
+        session, repo_id = index
+        fingerprint = routes_fingerprint(repo_path, services, graph_fingerprint())
+        if not await update_skips(session, repo_id, fingerprint, changed_paths):
+            return None
+        routes = await list_http_routes(session, repo_id)
+        return HeldRoutes(tuple(routes), fingerprint, fresh=False)
+
+
+async def hold_stored_routes(session: Any, repo_id: str, graph_builder: Any) -> None:
+    """Hold the stored routes on a builder read back from the store, so pages are
+    planned from them as the run that stored them planned.
+
+    An index whose routes were never read, or not by its last run, holds none.
+    """
+    from repowise.core.persistence.crud.build_units import load_build_units
+    from repowise.core.persistence.crud.http_routes import (
+        list_http_routes,
+        stored_routes_fingerprint,
+    )
+    from repowise.core.workspace.repo_routes import HeldRoutes
+
     try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            if repo is None:
-                return None
-            fingerprint = routes_fingerprint(repo_path, services, graph_fingerprint())
-            if not await update_skips(session, repo.id, fingerprint, changed_paths):
-                return None
-            routes = await list_http_routes(session, repo.id)
-            return HeldRoutes(tuple(routes), fingerprint, fresh=False)
-    finally:
-        await engine.dispose()
+        fingerprint = await stored_routes_fingerprint(session, repo_id)
+        if fingerprint is None:
+            return await _hold_last_entries(graph_builder, session, repo_id)
+        if getattr(graph_builder, "build_units", None) is None:
+            graph_builder.build_units = await load_build_units(session, repo_id)
+        routes = await list_http_routes(session, repo_id)
+    except Exception as exc:
+        _hold_none(graph_builder, repr(exc))
+        return await _hold_last_entries(graph_builder, session, repo_id)
+    graph_builder.held_routes = HeldRoutes(tuple(routes), fingerprint, fresh=False)
 
 
 def routes_to_store(graph_builder: Any) -> HeldRoutes | None:

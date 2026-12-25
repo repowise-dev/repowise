@@ -2350,8 +2350,7 @@ _ORDER_TREE = {
     "pkg/base.py": "from pkg.query import Query\nfrom pkg import VERSION\n\ndef b():\n    return Query()\n",
     "pkg/manager.py": "from pkg.query import Query\n\ndef m():\n    return Query()\n",
     "pkg/query.py": "class Query:\n    pass\n",
-    # An unresolved reference: a file added anywhere could become its target,
-    # so a refreshing patch re-resolves the page.
+    # Spells the edited name in its text only, and waits for a script.
     "tests/files/strip.html": '<p>VERSION</p><script src="../../pkg/x.js"></script>\n',
 }
 
@@ -2371,9 +2370,9 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
     full = _full(tree, tmp_path / "order-oracle")
 
     assert patched.patch_plan.refresh, patched.patch_plan.reason
-    assert {"pkg/base.py", "tests/files/strip.html"} <= set(patched.patch_plan.scope)
+    assert set(patched.patch_plan.scope) == {"pkg/__init__.py"}
     target = "pkg/query.py"
-    # The raw order differs: base.py was re-resolved, manager.py was seeded.
+    # The raw order differs: __init__.py was re-resolved, the others were seeded.
     assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
 
     def dependents(builder: Any) -> list[str]:
@@ -2383,6 +2382,25 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
         ).dependents
 
     assert dependents(patched) == dependents(full) == ["pkg/__init__.py", "pkg/base.py", "pkg/manager.py"]
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["added", "removed"])
+def test_a_script_a_page_names_is_found_or_lost_by_a_patch(tmp_path: Path, present: bool) -> None:
+    tree = tmp_path / "page"
+    script = {"pkg/x.js": "export function strip() { return 1; }\n"}
+    files = {**_ORDER_TREE, "pkg/other.js": "export const other = 1;\n"}
+    _write(tree, {**files, **(script if present else {})})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    if present:
+        (tree / "pkg/x.js").unlink()
+    else:
+        _write(tree, script)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert (("tests/files/strip.html", "pkg/x.js") in patched.graph().edges) is not present
+    _assert_equals_full(tree, patched, tmp_path)
 
 
 _PACKAGE_CALLER = {
@@ -2567,3 +2585,73 @@ def test_a_python_body_that_types_another_files_call_re_resolves_it(
 
     _assert_equals_full(tree, patched, tmp_path)
     assert _edges(patched) != was
+
+
+_TYPED_CALLS = {
+    "client.py": "import requests\nimport httpx\n\n\nclass Api:\n    def __init__(self):\n        self.c = requests.Session()\n",
+    # Names no package: the type of what it calls stands in client.py.
+    "use.py": "from client import Api\n\n\ndef f(api: Api):\n    return api.c.get('x')\n",
+    "http.ts": "import axios from 'axios';\nimport ky from 'ky';\nexport const api = axios.create();\n",
+    "use.ts": "import { api } from './http';\nexport function g() {\n  return api.get('x');\n}\n",
+    "util.py": "def h():\n    return 1\n",
+    "barrel.ts": "export * from 'pg';\n",
+    "behind.ts": (
+        "import { Pool } from './barrel';\nexport function run() {\n"
+        "  const pool = new Pool();\n  return pool.query('select 1');\n}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("edit", "file", "types"),
+    [
+        pytest.param(
+            _add("client.py", _TYPED_CALLS["client.py"].replace("requests.Session()", "httpx.Client()")),
+            "use.py",
+            {"httpx.Client"},
+            id="another-class",
+        ),
+        pytest.param(
+            _add("client.py", _TYPED_CALLS["client.py"].replace("requests.Session()", "requests.anything()")),
+            "use.py",
+            set(),
+            id="no-certain-type",
+        ),
+        pytest.param(
+            _add("http.ts", _TYPED_CALLS["http.ts"].replace("axios.create()", "ky.create()")),
+            "use.ts",
+            {"ky.KyInstance"},
+            id="another-factory",
+        ),
+        pytest.param(_add("requests/README.md", "# r\n"), "use.py", set(), id="the-repo-takes-the-name"),
+        pytest.param(_add("pg/README.md", "# p\n"), "behind.ts", set(), id="the-name-behind-an-export-star"),
+        pytest.param(
+            _add(
+                "sub.py",
+                "import httpx\nfrom client import Api\n\n\nclass Sub(Api):\n"
+                "    def __init__(self):\n        self.c = httpx.Client()\n",
+            ),
+            "use.py",
+            set(),
+            id="a-subclass-elsewhere-makes-it-again",
+        ),
+    ],
+)
+def test_calls_on_a_library_value_follow_an_edit_where_it_is_made(
+    tmp_path: Path, edit: Any, file: str, types: set[str]
+) -> None:
+    tree = tmp_path / "repo"
+    _write(tree, _TYPED_CALLS)
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    seed = _seed_rows(first)
+    assert {s.module for s in first.external_call_sites[file]} - types
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    scope = patched.patch_plan.scope
+    stored = {p: s for p, s in first.external_call_sites.items() if p not in scope}
+    stored.update(patched.external_call_sites)
+    assert stored == _full(tree, tmp_path / "full").external_call_sites
+    assert {s.module for s in stored.get(file, ())} == types

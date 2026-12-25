@@ -481,7 +481,7 @@ def _refined_plan(
                 resolutions=resolutions,
                 engine_reads=engine_reads,
             )
-        return with_root_changes(graph_builder, patch_plan, resolutions)
+        return with_root_changes(graph_builder, patch_plan, resolutions, engine_reads)
     except Exception as exc:
         logger.warning("graph_patch_scope_failed", error=str(exc))
         return PatchPlan(False, reason=f"patch planning failed: {exc}")

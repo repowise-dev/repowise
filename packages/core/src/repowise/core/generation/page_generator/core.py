@@ -217,6 +217,9 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # ``generate_all``: a failed embed leaves semantic search without
         # them, which a run must not report as healthy.
         self.embed_failed_pages: int = 0
+        # Pages whose generation raised, so none was returned for them. Read by
+        # callers after ``generate_all``: an earlier version of one is out of date.
+        self.failed_page_ids: list[str] = []
         # The class of the first exception that failed an embed: which kind
         # of failure it was, never its message.
         self.embed_error_type: str | None = None
@@ -352,6 +355,7 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # vocabulary as its own.
         reset_house_terms()
         self.embed_failed_pages = 0
+        self.failed_page_ids = []
         self.embed_error_type = None
         self.last_job_id = None
         self.selection = None

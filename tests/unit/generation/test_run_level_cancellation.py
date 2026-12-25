@@ -56,6 +56,7 @@ def _fake_run(max_concurrency: int = 1) -> SimpleNamespace:
         vector_store=None,
         completed_page_summaries={},
         timings=None,
+        gen=SimpleNamespace(failed_page_ids=[]),
     )
 
 
@@ -148,3 +149,4 @@ async def test_run_level_completes_normally_after_fix():
     assert sorted(p.page_id for p in pages) == ["ok-0", "ok-1", "ok-2"]
     # The failing page's summary was never captured, the others' were.
     assert set(run.completed_page_summaries) == {"ok-0", "ok-1", "ok-2"}
+    assert run.gen.failed_page_ids == ["pid-boom"]

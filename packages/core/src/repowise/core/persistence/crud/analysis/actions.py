@@ -53,7 +53,7 @@ from repowise.core.analysis.actions.build import (
     with_leads,
     with_test_reach,
 )
-from repowise.core.analysis.actions.facts import MOCKED_ONLY_VIA, FileFacts
+from repowise.core.analysis.actions.facts import CANNOT_TELL_VIA, MOCKED_ONLY_VIA, FileFacts
 from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.actions.setup import SetupFacts
@@ -322,15 +322,20 @@ async def _history(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     return {"history_commits": commits}
 
 
+#: The :func:`with_test_reach` rows of the states that name no test.
+_NO_TEST_NAMED = {
+    "mocked_only": {"total": 0, "via": MOCKED_ONLY_VIA},
+    "cannot_tell": {"total": None, "via": CANNOT_TELL_VIA},
+}
+
+
 async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FileFacts]) -> dict:
     """Only a file no test reaches may be told to add tests, so only those few are walked."""
     paths = reach_paths(files)
     if not paths:
         return {}
     rows = await any_tests_reaching(session, repo_id, paths)
-    reaching = {
-        path: row.reached or {"total": 0, "via": MOCKED_ONLY_VIA} for path, row in rows.items()
-    }
+    reaching = {path: row.reached or _NO_TEST_NAMED[row.state] for path, row in rows.items()}
     return {"files": with_test_reach(files, reaching)}
 
 

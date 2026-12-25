@@ -900,9 +900,14 @@ def _present_slots(gen: Any, specs: list[Any], contexts: dict[str, Any]) -> set[
 
 async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
     """The shared inputs of the onboarding pages this run writes."""
-    from ...pipeline.held_routes import RunOrigins
+    from ...run_origins import RunOrigins
+    from ..onboarding.starts import run_starts
     from .front_page import run_journeys, top_parts
 
+    page_id = compute_page_id(
+        "onboarding", _onboarding.target_path(_onboarding.SLOT_HOW_IT_WORKS)
+    )
+    prior = (getattr(run.gen, "_prior_pages", None) or {}).get(page_id)
     kg_layers: tuple[dict, ...] = ()
     kg_tour_steps: tuple[dict, ...] = ()
     if run.kg_ctx and run.kg_ctx.available:
@@ -947,5 +952,13 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
             else {}
         ),
         surfaces=_surfaces(run),
+        starts=tuple(
+            run_starts(
+                run.graph_builder,
+                run.parsed_files,
+                prior.metadata if prior else {},
+                run.titled_flow_plans(),
+            )
+        ),
         page_titles=tuple(run.kept_titles()),
     )

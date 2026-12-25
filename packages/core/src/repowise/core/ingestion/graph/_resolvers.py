@@ -765,7 +765,18 @@ class ResolveMixin:
         early_references: dict[str, tuple[list[ResolvedCall], list[Failure]]] = {}
         if progress:
             progress.on_phase_start("graph.calls", len(files_with_calls))
-        for path, parsed in files_with_calls:
+        asked = [(p, pf) for p, pf in self._scoped_items(scope) if pf.calls or pf.references]
+        if scope is None:
+            resolver.hold_engines_for(
+                (path for path, _ in asked), later=(path for path, _ in sites or ())
+            )
+        for path, parsed in asked:
+            if not parsed.calls:
+                stamp_open_calls(self._graph, path, ())
+                early_references[path] = self._reference_candidates(resolver, path, parsed)
+                resolver.file_done(path)
+                check_cancelled()
+                continue
             external: list[ExternalCallSite] = []
             undecided = OpenCallLog()
             resolved = resolve_contained(
@@ -844,6 +855,7 @@ class ResolveMixin:
                     existing["supplied_props"] = frozenset(ex_props | rc.supplied_props)
             if parsed.references:
                 early_references[path] = self._reference_candidates(resolver, path, parsed)
+            resolver.file_done(path)
             check_cancelled()
             if progress:
                 progress.on_item_done("graph.calls")
@@ -851,11 +863,9 @@ class ResolveMixin:
         called = {path for path, _ in files_with_calls}
         uncalled = [path for path, _ in self._scoped_items(scope) if path not in called]
         for path in uncalled:
-            stamp_open_calls(self._graph, path, ())
+            if path not in early_references:
+                stamp_open_calls(self._graph, path, ())
         self._add_external_refs(resolver, uncalled, external_sites)
-        for path, _ in self._scoped_items(scope):
-            if (row := resolver.engine_reads(path)) is not None:
-                self.engine_reads[path] = row
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -871,6 +881,10 @@ class ResolveMixin:
         )
 
         self._add_reference_edges(resolver, scope, early_references)
+        # Taken when each file was done, its references included (``file_done``).
+        for path, _ in self._scoped_items(scope):
+            if (row := resolver.engine_reads(path)) is not None:
+                self.engine_reads[path] = row
         if registrations:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.

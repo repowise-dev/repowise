@@ -685,7 +685,10 @@ def _runs_reason(test: MappedTest, symbol: str) -> str:
 
 
 def _characterization_step(suggestion: RefactoringSuggestion, file_tests: int = 0) -> str:
-    """The step before an edit no test reaches: pin today's behaviour first.
+    """The step before an edit no known test runs: pin today's behaviour first.
+
+    It asks to check before writing a test: the call graph misses most tests of
+    the functions it finds none for.
 
     *file_tests* counts the listed tests that reach the file but not the
     changed function, so the step and the list state the same fact.
@@ -695,9 +698,15 @@ def _characterization_step(suggestion: RefactoringSuggestion, file_tests: int = 
         symbol = suggestion.file_path.rsplit("/", 1)[-1]
     if file_tests:
         files = "its files" if len(affected_files(suggestion)) > 1 else "its file"
-        reach = f"{file_tests} reach {files}" if file_tests > 1 else f"1 reaches {files}"
-        return f"No test reaches `{symbol}` ({reach}); add a characterization test first."
-    return f"No test reaches `{symbol}`; add a characterization test before the edit."
+        tests = f"the {file_tests} that reach" if file_tests > 1 else "the one that reaches"
+        return (
+            f"Check whether a test runs `{symbol}`, starting with {tests} {files}; "
+            "if none does, add a characterization test first."
+        )
+    return (
+        f"Check whether a test runs `{symbol}`; "
+        "if none does, add a characterization test before the edit."
+    )
 
 
 def _prerequisite(

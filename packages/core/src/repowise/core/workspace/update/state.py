@@ -85,8 +85,9 @@ def clear_stale_update_pending(repo_path: Path, indexed_head: str | None) -> Non
 
     A deferred update records the latest HEAD in this marker; the update that
     holds the lock calls this on success. The marker is kept only when it
-    points strictly *ahead* of ``indexed_head``; equal, ancestor and
-    unresolvable commits are cleared.
+    points strictly *ahead* of ``indexed_head``, or at the checked-out commit
+    (after an amend or a rebase the indexed one is no ancestor); equal, older
+    and unresolvable commits are cleared.
     """
     pending_path = repo_path / ".repowise" / ".update.pending"
     try:
@@ -96,16 +97,18 @@ def clear_stale_update_pending(repo_path: Path, indexed_head: str | None) -> Non
     if pending_head and indexed_head and pending_head != indexed_head:
         try:
             # indexed_head is an ancestor of pending_head => strictly ahead,
-            # keep it. Non-zero (incl. unresolvable pending) => safe to clear.
+            # keep it.
             ahead = run_git(
                 ["merge-base", "--is-ancestor", indexed_head, pending_head], repo_path, timeout=10
             )
-            if ahead.returncode == 0:
+            if ahead.returncode == 0 or pending_head == get_head_commit(repo_path):
                 return
         except Exception:
             pass
     with suppress(OSError):
-        pending_path.unlink(missing_ok=True)
+        # A commit turned away while git answered has replaced it: that one is waiting.
+        if pending_path.read_text(encoding="utf-8").strip() == pending_head:
+            pending_path.unlink(missing_ok=True)
 
 
 def read_index_synced_at(repo_path: Path) -> str | None:
@@ -377,16 +380,14 @@ async def reconcile_repo_head_commit(repo_path: Path, head: str | None) -> None:
 
 def member_error(exc: Exception) -> str:
     """Why a workspace member failed, and for a damaged index what to do about it."""
+    from ...damaged_index import way_out
     from ...persistence.database import get_configured_db_url
     from ..store import _corrupt
 
     cause = getattr(exc, "orig", None) or exc
     damaged = isinstance(cause, sqlite3.DatabaseError) and _corrupt(cause)
     if damaged and get_configured_db_url() is None:
-        return (
-            f"its index cannot be read ({cause}). Move wiki.db, wiki.db-wal and "
-            "wiki.db-shm out of its .repowise folder, then run `repowise init` in that repo"
-        )
+        return f"its index cannot be read ({cause}). {way_out(where=' in that repo')}"
     return str(exc)
 
 

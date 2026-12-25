@@ -129,6 +129,7 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
                 progress.task, total=progress.completed, completed=progress.completed
             )
 
+    docs.failed_page_ids = generator.failed_page_ids
     docs.full_stats = {
         "embed_failed_pages": generator.embed_failed_pages,
         "embed_error_type": getattr(generator, "embed_error_type", None),
