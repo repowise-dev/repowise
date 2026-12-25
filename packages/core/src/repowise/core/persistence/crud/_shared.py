@@ -449,23 +449,16 @@ def _column_values(model: type[Any], values: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _bulk_insert(session: AsyncSession, model: type[Any], rows: list[dict[str, Any]]) -> None:
-    """INSERT *rows*; a None is stored as NULL, or as its column's default where it has one.
+    """INSERT *rows*, one statement per batch, as a flush of the same values would store them.
 
     Left to itself the ORM drops every None from its row, and the batch splits
-    into another statement wherever the next row has other Nones.
+    into another statement wherever the next row has other Nones. A column only
+    the database has a default for still splits it, so a caller names its value.
     """
-    defaulted = {
-        key
-        for key, default, server_only in _insert_columns(model)
-        if default is not None or server_only
-    }
-    if defaulted:
-        rows = [
-            {k: v for k, v in row.items() if v is not None or k not in defaulted} for row in rows
-        ]
     stmt = insert(model).execution_options(render_nulls=True)
     for start in range(0, len(rows), _BATCH_SIZE):
-        await session.execute(stmt, rows[start : start + _BATCH_SIZE])
+        batch = [_column_values(model, row) for row in rows[start : start + _BATCH_SIZE]]
+        await session.execute(stmt, batch)
 
 
 async def _batch_delete_in(

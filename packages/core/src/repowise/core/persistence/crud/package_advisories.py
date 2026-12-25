@@ -65,7 +65,7 @@ async def replace_package_advisories(
             "versions_json": json.dumps(list(p.versions)),
             "direct": p.direct,
         }
-        for cols in [_advisory_columns(a) for a in p.advisories] or [{"advisory_id": ""}]:
+        for cols in map(_advisory_columns, p.advisories or (Advisory(""),)):
             # A name spelled twice under one ecosystem keeps its first entry.
             rows.setdefault((base["ecosystem"], p.name, cols["advisory_id"]), {**base, **cols})
     values = list(rows.values())
