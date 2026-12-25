@@ -246,21 +246,37 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     and every finding kept its previous verdict. Normalizing at the read is what
     keeps that from reaching either site.
     """
-    rows = (
-        await session.execute(
-            select(
-                GitMetadata.file_path,
-                *(getattr(GitMetadata, f) for f in _DEAD_CODE_GIT_FIELDS),
-            ).where(GitMetadata.repository_id == repository_id)
+    rows = await _git_fields(session, repository_id, _DEAD_CODE_GIT_FIELDS)
+    for row in rows.values():
+        row["last_commit_at"] = _as_aware_utc(row["last_commit_at"])
+    return rows
+
+
+async def _git_fields(
+    session: AsyncSession, repository_id: str, fields: tuple[str, ...]
+) -> dict[str, dict[str, Any]]:
+    rows = await session.execute(
+        select(GitMetadata.file_path, *(getattr(GitMetadata, f) for f in fields)).where(
+            GitMetadata.repository_id == repository_id
         )
-    ).all()
-    return {
-        r[0]: {
-            f: _as_aware_utc(v) if f == "last_commit_at" else v
-            for f, v in zip(_DEAD_CODE_GIT_FIELDS, r[1:], strict=True)
-        }
-        for r in rows
-    }
+    )
+    return {path: dict(zip(fields, values, strict=True)) for path, *values in rows}
+
+
+#: What ``git_indexer.enrich.compute_percentiles`` ranks a file by.
+_RANKED_GIT_FIELDS = (
+    "temporal_hotspot_score",
+    "commit_count_90d",
+    "history_only",
+    "change_entropy",
+    "co_change_mass",
+    "prior_defect_count",
+)
+
+
+async def get_ranked_git_fields(session: AsyncSession, repository_id: str) -> dict[str, dict]:
+    """``{file_path: {field: value}}`` for the fields hotspots and percentiles are ranked by."""
+    return await _git_fields(session, repository_id, _RANKED_GIT_FIELDS)
 
 
 # Repo-wide-walk signals (co-change pairs, Hassan entropy). A pass that did

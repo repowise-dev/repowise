@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -80,12 +80,22 @@ async def load_stored_git_rows(
     repo_path: Any, paths: list[str] | None
 ) -> dict[str, dict[str, Any]] | None:
     """The whole stored git rows of *paths* (``None``: every file's); ``None`` when unreadable."""
+    from repowise.core.pipeline.resume.rehydrate import stored_git_meta_for
+
+    return await _read_git(
+        repo_path, lambda session, repo: stored_git_meta_for(session, repo, paths)
+    )
+
+
+async def _read_git(
+    repo_path: Any, read: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
+) -> dict[str, dict[str, Any]] | None:
+    """What *read* finds for the repository in its store; ``None`` when unreadable."""
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.database import resolve_db_url
-    from repowise.core.pipeline.resume.rehydrate import stored_git_meta_for
 
     if not _has_store(repo_path):
         return None
@@ -93,11 +103,38 @@ async def load_stored_git_rows(
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
-            return None if repo is None else await stored_git_meta_for(session, repo.id, paths)
+            return None if repo is None else await read(session, repo.id)
     except (SQLAlchemyError, OSError):
         return None
     finally:
         await engine.dispose()
+
+
+async def rank_fresh_git_rows(
+    repo_path: Any,
+    fresh: Mapping[str, dict],
+    git_decay_map: Mapping[str, dict],
+    file_diffs: Iterable[Any],
+) -> None:
+    """Give the *fresh* rows the hotspot flag and percentiles a full index gives them.
+
+    An update reads the history of its changed files only, and a rank needs every
+    file's: the others come from the store, aged by *git_decay_map*, without the
+    files *file_diffs* removed. An unreadable store leaves the rows unranked.
+    """
+    from repowise.core.ingestion.git_indexer import compute_percentiles
+    from repowise.core.persistence.crud import get_ranked_git_fields
+
+    stored = await _read_git(repo_path, get_ranked_git_fields)
+    if stored is None:
+        return
+    changed = {path for diff in file_diffs for path in (diff.path, getattr(diff, "old_path", None))}
+    others = [
+        {**row, **git_decay_map.get(path, {}), "file_path": path}
+        for path, row in stored.items()
+        if path not in changed and path not in fresh
+    ]
+    compute_percentiles([*fresh.values(), *others])
 
 
 def as_full_index_git_rows(
