@@ -745,6 +745,52 @@ async def me(): ...
         }
 
     @pytest.mark.parametrize(
+        ("imported", "registered", "expected"),
+        [
+            pytest.param("use super::*;", "list", {"http::GET::/root"}, id="glob"),
+            pytest.param("use super::list;", "list", {"http::GET::/root"}, id="named"),
+            pytest.param("use super::{v1::list, x};", "list", {"http::GET::/v1"}, id="group"),
+            pytest.param("use crate::v1::list;", "list", {"http::GET::/v1"}, id="from-the-crate"),
+            pytest.param("use crate::v1::list as all;", "all", {"http::GET::/v1"}, id="renamed"),
+            pytest.param("use super::v1;", "v1::list", {"http::GET::/v1"}, id="module"),
+            pytest.param("", "super::list", {"http::GET::/root"}, id="written-out"),
+            pytest.param("use other::list;", "list", set(), id="from-elsewhere"),
+            pytest.param("mod w { use super::super::*; }", "list", set(), id="in-another-module"),
+            pytest.param("", "list", set(), id="not-imported"),
+        ],
+    )
+    def test_rust_utoipa_axum_handler_is_the_one_its_module_sees(
+        self, tmp_path: Path, imported: str, registered: str, expected: set[str]
+    ) -> None:
+        found = self._utoipa_routes(tmp_path, f"""
+            #[utoipa::path(get, path = "/root")]
+            async fn list() {{}}
+            mod v1 {{
+                #[utoipa::path(get, path = "/v1")]
+                pub async fn list() {{}}
+            }}
+            mod v2 {{
+                {imported}
+                fn router() -> OpenApiRouter {{ OpenApiRouter::new().routes(routes!({registered})) }}
+            }}
+        """)
+        assert {contract_id for contract_id, _ in found} == expected
+
+    def test_rust_utoipa_axum_handler_is_not_a_method_of_the_same_name(
+        self, tmp_path: Path
+    ) -> None:
+        found = self._utoipa_routes(tmp_path, """
+            #[utoipa::path(get, path = "/free")]
+            async fn list() {}
+            impl Api {
+                #[utoipa::path(post, path = "/method")]
+                async fn list() {}
+                fn router() -> OpenApiRouter { OpenApiRouter::new().routes(routes!(list)) }
+            }
+        """)
+        assert found == {("http::GET::/free", "list")}
+
+    @pytest.mark.parametrize(
         "source",
         [
             pytest.param(

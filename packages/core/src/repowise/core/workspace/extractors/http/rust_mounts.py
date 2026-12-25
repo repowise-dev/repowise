@@ -131,6 +131,14 @@ class _Fn(_Span):
 
 
 @dataclass(frozen=True)
+class _Owner(_Span):
+    """An ``impl`` block or a module written in place."""
+
+    name: str
+    is_module: bool
+
+
+@dataclass(frozen=True)
 class _Under(_Span):
     """What is written here is served under *prefix*, None when it cannot be read."""
 
@@ -441,14 +449,11 @@ class RustMounts:
 def _functions(source: str) -> tuple[_Fn, ...]:
     """The functions of Rust *source*, in the order they start."""
     code = rust_code(source)
-    owners = [
-        (_Span(m.start("kind"), _close(code, m.end())), _owner(m["kind"], m["head"]))
-        for m in _OWNER_RE.finditer(code)
-    ]
+    owners = _owners(code)
     tests = rust_test_line_ranges(source)
     out: list[_Fn] = []
     for m in _FN_RE.finditer(code):
-        around = [name for span, name in owners if span.start <= m.start() < span.end]
+        around = [o.name for o in owners if o.start <= m.start() < o.end]
         owner = around[-1] if around else ""
         body = _HEADER_END_RE.search(code, m.end())
         line = line_at(source, m.start()) if tests else 0
@@ -464,6 +469,25 @@ def _functions(source: str) -> tuple[_Fn, ...]:
             )
         )
     return tuple(out)
+
+
+@lru_cache(maxsize=16)
+def _owners(code: str) -> tuple[_Owner, ...]:
+    """The ``impl`` blocks and the modules written in *code*, in the order they start."""
+    return tuple(
+        _Owner(
+            m.start("kind"),
+            _close(code, m.end()),
+            _owner(m["kind"], m["head"]),
+            m["kind"] == "mod",
+        )
+        for m in _OWNER_RE.finditer(code)
+    )
+
+
+def _modules_around(code: str, offset: int) -> tuple[str, ...]:
+    """The modules of the file that *offset* is written in, the outermost first."""
+    return tuple(o.name for o in _owners(code) if o.is_module and o.start <= offset < o.end)
 
 
 def _owner(kind: str, head: str) -> str:
@@ -574,11 +598,14 @@ def _shipped(source: str) -> frozenset[str]:
 
 
 @lru_cache(maxsize=16)
-def _uses(code: str) -> tuple[dict[str, str], list[str]]:
-    """What the file's ``use`` items bring in: ``name -> full path``, and the globbed modules."""
+def _uses(code: str, module: tuple[str, ...] | None = None) -> tuple[dict[str, str], list[str]]:
+    """What the file's ``use`` items bring in: ``name -> full path``, and the globbed modules.
+    With *module*, only the items written in that module of the file."""
     named: dict[str, str] = {}
     globs: list[str] = []
     for m in _USE_RE.finditer(code):
+        if module is not None and _modules_around(code, m.start()) != module:
+            continue
         for path, _, alias in (leaf.partition(" as ") for leaf in _leaves(m["tree"])):
             full = "".join(path.split()).removeprefix("::").removesuffix("::self")
             head, _, name = full.rpartition("::")
@@ -693,14 +720,28 @@ class Routers:
     def functions(self, path: str, offset: int) -> list[int]:
         """Where each function of this file that *path*, written at *offset*, names starts.
         One written twice for two builds is there twice."""
-        around = self._file.function(offset)
-        modules = around.path.split("::")[:-1] if around is not None else []
-        # From the module it is written in outwards: `use super::*` is common.
-        for depth in range(len(modules), -1, -1):
-            full = "::".join([*modules[:depth], path.removeprefix("self::")])
-            if found := [f.start for f in self._file.functions if f.path == full]:
-                return found
-        return []
+        return self._named(path, _modules_around(self._file.code, offset), 0)
+
+    def _named(self, path: str, module: tuple[str, ...], hops: int) -> list[int]:
+        """:meth:`functions` for a *path* in *module*: its own function, else what its
+        ``use`` brings in. A module does not see the names of the one around it."""
+        first, _, rest = path.partition("::")
+        if first == "self":
+            return self._named(rest, module, hops)
+        if first == "super":
+            return self._named(rest, module[:-1], hops) if module else []
+        if first == "crate":
+            return self._named(rest, (), hops) if not _module_name(self._ctx.rel_path) else []
+        full = "::".join([*module, path])
+        found = [f.start for f in self._file.functions if f.path == full]
+        if found or hops >= _MAX_HOPS:
+            return found
+        named, globs = _uses(self._file.code, module)
+        if first in named:
+            brought = [f"{named[first]}::{rest}" if rest else named[first]]
+        else:
+            brought = [f"{glob}::{path}" for glob in globs]
+        return sorted({start for full in brought for start in self._named(full, module, hops + 1)})
 
     def served(self, offset: int, path: str | None) -> str | None:
         """*path*, registered at *offset*, below everything around it; None when that
