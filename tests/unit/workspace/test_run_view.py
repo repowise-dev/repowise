@@ -951,14 +951,28 @@ def test_a_store_needs_every_repo_it_was_read_from(
     assert "postgres" not in repr(seen) and "infra" not in repr(seen)
 
 
+@pytest.mark.parametrize("built", ["./postgres", "../infra/postgres"])
+def test_a_store_two_files_of_a_repo_start_is_one_store(tmp_path: Path, built: str) -> None:
+    folder = {"./postgres": "shop", "../infra/postgres": "infra"}[built]
+    files = {
+        "shop/compose.yml": f"services:\n  db: {{build: {built}}}\n",
+        "shop/compose.prod.yml": "services:\n  db: {image: 'postgres:16'}\n",
+        f"{folder}/postgres/Dockerfile": "FROM bitnami/postgresql:16\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    assert [n["repos"] for n in view["nodes"]] == [["shop"]]
+
+
 def test_a_store_known_from_several_repos_needs_one_of_them(tmp_path: Path) -> None:
     says = "services:\n  db: {image: 'postgres:16'}\n"
     files = {
         "shop/compose.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
         "infra/compose.yml": says,
         "ops/compose.yml": says,
+        "images/postgres/Dockerfile": "FROM postgres:16\n",
     }
-    view = _view(tmp_path, files, {r: RepoServices() for r in ("shop", "infra", "ops")})
+    repos = ("shop", "infra", "ops", "images")
+    view = _view(tmp_path, files, {r: RepoServices() for r in repos})
     [store] = [n for n in view["nodes"] if "shop" in n["repos"]]
     assert store["repos"] == ["infra", "shop"]
 

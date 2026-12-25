@@ -352,20 +352,34 @@ class _Builder:
             if workload.once:  # a job that fills the store, with the store's image
                 self._not_drawn([workload])
                 continue
-            said = [w for w in workloads if w.name == workload.name and _says_image(w)]
-            own = [w for w in said if w.repo == workload.repo]
-            entries = [workload] if _says_image(workload) else own
+            self._add_store_read(workload, workloads, kind, product, unit)
+
+    def _add_store_read(
+        self,
+        workload: DeployedWorkload,
+        workloads: Collection[DeployedWorkload],
+        kind: str,
+        product: str,
+        unit: DeployedUnit | None,
+    ) -> None:
+        """Add the store *workload* starts, with no repo that its product is not known from."""
+        said = [w for w in workloads if w.name == workload.name and _says_image(w)]
+        own = [w for w in said if w.repo == workload.repo]
+        lent = None
+        if said and not own and workload.name != product:
+            # Only another repo says it, and one that does is enough.
+            lent = min(said, key=lambda w: (not _store_image(w), w.repo is None, w.file))
+        if unit is not None and unit.repo != workload.repo:
+            entries = own or ([lent] if lent else [])
             if image := next(filter(None, map(_store_image, entries)), None):
-                # Its own repo says what it is, whatever another repo calls the same.
-                self._add_store(workload, IMAGE_KINDS[image], image)
-                continue
-            node = self._add_store(workload, kind, product)
-            if not entries and workload.name == product:
-                continue
-            if said and not entries:  # known from another repo: one that says it is enough
-                self._started_by(node, min(said, key=lambda w: (w.repo is None, w.file)))
-            if unit is not None:
-                self._built_from(node, unit)
+                kind, product, unit = IMAGE_KINDS[image], image, None
+            elif not entries and workload.name == product:
+                unit = None
+        node = self._add_store(workload, kind, product)
+        if lent is not None:
+            self._started_by(node, lent)
+        if unit is not None:
+            self._built_from(node, unit)
 
     def _add_store(self, workload: DeployedWorkload, kind: str, product: str) -> _Node:
         key = "product" if kind == STORE else "broker"
