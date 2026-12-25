@@ -218,14 +218,16 @@ async def load_stored_file_signals(
                 if repo is None:
                     return None
                 dry = await session.execute(
-                    select(HealthFinding.file_path, HealthFinding.details_json).where(
+                    select(
+                        HealthFinding.file_path, HealthFinding.details_json, HealthFinding.status
+                    ).where(
                         HealthFinding.repository_id == repo.id,
                         HealthFinding.biomarker_type == DRY_VIOLATION.name,
                         # Marked as fixed: finding it again reopens it.
                         HealthFinding.status != "resolved",
                     )
                 )
-                details = {row.file_path: detail_map(row) for row in dry}
+                found = {row.file_path: (detail_map(row), row.status != "open") for row in dry}
                 files = await session.execute(
                     select(
                         HealthFileMetric.file_path,
@@ -234,7 +236,7 @@ async def load_stored_file_signals(
                     ).where(HealthFileMetric.repository_id == repo.id)
                 )
                 return {
-                    path: StoredFile(bool(tested), pct, details.get(path))
+                    path: StoredFile(bool(tested), pct, *found.get(path, ()))
                     for path, tested, pct in files
                 }
         finally:

@@ -327,6 +327,52 @@ def test_a_test_added_or_removed_moves_its_unchanged_file(tmp_path: Path, monkey
     assert _health_rows(incremental) == (metrics, findings)
 
 
+def test_a_copied_assertion_block_edited_on_one_side_moves_the_other(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """New expected values leave the clone as long as it was, and the blocks no longer equal."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _git(incremental, "init", "-q")
+
+    def checks(name: str, value: int) -> str:
+        fields = ("price", "weight", "height", "width", "depth", "label", "stock", "owner")
+        body = "".join(f"    assert row.{field} == {value}\n" for field in fields)
+        return f"def test_{name}():\n    row = load(1, 2, 3)\n{body}"
+
+    _write(
+        incremental,
+        {
+            "src/app/rows.py": "def load(a, b, c):\n    return a\n",
+            "tests/test_one.py": checks("one", 7),
+            "tests/test_two.py": checks("two", 7),
+            "pyproject.toml": "[project]\nname = 'parity'\n",
+        },
+    )
+    _commit(incremental, "feat: seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+    copied = {row[0] for row in _health_rows(incremental)[1] if "assertion_block" in row[1]}
+    assert copied == {"tests/test_one.py", "tests/test_two.py"}
+
+    _write(incremental, {"tests/test_two.py": checks("two", 8)})
+    _commit(incremental, "test: new values")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+    after = _health_rows(control)
+    assert not [row for row in after[1] if "assertion_block" in row[1]]
+    assert _health_rows(incremental) == after
+
+
 def test_a_clone_added_or_removed_moves_its_unchanged_partner(tmp_path: Path, monkeypatch) -> None:
     """Both sides of a clone read as duplicated, and a commit may touch only one."""
     incremental = tmp_path / "incremental" / "repo"

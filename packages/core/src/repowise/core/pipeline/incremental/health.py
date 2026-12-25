@@ -198,8 +198,9 @@ async def _persist_neighbours(
         if n.markers >= CLONE_MARKERS:
             metric["duplication_pct"] = n.duplication_pct
         metrics.append(metric)
-        # A rewrite gives a finding a new id, so only where such a marker is or was.
-        if fresh or any(f.biomarker_type in n.markers for f in held):
+        # A rewrite gives a finding a new id, so only where one moved.
+        was = [as_biomarker_result(f) for f in held if f.biomarker_type in n.markers]
+        if sorted(map(repr, was)) != sorted(map(repr, fresh)):
             rewritten.append(moved)
     await upsert_health_metrics(session, repo_id, metrics)
     if rewritten:

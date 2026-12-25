@@ -39,12 +39,12 @@ def _performance_only_config(config: dict | None, performance_only: set[str]) ->
 
 def _aged_rows(
     paths: Iterable[str],
-    stored_git_meta: dict[str, dict] | None,
+    stored_git_meta: dict[str, dict],
     git_decay_map: dict[str, dict] | None,
 ) -> dict[str, dict]:
     """The stored git rows of *paths* under this run's time-dependent fields."""
-    stored, aged = stored_git_meta or {}, git_decay_map or {}
-    return {path: {**stored.get(path, {}), **aged.get(path, {})} for path in paths}
+    aged = git_decay_map or {}
+    return {path: {**stored_git_meta.get(path, {}), **aged.get(path, {})} for path in paths}
 
 
 def run_partial_analysis(
@@ -175,14 +175,20 @@ def run_partial_analysis(
                     if _hcfg.has_overrides()
                     else None
                 )
-                _idle = {
-                    path: signals
-                    for path, signals in (stored_file_signals or {}).items()
-                    if path not in _health_changed
-                }
-                _stored = StoredSignals(
-                    _idle, _aged_rows(_idle, stored_git_meta, git_decay_map), _analyzer_config
-                )
+                _stored = None
+                # Without the stored git rows no file would read as a hotspot.
+                if stored_file_signals is not None and stored_git_meta is not None:
+                    _idle = {
+                        path: signals
+                        for path, signals in stored_file_signals.items()
+                        if path not in _health_changed
+                    }
+                    _stored = StoredSignals(
+                        files=_idle,
+                        git_meta=_aged_rows(_idle, stored_git_meta, git_decay_map),
+                        co_change_known=bool(git_decay_map),
+                        config=_analyzer_config,
+                    )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
                 )

@@ -38,6 +38,8 @@ class StoredFile:
     duplication_pct: float | None = None
     #: The ``dry_violation`` finding's details, ``None`` without one.
     dry_violation: Mapping[str, Any] | None = None
+    #: A person triaged that finding, so its row stays when the clone is gone.
+    dry_triaged: bool = False
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,9 @@ class StoredSignals:
     files: Mapping[str, StoredFile]
     #: Their git rows, for the hotspot gate and the co-change weight of a clone.
     git_meta: Mapping[str, dict] = field(default_factory=dict)
+    #: Whether *git_meta* holds this run's co-change history. Without it a clone
+    #: between two unchanged files would lose the weight a full index gives it.
+    co_change_known: bool = False
     #: The repository's config: the pass's own also switches off markers on the
     #: files it only re-reads for performance.
     config: dict | None = None
@@ -73,9 +78,9 @@ def evaluate_neighbours(
     # A pass that found no clones says so in its diagnostics; one that did not
     # look, failed or ran out of time has no answer to compare.
     diagnostics = evaluator.dup_report.diagnostics
-    clones = bool(diagnostics) and not diagnostics.get("timed_out")
-    markers = TEST_MARKERS | CLONE_MARKERS if clones else TEST_MARKERS
-    others = [b.name for b in registered_biomarkers() if b.name not in markers]
+    compared = bool(diagnostics) and not diagnostics.get("timed_out")
+    readable = TEST_MARKERS | CLONE_MARKERS
+    others = [b.name for b in registered_biomarkers() if b.name not in readable]
     evaluator = dataclasses.replace(
         evaluator,
         run=dataclasses.replace(run, disabled=[*run.disabled, *others]),
@@ -84,10 +89,15 @@ def evaluate_neighbours(
     out = []
     for pf in analyzer._target_files(None):
         was = stored.files.get(pf.file_info.path)
-        if was is None or not (
-            _test_moved(evaluator, pf, was) or (clones and _clones_moved(evaluator, pf, was))
+        if was is None:
+            continue
+        clones = compared and _weight_known(evaluator, stored, pf, was)
+        if not (
+            _test_moved(evaluator, pf, was)
+            or (clones and _clones_moved(evaluator, stored, pf, was))
         ):
             continue
+        markers = readable if clones else TEST_MARKERS
         metric, findings, _ = evaluator.assess(pf, analyzer._walk_file(pf, run.vocab))
         out.append(
             NeighbourFile(
@@ -96,7 +106,7 @@ def evaluate_neighbours(
                 metric.has_test_file,
                 metric.duplication_pct,
                 markers,
-                findings,
+                [f for f in findings if f.biomarker_type in markers],
             )
         )
     return out
@@ -116,19 +126,30 @@ def _test_moved(evaluator: FileEvaluator, pf: Any, was: StoredFile) -> bool:
     return now or not detect_inline_tests(source or b"", info.language)
 
 
-def _clones_moved(evaluator: FileEvaluator, pf: Any, was: StoredFile) -> bool:
+def _weight_known(
+    evaluator: FileEvaluator, stored: StoredSignals, pf: Any, was: StoredFile
+) -> bool:
+    if stored.co_change_known or not (was.dry_violation or {}).get("worst_clone_co_change"):
+        return True
+    return not evaluator.clones(pf.file_info.path)[0]
+
+
+def _clones_moved(
+    evaluator: FileEvaluator, stored: StoredSignals, pf: Any, was: StoredFile
+) -> bool:
     path = pf.file_info.path
     pairs, pct = evaluator.clones(path)
-    if not pairs and was.duplication_pct is None and was.dry_violation is None:
-        return False
-    weight = (was.dry_violation or {}).get("worst_clone_co_change")
-    if weight and "co_change_partners_json" not in evaluator.git_meta.get(path, {}):
-        # Its history was not read this run, and without it the clone would lose its weight.
-        return False
     if pct != was.duplication_pct:
         return True
-    if DRY_VIOLATION.name in evaluator.run.file_disabled(path):
-        return was.dry_violation is not None
+    # ``duplicated_assertion_block`` compares the text of both sides, which can
+    # part while the clone stays. A partner the index side leaves out changed.
+    if pf.file_info.is_test and any(
+        side not in stored.files for pair in pairs for side in (pair.file_a, pair.file_b)
+    ):
+        return True
+    stands = was.dry_violation is not None and not was.dry_triaged
+    if not pairs or DRY_VIOLATION.name in evaluator.run.file_disabled(path):
+        return stands
     found = DRY_VIOLATION.detect(
         FileContext(
             file_path=path,
@@ -140,7 +161,9 @@ def _clones_moved(evaluator: FileEvaluator, pf: Any, was: StoredFile) -> bool:
             duplication_pct=pct,
         )
     )
-    if not found or was.dry_violation is None:
-        return bool(found) != (was.dry_violation is not None)
+    if not found:
+        return stands
+    if was.dry_violation is None:
+        return True
     # The stored details also carry the finding's anchor.
     return any(was.dry_violation.get(name) != value for name, value in found[0].details.items())
