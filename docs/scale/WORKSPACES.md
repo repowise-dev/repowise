@@ -313,10 +313,13 @@ The sidebar lists all workspace repos under **Repositories**. Click one for its 
 The System Map answers what a service is connected to and what a change to it can affect. It reads the [system graph](#system-graph), so it is current as of the last update.
 
 - **Search** (`/` or Ctrl/Cmd+K) finds a service, a system or a route, and opens it.
-- **The drawing** shows services as boxes, with a line from each caller to what it calls. A message runs from its publisher to its reader. A dashed line is a likely match to check. Package imports and co-changes are not drawn: imports are listed in words, co-changes have their own page.
-- **Too large to read?** When the services do not fit at a readable size, the page lists systems, most used first. Open one to see its direct neighbours. A `group:` tag, a shared name family or links decide which services form a system.
-- **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
-- **A table** of every service, with or without links.
+- **The map** stands in bands: the services no caller was found for at the top, titled **Front** when a web app or a gateway stands there, then the services they reach, then data and queues. Each kind of part has its own icon and shape. A message runs from its publisher to its reader, and a dashed line is a likely match to check.
+- **Filters** above the map turn kinds of parts and kinds of links on and off. Package links, equal table names and shared history start hidden. One of these with more than 200 lines is not drawn, and the panel of each part still lists it.
+- **The panel of the selected part** lists **Called by**, **Calls**, **Data and queues** and what else links to it. Open a row for each route with the file and line of the call and of the code that serves it. The part and its files link to the pages of their own repository. It also says how many files of the repository could not be read.
+- **What if this changes?** walks the [blast radius](#cross-repo-blast-radius) step by step, and **Follow a request** walks the calls and messages onward. Steps can be missing, because not every connection is found.
+- **Outside systems** are one row of names under the map, with several hosts of one company as one name. With many of them, **Show all** opens the row, and each becomes a part. They are the ones whose address was found in code: one used only through its own package can be missing.
+- **Too large to read?** With more than 80 linked parts or 200 links, the page lists systems, most used first. Open one to see its direct neighbours. A `group:` tag, a shared name family or links decide which services form a system.
+- **A table** of every service that has a link. **Show N without a connection** adds the rest.
 
 When the run view finds at least two connected services, the map shows what your deploy files start instead: services, workers and jobs, the topics and stores between them, and the outside systems they call. It is read from files, not from a live system. A link worded as likely could belong to another program on the same folder.
 
@@ -337,7 +340,7 @@ Use it three ways:
 
 - **REST**: `GET /api/workspace/blast-radius?target=<node-id-or-repo>&max_depth=3&include_behavioral=true`. `target` is a node id (`repo` or `repo::service/path`) or a repo alias (all its services).
 - **MCP**: the opt-in `get_blast_radius` tool (workspace mode, `mcp.tools: ["+get_blast_radius"]`). The `get_risk` PR-mode directive also adds `will_break_consumers` and `missing_cross_repo_cochanges`.
-- **System Map**: select a service and read **If it changes**. It follows structural edges only.
+- **System Map**: select a service and press **What if this changes?** It follows structural edges only.
 
 ---
 
