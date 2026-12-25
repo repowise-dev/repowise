@@ -435,20 +435,26 @@ async def test_a_class_and_its_method_are_not_both_shown(
     assert [g["name"] for g in hits[0]["_grounding"]] == [first]
 
 
-async def test_a_page_about_a_class_gets_it_beside_a_shown_method(
-    session, repo_id, tmp_path
+@pytest.mark.parametrize(
+    ("about", "beside"), [("Cache", ("load", 6, 1)), ("Cache::load", ("Cache", 5, 5))]
+)
+async def test_a_page_keeps_its_body_beside_another_hit_of_the_class(
+    session, repo_id, tmp_path, about, beside
 ) -> None:
     cls = _row(repo_id, "k", "m.py", "Cache", "class", 5, 9)
     cls.language = "python"
     rows = [cls, _py(repo_id, "m", "m.py", "load", 6, 9, "Cache")]
     ctx = await _seed(session, repo_id, tmp_path, rows, {"m.py": _PY})
-    method = {"name": "load", "start_line": 6, "source_excerpt": "def load(self):"}
+    name, start, count = beside
+    source = "\n".join(_PY.splitlines()[start - 1 : start - 1 + count])
+    symbol = {"name": name, "start_line": start, "source_excerpt": source}
     hits = [
-        {"target_path": "m.py", "page_type": "file_page", "symbols": [method]},
-        {"target_path": "m.py::Cache", "page_type": "symbol_spotlight"},
+        {"target_path": "m.py", "page_type": "file_page", "symbols": [symbol]},
+        {"target_path": f"m.py::{about}", "page_type": "symbol_spotlight"},
     ]
     await attach_grounding_bodies(session, repo_id, hits, ctx, "what is the cache for")
-    assert [g["name"] for g in hits[1]["_grounding"]] == ["Cache"]
+    (body,) = hits[1]["_grounding"]
+    assert body["name"] == about.split("::")[-1]
 
 
 async def test_a_spent_budget_stops_the_reads(session, repo_id, tmp_path, monkeypatch) -> None:

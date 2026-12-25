@@ -361,7 +361,7 @@ async def _attach(
             break
         if failed[row.file_path] == max_misfits:
             continue
-        if _repeats(row, reason, shown):
+        if _repeats(row, row.start_line or 0, row.end_line or 0, reason, shown):
             continue
         # A body has at least a character a line: no read for one that cannot fit.
         if min(_span(row), _SYNTH_FULL_SOURCE_LINES) > chars:
@@ -374,7 +374,7 @@ async def _attach(
             misfits += 1
             continue
         last = body["start_line"] + body["source"].count("\n")
-        if shown.carries(row.file_path, body["start_line"], last):
+        if _repeats(row, body["start_line"], last, reason, shown):
             continue
         hit.setdefault("_grounding", []).append({**body, "for": reason})
         shown.add(row.file_path, body["start_line"], last)
@@ -383,14 +383,19 @@ async def _attach(
         misfits = 0
 
 
-def _repeats(row: Any, reason: str, shown: _Spans) -> bool:
-    """Whether the prompt already carries what *row* would add."""
-    first, last = row.start_line or 0, row.end_line or 0
-    if shown.carries(row.file_path, first, last):
+def _repeats(row: Any, first: int, last: int, reason: str, shown: _Spans) -> bool:
+    """Whether the prompt already carries *row*, on lines first..last.
+
+    Coverage weighs each hit's own text, so a page keeps the body it is about
+    even inside another hit's class. Only a related body is left out for that.
+    """
+    path = row.file_path
+    if reason != "related":
+        return shown.starts(path, first)
+    if shown.carries(path, first, last):
         return True
-    # A related class around a shown method would show the method twice.
-    encloses = reason == "related" and row.kind not in _CALLABLE_KINDS
-    return encloses and shown.within(row.file_path, first, last)
+    # A class around a shown method would show the method twice.
+    return row.kind not in _CALLABLE_KINDS and shown.within(path, first, last)
 
 
 class _Spans:
@@ -401,6 +406,10 @@ class _Spans:
 
     def add(self, path: str, first: int, last: int) -> None:
         self.by_path.setdefault(path, []).append((first, last))
+
+    def starts(self, path: str, first: int) -> bool:
+        """Whether a shown range starts on *first*."""
+        return any(a == first for a, _ in self.by_path.get(path, ()))
 
     def carries(self, path: str, first: int, last: int) -> bool:
         """Whether a shown range starts on *first*, cut or not, or holds first..last."""
