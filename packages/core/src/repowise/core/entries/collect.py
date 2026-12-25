@@ -105,8 +105,8 @@ def collect_entries(
     unique: dict[tuple[Any, ...], Entry] = {}
     for entry in found:
         # A route or scheduled job is where its server or hosting file declares it,
-        # also when its function is generated.
-        declared_in = entry.source.rpartition(":")[0] if entry.kind in (ROUTE, JOB) else entry.node
+        # also when its function is generated. Seeded jobs carry a bare path.
+        declared_in = _declared_in(entry)
         if ours(file_of_symbol(declared_in)) and not is_test_symbol(graph, entry.node):
             placed = _placed(graph, entry, services)
             # With no known function two declarations share the file, not the line.
@@ -114,6 +114,15 @@ def collect_entries(
             unique.setdefault(key, placed)
     entries = sorted(unique.values(), key=_order)
     return EntryList(tuple(entries), dict(Counter(e.kind for e in entries)))
+
+
+def _declared_in(entry: Entry) -> str:
+    """The file that declares *entry*, when its source names one."""
+    if entry.kind == ROUTE:
+        return entry.source.rpartition(":")[0]
+    if entry.kind == JOB:
+        return entry.source.rpartition(":")[0] or entry.source
+    return entry.node
 
 
 def _order(entry: Entry) -> tuple[Any, ...]:

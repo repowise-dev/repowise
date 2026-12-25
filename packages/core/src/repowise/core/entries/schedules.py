@@ -42,12 +42,18 @@ def scheduled_jobs(
 ) -> Iterator[Entry]:
     """Jobs ``vercel.json`` and Wrangler files declare, one per cron target."""
     rows = tuple(routes)
-    for path in _config_paths(graph, repo_root):
+    paths = [
+        path
+        for path in _config_paths(graph, repo_root)
+        if not is_excluded_execution_path(path, is_test=graph.nodes.get(path, {}).get("is_test"))
+    ]
+    owners = frozenset(
+        posixpath.dirname(path) for path in paths if PurePosixPath(path).name == _VERCEL
+    )
+    for path in paths:
         name = PurePosixPath(path).name
-        if is_excluded_execution_path(path, is_test=graph.nodes.get(path, {}).get("is_test")):
-            continue
         if name == _VERCEL:
-            yield from _vercel_jobs(path, graph, rows, read)
+            yield from _vercel_jobs(path, graph, rows, read, owners)
         else:
             yield from _wrangler_jobs(path, graph, read, toml=name == _WRANGLER_TOML)
 
@@ -69,80 +75,106 @@ def _config_paths(graph: Any, repo_root: Path | str | None) -> list[str]:
 
 
 def _vercel_jobs(
-    config: str, graph: Any, routes: tuple[Route, ...], read: LineReader
+    config: str,
+    graph: Any,
+    routes: tuple[Route, ...],
+    read: LineReader,
+    owners: frozenset[str],
 ) -> Iterator[Entry]:
     lines = read(config)
-    data = load_json_config("\n".join(lines))
-    crons = data.get("crons") if isinstance(data, dict) else None
-    if not isinstance(crons, list):
-        return
+    crons = _json_crons(load_json_config("\n".join(lines)))
     folder = posixpath.dirname(config)
-    local = [r for r in routes if _inside(r.file_path, folder)]
+    # A route belongs to the deepest project whose ``vercel.json`` contains it.
+    local = [r for r in routes if _vercel_owner(r.file_path, owners) == folder]
     at = 0
     for item in crons:
-        if not isinstance(item, dict):
+        pair = _cron_pair(item, "path", "schedule")
+        if pair is None:
             continue
-        target, schedule = item.get("path"), item.get("schedule")
-        if (
-            not isinstance(target, str)
-            or not target
-            or not isinstance(schedule, str)
-            or not schedule
-        ):
+        target, schedule = pair
+        route = _unique_get_route(local, target)
+        if route is None:
             continue
-        matches = [r for r in local if r.path == target and r.method.upper() in _GET_METHODS]
-        if len(matches) != 1:
+        node = _route_node(graph, route)
+        if node is None:
             continue
-        route = matches[0]
-        node = route.handler_symbol_id if route.handler_symbol_id in graph else route.file_path
-        if node not in graph:
-            continue
-        found = _next_line(lines, json.dumps(target, ensure_ascii=False), at)
-        if not found:
-            found = _next_line(lines, target, 0)
-        if found:
-            at = found
+        found, at = _locate(lines, json.dumps(target, ensure_ascii=False), target, at)
         source = f"{config}:{found}" if found else config
-        yield Entry(
-            node,
-            JOB,
-            schedule,
-            source,
-            file=route.file_path,
-            line=route.line,
-        )
+        yield Entry(node, JOB, schedule, source, file=route.file_path, line=route.line)
+
+
+def _json_crons(data: Any) -> list[Any]:
+    if not isinstance(data, dict):
+        return []
+    crons = data.get("crons")
+    return crons if isinstance(crons, list) else []
+
+
+def _cron_pair(item: Any, key: str, name: str) -> tuple[str, str] | None:
+    if not isinstance(item, dict):
+        return None
+    target, schedule = item.get(key), item.get(name)
+    if not isinstance(target, str) or not target or not isinstance(schedule, str) or not schedule:
+        return None
+    return target, schedule
+
+
+def _vercel_owner(path: str, owners: frozenset[str]) -> str | None:
+    """The folder of the deepest ``vercel.json`` whose project holds *path*."""
+    containing = [folder for folder in owners if _inside(path, folder)]
+    return max(containing, key=len, default=None)
+
+
+def _unique_get_route(routes: list[Route], target: str) -> Route | None:
+    matches = [r for r in routes if r.path == target and r.method.upper() in _GET_METHODS]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _route_node(graph: Any, route: Route) -> str | None:
+    node = route.handler_symbol_id if route.handler_symbol_id in graph else route.file_path
+    return node if node in graph else None
 
 
 def _wrangler_jobs(config: str, graph: Any, read: LineReader, *, toml: bool) -> Iterator[Entry]:
     lines = read(config)
     text = "\n".join(lines)
     data = parse_toml_or_none(text) if toml else load_json_config(text)
-    if not isinstance(data, dict):
+    settings = _wrangler_settings(data)
+    if settings is None:
         return
+    main, crons = settings
+    target = _main_path(posixpath.dirname(config), main)
+    if target is None:
+        return
+    node = _scheduled_node(graph, target)
+    if node is None:
+        return
+    # The line holding the crons list; a cron string is declared after it.
+    at = next((i for i, line in enumerate(lines) if "crons" in line), 0)
+    for cron in crons:
+        if not isinstance(cron, str) or not cron.strip():
+            continue
+        found, at = _locate(lines, cron, cron, at)
+        source = f"{config}:{found}" if found else config
+        yield Entry(node, JOB, cron, source)
+
+
+def _wrangler_settings(data: Any) -> tuple[str, list[Any]] | None:
+    if not isinstance(data, dict):
+        return None
     main = data.get("main")
     triggers = data.get("triggers")
     crons = triggers.get("crons") if isinstance(triggers, dict) else None
     if not isinstance(main, str) or not main.strip() or not isinstance(crons, list):
-        return
-    target = _main_path(posixpath.dirname(config), main)
-    if target is None:
-        return
+        return None
+    return main, crons
+
+
+def _scheduled_node(graph: Any, target: str) -> str | None:
     node = make_symbol_id(target, "scheduled")
-    if node not in graph or graph.nodes.get(node, {}).get("node_type") != "symbol":
-        return
-    # The line holding the crons list; a cron string is declared after it.
-    start = next((i for i, line in enumerate(lines) if "crons" in line), 0)
-    at = start
-    for cron in crons:
-        if not isinstance(cron, str) or not cron.strip():
-            continue
-        found = _next_line(lines, cron, at)
-        if not found:
-            found = _next_line(lines, cron, 0)
-        if found:
-            at = found
-        source = f"{config}:{found}" if found else config
-        yield Entry(node, JOB, cron, source)
+    if node in graph and graph.nodes.get(node, {}).get("node_type") == "symbol":
+        return node
+    return None
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -159,6 +191,12 @@ def _main_path(folder: str, main: str) -> str | None:
     if path == ".." or path.startswith("../") or path.startswith("/"):
         return None
     return path
+
+
+def _locate(lines: list[str], quoted: str, raw: str, at: int) -> tuple[int, int]:
+    """The line of the declaration at or after *at*, and where to search next."""
+    found = _next_line(lines, quoted, at) or _next_line(lines, raw, 0)
+    return found, found or at
 
 
 def _next_line(lines: list[str], value: str, start: int) -> int:

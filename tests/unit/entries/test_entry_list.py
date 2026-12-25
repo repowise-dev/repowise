@@ -592,6 +592,38 @@ def test_two_vercel_projects_with_the_same_path_join_their_own_route(tmp_path: P
     ]
 
 
+def test_a_root_vercel_cron_does_not_join_a_nested_projects_route(tmp_path: Path) -> None:
+    files = {
+        "vercel.json": '{"crons": [{"path": "/api/cleanup", "schedule": "0 1 * * *"}]}',
+        "one/vercel.json": '{"crons": [{"path": "/api/cleanup", "schedule": "0 2 * * *"}]}',
+        "one/pages/api/cleanup.ts": "export default function handler() {}\n",
+    }
+    route = Route(
+        "GET",
+        "/api/cleanup",
+        "next-pages",
+        "one/pages/api/cleanup.ts",
+        1,
+        "one/pages/api/cleanup.ts::handler",
+    )
+    builder, parsed = _build(tmp_path, files, [route])
+    jobs = [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"]
+    assert [(e.name, e.node, e.source) for e in jobs] == [
+        ("0 2 * * *", "one/pages/api/cleanup.ts::handler", "one/vercel.json:1"),
+    ]
+
+
+def test_a_scheduled_job_seed_in_a_vendored_file_is_not_listed(tmp_path: Path) -> None:
+    files = {
+        ".gitattributes": "vendor/** linguist-vendored\n",
+        "vendor/tasks.py": (
+            "from celery import shared_task\n\n@shared_task\ndef cleanup():\n    return 1\n"
+        ),
+    }
+    builder, parsed = _build(tmp_path, files)
+    assert [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"] == []
+
+
 def test_a_wrangler_jsonc_cron_joins_its_scheduled_handler(tmp_path: Path) -> None:
     files = {
         "worker/src/index.ts": "export function scheduled() {}\n",
