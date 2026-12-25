@@ -370,6 +370,25 @@ def test_which_definition_a_foreign_function_means(
         assert moved == {"src/user.rs"}
 
 
+def test_a_re_export_decides_which_definition_a_foreign_function_means(tmp_path: Path) -> None:
+    """Nobody edits the file that defines it, and its import leads elsewhere."""
+    lib = "pub mod ffi;\npub mod more;\npub mod one;\npub mod other;\npub mod user;\npub use crate::%s::Other;\n"
+    start = {
+        **_FOREIGN,
+        "src/lib.rs": lib % "ffi",
+        "src/ffi.rs": "pub struct Other;\n" + _FOREIGN["src/ffi.rs"],
+        "src/other.rs": "pub struct Other;\n",
+        "src/one.rs": "use crate::Other;\n" + _DEFINED,
+        "src/more.rs": _DEFINED,
+    }
+    repo = PatchedRepo(tmp_path, start)
+    for files in ({**start, "src/lib.rs": lib % "other"}, start):
+        plan, wrong, moved = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert "src/user.rs" in moved
+
+
 def test_a_field_added_reaches_who_already_reads_it(tmp_path: Path) -> None:
     start = {
         **_REPO,

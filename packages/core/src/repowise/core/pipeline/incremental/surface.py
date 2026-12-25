@@ -34,6 +34,7 @@ from repowise.core.ingestion.lang_helpers import swift
 from repowise.core.ingestion.models import Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
+from repowise.core.ingestion.type_engine.reads import PAIRED
 from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
 # Body-only patching is enabled only for languages covered by the resolver
@@ -456,27 +457,11 @@ def _changed_declarations(
             return None
         return unpack_header(parsed.flow)
 
-    changed: set[tuple[Any, ...]] = set()
+    changed: set[tuple[Any, ...]] = {PAIRED}
     for path, (before, after) in surface_edits.items():
         if (after or before).file_info.language in READS_KEPT:
             changed |= changed_keys(path, header(before), header(after))
-        changed |= {key[:2] for key in _symbol_keys(before) ^ _symbol_keys(after)}
     return frozenset(changed)
-
-
-def _symbol_keys(parsed: Any | None) -> set[tuple[Any, ...]]:
-    """What the symbols of a file answer: those there are, in any language, and the free
-    functions a declaration without a body may mean. Of several, it means the one whose
-    file imports it, so each of these is told by its id and its file's imports too."""
-    if parsed is None:
-        return set()
-    keys: set[tuple[Any, ...]] = {("symbol", s.id) for s in parsed.symbols}
-    imports = frozenset(i.module_path for i in parsed.imports)
-    return keys | {
-        ("defined", s.name, s.id, imports)
-        for s in parsed.symbols
-        if s.parent_name is None and not s.is_declaration
-    }
 
 
 def plan_patch(

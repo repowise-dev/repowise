@@ -22,8 +22,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("names", type key)``             the names of all members the type itself declares
 ``("declaring", name)``             the types of the repo that declare a member of that name
 ``("callable", name)``              whether the repo has a function or type of that name
-``("symbol", symbol id)``          whether the repo has that symbol, of any kind
-``("defined", name)``               the bodies of that name outside any type, their files' imports
+``PAIRED``                         a symbol of the same name in another file, see below
 ``("sig", member id)``             a member's resolved signature, an answer
 ``("param", member id, position)`` one parameter's type, an answer
 ``("written", member id)``         its written return type, an answer
@@ -44,6 +43,11 @@ from collections.abc import Iterable
 from typing import Any
 
 from .frontend import LIBRARY
+
+#: Asked by an answer that rests on symbols beside the headers: the like of a symbol in the
+#: file another build reads, the body of a function that is only declared. What it is
+#: depends on the symbols and imports of all files, so any edit that others see changes it.
+PAIRED = ("paired", "")
 
 Key = tuple[Any, ...]
 #: A file's path, or the key of a cached answer.

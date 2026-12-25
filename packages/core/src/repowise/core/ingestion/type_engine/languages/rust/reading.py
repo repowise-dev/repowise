@@ -16,6 +16,7 @@ from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
 from ...facts import Body, Expr
 from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
+from ...reads import PAIRED
 from ...types import NULL, Type, substitute
 from .inference import Inference
 from .modules import PRIMITIVES, TYPES, VALUES, Item, Modules, Scope
@@ -936,7 +937,7 @@ class RustReader:
         for member in members:
             if member.decl.body is None and (member.owner is None or member.owner.kind == "module"):
                 # ``extern "C"``: its call goes on to the one definition of the name.
-                self._index.log.ask(("defined", member.name))
+                self._index.log.ask(PAIRED)
         symbols = tuple(dict.fromkeys(m.decl.symbol_id for m in members))
         named = tuple(s for s in symbols if s is not None)
         impls = {m.owner.key if m.owner is not None else None for m in members}
