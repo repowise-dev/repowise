@@ -383,11 +383,10 @@ def _git_files_holding(
     return None if untracked is None else tracked + untracked
 
 
-def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]], bool] | None:
+def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]], set[str]] | None:
     """The files writing each of *names* as a whole word, from one git grep for
-    them all, and whether that read every file of the repository (it does not
-    read a submodule, a nested repository or what a sparse checkout leaves out).
-    ``None`` when it did not finish.
+    them all, and the names no file of the repository writes: none of them
+    unless every file was read. ``None`` when it did not finish.
     """
     args = ["-c", "grep.fullName=false", "grep", "-zowFa", "--no-color"]
     args += [x for n in names for x in ("-e", n)]
@@ -409,18 +408,27 @@ def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]
             hits |= {(f, m.decode()) for m in word.findall((root / f).read_bytes())}
     held: dict[str, set[str]] = {n: set() for n in names}
     # A match can spell a shorter name too: ``Client`` in ``Client.get``.
-    spelled = {m: [n for n in names if re.search(_word_bounded(n), m)] for _f, m in hits}
+    spelled = {
+        m: [n for n in names if re.search(_word_bounded(n), m)] for m in {m for _f, m in hits}
+    }
     for f, m in hits:
         if not _pruned(f):
             for n in spelled[m]:
                 held[n].add(f)
-    unread = (root / ".gitmodules").exists() or any(f.endswith("/") for f in untracked)
-    if not unread and not all(held.values()):
-        # Asked only for a name no file holds: the one case it decides.
-        args = ["config", "--type=bool", "--get", "core.sparseCheckout"]
-        sparse = _git_output(root, args, _GIT_GREP_SECONDS, (0, 1))
-        unread = sparse is None or sparse.strip() == "true"
-    return held, not unread
+    written = {n for found in spelled.values() for n in found}
+    # Another encoding spells a non-ASCII name in other bytes.
+    absent = {n for n in names if n not in written and n.isascii()}
+    return held, absent if absent and _reads_every_file(root, untracked) else set()
+
+
+def _reads_every_file(root: Path, untracked: list[str]) -> bool:
+    """Whether git grep and *untracked* cover the repository: it has no submodule,
+    nested repository or file a sparse checkout left out, and git does not
+    ignore *root* itself."""
+    if (root / ".gitmodules").exists() or any(f.endswith("/") for f in untracked):
+        return False
+    tracked = _git_output(root, ["ls-files", "-tz"], _GIT_GREP_SECONDS, (0,))
+    return bool(tracked or (tracked is not None and untracked)) and "\0S " not in f"\0{tracked}"
 
 
 def _untracked_holding(

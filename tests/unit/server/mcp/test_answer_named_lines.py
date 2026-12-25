@@ -167,9 +167,43 @@ async def test_a_part_git_does_not_read_keeps_a_name_from_being_called_missing(r
 
 
 async def test_a_sparse_checkout_calls_no_name_missing(repo):
-    subprocess.run(["git", "-C", str(repo), "config", "core.sparseCheckout", "true"], check=True)
+    skip = ["update-index", "--skip-worktree", _LISTED]
+    subprocess.run(["git", "-C", str(repo), *skip], check=True)
     out = await _ask(["unfoldActs", "foldActs"])
     assert out["identifiers_elsewhere"] and "identifiers_not_found" not in out
+
+
+async def test_a_folder_git_ignores_calls_no_name_missing(repo, monkeypatch):
+    # The served folder has no repository of its own and the one above ignores it.
+    _git(repo, {".gitignore": "served/\n", "served/client.js": "function foldActs() {}\n"})
+
+    async def served(_repo):
+        return repo / "served"
+
+    monkeypatch.setattr(named_lines, "_live_root", served)
+    assert await _ask(["foldActs", "unfoldActs"]) == await _ask(None)
+
+
+async def test_a_name_in_an_unindexed_folder_or_encoding_is_not_missing(repo):
+    _git(repo, {".vscode/tasks.json": "buildActs\n", "web/other.js": ""})
+    (repo / "web/other.js").write_bytes("function größeActs() {}\n".encode("latin-1"))
+    assert await _ask(["buildActs", "größeActs"]) == await _ask(None)
+
+
+async def test_an_index_older_than_the_file_places_no_longer_name(repo, monkeypatch):
+    from types import SimpleNamespace
+
+    async def lookup(*_a):
+        return [
+            SimpleNamespace(
+                name="foldActs", qualified_name="foldActs", file_path="web/new.js", start_line=1
+            )
+        ]
+
+    _git(repo, {"web/new.js": "function foldActsTwice() {}\nfoldActs()\n", "web/client.js": ""})
+    monkeypatch.setattr(named_lines, "_exact_symbols", lookup)
+    out = await _ask(["foldActs"])
+    assert out["identifiers_elsewhere"] == {"foldActs": "web/new.js:2"}
 
 
 async def test_a_failed_symbol_lookup_costs_its_own_name_only(repo, monkeypatch):

@@ -47,8 +47,8 @@ _MAX_HEADS = 12
 # A name, a dotted name or a hyphenated key, whose ends git and the scan bound alike.
 _NAME = re.compile(r"(?:[^\W\d]|\$)(?:[\w$.\-]*\w)?")
 
-#: What :func:`find_names` returns: the files of each name, and whether every file was read.
-_Holders = tuple[dict[str, set[str]], bool]
+#: What :func:`find_names` returns: the files of each name, and the names no file holds.
+_Holders = tuple[dict[str, set[str]], set[str]]
 
 
 async def find_names(repo: str | None, names: tuple[str, ...]) -> _Holders | None:
@@ -123,7 +123,7 @@ async def _unlisted(
     repo: str | None,
     scope: str | None,
     held: dict[str, set[str]],
-    read_all: bool,
+    absent: set[str],
 ) -> tuple[dict[str, tuple[str, int]], list[str]]:
     """``({name: (path, line)}, names no file holds)``, both in the caller's order."""
     from repowise.core.evidence.ingest import load_origins
@@ -147,7 +147,7 @@ async def _unlisted(
             with contextlib.suppress(Exception):
                 defs[n] = await _exact_symbols(session, repo_id, n, [n])
         # ``Owner.member`` is written apart where it is defined.
-        held = {n: held[n] | {d.file_path for d in found} for n, found in defs.items()}
+        held = {n: held[n] | {d.file_path for d in found if "." in n} for n, found in defs.items()}
         held = {
             n: files for n, files in held.items() if not any(_names_file(reply, f) for f in files)
         }
@@ -155,9 +155,7 @@ async def _unlisted(
         paths = {f for files in held.values() for f in files}
         origins = await load_origins(session, repo_id, paths, test_flags=flags)
         scoped = await resolve_scope(session, repo_id, scope, root)
-    missing = [
-        n for n, files in held.items() if read_all and not files and _is_missing(n, reply, flags)
-    ]
+    missing = [n for n in held if n in absent and _is_missing(n, reply, flags)]
     if scoped.missing and scoped.scope is None:
         return {}, missing
 
@@ -219,6 +217,9 @@ def _line_of(root: Path, name: str, files: list[str], defs: list[Any]) -> tuple[
     live line still names it, else a line that defines it, else a use. None when
     the scan ran out of time."""
     rows = _definition_rows(root, [n for n in defs if n.file_path in files])
+    # The index may be older than the file: ``total`` can now be ``total_v2``.
+    word = re.compile(_word_bounded(name.rsplit(".", 1)[-1]))
+    rows = [r for r in rows if word.search(r["text"])]
     if not rows:
         rows, reasons = scan_literal(root, files, name, True)
         if _stopped_on_budget(reasons):
