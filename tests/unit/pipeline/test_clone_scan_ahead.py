@@ -8,6 +8,7 @@ import multiprocessing
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.analysis.health import HealthAnalyzer
-from repowise.core.analysis.health.duplication import detect_clones, isolation
+from repowise.core.analysis.health.duplication import DuplicationReport, detect_clones, isolation
 from repowise.core.analysis.health.duplication.isolation import CloneScanAhead
 from repowise.core.ingestion.git_indexer import indexer
 from repowise.core.pipeline import run_pipeline
@@ -80,20 +81,77 @@ def test_the_health_pass_reads_the_scan_already_running(tmp_path, files, monkeyp
         scan.stop()
 
 
-def test_a_scan_whose_worker_dies_ends_as_an_empty_report(files, monkeypatch) -> None:
-    _replace_worker(monkeypatch, os._exit, 3)
+def _wait_until_running(started: list) -> None:
+    deadline = time.monotonic() + 30
+    while not (started and started[0].is_alive()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def _die(*_args) -> None:
+    os._exit(3)
+
+
+def _failed_scan(files, monkeypatch) -> CloneScanAhead:
+    """A scan whose worker died; the next worker is a real one."""
+    with monkeypatch.context() as patch:
+        patch.setattr(isolation, "_worker", _die)
+        scan = CloneScanAhead(files, {}, None)
+        assert isinstance(scan._report.exception(60), RuntimeError)
+    return scan
+
+
+def test_a_scan_whose_worker_dies_is_made_again(files, monkeypatch) -> None:
+    scan = _failed_scan(files, monkeypatch)
+    assert _pairs(_clone_pass(files, scan)) == _pairs(detect_clones(files)) != []
+
+
+def test_a_second_scan_that_fails_too_leaves_an_empty_report(files, monkeypatch) -> None:
+    started = _replace_worker(monkeypatch, os._exit, 3)
+    assert _clone_pass(files, CloneScanAhead(files, {}, None)).pairs == []
+    assert len(started) == 2
+
+
+def test_a_stopped_scan_is_not_made_again(files, monkeypatch) -> None:
+    started = _replace_worker(monkeypatch, time.sleep, 600)
     scan = CloneScanAhead(files, {}, None)
-    with pytest.raises(RuntimeError, match="exit code 3"):
-        scan.report()
+    scan.stop()
     assert _clone_pass(files, scan).pairs == []
+    assert len(started) == 1
+
+
+def test_a_stop_that_comes_after_the_failure_starts_no_second_scan(files, monkeypatch) -> None:
+    scan = _failed_scan(files, monkeypatch)
+    started = _replace_worker(monkeypatch, time.sleep, 600)
+    monkeypatch.setattr(isolation.log, "warning", lambda *_a, **_k: scan.stop())
+    assert _clone_pass(files, scan).pairs == []
+    assert started == []
+
+
+def test_a_stop_ends_the_second_scan(files, monkeypatch) -> None:
+    scan = _failed_scan(files, monkeypatch)
+    started = _replace_worker(monkeypatch, time.sleep, 600)
+    with ThreadPoolExecutor(1) as health_pass:
+        report = health_pass.submit(scan.report)
+        _wait_until_running(started)
+        scan.stop()
+        assert not started[0].is_alive()
+        with pytest.raises(RuntimeError, match="stopped"):
+            report.result(30)
+
+
+def test_a_scan_past_its_time_limit_reports_and_is_not_made_again(files, monkeypatch) -> None:
+    scan = CloneScanAhead(files, {}, None)
+    scan.stop()
+    late = DuplicationReport(diagnostics={"timed_out": True})
+    monkeypatch.setattr(scan, "_report", SimpleNamespace(result=lambda: late))
+    monkeypatch.setattr(scan, "_scan", lambda: pytest.fail("scanned twice"))
+    assert _clone_pass(files, scan) is late
 
 
 def test_stopping_a_scan_ends_its_worker(files, monkeypatch) -> None:
     started = _replace_worker(monkeypatch, time.sleep, 600)
     scan = CloneScanAhead(files, {}, None)
-    deadline = time.monotonic() + 30
-    while not (started and started[0].is_alive()) and time.monotonic() < deadline:
-        time.sleep(0.01)
+    _wait_until_running(started)
     scan.stop()
     assert not started[0].is_alive()
     with pytest.raises(RuntimeError, match="stopped"):

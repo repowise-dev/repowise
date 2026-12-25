@@ -13,8 +13,11 @@ import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+import structlog
 
 from repowise.core.cancellation import check_cancelled
 
@@ -29,6 +32,8 @@ from .detector import (
 )
 from .limits import DuplicationLimits
 from .token_cache import persisted_bytes
+
+log = structlog.get_logger(__name__)
 
 # Process startup is needless overhead for the small repositories common in
 # unit tests and editor workflows. Repositories above this size are where the
@@ -222,7 +227,7 @@ class CloneScanAhead:
     ) -> None:
         self._stop = ScanStop()
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="clone-scan")
-        self._report = self._thread.submit(
+        self._scan = partial(
             detect_clones_with_isolation,
             parsed_files,
             git_meta_map,
@@ -230,6 +235,7 @@ class CloneScanAhead:
             isolation_file_threshold=0,
             stop=self._stop,
         )
+        self._report = self._thread.submit(self._scan)
 
     @staticmethod
     def runs_apart(file_count: int) -> bool:
@@ -237,8 +243,19 @@ class CloneScanAhead:
         return file_count >= _ISOLATION_FILE_THRESHOLD
 
     def report(self) -> DuplicationReport:
-        """The scan's report once it is done; raises what the scan raised."""
-        return self._report.result()
+        """The scan's report once it is done.
+
+        One that failed is made again: beside the checkpoint a worker can run
+        out of memory that is free by now. :meth:`stop` ends that one too, or keeps
+        it from starting.
+        """
+        try:
+            return self._report.result()
+        except Exception as exc:
+            if self._stop.asked:
+                raise
+            log.warning("clone_scan_ahead_failed", error=str(exc))
+        return self._thread.submit(self._scan).result()
 
     def stop(self) -> None:
         """End the scan if it still runs, and wait until its worker is gone."""
