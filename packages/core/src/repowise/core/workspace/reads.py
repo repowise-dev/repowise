@@ -485,6 +485,8 @@ def conformance_for_repo(report: dict | None, repo: str) -> dict[str, list]:
 
 def conformance_view(report: dict, *, repo: str | None = None) -> dict[str, Any]:
     """The conformance report, narrowed to findings that involve *repo*."""
+    from repowise.core.workspace.conformance import MATCHER_KEYS
+
     # A report written before cycle totals were recorded has no total_cycles;
     # the listed count beats a default of zero beside a non-empty list.
     total_cycles = report.get("total_cycles", len(report.get("cycles", [])))
@@ -512,4 +514,6 @@ def conformance_view(report: dict, *, repo: str | None = None) -> dict[str, Any]
             {_node_repo(v.get("source", "")) for v in violations}
             | {_node_repo(v.get("target", "")) for v in violations}
         ),
+        # Like the rules they are in, these belong to the workspace, not to one repo.
+        **{key: report[key] for key in (*MATCHER_KEYS, "pattern_changes") if key in report},
     }

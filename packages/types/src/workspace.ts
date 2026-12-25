@@ -710,6 +710,26 @@ export interface DependencyCycle {
   async_legs?: number;
 }
 
+/** A name in a rule that matches no service, so the rule checks nothing. */
+export interface EmptyRuleMatcher {
+  /** The rule, as the CLI prints it. */
+  where: string;
+  matcher: string;
+  /** The one known name it probably stands for. */
+  suggestion?: string | null;
+}
+
+/** A name in a rule that a service had before it was renamed. */
+export interface RenamedRuleMatcher {
+  where: string;
+  matcher: string;
+  /** What those services are called now. */
+  suggestion: string;
+  /** What the rule covers until the name is written out. */
+  covers: "earlier" | "current" | "both" | "neither";
+  message: string;
+}
+
 export interface ConformanceReport {
   version: number;
   /**
@@ -733,6 +753,13 @@ export interface ConformanceReport {
   /** False when the graph had too little evidence for "no cycles" to mean anything. */
   cycles_determined?: boolean | null;
   evidence?: GraphEvidence | null;
+  /** Of the whole workspace, also when a repo narrows the findings. Null on an older report. */
+  empty_matchers?: EmptyRuleMatcher[] | null;
+  /** Why a name that matches nothing could not be told from one of a repo not read. */
+  matchers_not_checked?: string | null;
+  renamed_matchers?: RenamedRuleMatcher[] | null;
+  /** What patterns cover since the last update changed service names, one sentence each. */
+  pattern_changes?: string[];
 }
 
 // ---------------------------------------------------------------------------

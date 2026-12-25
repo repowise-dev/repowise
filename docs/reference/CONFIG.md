@@ -1913,7 +1913,8 @@ conformance:
 
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
 never to behavioral co-change. A `source` or `target` that matches no service
-gets a warning with the closest name, and does not change the exit code. One
+gets a warning with the closest name, on the Conformance view too, and does not
+change the exit code. One
 that uses a service's folder name from 0.65 still applies to
 that service, with the new name in the warning
 ([more](../scale/WORKSPACES.md#architecture-conformance)). While the last workspace update left a repo unread, no name is called missing and the
