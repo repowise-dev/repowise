@@ -33,6 +33,7 @@ const KIND_LABELS: Record<string, string> = {
   unreachable_file: "Unreachable files",
   unused_export: "Unused exports",
   unused_internal: "Unused internals",
+  unused_method: "Unused methods",
   zombie_package: "Zombie packages",
 };
 

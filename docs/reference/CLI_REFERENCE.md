@@ -105,7 +105,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | from environment |
-| `--model` | Model (e.g. `claude-sonnet-5-5`). | provider default |
+| `--model` | Model (e.g. `claude-sonnet-5-6`). | provider default |
 | `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`. | auto-detect |
 | `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
@@ -231,12 +231,14 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 
 - It refreshes the graph, git metadata, health, dead code and, when the graph changes shape, the knowledge graph.
 - A failed best-effort step (git metadata, decisions, dead code, ...) still exits 0. It is listed in the completion panel and the JSON `done` event's `degraded` array, and the next update retries it.
+- In a workspace, a repo that fails to update does not stop the others. It is named with the reason, the run exits `2`, and the JSON `done` event has `ok: false` and `outcome: "members_failed"`.
 - After a single repo, `update` runs [`repowise sources sync`](#repowise-sources-sync) for its configured plugin sources. A failing source prints one line and the update still exits 0.
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
 - A workspace repo without `.repowise/` gets first-time indexing (index-only, free).
 
-**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is local
-only and **off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)).
+**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is
+**off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)). The files are read
+on your machine, and the model you configured gets short quotes from them ([details](../layers/DECISIONS.md)).
 
 **`--full` on a full index.** Brings the new commits in with no cascade cap, has the model rewrite every stale page it
 wrote (one cost preview, skipped by `--yes`), renders any structural page still stale, then reports what is left.
@@ -613,7 +615,7 @@ repowise dead-code --safe-only --min-confidence 0.8 --repo backend
 |------|--------------|---------|
 | `--min-confidence` | Minimum confidence. | `0.4` |
 | `--safe-only` | Only safe-to-delete findings. | off |
-| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package`. | all |
+| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package`. | all |
 | `--format` | `table`, `json`, `md`. | `table` |
 | `--include-internals` / `--no-include-internals` | Private/underscore symbols. | off |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | Unused declared packages. | on |
@@ -766,7 +768,7 @@ an expiry. Commit the file with the change.
 
 ```bash
 repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
-repowise security dismiss --paths "examples/**" --kinds sql_fstring --reason accepted_risk --note "Samples." --expires 180d
+repowise security dismiss --paths "examples/**" --kinds fstring_sql --reason accepted_risk --note "Samples." --expires 180d
 ```
 
 | Flag | What it does | Default |
@@ -1694,8 +1696,8 @@ repowise report estate --format html --out estate.html
 A section reads `unresolved` when its evidence is insufficient.
 
 Outside a workspace it exits 1. A member with no index, an index from an older repowise, or an unreadable index is
-listed as such. The local server returns the same document at `GET /api/workspace/estate`, and the web UI shows it on
-the workspace **Estate report** page.
+listed as such. The local server returns the same document at `GET /api/workspace/estate`. The web UI's **Workspace
+report** page is a shorter one, to read at a glance and pass on: health, the last seven days and what to do next.
 
 ---
 

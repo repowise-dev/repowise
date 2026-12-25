@@ -316,7 +316,13 @@ class MeasuredRow(_OmitAbsentWindow):
     """One ranked production function of one run."""
 
     #: Sent only when it holds a value, so rows without it keep their bytes.
-    _omit_absent: ClassVar[tuple[str, ...]] = ("constructed_by", "database", "closure", "wait_share")
+    _omit_absent: ClassVar[tuple[str, ...]] = (
+        "constructed_by",
+        "database",
+        "closure",
+        "guessed_callers",
+        "wait_share",
+    )
 
     symbol_id: str
     file_path: str
@@ -351,6 +357,9 @@ class MeasuredRow(_OmitAbsentWindow):
     #: The listed callers that reach a Python ``__init__`` by constructing its
     #: class (``Foo(...)``), not by calling it. Absent otherwise.
     constructed_by: list[str] | None = None
+    #: How many of ``callers_total`` only a name match joins to the function,
+    #: the run not having measured them. They come last. Absent when none.
+    guessed_callers: int | None = None
     #: Owner and last change come from the function's own lines; null without
     #: its blame row (never the file's owner).
     owner: MeasuredOwner | None

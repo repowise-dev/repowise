@@ -127,6 +127,7 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
         if progress.task is not None:
             gen_progress.update(progress.task, total=progress.completed, completed=progress.completed)
 
+    docs.failed_page_ids = generator.failed_page_ids
     docs.full_stats = {
         "embed_failed_pages": generator.embed_failed_pages,
         "embed_error_type": getattr(generator, "embed_error_type", None),
@@ -182,6 +183,7 @@ def render_stale_structure(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) 
                 graph_builder=run.graph_builder,
                 repo_structure=run.repo_structure,
                 git_meta_map=run.render_git_meta,
+                git_decay_map=run.git_decay_map,
                 page_ids=page_ids,
                 cfg=run.cfg,
                 concurrency=opts.concurrency,

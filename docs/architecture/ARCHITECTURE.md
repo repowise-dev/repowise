@@ -160,17 +160,21 @@ Key tables:
 
 | Table | Purpose |
 |-------|---------|
-| `repos` | Registered repositories, sync state, provider config |
-| `wiki_pages` | All generated wiki pages with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
-| `page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
-| `symbols` | Symbol index: every function, class, method across all files |
+| `repositories` | Registered repositories, sync state, provider config |
+| `wiki_pages` | All generated wiki pages, keyed by `(repository_id, id)` because a page id repeats across repositories, with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
+| `wiki_page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
+| `wiki_symbols` | Symbol index: every function, class, method across all files |
 | `answer_cache` | Memoised `get_answer` responses keyed by `(repository_id, question_hash)` plus the provider/model used. Repeated questions return at zero LLM cost; cache entries are invalidated by repository re-indexing. |
 | `generation_jobs` | Job state machine with checkpoint fields for resumability |
 | `webhook_events` | Every received webhook event (deduplication, audit, retry) |
-| `symbol_rename_history` | Detected renames for auditing and targeted text patching |
 | `graph_nodes` / `graph_edges` | SQLite-backed graph for repos exceeding 30K nodes |
 | `git_metadata` | Per-file git history: commit counts, ownership, co-change partners, hotspot/stable flags |
-| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages |
+| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages, with triage status |
+| `decision_records` | Architectural decisions and their staleness |
+| `security_findings` | Static security signals with kind and severity |
+| `llm_costs` | Per-call token and USD cost rows |
+| `conversations`, `chat_messages` | Chat state and structured messages |
+| `page_fts` (SQLite) | FTS5 mirror of page titles and content, for full-text search |
 
 If you delete the SQL store, you lose everything and must re-run `repowise init`.
 
@@ -466,7 +470,9 @@ meaning is easy to get wrong:
 - `imports`: file A imports from file B
 - `defines` / `has_method`: file A defines symbol B; class A has method B
 - `calls`: symbol A calls symbol B. Carries a confidence and a
-  `ResolutionOrigin` naming how it was resolved
+  `ResolutionOrigin` naming how it was resolved. A class body that calls its own
+  class's method starts at the file's module symbol, since that class and method
+  already hold a `has_method` edge and the graph has one edge per pair
 - `extends` / `implements` / `method_implements`: heritage, implementor →
   interface
 - `dispatches_to`: base method → an implementation that *could* answer for it.
@@ -474,6 +480,8 @@ meaning is easy to get wrong:
   is a possible dispatch target rather than a proven override
 - `references`: something holds a handle to a function (dispatch table, callback
   field, registration macro). Not a claim that it is ever invoked
+- `starts_job`: a function queues a Celery task. A worker runs it, so no execution
+  flow crosses it
 - `framework` / `framework_binds`: framework wiring, file-level and symbol-level.
   Deliberately never `calls`: nothing here is source the parser could have seen
 - `reads`: a data reference, file → file (C# member access). File-level only
@@ -490,20 +498,29 @@ meaning is easy to get wrong:
   every metric and view, and kept in the knowledge-graph export.
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
-which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 40 values in
+which runs after the static import graph is built. Every call edge is stamped
+with a `ResolutionOrigin`, a closed vocabulary of 37 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
-span runs from `same_file` and `self_scope` at 0.95, through import- and
+span runs from `pascal_property_accessor` at 1.0 and `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Twelve of the 40 are **receiver-typing** origins: they resolve a call on a
-variable by reading the variable's declaration (a local, a parameter, an
-enclosing class's field, or a type a framework decorator imposed), then resolving
-the method on that type. Registered for Java, C#, Python, Go, Kotlin and Swift.
+Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
+variable by reading the variable's declaration (a local, a parameter, or
+an enclosing class's field), then resolving the method on that type. Registered for
+Java, Go and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
+An entry there can also name an `engine`, which then answers every call of its
+language in place of the tiers. C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and
+JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
+expression of a method body from the facts the parser stored for the file, applies the
+language's own rules (overloads in C#, lookup and narrowing in Python, PHP and
+TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin), and
+stamps its edges `type_engine`. Where the rules of C#, Rust or Kotlin leave several
+members it makes no edge. In the others a value that may be one of a few classes gets an
+edge to the method of each.
 
 Call sites are extracted by tree-sitter for every AST-parsed language using
 per-language `.scm` query files. Results are stored as `CallSite` dataclasses and
@@ -933,6 +950,7 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `unreachable_file`: file with `in_degree == 0`, not an entry point, test, or config
 - `unused_export`: public symbol with no incoming edges (but file IS imported)
 - `unused_internal`: private symbol with no `calls` edges from same file; a COBOL paragraph is judged from the program's source text instead
+- `unused_method`: C# method whose every user is itself unused, with no undecided call or unexplained mention of its name
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
@@ -945,8 +963,9 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `safe_to_delete` only set at confidence >= `SAFE_CONFIDENCE_THRESHOLD` (0.7),
   and NOT for files matching dynamic patterns (`*Plugin*`, `*Handler*`,
   `*Adapter*`, `*Middleware*`), and NOT for paths carrying a runtime-load risk
-  factor. The rungs above are an evidence scale, not the tier boundaries; the
-  boundaries live in `core/analysis/dead_code/risk_factors.py`
+  factor. Never set for a whole file: `unreachable_file` is a review candidate
+  at any confidence. The rungs above are an evidence scale, not the tier
+  boundaries; the boundaries live in `core/analysis/dead_code/risk_factors.py`
 
 **Never flagged as dead:**
 - `__init__.py` public re-exports
@@ -1686,6 +1705,7 @@ dead_code:
   detect_unreachable_files: true
   detect_unused_exports: true
   detect_unused_internals: false   # off by default, higher false positive rate
+  detect_unused_methods: true      # C# only
   detect_zombie_packages: true
   min_confidence: 0.4
   safe_to_delete_threshold: 0.7

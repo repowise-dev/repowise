@@ -33,13 +33,22 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+import posixpath
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
+from repowise.core.empty_matchers import (
+    Matcher,
+    MatcherCheck,
+    Renaming,
+    check_matchers,
+    is_pattern,
+    listed,
+)
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
@@ -62,6 +71,9 @@ CONFORMANCE_FILENAME = "conformance.json"
 #: A rule violation always reads as an error; cycles read as a warning by default
 #: (a cycle is a smell, a denied dependency is an explicit policy breach).
 SEVERITY_VIOLATION = "violation"
+
+#: What a stored report says of the names in the rules.
+MATCHER_KEYS = ("empty_matchers", "matchers_not_checked", "renamed_matchers")
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +220,9 @@ class ConformanceReport:
     #: :func:`.graph_evidence.graph_evidence` of the checked graph, as a dict.
     #: None on a report written before evidence was recorded.
     evidence: dict[str, Any] | None = None
+    #: The rule matchers that cover no service, as a dict. None on a report written
+    #: before they were looked for.
+    matchers: dict[str, Any] | None = None
 
     @property
     def cycles_determined(self) -> bool | None:
@@ -250,6 +265,7 @@ class ConformanceReport:
             "violating_repos": self.violating_repos,
             "cycles_determined": self.cycles_determined,
             "evidence": self.evidence,
+            **(self.matchers or dict.fromkeys(MATCHER_KEYS)),
         }
 
     @classmethod
@@ -267,6 +283,12 @@ class ConformanceReport:
             total_cycles=data.get("total_cycles", len(cycles)),
             total_capped=bool(data.get("total_capped", False)),
             evidence=data.get("evidence"),
+            matchers=None
+            if data.get("empty_matchers") is None
+            else {
+                **{k: data.get(k) for k in MATCHER_KEYS},
+                **({"pattern_changes": data["pattern_changes"]} if "pattern_changes" in data else {}),
+            },
         )
 
 
@@ -287,12 +309,82 @@ class _CompiledRule:
         return self.source_pred(src, tags_by_repo) and self.target_pred(tgt, tags_by_repo)
 
 
-def _compile(rule: ConformanceRule) -> _CompiledRule:
+def _compile(
+    rule: ConformanceRule, nodes: Collection[SystemNode], tags_by_repo: dict[str, list[str]]
+) -> _CompiledRule:
     return _CompiledRule(
         rule=rule,
-        source_pred=compile_matcher(rule.source),
-        target_pred=compile_matcher(rule.target),
+        source_pred=_covering(rule.source, nodes, tags_by_repo, allow=rule.allow)[0],
+        target_pred=_covering(rule.target, nodes, tags_by_repo, allow=rule.allow)[0],
     )
+
+
+def _covering(
+    raw: str,
+    nodes: Collection[SystemNode],
+    tags_by_repo: dict[str, list[str]],
+    *,
+    allow: bool = False,
+) -> tuple[MatcherPredicate, Renaming | None]:
+    """What *raw* covers among *nodes*, and what it was written for when names have changed.
+
+    A name that has moved to another service keeps its earlier meaning when a
+    stored graph recorded it (:attr:`SystemNode.former`). With no record it could be
+    either service, which is read strictly (:meth:`Renaming.strict`).
+    """
+    covers = compile_matcher(raw)
+    pattern = raw.strip()
+
+    def had_it(node: SystemNode) -> bool:
+        return any(fnmatchcase(name, pattern) for name in _earlier_names(node))
+
+    now = [n for n in nodes if covers(n, tags_by_repo)]
+    was = [n for n in nodes if n.service_path and not covers(n, tags_by_repo) and had_it(n)]
+    if not was:
+        return covers, None
+    # Of those covered now, the ones that only took the name.
+    took = [n for n in now if not (_covers_place(n, pattern) or had_it(n))]
+    renaming = _renaming(pattern, was, now, took)
+    if now and not any(n.former for n in was):
+        renaming = renaming.strict(exempts=allow)
+    ids = {n.id for n in now}
+    if renaming.covers != "both":
+        ids -= {n.id for n in took}
+    if renaming.covers in ("both", "earlier"):
+        ids |= {n.id for n in was}
+    return (lambda node, _tags: node.id in ids), renaming
+
+
+def _renaming(
+    pattern: str, was: list[SystemNode], now: list[SystemNode], took: list[SystemNode]
+) -> Renaming:
+    certain = [n for n in now if n not in took]
+    always = [pattern] if any(n.repo == pattern for n in certain) else [n.id for n in certain]
+    return Renaming(
+        tuple((n.name, n.service_path or "") for n in was),
+        tuple(n.id for n in took),
+        always=tuple(always),
+    )
+
+
+def _covers_place(node: SystemNode, pattern: str) -> bool:
+    return fnmatchcase(node.id, pattern) or fnmatchcase(node.repo, pattern)
+
+
+def _earlier_names(node: SystemNode) -> tuple[str, ...]:
+    """What *node* was called before; its folder (the name up to 0.65) when that is not known."""
+    if not node.service_path:
+        return (node.name,)
+    if node.former is None:
+        return (posixpath.basename(node.service_path),)
+    return tuple(node.former) or (node.name,)
+
+
+def _known_nodes(graph: SystemGraph, tags_by_repo: dict[str, list[str]]) -> list[SystemNode]:
+    """Every service a rule may name: a repo no link was found for has no node, but it exists."""
+    alone = sorted(set(tags_by_repo) - {n.repo for n in graph.nodes})
+    repos = [SystemNode(id=r, repo=r, service_path=None, name=r) for r in alone]
+    return [*graph.known_nodes, *repos]
 
 
 def check_conformance(
@@ -308,8 +400,9 @@ def check_conformance(
     service-granular so that stays small.
     """
     tags_by_repo = tags_by_repo or {}
-    deny = [_compile(r) for r in rules if not r.allow]
-    allow = [_compile(r) for r in rules if r.allow]
+    nodes = _known_nodes(graph, tags_by_repo)
+    deny = [_compile(r, nodes, tags_by_repo) for r in rules if not r.allow]
+    allow = [_compile(r, nodes, tags_by_repo) for r in rules if r.allow]
     if not deny:
         return []
 
@@ -348,6 +441,73 @@ def check_conformance(
     return violations
 
 
+def rule_matchers(
+    graph: SystemGraph,
+    rules: list[ConformanceRule],
+    tags_by_repo: dict[str, list[str]] | None = None,
+) -> MatcherCheck:
+    """The matchers of *rules* that cover no service of *graph*. None is named while a repo
+    of the workspace is unread: the service could be in it."""
+    tags_by_repo = tags_by_repo or {}
+    nodes = _known_nodes(graph, tags_by_repo)
+    names = {text for n in nodes for text in (n.id, n.repo, n.name)}
+    tags = {f"tag:{tag}" for n in nodes for tag in tags_by_repo.get(n.repo, ())}
+
+    def matcher(rule: ConformanceRule, side: str) -> Matcher[SystemNode]:
+        text = getattr(rule, side).strip()
+        covers, renaming = _covering(
+            getattr(rule, side), nodes, tags_by_repo, allow=rule.allow
+        )
+        return Matcher(
+            f"Rule {rule.source} {'->' if rule.allow else '!->'} {rule.target}",
+            text,
+            lambda node: covers(node, tags_by_repo),
+            tags if text.startswith("tag:") else names,
+            renaming,
+        )
+
+    matchers = [matcher(rule, side) for rule in rules for side in ("source", "target")]
+    unread = sorted(set(tags_by_repo) - {n.repo for n in graph.nodes} - set(graph.repo_provenance))
+    missing = f"the last workspace update did not read {', '.join(unread)}" if unread else None
+    return check_matchers(matchers, nodes, noun="service in the system graph", missing=missing)
+
+
+def pattern_changes(
+    last: SystemGraph,
+    graph: SystemGraph,
+    rules: list[ConformanceRule],
+    tags_by_repo: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """The services each pattern of *rules* covers now and did not in *last*, because
+    their names changed in between. It drops none: see :func:`_covering`.
+
+    Only the update that changes the names can tell. After it, an old pattern
+    reads the same as one written with the new names.
+    """
+    tags = tags_by_repo or {}
+    before = {n.id: n for n in last.known_nodes}
+    nodes = _known_nodes(graph, tags)
+    renamed = [n for n in nodes if n.id in before and before[n.id].name != n.name]
+    out: list[str] = []
+    ends = [(m.strip(), rule.allow) for rule in rules for m in (rule.source, rule.target)]
+    for text, allow in dict.fromkeys(ends):
+        if not renamed or not is_pattern(text):
+            continue
+        covered = _covering(text, list(before.values()), tags, allow=allow)[0]
+        covers = _covering(text, nodes, tags, allow=allow)[0]
+        came = [
+            f"{n.id} ('{before[n.id].name}' to '{n.name}')"
+            for n in renamed
+            if covers(n, tags) and not covered(before[n.id], tags)
+        ]
+        if came:
+            out.append(
+                f"The pattern '{text}' in a rule now also covers {listed(came)}, as service "
+                "names changed. Write an id to name one service."
+            )
+    return list(dict.fromkeys(out))
+
+
 def build_conformance_report(
     graph: SystemGraph,
     rules: list[ConformanceRule],
@@ -370,6 +530,7 @@ def build_conformance_report(
         total_cycles=total_cycles,
         total_capped=total_capped,
         evidence=graph_evidence(graph).to_dict(),
+        matchers=rule_matchers(graph, rules, tags_by_repo).to_dict(),
     )
 
 
@@ -419,8 +580,11 @@ def run_conformance_check(
     graph: SystemGraph,
     *,
     generated_at: str | None = None,
+    last: SystemGraph | None = None,
 ) -> ConformanceReport:
     """Build and persist the conformance report from the latest system graph.
+
+    *last* is the graph before it, for :func:`pattern_changes`.
 
     Called from ``run_cross_repo_hooks`` after the system graph is built. Cycle
     detection runs even with no rules declared, so a workspace gets the cycle
@@ -432,6 +596,9 @@ def run_conformance_check(
         tags_by_repo_from_config(ws_config),
         generated_at=generated_at,
     )
+    tags = tags_by_repo_from_config(ws_config)
+    if last and (changes := pattern_changes(last, graph, ws_config.conformance.rules, tags)):
+        report.matchers = {**(report.matchers or {}), "pattern_changes": changes}
     out_path = save_conformance_report(report, workspace_root)
     _log.info(
         "Conformance check complete: %d violation(s), %d cycle(s) from %d rule(s) → %s",

@@ -562,12 +562,11 @@ def _rust_type_param_name(param: Node, src: str) -> str | None:
 
 def _rust_binds_type_param(item: Node, target_name: str, src: str) -> bool:
     """True if *item*'s own ``<...>`` list binds *target_name*."""
-    return any(
+    declared = item.child_by_field_name("type_parameters")
+    return declared is not None and any(
         param.type in ("type_parameter", "const_parameter")
         and _rust_type_param_name(param, src) == target_name
-        for child in item.children
-        if child.type == "type_parameters"
-        for param in child.children
+        for param in declared.children
     )
 
 

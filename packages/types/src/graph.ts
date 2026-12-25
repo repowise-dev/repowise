@@ -55,7 +55,7 @@ export interface GraphLink {
 export interface GraphExport {
   nodes: GraphNode[];
   links: GraphLink[];
-  /** Server flagged response as capped (PageRank fill + reserved dead/hot/flow
+  /** Server flagged response as capped (PageRank fill + reserved dead/hot
    *  slots). UI should banner. */
   truncated?: boolean;
   /** Every node the cap ranks, third-party packages and import targets included. */
@@ -256,6 +256,8 @@ export interface GraphPath {
   path: string[];
   distance: number;
   explanation: string;
+  /** Positions of the steps (0 is from the first node to the second) that are only a guess. Absent without one. */
+  guessed_hops?: number[];
   visual_context?: unknown;
 }
 
@@ -305,7 +307,6 @@ export type ResolutionOrigin =
   | "same_target"
   | "receiver_global"
   | "global_unique"
-  | "import_elsewhere"
   | "receiver_typed_same_file"
   | "receiver_typed_same_package"
   | "receiver_typed_import"
@@ -314,10 +315,6 @@ export type ResolutionOrigin =
   | "receiver_field_same_package"
   | "receiver_field_import"
   | "receiver_field_global"
-  | "receiver_framework_same_file"
-  | "receiver_framework_same_package"
-  | "receiver_framework_import"
-  | "receiver_framework_global"
   | "receiver_extension_same_file"
   | "receiver_extension_import"
   | "receiver_extension_global"
@@ -328,7 +325,9 @@ export type ResolutionOrigin =
   | "return_type_import"
   | "return_type_global"
   | "self_inherited"
-  | "enclosing_inherited";
+  | "enclosing_inherited"
+  | "type_engine"
+  | "pascal_property_accessor";
 
 /**
  * An origin as received, not as declared. An index outlives the bundle reading
@@ -365,6 +364,8 @@ export interface CallerCalleeEntry {
   confidence: number;
   /** Absent on an index built before origins were stamped. */
   resolution_origin?: ResolutionOriginWire | null;
+  /** Matched by name alone, so the row says so. Absent from an older server. */
+  guess?: boolean;
 }
 
 export interface CallersCallees {

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -301,14 +303,14 @@ async def persist_incremental_symbols(
     """
     if not parsed_files:
         return
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.persistence.crud import reconcile_symbols_for_files
 
     # An extraction change can re-key symbols in files git did not touch (an
     # overload gaining its own id), so it widens to the whole parsed set on the
     # same check that widens edges. The stamp is written once, by
     # :func:`persist_incremental_edges`, which runs after this.
-    if await _stored_edges_parser_fingerprint(session, repo_id) != parser_fingerprint():
+    if await stored_graph_fingerprint(session, repo_id) != graph_fingerprint():
         changed_paths = [pf.file_info.path for pf in parsed_files]
     reconcile_paths, symbols = _changed_file_symbols(parsed_files, changed_paths)
     if not reconcile_paths:
@@ -572,8 +574,8 @@ async def has_graph_edges(session: Any, repo_id: str) -> bool:
     return row is not None
 
 
-async def _stored_edges_parser_fingerprint(session: Any, repo_id: str) -> str | None:
-    """The ``parser_fingerprint()`` recorded when this repo's edges were written.
+async def stored_graph_fingerprint(session: Any, repo_id: str) -> str | None:
+    """The ``graph_fingerprint()`` recorded when this repo's edges were written.
 
     ``None`` on a store written before the column existed, which is what makes
     every already-shipped store take the widen once.
@@ -587,6 +589,75 @@ async def _stored_edges_parser_fingerprint(session: Any, repo_id: str) -> str | 
             select(Repository.graph_edges_parser_fingerprint).where(Repository.id == repo_id)
         )
     ).scalar_one_or_none()
+
+
+async def graph_code_in_store(session: Any, repo_id: str, repo_path: Path) -> str | None:
+    """The ``graph_fingerprint()`` that rows read from the stored graph now belong to.
+
+    This build's also for a graph it stored short of a file that did not parse, whose
+    own stamp stays the older one.
+    """
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+    from repowise.core.pipeline.incremental.feature import graph_rebuild_tried
+    from repowise.core.workspace.update.state import read_repo_state
+
+    if graph_rebuild_tried(read_repo_state(repo_path)):
+        return graph_fingerprint()
+    return await stored_graph_fingerprint(session, repo_id)
+
+
+async def stored_graph_outdated(
+    session: Any, repo: Any, state: Mapping[str, Any] | None = None
+) -> bool:
+    """Whether the stored graph of *repo* (its row) owes a rebuild by this build's code.
+
+    Compares the fingerprint ``persist_incremental_edges`` stamped on the repo
+    row with the running ``graph_fingerprint()``. An unstamped row **is** a
+    change: ``init`` stamps a fresh store, so an unstamped one was written
+    before the stamp or re-indexed over older edges, and the re-parse this
+    triggers is the widen that reconciles and stamps it. Reading absence as
+    current let a parser-only release report "already up to date" on a quiet
+    checkout. A row with no edges to reconcile is not, nor is a graph this code
+    already rebuilt as far as it could, when *state* (``state.json``) is given.
+
+    Also true when a test file was never checked for reaching code outside its
+    imports (an index built before that check): selection would run everything until
+    the re-parse stamps it, so a quiet repo must not take the shortcut.
+    """
+    from repowise.core.analysis.test_reachability import unscanned_test_files
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+    from repowise.core.pipeline.incremental.feature import graph_rebuild_tried
+
+    if state is not None and graph_rebuild_tried(state):
+        return False
+    stored = repo.graph_edges_parser_fingerprint
+    if stored is None:
+        # Unstamped with no edges is a store nothing ever indexed
+        # into: there is nothing a re-parse could reconcile.
+        if await has_graph_edges(session, repo.id):
+            return True
+    elif stored != graph_fingerprint():
+        return True
+    return bool(await unscanned_test_files(session, repo.id))
+
+
+def graph_outdated(repo_path: Path, *, tried_counts: bool = True) -> bool:
+    """:func:`stored_graph_outdated` for *repo_path*'s store; False for one that cannot be read.
+
+    *tried_counts* False asks what the store holds, whatever this code tried:
+    true too for a graph that stays short of a file that does not parse.
+    """
+    from repowise.core.persistence.crud.repository import read_repo_store
+    from repowise.core.workspace.update.state import read_repo_state
+
+    state = read_repo_state(repo_path) if tried_counts else None
+    try:
+        return bool(
+            read_repo_store(repo_path, lambda db, repo: stored_graph_outdated(db, repo, state))
+        )
+    except Exception as exc:
+        logger.debug("graph_outdated_check_failed", error=str(exc))
+        return False
 
 
 async def stamp_edges_parser_fingerprint(session: Any, repo_id: str, fingerprint: str) -> None:
@@ -628,7 +699,7 @@ async def persist_incremental_edges(
     changes: a call resolves to a symbol a new file defines, or stops resolving
     to one that moved. Those files are found without reading the whole table
     (:func:`_drifted_files`), so the store work follows the change rather than
-    the repository. An extraction change (``parser_fingerprint``) alters every
+    the repository. An extraction change (``graph_fingerprint``) alters every
     file's edges at once, so it reconciles every parsed file, once.
 
     The files outside the change set keep the old scoping when the graph is
@@ -645,11 +716,11 @@ async def persist_incremental_edges(
     # reconcile, and it must be stamped, or a missing stamp re-parses it forever.
     if graph_builder is None or parsed_files is None:
         return
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.persistence.crud import reconcile_edges_for_files
 
-    fingerprint = parser_fingerprint()
-    parser_changed = await _stored_edges_parser_fingerprint(session, repo_id) != fingerprint
+    fingerprint = graph_fingerprint()
+    parser_changed = await stored_graph_fingerprint(session, repo_id) != fingerprint
     if parser_changed:
         logger.info("graph_edges_parser_backfill", repo_id=repo_id, files=len(parsed_files))
 

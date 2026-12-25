@@ -15,8 +15,7 @@ co-change), code health, dead code, change risk, documentation built from
 code, decisions from markers and ADRs, and full-text and symbol search. It
 makes zero model calls, even when an API key is set in the environment.
 
-A keyless index of envoy, about 1M lines of C++, built in about 10 minutes
-for $0.07 of cloud compute.
+A keyless index of envoy, about 1M lines of C++, cost $0.07 of cloud compute.
 
 Every MCP tool works on a keyless index. `get_answer` returns ranked, cited
 evidence from the index (marked `"degraded": "no-llm-provider"`); a model
@@ -110,23 +109,18 @@ instead.
    export REPOWISE_WEB_BUNDLE=/opt/bundle/web
    ```
 
-   `REPOWISE_OFFLINE=1` turns off every network path repowise owns:
-   telemetry, update and release checks, plan status, agent sign-in checks,
-   decision sync, repowise.dev account calls, dashboard feedback, the web UI
-   download and runtime grammar downloads. It also keeps fastembed, litellm
-   and Next.js from fetching anything. A grammar that is not staged is
-   reported with the fix, and its files are indexed without symbols. If the
-   `repowise-grammars` wheel and the installed `tree-sitter-language-pack`
-   are different releases, the report and `repowise doctor` name both and
-   the install command that matches them.
+   `REPOWISE_OFFLINE=1` turns off every network call repowise makes on its own:
+   telemetry, update checks, repowise.dev account calls and the web UI and
+   grammar downloads. fastembed, litellm and Next.js stay local too. Endpoints
+   you configure, such as a model provider or a git remote, still work. A
+   grammar that is not staged is reported with the fix, and its files are
+   indexed without symbols. `repowise doctor` names a `repowise-grammars` wheel
+   whose release does not match, with the install command that does.
 
-   With `REPOWISE_OFFLINE` set, `REPOWISE_WEB_BUNDLE` has to be a local file
-   or folder. Without it, the variable also takes the tarball's URL on an
-   internal mirror, which must serve the tarball for the installed version.
-   A token in that URL (user info or query) is left out of what `serve` and
-   `offline bundle` print.
-   A bundle folder names its version in `web/VERSION`, and `serve` refuses
-   a bundle made for another version.
+   With `REPOWISE_OFFLINE` set, `REPOWISE_WEB_BUNDLE` must be a local file or
+   folder. Without it, the variable also takes the tarball's URL on an internal
+   mirror. The bundle must match the installed version, or `serve` refuses it.
+   `serve` and `offline bundle` leave a token in that URL out of what they print.
 4. Index keyless with `repowise init --yes --no-prose`. For semantic search,
    run `repowise reindex --embedder fastembed` after it. For Ollama instead,
    run `ollama pull embeddinggemma` on a connected machine and copy Ollama's
@@ -159,10 +153,7 @@ unshare -rn sh -c 'ip link set lo up
 ```
 
 `init` and `update` finish, and `serve` starts on the cached UI (or the API
-alone) until `timeout` stops it. `ip` comes from iproute2. The test suite runs `init`, `update`, a `serve` startup and an
-MCP tool call under a socket guard that fails on any non-loopback connect or
-DNS lookup (`tests/integration/test_offline_zero_egress.py`), on Linux and
-Windows in CI.
+alone) until `timeout` stops it. `ip` comes from iproute2.
 
 ## CI
 

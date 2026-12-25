@@ -26,6 +26,7 @@ from repowise.core.cancellation import (
     set_active_token,
 )
 from repowise.core.docs_mode import DocsMode
+from repowise.core.generation.models import count_stub_fallbacks
 from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
 from repowise.core.persistence.crud import (
     claim_pending_job,
@@ -67,6 +68,7 @@ from repowise.server.job_state import (
     _read_head_sha,
     _stamp_last_sync_commit,
     newer_health_analyzer,
+    owed_wiki_rebuild,
 )
 from repowise.server.managed_checkout import sync_managed_checkout
 from repowise.server.services.areas import warm_area_model
@@ -707,6 +709,11 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     """Index the repository, persist everything, and record the outcome."""
     spec = run.spec
     docs = _DocsPlan.for_job(spec, run.llm_client)
+    if not docs.generate:
+        owed = await owed_wiki_rebuild(Path(spec.repo_path), run.session_factory)
+        if owed:
+            how = "Run a full resync" if run.llm_client else "Run `repowise update` in the checkout"
+            run.progress.on_message("warning", f"{owed} {how} to rebuild this wiki.")
     result = await _run_index_pipeline(run, docs)
     incremental_pages = await _sync_incremental_pages(run, result)
     # Check again at the persistence boundary after the pipeline's read phase.
@@ -715,7 +722,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
-    await _refresh_fts(run.fts, swept_page_ids, all_pages, sections)
+    await _refresh_fts(run.fts, run.spec.repo_id, swept_page_ids, all_pages, sections)
     await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
@@ -730,7 +737,9 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
         docs,
         total_pages=len(all_pages),
         health_rescored=getattr(result, "health_report", None) is not None,
+        wiki_rewritten=docs.llm and bool(all_pages) and not count_stub_fallbacks(all_pages),
     )
+    await _refresh_repo_contracts(Path(spec.repo_path), spec.job_id)
     await _reload_cross_repo_enricher(app_state, spec.job_id)
     # The area rollup and the coupling fold are read on the first dashboard
     # load after an index; fold them here, in the job's own task, instead.
@@ -832,12 +841,13 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
 
 
 async def _refresh_fts(
-    fts: Any, swept_page_ids: Any, pages: list, section_pages: list | None = None
+    fts: Any, repo_id: str, swept_page_ids: Any, pages: list, section_pages: list | None = None
 ) -> None:
     """FTS writes, after the session closes: the index can share its SQLite
     file, whose write lock the session would hold."""
     if fts is None:
         return
+    fts = fts.for_repository(repo_id)
     if swept_page_ids:
         await fts.delete_many(swept_page_ids)
     await fts.index_pages(pages)
@@ -874,8 +884,6 @@ async def _record_index_completion(
     ``docs_mode`` says who wrote the docs this run, so a client can call a run
     with no model an index rather than a generation.
     """
-    from repowise.core.generation.models import count_stub_fallbacks
-
     pages_generated = len(all_pages)
     # Stubs from failed provider calls count as failed, or an outage reads
     # as a clean run.
@@ -907,7 +915,12 @@ async def _record_index_completion(
 
 
 async def _write_index_state(
-    run: _JobRun, docs: _DocsPlan, *, total_pages: int, health_rescored: bool = False
+    run: _JobRun,
+    docs: _DocsPlan,
+    *,
+    total_pages: int,
+    health_rescored: bool = False,
+    wiki_rewritten: bool = False,
 ) -> None:
     """Update state.json so CLI incremental updates know the new baseline.
 
@@ -931,10 +944,31 @@ async def _write_index_state(
             )
         else:
             await asyncio.to_thread(
-                _stamp_last_sync_commit, Path(spec.repo_path), health_rescored=health_rescored
+                _stamp_last_sync_commit,
+                Path(spec.repo_path),
+                health_rescored=health_rescored,
+                wiki_rewritten=wiki_rewritten,
             )
     except Exception:
         logger.debug("state_json_update_failed", job_id=spec.job_id, exc_info=True)
+
+
+async def _refresh_repo_contracts(repo_path: Path, job_id: str) -> None:
+    """Re-read the repo's own contracts, as the CLI's update does. Best-effort."""
+    from repowise.core.workspace.config import in_repo_contracts
+    from repowise.core.workspace.repo_contracts import (
+        drop_repo_contracts,
+        run_repo_contract_extraction,
+    )
+
+    try:
+        keeps = await asyncio.to_thread(in_repo_contracts, repo_path)
+        if keeps:
+            await run_repo_contract_extraction(repo_path)
+        elif keeps is False:
+            await asyncio.to_thread(drop_repo_contracts, repo_path)
+    except Exception:
+        logger.warning("repo_contracts_failed", job_id=job_id, exc_info=True)
 
 
 async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:

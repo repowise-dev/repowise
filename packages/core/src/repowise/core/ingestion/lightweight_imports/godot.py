@@ -38,6 +38,8 @@ is then the only declared entry point it has.
 
 ``script = ExtResource("1_4s751")`` on a node needs no handling of its own:
 it dereferences an id whose ``[ext_resource]`` header already carries the path.
+The root node's is told apart, by a binding, for the scene stands for that script
+where code names it; an autoload's name is a binding of its import too.
 
 A scene's ``[ext_resource]`` list also names every texture, sound and font the
 scene uses, thousands per repo, so it is filtered here to
@@ -71,7 +73,9 @@ from __future__ import annotations
 
 import re
 
-from ..models import Import
+from ..languages.godot_project import SCENE_ROOT
+from ..languages.godot_scene import scene_root
+from ..models import Import, NamedBinding
 
 # A whitelist here; the .gd path uses an asset blacklist on the resolver's
 # miss path instead. The two agree on the case that matters (a `.png` gets no
@@ -94,7 +98,7 @@ _SECTION_RE = re.compile(r"^\[([A-Za-z_][\w.]*)\]\s*$")
 
 # `Events="*res://global/events.gd"`. The leading `*` marks the entry as an
 # enabled singleton; it is not part of the path.
-_AUTOLOAD_RE = re.compile(r'^\s*[\w.]+\s*=\s*"\*?([^"]+)"')
+_AUTOLOAD_RE = re.compile(r'^\s*([\w.]+)\s*=\s*"\*?([^"]+)"')
 
 # `run/main_scene="res://scenes/run/run.tscn"`: the scene the engine loads at
 # boot, and the only key in [application] that names a file with code in it.
@@ -121,6 +125,8 @@ def _is_code_path(path: str) -> bool:
 def extract_godot_imports(text: str) -> list[Import]:
     """Return one ``Import`` per script/scene/resource this file references."""
     raw: list[tuple[str, str]] = []
+    #: What the engine calls the object made from a path: an autoload's name.
+    names: dict[str, list[str]] = {}
 
     section = ""
     in_multiline_value = False
@@ -144,7 +150,8 @@ def extract_godot_imports(text: str) -> list[Import]:
         if section == "autoload":
             autoload = _AUTOLOAD_RE.match(line)
             if autoload is not None:
-                raw.append(("autoload", autoload.group(1)))
+                raw.append(("autoload", autoload.group(2)))
+                names.setdefault(autoload.group(2), []).append(autoload.group(1))
         elif section == "application":
             main_scene = _MAIN_SCENE_RE.match(line)
             if main_scene is not None:
@@ -153,6 +160,10 @@ def extract_godot_imports(text: str) -> list[Import]:
             script = _PLUGIN_SCRIPT_RE.match(line)
             if script is not None:
                 raw.append(("plugin script", script.group(1)))
+
+    root = scene_root(text)
+    if root is not None:
+        names.setdefault(root, []).append(SCENE_ROOT)
 
     imports: list[Import] = []
     seen: set[str] = set()
@@ -169,6 +180,7 @@ def extract_godot_imports(text: str) -> list[Import]:
                 # relative to the referencing file. See resolvers/gdscript.py.
                 is_relative=False,
                 resolved_file=None,
+                bindings=[NamedBinding(name, None, None) for name in names.get(path, ())],
             )
         )
     return imports

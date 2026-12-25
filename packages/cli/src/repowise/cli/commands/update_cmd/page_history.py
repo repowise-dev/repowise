@@ -57,4 +57,4 @@ async def _trim(repo_path: Path, keep: int) -> int | None:
         session, repo_id = opened
         if not await page_versions_over_cap(session, repo_id, keep):
             return None
-        return await prune_page_versions(session, keep, repository_id=repo_id)
+        return await prune_page_versions(session, repo_id, keep)

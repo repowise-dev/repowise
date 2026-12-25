@@ -1,21 +1,19 @@
 # Runtime Evidence
 
-This page shows how to feed Repowise what a real run of your code measured (a
-CPU profile, benchmark results, test timings, production errors) and how to
-read what it tells you to fix. `repowise evidence add` reads one run from a
-file, joins every entry to a function of the index and stores it with the
-commit, the workload and its class, and what did not map.
+Show Repowise what a real run of your code measured, and it tells you what to
+fix first, why, and how to check the fix. A run can be a CPU profile, benchmark
+results, test timings, database statistics or production errors. Start with:
 
-Repowise runs your code only on a command you hand it (`perf profile`,
-`perf measure`). Otherwise `evidence setup` prints the commands, you or your
-agent run them, and `evidence add` reads the file they wrote. An entry that
-does not join exactly is skipped and counted by reason, and a value that was
-not measured is unknown, never zero.
+```bash
+repowise evidence setup      # prints the commands to run in this repository
+```
 
-With the call graph, history, owners and test map Repowise already holds,
-evidence answers three questions. What to fix, why, and how to check it. Which
-measured code a change touches. What got slower, and which commit did it.
-Every rule behind these answers is in
+Repowise joins every entry to a function in the index. An entry that does not
+join exactly is skipped and counted by reason. A value that was not measured is
+unknown, never zero.
+
+Repowise runs your code only when you hand it a command (`perf profile`,
+`perf measure`). The full rules are in
 [architecture/runtime-evidence.md](../architecture/runtime-evidence.md).
 
 ## Quick start
@@ -258,26 +256,17 @@ curl -s http://localhost:8080/actuator/prometheus > routes.prom
 repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
 ```
 
-A service instrumented with OpenTelemetry reads the same way: its Prometheus
-exporter (or the Collector's `prometheus` exporter) writes the HTTP server
-duration histogram, `http_server_request_duration_seconds` by `http_route`
-(or `http_server_duration` from instrumentation before semantic conventions
-1.21). Scrape it as it is:
-
-```bash
-curl -s http://localhost:9464/metrics > routes.prom
-repowise evidence add routes.prom --workload "prod api" --commit <deployed sha>
-```
-
-A scrape that holds several services is refused, so scrape one service's
-endpoint. Scrape right after the load, or from a fresh process, since the
-counters run since the service started. Any other stack writes the same rows as a
+A service instrumented with OpenTelemetry works the same way: scrape its
+Prometheus exporter (such as `http://localhost:9464/metrics`) or the
+Collector's. Scrape one service's endpoint, right after the load. Any other
+stack can write the same rows as a
 [`repowise-evidence-v1`](../architecture/runtime-evidence.md#the-repowise-evidence-v1-document)
-`route_latency` document. Each route row joins the handler that serves it, read
-from the routes the index stores for Flask, Django and DRF, FastAPI, Express,
-Next.js and Spring ([routes per framework](../architecture/runtime-evidence.md#routes-per-framework)).
-Ask `get_answer` about one route (`what is slow in GET /api/v1/products?`) and
-it answers with the rows that route's handler drives.
+document.
+
+Each row joins the function that serves the route
+([supported frameworks](../architecture/runtime-evidence.md#routes-per-framework)).
+Ask `get_answer` "what is slow in GET /api/v1/products?" to see what that
+function spends its time on.
 
 ### Database statements
 
@@ -337,84 +326,14 @@ Pass `--runtime-root` when the service ran from another directory than the
 checkout, a container's `/app`. A file added by hand is a `load_test` run,
 which ranks functions as a production run does.
 
-To store every window as `production`, with its window and deployed commit
-on each row, let repowise fetch it. `production` comes from a source you
-install, never from `--class`, so save this as `pyroscope_source.py`:
-
-```python
-"""Pyroscope as an evidence source: each sync stores the merged CPU profile since the last one."""
-
-import os
-import subprocess
-import tempfile
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
-
-from repowise.core.evidence.sources import SourceBatch, SourceNotDue, SourceRefused, evidence_sources
-
-SERVICE = os.environ.get("PYROSCOPE_SERVICE", "api")
-PROFILE_TYPE = "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
-
-
-class PyroscopeSource:
-    name = f"pyroscope-{SERVICE}"  # one source, and one cursor, per service
-    kinds = ("profile",)
-    settings = ()  # profilecli reads PROFILECLI_URL and its credentials itself
-
-    def fetch(self, request):
-        if not os.environ.get("DEPLOYED_SHA"):
-            raise SourceRefused("set DEPLOYED_SHA to the full commit SHA deployed")
-        until = datetime.now(UTC).replace(microsecond=0)
-        since = datetime.fromisoformat(request.cursor) if request.cursor else until - timedelta(hours=1)
-        if until - since < timedelta(minutes=15):
-            raise SourceNotDue("windows are 15 minutes or more", due_at=since + timedelta(minutes=15))
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp, "window.pprof")
-            subprocess.run(
-                ["profilecli", "query", "profile", f"--profile-type={PROFILE_TYPE}",
-                 f'--query={{service_name="{SERVICE}"}}',
-                 f"--from={since.isoformat()}", f"--to={until.isoformat()}",
-                 f"--output=pprof={out}"],
-                check=True,
-            )
-            data = out.read_bytes()
-        yield SourceBatch(
-            kind="profile", workload=f"pyroscope:{SERVICE}", workload_class="production",
-            commit=os.environ["DEPLOYED_SHA"], measured_at=until, window=(since, until),
-            data=data, format="pprof", runtime_root=os.environ.get("RUNTIME_ROOT"),
-            next_cursor=until.isoformat(),
-        )
-
-
-def register():
-    evidence_sources.register(PyroscopeSource.name, PyroscopeSource())
-```
-
-Then load it as a plugin and sync, by hand or from cron:
-
-```bash
-export REPOWISE_PLUGINS=pyroscope_source PYTHONPATH=/path/to/its/folder
-export PYROSCOPE_SERVICE=api DEPLOYED_SHA=<deployed sha> RUNTIME_ROOT=/app
-repowise sources sync --source pyroscope-api
-```
-
-Each sync stores the window since the last one, and `repowise update` syncs it
-too while the variables are set. A window is stored against `DEPLOYED_SHA`, so
-keep it to one deploy. Add Pyroscope's `service_git_ref` label to the query
-when the service sets it, or sync right before each deploy and then set the
-new `DEPLOYED_SHA`. Run it once per service, each with its own
-`PYROSCOPE_SERVICE`. For wall time, use the service's wall-clock profile type.
-The pprof reader takes CPU and wall time samples, not allocations. Writing your own source for another
-profiler follows
-[Writing an evidence source](../reference/PLUGINS_REFERENCE.md#writing-an-evidence-source).
+To store every window as `production` without doing it by hand, install a small
+source plugin that fetches them. A complete one for Pyroscope is in
+[Example: Pyroscope](../reference/PLUGINS_REFERENCE.md#example-pyroscope).
 
 ### Production errors
 
-Each error group your error tracker holds for a window is one entry of an
-`error_event` document: its type, how many events and users it had in the
-window, and the stack of one sample event with that event's release and route.
-`evidence add` stores the run and names, for each group, the function the error
-was raised in, the route's handler and every repository frame on the stack.
+Add the errors your tracker holds, and Repowise names the function each error
+was raised in, the route that failed and the repository code on its stack.
 
 ```bash
 repowise evidence add errors.json --environment production
@@ -440,83 +359,39 @@ The file can be what the tracker gives you, read as it is:
 under that name (`otel:api`, `sentry:sentry.io/acme/api`). A file that names
 several, or a Sentry event's JSON, which names none, needs `--workload`.
 
-When the code ran from another directory than the checkout (a container's
-`/app`), pass it as `--runtime-root /app`. Set the SDK's release (or
-OpenTelemetry's `service.version`) to the full commit SHA, so each sample is
-checked at the commit that ran. A sample with no commit, or one this checkout
-has not fetched, places no frame.
+Two settings decide whether a group is placed on a function:
 
-For C and C++ crashes from sentry-native, upload the build's debug files before
-it ships (`sentry-cli debug-files upload ./build`), set
-`SENTRY_RELEASE=$(git rev-parse HEAD)` (or
-`sentry_options_set_release(options, "<sha>")`), and pass the source root the
-build compiled from as `--runtime-root` (such as `/src/game`). For C#, ship the
-portable `.pdb` files with the app, pass the directory it was built in as
-`--runtime-root` and set `SENTRY_RELEASE` to the commit SHA.
+- **The release.** Set the SDK's release (or OpenTelemetry's
+  `service.version`) to the full commit SHA, so each sample is checked at the
+  commit that ran. A sample with no commit, or one this checkout has not
+  fetched, names no function.
+- **The runtime root.** When the code ran from another directory than the
+  checkout (a container's `/app`), pass `--runtime-root /app`.
 
-Sources measured on real apps with planted faults, 0 wrong functions:
+C, C++ and C# also need debug files:
+[Native and .NET frames](../architecture/runtime-evidence.md#native-and-net-frames-in-error-stacks).
 
-| Language | Sources measured |
-|---|---|
-| Python (Flask, FastAPI, Django) | Sentry, OpenTelemetry traces and logs |
-| Java (Spring MVC), Kotlin (Spring Boot) | Sentry, OpenTelemetry traces and logs |
-| C# (ASP.NET Core) | Sentry, OpenTelemetry traces and logs |
-| Go (gin) | OpenTelemetry traces |
-| C and C++ | sentry-native |
+A group that cannot be placed says why. Exception messages, users, request data
+and URLs are never stored. A window with no errors is stored too, so "no errors
+over this window" is a fact.
 
-`count` and `users` are the group's totals over the window. The stack, release
-and route come from one sample event. The function an error was raised in is
-the innermost repository frame, and a group whose frame does not join names no
-function and says why. Exception messages, users, request data and URLs are
-never stored. A window with no errors stores an empty run, so "no errors over
-this window" is a fact. At most 30 frames per stack and 500 groups per run are
-joined. Every placement rule is in
-[Production errors](../architecture/runtime-evidence.md#production-errors).
-
-Where the groups show up (each reads every error workload's newest run):
-
-- `get_answer`: a question about production failures ("what fails in
-  production", "why does `GET /api/users/42` return 500") leads with up to 3
-  groups in `errors`, with the tests that cover the function each was raised
-  in.
-- `get_context`: an `errors` line on a function or file a group was raised
-  in, or whose route it handles; `include=["errors"]` lists the groups.
-- `get_health(include=["errors"])`: the groups, most users first;
-  `include=["errors", "suspects"]` adds the changes to read for each one.
-- `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
-  with the tests of the function it was raised in (`tests`, `tests_basis`, as
-  a measured row names them).
-- Dashboard: the Production errors list on the Production page, each group
-  with its events, users, route, release, the function it was raised in and
-  its tests, and a prompt that hands the group to an agent.
-- The agent instruction files gain one line pointing at
-  `get_context(include=["errors"])` once an error run is stored.
-- Events: a production group the workload's earlier runs never held, and that
-  passes the alert rule (unhandled, an `error` or `fatal` level, at least 5
-  events or 2 users, raised in a function), is recorded once as a
-  `new_error_group` event for the `event-sink` plugins. It names the function,
-  the route, the counts and the workload, never the message or the request.
-  ([`repowise events`](../reference/CLI_REFERENCE.md#repowise-events)).
-
-With no error run stored, every one of these is unchanged.
+Once a run is stored, ask your agent "what fails in production" or "why does
+`GET /api/users/42` return 500". The same groups are on the dashboard's
+Production page and in `get_health(include=["errors"])`. A serious new group is
+also recorded as an [event](../reference/CLI_REFERENCE.md#repowise-events) your
+plugins can forward. The rules are in
+[Production errors](../architecture/runtime-evidence.md#production-errors),
+[New error groups](../architecture/runtime-evidence.md#new-error-groups) and
+[Error groups](../architecture/runtime-evidence.md#error-groups) (every surface).
 
 <img src="../../.github/assets/evidence/production-errors-answer.webp" alt="An excerpt of a get_answer reply to what failed in production on GET /api/v1/snapshot: it leads with the stored groups, the first a JSONDecodeError raised in _CurrentSnapshotCache.get with its route, handler, release and the repository functions on its stack" width="100%" />
 
 <img src="../../.github/assets/evidence/production-errors-table.webp" alt="The Production errors list: one Sentry workload with 60 groups, all placed on a function, each row giving the error type, its events, route and the function it was raised in, with its test count and handler where known" width="100%" />
 
-A group is **new** when no earlier stored run of its workload and environment
-holds it. The first run is a baseline. The rule is in
-[New error groups](../architecture/runtime-evidence.md#new-error-groups).
-
 #### Connect your error tracker
 
-When production code declares a Sentry SDK or an OpenTelemetry SDK and no error
-run is stored, `repowise evidence setup` prints how to connect it (under
-`errors` in `--format json`), and `repowise next` lists it as the
-"Connect production errors from Sentry" setup step. Both start at the first
-step left, and the offer leaves once an error run is stored. Which manifests
-count is in
-[When setup offers an error tracker](../architecture/runtime-evidence.md#when-setup-offers-an-error-tracker).
+`repowise evidence setup` prints these steps when your code declares a Sentry or
+OpenTelemetry SDK and no error run is stored.
 
 Sentry, through the `repowise-sentry` plugin:
 
@@ -540,12 +415,6 @@ On the EU region or a self-hosted Sentry, also set
 in the environment that runs repowise. It says where the token is sent, so it is
 never read from `.repowise/.env`.
 
-An agent running this step from `evidence setup` asks you once for the
-organization and project slugs and to save the token yourself with
-`repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN` in your own
-terminal. It never asks for the token in the chat and never makes one up, and
-it checks that the SDK's release is set to the deployed commit (below).
-
 With no token, any event's JSON (the event page's JSON link) works offline:
 `repowise evidence add event.json --workload api --runtime-root /app`.
 
@@ -562,19 +431,8 @@ service:
     traces: {exporters: [file]}
 ```
 
-Traces already stored in Grafana Tempo read the same way. Find the failing
-traces with a TraceQL search, save each one's trace-by-id response on its own
-line, and add the file:
-
-```bash
-curl -sG "$TEMPO_URL/api/search" --data-urlencode 'q={ status = error }' --data-urlencode 'limit=50' \
-  | jq -r '.traces[].traceID' \
-  | while read -r id; do curl -sf "$TEMPO_URL/api/traces/$id" && echo; done > traces.json
-repowise evidence add traces.json --runtime-root /app
-```
-
-Both `/api/traces/<id>` and `/api/v2/traces/<id>` responses are read. A group's
-count is the sampled events in the file, not every request that failed.
+Traces stored in Grafana Tempo work too
+([recipe](../architecture/runtime-evidence.md#error-files-as-the-tracker-wrote-them)).
 
 Set the release to the deployed commit in each SDK. Groups whose sample has no
 commit are counted as `release_unknown` and place no frame.
@@ -610,14 +468,9 @@ The `evidence:` block of `.repowise/config.yaml`:
 | `max_rows_per_run` | `30000` | Most benchmark, test or query rows stored from one run |
 | `history_runs` | `20` | Runs kept per workload and environment, per kind |
 | `max_runs` | `50` | Runs kept per kind across all workloads |
-| `errors.max_workloads` | `20` | Production error workloads (a project or service, per environment) stored. A run of one more is not stored |
-| `rank_top_n` | `10` | A measured function is ranked when it is among this many production functions with the most self time in its run |
-| `rank_min_samples` | `30` | Fewest self samples a function needs to be ranked. A run that counts no samples ranks by order alone |
-| `lead_min_share` | `0.025` | Self share of the run a ranked function needs to count as a measured cost from one run |
-| `lead_min_lower_bound` | `0.02` | Lower bound of the 95% interval on that share a lead candidate needs from one run |
-| `lead_min_runs` | `2` | Independent leading runs that must rank a function for it to become a lead candidate without the share rule |
 
-The full reference is in [CONFIG.md](../reference/CONFIG.md#the-evidence-block).
+The other keys, including the bars a function clears to be ranked, are in
+[CONFIG.md](../reference/CONFIG.md#the-evidence-block).
 
 ### In CI
 
@@ -635,19 +488,9 @@ what a regressed benchmark ran. Time never gates. The other gates are in
 
 ## Accuracy
 
-Every join is exact, with 0 wrong joins on each gate.
-
-| Measure | Result |
-|---|---|
-| Route latency to its handler | 3,061 of 3,066 routes |
-| Java frames (gson under JFR) | 100% of innermost repository frames |
-| C and C++ time on the exact function | 97.7% to 98.4% (3 pprof profiles) |
-| Top 10 production statements by total time | 8 join their issuing function |
-| Profiles added at another commit (9 commit pairs, 5 repositories) | 903 rows, 0 wrong |
-| Next steps, graded blind on 30 profiles in 5 languages | 43 of 43 right, 4 of 4 on held-out repositories |
-| `perf measure --base-dir` on a busy laptop | unchanged code `noise` 20 of 20, a planted 1.3x slowdown `slower` 20 of 20 |
-
-Method and samples are in
+Every join is exact, with 0 wrong joins on each gate. Next steps were graded
+blind on 30 profiles in 5 languages, and 43 of 43 were right. The method, the
+samples and the figure for each kind of evidence are in
 [measured accuracy](../architecture/runtime-evidence.md#measured-accuracy).
 
 ## Where it shows up

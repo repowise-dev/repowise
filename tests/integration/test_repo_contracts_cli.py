@@ -1,4 +1,4 @@
-"""``init`` and ``update`` with ``contracts.in_repo`` off (the default) and on."""
+"""``init`` and ``update`` with ``contracts.in_repo`` off and on (the default)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.main import cli
+from repowise.core.settings.writers import reset_value
 from repowise.core.workspace import repo_contracts
 
 
@@ -46,17 +47,35 @@ def _index(repo) -> None:
 
 
 def test_off_init_and_update_never_extract(git_repo, monkeypatch) -> None:
-    async def _never(*_a, **_k):
-        raise AssertionError("extraction ran with contracts.in_repo off")
+    ran = []
 
-    monkeypatch.setattr(repo_contracts, "run_repo_contract_extraction", _never)
+    async def _record(*_a, **_k):
+        ran.append(1)
+
+    (git_repo / ".repowise" / "config.yaml").write_text("contracts:\n  in_repo: false\n")
+    monkeypatch.setattr(repo_contracts, "run_repo_contract_extraction", _record)
     _index(git_repo)
 
+    assert not ran
     assert not repo_contracts.repo_contracts_path(git_repo).exists()
 
 
-def test_on_init_and_update_write_the_repo_contracts(git_repo) -> None:
-    (git_repo / ".repowise" / "config.yaml").write_text("contracts:\n  in_repo: true\n")
+def test_an_index_from_before_the_default_gets_contracts_without_a_commit(git_repo) -> None:
+    config = git_repo / ".repowise" / "config.yaml"
+    config.write_text("contracts:\n  in_repo: false\n")
+    runner = CliRunner()
+    r = runner.invoke(cli, ["init", str(git_repo), "--index-only"], catch_exceptions=False)
+    assert r.exit_code == 0, r.output
+    assert not repo_contracts.repo_contracts_path(git_repo).exists()
+    reset_value(git_repo, "contracts.in_repo")
+
+    r = runner.invoke(cli, ["update", str(git_repo), "--index-only"], catch_exceptions=False)
+
+    assert r.exit_code == 0, r.output
+    assert repo_contracts.repo_contracts_path(git_repo).is_file()
+
+
+def test_by_default_init_and_update_write_the_repo_contracts(git_repo) -> None:
     _index(git_repo)
 
     path = repo_contracts.repo_contracts_path(git_repo)

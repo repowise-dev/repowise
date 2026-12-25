@@ -63,9 +63,11 @@ class _StubService:
         self.by_sha = by_sha
         self.delay = delay
         self.seen: list[str] = []
+        self.clone_searches = 0
 
     def compare(self, request):
         self.seen.append(request.revspec)
+        self.clone_searches += request.find_clones
         if self.delay:
             time.sleep(self.delay)
         result = self.by_sha[request.revspec]
@@ -86,6 +88,15 @@ def test_a_delta_row_carries_the_fingerprint_that_produced_it() -> None:
     assert row["performance_model_version"] == 2
     assert (row["introduced_count"], row["resolved_count"]) == (1, 2)
     assert row["findings_stored"] == 1
+
+
+def test_a_scan_does_not_search_for_clones_no_row_would_hold() -> None:
+    service = _StubService({"aaa": _delta([]), "bbb": _delta([])})
+
+    scan_commits("/repo", ["aaa", "bbb"], service=service)
+
+    assert service.seen == ["aaa", "bbb"]
+    assert service.clone_searches == 0
 
 
 def test_findings_are_stored_worst_first() -> None:

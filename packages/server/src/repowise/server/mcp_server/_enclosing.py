@@ -16,6 +16,7 @@ from repowise.core.ingestion.symbol_identity import (
 )
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.symbol_spans import symbol_at
+from repowise.server._test_flags import file_test_flags
 
 # Symbols a line can sit inside. A variable, constant or property spans its own
 # statement only, so naming it would just restate the line.
@@ -48,7 +49,12 @@ async def enclosing_ranges(
     """
     asked = sorted(set(paths))
     stored = await stored_origins(session, repo_id, asked) if asked else {}
-    wanted = [p for p in asked if (stored.get(p) or path_origin(p)) == "production"]
+    flags = await file_test_flags(session, repo_id, asked)
+    wanted = [
+        p
+        for p in asked
+        if (stored.get(p) or path_origin(p, is_test=flags.get(p))) == "production"
+    ]
     if not wanted:
         return {}
     res = await session.execute(

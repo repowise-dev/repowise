@@ -28,9 +28,11 @@ from typing import Any, TypeVar
 
 from sqlalchemy import select
 
+from repowise.core.ingestion.resolution_basis import supports_claim
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.database import MCP_CACHE_DIRNAME
-from repowise.core.persistence.models import GraphNode, Repository
+from repowise.core.persistence.models import Repository
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._index_state import index_state_key
 
 _T = TypeVar("_T")
@@ -62,7 +64,7 @@ _LOCKS: dict[str, asyncio.Lock] = {}
 # Bump when a persisted projection's build or pickled layout changes: a source
 # checkout keeps one __version__ across commits, so only this number tells them
 # apart there.
-_STORE_SCHEMA = 1
+_STORE_SCHEMA = 2
 _MISS = object()
 # Writes in flight, held so the loop does not drop them before they finish.
 _PENDING_STORES: set[asyncio.Task] = set()
@@ -88,20 +90,28 @@ def file_ext(path: str) -> str:
 
 
 def keep_projected_edge(
-    src_file: str, tgt_file: str, edge_type: str | None, confidence: float | None
+    src_file: str,
+    tgt_file: str,
+    edge_type: str | None,
+    confidence: float | None,
+    origin: str | None,
 ) -> bool:
     """Whether a symbol edge projected onto its two files is a real relation.
 
-    Three guards, all load-bearing:
+    Four guards, all load-bearing:
 
     * a ``calls`` edge below :data:`CALLS_CONF_FLOOR` is heuristic noise;
+    * a call whose *origin* cannot carry a claim (``resolution_basis.supports_claim``)
+      sits at the floor and joins two files that have nothing to do with each other;
     * a self-loop is what the projection manufactures out of every intra-file
       call, and those outnumber the cross-file ones;
     * a cross-extension pair is a graph coincidence rather than dependency flow
       (a Python module and a same-named TypeScript re-export, a test naming both
       ends), and keeping them lets a walk stitch unrelated packages together.
     """
-    if edge_type == "calls" and (confidence or 0.0) < CALLS_CONF_FLOOR:
+    if edge_type == "calls" and (
+        (confidence or 0.0) < CALLS_CONF_FLOOR or not supports_claim(origin, src_file)
+    ):
         return False
     if not src_file or not tgt_file or src_file == tgt_file:
         return False
@@ -268,17 +278,15 @@ def _store_soon(path: Path, repo_id: str, name: str, key: str, value: Any) -> No
     task.add_done_callback(_PENDING_STORES.discard)
 
 
+async def graph_file_tests(session: Any, repo_id: str) -> FileTestFlags:
+    """Read-only file flags, in path order, shared by scans and graph walks for this index."""
+
+    async def build() -> FileTestFlags:
+        return FileTestFlags(sorted((await file_test_flags(session, repo_id)).items()))
+
+    return await per_index(session, repo_id, "graph_file_tests", build, persist=True)
+
+
 async def graph_file_paths(session: Any, repo_id: str) -> tuple[str, ...]:
     """Every indexed file's path, with or without a wiki page. Read-only."""
-
-    async def build() -> tuple[str, ...]:
-        res = await session.execute(
-            select(GraphNode.node_id).where(
-                GraphNode.repository_id == repo_id,
-                GraphNode.node_type == "file",
-                ~GraphNode.node_id.startswith("external:"),
-            )
-        )
-        return tuple(sorted(p for (p,) in res.all() if p))
-
-    return await per_index(session, repo_id, "graph_file_paths", build, persist=True)
+    return tuple(await graph_file_tests(session, repo_id))

@@ -42,6 +42,45 @@ _DEPRECATED_DECORATOR_BASES: frozenset[str] = frozenset(
 #: Quoted literals, blanked before splitting on ``@`` so an argument such as
 #: ``"/deprecated"`` or ``"@x"`` never becomes a token of its own.
 _QUOTED_STR_RE: re.Pattern[str] = re.compile(r'"[^"]*"')
+#: The innermost arguments, taken off again and again.
+_ARGUMENTS_RE: re.Pattern[str] = re.compile(r"\([^()]*\)|<[^<>]*>")
+
+
+#: C# attributes that say something about a method and make nobody call it. Any other
+#: one may: a route, a test, a command, a serializer hook.
+_CSHARP_INERT_ATTRIBUTES: frozenset[str] = frozenset({
+    "AggressiveInlining", "CanBeNull", "CanIgnoreReturnValue", "Conditional", "DebuggerHidden",
+    "DebuggerNonUserCode", "DebuggerStepThrough", "DoesNotReturn", "ExcludeFromCodeCoverage",
+    "MemberNotNull", "MemberNotNullWhen", "MethodImpl", "MustUseReturnValue", "NotNull", "Obsolete",
+    "Pure", "SuppressMessage", "SupportedOSPlatform", "UnsupportedOSPlatform",
+})  # fmt: skip
+#: C# attributes on a type whose reader reaches members that carry no mark of their own.
+_CSHARP_MEMBER_READERS: frozenset[str] = frozenset({
+    "ApiController", "ComImport", "ComVisible", "Guid", "HubName", "InterfaceType",
+    "InterpolatedStringHandler", "JsonSerializable", "Mapper", "McpServerPromptType", "McpServerToolType", "MemoryDiagnoser", "ServiceContract",
+})  # fmt: skip
+
+
+def _csharp_attributes(decorators: Iterable[str]) -> set[str]:
+    """Each attribute's own name, ``Route`` for ``[Microsoft.AspNetCore.Mvc.RouteAttribute("x")]``
+    and two for ``[ComImport, Guid("x")]``. One on the return value is left out."""
+    out: set[str] = set()
+    for raw in decorators:
+        text = _QUOTED_STR_RE.sub("", str(raw))
+        while (bare := _ARGUMENTS_RE.sub("", text)) != text:
+            text = bare
+        if not text.lstrip().startswith("return:"):
+            for one in text.split(","):
+                name = one.rpartition(":")[2].strip()
+                out.add(name.rpartition(".")[2].removesuffix("Attribute"))
+    return out - {""}
+
+
+def csharp_attribute_caller(method: Iterable[str], owner: Iterable[str]) -> str | None:
+    """The attribute of a C# *method*, or of the type around it, whose reader may call it."""
+    calling = _csharp_attributes(method) - _CSHARP_INERT_ATTRIBUTES
+    calling |= _csharp_attributes(owner) & _CSHARP_MEMBER_READERS
+    return min(calling, default=None)
 
 
 def _declared_deliberately_unused(decorators: Iterable[str]) -> bool:

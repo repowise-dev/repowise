@@ -147,6 +147,43 @@ def test_fingerprint_mismatch_invalidates(repo, tmp_path):
     assert cache.misses == 1
 
 
+
+def test_v11_cache_reparses_python_closures_with_their_own_callers(repo, monkeypatch):
+    """Updating must not keep a pre-closure ParsedFile for unchanged bytes."""
+    from dataclasses import replace
+
+    from repowise.core.ingestion.parser import parse_file
+    from repowise.core.upgrade import version
+
+    source = b"from util import helper\n\ndef outer():\n    def inner():\n        return helper(1)\n    return inner()\n"
+    (repo / "main.py").write_bytes(source)
+    file_info = _make_file_info(repo / "main.py", "main.py")
+    old = parse_file(file_info, source)
+    old.symbols = [s for s in old.symbols if s.parent_name is None]
+    old.calls = [
+        replace(call, caller_symbol_id="main.py::outer")
+        if call.caller_symbol_id == "main.py::outer::inner" else call
+        for call in old.calls
+    ]
+    try:
+        with monkeypatch.context() as previous_version:
+            previous_version.setattr(version, "PARSER_SCHEMA_VERSION", 11)
+            parser_fingerprint.cache_clear()
+            cache = ParseCache(repo / ".repowise")
+            cache.put(old, compute_content_hash(source))
+            cache.save()
+        parser_fingerprint.cache_clear()
+
+        parsed, graph = _build(repo)
+        main = next(p for p in parsed if p.file_info.path == "main.py")
+        assert "main.py::outer::inner" in {s.id for s in main.symbols}
+        assert graph.has_edge("main.py::outer", "main.py::outer::inner")
+        assert graph.has_edge("main.py::outer::inner", "util.py::helper")
+        assert not graph.has_edge("main.py::outer", "util.py::helper")
+    finally:
+        parser_fingerprint.cache_clear()
+
+
 def test_dataclass_schema_change_invalidates_cache(repo, monkeypatch):
     """A ParsedFile (or nested dataclass) field change must self-invalidate.
 
@@ -338,3 +375,29 @@ def test_parse_without_grammar_is_not_cached(repo, monkeypatch):
     assert cache.get(fi, content_hash) is None
     parsed = ASTParser().parse_file(fi, source)
     assert not parsed.grammar_missing and parsed.symbols
+
+
+def test_a_record_that_takes_slots_invalidates_cache(monkeypatch):
+    """A pickle of a record with a ``__dict__`` does not load into one with slots."""
+    import dataclasses
+
+    from repowise.core.ingestion import models, parse_cache
+
+    before = parse_cache.parser_fingerprint.__wrapped__()
+    open_record = dataclasses.make_dataclass(
+        "CallSite",
+        [(f.name, f.type, dataclasses.field(default=None)) for f in dataclasses.fields(models.CallSite)],
+        namespace={"__module__": models.__name__},
+    )
+    monkeypatch.setattr(models, "CallSite", open_record)
+    assert parse_cache.parser_fingerprint.__wrapped__() != before
+
+
+def test_files_of_a_graph_share_the_names_they_write(repo):
+    (repo / "one.py").write_text("from other import some_long_name\nsome_long_name()\n")
+    (repo / "two.py").write_text("from other import some_long_name\nsome_long_name()\n")
+    parsed = {held.file_info.path: held for held in _build(repo)[0]}
+    one, two = parsed["one.py"], parsed["two.py"]
+    assert one.calls[0].target_name is two.calls[0].target_name
+    assert one.imports[0].raw_statement is two.imports[0].raw_statement
+    assert one.imports[0].bindings[0].local_name is two.calls[0].target_name

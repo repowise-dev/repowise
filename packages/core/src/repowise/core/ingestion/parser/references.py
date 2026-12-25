@@ -21,7 +21,9 @@ _node_text = node_text
 
 # Languages whose query defines the ``@reference.*`` captures. The SFC tags
 # reuse the TS captures but stay out: resolution has no local-shadow scan for them.
-_REFERENCE_LANGUAGES = ("cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python")
+_REFERENCE_LANGUAGES = (
+    "cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python", "gdscript",
+)
 
 # Languages where a bare name resolves only through the file's own symbols or
 # a name it imports, so any other bare name cannot pass the reference floor.

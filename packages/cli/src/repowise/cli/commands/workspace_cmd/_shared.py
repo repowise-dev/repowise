@@ -51,6 +51,15 @@ def _require_system_graph(ws_root: Path) -> SystemGraph:
     return graph
 
 
+def print_pattern_changes(ws_root: Path) -> None:
+    """The rule patterns that cover other services since the last analysis renamed some."""
+    from repowise.core.workspace.conformance import load_conformance_report
+
+    report = load_conformance_report(ws_root)
+    for line in ((report and report.matchers) or {}).get("pattern_changes") or ():
+        console.print(f"[yellow]Warning:[/yellow] {escape(line)}")
+
+
 def _format_age(generated_at: str | None) -> str:
     """Render an ISO timestamp as a short age, or say it is missing."""
     from datetime import datetime

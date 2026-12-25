@@ -673,6 +673,79 @@ A source with `settings = ()` runs on every sync and every update. A source
 with no `settings` attribute is never run by repowise, only by a host that
 calls `run_fetch` with its own credentials.
 
+#### Example: Pyroscope
+
+This source stores every window of a Pyroscope service as `production`, with
+its window and deployed commit on each row. `production` comes from a source
+you install, never from `--class`. To add one window by hand instead, see
+[Continuous profilers](../layers/RUNTIME_EVIDENCE.md#continuous-profilers).
+Save this as `pyroscope_source.py`:
+
+```python
+"""Pyroscope as an evidence source: each sync stores the merged CPU profile since the last one."""
+
+import os
+import subprocess
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from repowise.core.evidence.sources import SourceBatch, SourceNotDue, SourceRefused, evidence_sources
+
+SERVICE = os.environ.get("PYROSCOPE_SERVICE", "api")
+PROFILE_TYPE = "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
+
+
+class PyroscopeSource:
+    name = f"pyroscope-{SERVICE}"  # one source, and one cursor, per service
+    kinds = ("profile",)
+    settings = ()  # profilecli reads PROFILECLI_URL and its credentials itself
+
+    def fetch(self, request):
+        if not os.environ.get("DEPLOYED_SHA"):
+            raise SourceRefused("set DEPLOYED_SHA to the full commit SHA deployed")
+        until = datetime.now(UTC).replace(microsecond=0)
+        since = datetime.fromisoformat(request.cursor) if request.cursor else until - timedelta(hours=1)
+        if until - since < timedelta(minutes=15):
+            raise SourceNotDue("windows are 15 minutes or more", due_at=since + timedelta(minutes=15))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "window.pprof")
+            subprocess.run(
+                ["profilecli", "query", "profile", f"--profile-type={PROFILE_TYPE}",
+                 f'--query={{service_name="{SERVICE}"}}',
+                 f"--from={since.isoformat()}", f"--to={until.isoformat()}",
+                 f"--output=pprof={out}"],
+                check=True,
+            )
+            data = out.read_bytes()
+        yield SourceBatch(
+            kind="profile", workload=f"pyroscope:{SERVICE}", workload_class="production",
+            commit=os.environ["DEPLOYED_SHA"], measured_at=until, window=(since, until),
+            data=data, format="pprof", runtime_root=os.environ.get("RUNTIME_ROOT"),
+            next_cursor=until.isoformat(),
+        )
+
+
+def register():
+    evidence_sources.register(PyroscopeSource.name, PyroscopeSource())
+```
+
+Then load it as a plugin and sync, by hand or from cron:
+
+```bash
+export REPOWISE_PLUGINS=pyroscope_source PYTHONPATH=/path/to/its/folder
+export PYROSCOPE_SERVICE=api DEPLOYED_SHA=<deployed sha> RUNTIME_ROOT=/app
+repowise sources sync --source pyroscope-api
+```
+
+Each sync stores the window since the last one, and `repowise update` syncs it
+too while the variables are set. A window is stored against `DEPLOYED_SHA`, so
+keep it to one deploy. Add Pyroscope's `service_git_ref` label to the query
+when the service sets it, or sync right before each deploy and then set the
+new `DEPLOYED_SHA`. Run it once per service, each with its own
+`PYROSCOPE_SERVICE`. For wall time, use the service's wall-clock profile type.
+The pprof reader takes CPU and wall time samples, not allocations.
+
 ### Issues from GitHub and GitLab
 
 repowise ships one issue source, `forge`. It reads the issues of the
@@ -901,6 +974,13 @@ An `Authenticator` turns a bearer token or a request into a `Principal`. An
 HTTP method (GET, HEAD and OPTIONS read, anything else writes), except POST
 routes that only read, such as chat, which declare `@read_route`. Webhook
 deliveries are writes.
+
+A route that takes an object's own id and no repo (a page, job, symbol or
+dead-code finding) asks twice: first with an empty tuple, then, once the object
+is loaded, with the repo that owns it. A `False` to the second is a 404.
+A route whose JSON body names the repo asks the same way, and a `False` to the
+second is a 403. The job list and search, called without `repo_id`, ask about
+each repo and return only what the allowed ones hold.
 
 An authorizer whose `can_access_repo` accepts an `action` keyword (or
 `**kwargs`) is asked on every call, for every principal, including routes that

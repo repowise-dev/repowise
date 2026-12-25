@@ -9,7 +9,6 @@ import pytest
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder, type_ref_resolution
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.heritage_resolver import HeritageResolver
-from repowise.core.ingestion.models import CallSite
 from repowise.core.ingestion.resolution_containment import STRICT_ENV
 
 _FILES = {
@@ -36,9 +35,10 @@ class _Progress:
             self.warnings.append(text)
 
 
-def _builder(repo: Path) -> GraphBuilder:
+def _builder(repo: Path, uses: str = "") -> GraphBuilder:
+    """The files, with *uses* at the end of the function in ``good.py`` and ``bad.py``."""
     for name, body in _FILES.items():
-        (repo / name).write_text(body)
+        (repo / name).write_text(body if name == "util.py" else body + uses)
     parser = ASTParser()
     builder = GraphBuilder(repo_path=repo)
     for fi in FileTraverser(repo).traverse():
@@ -119,12 +119,7 @@ def test_reference_failure_writes_neither_batch(tmp_path: Path, monkeypatch) -> 
         return original(self, path, sites, *args)
 
     monkeypatch.setattr(CallResolver, "resolve_file", raise_on_qualified)
-    builder = _builder(tmp_path)
-    for path, caller in (("good.py", "good.py::go"), ("bad.py", "bad.py::bad")):
-        builder._parsed_files[path].references = [
-            CallSite("Base", None, caller, 9, None, edge_type="references"),
-            CallSite("helper", "util", caller, 9, None, edge_type="references"),
-        ]
+    builder = _builder(tmp_path, uses="    import util\n    run(Base, util.helper)\n")
     graph = builder.build()
 
     assert "util.py::Base" in _edges(graph, "good.py::go", "references")
@@ -206,7 +201,7 @@ async def test_update_records_skipped_files_as_degraded(tmp_path: Path, monkeypa
     async def no_write(ctx) -> None:
         return None
 
-    monkeypatch.setattr(persist_index, "_write", no_write)
+    monkeypatch.setattr(persist_index, "write_index", no_write)
     builder = SimpleNamespace(resolve_failures=[("calls", "bad.py", "KeyError")])
     degraded: list[str] = []
     await persist_index.persist_incremental_index(

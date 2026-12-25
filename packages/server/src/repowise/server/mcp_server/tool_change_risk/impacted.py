@@ -121,7 +121,10 @@ async def _impacted_tests_block(
     from repowise.core.persistence.database import get_session
 
     session_factory = getattr(ctx, "session_factory", None)
-    if session_factory is not None and changed_error is not None:
+    # A change that only deletes lines (or deletes, renames or re-modes a file)
+    # still has tests to choose, or needs none: the selection says which.
+    unread = changed_error is not None and changed_error[0] != "no_source_line_changes"
+    if session_factory is not None and unread:
         return _empty_impacted(*changed_error)
     block, made = await change_tests_block(
         getattr(ctx, "path", None),
@@ -139,7 +142,7 @@ async def _impacted_tests_block(
     if made is None:
         return block
     result, change = made
-    if result["map_empty"]:
+    if result["map_empty"] or not changed:  # no changed line to classify
         return block
     try:
         lines = result.get("query_lines") or query_lines(change, result["measured_commit"])
