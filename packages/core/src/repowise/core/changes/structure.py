@@ -219,17 +219,16 @@ def _well_formed(blobs: Mapping[str, bytes]) -> None:
     Ceiling: other formats (XML, Gradle, requirements) are read as their
     parsers read them; a check per format is the upgrade path.
     """
-    import json
-    import tomllib
+    from repowise.core.config_text import load_json, load_toml
 
     for path, raw in blobs.items():
         try:
             # Decoded as the extractors decode it, so a BOM they cannot read
             # reads unknown here too.
             if path.endswith(".json"):
-                json.loads(raw.decode("utf-8"))
+                load_json(raw.decode("utf-8"), path)
             elif path.endswith(".toml"):
-                tomllib.loads(raw.decode("utf-8"))
+                load_toml(raw.decode("utf-8"), path)
         except (ValueError, UnicodeDecodeError) as exc:
             raise ValueError(f"{path} does not parse") from exc
 

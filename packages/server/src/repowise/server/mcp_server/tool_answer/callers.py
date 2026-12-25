@@ -9,6 +9,8 @@ question is untouched.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -17,6 +19,10 @@ from typing import Any, NamedTuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.analysis.diff_risk.markers import HASH_COMMENT_LANGUAGES
+from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+from repowise.core.evidence.ingest import load_origins
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import TRIGGER_EDGE_TYPES
 from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import constructs_label, file_of_symbol
@@ -31,7 +37,9 @@ from repowise.server.mcp_server._helpers import (
     filter_dicts_by_key,
     is_excluded,
     node_is_excluded,
+    read_repo_file_text,
 )
+from repowise.server.mcp_server._line_hits import _files_holding
 from repowise.server.mcp_server._query_shape import _unmistakably_code
 from repowise.server.mcp_server._wrapper_callers import (
     MIN_CALL_CONFIDENCE,
@@ -40,6 +48,8 @@ from repowise.server.mcp_server._wrapper_callers import (
 )
 from repowise.server.mcp_server.tool_answer.config import _RELEVANCE_NAME_WEIGHT
 from repowise.server.mcp_server.tool_answer.hydration import _text_stems
+
+_log = logging.getLogger("repowise.mcp.answer")
 
 _SUBJECT = (
     r"\b(?:who|which|what)(?:\s+(?:non-test|production|source|other|file|files|function|"
@@ -104,6 +114,10 @@ _MAX_RETRIEVED_TARGETS = 2
 _MAX_DIRECT = 50
 _MAX_IMPORTER_ROWS = 3
 _MAX_ROWS = 8
+#: Test rows kept beside production ones when the reply also names unresolved calls.
+_MAX_TEST_ROWS_BESIDE = 2
+#: A name written in more files than this is too common for a count to say anything.
+_MAX_UNRESOLVED_READ = 200
 
 
 class CallerEvidence(NamedTuple):
@@ -111,6 +125,8 @@ class CallerEvidence(NamedTuple):
 
     rows: list[dict]
     named: bool = False
+    #: ``(name, files)``: production files with a member call of the target's name and no edge for it.
+    unresolved: tuple[str, int] = ("", 0)
 
     @property
     def graph_answered(self) -> bool:
@@ -420,6 +436,16 @@ def _construction_rows(
     return rows
 
 
+def _log_search_error(search: asyncio.Task) -> None:
+    """Read the error of a file search that a failed graph query leaves unawaited."""
+    if not search.cancelled() and (error := search.exception()):
+        _log.debug(
+            "get_answer: file search beside the graph lookup failed; "
+            "a lookup error logged before this one has another cause",
+            exc_info=error,
+        )
+
+
 async def caller_evidence(
     session: AsyncSession,
     repo_id: str,
@@ -454,6 +480,19 @@ async def caller_evidence(
         targets = await _retrieved_targets(session, repo_id, hits, flags)
     if not targets:
         return NO_EVIDENCE
+
+    # Started here, so git reads the files while the graph is queried.
+    written_in = None
+    if (
+        repo_root is not None
+        and not cross_file
+        and len(targets) == 1
+        and _CALLER_QUESTION.search(question)
+    ):
+        written_in = asyncio.create_task(
+            asyncio.to_thread(_files_holding, Path(repo_root), targets[0].name, word=True)
+        )
+        written_in.add_done_callback(_log_search_error)
 
     edges = {
         t.node_id: await _direct_edges(
@@ -540,7 +579,86 @@ async def caller_evidence(
     # Unserved rows are never checked against the live file.
     for row in rows[_MAX_ROWS:]:
         row.pop("call_line", None)
-    return CallerEvidence(rows, named=not cross_file)
+    unresolved = ("", 0)
+    if written_in is not None:
+        name = targets[0].name
+        count = await _unresolved_files(
+            session, repo_id, Path(repo_root), name, await written_in, exclude_spec, flags
+        )
+        unresolved = (name, count)
+    return CallerEvidence(rows, named=not cross_file, unresolved=unresolved)
+
+
+async def _unresolved_files(
+    session: AsyncSession,
+    repo_id: str,
+    root: Path,
+    name: str,
+    written_in: list[str] | None,
+    exclude_spec: Any,
+    flags: FileTestFlags,
+) -> int:
+    """How many production files call a member named *name* with no edge for any such call.
+
+    A call through a receiver whose type the resolver cannot tell has no edge,
+    so the graph's callers alone read as if these files did not exist.
+    *written_in* is the files holding the name, ``None`` when git cannot say.
+    """
+    code = REGISTRY.all_code_extensions()
+    paths = {
+        p
+        for p in written_in or ()
+        if PurePosixPath(p).suffix.lower() in code and not is_excluded(p, exclude_spec)
+    }
+    if not paths:
+        return 0
+    nodes = (
+        await session.execute(
+            select(GraphNode.node_id, GraphNode.file_path).where(
+                GraphNode.repository_id == repo_id,
+                GraphNode.node_type == "symbol",
+                GraphNode.name == name,
+            )
+        )
+    ).all()
+    # A file defining the name most likely calls its own.
+    paths -= {path for _id, path in nodes}
+    resolved = await session.scalars(
+        select(GraphEdge.source_node_id).where(
+            GraphEdge.repository_id == repo_id,
+            GraphEdge.target_node_id.in_([node_id for node_id, _path in nodes]),
+            GraphEdge.edge_type.in_(TRIGGER_EDGE_TYPES),
+            GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
+        )
+    )
+    paths -= {file_of_symbol(source) for source in resolved}
+    origins = await load_origins(session, repo_id, paths, test_flags=flags)
+    paths = {p for p in paths if origins.get(p) == "production"}
+    if len(paths) > _MAX_UNRESOLVED_READ:
+        return 0
+    return await asyncio.to_thread(_count_member_callers, root, paths, name)
+
+
+def _count_member_callers(root: Path, paths: set[str], name: str) -> int:
+    """How many of *paths* call *name* on something, outside comments and strings.
+
+    Only member calls: a bare ``name(`` is also how C declares a function and
+    how Go lists an interface's method, and ``Type::name(`` how C++ defines one.
+    ``...name(`` spreads a bare call.
+    Ceiling: a comment style the masker does not know (Lua's ``--``) counts.
+    """
+    call = re.compile(rf"(?:(?<!\.)\.|->)\s*{re.escape(name)}\s*\(")
+    count = 0
+    for path in paths:
+        text = read_repo_file_text(root, path)
+        if not text or not call.search(text):
+            continue
+        language = REGISTRY.from_extension(PurePosixPath(path).suffix.lower())
+        code = mask_comments_and_strings(
+            text, hash_comments=language in HASH_COMMENT_LANGUAGES, **mask_dialect(path)
+        )
+        count += bool(call.search(code))
+    return count
 
 
 async def _registering_files(
@@ -605,11 +723,36 @@ def attach_graph_callers(payload: dict, evidence: CallerEvidence) -> dict:
     The lead is written from every row, not the served cut, so its counts are
     true; the projection states it only where no model wrote the answer.
     """
+    said = [caller_sentence(evidence.rows), unresolved_sentence(evidence)]
     if evidence.rows:
-        cap_collection(payload, "graph_callers", evidence.rows, _MAX_ROWS)
-        if sentence := caller_sentence(evidence.rows):
-            payload["_graph_callers_answer"] = sentence
+        emitted = _rows_beside_unresolved(evidence.rows) if said[1] else None
+        cap_collection(payload, "graph_callers", evidence.rows, _MAX_ROWS, emitted=emitted)
+    if any(said):
+        payload["_graph_callers_answer"] = " ".join(filter(None, said))
     return payload
+
+
+def _rows_beside_unresolved(rows: list[dict]) -> list[dict]:
+    """The served rows with fewer tests, where production callers already answer.
+
+    The unresolved calls are what the reader needs next; the lead still counts
+    every test caller.
+    """
+    served = rows[:_MAX_ROWS]
+    production = [r for r in served if not r.get("test")]
+    tests = [r for r in served if r.get("test")]
+    return production + tests[:_MAX_TEST_ROWS_BESIDE] if production else served
+
+
+def unresolved_sentence(evidence: CallerEvidence) -> str | None:
+    """That files call the target's name without an edge; never that they call the target."""
+    name, files = evidence.unresolved
+    if not files:
+        return None
+    called = any(not r.get("test") and r["edge_type"] == "calls" for r in evidence.rows)
+    more = "more " if called else ""
+    who = f"{files} {more}production " + ("file calls" if files == 1 else "files call")
+    return f'{who} this name, unresolved by the graph: search_codebase("{name}").'
 
 
 def short_id(symbol_id: str) -> str:

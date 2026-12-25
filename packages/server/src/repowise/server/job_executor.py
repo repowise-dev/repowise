@@ -815,7 +815,9 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
     """Write the pipeline result and any regenerated pages; return the swept page ids."""
     repo_id = run.spec.repo_id
     async with get_session(run.session_factory) as session:
-        swept_page_ids = await persist_pipeline_result(result, session, repo_id)
+        swept_page_ids = await persist_pipeline_result(
+            result, session, repo_id, progress=run.progress
+        )
 
         if incremental_pages:
             from repowise.core.persistence import upsert_pages_from_generated

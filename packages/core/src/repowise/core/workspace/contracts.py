@@ -40,9 +40,10 @@ from repowise.core.workspace.route_handlers import RouteHandlers
 from repowise.core.workspace.signature_schema import attach_signature_schemas
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection
 
     from repowise.core.workspace.code_api import CodeSurface
+    from repowise.core.workspace.extractors.base import SourceFile
     from repowise.core.workspace.extractors.http.file_reads import CallReads, RouteReads
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.matching.common import MatchState
@@ -1070,6 +1071,53 @@ def _extractor_kwargs(
     return {}
 
 
+def _run_extractor(
+    extractor: Any,
+    repo_path: Path,
+    alias: str,
+    exclude: Callable[[str], bool] | None,
+    files: list[SourceFile],
+    kwargs: dict[str, Any],
+) -> list[Contract]:
+    """What *extractor* reads in *files*, without the files it raises on.
+
+    The dialects skip such a file themselves. This holds for an extractor that reads
+    without them, which would else end the scan of every repo.
+    """
+
+    def read(some: list[SourceFile], **changed: Any) -> list[Contract]:
+        counts: dict[str, int] = {}
+        if "stats" in kwargs:
+            changed["stats"] = counts
+        found = extractor.extract(repo_path, alias, exclude, some, **{**kwargs, **changed})
+        for key, count in counts.items():
+            stats[key] = stats.get(key, 0) + count
+        return found
+
+    def readable(file: SourceFile) -> bool:
+        try:
+            extractor.extract(repo_path, alias, exclude, [file], **alone)
+        except Exception:
+            _log.warning("%s failed on %s; skipped that file", name, file[0], exc_info=True)
+            return False
+        return True
+
+    name = type(extractor).__name__
+    stats = kwargs.get("stats", {})
+    try:
+        return read(files)
+    except Exception:
+        _log.warning("%s failed on %s; looking for the file", name, alias, exc_info=True)
+    # Read alone, a file gives other answers: none are counted or kept.
+    unkept = {key: None for key in ("route_reads", "call_reads") if key in kwargs}
+    alone = {**kwargs, **unkept, **({"stats": {}} if "stats" in kwargs else {})}
+    try:
+        return read([file for file in files if readable(file)])
+    except Exception:
+        _log.warning("%s failed on %s; skipped that repo", name, alias, exc_info=True)
+        return []
+
+
 #: The ``extraction_stats`` key counting contract ends left out for their origin.
 NON_PRODUCTION_ENDS_STAT = "contract_ends_not_production"
 #: Code origins whose calls and routes are not the system's own contract ends: a
@@ -1212,7 +1260,7 @@ async def _extract_one_repo(
     for extractor in extractors:
         kwargs = _extractor_kwargs(extractor, repo_index, stats, extraction)
         found = await asyncio.to_thread(
-            lambda e=extractor, kw=kwargs: e.extract(repo_path, alias, exclude, files, **kw)
+            _run_extractor, extractor, repo_path, alias, exclude, files, kwargs
         )
         for c in found:
             c.meta.setdefault(EXTRACTION_LAYER_KEY, LAYER_REGEX)

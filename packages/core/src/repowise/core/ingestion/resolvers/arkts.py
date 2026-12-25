@@ -21,6 +21,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json
+
 from .context import ResolverContext
 from .typescript import resolve_ts_js_import
 
@@ -65,14 +67,14 @@ def _fix_structure(segment: str) -> str:
     return _UNQUOTED_KEY_RE.sub(r'\1"\2"\3', segment)
 
 
-def parse_json5(text: str) -> dict[str, Any] | None:
+def parse_json5(text: str, source: str | Path) -> dict[str, Any] | None:
     """Parse a JSON5 object (comments, trailing commas, single quotes, bare keys).
 
     Returns ``None`` on malformed input rather than raising so a broken
     manifest never aborts graph construction.
     """
     try:
-        parsed = json.loads(text)
+        parsed = load_json(text, source)
         return parsed if isinstance(parsed, dict) else None
     except json.JSONDecodeError:
         pass
@@ -99,7 +101,7 @@ def parse_json5(text: str) -> dict[str, Any] | None:
     parts.append(_fix_structure(cleaned[last:]))
     cleaned = "".join(parts)
     try:
-        parsed = json.loads(cleaned)
+        parsed = load_json(cleaned, source)
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
@@ -127,7 +129,7 @@ def _load_oh_package(ctx: ResolverContext, rel_manifest: str) -> dict[str, Any] 
         return None
     disk_path = ctx.repo_path / rel_manifest
     try:
-        data = parse_json5(disk_path.read_text(encoding="utf-8", errors="ignore"))
+        data = parse_json5(disk_path.read_text(encoding="utf-8", errors="ignore"), disk_path)
     except OSError:
         data = None
     cache[rel_manifest] = data

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
+
+from repowise.core.config_text import load_json
 
 from .. import markers as m
 from ..models import Lens, RawFinding, Rule, Tagged
@@ -64,7 +65,7 @@ def _disabled_pairs(text: str | None) -> set[tuple[str, str]] | None:
     if text is None:
         return set()
     try:
-        data = json.loads(text)
+        data = load_json(text, "health-rules.json")
     except ValueError:
         return None
     if not isinstance(data, dict):

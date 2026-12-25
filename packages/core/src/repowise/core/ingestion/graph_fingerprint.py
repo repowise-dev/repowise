@@ -72,6 +72,7 @@ GRAPH_SOURCES = (
     "build_units",
     "co_change.py",
     "code_origin.py",
+    "config_text.py",
     "dotnet_test_projects.py",
     "entry_candidacy.py",
     "exclusion.py",

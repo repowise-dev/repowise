@@ -448,8 +448,12 @@ def create_engine(
         # over each connection checked out inside the overlay's block.
         event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
 
+        # The path, not the engine: this listener hangs on the dialect, which the
+        # mappers' compiled-statement caches hold long after the engine is disposed.
+        database = engine.url.database or ""
+
         def _mark(context: Any) -> None:
-            mark_damage(context.original_exception, engine.url.database or "")
+            mark_damage(context.original_exception, database)
 
         event.listen(engine.sync_engine, "handle_error", _mark)
     return engine

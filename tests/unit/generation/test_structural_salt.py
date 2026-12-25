@@ -96,7 +96,7 @@ def test_unreadable_template_does_not_pin_every_page_to_one_hash():
 
 
 def test_content_hash_is_empty_without_a_subject():
-    """Layer and cycle pages have no per-file subject. An empty hash keeps
+    """Layer pages have no per-file subject. An empty hash keeps
     them out of the sweep rather than re-rendering them every run."""
     assert structural_content_hash("", structural_fingerprint(FILE_PAGE_TEMPLATE)) == ""
 

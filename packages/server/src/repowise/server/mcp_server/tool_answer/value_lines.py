@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import select
 
 from repowise.core.analysis.decisions.rationale_comments import CODE_EXTENSIONS
+from repowise.core.analysis.health.duplication.limits import DuplicationLimits
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.symbol_spans import symbol_at
 from repowise.server._test_flags import FileTestFlags
@@ -45,6 +46,11 @@ _VALUE_WORDS = frozenset(
 _SHAPE_WORDS = frozenset({"default", "value", "many", "much", "long", "large", "big", "set"})
 _GLOBS = [f"*.{ext}" for ext in sorted(CODE_EXTENSIONS - {"toml", "yaml", "yml", "sql"})]
 _MAX_LINES = 4000
+# A longer line is minified: many statements share it, so only the text this
+# close before a number tells what the number is.
+# Counted in characters, not bytes: up to this length every line is read whole.
+_MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
+_NEAR_CHARS = 200
 # A line must carry this many of the question's other words, counting its
 # enclosing function's name: one shared word is a coincidence in a large repo.
 _MIN_EVIDENCE = 2
@@ -83,6 +89,29 @@ def _grep_value_lines(
 def _evidence(nouns: list[str], text: str) -> set[str]:
     stems = _text_stems(text)
     return {n for n in nouns if _stem_hit(n, stems)}
+
+
+def _possible(nouns: list[str], text: str) -> int:
+    """At most how many of *nouns* are in *text*, without splitting it into words:
+    a word that hits shares its first four letters (:func:`_stem_hit`)."""
+    low = text.lower()
+    return sum(n[:4] in low for n in nouns)
+
+
+def _minified_evidence(nouns: list[str], words: list[str], text: str) -> set[str]:
+    """The most *nouns* found close before one number that a minified line sets.
+    Every repeat but the spaces is bounded, so the search stays linear in the line."""
+    assigns = re.compile(
+        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,200}}['\"]?\s*(?::[^=]{{0,120}}?)??[:=]\s*-?[0-9]",
+        re.IGNORECASE,
+    )
+    best: set[str] = set()
+    for m in assigns.finditer(text):
+        part = text[max(0, m.start() - _NEAR_CHARS) : m.end()]
+        # Most parts cannot better the best so far, and are never split.
+        if _possible(nouns, part) > len(best):
+            best = max(best, _evidence(nouns, part), key=len)
+    return best
 
 
 async def _reach(
@@ -160,11 +189,17 @@ def _asked_value(question: str) -> tuple[list[str], list[str]]:
     return (words, nouns) if nouns else ([], [])
 
 
-def _scored(nouns: list[str], holders: dict[_Line, Any]) -> list[tuple[int, int, _Line, Any]]:
+def _scored(
+    nouns: list[str], words: list[str], holders: dict[_Line, Any]
+) -> list[tuple[int, int, _Line, Any]]:
     """Lines whose text and holder name carry enough question words, scored."""
     out = []
     for ln, holder in holders.items():
-        found = _evidence(nouns, ln.text) | _evidence(nouns, holder.name or "")
+        found = _evidence(nouns, holder.name or "")
+        if len(ln.text) <= _MINIFIED_LINE:
+            found |= _evidence(nouns, ln.text)
+        elif rest := [n for n in nouns if n not in found]:
+            found |= _minified_evidence(rest, words, ln.text)
         if len(found) >= _MIN_EVIDENCE:
             out.append((len(found), len(_evidence(nouns, ln.path)), ln, holder))
     return out
@@ -196,7 +231,7 @@ async def value_line_anchor_hits(
         lines = [ln for ln in lines if ln.path in reach]
     if not lines:
         return hits
-    chosen = _winners(_scored(nouns, await _holders(session, repo_id, lines)))
+    chosen = _winners(_scored(nouns, words, await _holders(session, repo_id, lines)))
     if not chosen:
         return hits
     verified = def_verifier(ctx.session_factory, Path(str(root)))

@@ -402,7 +402,8 @@ class _Reader:
             # whose fields this does not read; its statements are not read.
             if not mod.path.endswith(".py") or is_migration_path(mod.path):
                 continue
-            _ModuleReader(self, mod).read()
+            with self.repo.unread.reading(mod.path):
+                _ModuleReader(self, mod).read()
         return self.found.sites + list(self._load_sites())
 
     # -- sites with no function ----------------------------------------------

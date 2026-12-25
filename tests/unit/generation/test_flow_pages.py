@@ -118,7 +118,7 @@ def test_the_page_budget_grows_with_the_repo():
 def test_an_edit_to_any_step_file_marks_the_flow_page_stale():
     (plan,) = select_flow_plans(_graph(_CALLS))
     deps = build_page_dependencies(
-        module_groups=[], scc_groups=[], flow_pages_of=flow_pages_of_files([plan])
+        module_groups=[], flow_pages_of=flow_pages_of_files([plan])
     )
     result = expand_cascade({"file_page:store/write.py"}, "none", deps)
     assert plan.page_id in result.stale_ids

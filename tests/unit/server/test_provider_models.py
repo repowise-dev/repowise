@@ -64,7 +64,7 @@ def fake(monkeypatch):
 @pytest.mark.asyncio
 async def test_live_models_put_the_default_first_then_newest(client: AsyncClient, fake, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-1234567890")
-    fake(options=_api("gpt-5.4", "gpt-6", "gpt-5.6-luna", "gpt-6-mini"))
+    fake(options=_api("gpt-5.4", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-mini"))
 
     resp = await client.get("/api/providers/openai/models")
 
@@ -72,8 +72,8 @@ async def test_live_models_put_the_default_first_then_newest(client: AsyncClient
     body = resp.json()
     assert body["source"] == "live"
     assert body["error"] is None
-    assert body["default_model"] == "gpt-5.6-luna"
-    assert [m["id"] for m in body["models"]] == ["gpt-5.6-luna", "gpt-6", "gpt-6-mini", "gpt-5.4"]
+    assert body["default_model"] == "gpt-6-luna"
+    assert [m["id"] for m in body["models"]] == ["gpt-6-luna", "gpt-6.1-terra", "gpt-6-mini", "gpt-5.4"]
 
 
 @pytest.mark.asyncio
@@ -86,7 +86,7 @@ async def test_unreachable_local_server_falls_back_with_a_plain_reason(
     body = (await client.get(f"/api/providers/openai/models?base_url={url}")).json()
 
     assert body["source"] == "catalog"
-    assert "gpt-5.6-luna" in [m["id"] for m in body["models"]]
+    assert "gpt-6-luna" in [m["id"] for m in body["models"]]
     assert body["error"] == f"Could not reach {url}. Is LM Studio's server running?"
 
 

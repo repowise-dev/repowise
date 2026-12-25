@@ -37,13 +37,14 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_left
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
 
 from .prisma_models import PrismaModel, PrismaSchema, read_prisma_schema
+from .unread_files import UnreadFiles
 
 #: The files read for calls.
 SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -348,9 +349,13 @@ def _env(
 
 
 class _Reader:
-    def __init__(self, schema: PrismaSchema, texts: Mapping[str, str]) -> None:
+    def __init__(
+        self, schema: PrismaSchema, texts: Mapping[str, str], unread: Sequence[str] = ()
+    ) -> None:
         self.schema = schema
         self.texts = texts
+        #: The text of the files left out: one that says a helper's name may call it.
+        self.unread = unread
         self.files: dict[str, _File] = {}
         self.receivers: set[str] = set()
         self._defs: dict[str, list[str]] = {}
@@ -360,7 +365,7 @@ class _Reader:
         self._stems = [(p, _stem(p)) for p in texts]
         self.parsed: set[str] = set()
         self.tables = frozenset(m.table.lower() for m in schema.models.values() if m is not None)
-        self.hooked = any(_hooks(t) for t in texts.values())
+        self.hooked = any(_hooks(t) for t in (*texts.values(), *unread))
 
     def file(self, path: str) -> _File:
         if path not in self.files:
@@ -479,6 +484,9 @@ class _Reader:
         so it may run with arguments no call shows."""
         if name in self._callers:
             return self._callers[name]
+        if any(name in text for text in self.unread):
+            self._callers[name] = None
+            return None
         found: list[tuple[_File, Any]] = []
         for path in self.holding(name):
             file = self.file(path)
@@ -913,48 +921,48 @@ class _Reader:
                 return model
         return None
 
-    def constants(self) -> list[StatementSite]:
+    def constants(self, unread: UnreadFiles) -> list[StatementSite]:
         """SQL held in a module-level constant (``const Q = `SELECT ...```):
         a site where a function of its module, or one importing it, reads it."""
         out: list[StatementSite] = []
-        for name, places in sorted(self._sql_constants().items()):
-            out += self._constant_reads(name, places)
+        for name, places in sorted(self._sql_constants(unread).items()):
+            for path in self.holding(name):
+                with unread.reading(path):
+                    out += self._constant_reads(path, name, places)
         return out
 
-    def _sql_constants(self) -> dict[str, list[tuple[str, Any]]]:
+    def _sql_constants(self, unread: UnreadFiles) -> dict[str, list[tuple[str, Any]]]:
         """``name -> [(path, string node)]`` of the module-level string constants."""
         held: dict[str, list[tuple[str, Any]]] = {}
         for path, text in self.texts.items():
             if not _SQL_CONST_RE.search(text):
                 continue
-            file = self.file(path)
-            for stmt in file.root.named_children if file.root is not None else ():
-                for name, value in _string_constants(file, stmt):
-                    held.setdefault(name, []).append((path, value))
+            with unread.reading(path):
+                file = self.file(path)
+                for stmt in file.root.named_children if file.root is not None else ():
+                    for name, value in _string_constants(file, stmt):
+                        held.setdefault(name, []).append((path, value))
         return held
 
-    def _constant_reads(self, name: str, places: list[tuple[str, Any]]) -> list[StatementSite]:
-        """A site per read of constant *name* inside a function, in each file
-        that holds it and sees exactly one of its *places*."""
+    def _constant_reads(
+        self, path: str, name: str, places: list[tuple[str, Any]]
+    ) -> list[StatementSite]:
+        """A site per read of constant *name* inside a function of file *path*,
+        where it sees exactly one of its *places*."""
+        file = self.file(path)
+        held = self._held_value(file, name, places)
+        if held is None:
+            return []
         out: list[StatementSite] = []
-        for path in self.holding(name):
-            file = self.file(path)
-            held = self._held_value(file, name, places)
-            if held is None:
+        source = self.file(held[0])
+        for node in file.walk((name,)):
+            if node.type != "identifier" or file.text(node) != name or _function_of(node) is None:
                 continue
-            source = self.file(held[0])
-            for node in file.walk((name,)):
-                if (
-                    node.type != "identifier"
-                    or file.text(node) != name
-                    or _function_of(node) is None
-                ):
-                    continue
-                site = _text_site(source, held[1], whole=False, tables=self.tables)
-                if site is not None:
-                    out.append(
-                        replace(site, file_path=path, line=node.start_point[0] + 1, via="constant")
-                    )
+            site = _text_site(source, held[1], whole=False, tables=self.tables)
+            if site is not None:
+                out.append(
+                    replace(site, file_path=path, line=node.start_point[0] + 1, via="constant")
+                )
         return out
 
     def _held_value(
@@ -2309,31 +2317,39 @@ def _rel_reach(call: _Call, rel: Any) -> list[StatementSite]:
 
 
 def read_prisma_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str], inputs: dict[str, list[str]] | None, unread: UnreadFiles
 ) -> list[StatementSite]:
     """Every Prisma and literal SQL statement site the TypeScript and
     JavaScript files of *texts* (``rel path -> source``) hold; none without a
     ``.prisma`` schema declaring a model. Pure; no ``symbol_id`` attached.
-    *inputs*, when given, gains the files read and the helpers searched."""
-    schema = read_prisma_schema(texts)
+    *inputs*, when given, gains the files read and the helpers searched.
+    The files of *unread* are left out."""
+    schema = read_prisma_schema(texts, unread)
     if schema is None:
         return []
-    code = {p: t for p, t in texts.items() if p.lower().endswith(SUFFIXES)}
-    reader = _Reader(schema, code)
+    every = {p: t for p, t in texts.items() if p.lower().endswith(SUFFIXES)}
+    code = {p: t for p, t in every.items() if p not in unread}
+    reader = _Reader(schema, code, [t for p, t in every.items() if p in unread])
     wanted = [p for p in sorted(code) if PREFILTER_RE.search(code[p])]
-    calls = {p: reader.calls(reader.file(p)) for p in wanted}
-    out: list[StatementSite] = []
+    calls = {}
     for path in wanted:
-        out.extend(reader.sites(reader.file(path), calls[path]))
+        with unread.reading(path):
+            calls[path] = reader.calls(reader.file(path))
+    out: list[StatementSite] = []
+    for path, found in calls.items():
+        with unread.reading(path):
+            out.extend(reader.sites(reader.file(path), found))
     # A delegate handed on may be in a file with no query of its own.
     roots = {r.split(".")[0].split("[")[0] for r in reader.receivers}
     for path in sorted(code):
         if roots & set(_WORD_RE.findall(code[path])):
-            out.extend(reader.escapes(reader.file(path)))
-    out.extend(reader.constants())
+            with unread.reading(path):
+                out.extend(reader.escapes(reader.file(path)))
+    out.extend(reader.constants(unread))
     for path in sorted(code):
         if _V8_CHAIN_RE.search(code[path]):
-            out.extend(reader.v8_chains(reader.file(path)))
+            with unread.reading(path):
+                out.extend(reader.v8_chains(reader.file(path)))
     if inputs is not None:
         inputs["files"] = sorted({*inputs.get("files", ()), *schema.files, *reader.parsed})
         inputs["helpers"] = sorted({*inputs.get("helpers", ()), *reader._callers})

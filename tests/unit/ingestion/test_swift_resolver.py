@@ -206,6 +206,23 @@ class TestSwiftResolverIntegration:
         result = resolve_swift_import("Foo", "src/main.swift", ctx)
         assert result == "Sources/Foo/Foo.swift"
 
+    def test_an_sdk_framework_is_not_a_folder_or_file_of_its_name(self, tmp_path: Path) -> None:
+        ctx = _ctx(
+            tmp_path,
+            ["App/CoreData/Store.swift", "App/Helpers/SwiftUI.swift", "App/Ext/UIFont.swift"],
+        )
+        for module in ("CoreData", "SwiftUI", "UIKit.UIFont"):
+            result = resolve_swift_import(module, "App/main.swift", ctx)
+            assert result == f"external:{module}"
+
+    def test_a_target_named_like_an_sdk_framework_is_the_repos_own(self, tmp_path: Path) -> None:
+        (tmp_path / "Package.swift").write_text(
+            'let package = Package(name: "Charts", targets: [.target(name: "Charts")])'
+        )
+        ctx = _ctx(tmp_path, ["Sources/Charts/Axis.swift", "Demo/main.swift"])
+        result = resolve_swift_import("Charts", "Demo/main.swift", ctx)
+        assert result == "Sources/Charts/Axis.swift"
+
 
 class TestBuildSwiftTargets:
     def test_merges_multiple_packages(self, tmp_path: Path) -> None:

@@ -78,7 +78,6 @@ def test_resolve_scope_unwritten_with_cascade_none() -> None:
 
     deps = build_page_dependencies(
         module_groups=[_MG("src", ("src/a.py", "src/b.py"))],
-        scc_groups=[],
         repo_wide_ids=("repo_overview:demo",),
     )
     plan = resolve_scope(
@@ -111,7 +110,6 @@ class _FakeSelection:
     def __init__(self) -> None:
         self.file_page_paths = ["src/a.py", "src/b.py"]
         self.module_groups = [_FakeGroup("src")]
-        self.scc_groups = [("cycle-1", ["src/a.py", "src/b.py"])]
         self.api_contract_paths = ["openapi.yaml"]
         self.infra_paths = ["Dockerfile"]
         self.symbol_spotlights = [("src/a.py", "Widget")]
@@ -124,7 +122,6 @@ def test_selection_page_ids_mirrors_generation_id_assignment() -> None:
         compute_page_id("file_page", "src/a.py"),
         compute_page_id("file_page", "src/b.py"),
         compute_page_id("module_page", "src"),
-        compute_page_id("scc_page", "cycle-1"),
         compute_page_id("api_contract", "openapi.yaml"),
         compute_page_id("infra_page", "Dockerfile"),
         compute_page_id("symbol_spotlight", "src/a.py::Widget"),
@@ -171,7 +168,7 @@ def test_resolve_scope_uses_ranked_seed_verbatim() -> None:
         PageRecord("file_page:a.py", "file_page", "a.py", is_template=True),
         PageRecord("file_page:b.py", "file_page", "b.py", is_template=True),
     ]
-    deps = build_page_dependencies(module_groups=[], scc_groups=[], repo_wide_ids=())
+    deps = build_page_dependencies(module_groups=[], repo_wide_ids=())
     # An all-selecting intent would pick both; the ranked seed overrides it.
     plan = resolve_scope(
         records=records,
@@ -200,7 +197,7 @@ def test_narrow_leaves_a_model_free_page_out_of_the_plan_and_the_price() -> None
     module = _Row("module_page:src", "module_page", "src", "openai")
     overview = _Row("repo_overview:demo", "repo_overview", "demo", "openai")
     deps = build_page_dependencies(
-        module_groups=[], scc_groups=[], repo_wide_ids=(overview.id, free.id)
+        module_groups=[], repo_wide_ids=(overview.id, free.id)
     )
 
     def plan(*rows: _Row):

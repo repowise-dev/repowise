@@ -98,7 +98,7 @@ MEMBER_STORES: tuple[str, ...] = (
 SECTION_CAP = 12
 #: Sections that list fewer: their items read alike, so a few say it and the
 #: rest are a count.
-SECTION_CAPS: dict[str, int] = {"decisions": 5}
+SECTION_CAPS: dict[str, int] = {"decisions": 5, "hygiene": 10}
 
 
 def section_cap(key: str) -> int:

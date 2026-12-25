@@ -170,7 +170,6 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
     rec.patch(persist, "tombstone_pages_outside_generation", ret=[])
     rec.patch(persist, "restore_stored_complexity")
     rec.patch(persist, "sweep_store_hygiene", ret=[SWEPT])
-    rec.patch(persist, "sweep_absent_cycle_pages", ret=[])
     rec.patch(persist, "sweep_absent_symbol_spotlights", ret=[])
     rec.patch(persist, "sweep_deselected_pages", ret=[])
     rec.patch(persist, "sweep_deselected_flow_pages", ret=[])

@@ -11,11 +11,11 @@ otherwise.
 
 ## What the layer does
 
-Each workspace repo is indexed on its own, exactly as in single-repo mode, into its
-own `.repowise/wiki.db`. The workspace layer runs after those indexes and adds what
-no single repo can see: contracts one repo provides and another consumes, package
-dependencies between repos, co-change across repos, and a service-level graph that
-cycles, metrics, conformance, blast radius and test impact all read.
+Each workspace repo is indexed on its own into its own `.repowise/wiki.db`, as in
+single-repo mode. The workspace layer runs after those indexes and adds what no
+single repo can see. Its graph is one level above the per-repo graphs, which are
+never merged: nodes are services, edges are contracts, package dependencies and
+co-changes.
 
 It reuses ingestion instead of re-deriving it:
 
@@ -28,12 +28,6 @@ It reuses ingestion instead of re-deriving it:
 | `mask_comments_and_strings` | `analysis/security/masking.py` | Comment masks for C-like languages, and the network probe |
 | `has_working_tree_changes` | `ingestion/change_detector.py` | Whether a repo's stored contracts can be reused |
 | Test reachability | `analysis/test_reachability.py`, `analysis/test_selection.py` | Cross-repo test impact |
-
-The per-repo graph (files, symbols, call edges) is never merged across repos. The
-workspace graph is one level up: nodes are services, edges are contracts, package
-dependencies and co-changes. Its trust model follows the per-repo rule in
-[GRAPH.md](../layers/GRAPH.md#every-edge-says-how-it-got-there): every contract and
-link names how it was made, from a closed vocabulary with one confidence per value.
 
 ## Module map
 
@@ -58,6 +52,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `diagnostics.py` | Per-repo counts, unmatched reasons, coverage |
 | `missing_routes.py`, `missing_route_evidence.py` | Which unmatched HTTP calls surely have no route: the first picks them from stored facts, the second reads the checkout and the index to confirm each |
 | `cycles.py`, `conformance.py`, `architecture_metrics.py`, `blast_radius.py`, `breaking_change.py`, `test_impact.py` | The views over the graph and the links |
+| `briefing.py`, `briefing_local.py` | The text a model writes for the overview and the report ([Briefing text](#briefing-text)) |
 | `reads.py` | Read projections shared by REST and MCP |
 | `store.py` | `workspace.db`, a derived lookup store rebuilt from each repo's `wiki.db` |
 
@@ -80,6 +75,10 @@ index take part.
 | 7. Workspace store | `store.py::refresh_workspace_store` | `workspace.db` |
 
 Architecture metrics, blast radius and test impact are computed on read.
+
+Co-change pairs files that one author commits in two repos within 24 hours of each other, in
+at least two such sessions. A session that touches more than 10 repos, such as a template
+sync, is a sweep and links nothing. Lockfiles, CI files and generated files are left out.
 
 ### Per-repo extraction
 
@@ -264,6 +263,11 @@ co-changes into service nodes and typed edges (`http`, `grpc`, `socket`, `event`
 target and kind collapse into one weighted edge that keeps the strategy of its
 strongest link.
 
+A service is a [build unit](build-units.md#services) with a folder of its own
+(`package.json`, `.csproj`, `go.mod`, `pom.xml`, `Cargo.toml` and the like), or a
+folder with a `Dockerfile` and code. Test, example, vendored and tooling folders are
+not services. A repo with none is one node.
+
 `SystemGraph.adjacency()` is the only place that decides which edges a walk follows:
 structural edges in dependency direction by default, `impact=True` for the
 blast-radius direction, `behavioral=True` to add co-change both ways. Parallel edges
@@ -308,9 +312,22 @@ file goes to the package of its language.
 | `kind` | `http`, `grpc`, `socket`, `event`, `package`, `co_change` or `db` |
 | `match_type` | `exact`, `candidate`, `manual` or `inferred` |
 | `strategy` | The [matching rule](../reference/WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made) behind it: `manifest` for a detected package dependency, `manual` for a declared link, none for co-change |
-| `family` | `runtime` (http, grpc, socket, event), `data` (db), `build` (package) or `history` (co-change) |
+| `family` | `runtime` (http, grpc, socket, event), `data` (db), `build` (package) or `history` (co-change, and any kind outside the table, so it is never walked as a dependency) |
 | `confidence`, `weight` | How sure the link is, and how many contracts, dependencies or co-changes it aggregates |
 | `contract_refs` | Pointers to its evidence |
+
+#### Groups
+
+Groups form past 40 services (`grouping.MIN_SERVICES_TO_GROUP`) and when at least two
+groups form, each with 2+ services. Sources in order:
+
+1. An explicit `group:<name>` repo tag. Other tags never form a group.
+2. A shared alias prefix (`ordering.api`, `ordering.worker`) across 2+ repos and under
+   half the estate.
+3. Seeded community detection over runtime and data edges. The group's id names its
+   smallest member and its label the member most services call.
+
+The `groups` list carries `id`, `label`, `source` and `member_count`.
 
 ### Part kinds
 
@@ -344,6 +361,17 @@ services at `service` until the repository is indexed or updated again, with no 
 
 The run view (`run_view/`) is about programs: what the deploy files start, and what
 each program talks to. [Deploy files](#deploy-files) says how programs are read.
+`GET /api/workspace/run-view` returns it, and `GET /api/repos/{repo_id}/run-view` the
+one of a single repo.
+
+| Kind | What it is |
+|------|------------|
+| `app`, `worker`, `job`, `gateway` | A program built from code in the workspace. `job` has a schedule, `gateway` forwards paths to several programs |
+| `client` | Code that calls a service and that no deploy file starts, such as a mobile app |
+| `topic` | A message topic, with who publishes to it and who it is delivered to |
+| `store` | A database, cache or broker the deploy files start |
+| `outside` | A public host the code or the configuration names |
+| `unplaced` | An image a deploy file starts that is neither code of the workspace nor a known store |
 
 - **Direction.** A call goes from the program that makes it, and a socket message from
   the program that sends it.
@@ -372,22 +400,6 @@ What it leaves out:
   it from its values, unless their own name is that of a listed program. `notes` says
   how many.
 
-How the System Map words it:
-
-- The map uses the run view when it finds at least two connected services.
-- When it does not, the map shows the system graph's services with the outside systems of the
-  run view in one folded row, each linked to the service whose code calls it.
-- A line without an arrow head means the configuration names a store but not which way the
-  data goes.
-- A call opens to the file and line it was read from, on both sides when the code that
-  serves it was found.
-- A service no deploy file starts says "Can run, no deploy file found", and an image no code
-  was matched to is named as "Not placed" under the map.
-- When nothing was found to or from a service, **What if this changes?** says it cannot tell instead
-  of counting zero.
-- Links made for the earlier map open the same service or system when it is on this one, and
-  the page says so when it is not.
-
 One repository has the same view of its own services in `.repowise/run_view.json`,
 unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off. A
 workspace member stores none of its own by default: `GET /api/repos/{repo_id}/run-view`
@@ -398,14 +410,62 @@ nothing of the other members.
 `show`: two programs of the deploy files are connected, so it opens first. `offer`: any two
 parts of the code are, so the page has a switch to it.
 
+### How the System Map draws it
+
+The map uses the run view when it finds at least two connected services. Otherwise it
+shows the system graph's services, with the outside systems of the run view in one
+folded row, each linked to the service whose code calls it.
+
+- **Bands.** Of the connected services, those no caller was found for are at the top,
+  titled **Front** when a web app or a gateway stands there. Then come the services they
+  reach, then data and queues.
+- **Lines.** A message runs from its publisher to its reader. A line without an arrow
+  head means the configuration names a store but not which way the data goes. A dash
+  marks a likely match.
+- **What starts hidden.** Package links, equal table names and shared history. Package
+  links show when no call, message or data link joins the parts. A kind with more than
+  200 lines is not drawn, and each part's panel still lists it.
+- **Too large to draw.** With more than 80 linked parts or 200 links, the page lists
+  systems, most used first. A [group](#groups) is one system.
+- **Panel.** A call opens to the file and line it was read from, on both sides when the
+  code that serves it was found. The panel also says how many files of the repository
+  could not be read.
+- **Outside systems** are those whose address was found in code. One used only through
+  its own package can be missing. Several hosts of one company show as one name.
+- **Words for gaps.** A service no deploy file starts says "Can run, no deploy file
+  found". An image no code was matched to is named as "Not placed" under the map. When
+  nothing was found to or from a service, **What if this changes?** says it cannot tell
+  instead of counting zero.
+- **Older links** open the same service or system when it is on this map, and the page
+  says so when it is not.
+
+### Briefing text
+
+Opening the workspace overview or the report asks the primary repo's model for two
+texts, in one call: what the workspace is, and the work that spanned repositories. They
+are kept in `briefings.json` and reused. The first is written again when the
+repositories or their links change, the second also when the changes in the window do.
+
+- **Sent:** the names of the repositories, the first two sentences of each one's overview
+  page, the links between them, and the titles and one-line summaries of their changes.
+- **Not asked for** when the primary repo has no model, with `REPOWISE_OFFLINE` set, with
+  `changes.summaries: false` in the primary repo, or when no links between repositories
+  were found. The overview then says which repository calls or uses which, and shows how
+  many changes each has.
+- **Change summaries** of each repo are separate. They run after an update, and these
+  pages start them when one of a repo's newest 50 changes has none.
+
+The report itself holds seven days of changes, the next steps with the main owner of the
+file, health against a week ago, and what could not be read.
+
 ### Consumers
 
 | Consumer | Reads | Output |
 |----------|-------|--------|
 | `cycles.detect_cycles` | `adjacency()` | Cycles with `leg_kinds` per leg and `async_legs`; an event leg still closes a cycle; capped at `MAX_CYCLES`; enumeration stops at `MAX_ENUMERATED_CYCLES`, then the total is a floor (`total_capped`) and the listed cycles come from a length-bounded pass (up to `MAX_CYCLE_LENGTH`) |
-| `architecture_metrics.compute_architecture_metrics` | `adjacency()`, `detect_cycles` | Propagation cost, core, roles, 1-10 score |
+| `architecture_metrics.compute_architecture_metrics` | `adjacency()`, `detect_cycles` | Propagation cost, core, roles, 1-10 score, and the type: `core-periphery` when the core holds at least 6% of the services, else `hierarchical`. They are the MacCormack / Baldwin / Sturtevant metrics |
 | `conformance.build_conformance_report` | Structural edges, declared rules | Violations, cycles, `cycles_determined` |
-| `blast_radius.cross_repo_blast_radius` | `adjacency(impact=True)`, co-change at `BEHAVIORAL_EDGE_WEIGHT` | Impacted services by distance, `undetermined_targets` |
+| `blast_radius.cross_repo_blast_radius` | `adjacency(impact=True)`, co-change at `BEHAVIORAL_EDGE_WEIGHT` (0.5) | Impacted services with `distance` (hops) and `score` (0 to 1, nearer and structural rank higher), `undetermined_targets`. REST takes `target` (node ids or repo aliases), `max_depth` (3) and `include_behavioral` (true) |
 | `breaking_change` | `contract_links`, previous and new stores | Provider breaks with the consumer files they reach |
 | `test_impact.analyze_workspace_test_impact` | `contract_links`, each consumer repo's test reachability from the link's `consumer_symbol_id` | Tests to run, unresolved rows with reasons |
 | `diagnostics.build_diagnostics` | Contracts, `contract_links`, extraction stats | Counts, unmatched reasons, weak links, coverage |
@@ -465,11 +525,8 @@ does with it:
 In every state, blast radius lists in `undetermined_targets` each target the walked
 adjacency has no edge at, so an empty impact set there reads as not seen.
 
-Test impact reads the links rather than the graph: an empty answer is
-`no_contract_links` when the map links nothing and `no_matching_links` when it links
-something but not these files. HTTP coverage in diagnostics counts each file the
-network probe flagged in its denominator, so a client library no dialect reads
-lowers the figure; it is `None` for an artifact written before the probe.
+Test impact reads the links rather than the graph, and an empty answer names its
+[reason](../reference/WORKSPACE_CONTRACTS.md#test-impact).
 
 ### Persistence
 
@@ -560,34 +617,27 @@ Details the table compresses:
 | Edge kinds | `system_graph.py` `_CONTRACT_TYPE_TO_EDGE_KIND` | Contract type to edge kind | `test_system_graph.py::test_contract_type_to_edge_kind` |
 | Package ecosystems | `manifests.py` `SCANNERS` | One function yielding cross-repo package edges | `test_manifests.py` |
 
-What the registry tests assert:
+Beyond the entry's own fields, the tests hold these rules:
 
-- `test_dialect_registry.py`: every registered dialect has a non-empty gate, and
-  `EVERY_FILE` only on contract formats (`.proto`, `.sql`, `.prisma`); every table
-  row has a gate and an `origin` from `ContractOrigin`; names are unique per
-  contract type; a token is searched for once per file however many dialects name
-  it.
-- `test_extraction_dialect_budget.py`: every source-code dialect costs at most 40%
-  of one identifier-led regex pass over the same text, timed in the same process.
-- `test_service_names.py`: `SOURCES` is sorted and unique, every module's `SOURCE` is
-  registered, a broad glob (`*.yaml`) carries `under` or a `marker`, and only gated
-  files are opened.
-- `test_network_probe.py`: rows are sorted and unique by language, no extension
-  belongs to two rows, and every token compiles.
+- `test_dialect_registry.py`: `EVERY_FILE` only on contract formats (`.proto`, `.sql`,
+  `.prisma`), and names unique per contract type.
+- `test_extraction_dialect_budget.py`: a source-code dialect costs at most 40% of one
+  identifier-led regex pass over the same text, timed in the same process.
+- `test_service_names.py`: a broad glob (`*.yaml`) carries `under` or a `marker`, and only
+  gated files are opened.
+- `test_network_probe.py`: no extension belongs to two rows, and every token compiles.
 - `test_extraction_walk_budget.py`: one tree walk per repo, each file read once.
 
 ## Trust model
 
-A contract's confidence is its origin's; a link's is its weaker end's times its
-strategy's factor (`origins.link_confidence`). The value tables, with what each
-origin and strategy establishes, are in
+The confidence of each origin and strategy, and how a link's follows from them
+(`origins.link_confidence`), are in
 [WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
 Rules that follow from them:
 
 - A dialect picks an existing origin; it never sets a number. A new way of
   establishing a contract adds one `ContractOrigin` row.
-- `match_type` is derived from the strategy, never set on its own. Candidate
-  strategies are `ambiguous_path`, `prefix_stripped`, `param_segment` and `host_only`.
+- `match_type` is derived from the strategy, never set on its own.
 - A system-graph edge carries the strategy of the link that gave it its confidence,
   `manifest` for a package edge, and none for co-change.
 - A stored link without a strategy is read through `legacy_strategy`; that store's
@@ -595,28 +645,17 @@ Rules that follow from them:
 - Diagnostics reports links at or below `WEAK_LINK_CONFIDENCE_THRESHOLD` (0.4) as
   weak.
 
-The evidence state is the graph-level counterpart: a link's confidence says how far
-to trust one edge, and `graph_evidence` says whether the set of edges is enough to
-support a score, a cycle verdict or an empty impact set.
-
 ## Performance model
 
-- **One walk per repo** for extraction, over the union of the enabled extractors'
-  extensions, shared by every extractor. Service-name sources share a second, pruned
-  walk that reads only gated config files.
-- **Gates once per file.** A dialect's gate is a substring test memoized per token in
-  `ScanContext`, so adding a dialect that names known tokens adds no search.
-  Ungated dialects fail the registry test, and a dialect that costs as much as an
-  ungated scan fails the budget test.
-- **Comment masks on demand.** Built once per file, the first time a match asks.
+- **Two walks per repo**: one for extraction, shared by every extractor, and a pruned
+  one for the service-name sources. [Gates and masks](#per-repo-extraction) are paid
+  once per file.
 - **Network probe**: one compiled alternation per extension, one search per file that
   produced no consumer; the comment mask is paid only on a hit.
 - **Matching is dict-indexed** and runs over the whole set every time; it costs
   milliseconds against seconds of extraction.
-- **Graph views are linear** in nodes and edges; cycle enumeration runs on a
-  service-granular graph and is capped.
-- **A no-change update** runs no cross-repo phase and touches no unchanged member.
-  What remains is module import and the per-repo HEAD and staleness probes.
+- **Graph views are linear** in nodes and edges, and cycle enumeration is capped.
+- **A no-change update** costs module import and the per-repo HEAD and staleness probes.
 
 ## Contributor recipes
 
@@ -652,7 +691,7 @@ support a score, a cycle verdict or an empty impact set.
    and the origin. Run `test_dialect_registry.py`, `test_dialect_comments.py`,
    `test_extraction_dialect_budget.py` and `test_origins.py`.
 10. Add the library to the support matrix in
-    [WORKSPACES.md](../scale/WORKSPACES.md#api-contract-extraction). If the change
+    [WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md#what-is-read). If the change
     alters stored rows, check `git log` on `contracts.py` since the last release tag
     before touching `CONTRACTS_VERSION`: it moves at most once per release.
 
@@ -705,7 +744,6 @@ The user reference ([WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md
 - Pusher channels keep their wire prefix (`private-orders.{param}`). Echo `.listen('.order.shipped')` (leading dot) meets `broadcastAs()` returning `order.shipped`.
 - RabbitMQ: a queue named through its declaration's result (`q.Name` after Go `QueueDeclare`, amqplib `assertQueue`, pika `queue_declare`) resolves when the file declares it with a settled name. In a binding, an empty key or pattern matches everything and a key the source does not settle matches nothing. When no consumer of the bound queue is found, the binding site itself is linked.
 - Laravel: a job's declared queue (`public $queue`, `$this->onQueue()`, `viaQueue()`) is found by the class's fully qualified name. A Laravel job class links only to a Laravel dispatch of that class, never to a raw publish on a queue of the same name.
-- Sockets: Laravel Echo names are read the way Echo formats them, so `.listen('OrderShipped')` meets the event class `App\Events\OrderShipped`.
 - Embedded databases: a table is local when the file opens SQLite, or when the repo's code names an embedded engine and no server database (Postgres, MySQL, SQL Server).
 
 ### Tables
@@ -733,11 +771,11 @@ Two databases in one repo:
 
 ### Maven code contracts
 
-A Maven module that deploys publishes its public Java types and their public members as `code` contracts of the package `groupId:artifactId`, under their full Java name (`com.acme.client.Order.Builder.build`).
+Contracts are named by the full Java name (`com.acme.client.Order.Builder.build`) in the package `groupId:artifactId`.
 
 When a module counts as published:
 
-- It deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent.
+- A module deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent.
 - A module whose poms skip `maven-deploy-plugin` is not published. It stays published where a profile, an `<execution>`, a `combine` attribute, nexus-staging or central-publishing can undo the skip, unless its own pom sets `maven.deploy.skip` to true.
 - A module that skips deploy and is uploaded by any other plugin counts as not published.
 - A parent pom outside the repo and `.mvn/maven.config` are not read: a module that skips deploy only there is published, and a module whose skip is undone only there is not.
@@ -747,14 +785,13 @@ What is not published:
 
 - Anything in a war, a Spring Boot module, a Kotlin file, a source directory other than `src/main/java`, a class whose path reads as a test, or a module with a `module-info.java`.
 - A protected member, a field, an enum constant, or a member of a type whose name two types of its file share.
-- A Gradle build is not read.
 - A class whose directory is not its package gets a wrong name, which no import matches. A builder method that Lombok's `setterPrefix` renames is published without the prefix.
 
 How imports consume them:
 
 - An import in another repo consumes what it names and the members below it. An import of a constant consumes its type. An import of a whole package, or in a Groovy file, consumes nothing.
 - A class that another module of its repo also holds, or that two repos publish, gets no consumer. A name that a package of another ecosystem also has goes to that package.
-- A removal is reported. A changed parameter is not, nor the removal of one of several overloads, which share one contract.
+- Overloads share one contract, so the removal of one of several is not reported.
 
 ### Package manifests
 
@@ -812,8 +849,7 @@ A `requests`, `httpx` or `aiohttp` call is also resolved through the index (`ext
 
 ### Service-name sources and gateways
 
-- A Spring base path prefixes every route of its module, so `@PostMapping("/users")` under `context-path: /uaa` is `POST /uaa/users`.
-- A call through a setting gets the path of the setting's value in front of its own: `${ORDERS_URL}/orders/{id}` with `ORDERS_URL: http://orders:8080/orders-api` is `GET /orders-api/orders/{param}`. A value with no path leaves the call as written. A value gives no path where it has a query, a fragment, a `.` or `..` segment or a character in its path other than a letter, a digit, `-`, `.`, `_` and `~`, and where two files give the key two paths.
+- A call through a setting gets the path of the setting's value in front of its own. A value with no path leaves the call as written. A value gives no path where it has a query, a fragment, a `.` or `..` segment or a character in its path other than a letter, a digit, `-`, `.`, `_` and `~`, and where two files give the key two paths.
 - Where `service_bases` places the setting and no file places it at the same repo, the call takes a base path of its target only where it does not start with one already, a route of the target serves it under exactly one base path and none serves it as written, and that route names a resource after the base path (`/{id}` and `/health` do not).
 - A call on a member of a required `module.exports = { ... }` module that reads one environment variable (`billingUrl: process.env.BILLING_URL`) has that variable as its base token: `BILLING_URL`, not `billingUrl`.
 - A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each is a `gateway_route` edge from the gateway to the service, also when both are services of one repo. There, a name no file places is the one service whose folder or package has it (`catalog-api` is `Catalog.API`), and a call takes the route only when it reaches the gateway's own service or is made there.
@@ -827,36 +863,33 @@ A `requests`, `httpx` or `aiohttp` call is also resolved through the index (`ext
 
 ### Deploy files
 
-The service-name reading also says which programs the workspace runs, what code each is built from and which ports it declares. It is stored in `contracts.json` (`service_names.workloads` and `service_names.images`), and `deployed.py::deployed_units` joins it into one row per program. The files read are in [WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run).
+What the service-name reading finds about programs is stored in `contracts.json` (`service_names.workloads` and `service_names.images`), and `deployed.py::deployed_units` joins it into one row per program. The files read, and what is known of each, are in [WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run).
 
-- An image is placed by the last part of its name: the `image` a Compose service gives its own `build`, else a repo alias, then a Dockerfile's folder or a service's folder, in any repo of the workspace. A name that fits two folders is not placed.
+- An image is placed by the last part of its name: the `image` a Compose service gives its own `build`, else a repo alias, then a Dockerfile's folder or a service's folder, in any repo of the workspace. 
 - Programs of one file on one folder that start different commands or images are separate rows. Several deploy files describe one system, so the file that starts the most programs on a folder says how many there are.
 - A workload of another file joins the program with its name, or with its command and image. Where the folder has one program, it is that program. Where it has several and none fits, it is listed apart (`unmatched`). A job that ends or has a schedule is always a row of its own.
-- Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart, as are images that are no code of the workspace.
 - A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
 - A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
 - A file that cannot be opened, is over 512 KB or that a reader fails on is skipped, and the other files are still read. The run view counts such files in a note (`unread_files`). A file that is no valid YAML or JSON says nothing and is not counted.
 - A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file. `build`, `image`, `ports` and `expose` take the file as it is on disk. `environment` takes it as committed, so every checkout gives the same connections, and only the host of an address is kept.
 
-### System-graph groups
-
-Groups form only past 40 services (`grouping.MIN_SERVICES_TO_GROUP`) and when at least two groups form, each with 2+ services. Sources in order: an explicit `group:<name>` repo tag (other tags never form a group), a shared alias prefix across 2+ repos and under half the estate, then seeded community detection over runtime and data edges. A linked group's id names its smallest member and its label the member most services call. The `groups` list carries `id`, `label`, `source` and `member_count`. An edge kind outside the family table is `history`, so it is never walked as a dependency.
-
 ### Diagnostics coverage
 
-HTTP coverage is calls resolved over calls located, plus one per file making a network call no dialect read (counted once per file). Files classed as tooling or build (`scripts/`, `.github/`, migrations, build configs) are left out of the probe, and a call from one that linked nothing is left out of every count. `http_link_coverage` uses the same denominator. Unmatched table reads collapse to one line per repo, and an orphan table declared in a model and a migration lists the second file under `other_files`.
+HTTP coverage is calls resolved over calls located, plus one per file making a network call no dialect read. It is `None` for an artifact written before the probe. Files classed as tooling or build (`scripts/`, `.github/`, migrations, build configs) are left out of the probe, and a call from one that linked nothing is left out of every count. `http_link_coverage` uses the same denominator. Unmatched table reads collapse to one line per repo, and an orphan table declared in a model and a migration lists the second file under `other_files`.
 
 ### Calls with no route
+
+What has to agree before one is named is in [Reading the diagnostics](../reference/WORKSPACE_CONTRACTS.md#reading-the-diagnostics).
 
 `system_graph.py::run_system_graph_build` runs `mark_missing_routes` over the whole workspace on every update, after the diagnostics. It is not scoped to the repos that changed, because a route added in one repo clears a claim about a call in another. The stored facts leave few calls to ask about, and only those cost a `git grep`. When git or an index cannot answer, nothing is said.
 
 ## Limits
 
-- Only Python, JS/TS, Java, Kotlin, Go, C#, Rust, PHP, Apex, Proto and
-  `.prisma` files have a comment mask (see [`_SLASH_COMMENT_SUFFIXES` and
-  `_comment_mask`](../../packages/core/src/repowise/core/workspace/extractors/base.py));
-  every other suffix is read as written, so a commented-out match there is
-  read. A Python docstring example is read, because the mask keeps strings.
+- Comments are masked in Python, JS/TS, Ruby, XML, Java, Kotlin, Go, C#, Rust, PHP,
+  Apex, Proto and `.prisma` files (`_comment_mask` in
+  [`extractors/base.py`](../../packages/core/src/repowise/core/workspace/extractors/base.py)).
+  In any other file a commented-out match is read. A Python docstring example is read
+  too, because the mask keeps strings.
 - A gate is a substring test: it keeps a dialect off files it can find nothing in,
   not off every file that mentions its token.
 - Service names are workspace-wide, not scoped per compose project or cluster. Two
@@ -870,25 +903,17 @@ HTTP coverage is calls resolved over calls located, plus one per file making a n
   `*.template` / `*.tmpl` file (envsubst); in a plain config it is an nginx variable.
 - YARP routes built in code (`LoadFromMemory`, Aspire `AddYarp`) are not read, and
   `MapForwarder` only in `Program.cs` / `Startup.cs`.
-- A `host_only` edge is service-level: it has no provider route, so breaking-change
-  diffs and test impact do not follow it.
 - The network probe is lexical. It reads only extensions some extractor walks,
   counts a token inside a string literal, counts each file once whatever its call
   count, and a file whose calls were located but unresolved can be counted both
   there and as unresolved.
-- Evidence is read from the graph alone. Every `package` edge counts as a build
-  reference.
 - A member's refresh digest does not read the working tree: an uncommitted edit the
   editor generator reads live shows at the next commit, index write or day.
-- An extraction setting edit re-extracts every repo.
-- Data contracts have no field-level diff, and OpenAPI comparison has a fixed
-  boundary; both are stated in
-  [WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md#data-contracts).
+- Data contracts have no field-level diff, and OpenAPI comparison has a
+  [fixed boundary](../reference/WORKSPACE_CONTRACTS.md#openapi-comparison-boundary).
 
 ## See also
 
-- [scale/WORKSPACES.md](../scale/WORKSPACES.md): commands, configuration, the system graph and every view, as users see them
-- [reference/WORKSPACE_CONTRACTS.md](../reference/WORKSPACE_CONTRACTS.md): origin and strategy tables, service names, per-transport matching rules
-- [language-support.md](language-support.md#workspace-contract-extraction): the extractor tree and the framework matrix
+- [language-support.md](language-support.md#workspace-contract-extraction): the extractor tree
 - [layers/GRAPH.md](../layers/GRAPH.md): the per-repo graph and the origin rule this layer follows
 - [test-intelligence.md](test-intelligence.md): the test reachability cross-repo test impact joins against
