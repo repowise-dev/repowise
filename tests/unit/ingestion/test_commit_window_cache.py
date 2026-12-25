@@ -521,6 +521,22 @@ def test_attributes_in_a_folder_git_no_longer_tracks(tmp_path: Path, folder: str
     assert cached_records(repo, cache_dir, head, [*shas, head]) == {}
 
 
+def test_a_cache_from_before_attributes_counted_is_read_by_nobody(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    sha = _commit(repo, "a.py", "a\n", "c0", 1_700_000_000)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    fresh = _walk(repo, {"a.py"}, cache_dir)
+    kept = cache_dir / _WINDOW_CACHE_NAME
+    # As version 3 left it after a changed attribute: today's fingerprint, an old count.
+    stale = kept.read_text(encoding="utf-8").replace("1\\t0\\ta.py", "-\\t-\\ta.py")
+    kept.write_text(stale, encoding="utf-8")
+    assert _walk(repo, {"a.py"}, cache_dir) != fresh
+    kept.write_text(json.dumps({**json.loads(stale), "version": 3}), encoding="utf-8")
+    assert cached_records(repo, cache_dir, sha, [sha]) == {}
+    assert _walk(repo, {"a.py"}, cache_dir) == fresh
+
+
 def test_a_failed_file_listing_keeps_nothing_and_loses_nothing(tmp_path: Path, monkeypatch) -> None:
     repo = _init(tmp_path)
     sha = _commit(repo, "a.py", "a\n", "c0", 1_700_000_000)

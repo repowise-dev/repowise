@@ -154,7 +154,7 @@ _WINDOW_CACHE_NAME = "commit_window_cache.json"
 _DEEP_CACHE_NAME = "commit_deep_cache.json"
 #: Matches every deep region's file (:func:`_deep_cache_name`).
 _DEEP_CACHE_GLOB = "commit_deep_cache*.json"
-_WINDOW_CACHE_VERSION = 3  # v3: records are reused by sha, slices carry their skip
+_WINDOW_CACHE_VERSION = 4  # v4: records read under other attributes or settings are out
 #: Past this many scattered commits the cache lacks, one full walk beats patching it.
 _MAX_PATCHED_COMMITS = 2_000
 #: A run of at least this many adjacent missing commits is read with one ranged
@@ -525,6 +525,20 @@ def _reusable_records(repo: object, records: list[str], taken_shallow: bool) -> 
     return pool
 
 
+def _readable_records(
+    repo: object, cache_path: Path, context: str, wanted: set[str]
+) -> dict[str, str]:
+    """The *wanted* records in one cache file, if all of it was read as git reads today."""
+    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+    taken = cached["version"], cached["context"], cached["strays"]
+    if taken != (_WINDOW_CACHE_VERSION, context, False):
+        return {}
+    records = [record for record in cached["records"] if _record_sha(record) in wanted]
+    if _stray_attributes(repo, records):
+        return {}
+    return _reusable_records(repo, records, cached.get("shallow") is not False)
+
+
 def cached_records(
     repo: object, cache_dir: Path | None, head: str, wanted: Iterable[str]
 ) -> dict[str, str]:
@@ -545,17 +559,9 @@ def cached_records(
         if not lacking:
             break
         try:
-            cached = json.loads(path.read_text(encoding="utf-8"))
-            if cached["version"] != _WINDOW_CACHE_VERSION:
-                continue
             context = context or _record_context(repo, head)
-            if cached["context"] == context and cached.get("strays") is False:
-                taken_shallow = cached.get("shallow") is not False
-                records = [rec for rec in cached["records"] if _record_sha(rec) in lacking]
-                if _stray_attributes(repo, records):
-                    continue
-                pool.update(_reusable_records(repo, records, taken_shallow))
-                lacking.difference_update(pool)
+            pool.update(_readable_records(repo, path, context, lacking))
+            lacking.difference_update(pool)
         except Exception as exc:  # absent or unreadable: those commits are asked of git
             logger.debug("commit_cache_unread", path=path.name, error=str(exc))
     if not pool:
