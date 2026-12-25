@@ -1455,10 +1455,12 @@ async def get_answer(
         include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
         identifiers: Always fill in, guesses are fine: up to 12 functions, classes, config keys.
     """
-    return await _projected_get_answer(
-        question=question,
-        scope=scope,
-        repo=repo,
-        include=include,
-        identifiers=identifiers,
-    )
+    # One memo for the whole call: retrieval and the projection grep the same tree.
+    with line_read_memo():
+        return await _projected_get_answer(
+            question=question,
+            scope=scope,
+            repo=repo,
+            include=include,
+            identifiers=identifiers,
+        )

@@ -26,6 +26,7 @@ from repowise.server.mcp_server.tool_answer.config import (
 )
 from repowise.server.mcp_server.tool_answer.errors import attach_errors
 from repowise.server.mcp_server.tool_answer.measured import attach_measured
+from repowise.server.mcp_server.tool_answer.named_lines import attach_named_lines
 from repowise.server.mcp_server.tool_answer.origin import wants_origin
 from repowise.server.mcp_server.tool_answer.pointers import attach_pointers
 from repowise.server.mcp_server.tool_answer.symbols import attach_truncation_contract
@@ -1230,6 +1231,8 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         # Read per call too: the newest error window leads a production-failure question.
         await attach_errors(payload, repo, question, scope)
         await attach_submodules_note(payload, repo, question)
+        # After every block that names files, so a file any of them lists is not repeated.
+        await attach_named_lines(payload, repo, scope, names)
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)
