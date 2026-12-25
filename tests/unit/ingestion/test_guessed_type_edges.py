@@ -134,15 +134,19 @@ def test_a_library_type_passed_on_by_a_module_is_still_a_guess(
 
 
 @pytest.mark.parametrize(
-    ("use", "guess"),
-    [("use crate::models::User;", False), ("use crate::models::Name as User;", True)],
+    ("use", "written", "guess"),
+    [
+        ("use crate::models::User;", "User", False),
+        ("", "crate::models::User", False),
+        ("use crate::models::Name as User;", "User", True),
+    ],
 )
 def test_a_reexport_inside_a_macro_still_leads_to_the_type(
-    tmp_path: Path, use: str, guess: bool
+    tmp_path: Path, use: str, written: str, guess: bool
 ) -> None:
     files = {
         "src/models/mod.rs": "cfg_rt! {\n    mod user;\n    pub use user::User;\n}\n",
-        "src/api.rs": f"{use}\npub struct Api;\npub fn get(u: User) {{}}\n",
+        "src/api.rs": f"{use}\npub struct Api;\npub fn get(u: {written}) {{}}\n",
     }
     graph = _graph(tmp_path, {**_USER, **files})
     assert ("hint_source" in graph["src/api.rs"]["src/models/user.rs"]) is guess

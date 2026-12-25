@@ -326,7 +326,7 @@ def _rust_writes_link(
     from .resolvers.rust import resolve_rust_import
 
     path = f"{ref.qualifier}::{bare}" if ref.qualifier else bare
-    # Each file it leads to, and whether the type itself is imported from there.
+    # Each file it leads to, and whether the type itself is named as coming from there.
     bound = {
         imp.resolved_file: imp.module_path.endswith(f"::{bare}")
         for imp in parsed.imports
@@ -334,7 +334,7 @@ def _rust_writes_link(
     }
     if not bound and ref.qualifier:
         inline = resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)
-        bound = {inline: False} if inline else {}
+        bound = {inline: True} if inline else {}
     if target in bound:
         return True
     if bare not in defined_names.get(target, _EMPTY_NAMES):
@@ -362,8 +362,8 @@ def _rust_reaches(
     """Whether the ``use`` and ``mod`` lines from *start* on carry a part of *path* to *target*.
 
     A private ``use`` counts too: a file that names the type through one is
-    allowed to, or it would not compile. A module the type is imported from by
-    name (True in *start*) that says nothing of it counts as well: the
+    allowed to, or it would not compile. A module the type is named as coming
+    from (True in *start*) that says nothing of it counts as well: the
     re-export sits in a macro (``cfg_rt! { pub use .. }``), out of the parser's
     sight. One that takes the name from elsewhere does not.
     """
