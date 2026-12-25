@@ -182,15 +182,16 @@ def _test_link(selector: str, guess: bool, **via: str) -> dict[str, Any]:
     return {"run": selector, **via, **({"guess": True} if guess else {})}
 
 
-def _guessed_selectors(into: dict[str, bool]) -> set[str | None]:
+def _guessed_selectors(into: dict[str, bool]) -> set[str]:
     """The selectors whose every call is a guess: *into* is ``{caller: guess}``.
 
-    Several symbols of a file can share one selector (its test macros).
+    Several symbols of a file can share one selector (its test macros). A caller
+    whose name does not say it is a test (Java, C#) is quoted by its own id.
     """
     from repowise.core.analysis.function_test_map import runnable_selector
 
-    known = {runnable_selector(s) for s, guess in into.items() if not guess}
-    return {runnable_selector(s) for s, guess in into.items() if guess} - known
+    known = {runnable_selector(s) or s for s, guess in into.items() if not guess}
+    return {runnable_selector(s) or s for s, guess in into.items() if guess} - known
 
 
 async def _two_hop_links(
