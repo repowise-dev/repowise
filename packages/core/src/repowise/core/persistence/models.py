@@ -3271,6 +3271,9 @@ class EvidenceRun(Base):
     # tests per test file and a duration histogram (``evidence.suite_cost.
     # timing_summary``). NULL for other kinds and for runs stored before it.
     timing_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Speedscope profiles and longest declared span in the same unit as total_value.
+    profile_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    longest_profile_span: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The window a production run covers, when its source said (counters run
     # across deploys), and the oldest commit deployed in it: ``commit_sha`` is
     # then the newest, or NULL when the deployed commit is unknown.

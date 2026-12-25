@@ -923,6 +923,7 @@ async def store_evidence(
         stamp_bodies,
         unlisted_count,
     )
+    from .status import profile_timing
 
     _check_command(command)
     root = prepared.checkout_root
@@ -1012,13 +1013,14 @@ async def store_evidence(
         tests_failed=prepared.run.tests_failed if prepared.run is not None else None,
         workload_command=_workload_command(command, prepared),
     )
+    timing = profile_timing(prepared.run)
     summary = _summary(doc, provenance, joined, partial, index_commit, head_sha)
     summary["input_format"] = prepared.format
     summary["profiles"] = prepared.profiles
     warnings: list[dict[str, Any]] = []
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
-        summary["conversion"] = conversion.summary()
+        summary["conversion"] = {**conversion.summary(), **timing}
         warnings += await _conversion_warnings(session, repo.id, prepared, summary, outside)
     if stored_class == "production":
         summary["window"] = _window(doc)
@@ -1056,11 +1058,13 @@ async def store_evidence(
             index_commit,
             prepared.report_dir,
             await _join_stamp(session, repo.id, doc, samples),
+            profile_timing=timing,
         ),
         truncated=truncated,
         mapping_partial=partial,
         unlisted=unlisted_count(joined.rows, origins) if doc.kind == "profile" else None,
     )
+    fields.update(timing)
     if measured_at is not None:
         fields["measured_at"] = as_utc(measured_at)
     write = await save_evidence_run(
