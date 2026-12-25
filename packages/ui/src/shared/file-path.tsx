@@ -100,14 +100,15 @@ function LineSuffix({ line }: { line: number | string | null | undefined }) {
   return <span className={cn("tabular-nums", DIM)}>:{line}</span>;
 }
 
-/** A directory that clips in the middle: the head gives way, the last folder stays. */
+/** A directory that clips in the middle: the head gives way, the last folder stays.
+ * The head shrinks alone until it is gone: a last folder that loses even part of a pixel is cut too. */
 function DirClip({ dir, trailingSlash = false }: { dir: string; trailingSlash?: boolean }) {
   const { head, tail } = splitDirTail(dir);
   const end = trailingSlash ? "/" : "";
   return (
     <>
-      {head ? <span className={cn("min-w-0 truncate", DIM)}>{head}/</span> : null}
-      <span className={cn("min-w-0 shrink-[0.01] truncate", DIM)}>
+      {head ? <span className={cn("min-w-0 shrink-[9999] truncate", DIM)}>{head}/</span> : null}
+      <span className={cn("min-w-0 truncate", DIM)}>
         {tail}
         {end}
       </span>

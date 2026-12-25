@@ -130,6 +130,12 @@ describe("FilePath", () => {
     expect(symbol.innerHTML.trim()).toBe("store::<wbr>find.<wbr>byId");
   });
 
+  it("lets only the head of the directory give way", () => {
+    render(<FilePath path="web/src/services/store.ts" mode="middle-ellipsis" />);
+    expect(screen.getByText("web/src/").className).toContain("shrink-[9999]");
+    expect(screen.getByText("services/").className).not.toMatch(/shrink-/);
+  });
+
   it("keeps an inline mention on one line", () => {
     render(<FilePath path={LONG} mode="middle-ellipsis" />);
     expect(screen.getByText("tool_dependency.py").className).toMatch(/\bwhitespace-nowrap\b/);
