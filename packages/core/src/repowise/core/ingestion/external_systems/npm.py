@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from repowise.core.config_text import load_json
+
 from ..declared_versions import DeclaredVersion, json_key_line
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
@@ -29,8 +31,8 @@ _DEP_FIELDS: tuple[tuple[str, bool], ...] = (
 
 def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = load_json(manifest_path.read_text(encoding="utf-8"), manifest_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return []
     if not isinstance(data, dict):
         return []
@@ -105,7 +107,7 @@ def declared_node_engine(manifest_path: Path, repo_root: Path) -> DeclaredVersio
     """The ``node`` runtime a ``package.json`` declares in ``engines.node``, or None."""
     try:
         text = manifest_path.read_text(encoding="utf-8")
-        data = json.loads(text)
+        data = load_json(text, manifest_path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     version = node_engine(data) if isinstance(data, dict) else None

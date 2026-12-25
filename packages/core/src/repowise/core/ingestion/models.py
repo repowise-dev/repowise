@@ -352,9 +352,6 @@ class Import:
     # Python: in a ``try`` body with an ``except ImportError`` handler; runs at
     # load, but the module already survives it failing.
     guarded: bool = False
-    # Python: ``import b`` / ``import a.b`` (not ``from``) whose bound name no
-    # module-level code mentions, so it cannot fail at import inside a cycle.
-    module_form: bool = False
     # Python: the ``(start_line, end_line)`` of each function whose body holds
     # the statement, the only code its names are bound for. None: file-wide.
     scopes: tuple[tuple[int, int], ...] | None = None
@@ -758,6 +755,11 @@ FILE_DEPENDENCY_EDGE_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# File -> file edges an import loop can run through: the ones the source writes
+# out. A framework that wires two files together and a file loaded while running
+# are left out, since neither file names the other.
+CYCLE_EDGE_TYPES: frozenset[str] = frozenset({"imports", "type_use", "reads"})
+
 # Symbol → symbol references. "Something reaches this symbol", so containment
 # is excluded: a class containing a method is not the method being used.
 SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
@@ -883,6 +885,7 @@ class TypeReference:
         "mixin",  # Ruby ``include`` / ``extend`` / ``prepend``
         "constant",  # Ruby: any other constant mention
     ] = "ctor_param"
+    qualifier: str | None = None  # Rust: the path before the name ("crate::a")
 
 
 #: How a :class:`TypeMention` names its type. ``extends`` covers both

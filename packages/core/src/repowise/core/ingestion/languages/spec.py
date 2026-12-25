@@ -160,6 +160,12 @@ class LanguageSpec:
     blocked_dirs: tuple[str, ...] = ()  # ("__pycache__",)
     blocked_extensions: tuple[str, ...] = ()  # (".pyc",)
 
+    # -- Structure -------------------------------------------------------
+    # A unit's files are compiled or autoloaded together (a Go package, a Rust
+    # crate), so files that refer to each other are ordinary and no loop between
+    # them is reported (:mod:`repowise.core.ingestion.cycles`).
+    file_loops_ordinary: bool = False
+
     # -- Builtins --------------------------------------------------------
     builtin_calls: frozenset[str] = field(default_factory=frozenset)
     builtin_parents: frozenset[str] = field(default_factory=frozenset)

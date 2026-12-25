@@ -23,6 +23,7 @@ on:
       - "packages/core/src/repowise/core/build_units/**"
       - "packages/core/src/repowise/core/co_change.py"
       - "packages/core/src/repowise/core/code_origin.py"
+      - "packages/core/src/repowise/core/config_text.py"
       - "packages/core/src/repowise/core/dotnet_test_projects.py"
       - "packages/core/src/repowise/core/entry_candidacy.py"
       - "packages/core/src/repowise/core/exclusion.py"

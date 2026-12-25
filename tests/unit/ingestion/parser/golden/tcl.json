@@ -107,7 +107,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 2
       },
@@ -123,7 +122,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 3
       }

@@ -35,6 +35,7 @@ import structlog
 from repowise.core.cancellation import check_cancelled
 from repowise.core.co_change import parse_partners
 from repowise.core.code_origin import code_origin
+from repowise.core.one_file import only_this_file
 
 from ..source_fingerprint import grammar_failed
 from ..source_reader import reads_working_tree
@@ -586,9 +587,17 @@ def _collect_windows(
         if cached is not None:
             kinds, names, nloc, window_tuples = cached
         else:
-            entry = tokenize_entry(
-                language, source, path, window_tokens, limits.max_tokens_per_file
-            )
+            read = False
+            with only_this_file("clone detection", path):
+                entry = tokenize_entry(
+                    language, source, path, window_tokens, limits.max_tokens_per_file
+                )
+                read = True
+            if not read:
+                if content_keys is not None:
+                    content_keys[path] = ""  # as for an unreadable file
+                diag.skipped_unreadable += 1
+                continue
             if entry is None:
                 diag.skipped_token_cap += 1
                 continue

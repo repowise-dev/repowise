@@ -5,7 +5,6 @@ from __future__ import annotations
 from repowise.core.generation.models import (
     STRUCTURALLY_KEYED_PAGE_TYPES,
     member_structural_key,
-    scc_page_slug,
 )
 
 
@@ -28,7 +27,7 @@ class TestMemberStructuralKey:
 
     def test_prefix_separates_namespaces(self):
         """The same members under two groupings are not the same page."""
-        assert member_structural_key(["a.py"], prefix="scc") != member_structural_key(
+        assert member_structural_key(["a.py"], prefix="concept") != member_structural_key(
             ["a.py"], prefix="grp"
         )
 
@@ -43,22 +42,6 @@ class TestMemberStructuralKey:
         assert member_structural_key(iter(["b.py", "a.py"]), prefix="grp") == (
             member_structural_key({"a.py", "b.py"}, prefix="grp")
         )
-
-
-class TestSccSlugUnchanged:
-    """The slug was the original of this pattern; generalising it must not
-    move any existing SCC page id."""
-
-    def test_slug_is_the_member_key_under_its_own_prefix(self):
-        members = ["pkg/a.py", "pkg/b.py"]
-        assert scc_page_slug(members) == member_structural_key(members, prefix="scc")
-
-    def test_slug_value_is_pinned(self):
-        """Pinned literal, so a refactor that changes the hash is loud.
-
-        Every SCC page in every existing store is keyed on this exact value.
-        """
-        assert scc_page_slug(["a.py", "b.py"]) == "scc-c643247e56f2"
 
 
 def test_the_sweep_uses_the_same_list_generation_stamps():

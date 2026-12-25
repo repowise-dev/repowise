@@ -30,7 +30,6 @@ from repowise.server.mcp_server._edit_sites import (
     MAX_TEXT_CHARS,
     _module_spec,
     _read_lines,
-    _word,
 )
 from repowise.server.mcp_server._verify import _MIN_GATE_NAME_LEN, name_at_line
 
@@ -141,11 +140,12 @@ def _doc_row(root: Path, rel: str, word: re.Pattern[str]) -> dict[str, Any] | No
     return row
 
 
-def doc_sites(root: Path, name: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """One row per document naming *name* as a word, and why the list may be short."""
+def doc_sites(
+    root: Path, name: str, word: re.Pattern[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """One row per document naming *name* as *word* spells it, and why the list may be short."""
     if len(name) < _MIN_GATE_NAME_LEN:
         return [], []
-    word = _word(name)
     # The holding list is a substring match, so rows are capped after the word test.
     rows = [r for r in (_doc_row(root, rel, word) for rel in documents_holding(root, name)) if r]
     if len(rows) > MAX_DOC_FILES:

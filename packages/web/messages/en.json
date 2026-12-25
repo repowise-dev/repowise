@@ -1948,7 +1948,6 @@
       "referenceApi": "API",
       "referenceFiles": "Files",
       "referenceInfrastructure": "Infrastructure",
-      "referenceCycles": "Static import cycles",
       "projectActivity": "Project activity"
     },
     "reader": {
@@ -2133,6 +2132,15 @@
   },
   "architecture": {
     "pathFinder": {
+      "title": "Find Path",
+      "fromPlaceholder": "From file...",
+      "toPlaceholder": "To file...",
+      "topHeading": "Top files by importance",
+      "submit": "Find Path",
+      "noPath": "No path found between these nodes.",
+      "hops": "{count, plural, one {# hop} other {# hops}}",
+      "clear": "Clear",
+      "close": "Close",
       "nameMatch": "name match",
       "nameMatchHint": "Matched by name, with no import or scope to confirm it."
     },

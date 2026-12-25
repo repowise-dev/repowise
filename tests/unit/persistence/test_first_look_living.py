@@ -187,7 +187,7 @@ async def test_a_cycle_leaves_when_any_member_left_production_but_security_stays
         update(HealthFileMetric)
         .where(
             HealthFileMetric.repository_id == rid,
-            HealthFileMetric.file_path.in_(["web/b.ts", "src/settings.py"]),
+            HealthFileMetric.file_path.in_(["ui/b.ts", "src/settings.py"]),
         )
         .values(code_origin="vendored")
     )

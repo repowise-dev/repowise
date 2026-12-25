@@ -198,7 +198,7 @@ def _is_linked_worktree(path: Path) -> bool:
     try:
         if not git_file.is_file():
             return False
-        content = git_file.read_text(encoding="utf-8")
+        content = git_file.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
     # Git writes forward slashes, but a hand-edited Windows pointer may not.

@@ -2016,7 +2016,7 @@ def _collect_console_scripts(
         if name in PHPUNIT_CONFIG_NAMES:
             try:
                 text = config_file.read_text(encoding="utf-8")
-                options = parse_phpunit_options(text)
+                options = parse_phpunit_options(text, rel)
                 if options is not None:
                     phpunit_configs.append((rel, options))
                 else:

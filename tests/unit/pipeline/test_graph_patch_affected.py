@@ -125,6 +125,13 @@ _STAR_TS = {
     "src/noise.ts": "export function noise() { return 0; }\n",
 }
 
+_TWO_GLOBS_RS = {
+    "src/lib.rs": "pub mod a;\npub mod b;\npub mod user;\npub use a::*;\npub use b::*;\n",
+    "src/a.rs": "pub struct First;\n",
+    "src/b.rs": "pub struct Second;\n",
+    "src/user.rs": "use crate::Late;\npub fn go(x: Late) {}\n",
+}
+
 _STAR_PY = {
     "pkg/__init__.py": "from .old import *\n",
     "pkg/old.py": "from .third import *\n",
@@ -134,7 +141,21 @@ _STAR_PY = {
     "noise.py": "def noise():\n    return 0\n",
 }
 
+_LIBRARY_NAME_PY = {
+    "app/__init__.py": "",
+    "app/plugins/__init__.py": "",
+    "app/plugins/redis/__init__.py": "class Plugin:\n    pass\n",
+    "app/plugins/redis/store.py": "import redis\n\ndef go():\n    return redis.Redis()\n",
+    "main.py": "def main():\n    return 0\n",
+}
+
 _CASES = [
+    # An import elsewhere shows ``app.plugins`` is a package, not an import root.
+    pytest.param(
+        _LIBRARY_NAME_PY,
+        _edit(main_DOT_py="from app.plugins import redis\n\ndef main():\n    return 0\n"),
+        id="py-package-imported-by-name",
+    ),
     # Python
     pytest.param(_PY, _edit(pkg__helpers_DOT_py="def slug(text):\n    return text\n"), id="py-add-competing-definer"),
     pytest.param(_PY, _edit(pkg__util_DOT_py=None), id="py-remove-imported-module"),
@@ -203,6 +224,12 @@ _CASES = [
         {"pkg/h.py": "def default():\n    return 1\n", "app/glob.py": "def run():\n    return default()\n", "app/x.py": "def x():\n    return 0\n"},
         _edit(pkg__more_DOT_py="def default():\n    return 2\n"),
         id="py-add-competing-default-function",
+    ),
+    # Of two globbed modules, the second now declares the name an import uses.
+    pytest.param(
+        _TWO_GLOBS_RS,
+        _edit(src__b_DOT_rs="pub struct Second;\npub struct Late;\n"),
+        id="rs-glob-gains-the-name",
     ),
 ]
 

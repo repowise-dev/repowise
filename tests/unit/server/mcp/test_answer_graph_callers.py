@@ -7,7 +7,10 @@ answered exactly as before.
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import json
+import subprocess
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -723,3 +726,118 @@ async def test_a_guessed_caller_is_marked_in_its_row_and_its_sentence(session, p
     assert f"run (src/job.ts:10) calls flushAll ({GUESS_PHRASE})" in said
     # The synthesis prompt reads the same words.
     assert "\n".join(callers.caller_lines(rows)).count(GUESS_PHRASE) == 1
+
+
+@pytest.fixture
+def unresolved_repo(tmp_path):
+    """A git repository whose untyped callers of ``Store.flush_rows`` have no edge."""
+    files = {
+        "pkg/store.py": "class Store:\n    def flush_rows(self):\n        pass\n",
+        "pkg/typed.py": "def sync(store):\n    store.flush_rows()\n",
+        "pkg/untyped.py": "from pkg.typed import sync\n\n\ndef run(app):\n    app.db().flush_rows()\n",
+        "pkg/own.py": "class Other:\n    def flush_rows(self):\n        self.x.flush_rows()\n",
+        "pkg/elsewhere.py": "def go(other):\n    other.flush_rows()\n",
+        "pkg/words.py": "ready = 1  # db.flush_rows()\nNAME = 'db.flush_rows()'\ndef flush_rows(): ...\n",
+        "pkg/store.go": "type Store interface {\n\tflush_rows() error\n}\n",
+        "src/store.cpp": "void Store::flush_rows() {}\n",
+        "web/run.ts": "export const run = (flush_rows) => [...flush_rows()]\n",
+        "deploy.yaml": "run: app.flush_rows()\n",
+        "tests/test_store.py": "def test_it(store):\n    store.flush_rows()\n",
+        "docs/store.md": "Call `store.flush_rows()`.\n",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+async def _unresolved_reply(session, rid, root, question="Who calls flush_rows?", tests=0) -> dict:
+    target, other = "pkg/store.py::Store.flush_rows", "pkg/own.py::Other.flush_rows"
+    session.add_all(
+        [
+            _sym(rid, target, lines=(2, 3), kind="method", language="python"),
+            # A kind the question cannot mean, so the target stays the only one.
+            _sym(rid, other, lines=(2, 3), kind="variable", language="python"),
+            _sym(rid, "pkg/typed.py::sync", lines=(1, 2), language="python"),
+            _edge(rid, "pkg/typed.py::sync", target),
+            _edge(rid, "pkg/elsewhere.py::go", other),
+            *(_edge(rid, f"tests/test_store.py::test_{i}", target) for i in range(tests)),
+        ]
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(session, rid, question, {"flush_rows"}, [], repo_root=root)
+    return callers.attach_graph_callers({}, ev)
+
+
+@pytest.mark.asyncio
+async def test_calls_the_graph_could_not_resolve_are_counted_never_listed(
+    session, populated_db, unresolved_repo
+):
+    """Only ``pkg/untyped.py`` counts: importing a caller does not make its own call resolved."""
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo)
+    assert reply["_graph_callers_answer"].startswith("From the call graph: sync (pkg/typed.py:")
+    assert reply["_graph_callers_answer"].endswith(
+        " 1 more production file calls this name, unresolved by the graph: "
+        'search_codebase("flush_rows").'
+    )
+    assert "pkg/untyped.py" not in {
+        r["file"] for r in reply["graph_callers"] if r["edge_type"] == "calls"
+    }
+
+
+@pytest.mark.asyncio
+async def test_unresolved_calls_take_the_place_of_test_rows(session, populated_db, unresolved_repo):
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo, tests=5)
+    assert "5 test callers" in reply["_graph_callers_answer"]
+    assert sum(bool(r.get("test")) for r in reply["graph_callers"]) == 2
+    assert reply["graph_callers_omitted"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["pkg/untyped.py", ".git"])
+async def test_nothing_unresolved_changes_nothing(session, populated_db, unresolved_repo, gone):
+    """No such call, or no git to list the files with: the reply is the graph's alone."""
+    path = unresolved_repo / gone
+    path.rename(unresolved_repo.parent / f"{unresolved_repo.name}-gone")
+    reply = await _unresolved_reply(session, populated_db, unresolved_repo, tests=5)
+    assert "unresolved" not in reply["_graph_callers_answer"]
+    assert "graph_callers_omitted" not in reply
+
+
+@pytest.mark.asyncio
+async def test_a_failed_graph_query_leaves_no_unread_error(
+    session, populated_db, unresolved_repo, monkeypatch, caplog
+):
+    """Both the search beside the queries and a query fail: the query's error comes out,
+    the search's is a debug line that does not claim to be the cause."""
+    caplog.set_level("DEBUG", logger="repowise.mcp.answer")
+
+    def broken_search(*_args, **_kwargs):
+        raise MemoryError
+
+    async def broken_query(*_args, **_kwargs):
+        await asyncio.sleep(0.2)
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr(callers, "_files_holding", broken_search)
+    monkeypatch.setattr(callers, "_construction_edges", broken_query)
+    unread: list[dict] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
+    with pytest.raises(RuntimeError, match="no graph"):
+        await _unresolved_reply(session, populated_db, unresolved_repo)
+    gc.collect()
+    await asyncio.sleep(0)
+    assert unread == []
+    (line,) = [r for r in caplog.records if "file search beside" in r.message]
+    assert line.levelname == "DEBUG" and line.exc_info[0] is MemoryError
+    assert "has another cause" in line.message
+
+
+@pytest.mark.asyncio
+async def test_an_import_question_gets_no_count_of_calls(session, populated_db, unresolved_repo):
+    reply = await _unresolved_reply(
+        session, populated_db, unresolved_repo, "Which files import flush_rows?"
+    )
+    assert "unresolved" not in reply.get("_graph_callers_answer", "")

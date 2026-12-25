@@ -13,7 +13,8 @@ import pytest
 import repowise.core
 from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace import repo_contracts, repo_routes
-from repowise.core.workspace.contracts import Contract
+from repowise.core.workspace.contracts import Contract, _run_extractor
+from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtractor
 from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
@@ -433,6 +434,32 @@ def test_a_file_a_dialect_failed_on_is_read_again(
     whole = _read(repo, _index(repo))
     assert short != whole
     assert _read(repo, _index(repo), _kept(repo)) == whole
+
+
+def test_a_file_whose_read_raised_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".repowise").mkdir()
+    files = [(f"{name}.js", ".js", f"app.get('/{name}', h);\n") for name in ("a", "b")]
+    real = HttpExtractor._file_routes
+
+    def read() -> set[str]:
+        reads = RouteReads(tmp_path / ".repowise"), CallReads(tmp_path / ".repowise")
+        kwargs = {"stats": {}, "route_reads": reads[0], "call_reads": reads[1]}
+        found = _run_extractor(HttpExtractor(), tmp_path, "app", None, files, kwargs)
+        for kept in reads:
+            kept.save()
+        return {c.contract_id for c in found}
+
+    def fails_on_b(self: HttpExtractor, ctx: ScanContext) -> object:
+        if ctx.rel_path == "b.js":
+            raise ValueError
+        return real(self, ctx)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HttpExtractor, "_file_routes", fails_on_b)
+        assert read() == {"http::GET::/a"}
+    assert read() == {"http::GET::/a", "http::GET::/b"}
 
 
 def test_a_mount_a_client_dialect_contradicts_leaves_the_listing(

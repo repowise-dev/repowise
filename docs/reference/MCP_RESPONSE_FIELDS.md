@@ -168,6 +168,7 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `best_guesses`, `fallback_targets` | On low confidence: where to look, each with a reason |
 | `episodes` | Dated facts about this checkout. `still_true` says how current |
 | `fix_history` | When the question asks why or how often a named file breaks or changes: per file `{path, fix_count, window, last_fix_days_ago, bug_magnet?, top_symbols}`, as `get_risk` reports |
+| `covering_tests` | When the question asks which tests cover one named function: up to 3 tests that call it, with file and line, how many are stored, and the `get_context` call for more. Keyless, `answer` opens with it instead |
 | `degraded` | Synthesis could not run (no provider, or the call failed) |
 | `grounding` | No-synthesis answers: `exact_symbol` (bodies of an exactly named symbol), `extracted` (a live source line quoted verbatim) or `git_history` (an origin question answered from git) |
 | `origin` | When the question asks which change introduced a named symbol or file, when, or who added it: `{subject, commit, author, date, resolved_from?, change?}`, the oldest commit whose diff adds it and the change record that landed it. `resolved_from: "question"` when the question described a behaviour and `subject` is the symbol it resolved to |
@@ -629,7 +630,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `kpis` | Averages and worst-file pointers |
 | `kpis.band`, `kpis.analysed_share` | Band (`null` under half analysed). Scored share when some are left out |
 | `unanalysed_file_count` | Files with no health dialect, unscored and excluded |
-| `import_cycles` | Stored import cycles in scope (`total`) and `static_only`, Python cycles unlikely to fail at import |
+| `import_cycles` | Stored import cycles of production files in scope (`total`) |
 | `gap_analysis` | Recovery to 8.0: points, files below, `files_to_reach_target`, `files_for_half_gap`, `weighted_gap_points`, `weighted_gross_gap_points`. `target_met: true` once the average reaches 8.0 |
 | `worst_files`, `test_worst_files` | Lowest raw scores, production and test |
 | `high_leverage_files` | By `weighted_deficit`, with `share_of_repo_gap_pct` |

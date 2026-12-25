@@ -443,7 +443,7 @@ async def persist_result(
             # persist_generation has already upserted the current pages, so the
             # sweep only retires structurally-keyed pages this run did not
             # reproduce. Without it the incremental-index path (every normal
-            # single-repo init) strands stale community-N / scc / layer pages
+            # single-repo init) strands stale community-N / layer pages
             # forever. A type is swept when the run produced pages of it OR
             # declared authority over it (curated runs are authoritative for
             # module/layer pages even when every module page was skipped as
@@ -473,7 +473,7 @@ async def persist_result(
             )
         else:
             swept_page_ids = await persist_pipeline_result(
-                result, session, persisted_repo_id, scan_commit_health=False
+                result, session, persisted_repo_id, scan_commit_health=False, progress=progress
             )
         # The vector side of what the branch retired goes before the SQL side
         # commits. A drop between them then leaves embeddings gone and rows

@@ -36,7 +36,6 @@ class OnboardingSignals:
     pagerank: dict[str, float]
     betweenness: dict[str, float]
     community: dict[str, int]
-    sccs: tuple[Any, ...]
     git_meta_map: dict[str, dict] | None = None
     dead_code_by_file: dict[str, list[dict]] = field(default_factory=dict)
     decisions_all: tuple[dict, ...] = ()

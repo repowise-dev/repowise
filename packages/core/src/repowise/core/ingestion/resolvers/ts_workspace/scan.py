@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from repowise.core.config_text import load_json
+
 if TYPE_CHECKING:
     from ..context import ResolverContext
 
@@ -108,7 +110,7 @@ def _read_package_json_objects(repo_path: Path, files: list[Path]) -> list[tuple
     for pkg_file in files:
         try:
             pkg_dir = pkg_file.parent.relative_to(repo_path).as_posix()
-            data = json.loads(pkg_file.read_text(encoding="utf-8", errors="ignore"))
+            data = load_json(pkg_file.read_text(encoding="utf-8", errors="ignore"), pkg_file)
         except (ValueError, OSError, json.JSONDecodeError):
             continue
         if isinstance(data, dict):

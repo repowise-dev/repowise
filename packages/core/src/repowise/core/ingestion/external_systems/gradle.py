@@ -36,6 +36,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from repowise.core.config_text import load_toml
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
@@ -182,7 +184,7 @@ def _catalog_text(repo_root: Path) -> tuple[str, dict]:
     """``gradle/libs.versions.toml``'s text and parsed tables; empty when absent or unreadable."""
     try:
         text = (repo_root / _CATALOG).read_text(encoding="utf-8")
-        return text, tomllib.loads(text)
+        return text, load_toml(text, repo_root / _CATALOG)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return "", {}
 
@@ -211,11 +213,14 @@ def _catalog(repo_root: Path) -> tuple[dict[str, tuple[str, str | None]], dict[s
     _text, data = _catalog_text(repo_root)
     if not data:
         return {}, {}
-    versions = data.get("versions") if isinstance(data.get("versions"), dict) else {}
+    versions, declared, bundled = (
+        table if isinstance(table := data.get(key), dict) else {}
+        for key in ("versions", "libraries", "bundles")
+    )
     version_of = _version_of
 
     libraries: dict[str, tuple[str, str | None]] = {}
-    for alias, entry in (data.get("libraries") or {}).items():
+    for alias, entry in declared.items():
         coord, version = None, None
         if isinstance(entry, str):
             m = _COORD_RE.match(entry)
@@ -233,7 +238,7 @@ def _catalog(repo_root: Path) -> tuple[dict[str, tuple[str, str | None]], dict[s
             libraries[_accessor_key(alias)] = (coord, version)
     bundles = {
         _accessor_key(name): [_accessor_key(a) for a in members if isinstance(a, str)]
-        for name, members in (data.get("bundles") or {}).items()
+        for name, members in bundled.items()
         if isinstance(members, list)
     }
     return libraries, bundles
