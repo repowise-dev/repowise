@@ -238,7 +238,7 @@ def test_one_update_renders_the_new_entry_and_retires_the_dropped_one(repo: Path
     # The dropped page went stale with its step file, so the update asks for it.
     wanted = structure_ids_to_render(_run(repo, index, stale={_flow_id("charlie")}), stored)
     # The server sync renders these ids with a model client: no flow id there.
-    shared = structure_ids_for_incremental_run(index.parsed_files, index.graph_builder, stored, [])
+    shared = structure_ids_for_incremental_run(index.parsed_files, stored, [])
     assert _flow_id("echo") in wanted
     assert _flow_id("echo") not in shared
     degraded: list[str] = []

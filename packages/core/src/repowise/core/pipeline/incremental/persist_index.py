@@ -144,7 +144,6 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
     # to notice it should be gone, and for a user whose updates all come from
     # the post-commit hook this is the only place a retirement can land.
     from repowise.core.pipeline.persist import (
-        sweep_absent_cycle_pages,
         sweep_absent_symbol_spotlights,
         sweep_deselected_flow_pages,
         sweep_deselected_pages,
@@ -155,14 +154,8 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
         # File-keyed pages among these may carry embeddings, hence both lists.
         hygiene = await sweep_store_hygiene(ctx.session, ctx.repo_id, ctx.parsed_files)
         ctx.swept_page_ids = list(hygiene)
-        # Same reasoning as the retirement sweep above: this path never
-        # regenerates a cycle page, so asking the rebuilt graph whether the
-        # cycle still exists is the only way a fixed cycle's page can ever be
-        # retired for a user who only runs `update`. Spotlights of removed
-        # symbols too.
-        ctx.swept_page_ids += await sweep_absent_cycle_pages(
-            ctx.session, ctx.repo_id, ctx.graph_builder
-        )
+        # Same reasoning as the retirement sweep above, for the spotlights of
+        # symbols the rebuilt graph no longer has.
         ctx.swept_page_ids += await sweep_absent_symbol_spotlights(
             ctx.session, ctx.repo_id, ctx.graph_builder
         )

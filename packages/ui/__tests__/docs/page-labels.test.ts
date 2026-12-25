@@ -44,27 +44,6 @@ describe("displayLabel", () => {
     expect(displayLabel(summary({ page_type: "module_page", title: "Ingestion" }))).toBe("Ingestion");
   });
 
-  it("names a cycle after the directory its members share", () => {
-    const page = summary({
-      page_type: "scc_page",
-      title: "Static Import Cycle: scc-103",
-      target_path: "scc-103",
-      content: CYCLE_BODY,
-    });
-    expect(displayLabel(page)).toBe("Cycle: generation/page_generator");
-  });
-
-  it("keeps the title when the row arrived without its body", () => {
-    // A summary listing carries no bodies, so there is nothing to derive from.
-    // The title is a worse label, but it is a true one.
-    const page = summary({
-      page_type: "scc_page",
-      title: "Static Import Cycle: scc-103",
-      target_path: "scc-103",
-    });
-    expect(displayLabel(page)).toBe("Static Import Cycle: scc-103");
-  });
-
   it("names other page types without touching the body at all", () => {
     expect(
       displayLabel(summary({ page_type: "layer_page", title: "Layer: Runtime" })),

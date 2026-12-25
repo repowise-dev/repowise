@@ -29,14 +29,13 @@ from ..concept_tree.naming import (
     deterministic_title,
     disambiguate_titles,
 )
-from ..models import compute_page_id, member_structural_key, scc_page_slug
+from ..models import compute_page_id, member_structural_key
 from ..page_generator.helpers import _is_infra_file
 from .scoring import (
     is_test_spec,
     score_api_contract,
     score_file,
     score_infra,
-    score_scc,
     score_symbol,
 )
 
@@ -141,7 +140,6 @@ class Selection:
     module_groups: list[ModuleGroup] = field(default_factory=list)
     api_contract_paths: list[str] = field(default_factory=list)
     infra_paths: list[str] = field(default_factory=list)
-    scc_groups: list[tuple[str, list[str]]] = field(default_factory=list)  # (scc_id, files)
     emit_repo_overview: bool = True
     # The concept partition behind ``module_groups``, one entry per group, plus
     # the layer names the grouper steered by. Carried so a caller holding a
@@ -168,7 +166,6 @@ class Selection:
             "api_contract": len(self.api_contract_paths),
             "symbol_spotlight": len(self.symbol_spotlights),
             "file_page": len(self.file_page_paths),
-            "scc_page": len(self.scc_groups),
             "module_page": len(self.module_groups),
             "repo_overview": int(self.emit_repo_overview),
             "infra_page": len(self.infra_paths),
@@ -194,7 +191,6 @@ class SelectionInputs:
     betweenness: dict[str, float]
     community: dict[str, int]
     community_info: dict[int, Any] | None  # cid → CommunityInfo (label, cohesion)
-    sccs: list[Any]
     git_meta_map: dict[str, dict] | None
     config: Any  # GenerationConfig — duck-typed to avoid the import cycle
     kg_file_scores: dict[str, float] | None = None
@@ -947,22 +943,6 @@ def _build_infra_candidates(parsed_files: Iterable[Any]) -> list[tuple[float, st
     return scored
 
 
-def _build_scc_candidates(
-    sccs: Iterable[Any],
-) -> list[tuple[float, tuple[str, list[str]]]]:
-    scored: list[tuple[float, tuple[str, list[str]]]] = []
-    for scc in sccs:
-        files = sorted(scc)
-        s = score_scc(cycle_size=len(files))
-        if s <= 0.0:
-            continue
-        scored.append((s, (scc_page_slug(files), files)))
-    # Tie-break on the slug: score alone leaves equal-sized cycles in list
-    # order, and the page-id set must not depend on how they got there.
-    scored.sort(key=lambda x: (-x[0], x[1][0]))
-    return scored
-
-
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -1002,7 +982,6 @@ def select_pages(inputs: SelectionInputs) -> Selection:
     modules = concepts.scored
     apis = _build_api_candidates(inputs.parsed_files)
     infras = _build_infra_candidates(inputs.parsed_files)
-    sccs = _build_scc_candidates(inputs.sccs)
 
     selected_paths = [p for _, p in files]
     # Folder-specific documentation floors (issue #633). Each rule promises
@@ -1026,7 +1005,6 @@ def select_pages(inputs: SelectionInputs) -> Selection:
         layer_labels=dict(concepts.layer_labels),
         api_contract_paths=[p for _, p in apis],
         infra_paths=[p for _, p in infras],
-        scc_groups=[g for _, g in sccs],
         emit_repo_overview=True,
         eligible_file_pages=eligible_file_pages,
         effective_file_page_cap=effective_file_page_cap,
@@ -1052,41 +1030,22 @@ def selected_file_keyed_paths(parsed_files: Iterable[Any]) -> dict[str, set[str]
     }
 
 
-def graph_cycles(graph_builder: Any) -> list[Any] | None:
-    """The graph's strongly connected components, or ``None`` when there is no
-    graph to ask: a released graph cannot say a cycle is gone."""
-    if graph_builder is None:
-        return None
-    try:
-        return list(graph_builder.strongly_connected_components())
-    except Exception:
-        return None
-
-
-def selected_cycle_page_ids(sccs: Iterable[Any]) -> set[str]:
-    """Page ids of the cycles :func:`select_pages` gives a page."""
-    return {compute_page_id("scc_page", slug) for _, (slug, _) in _build_scc_candidates(sccs)}
-
-
 def structure_ids_for_incremental_run(
     parsed_files: Iterable[Any],
-    graph_builder: Any,
     existing_ids: Iterable[str],
     rendered_paths: Iterable[str],
 ) -> set[str]:
     """Structure-only page ids an incremental run renders by id.
 
     Its file-scoped pass renders the changed files' pages (*rendered_paths*,
-    API contracts included) and stops below the levels that hold cycles and
-    infrastructure. So a selected cycle, API contract or infra page the store
-    lacks is rendered by id, as is the infra page of a file that changed:
-    otherwise a new cycle never gets a page and an edited Dockerfile's page
-    never moves.
+    API contracts included) and stops below the level that holds infrastructure.
+    So a selected API contract or infra page the store lacks is rendered by id,
+    as is the infra page of a file that changed: otherwise an edited
+    Dockerfile's page never moves.
     """
     rendered = set(rendered_paths)
     selected = selected_file_keyed_paths(parsed_files)
-    wanted = selected_cycle_page_ids(graph_cycles(graph_builder) or [])
-    wanted |= {compute_page_id("api_contract", p) for p in selected["api_contract"] - rendered}
+    wanted = {compute_page_id("api_contract", p) for p in selected["api_contract"] - rendered}
     wanted |= {compute_page_id("infra_page", p) for p in selected["infra_page"]}
     changed_infra = {compute_page_id("infra_page", p) for p in selected["infra_page"] & rendered}
     return (wanted - set(existing_ids)) | changed_infra

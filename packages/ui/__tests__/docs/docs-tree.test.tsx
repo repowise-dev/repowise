@@ -262,7 +262,7 @@ describe("DocsTree", () => {
       cycle,
     ]);
     fireEvent.click(screen.getByText("Reference"));
-    const folders = ["API", "Files", "Infrastructure", "Static import cycles"].map((name) =>
+    const folders = ["API", "Files", "Infrastructure"].map((name) =>
       rowLabels().findIndex((l) => l.startsWith(name)),
     );
     expect(folders.every((i) => i >= 0)).toBe(true);
@@ -272,8 +272,8 @@ describe("DocsTree", () => {
     expect(screen.getByText("routers/pages")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Infrastructure"));
     expect(screen.getByText("docker/Dockerfile")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Static import cycles"));
-    expect(screen.getByText("Pipeline Persist")).toBeInTheDocument();
+    // An older wiki still stores a page per import loop; it has no row.
+    expect(screen.queryByText(/Pipeline Persist/)).toBeNull();
   });
 
   it("lists walkthroughs open under How It Works", () => {

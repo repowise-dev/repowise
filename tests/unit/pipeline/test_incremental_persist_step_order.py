@@ -32,7 +32,6 @@ HAPPY_ORDER = [
     *INDEX_ORDER,
     "tombstone_pages_outside_generation",
     "sweep_store_hygiene",
-    "sweep_absent_cycle_pages",
     "sweep_absent_symbol_spotlights",
     "sweep_deselected_pages",
     "sweep_deselected_flow_pages",

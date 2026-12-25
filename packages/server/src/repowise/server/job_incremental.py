@@ -145,7 +145,7 @@ async def _render_structure_pages(
     vector_store: Any | None,
     prior_pages: dict[str, Any],
 ) -> list:
-    """Render the cycle, API-contract and infra pages a file-scoped pass cannot.
+    """Render the API-contract and infra pages a file-scoped pass cannot.
 
     The ids are the ones ``repowise update`` renders: stale ones, selected ones
     the store lacks, and the infra pages of changed files. Rendered from the
@@ -157,7 +157,7 @@ async def _render_structure_pages(
     from repowise.core.generation.selection.selector import structure_ids_for_incremental_run
 
     page_ids = stale_ids | structure_ids_for_incremental_run(
-        result.parsed_files, result.graph_builder, prior_pages, rendered_paths
+        result.parsed_files, prior_pages, rendered_paths
     )
     if not page_ids:
         return []

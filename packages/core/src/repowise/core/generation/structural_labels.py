@@ -147,27 +147,6 @@ ENGLISH_LABELS: dict[str, str] = {
     "callable_plural": "callables",
     "type_singular": "type",
     "type_plural": "types",
-    # -- circular-dependency page ------------------------------------------
-    "circular_dependency": "Static Import Cycle",
-    "cycle_overview": (
-        "{count} files import each other in a loop, directly or transitively."
-    ),
-    "cycle_id": "Cycle id",
-    "files_in_cycle": "Files in the cycle",
-    "and_more_edges": "and {count} more edges.",
-    "the_loop": "The loop",
-    "where_to_break": "Where to break it",
-    "decouple_ranking_description": (
-        "Ranked by how many of the cycle's edges each file carries. The file at the top is "
-        "the most entangled, so it is usually where an extracted interface or a moved "
-        "import buys the most."
-    ),
-    "imports_in_cycle": "Imports in cycle",
-    "imported_by": "Imported by",
-    "total": "Total",
-    "symbols_defined_in_cycle": "Symbols defined in the cycle",
-    "remaining_symbols": ("Symbols for the remaining {count} files are on their own file pages."),
-    "total_symbols_in_cycle": "Total symbols in cycle",
 }
 
 
@@ -285,28 +264,6 @@ LOCALIZED_LABELS: dict[str, dict[str, str]] = {
         "callable_plural": "aufrufbare Operationen",
         "type_singular": "Typ",
         "type_plural": "Typen",
-        "circular_dependency": "Statischer Importzyklus",
-        "cycle_overview": (
-            "{count} Dateien importieren einander direkt oder transitiv in einer Schleife."
-        ),
-        "cycle_id": "Zyklus-ID",
-        "files_in_cycle": "Dateien im Zyklus",
-        "and_more_edges": "und {count} weitere Kanten.",
-        "the_loop": "Die Schleife",
-        "where_to_break": "Wo sie aufgebrochen werden kann",
-        "decouple_ranking_description": (
-            "Sortiert danach, wie viele Kanten des Zyklus jede Datei trägt. Die oberste "
-            "Datei ist am stärksten verflochten; dort bringt eine extrahierte Schnittstelle "
-            "oder ein verschobener Import gewöhnlich am meisten."
-        ),
-        "imports_in_cycle": "Importe im Zyklus",
-        "imported_by": "Importiert von",
-        "total": "Gesamt",
-        "symbols_defined_in_cycle": "Im Zyklus definierte Symbole",
-        "remaining_symbols": (
-            "Symbole der verbleibenden {count} Dateien stehen auf ihren eigenen Dateiseiten."
-        ),
-        "total_symbols_in_cycle": "Symbole insgesamt im Zyklus",
     },
 }
 
@@ -317,7 +274,6 @@ LOCALIZED_LABELS: dict[str, dict[str, str]] = {
 _TITLE_LABEL_KEYS: dict[str, str] = {
     "file_page": "file",
     "symbol_spotlight": "symbol",
-    "scc_page": "circular_dependency",
     "api_contract": "api_contract",
     "infra_page": "infrastructure",
 }
