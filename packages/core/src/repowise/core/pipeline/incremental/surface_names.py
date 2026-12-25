@@ -18,7 +18,7 @@ scope smaller than the whole repo can absorb.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -417,6 +417,54 @@ def path_set_reason(
         or _language_set_reason(parsed_files, surface_edits, added)
         or _python_module_reason(parsed_files, added, current, previous)
     )
+
+
+def rust_module_reason(surface_edits: Mapping[str, tuple[Any | None, Any | None]]) -> str | None:
+    """Why an edit moves the modules of a Rust crate, or ``None``.
+
+    A name in Rust means what the module around it says, and which file is which
+    module is read off all files at once, so nothing says who asked. The modules of
+    a file are few and seldom change.
+    """
+    for path, (before, after) in surface_edits.items():
+        if (after or before).file_info.language != "rust":
+            continue
+        if before is None or after is None:
+            return f"{path}: a Rust file was added or removed"
+        if _rust_modules(before) != _rust_modules(after):
+            return f"{path}: the modules it declares changed"
+    return None
+
+
+def _rust_modules(parsed: Any) -> Counter[tuple]:
+    """The modules a Rust file declares, inline or in a file of their own, and in what."""
+    from repowise.core.ingestion.call_receiver_typing.rust_scope import declared_module
+    from repowise.core.ingestion.type_engine.facts import unpack_header
+
+    held: Counter[tuple] = Counter(
+        ("import", name, imp.module_path)
+        for imp in parsed.imports
+        if (name := declared_module(imp)) is not None
+    )
+    if parsed.flow is None:
+        return held
+    header = unpack_header(parsed.flow)
+
+    def around(number: int | None) -> tuple[str, ...]:
+        if number is None:
+            return ()
+        info = header.types[number]
+        return (*around(info.outer), info.name)
+
+    scopes = [((), header.members)]
+    scopes += [(around(at), t.members) for at, t in enumerate(header.types)]
+    held.update(
+        (*names, member.name, member.mods)
+        for names, members in scopes
+        for member in members
+        if member.kind in ("mod", "module")
+    )
+    return held
 
 
 def _resolver_switch_reason(current: frozenset[str], previous: frozenset[str]) -> str | None:

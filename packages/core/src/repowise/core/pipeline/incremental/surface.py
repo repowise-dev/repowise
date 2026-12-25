@@ -34,6 +34,7 @@ from repowise.core.ingestion.lang_helpers import swift
 from repowise.core.ingestion.models import Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
+from repowise.core.ingestion.type_engine.reads import PAIRED
 from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
 # Body-only patching is enabled only for languages covered by the resolver
@@ -66,7 +67,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go", "rust"})
 
 
 @dataclass(frozen=True)
@@ -456,7 +457,7 @@ def _changed_declarations(
             return None
         return unpack_header(parsed.flow)
 
-    changed: set[tuple[Any, ...]] = set()
+    changed: set[tuple[Any, ...]] = {PAIRED}
     for path, (before, after) in surface_edits.items():
         if (after or before).file_info.language in READS_KEPT:
             changed |= changed_keys(path, header(before), header(after))
@@ -516,9 +517,11 @@ def plan_patch(
     roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
         return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
-    from .surface_names import path_set_reason, surface_keys
+    from .surface_names import path_set_reason, rust_module_reason, surface_keys
 
-    reason = path_set_reason(previous_paths, parsed_files, surface_edits)
+    reason = path_set_reason(
+        previous_paths, parsed_files, surface_edits
+    ) or rust_module_reason(surface_edits)
     if reason is not None:
         return PatchPlan(False, reason=reason)
     keys = surface_keys(surface_edits, parsed_files)
