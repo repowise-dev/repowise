@@ -308,9 +308,14 @@ def _files_git_reads(repo: object) -> str:
     root = getattr(repo, "working_tree_dir", None) or ""
     # By name, not by place: the records stay good when the checkout moves.
     found = {"info/attributes": Path(_git_dir(repo) or root, "info", "attributes")}
+    digests = []
     if root:
-        tracked = _git_or_empty(git.ls_files, "-z", "--full-name", "--", ":(top)").split("\0")
-        folders = {path.rpartition("/")[0] for path in tracked}
+        listing = _git_or_empty(git.ls_files, "-s", "-z", "--full-name", "--", ":(top)")
+        tracked = [entry.partition("\t") for entry in listing.split("\0")]
+        # Git reads the staged one where the disk has none.
+        git_reads = (".gitattributes", ".gitmodules")
+        digests = [blob + path for blob, _, path in tracked if path.endswith(git_reads)]
+        folders = {path.rpartition("/")[0] for _, _, path in tracked}
         for folder in list(folders):
             while folder := folder.rpartition("/")[0]:
                 folders.add(folder)
@@ -322,7 +327,6 @@ def _files_git_reads(repo: object) -> str:
     found["core.attributesfile"] = Path(root, own or config / "git" / "attributes")
     if mailmap := _git_or_empty(git.config, "--type=path", "--get", "mailmap.file"):
         found["mailmap.file"] = Path(root, mailmap)
-    digests = []
     for name, path in found.items():
         with contextlib.suppress(OSError):  # most folders have none
             digests.append(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")

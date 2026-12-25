@@ -415,6 +415,12 @@ def _untracked_attributes(repo, root: Path) -> None:
     (root / "sub" / ".gitattributes").write_text("gen.py -diff\n", encoding="utf-8")
 
 
+def _attributes_only_staged(repo, root: Path) -> None:
+    _untracked_attributes(repo, root)
+    repo.git.add("sub/.gitattributes")
+    (root / "sub" / ".gitattributes").unlink()
+
+
 def _attributes_no_utf8(repo, root: Path) -> None:
     (root / ".gitattributes").write_bytes(b"# \xe9\nsub/gen.py -diff\n")
 
@@ -447,6 +453,7 @@ def _signatures(repo, root: Path) -> None:
     "change",
     [
         _untracked_attributes,
+        _attributes_only_staged,
         _attributes_no_utf8,
         _own_attributes_file,
         _own_mailmap,
