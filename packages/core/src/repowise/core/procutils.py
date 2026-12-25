@@ -421,40 +421,62 @@ def _proc_mem_available(meminfo: Path = Path("/proc/meminfo")) -> int | None:
     return None
 
 
-# Limit, usage and statistics files of a container's own memory group: v2, then v1.
+# Mount folder, then limit, usage, statistics and the statistic for cache the
+# kernel can drop, of a memory control group: v2, then v1.
 _MEMORY_GROUPS = (
-    ("memory.max", "memory.current", "memory.stat", "inactive_file"),
+    ("", "memory.max", "memory.current", "memory.stat", "inactive_file"),
     (
-        "memory/memory.limit_in_bytes",
-        "memory/memory.usage_in_bytes",
-        "memory/memory.stat",
+        "memory",
+        "memory.limit_in_bytes",
+        "memory.usage_in_bytes",
+        "memory.stat",
         "total_inactive_file",
     ),
 )
 
 
-def _container_memory_left(root: Path = Path("/sys/fs/cgroup")) -> int | None:
-    """What this container may still take; None without a limit.
+def _container_memory_left(
+    root: Path = Path("/sys/fs/cgroup"), membership: Path = Path("/proc/self/cgroup")
+) -> int | None:
+    """What this process may still take under its memory limits; None without one.
 
-    Reads the group mounted at *root*, which is the container's own. A limit on
-    a nested group of a plain host (a systemd slice) is not looked for.
+    A limit on any group above the process's own holds too, so the smallest
+    remainder counts. Groups a container cannot see are not looked for.
     """
-    for limit, usage, stat, cache_key in _MEMORY_GROUPS:
-        try:
-            allowed = int((root / limit).read_text(encoding="ascii"))  # "max" is no limit
-            used = int((root / usage).read_text(encoding="ascii"))
-        except (OSError, ValueError):
-            continue
+    paths = {"": "", "memory": ""}
+    with contextlib.suppress(OSError, ValueError):
+        for line in membership.read_text(encoding="utf-8").splitlines():
+            _, controllers, path = line.split(":", 2)
+            if not controllers or "memory" in controllers.split(","):
+                paths["memory" if controllers else ""] = path.strip("/")
+    left = []
+    for mount, *names in _MEMORY_GROUPS:
+        own = Path(paths[mount])
+        if ".." in own.parts:  # outside this container's view
+            own = Path()
+        for group in (own, *own.parents):
+            left.append(_group_memory_left(root / mount / group, *names))
+    return min((n for n in left if n is not None), default=None)
+
+
+def _group_memory_left(
+    group: Path, limit: str, usage: str, stat: str, cache_key: str
+) -> int | None:
+    """The limit of one group less its use, dropping cache first; None without a limit."""
+    try:
+        allowed = int((group / limit).read_text(encoding="ascii"))  # "max" is no limit
         if allowed >= 1 << 60:  # v1 spells "no limit" as a huge number
-            continue
-        cache = 0
-        with contextlib.suppress(OSError, ValueError):
-            for line in (root / stat).read_text(encoding="ascii").splitlines():
-                key, _, value = line.partition(" ")
-                if key == cache_key:
-                    cache = int(value)
-        return max(0, allowed - used + cache)
-    return None
+            return None
+        used = int((group / usage).read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return None
+    cache = 0
+    with contextlib.suppress(OSError, ValueError):
+        for line in (group / stat).read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(" ")
+            if key == cache_key:
+                cache = int(value)
+    return max(0, allowed - max(0, used - cache))
 
 
 def try_lock_file(fh: Any) -> bool:
