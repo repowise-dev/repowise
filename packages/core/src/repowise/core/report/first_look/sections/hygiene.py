@@ -47,6 +47,15 @@ async def _cycles(ctx: FirstLookContext) -> tuple[list[Item], int]:
     return [_cycle(m, cuts.get(tuple(m), {})) for m in crossing], len(sccs) - len(crossing)
 
 
+def _weight(files: int, cut: dict[str, Any]) -> float:
+    """Ranks the loops: the one whose link imports the fewest names leads, then the smallest.
+
+    A link the plan lists no names for follows, and a loop no single link opens is last.
+    """
+    names = (len(cut.get("imports_only") or ()) or 100) if cut else 1_000
+    return -(names * 1_000.0 + files)
+
+
 async def _cuts(ctx: FirstLookContext) -> dict[tuple[str, ...], dict[str, Any]]:
     """What to cut in each loop that one link opens, as item facts, by the loop's files."""
     from repowise.core.persistence.crud.analysis.refactoring import get_refactoring_suggestions
@@ -91,7 +100,7 @@ def _cycle(members: list[str], cut: dict[str, Any]) -> Item:
         prompt=PromptRef("first_look_item"),
         fingerprint=fingerprint(*members),
         origin="production",
-        weight=-float(total),  # the smallest loop is the quickest to open
+        weight=_weight(total, cut),
     )
 
 

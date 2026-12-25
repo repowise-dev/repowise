@@ -59,10 +59,31 @@ def test_two_file_cycle_cuts_one_edge():
 
 
 def _named_graph(links: dict[tuple[str, str], list[str]]) -> nx.DiGraph:
+    """Links whose names the imported file defines."""
     g = _import_graph(list(links))
     for (u, v), names in links.items():
         g[u][v]["imported_names"] = names
+        for name in names:
+            g.add_node(f"{v}::{name}", node_type="symbol", name=name)
+            g.add_edge(v, f"{v}::{name}", edge_type="defines")
     return g
+
+
+def test_an_import_of_the_whole_module_is_not_one_name():
+    # `import core.config` stores the module's own name.
+    app, config = "app/main.py", "core/config.py"
+    g = _named_graph({(config, app): ["run", "stop"]})
+    g.add_edge(app, config, edge_type="imports", imported_names=["config"])
+    (s,) = _detect(g, app)
+    assert s.plan["cut_edges"] == [{"from": config, "to": app, "names": ["run", "stop"]}]
+
+
+def test_a_name_an_index_file_passes_on_counts():
+    app, index, impl = "app/main.ts", "core/index.ts", "lib/impl.ts"
+    g = _named_graph({(index, impl): ["run"], (impl, app): ["a", "b"]})
+    g.add_edge(app, index, edge_type="imports", imported_names=["run"])
+    (s,) = _detect(g, app)
+    assert s.plan["cut_edges"][0]["names"] == ["run"]
 
 
 def test_the_single_cut_that_imports_the_fewest_names_is_taken():

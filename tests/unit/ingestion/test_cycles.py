@@ -48,6 +48,12 @@ def test_a_language_that_compiles_a_unit_as_a_whole_has_no_file_loops(language):
         (("pkg/__init__.py", "pkg/api/x.py", "pkg/core/y.py"), True),
         # A shared prefix of the name is not a shared folder.
         (("pkg/x.py", "pkg_two/y.py"), True),
+        (("pkg/index.ts", "pkg/src/deep/y.ts"), False),
+        # One package split over a build's source sets, and two that are not one.
+        (("app/src/main/java/com/x/A.java", "app/src/main/kotlin/com/x/B.kt"), False),
+        (("src/commonMain/kotlin/com/x/A.kt", "src/jvmMain/kotlin/com/x/io/B.kt"), False),
+        (("app/src/main/java/com/x/A.java", "app/src/main/java/com/y/B.java"), True),
+        (("app/src/main/java/com/x/A.java", "lib/src/main/java/com/x/B.java"), True),
     ],
 )
 def test_the_kind_is_read_from_the_folders(files, between):

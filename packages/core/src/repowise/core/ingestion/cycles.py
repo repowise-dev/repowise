@@ -93,10 +93,25 @@ def cycle_edges(graph: nx.DiGraph, members: Iterable[str]) -> list[tuple[str, st
     )
 
 
+def _folder(path: str) -> tuple[str, ...]:
+    """The folder *path* sits in, without the source set a JVM build splits it over.
+
+    ``src/main/java/com/x`` and ``src/main/kotlin/com/x`` hold one package.
+    """
+    from .resolvers.jvm_gradle import source_set_dir
+
+    path = path.replace("\\", "/")
+    root = source_set_dir(path)
+    if root is None:
+        return tuple(path.split("/")[:-1])
+    module, package = root.split("/")[:-3], path[len(root) :].split("/")[1:-1]
+    return (*module, *package)
+
+
 def between_folders(files: Iterable[str]) -> bool:
     """True if two of the loop's *files* sit in folders where neither contains the other.
 
     Otherwise the loop stays inside one folder, or a folder and its sub-folder.
     """
-    folders = sorted({tuple(f.replace("\\", "/").split("/")[:-1]) for f in files}, key=len)
+    folders = sorted({_folder(f) for f in files}, key=len)
     return any(b[: len(a)] != a for a, b in pairwise(folders))

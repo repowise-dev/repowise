@@ -456,3 +456,14 @@ async def test_a_cycle_names_the_cut_its_plan_found(async_session) -> None:
         "or_cut_in": "ui/b.ts", "or_cut_import_of": "web/a.ts",
     }
     assert cycle.link.params["path"] == cycle.locations[0].path == "web/a.ts"
+
+
+def test_the_loop_whose_link_imports_least_leads() -> None:
+    from repowise.core.report.first_look.sections.hygiene import _weight
+
+    one_name, whole_module, no_single_link = {"cut_in": "a", "imports_only": ["x"]}, {"cut_in": "a"}, {}
+    ranked = sorted(
+        [(2, no_single_link), (2, whole_module), (9, one_name), (3, one_name)],
+        key=lambda loop: -_weight(*loop),
+    )
+    assert ranked == [(3, one_name), (9, one_name), (2, whole_module), (2, no_single_link)]

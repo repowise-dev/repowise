@@ -108,18 +108,35 @@ def _basename(path: str) -> str:
 def _cut_edge(graph: Any, u: str, v: str) -> dict[str, Any]:
     """The link as the plan stores it, with what it imports when that is a short list."""
     names = _names(graph, u, v)
-    named = {"names": names} if 0 < len(names) <= _MAX_NAMES_SHOWN and "*" not in names else {}
+    named = {"names": names} if 0 < len(names) <= _MAX_NAMES_SHOWN else {}
     return {"from": u, "to": v, **named}
 
 
+def _offered(graph: Any, path: str) -> set[str]:
+    """The names *path* defines or passes on from a file it imports."""
+    offered: set[str] = set()
+    for _, target, data in graph.out_edges(path, data=True):
+        if data.get("edge_type") == "defines":
+            offered.add(graph.nodes[target].get("name"))
+        else:
+            offered.update(data.get("imported_names") or ())
+    return offered
+
+
 def _names(graph: Any, u: str, v: str) -> list[str]:
-    return list(graph[u][v].get("imported_names") or ())
+    """What the link imports; empty when that is the whole module.
+
+    ``import pkg.config`` stores the module's own name, which says nothing of
+    how much of it is used, so only names the imported file offers count.
+    """
+    names = list(graph[u][v].get("imported_names") or ())
+    return names if "*" not in names and _offered(graph, v).issuperset(names) else []
 
 
 def _weight(graph: Any, u: str, v: str) -> tuple[bool, int]:
-    """How much hangs on the link: a whole-module import, whose names are unknown, comes last."""
+    """How much hangs on the link; a whole-module import comes last."""
     names = _names(graph, u, v)
-    return (not names or "*" in names, len(names))
+    return (not names, len(names))
 
 
 def _lightest_cuts(

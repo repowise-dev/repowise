@@ -215,7 +215,7 @@ or aliased flag is read as a runtime import.
 
 Where one import opens the cycle, the plan names the one that brings in the
 fewest names (`names`, up to three) and lists any other as light under
-`equal_cuts`. A whole-module import, whose names are unknown, comes last. A
+`equal_cuts`. A whole-module import (`import pkg.config`, `import * as api`) comes last. A
 cycle that stays inside one folder, or a folder and its sub-folder, carries
 `inside_folder` and low confidence: the plan is optional.
 

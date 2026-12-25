@@ -257,7 +257,17 @@ def _cut(f: Mapping[str, Any]) -> str:
 
 
 def _link(importer: str, imported: str, only: str = "") -> str:
-    return f"{code(basename(importer))} imports {only}{code(basename(imported))}"
+    return f"{code(_short(importer, imported))} imports {only}{code(_short(imported, importer))}"
+
+
+def _short(path: str, other: str) -> str:
+    """*path*'s name, with as many folders as tell it from *other* (two ``index.ts``)."""
+    parts = path.split("/")
+    for n in range(1, len(parts)):
+        tail = "/".join(parts[-n:])
+        if not f"/{other}".endswith(f"/{tail}"):
+            return tail
+    return path
 
 
 def _vendored(item: Item) -> str:
@@ -453,11 +463,13 @@ def _hygiene_intro(block: SectionBlock) -> str:
     parts = []
     if cycles:
         ties = "ties folders" if cycles == 1 else "tie folders"
-        more = f" {_num(inside)} more {'stays' if inside == 1 else 'stay'} inside one folder."
         parts.append(
-            f"{plural(cycles, 'static import cycle')} {ties} together that should depend one "
-            f"way.{more if inside else ''}"
+            f"{plural(cycles, 'static import cycle')} {ties} together that should depend one way."
         )
+    if inside:
+        # Said beside another finding only: a loop inside one folder is no item.
+        named = f"{_num(inside)} more" if cycles else plural(inside, "static import cycle")
+        parts.append(f"{named} {'stays' if inside == 1 else 'stay'} inside one folder.")
     if vendored:
         parts.append(f"{plural(vendored, 'vendored file')} inside the code tree.")
     return " ".join(parts)
