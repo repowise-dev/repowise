@@ -791,9 +791,9 @@ def off_topic_words(
     unserved = [w for t, w in words.items() if not any(_stem_hit(t, s) for s in served)]
     # Hits with no text but their paths give nothing to judge the answer by.
     untitled = [{k: v for k, v in h.items() if k != "title"} for h in hits]
-    if not unserved or not _retrieval_corpus(untitled).strip():
+    if not unserved or not _retrieval_corpus(untitled, related=False).strip():
         return []
-    corpus = _retrieval_corpus(hits, include_paths=True)
+    corpus = _retrieval_corpus(hits, include_paths=True, related=False)
     if _names_retrieved_code(answer_text, hits, corpus.lower(), question_ids):
         return []
     return unserved if _adds_only_unshown(answer_text, set(words), served, corpus) else []
