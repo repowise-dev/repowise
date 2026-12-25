@@ -423,6 +423,18 @@ def _own_attributes_file(repo, root: Path) -> None:
     (root / "own-attributes").write_text("gen.py -diff\n", encoding="utf-8")
 
 
+def _own_mailmap(repo, root: Path) -> None:
+    (root / "own-mailmap").write_text("Alicia <alice@example.com>\n", encoding="utf-8")
+
+
+def _mailmap_blob(repo, root: Path) -> None:
+    _commit(repo, "team.map", "Alicia <alice@example.com>\n", "c1", 1_700_000_010)
+
+
+def _submodule_settings(repo, root: Path) -> None:
+    (root / ".gitmodules").write_text('[submodule "sm"]\n\tignore = all\n', encoding="utf-8")
+
+
 def _uncommitted_mailmap(repo, root: Path) -> None:
     (root / ".mailmap").write_text("Alicia <alice@example.com>\n", encoding="utf-8")
 
@@ -437,6 +449,9 @@ def _signatures(repo, root: Path) -> None:
         _untracked_attributes,
         _attributes_no_utf8,
         _own_attributes_file,
+        _own_mailmap,
+        _mailmap_blob,
+        _submodule_settings,
         _uncommitted_mailmap,
         _signatures,
     ],
@@ -445,15 +460,34 @@ def test_what_git_reads_beside_the_commits_drops_the_kept_records(tmp_path: Path
     root, cache_dir = tmp_path / "repo", tmp_path / "kept"
     cache_dir.mkdir()
     repo = _init(root)
-    (root / "own-attributes").write_text("", encoding="utf-8")
-    repo.git.config("core.attributesFile", (root / "own-attributes").as_posix())
+    for name in ("own-attributes", "own-mailmap"):
+        (root / name).write_text("", encoding="utf-8")
+    # Relative, so read from the working tree's root wherever this process runs.
+    repo.git.config("core.attributesFile", "own-attributes")
+    repo.git.config("mailmap.file", "own-mailmap")
+    repo.git.config("mailmap.blob", "HEAD:team.map")
     sha = _commit(repo, "sub/gen.py", "x = 1\n", "c0", 1_700_000_000)
     _walk(repo, {"sub/gen.py"}, cache_dir)
     assert set(cached_records(repo, cache_dir, sha, [sha])) == {sha}
 
     change(repo, root)
-    assert cached_records(repo, cache_dir, sha, [sha]) == {}
+    head = repo.head.commit.hexsha
+    assert cached_records(repo, cache_dir, head, [sha]) == {}
     assert _walk(repo, {"sub/gen.py"}, cache_dir) == _walk(repo, {"sub/gen.py"}, None)
+
+
+def test_a_moved_checkout_keeps_its_records(tmp_path: Path) -> None:
+    import git as gitpython
+
+    cache_dir = tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = _init(tmp_path / "one")
+    _commit(repo, "sub/.gitattributes", "gen.py -diff\n", "c0", 1_700_000_000)
+    sha = _commit(repo, ".mailmap", "Alicia <alice@example.com>\n", "c1", 1_700_000_010)
+    _walk(repo, {".mailmap"}, cache_dir)
+    repo.git.clone("-q", "--no-hardlinks", tmp_path / "one", tmp_path / "two")
+    moved = gitpython.Repo(tmp_path / "two")
+    assert set(cached_records(moved, cache_dir, sha, [sha])) == {sha}
 
 
 def test_a_message_line_like_a_row_is_left_to_git(tmp_path: Path) -> None:

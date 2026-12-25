@@ -434,6 +434,7 @@ def _long_history(path):
     repo.git.merge("-q", "--no-ff", "side", "-m", "merge side")
     commit("b.py", b"x = 0\n")
     repo.git.commit("-q", "--allow-empty", "-m", "notes\n\n7\t9\tnot a row")
+    repo.git.commit("-q", "--allow-empty", "-m", "notes\n\n\u0667\t\u0669\tother digits")
     return repo
 
 

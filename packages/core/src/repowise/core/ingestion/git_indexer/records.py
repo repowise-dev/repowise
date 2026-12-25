@@ -71,7 +71,7 @@ _LOG_FORMAT = "%x00%H%x1f%aN%x1f%aE%x1f%cN%x1f%cE%x1f%ct%x1f%cI%x1f%P%x1f%s%x1f%
 # A git ``--numstat`` line: ``<added>\t<deleted>\t<path>`` where added/deleted
 # are decimal counts or ``-`` for binary files. Used to split the trailing
 # numstat block away from the (possibly multi-line) commit body.
-_NUMSTAT_RE = re.compile(r"^(?:\d+|-)\t(?:\d+|-)\t")
+_NUMSTAT_RE = re.compile(r"^(?:[0-9]+|-)\t(?:[0-9]+|-)\t")
 
 
 @dataclass

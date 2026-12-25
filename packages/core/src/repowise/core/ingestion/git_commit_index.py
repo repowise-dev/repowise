@@ -281,7 +281,7 @@ def _record_context(repo: object, head: str) -> str:
     settings = (
         r"^(mailmap\.|core\.(quotepath|bigfilethreshold|attributesfile)$|log\.show(root|signature)$"
         r"|diff\.(renamelimit|ignoresubmodules|orderfile)$|diff\.(.*\.)?(algorithm|binary)$"
-        r"|i18n\.logoutputencoding$)"
+        r"|submodule\..*\.ignore$|i18n\.logoutputencoding$)"
     )
     parts = [
         _git_or_empty(git.rev_parse, "-q", "--verify", f"{head}:.mailmap"),
@@ -289,36 +289,43 @@ def _record_context(repo: object, head: str) -> str:
         _git_or_empty(git.for_each_ref, "refs/replace"),
         _read_or_empty(_git_dir(repo), "info", "grafts"),
     ]
+    if blob := _git_or_empty(git.config, "--get", "mailmap.blob"):
+        parts.append(_git_or_empty(git.rev_parse, "-q", "--verify", blob))
     if files := _files_git_reads(repo):
         parts.append(files)
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
 def _files_git_reads(repo: object) -> str:
-    """The files on disk git reads for any commit's names and line counts; ``""`` without one.
+    """The files on disk that decide any commit's names and line counts; ``""`` without one.
 
     A ``.gitattributes`` counts in each folder of the working tree with a tracked
-    file, tracked itself or not, and a ``.mailmap`` before it is committed.
+    file, tracked itself or not, and a ``.mailmap`` before it is committed. One
+    never committed, in a folder that has only deleted files, is not seen:
+    finding those means walking the whole disk tree.
     """
     git = repo.git  # type: ignore[attr-defined]
-    found = [_git_dir(repo) and Path(_git_dir(repo), "info", "attributes")]
-    if root := getattr(repo, "working_tree_dir", None):
+    root = getattr(repo, "working_tree_dir", None) or ""
+    # By name, not by place: the records stay good when the checkout moves.
+    found = {"info/attributes": Path(_git_dir(repo) or root, "info", "attributes")}
+    if root:
         tracked = _git_or_empty(git.ls_files, "-z", "--full-name", "--", ":(top)").split("\0")
         folders = {path.rpartition("/")[0] for path in tracked}
         for folder in list(folders):
             while folder := folder.rpartition("/")[0]:
                 folders.add(folder)
-        found += [Path(root, folder, ".gitattributes") for folder in sorted({"", *folders})]
-        found.append(Path(root, ".mailmap"))
+        names = [f"{folder}/.gitattributes" for folder in sorted(folders) if folder]
+        for name in (".mailmap", ".gitmodules", ".gitattributes", *names):
+            found[name] = Path(root, name)
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     own = _git_or_empty(git.config, "--type=path", "--get", "core.attributesfile")
-    found.append(Path(own or config / "git" / "attributes"))
+    found["core.attributesfile"] = Path(root, own or config / "git" / "attributes")
     if mailmap := _git_or_empty(git.config, "--type=path", "--get", "mailmap.file"):
-        found.append(Path(mailmap))
+        found["mailmap.file"] = Path(root, mailmap)
     digests = []
-    for path in filter(None, found):
+    for name, path in found.items():
         with contextlib.suppress(OSError):  # most folders have none
-            digests.append(f"{path.as_posix()}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")
+            digests.append(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")
     return "\0".join(digests)
 
 
@@ -483,14 +490,7 @@ def cached_records(
     if signed == "true":
         return {}  # what gpg says is printed among the records
     pool: dict[str, str] = {}
-    try:
-        # A commit without a diff ends in its message, and the kept text alone does not say so.
-        quoting = repo.git.log(  # type: ignore[attr-defined]
-            "--no-merges", "-E", f"--grep={_ROW_IN_MESSAGE}", "--format=%H", head
-        )
-    except Exception:
-        return {}
-    lacking = set(wanted).difference(quoting.split())
+    lacking = set(wanted)
     context = None
     for path in (Path(cache_dir, _WINDOW_CACHE_NAME), *Path(cache_dir).glob(_DEEP_CACHE_GLOB)):
         if not lacking:
@@ -507,6 +507,17 @@ def cached_records(
                 lacking.difference_update(pool)
         except Exception as exc:  # absent or unreadable: those commits are asked of git
             logger.debug("commit_cache_unread", path=path.name, error=str(exc))
+    if not pool:
+        return {}
+    try:
+        # A commit without a diff ends in its message, and the kept text alone does not say so.
+        quoting = repo.git.log(  # type: ignore[attr-defined]
+            "--no-merges", "-E", f"--grep={_ROW_IN_MESSAGE}", "--format=%H", head
+        )
+    except Exception:
+        return {}
+    for sha in quoting.split():
+        pool.pop(sha, None)
     return pool
 
 
