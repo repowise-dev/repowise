@@ -20,6 +20,7 @@ from repowise.core.changes.briefing import (
     signals_text,
 )
 from repowise.core.changes.structure import UNCERTAIN
+from repowise.core.ci.markdown import plural
 
 #: ``href(kind, item) -> url | None``.
 Href = Callable[[str, Mapping[str, Any]], str | None]
@@ -97,12 +98,12 @@ def coverage_lines(coverage: dict) -> list[str]:
     pending = coverage.get("structure_pending", 0) - bool(coverage.get("api_pending"))
     if pending > 0:
         lines.append(
-            f"The structure of {pending} larger change(s) is not read yet, "
+            f"The structure of {plural(pending, 'larger change')} is not read yet, "
             "so these counts may grow."
         )
     if (failed := coverage.get("structure_failed")) and "api_eligible" not in coverage:
         lines.append(
-            f"The structure of {failed} change(s) could not be read, so its facts are unknown."
+            f"The structure of {plural(failed, 'change')} could not be read, so its facts are unknown."
         )
     return lines
 
@@ -115,8 +116,8 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     else:
         span = f"in the {w['kind'][:-1]} days to {(w['until'] or '')[:10]}"
     lines = [
-        f"What changed {span}: {w['changes']} change(s), {w['production_changes']} to production"
-        f" code, {w['components_touched']} component(s).",
+        f"What changed {span}: {plural(w['changes'], 'change')}, {w['production_changes']} to production"
+        f" code, {plural(w['components_touched'], 'component')}.",
     ]
     # The reader's place: lost to a rebuilt store, or moved by rewritten history.
     if w.get("history_rebuilt"):
@@ -142,7 +143,7 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
     if "api_eligible" in (out.get("coverage") or {}):
         lines.append(f"     {coverage_line(out['coverage'])}")
     if out["other_changes"]:
-        lines.append(f"{out['other_changes']} other change(s).")
+        lines.append(f"{plural(out['other_changes'], 'other change')}.")
     return lines + coverage_lines(out.get("coverage") or {})
 
 

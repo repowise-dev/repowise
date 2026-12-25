@@ -139,6 +139,45 @@ def test_a_break_cited_on_an_unrelated_change_is_replaced():
     )
 
 
+def _bullet(line: str, known: set[str], material: str | None = None) -> str:
+    reply = f"## The short version\n- {line}\n\n## What is different now\n- a"
+    held = br.hold_prose(reply, known, material=material)
+    return _section(held, br.SHORT_SECTION).strip().removeprefix("- ")
+
+
+@pytest.mark.parametrize(
+    ("line", "held"),
+    [
+        ("Faster [pr-7, pr-8]", "Faster [pr-7] [pr-8]"),
+        ("Faster [pr-7; pr-99 range noted above].", "Faster [pr-7]."),
+        ("Faster [pr-7 and commit-ab12cd]", "Faster [pr-7] [commit-ab12cd]"),
+        ("Faster [pr-98, pr-99], safer [pr-8]", "Faster, safer [pr-8]"),
+        ("Faster [pr-99 noted above].", "Faster."),
+        ("The [opt-in only] mode and [pr-7](https://x.dev)", None),
+    ],
+)
+def test_each_citation_is_one_change_of_the_window(line, held):
+    assert _bullet(line, {"pr-7", "pr-8", "commit-ab12cd"}) == (held or line)
+
+
+@pytest.mark.parametrize(
+    ("line", "held"),
+    [
+        ("40 fixes, with 8 features", "Fixes, with features"),
+        ("Search got about 12 small fixes and 1,200 commits", "Search got small fixes and commits"),
+        ("20 of the 58 changes touch search", "Some of the changes touch search"),
+        # Given by the material, in its words or as the same count of changes.
+        ("58 changes, and 32 of 58 changes went to search", None),
+        ("58 PRs merged, 3 features in one", None),
+        # Not a count of changes.
+        ("Python 3 fixes land, #40 fixes a crash, 0.12 changes the default, 5 retries", None),
+    ],
+)
+def test_a_count_of_changes_the_material_does_not_give_is_taken_out(line, held):
+    material = "Numbers: 58 changes\nSearch: 32 of 58 changes\n- [pr-7] feat: 3 features for Python 3"
+    assert _bullet(line, set(), material) == (held or line)
+
+
 def test_the_measured_sections_are_never_the_models():
     # Acceptance (round 2): the model cites every right change and still denies the break.
     denial = "Both changes keep compatibility for existing callers [pr-7] [pr-9]."
@@ -672,7 +711,7 @@ def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
     facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(3, 1, 0), interface=Interface([]))
     text = br.material(facts, [], "plain")
     assert "Numbers: 3 changes, 2 to production code" in text and "1 of the 2" in text
-    assert "Kinds: fix 2, feature 1." in text
+    assert "Summaries: none of them has one." in text
     assert "Checked all 2 production changes" in text
     # The structural totals the model reads carry their scope.
     assert "totals: In the 1 of 3 changes read for structure:" in text
@@ -705,6 +744,17 @@ def test_the_briefing_carries_its_stories_with_every_change_counted():
     assert story["change_count"] == 12 and len(story["changes"]) == br.STORY_CHANGES
     assert story["changes"][0] == {"id": "pr-0", "title": changes[0].title, "ref": "#0"}
     assert story["components"] == ["core", "web"]  # most lines first
+    # The model reads the story first, and each of its changes once.
+    from repowise.core.changes.ranking import RankedComponent
+
+    ranked = [RankedComponent("core", 1.0, True, {"lines": 1, "changes": 1}, ["pr-0", "pr-11"])]
+    text = br.material(facts, ranked, "plain")
+    assert "12 changes merged from 2026-03-01 to 2026-03-01; 1 component changed." in text
+    told = text.index("Parser: 12 of 12 changes")
+    core = text.index("### core (rank 1: 1 production line, 1 change)")
+    assert told < text.index("- [pr-0]") < core
+    assert text.count("feat(parser): Langa streams tokens") == 1
+    assert "[pr-11]" in text[core:] and "- also, listed above: [pr-0]" in text[core:]
 
 
 def test_the_upgrade_notes_a_change_added_are_read_for_the_model(tmp_path):
