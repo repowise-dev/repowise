@@ -7,6 +7,7 @@ signatures and source excerpts.
 
 from __future__ import annotations
 
+import itertools
 import re
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ from repowise.server.mcp_server.tool_answer.source import (
     _read_repo_text,
     _read_signature_from_source,
     _read_symbol_source,
+    with_statement,
 )
 
 # Suffixes stripped so a question's word reaches the identifier that answers it
@@ -309,6 +311,10 @@ async def _hydrate_symbols_for_hits(
         _attach_relevant_excerpts(kept, repo_root, path, text)
         _deepen_matched_excerpts(kept, repo_root, path, text)
         _attach_whole_constants(kept, repo_root, path, text)
+        cut = [a for a in h.get("_anchor_symbols") or [] if a.get("_statement")]
+        for a, s in itertools.product(cut, kept):
+            if (a["name"], a["start_line"]) == (s["name"], s["start_line"]):
+                s["source_excerpt"] = with_statement(s.get("source_excerpt"), s["start_line"], a)
         # Sort final slice by start_line for natural reading order.
         kept.sort(key=lambda s: s["start_line"])
         h["symbols"] = kept

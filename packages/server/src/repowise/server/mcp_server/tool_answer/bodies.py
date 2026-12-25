@@ -18,6 +18,7 @@ from repowise.server.mcp_server.tool_answer.config import (
     _INLINE_BODY_MAX_LINES,
     _INLINE_BODY_MAX_SYMBOLS,
 )
+from repowise.server.mcp_server.tool_answer.source import with_statement
 from repowise.server.mcp_server.tool_answer.symbols import (
     _read_repo_text,
     _read_symbol_source,
@@ -148,6 +149,7 @@ def _build_symbol_bodies(
         ) or s.get("source_excerpt")
         if not body:
             continue
+        whole, body = body, with_statement(body, start, s)
         verified = False
         if text is not None:
             file_lines = text.splitlines()
@@ -163,7 +165,9 @@ def _build_symbol_bodies(
             "lines": [start, end_served],
             "source": body,
         }
-        if verified:
+        if body != whole:
+            entry["truncated"] = True
+        elif verified:
             entry["verified"] = True
         attach_truncation_contract(
             entry, indexed_end=sym_end, end_served=end_served, repo_root=repo_root

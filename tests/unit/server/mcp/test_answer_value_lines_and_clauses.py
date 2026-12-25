@@ -5,11 +5,17 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from repowise.server.mcp_server.tool_answer import clauses, value_lines
+from repowise.server.mcp_server.tool_answer.bodies import (
+    _build_symbol_bodies,
+    _gather_body_candidates,
+)
+from repowise.server.mcp_server.tool_answer.hydration import _hydrate_symbols_for_hits
 
 
 def _git_repo(tmp_path, files: dict[str, str]):
@@ -68,24 +74,15 @@ _NO_VALUE = "def settings():\n    return {}\n"
 _PAD = "a();" * 600
 # Every word of the question, each in another statement than the number.
 _SCATTERED = f"function f() {{ facet(); size(); editor(); {_PAD} return {{maxDepth: 9}}; }}\n"
-_ONE_LINE = f"function f() {{ {_PAD} return {{maxFacetSize: 9}}; }}\n"
 _READABLE = "function f() {\n  return {maxFacetSize: 9};\n}\n"
+_GENERATED = "src/__generated__/limits.js"
 
 
-@pytest.mark.parametrize(
-    ("app", "path", "text", "leads"),
-    [
-        (_APP, "static/editor.min.js", _SCATTERED, "pkg/app.py"),
-        (_NO_VALUE, "static/editor.min.js", _SCATTERED, "docs.py"),
-        # The only place that sets the value leads, wherever it is.
-        (_NO_VALUE, "src/__generated__/limits.js", _ONE_LINE, "src/__generated__/limits.js"),
-        (_NO_VALUE, "vendor/editor.js", _READABLE, "vendor/editor.js"),
-        (_NO_VALUE, "scripts/limits.js", _READABLE, "scripts/limits.js"),
-    ],
-)
-async def test_a_minified_line_counts_the_words_beside_its_number(
-    factory, session, repo_id, tmp_path, app, path, text, leads
-) -> None:
+def _one_line(value: str) -> str:
+    return f"function f() {{ {_PAD} {value}; {_PAD} }}\n"
+
+
+async def _led(factory, session, repo_id, tmp_path, app, path, text) -> list[dict]:
     from repowise.core.persistence.models import WikiSymbol
 
     _git_repo(tmp_path, {"pkg/app.py": app, path: text})
@@ -108,8 +105,64 @@ async def test_a_minified_line_counts_the_words_beside_its_number(
     ctx = SimpleNamespace(path=str(tmp_path), session_factory=factory)
     hits = [{"target_path": "docs.py", "score": 1.0}]
     question = "What is the max facet size of the editor?"
-    out = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, set(), hits)
-    assert out[0]["target_path"] == leads
+    hits = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, set(), hits)
+    hits[0].setdefault("page_type", "file_page")
+    await _hydrate_symbols_for_hits(session, repo_id, hits, ctx=ctx, question=question)
+    return hits
+
+
+@pytest.mark.parametrize(
+    ("app", "path", "text", "leads"),
+    [
+        (_APP, "static/editor.min.js", _SCATTERED, "pkg/app.py"),
+        (_NO_VALUE, "static/editor.min.js", _SCATTERED, "docs.py"),
+        # The only place that sets the value leads, wherever it is.
+        (_NO_VALUE, _GENERATED, _one_line("return {maxFacetSize: 9}"), _GENERATED),
+        (_NO_VALUE, "vendor/editor.js", _READABLE, "vendor/editor.js"),
+        (_NO_VALUE, "scripts/limits.js", _READABLE, "scripts/limits.js"),
+    ],
+    ids=["own-code", "no-value", "generated", "vendored", "scripts"],
+)
+async def test_a_minified_line_counts_the_words_beside_its_number(
+    factory, session, repo_id, tmp_path, app, path, text, leads
+) -> None:
+    hits = await _led(factory, session, repo_id, tmp_path, app, path, text)
+    assert hits[0]["target_path"] == leads
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "return {maxFacetSize: 9000}",
+        "maxFacetSize: number = 9000",
+        '"maxFacetSize": {"type": "integer", "default": 9000}',
+        f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
+    ],
+    ids=["plain", "annotated", "nested", "name-before"],
+)
+async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
+    factory, session, repo_id, tmp_path, value
+) -> None:
+    text = _one_line(f"maxDepth = 1; {_PAD} {value}; {_PAD} maxAge = 2")
+    hits = await _led(factory, session, repo_id, tmp_path, _NO_VALUE, _GENERATED, text)
+    bodies, _ = _build_symbol_bodies(_gather_body_candidates(hits, "`f` sets it"), tmp_path)
+    for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
+        assert "9000 ..." in shown
+        assert "acet" in shown
+        assert len(shown) < 500
+    assert bodies[0]["truncated"] is True
+    assert "verified" not in bodies[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["max" * 100_000, "max:" + "a " * 100_000, "max" + " " * 200_000],
+    ids=["letters", "words", "spaces"],
+)
+def test_a_long_line_without_a_number_is_searched_in_linear_time(text) -> None:
+    started = time.perf_counter()
+    assert value_lines._statement(["facet"], ["max"], text, set()) == ""
+    assert time.perf_counter() - started < 5
 
 
 def test_a_question_without_a_value_word_is_untouched() -> None:

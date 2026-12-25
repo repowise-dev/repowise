@@ -49,7 +49,7 @@ _MAX_LINES = 4000
 # A longer line is minified: many statements share it, so only the text this
 # close before a number tells what the number is.
 _MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
-_NEAR_CHARS = 40
+_NEAR_CHARS = 200
 # A line must carry this many of the question's other words, counting its
 # enclosing function's name: one shared word is a coincidence in a large repo.
 _MIN_EVIDENCE = 2
@@ -90,13 +90,31 @@ def _evidence(nouns: list[str], text: str) -> set[str]:
     return {n for n in nouns if _stem_hit(n, stems)}
 
 
-def _line_evidence(nouns: list[str], words: list[str], text: str) -> set[str]:
-    """The question words of one line: of its best statement when it is minified."""
-    if len(text) <= _MINIFIED_LINE:
-        return _evidence(nouns, text)
-    assigns = re.compile(rf"(?:{'|'.join(words)})[A-Za-z_]*['\"]?\s*[:=]\s*-?[0-9]", re.IGNORECASE)
-    near = {text[max(0, m.start() - _NEAR_CHARS) : m.end()] for m in assigns.finditer(text)}
-    return max((_evidence(nouns, t) for t in near), key=len, default=set())
+def _possible(nouns: list[str], text: str) -> int:
+    """At most how many of *nouns* are in *text*, without splitting it into words:
+    a word that hits shares its first four letters (:func:`_stem_hit`)."""
+    low = text.lower()
+    return sum(n[:4] in low for n in nouns)
+
+
+def _statement(nouns: list[str], words: list[str], text: str, holder: set[str]) -> str:
+    """The text around one number a minified line sets: the number whose
+    neighbourhood adds the most question words to *holder*, the first on a tie.
+    Every repeat is bounded, so the search stays linear in the line."""
+    assigns = re.compile(
+        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s{{0,8}}"
+        rf"(?::[^=]{{0,120}}?)?[:=]\s{{0,8}}-?[0-9][0-9A-Za-z_.]{{0,20}}",
+        re.IGNORECASE,
+    )
+    wanted = [n for n in nouns if n not in holder]
+    best, found = "", -1
+    for m in assigns.finditer(text):
+        part = text[max(0, m.start() - _NEAR_CHARS) : m.end()]
+        if _possible(wanted, part) > found:
+            count = len(_evidence(wanted, part))
+            if count > found:
+                best, found = part, count
+    return best
 
 
 async def _reach(
@@ -177,13 +195,36 @@ def _asked_value(question: str) -> tuple[list[str], list[str]]:
 def _scored(
     nouns: list[str], words: list[str], holders: dict[_Line, Any]
 ) -> list[tuple[int, int, _Line, Any]]:
-    """Lines whose text and holder name carry enough question words, scored."""
+    """Lines whose text and holder name carry enough question words, scored.
+    A minified line counts by its best statement, not by all its text."""
     out = []
     for ln, holder in holders.items():
-        found = _line_evidence(nouns, words, ln.text) | _evidence(nouns, holder.name or "")
+        found = _evidence(nouns, holder.name or "")
+        text = ln.text
+        if len(text) > _MINIFIED_LINE:
+            enough = len(found) + _possible(nouns, text) >= _MIN_EVIDENCE
+            text = _statement(nouns, words, text, found) if enough else ""
+        found |= _evidence(nouns, text)
         if len(found) >= _MIN_EVIDENCE:
             out.append((len(found), len(_evidence(nouns, ln.path)), ln, holder))
     return out
+
+
+def _attach_statements(
+    hits: list[dict], nouns: list[str], words: list[str], scored: list[tuple[int, int, _Line, Any]]
+) -> None:
+    """Note on each anchor led by a minified line which part of it to show."""
+    lead: dict[str, tuple[_Line, Any]] = {}
+    for _, _, ln, holder in scored:
+        lead.setdefault(ln.path, (ln, holder))
+    for h in hits:
+        ln, holder = lead.get(h.get("target_path") or "", (None, None))
+        if ln is None or len(ln.text) <= _MINIFIED_LINE:
+            continue
+        part = _statement(nouns, words, ln.text, _evidence(nouns, holder.name or ""))
+        for s in h.get("_anchor_symbols") or []:
+            if part and s["name"] == holder.name:
+                s["_statement"] = (ln.line, part)
 
 
 async def value_line_anchor_hits(
@@ -212,10 +253,12 @@ async def value_line_anchor_hits(
         lines = [ln for ln in lines if ln.path in reach]
     if not lines:
         return hits
-    chosen = _winners(_scored(nouns, words, await _holders(session, repo_id, lines)))
+    scored = _scored(nouns, words, await _holders(session, repo_id, lines))
+    chosen = _winners(scored)
     if not chosen:
         return hits
     verified = def_verifier(ctx.session_factory, Path(str(root)))
     await _anchor_chosen_symbols(hits, chosen, verified)
+    _attach_statements(hits, nouns, words, scored)
     hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
     return hits
