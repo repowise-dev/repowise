@@ -363,24 +363,34 @@ class _Builder:
         unit: DeployedUnit | None,
     ) -> None:
         """Add the store *workload* starts, with no repo that its product is not known from."""
-        said = [w for w in workloads if w.name == workload.name and _says_image(w)]
-        own = [w for w in said if w.repo == workload.repo]
-        runs = self._runs(workload, product)
-        lent = None
-        if said and not own and not runs and workload.name != product:
-            # Only another repo says it, and one that does is enough.
-            lent = min(said, key=lambda w: (not _store_image(w), w.repo is None, w.file))
+        lent = self._lent(workload, workloads, product)
         if unit is not None and unit.repo != workload.repo:
-            entries = own or ([lent] if lent else [])
-            if image := next(filter(None, map(_store_image, entries)), None):
-                kind, product, unit = IMAGE_KINDS[image], image, None
-            elif runs or (not entries and workload.name == product):
+            own = _own_entries(workload, workloads)
+            image = next(filter(None, map(_store_image, [lent] if lent else own)), "")
+            if image:
+                kind, product = IMAGE_KINDS[image], image
+            named = workload.name == product and not own
+            if image or named or self._runs(workload, product):  # the Dockerfile says no more
                 unit = None
         node = self._add_store(workload, kind, product)
         if lent is not None:
             self._started_by(node, lent)
         if unit is not None:
             self._built_from(node, unit)
+
+    def _lent(
+        self, workload: DeployedWorkload, workloads: Collection[DeployedWorkload], product: str
+    ) -> DeployedWorkload | None:
+        """The entry of another repo that says what *workload* runs, None when its own does."""
+        if (
+            workload.name == product
+            or _own_entries(workload, workloads)
+            or self._runs(workload, product)
+        ):
+            return None
+        said = (w for w in workloads if w.name == workload.name and _says_image(w))
+        # One is enough: a store's image, else what leads to the Dockerfile that says it.
+        return min(said, key=lambda w: (not _store_image(w), w.repo is None, w.file), default=None)
 
     def _runs(self, workload: DeployedWorkload, product: str) -> bool:
         """Whether any deploy file of the repo of *workload* runs *product* by that name."""
@@ -866,6 +876,14 @@ def _around(units: list[tuple[DeployedUnit, _Node]], file: str) -> list[tuple[De
 def _says_image(workload: DeployedWorkload) -> bool:
     """Whether its own deploy file says what it runs: not for ``image: ${DB_IMAGE}``."""
     return workload.folder is not None or bool(known_image_name(workload.image))
+
+
+def _own_entries(
+    workload: DeployedWorkload, workloads: Iterable[DeployedWorkload]
+) -> list[DeployedWorkload]:
+    """Those of *workloads* that say the image of *workload* in its own repo."""
+    own = (workload.repo, workload.name)
+    return [w for w in workloads if (w.repo, w.name) == own and _says_image(w)]
 
 
 def _store_image(workload: DeployedWorkload) -> str:
