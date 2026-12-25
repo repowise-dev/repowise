@@ -112,7 +112,8 @@ class FileRead:
     rows: Any = None
     #: Asked while collecting ``mounts``, before the map of them stands.
     asked_for_mounts: _Asked = field(default_factory=lambda: _Asked(False))
-    asked: _Asked = field(default_factory=lambda: _Asked(False))
+    #: Lost until ``rows`` are read: an extraction that raises first leaves none to use again.
+    asked: _Asked = field(default_factory=lambda: _Asked(False, lost=True))
 
 
 class _Mounts(Mapping[str, str]):
