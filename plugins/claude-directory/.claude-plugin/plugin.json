@@ -1,0 +1,28 @@
+{
+  "name": "repowise-hosted",
+  "displayName": "Repowise",
+  "description": "Connects Claude Code to your repos on Repowise Hosted. Claude asks how code works, who calls it, what a change puts at risk and why it is built that way, and gets cited answers from the dependency graph, git history and recorded decisions instead of reading file after file. Sign in once with your Repowise account. Agents using Repowise open 99% fewer files, use 53% fewer input tokens at 33% lower cost, and finish 47% faster.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Repowise",
+    "email": "hello@repowise.dev",
+    "url": "https://repowise.dev"
+  },
+  "homepage": "https://repowise.dev",
+  "repository": "https://github.com/repowise-dev/repowise",
+  "license": "AGPL-3.0",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://docs.repowise.dev",
+  "supportUrl": "https://github.com/repowise-dev/repowise/issues",
+  "privacyPolicyUrl": "https://repowise.dev/legal/privacy",
+  "termsOfServiceUrl": "https://repowise.dev/legal/terms",
+  "keywords": [
+    "codebase",
+    "architecture",
+    "code-health",
+    "code-review",
+    "documentation",
+    "mcp",
+    "hosted"
+  ]
+}
