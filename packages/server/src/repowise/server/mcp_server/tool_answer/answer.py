@@ -1054,7 +1054,12 @@ def _grade_synthesized(
         return served
     own = own_pool[:_SERVED_HITS]
     alone = grade_on(own, own_pool, _fallback_targets(own))
-    served = served._replace(uncovered=alone.uncovered)
+    # "Not found in this repository" needs both to say so: a placed file can have
+    # pushed out the row that holds the question's word.
+    off_topic = served.grade.off_topic if alone.grade.off_topic else ()
+    served = served._replace(
+        uncovered=alone.uncovered, grade=served.grade._replace(off_topic=off_topic)
+    )
     label = alone.grade.confidence
     if _LABEL_RANK[label] >= _LABEL_RANK[served.grade.confidence]:
         return served
@@ -1063,8 +1068,8 @@ def _grade_synthesized(
             confidence=label, high_reason=None, grade_reason="caller_names"
         ),
         cap_note=(
-            f"Lowered to {label}: a file was added for a name in `identifiers`, and what the "
-            "question itself found supports this answer less. Check the cited files."
+            f"{label.capitalize()} confidence: a file was added for a name in `identifiers`, "
+            "and what the question itself found supports this answer less. Check the cited files."
         ),
     )
 
@@ -1149,7 +1154,11 @@ async def _graded_payload(
         exclude_spec=ask.exclude_spec,
     )
     if cap_note:
-        payload["note"] = " ".join(filter(None, (payload.get("note"), cap_note)))
+        # First, since a finding on the served hits can name the label it held.
+        served_note = payload.get("note")
+        payload["note"] = (
+            f"{cap_note} Judged on every file shown: {served_note}" if served_note else cap_note
+        )
     return payload, grade, citations
 
 

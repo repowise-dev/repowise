@@ -344,7 +344,7 @@ def test_a_fact_only_the_placed_file_holds_lowers_the_label_and_is_not_called_un
     assert alone.grade.ungrounded_values or alone.grade.frame_unsupported
     assert not served.grade.ungrounded_values and not served.grade.frame_unsupported
     assert served.grade.grade_reason == "caller_names" and served.grade.high_reason is None
-    assert served.cap_note.startswith(f"Lowered to {label}: ") and not alone.cap_note
+    assert served.cap_note.startswith(f"{label.capitalize()} confidence: ") and not alone.cap_note
 
 
 def test_a_short_answer_resting_on_the_placed_file_is_not_replaced():
@@ -364,21 +364,33 @@ async def test_the_note_says_why_the_label_was_lowered(tmp_path):
     from repowise.server.mcp_server.tool_answer import answer as answer_mod
     from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
 
-    own = [*_stalling(), _hit("retry.py", "blocks uploads after 37 retries")]
+    own = [*_stalling(), _hit("retry.py", "many retries, 37, before uploads stall")]
     ctx = SimpleNamespace(path=str(tmp_path), session_factory=None)
     ask = answer_mod._Ask("how many retries before uploads stall", ctx, None, "r", None, 0.0)
 
-    async def note(pool: list[dict]) -> str:
+    async def note(pool: list[dict], more: str = "") -> str:
         got = answer_mod._Retrieved(pool[:5], pool, set(), {}, [], [], own_pool=own)
         payload, _, _ = await answer_mod._graded_payload(
-            ask, got, "Uploads stall in `f0.py` after 37 retries.", ["f0.py"], False, "ratio"
+            ask, got, f"`stall_uploads` in `f0.py` stalls after 37 retries.{more}", ["f0.py"], False, "ratio"
         )
         return payload["note"]
 
     with_names = await note(place_caller_files(own, ["retry.py"]))
-    assert "Lowered to low: a file was added for a name in `identifiers`" in with_names
+    lowered = "Low confidence: a file was added for a name in `identifiers`"
+    assert with_names.startswith(lowered)
     assert "Value-grounding gate" not in with_names
     assert "Value-grounding gate" in await note(own)
+    gap = await note(
+        place_caller_files(own, ["retry.py"]), " The excerpts do not show where the limit is read."
+    )
+    assert gap.startswith(lowered) and "Judged on every file shown: Held at medium: " in gap
+
+
+def test_a_row_pushed_out_by_a_placed_file_still_keeps_a_question_from_being_not_found():
+    own = [*_stalling("uploads")[:4], _hit("f4.py", "throttle"), _hit("x.py", "")]
+    served, alone = _graded("how does the throttle work", "It is a croissant.", own, ["x.py"])
+    assert alone.grade.off_topic == ()
+    assert served.grade.off_topic == ()
 
 
 @pytest.mark.asyncio
