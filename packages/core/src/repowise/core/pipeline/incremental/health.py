@@ -161,6 +161,57 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
     return key(refreshed.findings) != key(stored_findings)
 
 
+async def _persist_neighbours(
+    session: Any, repo_id: str, neighbours: list[Any], commit: str | None
+) -> None:
+    """Replace the markers of unchanged files whose test or clones moved.
+
+    The rest of each file stays as stored, and its score follows from both.
+    """
+    from repowise.core.analysis.health.history_refresh import as_biomarker_result, replace_markers
+    from repowise.core.analysis.health.neighbours import CLONE_MARKERS
+    from repowise.core.persistence.crud import (
+        get_health_findings,
+        get_health_metrics,
+        upsert_health_findings,
+        upsert_health_metrics,
+    )
+
+    if not neighbours:
+        return
+    paths = [n.file_path for n in neighbours]
+    stored = {m.file_path: m for m in await get_health_metrics(session, repo_id, file_paths=paths)}
+    findings: dict[str, list[Any]] = {}
+    for finding in await get_health_findings(
+        session, repo_id, file_paths=paths, include_withheld=True
+    ):
+        findings.setdefault(finding.file_path, []).append(finding)
+
+    metrics, rewritten = [], []
+    for n in neighbours:
+        if (row := stored.get(n.file_path)) is None:
+            continue
+        held = findings.get(n.file_path, [])
+        fresh = [as_biomarker_result(f) for f in n.findings]
+        moved = replace_markers(row, held, n.markers, fresh, n.language)
+        metric = _refreshed_metric(moved, row, commit) | {"has_test_file": n.has_test_file}
+        if n.markers >= CLONE_MARKERS:
+            metric["duplication_pct"] = n.duplication_pct
+        metrics.append(metric)
+        # A rewrite gives a finding a new id, so only where such a marker is or was.
+        if fresh or any(f.biomarker_type in n.markers for f in held):
+            rewritten.append(moved)
+    await upsert_health_metrics(session, repo_id, metrics)
+    if rewritten:
+        await upsert_health_findings(
+            session,
+            repo_id,
+            [f for r in rewritten for f in r.findings],
+            file_paths=[r.file_path for r in rewritten],
+            keep_dimension="performance",
+        )
+
+
 def _refreshed_metric(refreshed: Any, stored: Any, commit: str | None) -> dict:
     """The stored metric row with the rescored numbers written over it.
 
@@ -286,6 +337,9 @@ async def persist_partial_health(
                 file_paths=performance_paths,
                 dimension="performance",
             )
+        await _persist_neighbours(
+            session, repo_id, getattr(report, "neighbours", None) or [], analyzed_commit
+        )
         # Refactoring suggestions for the changed files only (unchanged files
         # keep theirs). Scoped reconciliation across the full changed-file set,
         # so a file that became clean has its plans resolved rather than left

@@ -186,13 +186,15 @@ async def get_short_history_paths(session: AsyncSession, repository_id: str) -> 
     return {row.file_path for row in result.all() if _history_basis(row)}
 
 
-#: The only git fields dead-code confidence is scored from
-#: (``analyzer._make_unreachable_finding`` and its sibling detectors).
+#: The git fields dead-code confidence is scored from
+#: (``analyzer._make_unreachable_finding`` and its sibling detectors), and the
+#: hotspot verdict the untested markers read (``analysis.health.neighbours``).
 _DEAD_CODE_GIT_FIELDS = (
     "commit_count_90d",
     "last_commit_at",
     "age_days",
     "primary_owner_name",
+    "is_hotspot",
 )
 
 
@@ -228,9 +230,9 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     branch of the confidence ladder (0.7) however
     actively the file is committed to. This supplies the stored value instead.
 
-    Deliberately four narrow columns rather than ``get_all_git_metadata``'s
+    Deliberately a few narrow columns rather than ``get_all_git_metadata``'s
     whole ORM rows: this runs on every update over every file in the repo, and
-    hydrating 60k full rows to read four fields is the cost that was just taken
+    hydrating 60k full rows to read these is the cost that was just taken
     out of ``backfill_related_pages``.
 
     The values are one update-interval stale for idle files, whose time-decayed

@@ -247,6 +247,136 @@ def test_update_store_matches_init_at_the_same_commit(
     assert _views(incremental) == _views(control)
 
 
+def _branchy(name: str) -> str:
+    # A name of its own per condition, or the function reads as one dispatch.
+    args = "abcdefgh"
+    body = "".join(f"    if {arg} > {i}:\n        total += {arg}\n" for i, arg in enumerate(args))
+    return f"def {name}({', '.join(args)}):\n    total = 0\n{body}    return total\n"
+
+
+def _health_rows(repo: Path) -> tuple[list[tuple], list[tuple]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+        return (
+            _rows(
+                conn,
+                "SELECT file_path, has_test_file, duplication_pct, score, defect_score, "
+                "maintainability_score, "
+                "structure_deduction, history_deduction FROM health_file_metrics",
+            ),
+            _rows(
+                conn,
+                "SELECT file_path, biomarker_type, function_name, severity, health_impact, "
+                "reason, details_json FROM health_findings WHERE status = 'open'",
+            ),
+        )
+
+
+def test_a_test_added_or_removed_moves_its_unchanged_file(tmp_path: Path, monkeypatch) -> None:
+    """The files a commit's tests import are not in the commit; their verdict is."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _git(incremental, "init", "-q")
+    _write(
+        incremental,
+        {
+            "src/app/__init__.py": "",
+            "src/app/gains.py": _branchy("gains"),
+            "src/app/loses.py": _branchy("loses"),
+            "src/app/other.py": "def other():\n    return 1\n",
+            "src/inline.rs": "fn one() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {}\n",
+            "tests/test_loses.py": (
+                "from app.loses import loses\n\n\ndef test_loses():\n    assert loses(*range(8)) >= 0\n"
+            ),
+            "pyproject.toml": "[project]\nname = 'parity'\n",
+        },
+    )
+    _commit(incremental, "feat: seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+    before = {row[0]: row[1] for row in _health_rows(incremental)[0]}
+    assert (before["src/app/gains.py"], before["src/app/loses.py"]) == (0, 1)
+
+    (incremental / "tests/test_loses.py").unlink()
+    _write(
+        incremental,
+        {
+            "tests/test_gains.py": (
+                "from app.gains import gains\n\n\ndef test_gains():\n    assert gains(*range(8)) >= 0\n"
+            )
+        },
+    )
+    _commit(incremental, "test: cover gains")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+
+    metrics, findings = _health_rows(control)
+    tested = {row[0]: row[1] for row in metrics}
+    assert (tested["src/app/gains.py"], tested["src/app/loses.py"]) == (1, 0)
+    assert tested["src/inline.rs"] == 1
+    untested = {row[0] for row in findings if row[1] == "untested_complexity"}
+    assert untested == {"src/app/loses.py"}, "fixture must move a finding, not only the flag"
+    assert _health_rows(incremental) == (metrics, findings)
+
+
+def test_a_clone_added_or_removed_moves_its_unchanged_partner(tmp_path: Path, monkeypatch) -> None:
+    """Both sides of a clone read as duplicated, and a commit may touch only one."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _git(incremental, "init", "-q")
+    copied = "\n\n".join(
+        f"def {name}(rows, limit):\n    out = []\n    for row in rows:\n"
+        f"        if row.{name} > limit:\n            out.append(row.{name} * 2)\n"
+        f"        elif row.{name} == limit:\n            out.append(limit)\n"
+        f"        else:\n            out.extend([row.{name}, limit, len(rows)])\n    return out\n"
+        for name in ("price", "weight", "height")
+    )
+    plain = "def only():\n    return 1\n"
+    _write(
+        incremental,
+        {
+            "src/app/gains.py": copied,
+            "src/app/gains_copy.py": plain,
+            "src/web/loses.py": copied.replace("limit", "bound").replace("rows", "items") + plain,
+            "src/web/loses_copy.py": copied.replace("limit", "bound").replace("rows", "items"),
+            "pyproject.toml": "[project]\nname = 'parity'\n",
+        },
+    )
+    _commit(incremental, "feat: seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+    before = _health_rows(incremental)
+
+    _write(incremental, {"src/app/gains_copy.py": copied, "src/web/loses_copy.py": plain})
+    _commit(incremental, "refactor: move the copy")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+    after = _health_rows(control)
+
+    for path in ("src/app/gains.py", "src/web/loses.py"):
+        assert [r for r in before[1] if r[0] == path and r[1] == "dry_violation"] != [
+            r for r in after[1] if r[0] == path and r[1] == "dry_violation"
+        ], f"fixture must move {path}"
+    assert _health_rows(incremental) == after
+
+
 def _activity(repo: Path) -> str:
     with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
         ((content,),) = conn.execute(

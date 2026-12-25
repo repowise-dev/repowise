@@ -74,6 +74,7 @@ from .knowledge_graph import (
 from .loaders import (
     as_full_index_git_rows,
     load_stored_coverage_map,
+    load_stored_file_signals,
     load_stored_function_mod_p80,
     load_stored_git_meta,
     load_stored_git_rows,
@@ -109,6 +110,7 @@ __all__ = [
     "build_filtered_changed_paths",
     "build_repo_graph",
     "load_stored_coverage_map",
+    "load_stored_file_signals",
     "load_stored_function_mod_p80",
     "load_stored_git_meta",
     "load_stored_git_rows",

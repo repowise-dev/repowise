@@ -323,7 +323,7 @@ def walk_file(
         ),
         io_boundary_names=io_boundary_names,
         perf_fn_facts=perf_fn_facts,
-        has_inline_tests=_detect_inline_tests(source, language),
+        has_inline_tests=detect_inline_tests(source, language),
         rust_test_line_ranges=scan.rust_test_line_ranges,
     )
 
@@ -467,7 +467,7 @@ def walk_file_complexity(
 _RUST_INLINE_TEST_MARKERS = (b"#[cfg(test)]", b"#[test]")
 
 
-def _detect_inline_tests(source: bytes, language: str) -> bool:
+def detect_inline_tests(source: bytes, language: str) -> bool:
     """True when *source* carries co-located tests the filename can't reveal.
 
     Currently Rust-only. Pure substring scan (no extra parse); returns False
