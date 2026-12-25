@@ -152,6 +152,66 @@ class TestOrmProviders:
         # A migration defines the schema, which marks the owning repo.
         assert orders.meta["schema"] == "create"
 
+    def test_alembic_create_table_through_a_helper(self, tmp_path: Path) -> None:
+        # A helper passes its parameter to `op.create_table`, so the table
+        # is the literal at the helper's call site, positional or keyword.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("runs")\n'
+            '    _make(name="jobs")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert {"data::runs", "data::jobs"} <= ids
+        (runs,) = [c for c in contracts if c.contract_id == "data::runs"]
+        assert runs.meta["schema"] == "create"
+
+    def test_alembic_helper_create_table_keeps_the_schema_keyword(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            '    op.create_table(name, schema="core")\n'
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert "data::core.owners" in ids
+        assert "data::owners" not in ids
+
+    def test_alembic_untraceable_create_table_name_declares_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        # A name that never reaches a literal at a same-file call site
+        # stays skipped rather than guessed.
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade(table):\n"
+            "    _make(table)\n"
+            "    op.create_table(TABLE)\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c for c in contracts if c.contract_id.startswith("data::")] == []
+
     def test_alembic_create_table_records_the_schema_keyword(self, tmp_path: Path) -> None:
         # `schema=` trails the column list, so the name has to come off the
         # call's argument list rather than the string right after the paren.
