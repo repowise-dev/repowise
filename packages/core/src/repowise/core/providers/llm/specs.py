@@ -60,12 +60,19 @@ class ProviderSpec:
     needs_repo_cwd: bool = False
     #: Runs on this machine, so high concurrency can time out.
     local: bool = False
+    #: The embedder a run on this provider uses when none was named, so it
+    #: embeds through the same server instead of a hosted service guessed
+    #: from an exported key. Empty: the usual key detection decides.
+    local_embedder: str = ""
     #: Models named ``"<name>/..."`` cost nothing per token.
     zero_cost: bool = False
     #: Flood guard; ``None`` attaches no rate limiter.
     rate_limit: RateLimitConfig | None = None
     #: Package named when the provider's module fails to import.
     package: str = ""
+    #: The ``repowise[<extra>]`` that ships ``package`` when it is not in the
+    #: default install; :mod:`repowise.core.extras` knows how to add it.
+    extra: str = ""
     #: Position in credential auto-detection; ``None`` never auto-detects.
     autodetect_rank: int | None = None
     #: The agent slug whose CLI this provider drives.
@@ -105,6 +112,10 @@ class ProviderSpec:
             return f"{identity.install_hint}, then: {identity.login_hint}"
         if not self.api_key_envs and self.signup_url:
             return self.signup_url
+        if self.extra:
+            from repowise.core.extras import plan_install
+
+            return plan_install(self.extra).command
         return f"pip install {self.package}" if self.package else ""
 
 
@@ -140,7 +151,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         impl=f"{_LLM}.anthropic:AnthropicProvider",
         label="Anthropic",
         default_model="claude-haiku-5-5",
-        models=("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
+        models=("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"),
         api_key_envs=("ANTHROPIC_API_KEY",),
         base_url_envs=("ANTHROPIC_BASE_URL",),
         rate_limit=RateLimitConfig(requests_per_minute=2_000, tokens_per_minute=1_600_000),
@@ -154,8 +165,8 @@ _SPECS: tuple[ProviderSpec, ...] = (
         picker_rank=1,
         impl=f"{_LLM}.openai:OpenAIProvider",
         label="OpenAI",
-        default_model="gpt-5.6-luna",
-        models=("gpt-5.6-luna", "gpt-6-luna", "gpt-6-sol"),
+        default_model="gpt-6-luna",
+        models=("gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-sol"),
         api_key_envs=("OPENAI_API_KEY",),
         base_url_envs=("OPENAI_BASE_URL",),
         keyless_on_loopback=True,
@@ -244,6 +255,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         default_base_url="http://localhost:11434",
         keyless=True,
         local=True,
+        local_embedder="ollama",
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=10_000_000),
         package="openai",
         autodetect_rank=3,
@@ -262,6 +274,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         keyless=True,
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=2_000_000),
         package="litellm",
+        extra="litellm",
         note="proxy in front of another provider",
         signup_url="https://docs.litellm.ai/docs/providers",
     ),
@@ -273,8 +286,8 @@ _SPECS: tuple[ProviderSpec, ...] = (
         default_model="claude_cli/claude-haiku-5-5",
         models=(
             "claude_cli/claude-haiku-5-5",
-            "claude_cli/claude-sonnet-5-5",
-            "claude_cli/claude-opus-5-5",
+            "claude_cli/claude-sonnet-5-6",
+            "claude_cli/claude-opus-5-6",
         ),
         keyless=True,
         # Not needs_repo_cwd: it runs in a scratch dir so the repo's CLAUDE.md
@@ -305,7 +318,11 @@ _SPECS: tuple[ProviderSpec, ...] = (
         impl=f"{_LLM}.opencode:OpenCodeProvider",
         label="OpenCode (Local CLI)",
         default_model="opencode/default",
-        models=("opencode/default", "opencode/openai/gpt-6-luna", "opencode/deepseek/deepseek-v4-pro"),
+        models=(
+            "opencode/default",
+            "opencode/openai/gpt-6-luna",
+            "opencode/deepseek/deepseek-v4-pro",
+        ),
         keyless=True,
         needs_repo_cwd=True,
         local=True,

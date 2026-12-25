@@ -15,13 +15,12 @@ co-change), code health, dead code, change risk, documentation built from
 code, decisions from markers and ADRs, and full-text and symbol search. It
 makes zero model calls, even when an API key is set in the environment.
 
-A keyless index of envoy, about 1M lines of C++, built in about 10 minutes
-for $0.07 of cloud compute.
+A keyless index of envoy, about 1M lines of C++, cost $0.07 of cloud compute.
 
 Every MCP tool works on a keyless index. `get_answer` returns ranked, cited
 evidence from the index (marked `"degraded": "no-llm-provider"`); a model
 adds a written answer on top. See [Modes and
-upgrades](QUICKSTART.md#modes-and-upgrades).
+upgrades](MODES.md#modes-and-upgrades).
 
 ## Local semantic search with Ollama
 
@@ -48,7 +47,10 @@ repowise reindex --embedder ollama
 ```
 
 `OLLAMA_BASE_URL` points at an Ollama server other than
-`http://localhost:11434`. Ollama also serves as the documentation model:
+`http://localhost:11434`. An `ollama.base_url` on another host in the repo's
+`.repowise/config.yaml` is used once you confirm it on each machine by
+running `repowise config set ollama.base_url <url>` in a terminal.
+Ollama also serves as the documentation model:
 `repowise generate --provider ollama`.
 
 ## Local semantic search without a service
@@ -73,36 +75,92 @@ instead.
 
 ## Air-gapped networks
 
-1. Install from wheels. On a connected machine with the same OS and Python,
-   `python -m pip download repowise -d wheels/`; copy `wheels/` across and
-   run `python -m pip install --no-index --find-links wheels/ repowise`.
-2. Turn off every network path repowise owns (telemetry, update and release
-   checks, plan status, agent sign-in checks, decision sync):
+1. Install from your internal package mirror: point pip or uv at it with
+   `PIP_INDEX_URL` or `UV_INDEX_URL` and install `repowise` as usual
+   (`repowise[local-embed]` for semantic search). With no mirror, use the
+   wheelhouse from step 2 and run
+   `python -m pip install --no-index --find-links bundle/wheels "repowise[local-embed]"`.
+   On Linux (glibc), macOS 15 or newer and Windows this brings the COBOL,
+   Apex, Perl, Tcl, SOQL and SOSL grammars too, in the `repowise-grammars`
+   wheel. On another platform they come from the bundle. `repowise doctor`
+   reports where each grammar the repo needs loads from.
+2. On a machine with network access (or the mirror), stage the rest in one
+   folder:
+
+   ```bash
+   repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux_2_34_x86_64 --python-version 3.12
+   ```
+
+   It holds the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars, the fastembed
+   model when the `local-embed` extra is installed, the web
+   UI, the wheels, and a `MANIFEST` of sha256 sums (`sha256sum -c MANIFEST`). Leave out `--wheels`
+   when the mirror serves packages. Run it on a machine with the target's
+   operating system, architecture and Python version, since pip reads
+   dependency markers for the machine it runs on. On Linux x86_64 and ARM64
+   the wheels need glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04). `--platform` names the target's glibc, and older
+   `manylinux` wheels are picked up too.
+3. Copy the folder across and set the variables the command prints, for
+   example:
 
    ```bash
    export REPOWISE_OFFLINE=1
+   export REPOWISE_GRAMMAR_DIR=/opt/bundle/grammars
+   export FASTEMBED_CACHE_PATH=/opt/bundle/models
+   export REPOWISE_WEB_BUNDLE=/opt/bundle/web
    ```
 
-3. Index keyless: `repowise init --yes --no-prose`.
-4. For semantic search, run `ollama pull embeddinggemma` on a connected
-   machine, copy Ollama's model folder (`~/.ollama/models` for a user install,
-   or the path in `OLLAMA_MODELS`) to the offline machine, then run
-   `repowise reindex --embedder ollama`. With the `local-embed` extra
-   instead, include it in the wheel download (`repowise[local-embed]`), copy
-   `~/.repowise/models` from a machine that ran `reindex --embedder
-   fastembed`, and set `HF_HUB_OFFLINE=1`.
-5. For the dashboard, run `repowise serve` once on a connected machine. It
-   downloads the UI to `~/.repowise/web/`; copy that folder to the same path
-   on the offline machine. `repowise serve` then runs from the cached copy
-   (it needs Node 20 or newer).
+   `REPOWISE_OFFLINE=1` turns off every network call repowise makes on its own:
+   telemetry, update checks, repowise.dev account calls and the web UI and
+   grammar downloads. fastembed, litellm and Next.js stay local too. Endpoints
+   you configure, such as a model provider or a git remote, still work. A
+   grammar that is not staged is reported with the fix, and its files are
+   indexed without symbols. `repowise doctor` names a `repowise-grammars` wheel
+   whose release does not match, with the install command that does.
+
+   With `REPOWISE_OFFLINE` set, `REPOWISE_WEB_BUNDLE` must be a local file or
+   folder. Without it, the variable also takes the tarball's URL on an internal
+   mirror. The bundle must match the installed version, or `serve` refuses it.
+   `serve` and `offline bundle` leave a token in that URL out of what they print.
+4. Index keyless with `repowise init --yes --no-prose`. For semantic search,
+   run `repowise reindex --embedder fastembed` after it. For Ollama instead,
+   run `ollama pull embeddinggemma` on a connected machine and copy Ollama's
+   model folder (`~/.ollama/models`, or the path in `OLLAMA_MODELS`).
+   An install that reaches an internal embedding endpoint (a LiteLLM gateway,
+   or Bedrock or Azure over a private link) can use the `litellm` embedder
+   instead (see
+   [Config](../reference/CONFIG.md#embeddings-from-your-cloud-bedrock-azure-vertex)).
+5. `repowise serve` installs the web UI from `REPOWISE_WEB_BUNDLE` on first
+   run (it needs Node 20 or newer). With no bundle and no cached UI, it
+   starts the API only and says why.
+
+The [Docker image](../../docker/README.md) carries the grammars and the web
+UI. Build it with `--build-arg OFFLINE=1` to set `REPOWISE_OFFLINE=1` too.
+That build fails if a grammar does not load, so no language is left to
+download on the offline host.
 
 Every variable: [Config](../reference/CONFIG.md).
+
+### Verify zero egress
+
+Run repowise in a Linux network namespace that has only loopback, so any
+outbound call fails loudly:
+
+```bash
+export REPOWISE_OFFLINE=1
+unshare -rn sh -c 'ip link set lo up
+  repowise init --yes --no-prose && repowise update
+  timeout 30 repowise serve --no-open'
+```
+
+`init` and `update` finish, and `serve` starts on the cached UI (or the API
+alone) until `timeout` stops it. `ip` comes from iproute2.
 
 ## CI
 
 The gates (`repowise coverage check`, `doc-drift --check`, `security check`,
 `health check`, `risk`) need only git: no index, database, model or key. See
-[Repowise in CI](CI.md).
+[Repowise in CI](CI.md), and [Air-gapped CI](CI.md#air-gapped-ci) for a
+package mirror and committed templates.
 
 A job that builds an index:
 

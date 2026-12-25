@@ -25,9 +25,15 @@ from repowise.core.analysis.attention import (
     silo_source,
 )
 from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
-from repowise.core.analysis.dead_code.serving import CrossRepoLookup, is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import (
+    CrossRepoLookup,
+    is_safe,
+    serve_findings,
+    split_production,
+)
 from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.scoring import HISTORY_CATEGORY, biomarker_category
+from repowise.core.persistence.crud.analysis.dead_code import finding_origins
 from repowise.core.persistence.crud.analysis.refactoring import shown_plan_predicate
 from repowise.core.persistence.crud.analysis.shown import ungated
 from repowise.core.persistence.models import (
@@ -365,6 +371,9 @@ async def _dead_code_items(
         )
     ).all()
     safe = [f for f in serve_findings(list(rows), lookup, alias) if is_safe(f)]
+    # Production code only, as the Dead code page lists it: a docs example or
+    # tooling script is unused by design.
+    safe, _outside = split_production(safe, await finding_origins(session, repo_id, safe))
     safe.sort(key=lambda f: -f.confidence)
     items = [
         {

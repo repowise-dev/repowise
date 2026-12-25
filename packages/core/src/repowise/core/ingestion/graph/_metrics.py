@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 import networkx as nx
 import structlog
 
-from ..cohesion import cannot_close_cycle
+from ..cycles import file_components
 from ..models import NON_CODE_EDGE_TYPES, SYMBOL_USE_EDGE_TYPES
 from ..symbol_identity import file_of_symbol
 from ..symbol_use import SymbolUse, symbol_use_counts
@@ -201,41 +201,6 @@ class MetricsMixin:
             self._file_subgraph_cache = sub
             return sub
 
-    def cycle_subgraph(self) -> nx.DiGraph:
-        """Return :meth:`file_subgraph` minus the edges no runtime cycle runs
-        through (:func:`~repowise.core.ingestion.cohesion.cannot_close_cycle`).
-
-        A cohesion edge records that two files are one compilation unit — Go
-        package siblings, JVM same-package classes, C# partial fragments, a C++
-        header/implementation pair — not that one depends on the other. See
-        :mod:`repowise.core.ingestion.cohesion`. Left in, they turn every
-        cohesive package into a fabricated import cycle.
-
-        A ``dynamic_uses`` edge is a hint match, not a resolved dependency — the
-        .NET extractor among others links every file declaring a type of a given
-        short name, so two unrelated same-named classes in different projects
-        form a false two-file cycle (#2886). Type-only and deferred
-        (function-local) imports never run at module load, so they cannot make
-        one either. The predicate is shared with
-        ``refactoring.graph_signals._is_cycle_edge``: this method feeds the wiki
-        SCC pages and the repo-overview cycle list, that one feeds
-        ``break_cycle`` plans.
-
-        Kept separate from :meth:`file_subgraph` deliberately: PageRank,
-        betweenness and the degree kernels must keep seeing cohesion edges,
-        because dead-code and orphan detection are the whole reason the resolver
-        passes synthesise them.
-
-        Built lazily — only cycle callers pay for it — and cached like the other
-        subgraphs. A ``restricted_view`` rather than a filtered copy: on a 30k-node
-        repo a second full copy of the file graph is real memory for a graph we
-        only ever read. Callers must treat the result as read-only.
-        """
-        return self._file_edge_view(
-            "_cycle_subgraph_cache",
-            lambda base, u, v, d: cannot_close_cycle(d),
-        )
-
     def centrality_subgraph(self) -> nx.DiGraph:
         """Return :meth:`file_subgraph` minus test-to-test edges, for PageRank and betweenness.
 
@@ -247,29 +212,17 @@ class MetricsMixin:
         Degrees and dead code keep :meth:`file_subgraph`: a helper only tests
         import is still reachable. Callers must treat the result as read-only.
         """
-        return self._file_edge_view(
-            "_centrality_subgraph_cache",
-            lambda base, u, v, d: is_test_to_test_edge(base, u, v),
-        )
-
-    def _file_edge_view(
-        self, cache_attr: str, hide: Callable[[nx.DiGraph, str, str, dict], bool]
-    ) -> nx.DiGraph:
-        """Cache a ``restricted_view`` of :meth:`file_subgraph` hiding edges where *hide* holds."""
-        cached = getattr(self, cache_attr)
+        cached = self._centrality_subgraph_cache
         if cached is not None:
             return cached
         # Resolve the base graph BEFORE taking the lock: file_subgraph() takes
         # the same lock, and threading.Lock is not reentrant.
         base = self.file_subgraph()
         with self._subgraph_lock:
-            cached = getattr(self, cache_attr)
-            if cached is not None:
-                return cached
-            hidden = [(u, v) for u, v, d in base.edges(data=True) if hide(base, u, v, d)]
-            sub = nx.restricted_view(base, [], hidden)
-            setattr(self, cache_attr, sub)
-            return sub
+            if self._centrality_subgraph_cache is None:
+                hidden = [(u, v) for u, v in base.edges() if is_test_to_test_edge(base, u, v)]
+                self._centrality_subgraph_cache = nx.restricted_view(base, [], hidden)
+            return self._centrality_subgraph_cache
 
     def symbol_subgraph(self) -> nx.DiGraph:
         """Return a subgraph of symbol nodes connected by call + heritage edges.
@@ -307,23 +260,9 @@ class MetricsMixin:
     # ------------------------------------------------------------------
 
     def strongly_connected_components(self) -> list[frozenset[str]]:
-        """Return SCCs as a list of frozensets, in a run-stable order.
-
-        Computed over :meth:`cycle_subgraph`, so files that are merely siblings
-        in one compilation unit do not read as a cycle.
-
-        NetworkX yields components in graph-iteration order, and the graph's
-        node insertion order varies between runs (git-indexer threads finish
-        in whatever order they finish). Callers that index into this list, such
-        as the wiki's SCC page ids and the repo-overview cycle listing, would
-        otherwise name the same cycle differently on two runs at the same
-        HEAD. Sorting by size then by first member fixes the order to
-        something that depends only on the component contents.
-        """
-        return sorted(
-            (frozenset(scc) for scc in nx.strongly_connected_components(self.cycle_subgraph())),
-            key=lambda scc: (-len(scc), min(scc)),
-        )
+        """Every strongly connected group of files, single files included, in a
+        run-stable order (:func:`repowise.core.ingestion.cycles.file_components`)."""
+        return file_components(self.graph())
 
     def pagerank(self, alpha: float = 0.85) -> dict[str, float]:
         """Return PageRank scores for file nodes only (cached)."""
@@ -582,8 +521,33 @@ class MetricsMixin:
     def community_info(self) -> dict[int, Any]:
         """Return metadata for each file-level community."""
         if self._community_info_cache is None:
-            self.community_detection()
+            assignment = self.community_detection()
+            if self._community_info_cache is None:
+                # The store keeps each file's community id, not what describes it.
+                self._community_info_cache = self._info_of_stored_communities(assignment)
         return self._community_info_cache or {}
+
+    def _info_of_stored_communities(self, assignment: dict[str, int]) -> dict[int, Any]:
+        """The info of a partition read from the store, ``{}`` when the files moved on."""
+        from repowise.core.analysis.communities import (
+            ProductionPartition,
+            place_file_communities,
+            split_file_nodes,
+        )
+
+        files = split_file_nodes(self._graph)
+        if any(path not in assignment for path in files.production):
+            return {}
+        held = ProductionPartition(
+            {path: assignment[path] for path in files.production}, {}, frozenset(), "stored"
+        )
+        repo_path = getattr(self, "_repo_path", None)
+        return place_file_communities(
+            self._graph,
+            repo_name=repo_path.name if repo_path else None,
+            production=held,
+            files=files,
+        )[1]
 
     # ------------------------------------------------------------------
     # Symbol-level metrics
@@ -873,21 +837,6 @@ class MetricsMixin:
         )
         # execution_flows reads from the community caches just primed above.
         await _asyncio.to_thread(self.execution_flows)
-
-    def _build_scc_map(self) -> dict[str, int]:
-        """Assign a numeric SCC ID to each node."""
-        result: dict[str, int] = {}
-        # Sorted for the same reason as strongly_connected_components: the
-        # enumerate index is persisted as graph_nodes.scc_id, so it must not
-        # depend on graph insertion order.
-        components = sorted(
-            nx.strongly_connected_components(self.graph()),
-            key=lambda scc: (-len(scc), min(scc)),
-        )
-        for scc_id, scc in enumerate(components):
-            for node in scc:
-                result[node] = scc_id
-        return result
 
     def node_membership_snapshot(self) -> dict[str, dict[str, Any]]:
         """Materialize SCC + symbol-community memberships as a ``node_id → {...}`` map.

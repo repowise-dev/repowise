@@ -12,7 +12,8 @@ server can call this with data it holds.
 
 Each config governs its own directory, nearest first, the way running ``pytest``
 inside a package picks up that package's config. Within one directory pytest's
-precedence applies: ``pytest.ini`` (even with no section), then
+precedence applies: ``pytest.toml`` and ``.pytest.toml`` (even with no
+``[pytest]`` table), ``pytest.ini`` (even with no section), then
 ``pyproject.toml``, ``tox.ini``, ``setup.cfg``. A nested config's ``testpaths``
 are read against its own directory and against the repository root, because a
 CI job may pass it with ``-c`` from the root (``pytest -c skills/pyproject.toml
@@ -29,6 +30,7 @@ rather than allowed to exclude a file; none seen so far.
 from __future__ import annotations
 
 import configparser
+import shlex
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -36,9 +38,14 @@ from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.config_text import load_toml
+
 # The files pytest reads options from, in its own precedence order, with the
-# section that holds them (``None``: the ``[tool.pytest.ini_options]`` table).
+# section that holds them (``None``: the ``[tool.pytest.ini_options]`` table, or
+# pytest 9's native ``[tool.pytest]``).
 PYTEST_CONFIG_SECTIONS: tuple[tuple[str, str | None], ...] = (
+    ("pytest.toml", "pytest"),
+    (".pytest.toml", "pytest"),
     ("pytest.ini", "pytest"),
     ("pyproject.toml", None),
     ("tox.ini", "pytest"),
@@ -149,10 +156,8 @@ def parse_pytest_options(
     if section == "":
         return None
     try:
-        if section is None:
-            data = toml if toml is not None else tomllib.loads(text)
-            block = data.get("tool", {}).get("pytest", {}).get("ini_options")
-            return block if isinstance(block, dict) else None
+        if name.endswith(".toml"):
+            return _toml_options(toml if toml is not None else load_toml(text, name), section)
         parser = configparser.ConfigParser(interpolation=None)
         parser.read_string(text)
     except (tomllib.TOMLDecodeError, configparser.Error, AttributeError) as exc:
@@ -160,6 +165,19 @@ def parse_pytest_options(
     if not parser.has_section(section):
         return {} if name == "pytest.ini" else None
     return dict(parser.items(section))
+
+
+def _toml_options(data: Mapping[str, Any], section: str | None) -> dict[str, Any] | None:
+    if section is not None:
+        # pytest.toml and .pytest.toml win even with no [pytest] table.
+        block = data.get(section)
+        return block if isinstance(block, dict) else {}
+    table = data.get("tool", {}).get("pytest", {})
+    block = table.get("ini_options")
+    if not block and (native := {k: v for k, v in table.items() if k != "ini_options"}):
+        # pytest 9's native table: [tool.pytest] testpaths = [...]
+        block = native
+    return block if isinstance(block, dict) else None
 
 
 def pytest_roots(
@@ -205,8 +223,14 @@ def read_pytest_roots(texts: Iterable[tuple[str, str]]) -> PytestRoots:
 
 
 def _words(value: Any) -> tuple[str, ...]:
-    """An ini value is whitespace-separated; a TOML one is a list (or a string)."""
+    """An ini value is split like a shell line; a TOML one is a list (or a string)."""
     if not value:
         return ()
-    items = value.split() if isinstance(value, str) else value
+    if isinstance(value, str):
+        try:
+            items = shlex.split(value)
+        except ValueError:
+            items = value.split()
+    else:
+        items = value if isinstance(value, list | tuple) else ()
     return tuple(str(v) for v in items if str(v).strip())

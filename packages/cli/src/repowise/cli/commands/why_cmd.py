@@ -40,8 +40,9 @@ def _project_decision(decision: dict) -> dict:
         total = decision.get("affected_files_total", len(files))
         if total > len(out["affected_files"]):
             out["affected_files_total"] = total
-    if decision.get("still_true"):
-        out["still_true"] = decision["still_true"]
+    for key in ("still_true", "removed"):
+        if decision.get(key):
+            out[key] = decision[key]
     return _with_trust(out, decision)
 
 
@@ -123,7 +124,7 @@ def project(payload: dict) -> dict:
     ==================  ===========================================
     search mode kept    query, decisions (id / title / status /
                         decision / rationale / affected_files head
-                        / still_true), related_documentation
+                        / still_true / removed), related_documentation
                         (title / page_type / snippet), episodes
                         (kind / subject / recorded / evidence /
                         still_true)
@@ -282,7 +283,7 @@ def project(payload: dict) -> dict:
 
 
 @click.command("why")
-@click.argument("query", required=False, default=None)
+@click.argument("query_words", metavar="[QUERY]", nargs=-1)
 @click.option(
     "--target",
     "targets",
@@ -291,7 +292,7 @@ def project(payload: dict) -> dict:
 )
 @_ta.target_options
 def why_command(
-    query: str | None,
+    query_words: tuple[str, ...],
     targets: tuple[str, ...],
     path: str | None,
     repo_alias: str | None,
@@ -309,6 +310,8 @@ def why_command(
     rationale comments in its source. --full adds the origin story and git
     history to any path.
     """
+    # An unquoted question arrives as several words: read them as one.
+    query = " ".join(query_words) or None
     fmt = _ta.resolve_format_for(fmt, full)
     repo_path = _ta.resolve_indexed_repo(
         path=path,
@@ -362,6 +365,13 @@ def _only_points_at_history(payload: dict) -> bool:
     )
 
 
+def _state(decision: dict) -> str:
+    """A removed ADR's record says when its file left; any other says its status."""
+    if decision.get("removed"):
+        return f"removed {decision['removed']}"
+    return decision.get("status", "")
+
+
 def _render(projected: dict) -> None:
     from rich.table import Table
 
@@ -388,7 +398,7 @@ def _render(projected: dict) -> None:
     if decisions:
         console.print("\n[bold]Decisions[/bold]")
         for d in decisions:
-            console.print(f"  [cyan]{d.get('title', '')}[/cyan] [dim]({d.get('status', '')})[/dim]")
+            console.print(f"  [cyan]{d.get('title', '')}[/cyan] [dim]({_state(d)})[/dim]")
             if d.get("decision"):
                 console.print(f"    {d['decision']}")
             if d.get("rationale"):
@@ -443,10 +453,10 @@ def _render(projected: dict) -> None:
                 f"  {governing.get('title', '')} [dim]({governing.get('status', '')})[/dim]"
             )
         for candidate in entry.get("candidate_decisions") or []:
-            # Labelled, never printed beside the rules unmarked. Nobody has
-            # accepted these, so they are a review request and not a rule.
+            # Labelled, never printed beside the rules unmarked: a candidate
+            # nobody accepted, or a ruling since withdrawn. Neither is a rule.
             console.print(
-                f"  [dim]candidate:[/dim] {candidate.get('title', '')} "
+                f"  [dim]{candidate.get('authority', 'candidate')}:[/dim] {candidate.get('title', '')} "
                 f"[dim]({candidate.get('status', '')})[/dim]"
             )
         omitted = entry.get("candidate_decisions_omitted") or {}

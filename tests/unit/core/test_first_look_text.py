@@ -11,7 +11,6 @@ from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET
 from repowise.core.analysis.health.fix_first.model import FixKind
 from repowise.core.report.first_look import rank
 from repowise.core.report.first_look.model import (
-    SECTION_CAP,
     FirstLookReport,
     Item,
     Link,
@@ -21,6 +20,7 @@ from repowise.core.report.first_look.model import (
     Stamp,
     file_link,
     item_id,
+    section_cap,
 )
 from repowise.core.report.first_look.render import (
     render_first_look_html,
@@ -156,6 +156,22 @@ def test_security_says_rotate_and_prints_no_value() -> None:
     assert "value redacted" in next(iter(prose["items"].values()))
 
 
+def test_a_keyword_secret_says_check_before_rotating() -> None:
+    report = _report([_item("security", "hardcoded_secret", "cfg.py", severity="plan")])
+    prose = template_prose(report)
+    assert prose["sections"]["security"].startswith("1 tracked file holds a hard-coded secret. Check")
+    assert next(iter(prose["items"].values())).startswith(
+        "Check whether the 2 hard-coded secrets (values redacted) are private credentials"
+    )
+
+
+def test_a_provider_key_says_rotate() -> None:
+    report = _report([_item("security", "aws_access_key", "cfg.py", severity="act_now")])
+    prose = template_prose(report)
+    assert "holds an AWS access key. Deleting" in prose["sections"]["security"]
+    assert next(iter(prose["items"].values())).startswith("Rotate the 2 AWS access keys")
+
+
 def test_empty_security_says_no_live_secrets() -> None:
     block = SectionBlock("security", (), {"history_only": 0})
     report = FirstLookReport(Stamp(None, None, "t"), {"name": "r"}, (block,))
@@ -172,8 +188,22 @@ def test_numbers_carry_units_and_denominators() -> None:
     assert anchors == "2 anchors that match no heading: `#gone`, `#also-gone`."
 
 
+def test_header_and_summary_print_one_health_figure() -> None:
+    from dataclasses import replace
+
+    report = _report([_item("hygiene", "import_cycle", "src/m.py")])
+    report = replace(report, repo={**report.repo, "health": {"score": 7.65, "band_label": "Good"}})
+    doc = {**with_prose(report).to_json(), "prompts": {}, "app_url": None}
+    md = render_first_look_markdown(doc)
+    # 7.65 prints as 7.6 in both places, never 7.7 in the header beside 7.6 below it.
+    assert "health 7.6/10 (Good)" in md
+    assert "Health is 7.6 out of 10" in md
+    assert "7.7" not in md
+    assert "health 7.6/10 (Good)" in render_first_look_html(doc)
+
+
 def test_markdown_caps_a_section_and_groups_dead_code_by_file() -> None:
-    items = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(SECTION_CAP + 3)]
+    items = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(section_cap("hygiene") + 3)]
     dead = _item("dead_code", "safe_to_delete", "src/dead.py")
     report = with_prose(_report([*items, dead]))
     doc = {**report.to_json(), "prompts": {}, "app_url": None}
@@ -233,18 +263,168 @@ def test_stored_prose_keeps_its_text_and_gaps_read_the_template() -> None:
     assert prose["items"][item.id] == item_text(item)
 
 
-def test_a_static_only_cycle_is_labelled_in_its_text_and_the_section_count() -> None:
+def test_a_cycle_names_the_link_that_opens_it() -> None:
     import dataclasses
 
     plain = _item("hygiene", "import_cycle", "src/a.py")
-    static = dataclasses.replace(
-        _item("hygiene", "import_cycle", "src/b.py"),
-        title_facts={"files": 2, "static_only": True},
+    cut = {"files": 4, "cut_in": "app/ui/Crumb.tsx", "cut_import_of": "app/menus/useMenu.ts",
+           "imports_only": ["useMenu"]}
+    one = dataclasses.replace(plain, title_facts=cut)
+    many = dataclasses.replace(plain, title_facts={**cut, "other_cuts_as_light": True})
+    link = "`Crumb.tsx` imports only `useMenu` from `useMenu.ts`."
+    assert item_text(plain) == (
+        "2 files in a loop. To open it: move what they share into a module none of them imports back."
     )
-    assert "static only" not in item_text(plain)
-    assert item_text(static).startswith(
-        "Import cycle between 2 files, static only: unlikely to fail at import."
+    assert item_text(one) == f"4 files in a loop. To open it: {link}"
+    assert item_text(many) == f"4 files in a loop. One way to open it: {link}"
+
+
+def test_two_files_of_one_name_are_told_apart() -> None:
+    import dataclasses
+
+    cut = {"files": 2, "cut_in": "web/api/index.ts", "cut_import_of": "web/ui/index.ts"}
+    item = dataclasses.replace(_item("hygiene", "import_cycle", "a.ts"), title_facts=cut)
+    assert item_text(item).endswith("`api/index.ts` imports `ui/index.ts`.")
+
+
+def test_cycles_inside_one_folder_are_a_count() -> None:
+    import dataclasses
+
+    report = _report([_item("hygiene", "import_cycle", "src/a.py")])
+    lead = (
+        "1 static import cycle runs between folders. The files in such a loop depend on each "
+        "other, so they are harder to move or change one at a time."
     )
-    intro = template_prose(_report([plain, static]))["sections"]["hygiene"]
-    assert intro == "2 static import cycles, 1 of them static only."
-    assert template_prose(_report([plain]))["sections"]["hygiene"] == "1 static import cycle."
+    assert template_prose(report)["sections"]["hygiene"] == lead
+    block = dataclasses.replace(report.sections[0], facts={"cycles_inside_folder": 6})
+    counted = dataclasses.replace(report, sections=(block,))
+    assert template_prose(counted)["sections"]["hygiene"] == (
+        f"{lead} 6 more stay inside one folder."
+    )
+
+
+def test_a_fragile_file_is_named_in_its_own_sentence() -> None:
+    text = item_text(_item("tests", "fragile_measured_coverage", "src/pkg/billing.py"))
+    assert text.startswith("`billing.py` is 12.5% covered, yet 4 of its 9 commits")
+
+
+def test_the_summary_is_a_conclusion_that_names_where_to_start() -> None:
+    fragile = _item("tests", "fragile_measured_coverage", "src/pkg/billing.py")
+    report = _report([fragile], {"tests": {"files_measured": 3, "line_pct": 90.0}})
+    report = FirstLookReport.from_json(
+        {
+            **report.to_json(),
+            "repo": {
+                **report.repo,
+                "headline_facts": [
+                    {"id": "defect_accuracy", "hits": 20, "k": 20, "window_days": 180}
+                ],
+            },
+        }
+    )
+    summary = template_prose(report)["summary"]
+    assert summary == (
+        "Health is 7.7 out of 10, Good. The risk is concentrated: every one of the 20 "
+        "lowest-scoring files needed a bug fix in the last 6 months. Start with "
+        "`billing.py`, where bug fixes keep landing."
+    )
+    assert "Found:" not in summary and "comes first" not in summary
+
+
+def test_the_summary_rotates_provider_keys_and_checks_keyword_matches() -> None:
+    from repowise.core.analysis.security.paths import is_provider_key
+
+    provider = next(k for k in SECRET_KINDS if is_provider_key(k))
+    key = _item("security", provider, "src/billing.py", severity="act_now")
+    match = _item("security", "hardcoded_password", "src/seed.py", severity="act_now")
+
+    only_match = template_prose(_report([match]))["summary"]
+    assert "2 hard-coded credentials in tracked files need checking first." in only_match
+    assert "rotating" not in only_match and "live secret" not in only_match
+    assert "which holds a hard-coded credential to check" in only_match
+
+    both = template_prose(_report([key, match]))["summary"]
+    assert (
+        "2 live secrets in tracked files need rotating first, and 2 hard-coded "
+        "credentials need checking."
+    ) in both
+
+
+def test_the_multiplier_reads_one_decimal() -> None:
+    from repowise.core.report.first_look.text import _defect_line
+
+    line = _defect_line({"hits": 20, "k": 20, "window_days": 180, "lift": 5.86, "base_rate": 0.17})
+    assert "5.9x the 17% baseline" in line
+
+
+def test_standing_conditions_never_enter_start_here() -> None:
+    owners = _item("ownership", "bus_factor", "src/a.py", severity="act_now")
+    decision = _item("decisions", "stale_decision", "docs/adr.md")
+    cycle = _item("hygiene", "import_cycle", "src/b.py")
+    report = _report([owners, decision, cycle])
+    assert report.top == (cycle.id,)
+
+
+def test_decisions_list_five_and_count_the_rest() -> None:
+    from repowise.core.report.first_look.model import section_cap
+
+    items = [_item("decisions", "stale_decision", f"docs/adr{n}.md") for n in range(8)]
+    report = with_prose(_report(items, {"decisions": {"accepted": 20}}))
+    assert section_cap("decisions") == 5 and section_cap("hygiene") == 10
+    assert report.prose["sections"]["decisions"] == (
+        "8 of the 20 accepted decisions to review: the files they govern changed after they "
+        "were accepted. Check that each still holds, these 5 first."
+    )
+    md = render_first_look_markdown({**report.to_json(), "prompts": {}, "app_url": None})
+    assert "3 more in the app." in md
+
+
+def test_an_intro_that_describes_its_section_is_refused() -> None:
+    from repowise.core.report.first_look.llm import describes_section
+
+    assert describes_section("The hygiene section has 2 items.")
+    assert not describes_section("Two import cycles tie modules together.")
+
+
+def test_a_functions_importers_are_its_files() -> None:
+    """No file imports a function on its own: the count reads as its file's."""
+    text = item_text(_item("health", "finding", "src/big.py"))
+    assert "its file is imported by 75 files" in text
+    assert "import it" not in text
+
+
+def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
+    text = item_text(_item("health", "lowest_health_file", "src/big.py"))
+    assert "`repowise health --file src/big.py`" in text
+    spaced = item_text(_item("health", "lowest_health_file", "src/my page.py"))
+    assert "`repowise health --file 'src/my page.py'`" in spaced
+
+
+def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() -> None:
+    from repowise.core.report.first_look.prompts import render_report_prompt
+
+    cap = section_cap("hygiene")
+    cycles = [_item("hygiene", "import_cycle", f"src/m{n}.py") for n in range(cap + 3)]
+    owner = _item("ownership", "bus_factor", "")
+    report = _report([*cycles, owner])
+    prompt = render_report_prompt(report)
+    lead = report.section("hygiene").items[0]
+
+    assert f"## Items ({cap} of {cap + 3})" in prompt
+    assert "The other 3 open tasks are in `repowise report repo --format json`" in prompt
+    first = next(line for line in prompt.splitlines() if line.startswith("1. "))
+    assert first.endswith(item_text(lead)) and f"(`{lead.id}`)" in first
+    # A standing condition is no task: it stays out of the list, unless its
+    # own section's prompt was asked for.
+    assert owner.id not in prompt
+    assert owner.id in render_report_prompt(report, standing=True)
+
+
+def test_bus_factor_wording_says_what_the_figure_measures() -> None:
+    owner = _item("ownership", "bus_factor", "")
+    report = _report([owner], {"ownership": {"components": 4}})
+    intro = template_prose(report)["sections"]["ownership"]
+    # Bus factor 1: one primary owner holds over half the owned files, not all of them.
+    assert intro.startswith("In 1 of 4 components, one person is the primary owner of over half the owned")
+    assert "rests on one person" not in intro and "rest on one person" not in intro
+    assert item_text(owner).startswith("In 1 of 4 components, one person is the primary owner")

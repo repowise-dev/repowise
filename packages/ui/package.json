@@ -87,6 +87,7 @@
     "./workspace/contract-facts": "./src/workspace/contract-facts.ts",
     "./workspace/contract-type-label": "./src/workspace/contract-type-label.ts",
     "./workspace/link-provenance": "./src/workspace/link-provenance.ts",
+    "./workspace/repo-links": "./src/workspace/repo-links.ts",
     "./workspace/system-map": "./src/workspace/system-map/index.ts",
     "./workspace/dsm": "./src/workspace/dsm/index.ts",
     "./workspace/*": "./src/workspace/*.tsx",
@@ -97,8 +98,6 @@
     "./refactoring": "./src/refactoring/index.ts",
     "./refactoring/types": "./src/refactoring/types.ts",
     "./refactoring/*": "./src/refactoring/*.tsx",
-    "./c4": "./src/c4/index.ts",
-    "./c4/export": "./src/c4/export/index.ts",
     "./c4/*": "./src/c4/*.tsx",
     "./dependencies": "./src/dependencies/index.ts",
     "./dependencies/*": "./src/dependencies/*.tsx",
@@ -116,9 +115,11 @@
     "./present": "./src/present/index.ts",
     "./present/*": "./src/present/*.tsx",
     "./zoom": "./src/zoom/index.ts",
+    "./zoom/tech-names": "./src/zoom/tech-names.ts",
     "./zoom/*": "./src/zoom/*.tsx",
     "./settings": "./src/settings/index.ts",
     "./settings/*": "./src/settings/*.tsx",
+    "./setup/*": "./src/setup/*.tsx",
     "./shared": "./src/shared/index.ts",
     "./shared/entity": "./src/shared/entity/index.ts",
     "./shared/responsive-table": "./src/shared/responsive-table/index.ts",
@@ -146,7 +147,6 @@
   "scripts": {
     "type-check": "tsc --noEmit",
     "test": "vitest run",
-    "bench": "vitest bench --run",
     "gates": "bash ./scripts/ui-gates.sh"
   },
   "dependencies": {

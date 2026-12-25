@@ -14,7 +14,8 @@ import pytest
 from httpx import AsyncClient
 
 from repowise.core.analysis.health.coverage import file_coverage
-from repowise.core.persistence.crud import save_coverage_files, upsert_repository
+from repowise.core.persistence.crud import upsert_repository
+from tests.unit.persistence.helpers import save_indexed_coverage
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -41,7 +42,7 @@ async def test_changed_covered_file_reads_measured(
     head = _git(top, "rev-parse", "HEAD")
 
     repo = await upsert_repository(session, name="svc", local_path=str(top / "svc"))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo.id,
         [file_coverage("src/a.py", [1, 2], [1, 2, 3])],

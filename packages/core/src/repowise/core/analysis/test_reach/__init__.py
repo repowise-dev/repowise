@@ -200,10 +200,12 @@ from .db import (
     reach_into_symbols,
     reach_states_from_db,
     stored_origins,
+    stored_reach_states,
     tests_reaching,
     tests_reaching_by_tier,
     tests_reaching_through_helpers,
     unscanned_test_files,
+    warm_test_reach,
     write_test_masks_snapshot,
 )
 from .forward import (
@@ -229,6 +231,8 @@ from .model import (
     ReachState,
     rank_reaching,
     tests_matching_by_name,
+    tests_named_for,
+    tests_to_update,
 )
 from .type_only import is_type_only, read_under, type_only_files
 from .walk import CLOSURE_SEED_CAP, reach_states, reaching_by_tier
@@ -287,11 +291,15 @@ __all__ = [
     "replaced_modules",
     "rust_has_inline_tests",
     "stored_origins",
+    "stored_reach_states",
     "tests_matching_by_name",
+    "tests_named_for",
     "tests_reaching",
     "tests_reaching_by_tier",
     "tests_reaching_through_helpers",
+    "tests_to_update",
     "type_only_files",
     "unscanned_test_files",
+    "warm_test_reach",
     "write_test_masks_snapshot",
 ]

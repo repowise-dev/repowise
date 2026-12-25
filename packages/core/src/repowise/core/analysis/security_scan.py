@@ -93,7 +93,6 @@ from repowise.core.analysis.security.masking import (
     source_lines,
 )
 from repowise.core.analysis.security.paths import (
-    _DECLARATION_SUFFIXES,
     _LOW_SEVERITY_PATH_TOKENS,
     _MACHINE_ORIGINS,
     _NON_SHIPPING_ORIGINS,
@@ -148,4 +147,5 @@ from repowise.core.analysis.security.suppression import (
     IGNORE_TOKEN,
     _allowlisted_lines,
     marker_silences,
+    span_silenced,
 )

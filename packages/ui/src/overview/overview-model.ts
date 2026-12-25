@@ -23,7 +23,9 @@
  */
 
 import type {
+  EntryKind,
   OverviewAttentionAreaRow,
+  OverviewStarts,
   OverviewSummaryResponse,
 } from "@repowise-dev/types/overview";
 import type { ChangeStat } from "./change-line";
@@ -32,6 +34,7 @@ import type { ExploreEntry } from "./explore-list";
 import type { ReadItem } from "./reads-column";
 import type { RibbonStat } from "../stats/stat-ribbon";
 import { formatLOC, formatNumber } from "../lib/format";
+import { docsPagePath } from "../shared/entity/routes";
 
 /** Keys of the further doors {@link buildExplore} lists. */
 export type ExploreEntryKey =
@@ -58,9 +61,14 @@ export interface OverviewModelCopy {
   docsLabel: string;
   docsUnit: string;
   docsSplit: (prose: number, withoutProse: number) => string;
+  /** No page has model prose: the split would be one empty bar. */
+  docsIndexOnly: string;
   docsModules: (modules: number) => string;
   docsProseBar: string;
   docsIndexBar: string;
+  cardHowItWorks: string;
+  /** "Starts from api and web"; `null` when the index cannot say. */
+  howItWorksStarts: (starts: OverviewStarts | null) => string;
   cardHealth: string;
   cardOwnership: string;
   cardArchitecture: string;
@@ -70,10 +78,12 @@ export interface OverviewModelCopy {
   healthScored: string;
   healthHotspots: (hotspots: number, files: number) => string;
   ownershipEmpty: string;
-  ownershipSole: (files: number) => string;
-  architectureModules: (modules: number, entryPoints: number) => string;
+  /** After the sole-owned count: "of 7,747 files have a single author". */
+  ownershipSole: (files: number, total: number) => string;
+  architectureModules: (modules: number) => string;
   decisionsEmpty: string;
-  decisionsRecorded: (accepted: number, candidates: number) => string;
+  /** After the in-force count: "in force, 160 to review". */
+  decisionsInForce: (toReview: number) => string;
   refactoringEmpty: string;
   refactoringOpen: (opportunities: number) => string;
   testsCoverage: string;
@@ -84,7 +94,7 @@ export interface OverviewModelCopy {
   /** Further doors: the tooltip per key. */
   exploreDocs: (pages: number, modules: number) => string;
   exploreFiles: (files: number) => string;
-  exploreArchitecture: (entryPoints: number) => string;
+  exploreArchitecture: string;
   exploreCodeHealth: (findings: number) => string;
   exploreChat: string;
   exploreKnowledgeGraph: string;
@@ -96,6 +106,33 @@ export interface OverviewModelCopy {
   exploreCosts: string;
 }
 
+const START_NOUNS: Record<EntryKind, [one: string, many: string]> = {
+  program: ["program", "programs"],
+  route: ["HTTP route", "HTTP routes"],
+  command: ["command", "commands"],
+  tool: ["agent tool", "agent tools"],
+  job: ["background job", "background jobs"],
+  consumer: ["message consumer", "message consumers"],
+  ui_page: ["UI page", "UI pages"],
+  engine_callback: ["engine callback", "engine callbacks"],
+  public_api: ["public name", "public names"],
+};
+
+/** A few programs by name, else the largest kinds by their numbers. */
+function startsFrom(starts: OverviewStarts | null): string {
+  if (!starts) return "What happens when it runs, step by step";
+  const said = starts.programs.length
+    ? starts.programs
+    : starts.kinds.map((k) => `${formatNumber(k.count)} ${plural(k.count, ...START_NOUNS[k.kind])}`);
+  return `Starts from ${new Intl.ListFormat("en").format(said)}`;
+}
+
+/** *starts* without the kinds that have no words here: a newer server may send another one. */
+function namedStarts(starts: OverviewStarts | null): OverviewStarts | null {
+  const kinds = starts?.kinds.filter((k) => k.kind in START_NOUNS) ?? [];
+  return starts && (starts.programs.length || kinds.length) ? { ...starts, kinds } : null;
+}
+
 export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   changeFiles: (delta) => (Math.abs(delta) === 1 ? "file" : "files"),
   changeCodeHealth: "code health",
@@ -104,9 +141,12 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   docsUnit: "pages",
   docsSplit: (prose, withoutProse) =>
     `${formatNumber(prose)} with model-written prose, ${formatNumber(withoutProse)} built from the index`,
+  docsIndexOnly: "All built from the index; no page has model-written prose yet",
   docsModules: (modules) => `Across ${formatNumber(modules)} modules`,
   docsProseBar: "Pages with model-written prose",
   docsIndexBar: "Pages built from the index alone",
+  cardHowItWorks: "How it works",
+  howItWorksStarts: startsFrom,
   cardHealth: "Code health map",
   cardOwnership: "Ownership",
   cardArchitecture: "Architecture",
@@ -115,18 +155,17 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   cardTests: "Tests",
   healthScored: "files scored",
   healthHotspots: (hotspots, files) =>
-    `${plural(hotspots, "hotspot", "hotspots")} across ${formatNumber(files)} files`,
+    `of ${formatNumber(files)} files ${plural(hotspots, "is a hotspot", "are hotspots")}`,
   ownershipEmpty: "Who knows each file, and what depends on them",
-  ownershipSole: (files) => `sole-owned ${plural(files, "file", "files")}: one author, no second reader`,
-  architectureModules: (modules, entryPoints) =>
-    `${plural(modules, "module", "modules")}, ${formatNumber(entryPoints)} entry points`,
+  ownershipSole: (files, total) =>
+    `of ${formatNumber(total)} files ${plural(files, "has", "have")} a single author`,
+  architectureModules: (modules) => plural(modules, "module", "modules"),
   decisionsEmpty: "No decisions recorded yet",
-  decisionsRecorded: (accepted, candidates) =>
-    `recorded, of which ${formatNumber(accepted)} in force and ${formatNumber(candidates)} background`,
+  decisionsInForce: (toReview) => `in force, ${formatNumber(toReview)} to review`,
   refactoringEmpty: "No refactoring analysis yet",
   refactoringOpen: (opportunities) =>
     `open ${plural(opportunities, "opportunity", "opportunities")}, one per file`,
-  testsCoverage: "line coverage from the latest report",
+  testsCoverage: "of lines covered, from the latest report",
   testsUnknown: "Coverage and the tests that reach each file",
   testsNone: "No coverage report yet. Run your tests with coverage on, then add the report:",
   exploreLabels: {
@@ -145,8 +184,7 @@ export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {
   },
   exploreDocs: (pages, modules) => `${formatNumber(pages)} pages across ${formatNumber(modules)} modules`,
   exploreFiles: (files) => `${formatNumber(files)} files with per-file docs, health and history`,
-  exploreArchitecture: (entryPoints) =>
-    `Dependency graph, layers, and ${formatNumber(entryPoints)} entry points`,
+  exploreArchitecture: "Dependency graph and layers",
   exploreCodeHealth: (findings) =>
     `Per-file scores, ${formatNumber(findings)} open findings, coverage and refactoring targets`,
   exploreChat: "Ask this codebase a question and get an answer with its sources.",
@@ -172,10 +210,10 @@ export interface InventoryCopy {
 
 export const INVENTORY_COPY: InventoryCopy = {
   healthUnit: "open findings",
-  securityUnit: "in shipped source",
+  securityUnit: "findings in shipped source",
   securityElsewhere: (elsewhere) => `${formatNumber(elsewhere)} more in tests and docs`,
   refactoringUnit: "open opportunities",
-  decisionsUnit: "drifting from the code",
+  decisionsUnit: "to review",
   ownershipUnit: "sole-owned files",
   ownershipDetail: "One author, no second reader",
 };
@@ -211,6 +249,10 @@ export interface OverviewRoutes {
   /** The tests and coverage page, `${base}/tests` by default. `null` means the
    *  host has no such page, and the Tests card is not rendered. */
   tests?: string | null;
+  /** The repo report, linked from the snapshot. Absent, no link is shown. */
+  report?: string;
+  /** The security page, `${base}/security` by default. */
+  security?: string;
   /** The command the Tests card offers when no coverage report exists,
    *  {@link COVERAGE_ADD_COMMAND} by default. */
   coverageCommand?: string;
@@ -236,6 +278,8 @@ export function resolveOverviewRoutes(routes: OverviewRoutes) {
     settings: routes.settings,
     costs: routes.costs,
     tests: routes.tests === undefined ? `${base}/tests` : routes.tests,
+    report: routes.report,
+    security: routes.security ?? `${base}/security`,
     coverageCommand: routes.coverageCommand ?? COVERAGE_ADD_COMMAND,
   };
 }
@@ -312,7 +356,7 @@ export function buildReads(
     // "without") rather than the tempting shorthand "deterministic": a page can
     // lack prose because its provider call failed, and calling that
     // deterministic reports an outage as a design choice.
-    const hasSplit = prosePages != null;
+    const hasSplit = prosePages != null && prosePages > 0;
     const withoutProse = hasSplit ? Math.max(0, docPages - prosePages) : 0;
     reads.push({
       key: "docs",
@@ -320,7 +364,11 @@ export function buildReads(
       value: formatNumber(docPages),
       unit: c.docsUnit,
       href: `${r.base}/docs`,
-      why: hasSplit ? c.docsSplit(prosePages, withoutProse) : c.docsModules(stats.module_count),
+      why: hasSplit
+        ? c.docsSplit(prosePages, withoutProse)
+        : prosePages === 0
+          ? c.docsIndexOnly
+          : c.docsModules(stats.module_count),
       ...(hasSplit
         ? {
             bar: [
@@ -431,7 +479,7 @@ function testsCard(
 }
 
 /**
- * The six main doors off Overview, each with one live figure read through the
+ * The main doors off Overview, each with one live figure read through the
  * function its page leads with (`summary.explore`), so the card and the page
  * agree. Keys match {@link buildExplore}'s, so the line of further doors can
  * drop the entries a card already covers.
@@ -443,16 +491,31 @@ export function buildExploreCards(
 ): ExploreCard[] {
   const c = { ...OVERVIEW_MODEL_COPY, ...copy };
   const { base, tests, coverageCommand } = resolveOverviewRoutes(routes);
-  const { stats, explore } = summary;
+  const { stats, explore, how_it_works: how } = summary;
   return [
+    ...(how
+      ? [
+          {
+            key: "how-it-works",
+            label: c.cardHowItWorks,
+            href: docsPagePath(base, how.page_id),
+            caption: c.howItWorksStarts(namedStarts(how.starts)),
+          },
+        ]
+      : []),
     { key: "code-health", label: c.cardHealth, href: `${base}/code-health`, ...healthFigure(stats, c) },
-    { key: "contributors", label: c.cardOwnership, href: `${base}/owners`, ...ownershipFigure(explore, c) },
+    {
+      key: "contributors",
+      label: c.cardOwnership,
+      href: `${base}/owners`,
+      ...ownershipFigure(explore, stats.file_count, c),
+    },
     {
       key: "architecture",
       label: c.cardArchitecture,
       href: `${base}/architecture`,
       value: formatNumber(stats.module_count),
-      caption: c.architectureModules(stats.module_count, stats.entry_point_count),
+      caption: c.architectureModules(stats.module_count),
     },
     { key: "decisions", label: c.cardDecisions, href: `${base}/decisions`, ...decisionsFigure(explore, c) },
     { key: "refactoring", label: c.cardRefactoring, href: `${base}/refactoring`, ...refactoringFigure(explore, c) },
@@ -471,12 +534,12 @@ function healthFigure(stats: OverviewSummaryResponse["stats"], c: OverviewModelC
   };
 }
 
-function ownershipFigure(explore: Explore, c: OverviewModelCopy): CardFigure {
+function ownershipFigure(explore: Explore, files: number, c: OverviewModelCopy): CardFigure {
   const sole = explore?.ownership?.sole_owned_files;
   if (sole == null) return { caption: c.ownershipEmpty };
   return {
     value: formatNumber(sole),
-    caption: c.ownershipSole(sole),
+    caption: c.ownershipSole(sole, files),
   };
 }
 
@@ -484,8 +547,8 @@ function decisionsFigure(explore: Explore, c: OverviewModelCopy): CardFigure {
   const d = explore?.decisions;
   if (!d || d.total === 0) return { caption: c.decisionsEmpty };
   return {
-    value: formatNumber(d.total),
-    caption: c.decisionsRecorded(d.accepted, d.candidates),
+    value: formatNumber(d.accepted),
+    caption: c.decisionsInForce(d.needs_review),
   };
 }
 
@@ -544,7 +607,7 @@ export function buildExplore(
       key: "architecture",
       label: l.architecture,
       href: `${r.base}/architecture`,
-      description: c.exploreArchitecture(stats.entry_point_count),
+      description: c.exploreArchitecture,
     },
     {
       key: "code-health",

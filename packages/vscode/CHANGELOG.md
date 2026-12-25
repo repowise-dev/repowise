@@ -7,6 +7,150 @@ is the minimum server version it checks against.
 This file starts at 0.7.0. Earlier releases are described in the repository's
 release history.
 
+## 0.19.0
+
+The panels pick up what repowise 0.65 shows in the browser. The Architecture
+map lays out in a worker and draws small repositories, diagrams hold their
+place while they render, and the Refactoring board counts what the rest of
+repowise counts.
+
+**Requires repowise 0.47.0 or newer.** The minimum has not moved, and repowise
+0.65.0 fills every view in this release.
+
+### Panels
+
+- The Architecture map runs its hierarchical layout in a worker and holds still
+  while it loads, draws every file of a small repository with no dependency
+  edge, and keeps drawing when an update lands during a refresh (#7371, #7691,
+  #7749).
+- Docs: Mermaid diagrams hold their drawn size while they render, have Copy
+  Mermaid and Download SVG, and the Docs view has exactly one h1 (#7707, #7341).
+- The Refactoring board names a function the walk could not name by where it
+  starts, and its counts match the queue (#7709, #7669).
+- The Review panel names its reach figures by what they count, "Files that
+  import them" (#7356).
+- Dead code reads "not judged" for a language it does not judge, never 0
+  findings (#7541).
+- Ages past 30 days read as a short date ("Nov 23"), and agent prompts point at
+  the line range to read (#7686, #7711).
+- Do next names the 7 and 90 day time frames its tabs show, and an empty
+  Decisions section reads as a sentence, "Nothing in force" (#7821, #7858).
+
+## 0.18.0
+
+The panels pick up what repowise 0.64 shows in the browser. The Review panel
+leads with a change's reach, the Code Health headline sets apart what to
+investigate, and the Docs tree folds into its header.
+
+**Requires repowise 0.47.0 or newer.** The minimum has not moved, and repowise
+0.64.0 fills every view in this release.
+
+### Panels
+
+- The Review panel shows a change's blast radius first, then its score and the
+  tests to run, and a change opened from a link no longer reads as a server
+  with no checkout while the list loads (#6869, #6856, #6839).
+- The Code Health headline counts a measured hotspot with no next step as one
+  to investigate, apart from work to do now, and the Refactoring board leaves
+  it out of the now scope (#6954, #6951).
+- The Architecture map counts files, not graph nodes, and the Knowledge Graph
+  says what it is loading instead of an empty pane (#6852, #6851). Its
+  selection and rendering run on smaller hooks with the same output (#6578,
+  #6580).
+- The Docs tree toggle sits in the Docs header, and side panels collapse on one
+  breakpoint with a labelled way back (#7279, #7267).
+
+### Editor
+
+- The MCP server entry the extension writes says what your agent gets, this
+  repo's dependency graph, git history and recorded decisions (#7248).
+
+### Packaging
+
+- `@vscode/vsce` 4 packages the extension on Node 22, and `css-what` leaves the
+  build tools (#7298).
+
+## 0.17.0
+
+The panels render the web pages themselves: the Architecture map, Knowledge
+Graph, Refactoring, Review, Decisions and Docs panels show what repowise 0.63
+shows in the browser, on the editor's theme.
+
+**Requires repowise 0.47.0 or newer.** The minimum has not moved; repowise
+0.63.0 fills every view in this release.
+
+### Panels rendered from the web UI
+
+- The Architecture map and Knowledge Graph panels draw the web map and graph,
+  with zoom levels and community population (#6497).
+- The Refactoring panel shows the web board with each row's prompt and drawer,
+  and the Change Risk panel shows the web Review page: the verdict, the row of
+  figures, the reach by import step and the tests to run (#6502).
+- The Decisions panel shows the web board: what is in force, the agent prompts,
+  the review lanes with accept, dismiss, reaffirm and pin, and a record's
+  detail. The Docs panel opens pages by path (#6496).
+- The webviews use the product's design language: Geist, surfaces that sit on
+  the editor theme, and a quieter Home (#6498).
+- The docs tree loads from a body-free listing, the host cache is bounded, and
+  an open panel is revealed without remounting (#6500).
+- The bundled views carry the 0.63 wording and colours: runtime evidence rows
+  with their next step, advisory tiers on package cards, and tertiary text at AA
+  contrast in both themes.
+
+### Server
+
+- With `repowise.server.autoStart` on `ask` (the default), opening an indexed
+  repo with no server running asks once: **Start**, **Always** or **Never**.
+  Always and Never are saved to the setting.
+- The status bar item opens a menu to start, stop or restart the server, or open
+  its web UI when it runs one. **Repowise: Restart Server** is a new command.
+- Stop works on any server: one this window started stops at once, one started
+  in a terminal stops after a one-line confirm. The lockfile is removed with it.
+- Closing the window that started the server stops it, process tree included on
+  Windows.
+- New `repowise.server.idleStopMinutes` (off by default) stops a server the
+  extension started after that many minutes without a request from the editor.
+- A lockfile left by a server that is gone reads as stopped and is replaced
+  cleanly on the next start.
+- The status bar says "Repowise: server stopped" instead of "offline", and the
+  welcome view says your agent's MCP tools work without the server.
+
+### Editors and shells
+
+- Activation no longer fails on editors without the MCP provider API (VS Code
+  forks installing from Open VSX); the other features load, and Configure MCP
+  for this Workspace still writes the config.
+- The extension activates for folders that hold an index (or when you open its
+  view or run a command) instead of on every startup.
+- A `repowise.cliPath` with spaces runs in PowerShell (`& 'path' init`), cmd and
+  POSIX terminals alike, and a `.cmd` shim works as the CLI path.
+- CLI runs and the MCP server the extension starts set
+  `REPOWISE_CLIENT=vscode_ext`, so the CLI's usage telemetry labels them as the
+  extension rather than a plain VS Code terminal.
+
+### Panels
+
+- The Change Risk panel and its tab read **Review**, the name of the web page
+  the panel shows, and the command reads **Review Change**. The command id is
+  unchanged.
+
+### Color
+
+- The gutter and overview ruler mark findings in red and amber, as the web UI
+  does, with low findings in neutral gray; the custom orange tier is gone.
+- No status bar item keeps a warning background: "index behind" and "update
+  needed" carry their state in the icon and wording.
+- The activity bar icon is a single-colour vector of the owl, so it follows the
+  theme like the built-in icons.
+
+### Removed
+
+- The six Copilot Chat language model tools and the `repowise.agentTools.enabled`
+  setting. The MCP server the extension registers carries the same lookups and
+  more, and does not need the local server running.
+- The `repowise.risk.baseBranch` setting. The Review panel compares against the
+  base the change list gives.
+
 ## 0.16.0
 
 The bundled Code Health and overview views carry the health and decisions

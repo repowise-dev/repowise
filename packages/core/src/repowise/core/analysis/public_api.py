@@ -9,6 +9,16 @@ in the repo imports still appears when the package's front door publishes it.
 A .NET project that ships a package (:mod:`.published_packages`) has no front
 door: every public type its C# files declare is published.
 
+Ceilings: a default export also counts under the name it is declared with, and
+``export *`` passes ``default`` on. A name two files export is listed for both,
+and ``export { x } from`` takes the first. For a file in a cycle,
+``export { x } from './m'`` takes the ``x`` that ``m`` declares or re-exports by
+name, before one that comes through an ``export *`` of ``m``, and none where ``m``
+renames an import to ``x`` (``export { h as x }``). In a cycle, each name
+re-exported by name is looked up on its own, through every file on its way, so the
+time of a long cycle grows faster than its files. A cycle of files in a language
+other than JavaScript and TypeScript is walked once per path through it.
+
 Two readers share it: a wiki page's Public API section, and the per-symbol
 ``public_api`` flag the graph carries (:func:`stamp_public_api`).
 """
@@ -16,16 +26,21 @@ Two readers share it: a wiki page's Public API section, and the per-symbol
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+import networkx as nx
 
 from repowise.core.ingestion.barrels import BARREL_FILENAMES
 from repowise.core.ingestion.languages.python_modules import (
     build_python_module_index,
     dotted_module_for,
 )
+from repowise.core.ingestion.models import TS_JS_LANGUAGES
+from repowise.core.ingestion.nested_identity import owners_by_id
 from repowise.core.ingestion.package_roots import module_for, package_roots_from_paths
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.pyparse import parse_python
@@ -35,6 +50,9 @@ from repowise.core.workspace.code_api import dunder_all
 _UNPUBLISHED_KINDS = frozenset({"impl"})
 # (public name, Symbol or None for a namespace export, declaring file)
 _Published = list[tuple[str, Any, str]]
+# One statement's export: (public name, what it is in the file, the file). It is a
+# Symbol, a name to look up there, or None for a namespace. A star has no public name.
+_Export = tuple[str | None, Any, str]
 
 
 def api_roots(
@@ -61,7 +79,7 @@ def api_roots(
     return roots
 
 
-def _forwards(imp: Any, pf: Any) -> bool:
+def forwards(imp: Any, pf: Any) -> bool:
     """Whether *imp* publishes what it imports (a re-export), not just uses it."""
     if getattr(imp, "deferred", False):
         return False
@@ -69,6 +87,23 @@ def _forwards(imp: Any, pf: Any) -> bool:
         return True
     # A Python package's ``__init__`` imports are its published namespace.
     return pf.file_info.path.rsplit("/", 1)[-1] == "__init__.py"
+
+
+def import_reexports(imp: Any, pf: Any, parsed: Mapping[str, Any]) -> Iterator[_Export]:
+    """Each ``(public name, what it is in the file, the file)`` that *imp* of *pf* re-exports.
+
+    A star gives ``(None, "*", file)``; ``export * as ns`` gives ``(ns, None, file)``."""
+    if not forwards(imp, pf) or imp.resolved_file not in parsed:
+        return
+    if "*" in imp.imported_names:
+        # ``export * as ns`` publishes the module itself under ``ns``.
+        ns = next((b.exported_name for b in imp.bindings if b.local_name == "*"), None)
+        yield (ns, None, imp.resolved_file) if ns else (None, "*", imp.resolved_file)
+        return
+    for b in imp.bindings:
+        source = b.source_file or imp.resolved_file
+        if b.local_name != "*" and not b.is_module_alias:
+            yield b.local_name, b.exported_name or b.local_name, source
 
 
 def _declared(pf: Any) -> dict[str, Any]:
@@ -206,14 +241,35 @@ def _entry(name: str, sym: Any, path: str, alias_of: str) -> dict:
 
 
 class _Resolver:
-    def __init__(self, parsed: Mapping[str, Any]) -> None:
+    def __init__(self, parsed: Mapping[str, Any], *, values: bool = False) -> None:
         self._parsed = parsed
+        # With *values*, a type-only re-export (``export type``) binds nothing.
+        self._values = values
         self._memo: dict[str, _Published] = {}
         self._visiting: set[str] = set()
         self._paths = set(parsed)
-        self._module_index = build_python_module_index(self._paths)
         # Set when a cycle cut a walk short; such partial results are not memoized.
         self._cut = False
+        self._exports_of: dict[str, list[_Export]] = {}
+        self._resolved: dict[tuple[str, str], tuple[Any, str] | None] = {}
+        forwards = nx.DiGraph(
+            (path, source)
+            for path, pf in parsed.items()
+            if pf.file_info.language in TS_JS_LANGUAGES
+            for _name, wanted, source in self._reexports(pf)
+            if wanted is not None
+        )
+        self._cyclic = {
+            path
+            for files in nx.strongly_connected_components(forwards)
+            for path in files
+            if len(files) > 1 or forwards.has_edge(path, path)
+        }
+
+    @cached_property
+    def _module_index(self) -> Any:
+        # Only a Python module's lazy exports read it.
+        return build_python_module_index(self._paths)
 
     def published(self, path: str) -> _Published:
         """Every public name *path* binds: its own declarations, then its re-exports.
@@ -226,20 +282,30 @@ class _Resolver:
         pf = self._parsed.get(path)
         if pf is None:
             return []
+        if path in self._cyclic:
+            self._memo[path] = self._published_in_cycle(path)
+            return self._memo[path]
         if path in self._visiting:
             self._cut = True
             return []
         self._visiting.add(path)
         outer_cut, self._cut = self._cut, False
-        own = _declared(pf)
-        out: _Published = [(name, sym, path) for name, sym in own.items()]
-        # ``export { local as alias }`` publishes a declared symbol under a new name.
-        out += [
-            (alias, own[local], path) for alias, local in pf.export_aliases.items() if local in own
-        ]
-        for imp in pf.imports:
-            if _forwards(imp, pf) and imp.resolved_file in self._parsed:
-                out += self._forwarded(imp)
+        out: _Published = []
+        for name, target, source in self._exports(path):
+            if name is None:
+                out += self.exported(source)
+            elif isinstance(target, str):
+                if source in self._cyclic:
+                    # A file in a cycle answers by name in ES order: its own
+                    # exports first, then its stars.
+                    found = self._resolved_in_cycle(source, target)
+                    hit = (target, *found) if found is not None else None
+                else:
+                    hit = next((r for r in self.published(source) if r[0] == target), None)
+                if hit is not None:
+                    out.append((name, hit[1], hit[2]))
+            else:
+                out.append((name, target, source))
         lazy_exports = (
             _lazy_map_from(
                 path,
@@ -255,12 +321,12 @@ class _Resolver:
         # though the existing eager-export reader does not publish a module
         # namespace row for it.  It must still win over a same-named lazy
         # fallback.  Imports inside a deferred function are excluded by
-        # ``_forwards`` above.
+        # ``forwards`` above.
         if pf.file_info.language == "python":
             published_names.update(
                 binding.local_name
                 for imp in pf.imports
-                if _forwards(imp, pf) and imp.resolved_file in self._parsed
+                if forwards(imp, pf) and imp.resolved_file in self._parsed
                 for binding in imp.bindings
                 if binding.local_name != "*"
             )
@@ -291,27 +357,68 @@ class _Resolver:
             return [r for r in out if not r[0].startswith("_")]
         return [r for r in out if r[0] in listed]
 
-    def _forwarded(self, imp: Any) -> _Published:
-        if "*" in imp.imported_names:
-            # ``export * as ns`` publishes the module itself under ``ns``.
-            ns = next((b.exported_name for b in imp.bindings if b.local_name == "*"), None)
-            if ns:
-                return [(ns, None, imp.resolved_file)]
-            return list(self.exported(imp.resolved_file))
+    def _reexports(self, pf: Any) -> Iterator[_Export]:
+        for imp in pf.imports:
+            if not (self._values and imp.type_only):
+                yield from import_reexports(imp, pf, self._parsed)
+
+    def _exports(self, path: str) -> list[_Export]:
+        if path not in self._exports_of:
+            pf = self._parsed[path]
+            own = _declared(pf)
+            self._exports_of[path] = [
+                *((name, sym, path) for name, sym in own.items()),
+                # ``export { local as alias }`` publishes a declared symbol under a new name.
+                *((a, own[local], path) for a, local in pf.export_aliases.items() if local in own),
+                *self._reexports(pf),
+            ]
+        return self._exports_of[path]
+
+    def _published_in_cycle(self, path: str) -> _Published:
         out: _Published = []
-        for b in imp.bindings:
-            if b.local_name == "*":
+        seen: set[str] = set()
+        pending: list[_Export] = [(None, "*", path)]
+        while pending:
+            name, target, source = pending.pop()
+            if name is None:
+                if source not in seen:
+                    seen.add(source)
+                    pending += reversed(self._exports(source))
                 continue
-            if b.is_module_alias:
-                continue
-            wanted = b.exported_name or b.local_name
-            hit = next(
-                (r for r in self.published(b.source_file or imp.resolved_file) if r[0] == wanted),
-                None,
-            )
+            if isinstance(target, str):
+                hit = self._resolved_in_cycle(source, target)
+            else:
+                hit = (target, source)
             if hit is not None:
-                out.append((b.local_name, hit[1], hit[2]))
+                out.append((name, *hit))
         return out
+
+    def _resolved_in_cycle(self, path: str, name: str) -> tuple[Any, str] | None:
+        if (path, name) not in self._resolved:
+            self._resolved[path, name] = self.resolve(path, name)
+        return self._resolved[path, name]
+
+    def resolve(self, path: str, name: str) -> tuple[Any, str] | None:
+        """The symbol (None for a namespace) and its file that *name* of *path* binds, or None."""
+        # ES ``ResolveExport``, but the first star that gives *name* wins, ``default`` included.
+        seen: set[tuple[str, str]] = set()
+        pending = [(path, name)]
+        while pending:
+            path, name = pending.pop()
+            if (path, name) in seen:
+                continue
+            seen.add((path, name))
+            exports = self._exports(path)
+            own = next((e for e in exports if e[0] == name), None)
+            if own is None:
+                # ``export { y as name }`` of a binding not followed here hides the stars.
+                if self._parsed[path].export_aliases.get(name, name) == name:
+                    pending += [(e[2], name) for e in reversed(exports) if e[0] is None]
+            elif isinstance(own[1], str):
+                pending.append((own[2], own[1]))
+            else:
+                return own[1], own[2]
+        return None
 
 
 def compute_public_api(
@@ -329,9 +436,9 @@ def compute_public_api(
     followed by a bare ``export { X }`` are not followed.
 
     *resolver*, built over the same *parsed*, saves rebuilding the module index
-    and re-walking re-exports on every call. Sharing it is exact: a walk that
-    met a cycle is never memoized, so a memoized file reaches no file a later
-    walk could still be visiting.
+    and re-walking re-exports on every call. Sharing it is exact: a walk a
+    cycle cut short is never memoized, so a memoized file reaches no file a
+    later walk could still be visiting.
     """
     if resolver is None:
         resolver = _Resolver(parsed)
@@ -433,38 +540,48 @@ def _sibling_owner(
     return None
 
 
-def _enclosing_ruby_owner(
-    sym: Any, out: Mapping[str, str], containers: Sequence[Any]
-) -> str | None:
-    """The export root of the Ruby module or class that encloses *sym* in its file.
+def _file_namespace(modules: list[Any], types: list[Any], holders: AbstractSet[str]) -> str:
+    """The name of a C# ``namespace X;``, which stands alone, before every type, and holds none."""
+    if len(modules) != 1 or modules[0].id in holders:
+        return ""
+    if modules[0].end_line > modules[0].start_line:  # an empty block
+        return ""
+    first = min((sym.start_line for sym in types), default=0)
+    return modules[0].name if modules[0].start_line <= first else ""
 
-    A Ruby symbol's id names only its immediate parent, so a method of
-    ``Mygem::Client`` is ``<file>::Client::get`` while the class is
-    ``<file>::Mygem::Client``, and ``<file>::<parent>`` is not a symbol. The
-    enclosing container is found by name and extent instead: the innermost one
-    whose lines hold *sym*, which also tells two ``Client`` classes in different
-    namespaces apart.
+
+def _in_namespaces(
+    sym: Any, owners: Mapping[str, str], namespaces: Mapping[str, str]
+) -> tuple[str, str | None]:
+    """*sym*'s name behind the namespace blocks around it, and what encloses those."""
+    name, around = sym.id.rpartition("::")[2], owners.get(sym.id)
+    seen: set[str] = set()
+    # Namespaces that hold each other in turn (``A.B`` and ``B.A``) share ids.
+    while around in namespaces and around not in seen:
+        seen.add(around)
+        name, around = f"{namespaces[around]}.{name}", owners.get(around)
+    return name, None if around in seen else around
+
+
+def _top_level_types(pf: Any) -> list[tuple[str, Any]]:
+    """The types a C# file declares in no other type, each with its full name.
+
+    ``Lib.Net.Box`1`` for a generic ``Box<T>``, whether ``Lib.Net`` is written
+    as a block or as a line.
     """
-    parent = (sym.parent_name or "").rsplit("::", 1)[-1]
-    best = None
-    for container in containers:
-        if (
-            container.name == parent
-            and container is not sym
-            and container.start_line <= sym.start_line
-            and container.end_line >= sym.end_line
-            and (
-                best is None
-                or container.end_line - container.start_line < best.end_line - best.start_line
-            )
-        ):
-            best = container
-    return out.get(best.id) if best is not None else None
-
-
-def _local_id(sym: Any, path: str) -> str:
-    """A top-level symbol's id within its file (``Box`1`` for a generic ``Box<T>``)."""
-    return sym.id[len(path) + 2 :]
+    owners = owners_by_id(pf.symbols)
+    types = [sym for sym in pf.symbols if sym.kind not in ("module", *_UNPUBLISHED_KINDS)]
+    # A type of a ``namespace X;`` may be named ``X`` and share its id.
+    taken = {sym.id for sym in types}
+    modules = [sym for sym in pf.symbols if sym.kind == "module"]
+    namespaces = {sym.id: sym.name for sym in modules if sym.id not in taken}
+    line = _file_namespace(modules, types, namespaces.keys() & set(owners.values()))
+    out = []
+    for sym in types:
+        name, around = _in_namespaces(sym, owners, namespaces)
+        if around is None and (sym.parent_name is None or sym.id in owners):
+            out.append((f"{line}.{name}" if line else name, sym))
+    return out
 
 
 def _publish_csharp_types(
@@ -480,12 +597,8 @@ def _publish_csharp_types(
         pf = parsed[root]
         if pf.file_info.language != "csharp":
             continue
-        for sym in pf.symbols:
-            if (
-                sym.parent_name is None
-                and sym.visibility == "public"
-                and sym.kind not in _UNPUBLISHED_KINDS
-            ):
+        for _, sym in _top_level_types(pf):
+            if sym.visibility == "public":
                 out.setdefault(sym.id, root)
 
 
@@ -502,19 +615,20 @@ def _publish_partial_fragments(
     files holding the other fragments of its partial types. A fragment is
     published when the same type, in one of those files, already is.
     """
+    types = cache(lambda path: _top_level_types(parsed[path]))
     for path, others in sorted(fragments.items()):
         pf = parsed.get(path)
         if pf is None or pf.file_info.is_test:
             continue
-        for sym in pf.symbols:
-            if sym.parent_name is not None or sym.id in out or "partial" not in sym.modifiers:
+        for name, sym in types(path):
+            if sym.id in out or "partial" not in sym.modifiers:
                 continue
-            local = _local_id(sym, path)
-            for other in sorted(others):
-                twin = next((s for s in parsed[other].symbols if s.id == make_symbol_id(other, local)), None)
-                if twin is not None and "partial" in twin.modifiers and twin.id in out:
-                    out[sym.id] = path
-                    break
+            if any(
+                same == name and "partial" in twin.modifiers and twin.id in out
+                for other in others
+                for same, twin in types(other)
+            ):
+                out[sym.id] = path
 
 
 def public_symbols(
@@ -548,19 +662,10 @@ def public_symbols(
         _publish_partial_fragments(parsed, fragments, out)
 
     for path, pf in parsed.items():
-        symbols: Sequence[Any] = pf.symbols
-        containers: list[Any] = []
-        if pf.file_info.language == "ruby":
-            # Parents before their members, so a nested class is exported
-            # before the methods it holds are looked up.
-            symbols = sorted(pf.symbols, key=lambda s: (s.start_line, -s.end_line))
-            containers = [s for s in symbols if s.kind in ("class", "module")]
-        for sym in symbols:
-            owner = None
-            if containers and sym.parent_name:
-                owner = _enclosing_ruby_owner(sym, out, containers)
-            if owner is None and sym.parent_name:
-                owner = out.get(make_symbol_id(path, sym.parent_name))
+        owners = owners_by_id(pf.symbols)
+        # Types before their members: a nested type is exported before what it holds.
+        for sym in sorted(pf.symbols, key=lambda s: (s.start_line, -s.end_line)):
+            owner = out.get(owners.get(sym.id, ""))
             if owner is None and sym.parent_name and package_files:
                 owner = _sibling_owner(path, sym.parent_name, out, root_set, package_files)
             if owner is not None and sym.visibility == "public":

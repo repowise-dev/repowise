@@ -16,7 +16,8 @@ becomes an endpoint, a queue or a table.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+import logging
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from repowise.core.workspace.origins import ContractOrigin, origin_confidence
 
@@ -30,6 +31,10 @@ if TYPE_CHECKING:
 
     from .base import SourceFile
     from .calls import CallShape
+
+_log = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 class ContractDialect(Protocol):
@@ -68,7 +73,12 @@ def rows_gate(rows: Iterable[CallShape]) -> tuple[str, ...]:
 
 def runs_on(dialect: ContractDialect, ctx: ScanContext) -> bool:
     """Whether *dialect* reads *ctx*'s file: its extension, then its gate."""
-    return ctx.suffix in dialect.extensions and ctx.has_any(dialect.requires)
+    if ctx.suffix not in dialect.extensions:
+        return False
+    gate = getattr(dialect, "file_gate", None)
+    if gate is not None:
+        return gate(ctx)
+    return ctx.has_any(dialect.requires)
 
 
 def without_comments(contracts: list[Contract], ctx: ScanContext) -> list[Contract]:
@@ -78,11 +88,37 @@ def without_comments(contracts: list[Contract], ctx: ScanContext) -> list[Contra
     return [c for c in contracts if not ctx.comment_only_line(c.line)]
 
 
+def read_or_skip(
+    dialect: ContractDialect, read: Callable[[ScanContext], _T], ctx: ScanContext
+) -> _T | None:
+    """What *dialect*'s *read* makes of *ctx*'s file; None, logged, when it raises.
+
+    One file a dialect fails on never costs the run the other files.
+    """
+    try:
+        return read(ctx)
+    except Exception:
+        _log.warning(
+            "%s dialect failed on %s; skipped that file", dialect.name, ctx.rel_path, exc_info=True
+        )
+        ctx.note_failure()
+        return None
+
+
+def _finished(repo_pass: RepoPass) -> list[Contract]:
+    """What *repo_pass* names at the end of a run, or nothing, logged, when it raises."""
+    try:
+        return repo_pass.finish()
+    except Exception:
+        _log.warning("%s failed to finish its repo", type(repo_pass).__name__, exc_info=True)
+        return []
+
+
 def run_dialect(dialect: ContractDialect, ctx: ScanContext) -> list[Contract]:
     """The contracts *dialect* reads in *ctx*, gated and with commented-out matches dropped."""
     if not runs_on(dialect, ctx):
         return []
-    return without_comments(dialect.extract(ctx), ctx)
+    return without_comments(read_or_skip(dialect, dialect.extract, ctx) or [], ctx)
 
 
 class RepoPass(Protocol):
@@ -185,6 +221,8 @@ class DialectExtractor:
         exclude: Callable[[str], bool] | None = None,
         files: Sequence[SourceFile] | None = None,
         stats: dict[str, int] | None = None,
+        *,
+        sql_dialect: str | None = None,
     ) -> list[Contract]:
         """Scan *repo_path* (or the already-walked *files*) for contracts.
 
@@ -199,14 +237,16 @@ class DialectExtractor:
         for rel_path, suffix, content in select_files(
             repo_path, self.source_extensions(), exclude, files
         ):
-            ctx = ScanContext(repo_alias, rel_path, suffix, content)
+            ctx = ScanContext(
+                repo_alias, rel_path, suffix, content, repo_root=repo_path, sql_dialect=sql_dialect
+            )
             found: list[Contract] = []
             for dialect in self.dialects:
                 repo_pass = passes.get(id(dialect))
                 if repo_pass is None:
                     found.extend(run_dialect(dialect, ctx))
                 elif runs_on(dialect, ctx):
-                    repo_pass.scan(ctx)
+                    read_or_skip(dialect, repo_pass.scan, ctx)
                     passed[rel_path] = ctx
             contracts.extend(found if self.identity is None else dedupe(found, self.identity))
             unresolved += ctx.unresolved_calls
@@ -214,7 +254,8 @@ class DialectExtractor:
             stats[self.unresolved_stat] = stats.get(self.unresolved_stat, 0) + unresolved
         for repo_pass in passes.values():
             found = [
-                c for c in repo_pass.finish()
+                c
+                for c in _finished(repo_pass)
                 if c.file_path not in passed or not passed[c.file_path].comment_only_line(c.line)
             ]
             # Every identity names the file, so a whole-repo dedupe is per file.
@@ -230,6 +271,7 @@ __all__ = [
     "build_contract",
     "dedupe",
     "file_identity",
+    "read_or_skip",
     "rows_gate",
     "run_dialect",
     "runs_on",

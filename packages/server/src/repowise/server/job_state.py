@@ -52,8 +52,14 @@ def _save_state(repo_path: Path, state: dict) -> None:
     restamp_changed_sync_commit(repo_path, previous, state.get("last_sync_commit"))
 
 
-def _stamp_last_sync_commit(repo_path: Path, *, health_rescored: bool = False) -> None:
-    """Record the synced HEAD so CLI incremental updates know the baseline."""
+def _stamp_last_sync_commit(
+    repo_path: Path, *, health_rescored: bool = False, wiki_rewritten: bool = False
+) -> None:
+    """Record the synced HEAD so CLI incremental updates know the baseline.
+
+    ``wiki_rewritten`` says the job wrote every page again, which settles any
+    wiki rebuild an upgrade asked for.
+    """
     head = _read_head_sha(repo_path)
     if not head:
         return
@@ -61,7 +67,25 @@ def _stamp_last_sync_commit(repo_path: Path, *, health_rescored: bool = False) -
     state["last_sync_commit"] = head
     if health_rescored:
         _stamp_health_analyzer(state)
+    if wiki_rewritten:
+        _stamp_store_format(state, repo_path)
     _save_state(repo_path, state)
+
+
+async def owed_wiki_rebuild(repo_path: Path, session_factory: Any) -> str | None:
+    """What an upgrade still owes this wiki, or None. A sync never rewrites a whole wiki."""
+    from repowise.core.persistence.page_key import store_is_shared
+    from repowise.core.upgrade import pending_wiki_rebuilds
+
+    try:
+        state = _load_state(repo_path)
+        async with session_factory.kw["bind"].connect() as conn:
+            shared = await conn.run_sync(store_is_shared)
+    except Exception:  # a notice must never fail the job
+        logger.debug("owed_wiki_rebuild_unread", repo_path=str(repo_path), exc_info=True)
+        return None
+    owed = pending_wiki_rebuilds(state, shared_store=shared)
+    return " ".join(m.summary for m in owed) or None
 
 
 def _stamp_health_analyzer(state: dict) -> None:
@@ -69,6 +93,15 @@ def _stamp_health_analyzer(state: dict) -> None:
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
     state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+
+
+def stored_health_analyzer(repo_path: Path) -> int | None:
+    """The analyzer version that wrote the repo's current health rows, or None when unrecorded."""
+    try:
+        stored = _load_state(repo_path).get("health_analyzer_version")
+    except (OSError, ValueError):  # unreadable state: the version is unknown, not an error
+        return None
+    return stored if isinstance(stored, int) else None
 
 
 def newer_health_analyzer(repo_path: Path) -> int | None:
@@ -100,11 +133,13 @@ def _persist_initial_index_state(
 
     Mirrors what the CLI persists at the end of ``init``: a complete
     ``state.json`` (sync baseline, docs flags, run mode, store-format stamp,
-    config fingerprint) and a ``config.yaml`` recording the provider/model
-    and style the run used, so later CLI ``update`` runs and server jobs
-    resolve the same configuration.
+    config fingerprint) and a ``config.yaml`` recording the style the run
+    used, and its provider/model when they are the repo's own rather than
+    the shared default, so later CLI ``update`` runs and server jobs resolve
+    the same configuration.
     """
     from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+    from repowise.core.providers.llm.inherited_pin import PIN_REVIEWED_KEY
     from repowise.core.repo_config import config_fingerprint
 
     # config.yaml is written first: the fingerprint below covers it.
@@ -132,6 +167,8 @@ def _persist_initial_index_state(
     if llm_client is not None:
         state["provider"] = getattr(llm_client, "provider_name", "")
         state["model"] = getattr(llm_client, "model_name", "")
+    # Written by an index that records only a provider the repo chose.
+    state[PIN_REVIEWED_KEY] = True
     _stamp_store_format(state, repo_path)
     if health_rescored:
         _stamp_health_analyzer(state)
@@ -142,18 +179,23 @@ def _persist_initial_index_state(
 def _write_initial_repo_config(
     repo_path: Path, *, llm_client: Any, wiki_style: str, exclude_patterns: list[str]
 ) -> None:
-    """Record the provider/model, style and excludes the first index used.
+    """Record the style and excludes the first index used, and its own provider.
 
-    Values the repo's config.yaml already sets are kept; a write failure is
-    logged, not fatal.
+    The provider/model are recorded only when they are not the shared default
+    (the Settings default or ``REPOWISE_PROVIDER``): a repo that inherited
+    that default keeps following it when it changes. Values the repo's
+    config.yaml already sets are kept; a write failure is logged, not fatal.
     """
     from repowise.core.generation.styles import DEFAULT_STYLE
+    from repowise.core.providers.llm.resolve import record_index_selection
     from repowise.core.repo_config import load_repo_config, save_repo_config
 
     config = load_repo_config(repo_path)
-    if llm_client is not None:
-        config["provider"] = getattr(llm_client, "provider_name", "") or config.get("provider")
-        config["model"] = getattr(llm_client, "model_name", "") or config.get("model")
+    provider = getattr(llm_client, "provider_name", "") if llm_client is not None else ""
+    if provider:
+        record_index_selection(
+            config, repo_path, provider, getattr(llm_client, "model_name", "") or None
+        )
     if wiki_style and wiki_style != DEFAULT_STYLE and not config.get("wiki_style"):
         config["wiki_style"] = wiki_style
     if exclude_patterns and not config.get("exclude_patterns"):
@@ -178,8 +220,13 @@ def _stamp_store_format(state: dict, repo_path: Path) -> None:
         # This is the full-index persist (concept tree included), so stamp the
         # terminal store-format version rather than clamping at the reindex gate.
         _stamp_store_version(state, package_version=_pkg_version, full_index=True)
+        from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+
+        # The full pipeline read every file with the installed extractors.
+        stamp_extractor_claims(state)
     except Exception:
         logger.debug("store_version_stamp_failed", repo_path=str(repo_path), exc_info=True)
+
 
 def _persist_generate_job_state(
     repo_path: Path,
@@ -188,11 +235,8 @@ def _persist_generate_job_state(
     remaining_templates: int,
     pages_generated: int,
 ) -> None:
-    """Persist a scoped generation's Git baseline and page metadata."""
-    head = _read_head_sha(repo_path)
+    """Refresh page metadata while preserving the code index's sync baseline."""
     state = _load_state(repo_path)
-    if head:
-        state["last_sync_commit"] = head
     state["total_pages"] = total_pages
     if remaining_templates == 0 and pages_generated and resolve_docs_mode(state) != "llm":
         state.update(docs_mode_state_fields("llm"))

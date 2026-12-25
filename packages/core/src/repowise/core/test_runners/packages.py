@@ -9,7 +9,6 @@ checkout's package roots (:func:`repowise.core.ingestion.package_roots.scan_pack
 
 from __future__ import annotations
 
-import json
 import posixpath
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
@@ -18,6 +17,9 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json
+
+from ..dotnet_test_projects import TEST_PACKAGES as _TEST_PACKAGES
 from ..ingestion.external_systems.maven_model import load_maven_reactor
 from ..ingestion.package_roots import module_for, owning_package
 from ..ingestion.resolvers.dotnet.msbuild import MSBuildProject, parse_csproj
@@ -27,6 +29,7 @@ from ..ingestion.workspace_members import (
     manifest_package_name,
     read_toml,
 )
+from ..pytest_roots import PYTEST_CONFIG_SECTIONS, pytest_options
 from . import LANGUAGE_SUFFIXES
 
 #: Each test (an id, or the file a capped list collapses to) of a language in
@@ -35,7 +38,8 @@ from . import LANGUAGE_SUFFIXES
 #: or None to run the whole package. Args of one run are joined with spaces,
 #: except ``--flag=value`` args, whose values merge into one ``--flag "a|b"``
 #: for a runner that keeps only its last such flag. A test the map does not hold
-#: gets no command.
+#: gets no command. Python selector entries from :func:`runs_for_tests` always
+#: have a file-keyed sibling whose argument selects the whole file.
 TestRuns = Mapping[str, Sequence[str | None]]
 
 #: One test's ``(run, arg)``.
@@ -132,7 +136,7 @@ class _Checkout:
 
 def _declares_test(manifest: Path) -> bool:
     try:
-        scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts")
+        scripts = load_json(manifest.read_text(encoding="utf-8"), manifest).get("scripts")
     except (OSError, ValueError, AttributeError):
         return False
     script = scripts.get("test") if isinstance(scripts, dict) else None
@@ -160,6 +164,36 @@ def _js_run(repo: _Checkout, test: str) -> Run | None:
     return None if owner is None else npm_test_run(path, owner)
 
 
+def _declares_pytest(folder: Path) -> bool:
+    """Whether *folder* configures pytest rather than merely packaging Python."""
+    for filename, _ in PYTEST_CONFIG_SECTIONS:
+        try:
+            text = (folder / filename).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if pytest_options(filename, text) is not None:
+            return True
+    return False
+
+
+def _python_run(repo: _Checkout, test: str) -> Run | None:
+    """Run a Python test from its nearest pytest-configured package."""
+    path = file_of_test(test)
+    def configured(directory: str) -> bool:
+        return repo.memo(_declares_pytest, repo.root / directory)
+
+    owners = [
+        repo.owner(path, manifest, configured)
+        for manifest in ("pyproject.toml", "setup.cfg", "pytest.ini", "tox.ini")
+    ]
+    # A root command remains the safe fallback for repositories without a
+    # package-local pytest configuration.
+    owner = max((candidate for candidate in owners if candidate is not None), key=len, default=None)
+    if owner is None:
+        return None
+    return (f"cd {quote_arg(owner)} && pytest" if owner else "pytest", quote_arg(relative_to(test, owner)))
+
+
 def js_root_runs(tests: Iterable[str]) -> dict[str, list[str | None]]:
     """Each JS/TS test in *tests* run from the repository root: the guess when
     no checkout is there to read its package from."""
@@ -167,22 +201,6 @@ def js_root_runs(tests: Iterable[str]) -> dict[str, list[str | None]]:
     return {path: list(npm_test_run(path, "")) for path in files}
 
 
-#: NuGet ids that make a project a test project: the test SDK and each
-#: framework's runner.
-_TEST_PACKAGES = frozenset(
-    {
-        "microsoft.net.test.sdk",
-        "mstest",
-        "mstest.testadapter",
-        "nunit3testadapter",
-        "tunit",
-        "xunit",
-        "xunit.runner.visualstudio",
-        "xunit.v3",
-        "xunit.v3.mtp-v1",
-        "xunit.v3.mtp-v2",
-    }
-)
 #: MSBuild files every project below their directory imports.
 _SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Build.targets")
 #: The .NET test project naming convention (``Shop.Tests``, ``Shop.UnitTests``,
@@ -190,8 +208,10 @@ _SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Build.targets")
 _TEST_PROJECT_NAME = re.compile(r"(Tests|\.Test|\.Specs)$", re.IGNORECASE)
 
 
-def _declares_tests(is_test_project: bool, packages: Iterable[str]) -> bool:
-    return is_test_project or not _TEST_PACKAGES.isdisjoint(p.lower() for p in packages)
+def _declares_tests(is_test_project: bool | None, packages: Iterable[str]) -> bool:
+    if is_test_project is False:
+        return False
+    return bool(is_test_project) or not _TEST_PACKAGES.isdisjoint(p.lower() for p in packages)
 
 
 def _shared_declares_tests(root: Path, directory: str, seen: dict[str, bool]) -> bool:
@@ -216,6 +236,10 @@ def _declared_test_project(
 ) -> bool:
     """Whether *project* (*parsed*) says it runs tests, itself or through a
     shared build file on its path from the repository root."""
+    if parsed.is_test_project is False:
+        return False
+    # A project's own conditioned test package (per-TFM groups) still means it
+    # runs tests for some target; only shared build files need the unconditional set.
     if _declares_tests(parsed.is_test_project, parsed.package_references):
         return True
     parts = project.split("/")[:-1]
@@ -468,6 +492,7 @@ def _dotnet_run(repo: _Checkout, test: str) -> Run | None:
 #: runner works per package. A runner gets the whole test id, ``::`` name
 #: included, so one that can select a single test can narrow to it.
 _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[_Checkout, str], Run | None]], ...] = (
+    (LANGUAGE_SUFFIXES["python"], _python_run),
     (LANGUAGE_SUFFIXES["go"], _go_run),
     (LANGUAGE_SUFFIXES["rust"], _rust_run),
     (LANGUAGE_SUFFIXES["jvm"], _jvm_run),
@@ -482,7 +507,8 @@ def runs_for_tests(
 ) -> dict[str, list[str | None]]:
     """The run (:data:`TestRuns`) of each test in *tests* whose language is in
     :data:`_RUNNERS`, from the package roots in *manifests*. A test whose runner
-    or manifest the repository lacks is left out. Blocking file reads.
+    or manifest the repository lacks is left out. Python selectors also keep
+    their file-wide run for capped lists. Blocking file reads.
     """
     repo = _Checkout(root, manifests)
     runs: dict[str, list[str | None]] = {}
@@ -491,6 +517,12 @@ def runs_for_tests(
         runner = next((run for suffixes, run in _RUNNERS if lowered.endswith(suffixes)), None)
         if runner is not None and (found := runner(repo, test)) is not None:
             runs[test] = list(found)
+            # Capped commands and call-graph plans widen selectors to their
+            # files. Keep that target too, without discarding the exact run.
+            if runner is _python_run and test != file_of_test(test):
+                whole = _python_run(repo, file_of_test(test))
+                if whole is not None:
+                    runs[file_of_test(test)] = list(whole)
     return runs
 
 

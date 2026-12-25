@@ -37,7 +37,9 @@ async def test_get_lists_user_facing_settings_by_area(client: AsyncClient):
     areas = [a["area"] for a in body["areas"]]
     assert areas == [a for a in AREAS if a in areas]
     keys = [s["key"] for a in body["areas"] for s in a["settings"]]
-    assert keys == [s.key for s in all_settings(include_internal=False)]
+    # Grouped by area: an installed plugin's settings sit in the plugins area.
+    listed = all_settings(include_internal=False)
+    assert keys == [s.key for area in AREAS for s in listed if s.area == area]
     assert all(s["area"] == a["area"] for a in body["areas"] for s in a["settings"])
     assert body["suggestions"] == []
 

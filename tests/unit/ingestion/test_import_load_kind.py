@@ -17,6 +17,7 @@ from repowise.core.analysis.health.refactoring import (
     build_file_scc_index,
     detect_refactorings,
 )
+from repowise.core.ingestion.cycles import cycle_graph
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, Import, combine_load_kinds
 from repowise.core.ingestion.parser import ASTParser
@@ -95,6 +96,12 @@ elif TYPE_CHECKING:
 from typing import TYPE_CHECKING as TC
 if TC:
     from .aliased import A
+if False:
+    from .false_branch import F
+else:
+    from .false_else import FE
+if 0:
+    from .zero_branch import Z
 """
 
 
@@ -111,8 +118,10 @@ if TC:
         (".negated", (False, False)),  # `if not TYPE_CHECKING:` runs
         (".negated_attr", (False, False)),
         (".elif_branch", (True, False)),
-        # Ceiling: an alias is not recognised, so the import stays runtime.
-        (".aliased", (False, False)),
+        (".aliased", (True, False)),
+        (".false_branch", (True, False)),
+        (".false_else", (False, False)),
+        (".zero_branch", (True, False)),
     ],
 )
 def test_python_import_load_kind(module: str, expected: tuple[bool, bool]) -> None:
@@ -230,7 +239,7 @@ def test_type_checking_and_lazy_import_pair_is_no_cycle() -> None:
     # The edges stay for reachability, marked.
     assert graph["pkg/context.py"]["pkg/rails.py"]["deferred"] is True
     assert graph["pkg/rails.py"]["pkg/context.py"]["type_only"] is True
-    cycle_view = builder.cycle_subgraph()
+    cycle_view = cycle_graph(builder.graph())
     assert not cycle_view.has_edge("pkg/context.py", "pkg/rails.py")
     assert not cycle_view.has_edge("pkg/rails.py", "pkg/context.py")
     assert build_file_scc_index(graph) == {}
@@ -271,6 +280,14 @@ try:
     from .tupled import T
 except (ImportError, OSError) as exc:
     T = None
+try:
+    from .unparen_guarded import UG
+except OSError, ImportError:
+    UG = None
+try:
+    from .unparen_other import UO
+except OSError, ValueError:
+    UO = None
 try:
     import pkg.missing
 except builtins.ModuleNotFoundError:
@@ -328,6 +345,8 @@ def f():
     [
         (".plain", (False, False, True)),
         (".tupled", (False, False, True)),  # in a tuple, with `as`
+        (".unparen_guarded", (False, False, True)),  # unparenthesized multi-exception
+        (".unparen_other", (False, False, False)),  # unparenthesized without ImportError
         ("pkg.missing", (False, False, True)),  # builtins.ModuleNotFoundError
         (".broad", (False, False, False)),  # except Exception guards more than the import
         (".bare", (False, False, False)),
@@ -366,7 +385,7 @@ def test_an_import_guarded_by_except_import_error_closes_no_cycle(handler: str) 
     )
     graph = builder.graph()
     assert graph["pkg/a.py"]["pkg/b.py"]["guarded"] is True  # kept for reachability
-    assert not builder.cycle_subgraph().has_edge("pkg/a.py", "pkg/b.py")
+    assert not cycle_graph(builder.graph()).has_edge("pkg/a.py", "pkg/b.py")
     assert build_file_scc_index(graph) == {}
     assert _cycles(builder) == []
 
@@ -388,3 +407,44 @@ def test_an_unguarded_import_still_closes_the_cycle(a_source: str) -> None:
     plans = _cycles(builder)
     assert len(plans) == 1
     assert set(plans[0].plan["cycle"]) == {"pkg/a.py", "pkg/b.py"}
+
+
+@pytest.mark.parametrize(
+    ("source", "module", "expected"),
+    [
+        # Positive: TYPE_CHECKING aliased from typing / typing_extensions is type-only.
+        (
+            "from typing import TYPE_CHECKING as TC\nif TC:\n    from .a import A\n",
+            ".a",
+            (True, False),
+        ),
+        (
+            "from typing_extensions import TYPE_CHECKING as GUARD\nif GUARD:\n    from .b import B\n",
+            ".b",
+            (True, False),
+        ),
+        # Negative: another symbol aliased as TC is NOT TYPE_CHECKING -> runtime edge.
+        (
+            "from typing import List as TC\nif TC:\n    from .c import C\n",
+            ".c",
+            (False, False),
+        ),
+        # Negative: TYPE_CHECKING aliased from an unrelated module -> runtime edge.
+        (
+            "from other_mod import TYPE_CHECKING as TC\nif TC:\n    from .d import D\n",
+            ".d",
+            (False, False),
+        ),
+        # Negative: TYPE_CHECKING aliased inside a function is not a module-level guard.
+        (
+            "def f():\n    from typing import TYPE_CHECKING as TC\nif TC:\n    from .e import E\n",
+            ".e",
+            (False, False),
+        ),
+    ],
+)
+def test_python_aliased_type_checking_guards(
+    source: str, module: str, expected: tuple[bool, bool]
+) -> None:
+    assert _kinds("pkg/a.py", source)[module] == expected
+

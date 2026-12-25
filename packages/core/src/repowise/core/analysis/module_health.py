@@ -20,6 +20,8 @@ from typing import Any
 from repowise.core.analysis.health.aggregation import module_label
 from repowise.core.analysis.health.rows import field as row_field
 from repowise.core.analysis.health.rows import json_field
+from repowise.core.analysis.held_origins import counts_as_hotspot
+from repowise.core.analysis.knowledge_map import SILO_OWNER_PCT
 
 
 def module_health_score(
@@ -58,9 +60,26 @@ class ModuleAccumulator:
     top_hotspot_paths: list[tuple[float, str]] = field(default_factory=list)
 
 
+def _counted_hotspot(row: Any) -> bool:
+    """A hotspot the hotspot list shows: flagged, and its origin not held.
+
+    Rows carry ``code_origin`` and ``is_test`` from the file's health row. A
+    row whose ``health_row_id`` is ``None`` (the outer join found no health row)
+    reads its origin off its path, as the list does; a row without the field
+    reads as production.
+    """
+    no_row = row_field(row, "health_row_id", "") is None
+    return counts_as_hotspot(
+        row_field(row, "is_hotspot"),
+        row_field(row, "code_origin"),
+        row_field(row, "is_test"),
+        unscored_path=row_field(row, "file_path") if no_row else None,
+    )
+
+
 def _score(acc: ModuleAccumulator) -> dict:
     file_count = len(acc.files)
-    hotspot_count = sum(1 for m in acc.files if row_field(m, "is_hotspot"))
+    hotspot_count = sum(1 for m in acc.files if _counted_hotspot(m))
     # Rows include whole-file and package findings, so this is a bounded
     # finding-density proxy rather than a one-to-one count of dead symbols.
     dead_pct = (
@@ -86,7 +105,7 @@ def _score(acc: ModuleAccumulator) -> dict:
         primary_pct = cnt / file_count if file_count else 0.0
 
     score = module_health_score(
-        is_silo=primary_pct > 0.8,
+        is_silo=primary_pct > SILO_OWNER_PCT,
         hotspot_fraction=hotspot_count / file_count if file_count else 0.0,
         dead_pct=dead_pct,
         churn_pct=avg_churn,
@@ -105,7 +124,7 @@ def _score(acc: ModuleAccumulator) -> dict:
         "min_bus_factor": min_bus,
         "primary_owner": primary_owner,
         "primary_owner_pct": primary_pct,
-        "is_silo": primary_pct > 0.8,
+        "is_silo": primary_pct > SILO_OWNER_PCT,
         "decision_count": len(acc.decision_ids),
         "doc_coverage_pct": doc_pct * 100.0,
         "health_score": score,
@@ -120,7 +139,8 @@ def aggregate_modules(
 ) -> dict[str, ModuleAccumulator]:
     """Single pass over each input. O(files + symbols + dead + decisions).
 
-    ``git_rows`` are full ``git_metadata`` rows and define the modules: symbols,
+    ``git_rows`` are full ``git_metadata`` rows, each with its file's stored
+    ``code_origin`` and ``is_test`` beside it, and define the modules: symbols,
     dead code (``file_path``, ``lines``) and decisions (``id``,
     ``affected_modules_json``) that land outside them are dropped.
     """
@@ -140,7 +160,7 @@ def aggregate_modules(
         for a in json_field(m, "top_authors_json", []):
             if a.get("name"):
                 acc.contributors.add(a["name"])
-        if row_field(m, "is_hotspot"):
+        if _counted_hotspot(m):
             acc.top_hotspot_paths.append(
                 ((row_field(m, "temporal_hotspot_score") or 0.0), file_path)
             )

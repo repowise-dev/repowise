@@ -71,17 +71,57 @@ def test_the_temp_file_is_private_like_mkstemp(tmp_path: Path) -> None:
     assert os.stat(path).st_mode & 0o777 == 0o600
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_new_file_gets_the_umask_mode_not_the_private_temp_mode(tmp_path: Path) -> None:
+    old_umask = os.umask(0o022)
+    try:
+        atomic_write_text(tmp_path / "CLAUDE.md", "hi")
+    finally:
+        os.umask(old_umask)
+
+    assert os.stat(tmp_path / "CLAUDE.md").st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_an_existing_file_keeps_its_mode(tmp_path: Path) -> None:
+    target = tmp_path / "config.json"
+    target.write_text("old", encoding="utf-8")
+    os.chmod(target, 0o640)
+
+    atomic_write_text(target, "new")
+
+    assert os.stat(target).st_mode & 0o777 == 0o640
+
+
 def test_a_failed_write_leaves_no_temp_and_keeps_the_old_file(monkeypatch, tmp_path: Path) -> None:
     target = tmp_path / "config.json"
     target.write_text("old", encoding="utf-8")
 
-    def _refuse_replace(self: Path, _dst: Path) -> None:
+    def _refuse_replace(_src: str, _dst: Path) -> None:
         raise PermissionError(13, "Access is denied")
 
-    monkeypatch.setattr(Path, "replace", _refuse_replace)
+    monkeypatch.setattr(os, "replace", _refuse_replace)
 
     with pytest.raises(PermissionError):
         atomic_write_text(target, "new")
 
     assert target.read_text(encoding="utf-8") == "old"
     assert [p.name for p in tmp_path.iterdir()] == ["config.json"]
+
+
+def test_a_reader_holding_the_file_for_a_moment_does_not_lose_the_write(
+    monkeypatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "config.json"
+    target.write_text("old", encoding="utf-8")
+    replace, refusals = os.replace, [PermissionError(13, "Access is denied")] * 2
+
+    def _held(src: str, dst: Path) -> None:
+        if refusals:
+            raise refusals.pop()
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _held)
+    atomic_write_text(target, "new")
+
+    assert target.read_text(encoding="utf-8") == "new"

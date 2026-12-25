@@ -12,12 +12,34 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import click
+from rich.markup import escape
 from rich.table import Table
 
+from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import console, get_db_url_for_repo
 from repowise.cli.output import emit_json, emit_refusal
+from repowise.cli.worktree import detect_worktree_base
 from repowise.core.agents.identity import is_agent_slug
 from repowise.core.analysis.decisions.lifecycle import ACCEPTER_SESSION_MAX
+
+
+def _decision_stores(repo_path: Path) -> list[Path]:
+    """The checkouts whose index a decision write goes to; *repo_path* is last.
+
+    An indexed worktree's index goes when the worktree is removed, so its base
+    checkout is written first and the worktree's own index mirrors it. Checkouts
+    sharing one configured database have no second store to write.
+    """
+    from repowise.core.persistence.database import has_db_store
+
+    base = detect_worktree_base(repo_path)
+    if (
+        base is None
+        or not has_db_store(base)
+        or get_db_url_for_repo(base) == get_db_url_for_repo(repo_path)
+    ):
+        return [repo_path]
+    return [base, repo_path]
 
 
 @asynccontextmanager
@@ -27,7 +49,7 @@ async def _open_store(repo_path: Path):
     A factory, so ``add`` can embed after its session commits. A locked or
     unreadable store is reported as one line, not a SQL traceback.
     """
-    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.exc import DatabaseError
 
     from repowise.core.persistence import create_engine, create_session_factory, init_db
 
@@ -35,10 +57,11 @@ async def _open_store(repo_path: Path):
     try:
         await init_db(engine)
         yield create_session_factory(engine)
-    except OperationalError as exc:
-        raise click.ClickException(
+    except DatabaseError as exc:
+        raise reasoned_error(
             f"Could not use the index at {repo_path}: {exc.orig}. "
-            "If `repowise update` is running, retry once it finishes."
+            "If `repowise update` is running, retry once it finishes.",
+            reason="decision_store_busy",
         ) from exc
     finally:
         await engine.dispose()
@@ -59,7 +82,14 @@ async def _resolve_decision_id(session, decision_id: str) -> str | None:
     try:
         return await resolve_decision_id_prefix(session, decision_id)
     except AmbiguousDecisionIdError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(str(exc), reason="ambiguous_id") from exc
+
+
+#: Where a decision id comes from, for a refusal of one that matched nothing.
+ID_REMEDY = (
+    "`repowise decision list` shows the ids of decisions in force, "
+    "`repowise decision candidates` the rest."
+)
 
 
 def _emit_lifecycle(rec, decision_id: str, action: str, fmt: str, note: str = "") -> None:
@@ -69,11 +99,13 @@ def _emit_lifecycle(rec, decision_id: str, action: str, fmt: str, note: str = ""
     typo'd id from a successful confirm when both returned 0.
     """
     if rec is None:
-        if fmt == "json":
-            emit_json({"error": "decision_not_found", "decision_id": decision_id})
-        else:
-            console.print(f"[red]Decision not found: {decision_id}[/red]")
-        raise click.exceptions.Exit(1)
+        emit_refusal(
+            "decision_not_found",
+            f"Decision not found: {decision_id}",
+            fmt,
+            decision_id=decision_id,
+            remedy=ID_REMEDY,
+        )
     if fmt == "json":
         emit_json({"id": rec.id, "status": rec.status, "action": action})
         return
@@ -159,7 +191,104 @@ async def _resolve_one(session, token: str):
     return rec, None
 
 
-async def _review_batch(repo_path, tokens, *, action: str, verb: str, preview: bool, apply_one):
+_FULL_ID_LENGTH = 32
+
+#: Base refusals after which the verb still runs on the worktree's own record.
+_BASE_MISSED = frozenset({"decision_not_found", "already_accepted", "decision_store_busy"})
+
+
+async def _review_batch(repo_path, tokens, **verb_args) -> list[dict]:
+    """Run one verb over every id, in each index the write goes to.
+
+    A refusal in the base checkout's index is final, so the worktree's never
+    holds a change the base refused. One in ``_BASE_MISSED`` refuses nothing:
+    the base lacks the record, already has it in force, or could not be used.
+    """
+    *bases, own = _decision_stores(repo_path)
+    if not bases:
+        return await _review_in_store(own, tokens, **verb_args)
+    base = bases[0]
+
+    async def attempt(store: Path, ids: list[str]):
+        try:
+            return iter(await _review_in_store(store, ids, **verb_args))
+        except click.ClickException as exc:
+            failure = {"ok": False, "error": exc.reason, "message": exc.format_message()}
+            return iter([{"given": given, **failure} for given in ids])
+
+    plan = await _ids_in_own_store(own, tokens)
+    in_base = await attempt(base, [full for full, refusal in plan if refusal is None])
+    results = [refusal or _name_base(next(in_base), base) for _, refusal in plan]
+    again = [
+        refusal is None and (r["ok"] or r["error"] in _BASE_MISSED)
+        for (_, refusal), r in zip(plan, results, strict=True)
+    ]
+    in_own = await attempt(own, [full for (full, _), go in zip(plan, again, strict=True) if go])
+    return [
+        {**(_join_outcomes(first, next(in_own), base, own) if go else first), "given": token}
+        for token, first, go in zip(tokens, results, again, strict=True)
+    ]
+
+
+async def _ids_in_own_store(repo_path: Path, tokens) -> list[tuple[str, dict | None]]:
+    """Each token's full id in the worktree's index, or why it cannot be read there.
+
+    A prefix is read there, where the caller saw it: in the base it could name
+    another record. A token it does not hold, or an alias, is passed on as given,
+    and so is a full id when that index cannot be used.
+    """
+    from repowise.core.persistence import get_session
+
+    plan: list[tuple[str, dict | None]] = []
+    try:
+        async with _open_store(repo_path) as sf, get_session(sf) as session:
+            for token in tokens:
+                rec, refusal = await _resolve_one(session, token)
+                if rec is not None:
+                    plan.append((rec.id if rec.id.startswith(token.lower()) else token, None))
+                else:
+                    plan.append((token, refusal if refusal["error"] == "ambiguous_id" else None))
+    except click.ClickException as exc:
+        message = f"{exc.format_message()} Pass the full id to write the base checkout's index."
+        failure = {"ok": False, "error": exc.reason, "message": message}
+        return [
+            (token, None if len(token) == _FULL_ID_LENGTH else {"given": token, **failure})
+            for token in tokens
+        ]
+    return plan
+
+
+async def _expand_ref(repo_path: Path, token: str) -> str:
+    """A second id a verb takes, in full, so every index reads the same record."""
+    if len(_decision_stores(repo_path)) == 1:
+        return token
+    [(full, refusal)] = await _ids_in_own_store(repo_path, [token])
+    if refusal:
+        raise reasoned_error(refusal["message"], reason=refusal["error"])
+    return full
+
+
+def _name_base(outcome: dict, base: Path) -> dict:
+    """*outcome*, whose refusal says it came from the base checkout's index."""
+    if outcome["ok"] or outcome["error"] in _BASE_MISSED:
+        return outcome
+    return {**outcome, "message": f"{outcome['message']} (in the base checkout's index at {base})"}
+
+
+def _join_outcomes(first: dict, second: dict, base: Path, own: Path) -> dict:
+    """One id's outcome over both indexes, with a note when only one took it."""
+    use_own = second["ok"] or (not first["ok"] and second["error"] != "decision_not_found")
+    kept, other = (second, first) if use_own else (first, second)
+    if not kept["ok"] or other["ok"]:
+        return kept
+    here, there = (own, base) if use_own else (base, own)
+    note = f"Applies only to the index at {here}. At {there}: {other['message']}"
+    return {**kept, "note": note}
+
+
+async def _review_in_store(
+    repo_path: Path, tokens, *, action: str, verb: str, preview: bool, apply_one
+) -> list[dict]:
     """Apply *apply_one* to every id, keeping one refusal from ending the run.
 
     Each id runs inside its own savepoint. ``accept_decision`` edits the
@@ -247,7 +376,9 @@ def _emit_batch(
     else:
         _print_batch(results, len(failed), action, verb, preview, remedy)
     if failed:
-        raise click.exceptions.Exit(1)
+        # One id's refusal names the run's reason; several different ones do not.
+        errors = {r["error"] for r in failed}
+        raise failed_exit(errors.pop() if len(errors) == 1 else "decisions_refused")
 
 
 def _print_batch(
@@ -263,10 +394,17 @@ def _print_batch(
             outcome = f"[yellow]governs once it lands on {result['waits_for']}[/yellow]"
         table.add_row(result.get("id", result["given"])[:8], result.get("title", "")[:50], outcome)
     console.print(table)
+    for result in results:
+        _print_note(result)
     if preview:
         console.print("[dim]Nothing was written. Re-run without --preview.[/dim]")
     if failed and remedy:
         console.print(f"[dim]{remedy}[/dim]")
+
+
+def _print_note(result: dict) -> None:
+    if result.get("note"):
+        console.print(f"[yellow]{result['id'][:8]}: {escape(result['note'])}[/yellow]")
 
 
 def _emit_single(result: dict, token: str, verb: str, fmt: str, note: str, remedy: str) -> None:
@@ -279,6 +417,7 @@ def _emit_single(result: dict, token: str, verb: str, fmt: str, note: str, remed
             f"[green]Decision {result['id'][:8]} {result['action']}[/green]"
             + (f" {note}" if note else "")
         )
+        _print_note(result)
         return
     if result["error"] == "decision_not_found":
         _emit_lifecycle(None, token, "", fmt)
@@ -324,18 +463,27 @@ def _signer(agent: str, agent_session: str, *, accepter: str = "") -> _Signer:
 
 def _check_agent_flag(agent: str, accepter: str) -> None:
     if agent and accepter:
-        raise click.ClickException("Pass --agent or --as, not both: they name different signers.")
+        raise reasoned_error(
+            "Pass --agent or --as, not both: they name different signers.", reason="invalid_args"
+        )
     if agent and not is_agent_slug(agent):
-        raise click.ClickException(
-            f"{agent!r} is not a well-formed agent slug (lowercase, digits and underscores)."
+        raise reasoned_error(
+            f"{agent!r} is not a well-formed agent slug. Use lowercase letters, digits "
+            "and underscores, e.g. --agent claude_code.",
+            reason="invalid_args",
         )
 
 
 def _check_session_flag(agent_session: str, agent: str) -> None:
     if agent_session and not agent:
-        raise click.ClickException("--session names the agent signing; pass --agent too.")
+        raise reasoned_error(
+            "--session names the agent signing; pass --agent too.", reason="invalid_args"
+        )
     if len(agent_session) > ACCEPTER_SESSION_MAX:
-        raise click.ClickException(f"--session is at most {ACCEPTER_SESSION_MAX} characters.")
+        raise reasoned_error(
+            f"--session is at most {ACCEPTER_SESSION_MAX} characters; pass a shorter id.",
+            reason="invalid_args",
+        )
 
 
 def _preview_option(command):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.rails_routes import (
     _current_base,
@@ -110,6 +112,14 @@ class TestRailsRoutes:
         # Scoped routes
         assert "http::GET::/v1/status" in ids
 
+        # Concerns mixed into resources
+        assert "http::GET::/users/{param}" in ids
+        assert "http::GET::/users/{param}/followers" in ids
+        assert "http::GET::/followers" not in ids
+
+        # Drawn routes file
+        assert "http::GET::/api/v1/accounts" in ids
+
         # Commented-out route yields nothing
         assert not any("commented" in cid for cid in ids)
 
@@ -133,6 +143,133 @@ end
             "http::PATCH::/profile",
             "http::GET::/profile/settings",
         }
+
+    def test_route_containing_draw_is_not_treated_as_draw_call(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  get "/draw" => "pages#show"
+  get "/draw/canvas", to: "canvas#show"
+end
+""",
+        )
+        ids = _provider_ids(tmp_path)
+        assert "http::GET::/draw" in ids
+        assert "http::GET::/draw/canvas" in ids
+
+    def test_multi_concern_and_percent_symbols(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  concern :commentable do
+    resources :comments
+  end
+  concern :taggable do
+    resources :tags
+  end
+
+  resources :posts do
+    concerns :commentable, :taggable
+  end
+
+  resources :articles, concerns: %i[commentable taggable]
+end
+""",
+        )
+        ids = _provider_ids(tmp_path)
+        assert "http::GET::/posts/{param}/comments" in ids
+        assert "http::GET::/posts/{param}/tags" in ids
+        assert "http::GET::/articles/{param}/comments" in ids
+        assert "http::GET::/articles/{param}/tags" in ids
+
+    def test_draw_escape_and_concern_source_file(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  concern :auditable do
+    get :audit
+  end
+  draw "../../../escape"
+  draw :api
+end
+""",
+        )
+        _write(
+            tmp_path,
+            "config/routes/api.rb",
+            """scope "/api" do
+  resources :users do
+    concerns :auditable
+  end
+end
+""",
+        )
+        contracts = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider" and "/audit" in c.contract_id]
+        assert len(contracts) == 1
+        assert contracts[0].file_path == "config/routes.rb"
+
+    def _around(self, repo: Path, part: str) -> None:
+        body = f"  get '/first'\n{part}  get '/last'\n"
+        _write(repo, "config/routes.rb", f"Rails.application.routes.draw do\n{body}end\n")
+
+    @pytest.mark.parametrize(
+        "drawn",
+        [
+            {"a": "get '/a'\ndraw(:a)\n"},
+            {"a": "get '/a'\ndraw(:b)\n", "b": "draw(:a)\n"},
+            {"a": "get '/a'\nconcern :c do\n  draw(:a)\nend\nconcerns :c\n"},
+        ],
+    )
+    def test_a_file_that_draws_itself_is_read_once(
+        self, tmp_path: Path, drawn: dict[str, str]
+    ) -> None:
+        self._around(tmp_path, "  draw(:a)\n")
+        for name, text in drawn.items():
+            _write(tmp_path, f"config/routes/{name}.rb", text)
+        assert _provider_ids(tmp_path) == {f"http::GET::/{p}" for p in ("first", "a", "last")}
+
+    def test_a_file_drawn_in_two_scopes_gives_both(self, tmp_path: Path) -> None:
+        scopes = "".join(f"  namespace :{n} do\n    draw(:a)\n  end\n" for n in ("x", "y"))
+        self._around(tmp_path, scopes)
+        _write(tmp_path, "config/routes/a.rb", "get 'a'\n")
+        assert {"http::GET::/x/a", "http::GET::/y/a"} < _provider_ids(tmp_path)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "concern :c do\n get 'q'\n concerns :c\nend\n",
+            "concern :c do\n get 'q'\n concerns :d\nend\nconcern :d do\n concerns :c\nend\n",
+            "concern :c do\n get 'q'\n resources :k, only: [], concerns: :c\nend\n",
+        ],
+    )
+    def test_a_concern_that_includes_itself_is_read_once(self, tmp_path: Path, body: str) -> None:
+        self._around(tmp_path, body + "resources :p, only: [], concerns: :c\n")
+        found = {f"http::GET::/{p}" for p in ("first", "p/{param}/q", "last")}
+        assert _provider_ids(tmp_path) == found
+
+    def test_a_drawn_file_in_another_encoding_is_read(self, tmp_path: Path) -> None:
+        self._around(tmp_path, "  draw(:a)\n")
+        _write(tmp_path, "config/routes/a.rb", "")
+        (tmp_path / "config/routes/a.rb").write_bytes("# caf\xe9\nget '/a'\n".encode("latin-1"))
+        assert _provider_ids(tmp_path) == {f"http::GET::/{p}" for p in ("first", "a", "last")}
+
+    def test_a_drawn_file_that_cannot_be_read_costs_only_itself(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._around(tmp_path, "  draw(:a)\n")
+        _write(tmp_path, "config/routes/a.rb", "get '/a'\n")
+        real = Path.read_text
+
+        def refuse(path: Path, *args: object, **kwargs: object) -> str:
+            if path.name == "a.rb":
+                raise PermissionError(path)
+            return real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(Path, "read_text", refuse)
+        assert _provider_ids(tmp_path) == {"http::GET::/first", "http::GET::/last"}
 
     def test_scope_namespace_and_member_inline_end(self, tmp_path: Path) -> None:
         _write(

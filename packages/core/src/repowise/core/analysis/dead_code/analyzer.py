@@ -3,8 +3,8 @@
 All analysis is graph traversal + SQL. No LLM calls. Must complete in
 < 10 seconds.
 
-The four detection passes (unreachable files, unused exports, unused
-internals, zombie packages) live as methods on this class. Constants,
+The detection passes (unreachable files, unused exports, unused internals,
+zombie packages, unused methods) live in ``passes/``. Constants,
 data models, dynamic-import markers and the symbol, decorator and
 source-scan rules live in sibling modules under this package.
 """
@@ -12,17 +12,26 @@ source-scan rules live in sibling modules under this package.
 from __future__ import annotations
 
 import fnmatch
+import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from ...code_origin import code_origin
+from ...ids import UNREAD_USES_ATTR
+from ...ingestion.dispatch_edges import overridden_members
+from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
+from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
+from ...ingestion.traverser import TEMPLATE_REASON
+from ...one_file import only_this_file
+from ..published_packages import PUBLISHED_ROOTS
 from .apex_reachability import ApexLiveness, settle_apex_findings
 from .c_name_uses import (
     DEFINITION_HEADER_LINES,
@@ -31,6 +40,7 @@ from .c_name_uses import (
 )
 from .constants import (
     _DEFAULT_DYNAMIC_PATTERNS,
+    _OPEN_CALL_USE_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
     never_flag_path,
 )
@@ -72,12 +82,16 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
     _symbol_span,
 )
 from .go_name_uses import drop_go_package_uses
+from .godot_scripts import computed_loads
+from .jvm_reflections import drop_reflections_findings
 from .kotlin_multiplatform import settle_platform_declarations
+from .load_time_calls import mark_load_time_calls
 from .meta_annotations import MetaAnnotations
 from .models import DeadCodeFindingData, DeadCodeKind, DeadCodeReport
 from .module_strings import drop_named_modules
 from .name_occurrences import (
     IDENTIFIER_RE,
+    JS_IDENTIFIER_RE,
     clamp_named_types,
     clamp_path_mentions,
     clamp_unverified_absence,
@@ -91,6 +105,7 @@ from .pascal_name_uses import drop_pascal_name_uses
 from .passes.unreachable_files import UnreachableFilePass
 from .passes.unused_exports import UnusedExportPass
 from .passes.unused_internals import UnusedInternalPass
+from .passes.unused_methods import UnusedMethodPass
 from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
 from .risk_factors import (
@@ -112,7 +127,6 @@ from .swift_reachability import (
 )
 from .symbol_rules import (  # noqa: F401  (moved rules re-exported)
     _CPP_BUILTIN_MACROS,
-    _CPP_TYPE_DECLARATION_KINDS,
     _ENTRY_POINT_SYMBOL_NAMES,
     _LANGUAGE_NON_IMPORTABLE,
     _NON_IMPORTABLE_SYMBOL_KINDS,
@@ -128,7 +142,12 @@ from .symbol_rules import (  # noqa: F401  (moved rules re-exported)
     _nested_class_used,
     _non_importable_kinds,
 )
+from .template_scripts import clamp_template_scripts
+from .text_loads import drop_text_loaded
 from .token_cache import token_cache
+
+if TYPE_CHECKING:
+    from ...build_units import BuildUnitIndex
 
 #: The unindexed scan below and the repo-wide absence check ask the same
 #: question of different file sets, so they share one identifier shape rather
@@ -152,6 +171,16 @@ _IDENTIFIER_RE = IDENTIFIER_RE
 _UNINDEXED_SCAN_PER_FILE_BYTES = 4 * 1024 * 1024
 _UNINDEXED_SCAN_TOTAL_BYTES = 32 * 1024 * 1024
 
+#: A quoted module path an unread file writes (``"@/registry/blocks/login/page"``,
+#: ``'../lib/util'``): at least two segments, so a bare package name never matches.
+_UNINDEXED_SPECIFIER_RE = re.compile(rb"""["'](?:\.{1,2}/|[@~]/)*([\w@-][\w@.-]*(?:/[\w@.-]+)+)["']""")
+
+#: The ceiling for a file an unread file imports by path, such as
+#: a generated registry index. Stronger evidence of use than a shared name
+#: (``RISK_CAP_CONFIDENCE``), so it drops below the default floor: listed with
+#: ``min_confidence`` 0, counted as hidden otherwise.
+IMPORTED_BY_UNREAD_FILE_CONFIDENCE = 0.3
+
 
 logger = structlog.get_logger(__name__)
 
@@ -171,8 +200,12 @@ class DeadCodeAnalyzer:
         unindexed_source_files: list[tuple[str, str]] | None = None,
         dotnet_index: Any | None = None,
         as_of: datetime | None = None,
+        build_units: BuildUnitIndex | None = None,
     ) -> None:
         self.graph = graph
+        # The repo's build units (``GraphBuilder.build_units``): a package
+        # another unit declares a dependency on is no zombie.
+        self._build_units = build_units
         # "Now" for git-age checks; resolved from the repo on first use.
         self._as_of = as_of
         # The C# resolver's project index (``GraphBuilder.dotnet_index``):
@@ -194,8 +227,9 @@ class DeadCodeAnalyzer:
         self._unindexed_source_files = list(unindexed_source_files or [])
         self._repo_root = repo_root
         self._source_map = source_map
-        self._unindexed_tokens: frozenset[str] | None = None
+        self._unindexed_tokens: dict[str, str] | None = None
         self._unindexed_swift_tokens: set[str] = set()
+        self._unindexed_specifiers: set[str] = set()
         # Kept for the absence check below, which is the one pass that needs
         # the raw text of *every* indexed file rather than of a suffix-filtered
         # subset. Empty when a caller has no source access, which is what makes
@@ -213,6 +247,8 @@ class DeadCodeAnalyzer:
         self._dynamic_import_files = find_dynamic_import_files(
             parsed_files or {}, source_map
         ) | find_dynamic_edge_files(graph)
+        godot_loaders, godot_folders = computed_loads(self._parsed_files, self._source_map)
+        self._dynamic_import_files |= godot_loaders
         # Parent directories of the above, precomputed once.
         #
         # the unreachable-file pass asks "does any dynamic-import file sit
@@ -229,7 +265,7 @@ class DeadCodeAnalyzer:
         # or update them together.
         self._dynamic_import_dirs: set[str] = {
             str(Path(dif).parent) for dif in self._dynamic_import_files
-        }
+        } | godot_folders
         self._jsx_namespace_files: set[str] = _find_jsx_namespace_files(
             parsed_files or {}, source_map
         )
@@ -257,6 +293,8 @@ class DeadCodeAnalyzer:
         self._guard_cache: dict[str, list[tuple[str, str, str]]] = {}
         # {base id: overload member ids}, built on first use.
         self._overload_units: dict[str, list[str]] | None = None
+        # The calls left open that could run a symbol, built on first use.
+        self._open_calls: OpenCalls | None = None
         # Repo annotation classes that register what they annotate, built on first use.
         self._meta_annotations: MetaAnnotations | None = None
 
@@ -289,12 +327,30 @@ class DeadCodeAnalyzer:
         if self._swift_named_files is None:
             self._swift_named_files = build_swift_named_files(self.graph, self._source_map)
         return ReachabilityRescues(
+            repo_root=self._repo_root,
             bundler_alias_targets=frozenset(self._bundler_alias_targets),
             whitelist=frozenset(whitelist),
             package_files=self._package_files,
             csharp_named_files=self._csharp_named_files,
             swift_named_files=self._swift_named_files,
             apex_live_files=self._apex().live,
+            meta_registered_files=self._meta_registered_files(),
+        )
+
+    def _meta_registered_files(self) -> frozenset[str]:
+        """JVM files declaring a symbol a repo meta-annotation registers."""
+        self._framework_meta_annotations("")
+        if not self._meta_annotations:
+            return frozenset()
+        return frozenset(
+            path
+            for path in self._source_map
+            if path.endswith((".java", ".kt"))
+            and (meta := self._framework_meta_annotations(path))
+            and any(
+                _is_framework_registered(sym.get("decorators") or [], meta)
+                for _, sym in self._defined_symbols(path)
+            )
         )
 
     def _apex(self) -> ApexLiveness:
@@ -319,8 +375,8 @@ class DeadCodeAnalyzer:
 
         *on_step* is an optional callable invoked with a stage name after
         each detector finishes (``unreachable_files``, ``unused_exports``,
-        ``unused_internals``, ``zombie_packages``). Used by the CLI to
-        advance per-stage progress; safe to pass ``None``.
+        ``unused_internals``, ``zombie_packages``, ``unused_methods``). Used by
+        the CLI to advance per-stage progress; safe to pass ``None``.
         """
         cfg = config or {}
         dynamic_patterns = cfg.get("dynamic_patterns", _DEFAULT_DYNAMIC_PATTERNS)
@@ -329,12 +385,19 @@ class DeadCodeAnalyzer:
         # pass already honours.
         whitelist = set(cfg.get("whitelist", [])) | self._unjudged_by_origin()
 
-        findings = self._run_passes(cfg, dynamic_patterns, whitelist, on_step)
-        # The settle passes rescan every file's text; an unchanged file's
-        # tokens come from the last run's cache in the index directory.
+        # The unreachable-file pass and the settle passes rescan every file's
+        # text; an unchanged file's tokens come from the last run's cache in
+        # the index directory.
         cache_dir = Path(self._repo_root) / ".repowise" if self._repo_root is not None else None
         with token_cache(cache_dir):
+            findings = self._run_passes(cfg, dynamic_patterns, whitelist, on_step)
             findings = self._settle(findings)
+            # After the settling, which reads names for the other kinds: this pass
+            # searches them itself, member by member.
+            if cfg.get("detect_unused_methods", True):
+                findings += UnusedMethodPass(self).run(dynamic_patterns, whitelist)
+                if on_step:
+                    on_step("unused_methods")
 
         min_conf = cfg.get("min_confidence", RISK_CAP_CONFIDENCE)
         hidden_below_threshold = sum(1 for f in findings if f.confidence < min_conf)
@@ -377,21 +440,29 @@ class DeadCodeAnalyzer:
         # uses. Each settles the finding before any clamp re-scores it.
         findings = settle_apex_findings(findings, self._apex(), self._source_map)
         findings = self._drop_csharp_named_exports(findings)
+        findings = drop_reflections_findings(findings, self.graph, self._source_map)
         findings = drop_preprocessed_named_elsewhere(
             findings,
             self._source_map,
             self._preprocessed_declaration_sites(),
-            self._unindexed_identifier_tokens(),
+            self._unindexed_identifier_tokens().keys(),
         )
         # Same for Go, scoped to the package and to importers naming it.
         findings = drop_go_package_uses(findings, self._source_map, self.graph)
         # And Pascal, scoped to the unit and the units that ``uses`` it.
         findings = drop_pascal_name_uses(findings, self._source_map, self.graph)
+        # And a script a page loads by URL, or a class a document includes.
+        findings = drop_text_loaded(
+            findings, self._source_map, lambda: self._unread_texts(pages_too=True), self._repo_root
+        )
         # Before the confidence filter, not after: a finding an unread importer
         # could explain must be able to fall *below* min_confidence and drop
         # out entirely, rather than being reported at a number it no longer
         # deserves.
         findings = self._clamp_for_unindexed_importers(findings)
+        findings = self._clamp_for_unread_uses(findings)
+        templates = [p for p, why in self._unindexed_source_files if why == TEMPLATE_REASON]
+        findings = clamp_template_scripts(findings, templates, self.graph, self._source_map)
         # Before the name search: an ``expect``'s own ``actual`` files write its
         # name, which that search would read as a use elsewhere.
         findings = settle_platform_declarations(findings, self._source_map)
@@ -421,7 +492,8 @@ class DeadCodeAnalyzer:
             BuildFacts(repo_root=self._repo_root, dotnet_index=self._dotnet_index),
         )
 
-        return apply_deletion_gate(findings, self.graph, self._repo_root)
+        findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
+        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""
@@ -457,21 +529,36 @@ class DeadCodeAnalyzer:
     def _published_api_languages(
         self, findings: list[DeadCodeFindingData], type_names: dict[str, frozenset[str]]
     ) -> dict[str, str]:
-        """Language of each file whose finding is about public API.
+        """Language of each file or package whose finding is about public API.
 
         Every unused export is; an unreachable file only when it declares a
-        public type (*type_names*).
+        public type (*type_names*); a zombie package always, in the language
+        most of its files are written in that has a published-package rule.
         """
         files = {
             f.file_path
             for f in findings
             if f.kind is DeadCodeKind.UNUSED_EXPORT or type_names.get(f.file_path)
         }
-        return {
+        languages = {
             path: self.graph.nodes[path].get("language", "")
             for path in files
             if self.graph.has_node(path)
         }
+        packages = {f.file_path for f in findings if f.kind is DeadCodeKind.ZOMBIE_PACKAGE}
+        return languages | self._package_languages(packages) if packages else languages
+
+    def _package_languages(self, packages: set[str]) -> dict[str, str]:
+        """Each top-level package's most common language that has a published-package rule."""
+        counts: dict[str, Counter[str]] = {}
+        for node, data in self.graph.nodes(data=True):
+            language = data.get("language", "")
+            if data.get("node_type") == "symbol" or language not in PUBLISHED_ROOTS:
+                continue
+            top = str(node).partition("/")[0]
+            if top in packages:
+                counts.setdefault(top, Counter())[language] += 1
+        return {pkg: c.most_common(1)[0][0] for pkg, c in counts.items()}
 
     # ------------------------------------------------------------------
     # Detection methods
@@ -513,8 +600,8 @@ class DeadCodeAnalyzer:
             sites.setdefault(data.get("name", ""), []).append((data.get("file_path", ""), start, end))
         return sites
 
-    def _unindexed_identifier_tokens(self) -> frozenset[str]:
-        """Identifiers appearing in the source files ingestion never read.
+    def _unindexed_identifier_tokens(self) -> dict[str, str]:
+        """Identifiers in the source files ingestion never read, each with a file writing it.
 
         Suppressing every finding whenever any file was skipped would gut the
         feature on a repo with one vendored bundle. Reading the skipped files
@@ -531,17 +618,43 @@ class DeadCodeAnalyzer:
         if self._unindexed_tokens is not None:
             return self._unindexed_tokens
         if not self._unindexed_source_files or self._repo_root is None:
-            self._unindexed_tokens = frozenset()
+            self._unindexed_tokens = {}
             return self._unindexed_tokens
 
-        tokens: set[str] = set()
+        tokens: dict[str, str] = {}
+        for rel_path, blob, is_template in self._unread_texts():
+            # ``finditer`` rather than ``findall``: the latter materialises
+            # every match at once, roughly 500k bytes objects for a 4 MB blob.
+            file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
+            if is_template:
+                # A script's name may hold ``$``, which the plain shape splits.
+                file_tokens |= {m.decode("ascii") for m in JS_IDENTIFIER_RE.findall(blob)}
+            tokens.update(dict.fromkeys(file_tokens - tokens.keys(), rel_path))
+            self._unindexed_specifiers.update(
+                _module_key(m.group(1).decode("utf-8", "ignore"))
+                for m in _UNINDEXED_SPECIFIER_RE.finditer(blob)
+            )
+            # Swift's same-module type references can explain a whole-file
+            # finding, but generated/vendor sources cannot vouch for liveness.
+            self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
+        self._unindexed_tokens = tokens
+        return self._unindexed_tokens
+
+    def _unread_texts(self, pages_too: bool = False) -> Iterator[tuple[str, bytes, bool]]:
+        """``(path, text, is_template)`` of each skipped file, within the read budget.
+
+        *pages_too* also reads a page skipped as minified (one long inline
+        script line), whose script tags still load files.
+        """
+        if self._repo_root is None:
+            return
         budget = _UNINDEXED_SCAN_TOTAL_BYTES
         for rel_path, reason in self._unindexed_source_files:
-            # A minified bundle is the one skipped file that must NOT feed this
-            # set. It is machine-packed and carries its whole dependency tree
+            # A minified bundle is the one skipped file that must NOT be read.
+            # It is machine-packed and carries its whole dependency tree
             # inlined, so a single 700 KB vendor bundle contributes tens of
             # thousands of identifiers and would clamp most of the report.
-            if reason == "minified":
+            if reason == "minified" and not (pages_too and rel_path.lower().endswith(PAGE_SUFFIXES)):
                 continue
             if budget <= 0:
                 break
@@ -551,15 +664,7 @@ class DeadCodeAnalyzer:
             except OSError:
                 continue
             budget -= len(blob)
-            # ``finditer`` rather than ``findall``: the latter materialises
-            # every match at once, roughly 500k bytes objects for a 4 MB blob.
-            file_tokens = {m.group().decode("ascii", "ignore") for m in _IDENTIFIER_RE.finditer(blob)}
-            tokens.update(file_tokens)
-            # Swift's same-module type references can explain a whole-file
-            # finding, but generated/vendor sources cannot vouch for liveness.
-            self._unindexed_swift_tokens.update(unindexed_swift_tokens(rel_path, file_tokens))
-        self._unindexed_tokens = frozenset(tokens)
-        return self._unindexed_tokens
+            yield rel_path, blob, reason == TEMPLATE_REASON
 
     def _clamp_for_unindexed_importers(
         self, findings: list[DeadCodeFindingData]
@@ -594,16 +699,67 @@ class DeadCodeAnalyzer:
             # every unrelated private `add` in the repo would clamp with it.
             if finding.kind is DeadCodeKind.UNUSED_INTERNAL:
                 continue
+            # Importing a file reaches the file, not each of its exports.
+            importer_path = (
+                self._unindexed_path_import(finding.file_path)
+                if finding.kind is DeadCodeKind.UNREACHABLE_FILE
+                else None
+            )
+            if importer_path:
+                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
+                finding.safe_to_delete = False
+                finding.evidence.append(
+                    f"A file that was not indexed ({skipped_names}) imports "
+                    f"'{importer_path}', so its uses could not be checked"
+                )
+                continue
             name = unindexed_finding_name(finding, self.graph, self._unindexed_swift_tokens)
             if not name or name not in tokens:
                 continue
+            if finding.kind is DeadCodeKind.UNUSED_EXPORT:
+                # The reason is what every surface shows, and "no importers" is
+                # the inference this file takes away.
+                finding.reason = f"'{name}' is not imported, but {tokens[name]} names it"
             finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
             finding.safe_to_delete = False
             finding.evidence.append(
                 f"'{name}' appears in a file that was not indexed "
-                f"({skipped_names}), so its references could not be checked"
+                f"({tokens[name]}), so its references could not be checked"
             )
         return findings
+
+    def _clamp_for_unread_uses(
+        self, findings: list[DeadCodeFindingData]
+    ) -> list[DeadCodeFindingData]:
+        """Lower findings on a file whose uses outside source could not be checked."""
+        for finding in findings:
+            reason = self.graph.nodes.get(finding.file_path, {}).get(UNREAD_USES_ATTR)
+            if reason and finding.kind is not DeadCodeKind.UNUSED_INTERNAL:
+                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
+                finding.safe_to_delete = False
+                finding.evidence.append(reason)
+        return findings
+
+    def _unindexed_path_import(self, path: str) -> str | None:
+        """The module path an unread file writes to import *path*, if any.
+
+        Compared on the path's trailing segments, extension dropped, so an
+        alias or relative prefix in the import does not matter; ``x/index`` is
+        also reached as ``x``.
+        """
+        if not self._unindexed_specifiers:
+            return None
+        key = _module_key(path)
+        parts = key.split("/")
+        if parts[-1] == "index" and len(parts) > 2:
+            parts = parts[:-1]
+        # The whole path, or a tail of three segments or more: a short tail
+        # (``lib/utils``) recurs in every package of a monorepo.
+        tails = ["/".join(parts)] + ["/".join(parts[i:]) for i in range(1, len(parts) - 2)]
+        for tail in tails:
+            if tail in self._unindexed_specifiers:
+                return tail
+        return None
 
     def _defined_symbols(self, node: Any) -> list[tuple[str, dict]]:
         """``(symbol_id, data)`` for each symbol *node* defines."""
@@ -665,14 +821,14 @@ class DeadCodeAnalyzer:
         )
 
     def _guarded_renders(self, pred_file: str) -> list[tuple[str, str, str]]:
-        """``extract_guarded_jsx_renders`` for *pred_file*, read and parsed at most once."""
+        """``guarded_jsx_renders`` for *pred_file*, read at most once."""
         if pred_file not in self._guard_cache:
-            from .jsx_prop_guards import extract_guarded_jsx_renders
+            from .jsx_prop_guards import guarded_jsx_renders
 
             src = self._read_file_text(pred_file)
-            self._guard_cache[pred_file] = (
-                extract_guarded_jsx_renders(pred_file, src) if src else []
-            )
+            self._guard_cache[pred_file] = []
+            with only_this_file("guarded JSX renders", pred_file):
+                self._guard_cache[pred_file] = guarded_jsx_renders(pred_file, src) if src else []
         return self._guard_cache[pred_file]
 
     def days_since(self, when: datetime) -> int:
@@ -730,13 +886,15 @@ class DeadCodeAnalyzer:
 
         A plain id names its set when the set's members carry discriminators,
         which is how a composed constructor id ``path::X::X`` still finds
-        ``X::X#0`` and ``X::X#2``.
+        ``X::X#0`` and ``X::X#2``. A member that kept the plain id is one of them.
         """
         if self._overload_units is None:
             self._overload_units = overload_sets(
                 n for n in self.graph.nodes if isinstance(n, str)
             )
-        return self._overload_units.get(base_symbol_id(node), [])
+        base = base_symbol_id(node)
+        members = self._overload_units.get(base, [])
+        return [base, *members] if members and self.graph.has_node(base) else members
 
     def _has_inbound_use(self, node: str, _visiting: frozenset[str] = frozenset()) -> bool:
         """Whether any reachability-use edge lands on *node* or its overload set."""
@@ -754,6 +912,8 @@ class DeadCodeAnalyzer:
         """
         if not self.graph.has_node(node):
             return False
+        if any(not self._is_self_use(caller, node) for caller in self._undecided_callers(node)):
+            return True
         visiting = _visiting | {node}
         for pred in self.graph.predecessors(node):
             if (
@@ -765,7 +925,32 @@ class DeadCodeAnalyzer:
                 return True
             if pred != node and pred not in visiting and self._has_inbound_use(pred, visiting):
                 return True
-        return False
+        # A base method with too many implementations for edges still runs each of them.
+        return any(
+            base not in visiting and self._has_inbound_use(base, visiting)
+            for base in overridden_members(self.graph, node)
+        )
+
+    def _undecided_callers(self, node: str) -> set[str]:
+        """The callers of a call left open between *node* and others: one of them runs."""
+        data = self.graph.nodes[node]
+        if data.get("language") in _OPEN_CALL_USE_LANGUAGES and data.get("kind") in ("function", "method"):
+            return {call.caller for call in self._open.reaching(node)}
+        return {call.caller for call in self._open.naming(node)}
+
+    @property
+    def _open(self) -> OpenCalls:
+        if self._open_calls is None:
+            self._open_calls = OpenCalls(self.graph)
+        return self._open_calls
+
+    def _callers_of(self, member: str) -> set[str]:
+        """Every symbol that calls *member* or may call it."""
+        return self._undecided_callers(member) | {
+            pred
+            for pred in self.graph.predecessors(member)
+            if self.graph.get_edge_data(pred, member, {}).get("edge_type") == "calls"
+        }
 
     def _is_self_use(self, pred: str, node: str) -> bool:
         """Whether *pred* sits inside *node*'s own span, so its edge is no outside use.
@@ -823,7 +1008,7 @@ class DeadCodeAnalyzer:
         """
         if path in whitelist:
             return True
-        if never_flag_path(path):
+        if never_flag_path(path, self._repo_root):
             return True
         # Workspace-driven never-flag — set by language warmups that read
         # the build manifest (Gradle non-``main`` source sets, Cargo
@@ -840,3 +1025,19 @@ class DeadCodeAnalyzer:
 
     def _name_matches_dynamic(self, name: str, patterns: tuple[str, ...]) -> bool:
         return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
+
+
+def _module_key(path: str) -> str:
+    """*path* as an import would spell it: POSIX, no leading ``./``, no source extension."""
+    key = _LEADING_RELATIVE_RE.sub("", path.replace("\\", "/"))
+    stem, dot, ext = key.rpartition(".")
+    if dot and "/" not in ext and ext.lower() in _MODULE_EXTENSIONS:
+        key = stem
+    return key
+
+
+_LEADING_RELATIVE_RE = re.compile(r"^(?:\.{1,2}/)+")
+
+_MODULE_EXTENSIONS = frozenset(
+    {"ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro", "py"}
+)

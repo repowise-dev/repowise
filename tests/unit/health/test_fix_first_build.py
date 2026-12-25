@@ -7,7 +7,6 @@ import copy
 import pytest
 
 from repowise.core.analysis.health.fix_first import FIX_EXCLUSIONS, build_fix_first
-from repowise.core.analysis.health.refactoring.recipe import ELSEWHERE_NOTE
 from tests.unit.health.fix_first_rows import (
     FINDINGS,
     METRICS,
@@ -358,7 +357,7 @@ def test_an_extract_method_step_carries_the_helper_header_and_call() -> None:
     # The header is on the step, in the full item; the compact row names the edit only.
     assert set(core.compact()["first_step"]) == {"action", "line"}
     # A finding with no plan of its own takes the same texts from the span it starts at.
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
     assert lone.action.steps[0].signature == "def _sum_rows(rows, limit):"
 
@@ -378,7 +377,7 @@ def test_an_unnamed_helper_is_left_out_of_titles() -> None:
 
 
 def test_an_item_no_test_reaches_says_to_pin_its_behaviour_first() -> None:
-    first = "No test reaches this; add a characterization test for `run` before the edit."
+    first = "Check whether a test runs `run`; if none does, add a characterization test before the edit."
     row = copy.deepcopy(REFACTORING[0])
     row["details"]["validation_profiles"] = [
         {"id": "validation_1", "basis": "unknown", "total": 0, "tests": [], "commands": [],
@@ -391,6 +390,14 @@ def test_an_item_no_test_reaches_says_to_pin_its_behaviour_first() -> None:
     queue = _build(validate=lambda *_: {"prerequisite": first})
     walk = next(i for i in queue.items if i.target.file_path == "src/plain.py")
     assert (walk.verify.basis, walk.verify.prerequisite) == ("unknown", first)
+
+
+def _borrowed(plans: list) -> list:
+    """``plans`` with the first one lifting from ``run`` in ``src/core.py``, and
+    removing enough of its CCN 44 to be named as a finding's step."""
+    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    plans[0]["evidence"] = {**plans[0]["evidence"], "ccn_removed": 5}
+    return plans
 
 
 def _staged_plans(count: int = 3, orchestrator: dict | None = None) -> list:
@@ -427,7 +434,7 @@ def test_a_staged_plan_without_its_complexity_figures_leaves_them_out() -> None:
 
 def test_a_finding_borrowing_a_staged_span_says_it_is_staged() -> None:
     plans = _staged_plans()
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
     assert lone.action.steps[0].text == (
         "Stage 1 of 3: Extract lines 20-35 of run into sum_rows(rows, limit) -> total "
@@ -469,61 +476,84 @@ def test_an_unstaged_plan_reads_as_before() -> None:
     assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
 
 
+def _second_run() -> tuple[list, list]:
+    """``src/core.py`` with a second ``run`` at lines 70-95: the item's second
+    step lifts lines 75-80 out of that one, not the ``run`` at line 10."""
+    row = copy.deepcopy(REFACTORING[0])
+    row["details"]["steps"][1].update(line_start=70, line_end=95)
+    plans = copy.deepcopy(PLANS)
+    plans[1]["plan"]["span"] = {"start": 75, "end": 80}
+    return [row], plans
+
+
+def _refactor_item(refactoring: list, plans: list):
+    return next(i for i in _build(refactoring=refactoring, plans=plans).items
+                if i.kind == "refactor")
+
+
+def test_steps_on_same_named_methods_name_each_by_its_line() -> None:
+    # A file may hold several methods of one name (``apply`` in seven classes);
+    # the bare name made lines 75-80 read as part of the run at line 10.
+    core = _refactor_item(*_second_run())
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run (line 10) into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of run (line 70) into <name>(); name it for what the lines do",
+    ]
+
+
+def test_steps_whose_name_is_unique_read_as_before() -> None:
+    # Two lifts from the one run at line 10 share its name and its line.
+    core = next(i for i in _build().items if i.kind == "refactor")
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 40-41 of run into <name>(); name it for what the lines do",
+    ]
+    # Methods of different names need no line to tell them apart.
+    refactoring, plans = _second_run()
+    refactoring[0]["details"]["steps"][1]["target_symbol"] = "walk"
+    core = _refactor_item(refactoring, plans)
+    assert [s.text for s in core.action.steps] == [
+        "Extract lines 20-35 of run into sum_rows(rows, limit) -> total",
+        "Extract lines 75-80 of walk into <name>(); name it for what the lines do",
+    ]
+
+
 def _anchored_plans(anchors: dict, staged: bool = False) -> list:
     plans = _staged_plans() if staged else copy.deepcopy(PLANS)
     plans[0]["plan"]["anchors"] = anchors
     return plans
 
 
-def test_an_anchored_step_quotes_the_text_its_span_starts_and_ends_with() -> None:
-    anchors = {"first": "    total = 0", "last": "    return total", "unique_in": "file"}
+def test_an_anchored_step_names_its_lines_not_the_source_text() -> None:
+    # Anchors hold raw, indented, possibly multi-line source: the one-line step
+    # names the span by its lines and leaves the anchors on the plan.
+    anchors = {"first": "    total = 0\n    n = 1", "last": "    return total", "unique_in": "file"}
     core = next(i for i in _build(plans=_anchored_plans(anchors)).items if i.kind == "refactor")
     step = core.action.steps[0]
-    assert step.text == (
-        "Extract run from `    total = 0` to `    return total` into sum_rows(rows, limit) -> total"
-    )
-    # The line stays as a hint; the anchors replace the line range in the text.
-    assert step.line == 20 and "lines 20-35" not in step.text
+    assert step.text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
+    assert step.line == 20
 
 
-def test_a_staged_anchored_step_quotes_its_first_stage_with_the_helper_brief() -> None:
+def test_a_staged_anchored_step_names_its_lines_with_the_helper_brief() -> None:
     plans = _anchored_plans({"first": "a = 1", "last": "b = `x`", "unique_in": "file"}, staged=True)
     plans[0]["plan"]["new_symbol"] = {"signature_text": "def sum_rows(rows, limit):"}
     core = next(i for i in _build(plans=plans).items if i.kind == "refactor")
-    # A backtick inside an anchor widens its fence; the text keeps the helper's brief
-    # because a surface that shows only the text has no header beside it.
+    # The text keeps the helper's brief: a surface that shows only the text has
+    # no header beside it.
     assert core.action.steps[0].text == (
-        "Stage 1 of 3: Extract run from `a = 1` to `` b = `x` `` into "
+        "Stage 1 of 3: Extract lines 20-35 of run into "
         "sum_rows(rows, limit) -> total (CCN 44 -> 9 after all 3)"
     )
     assert core.action.steps[0].signature == "def sum_rows(rows, limit):"
 
 
-def test_an_anchor_unique_only_in_its_function_says_so() -> None:
+def test_a_borrowed_anchored_step_names_its_lines() -> None:
     anchors = {"first": "x = 1\n    y = 2", "last": "return y", "unique_in": "function"}
     plans = _anchored_plans(anchors)
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
-    # A finding with no plan of its own borrows the span with its anchors.
-    assert lone.action.steps[0].text == (
-        "Extract run from `x = 1\n    y = 2` to `return y` into sum_rows(rows, limit) -> total. "
-        f"{ELSEWHERE_NOTE}"
-    )
-
-
-def test_a_staged_anchor_unique_only_in_its_function_says_so_after_the_stage() -> None:
-    plans = _anchored_plans({"first": "a = 1", "last": "b = 2", "unique_in": "function"}, staged=True)
-    core = next(i for i in _build(plans=plans).items if i.kind == "refactor")
-    assert core.action.steps[0].text == (
-        "Stage 1 of 3: Extract run from `a = 1` to `b = 2` into sum_rows(rows, limit) -> total "
-        f"(CCN 44 -> 9 after all 3). {ELSEWHERE_NOTE}"
-    )
-
-
-def test_malformed_anchors_fall_back_to_lines() -> None:
-    plans = _anchored_plans({"first": "a = 1", "last": None})
-    core = next(i for i in _build(plans=plans).items if i.kind == "refactor")
-    assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
+    # A finding with no plan of its own borrows the span by its lines.
+    assert lone.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
 
 
 def test_a_plan_that_leaves_its_function_above_the_bar_can_wait() -> None:
@@ -543,10 +573,8 @@ def test_a_plan_that_leaves_its_function_above_the_bar_can_wait() -> None:
 
 
 def test_a_finding_borrowing_a_plan_that_leaves_it_above_the_bar_says_so() -> None:
-    plans = copy.deepcopy(PLANS)
+    plans = _borrowed(copy.deepcopy(PLANS))
     plans[0].update(
-        file_path="src/core.py",
-        target_symbol="src/core.py::run",
         rank_json='{"leaves_above_bar": "leaves run at CCN 41, still above the break-up bar; '
         'more stages needed"}',
     )
@@ -576,7 +604,7 @@ def _hidden_plan(plans: list | None = None) -> tuple[list, list]:
     """The function's Extract Method plan is stored and open, but its
     opportunity recovers too little health to be an item of its own."""
     plans = copy.deepcopy(PLANS) if plans is None else plans
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     small = {**REFACTORING[1], "opportunity_id": "refop2_core_small", "file_path": "src/core.py"}
     return plans, [small]
 
@@ -603,6 +631,11 @@ def test_a_finding_whose_plan_is_below_the_worth_floor_leads_with_that_plan() ->
     assert run.next_call.arguments == {"plan_id": "refac2_big"}
     assert run.next_call.cli == "repowise health --plan refac2_big"
     assert "stored plan" not in run.confidence.reason + run.effort.basis
+    # The whole fix is sized from the function's lines, not the plan's lift.
+    assert (run.effort.bucket, run.effort.basis) == (
+        "S",
+        "inferred from about 40 of the 50 lines of run, CCN 44; the plan sizes its first lift only",
+    )
     # Ranked as the finding was: only what it says about its plan changes.
     before = _run(PLANS, refactoring)
     assert (run.id, run.rank, run.tier, run.value) == (
@@ -656,9 +689,9 @@ def test_a_step_whose_parameter_object_cannot_be_written_is_not_offered() -> Non
     queue = _build(plans=_object_plans(declaration_text=None))
     assert "refac2_big" not in {p for i in queue.items for p in i.source.plan_ids}
     plans = _object_plans(construct_text="")
-    plans[0].update(file_path="src/core.py", target_symbol="src/core.py::run")
+    _borrowed(plans)
     lone = _build(plans=plans, refactoring=[], performance=[]).lead
-    assert lone.action.steps[0].call is None
+    assert all(s.call is None for s in lone.action.steps)
 
 
 def test_a_staged_plan_leading_a_finding_names_its_helpers() -> None:
@@ -686,6 +719,9 @@ def test_a_plan_that_does_not_lower_the_function_leaves_the_finding_as_it_was() 
     assert run.title == "Break up run (CCN 44, 50 lines)"
     assert run.source.plan_ids == ()
     assert run.next_call.arguments == {"targets": ["src/core.py"], "include": ["biomarkers"]}
+    # No plan leads it, so it shows no step from that plan either.
+    assert run.action.steps == ()
+    assert "first_step" not in run.compact()
 
 
 def test_a_dismissed_plan_never_gives_a_finding_its_step() -> None:
@@ -693,7 +729,7 @@ def test_a_dismissed_plan_never_gives_a_finding_its_step() -> None:
     plans[0]["status"] = "resolved"
     run = _run(plans, refactoring)
     assert run.title == "Break up run (CCN 44, 50 lines)"
-    assert run.source.plan_ids == () and "Extract" not in run.action.steps[0].text
+    assert run.source.plan_ids == () and run.action.steps == ()
 
 
 def _hotspot(function: str, commits: int) -> dict:
@@ -765,3 +801,87 @@ def test_a_fix_gain_rescores_its_file_with_hidden_findings() -> None:
     assert [f["public_id"] for f in split["src/big.py"][0]] == ["finding_b1", "finding_b2"]
     assert files.gain(lead) == removal_gain([*rows, *hidden], [(lead, 1.0)])
     assert files.gain(lead) < removal_gain(rows, [(lead, 1.0)])
+
+
+def test_a_finding_is_sized_from_the_lines_its_fix_touches() -> None:
+    from repowise.core.analysis.health.fix_first.finding_units import _finding_effort
+
+    def lead(marker: str, **details: object) -> dict:
+        return {"biomarker_type": marker, "line_start": 12, "line_end": 12, "details": details}
+
+    big = _finding_effort(lead("complex_method"), {"ccn": 94, "nloc": 369}, "updateFrom", None)
+    assert (big.bucket, big.lines, big.basis) == (
+        "L",
+        295,
+        "inferred from about 295 of the 369 lines of updateFrom, CCN 94; "
+        "no stored plan covers this finding",
+    )
+    # Setup and the result stay in place: 45 lines is a fix of 36.
+    assert _finding_effort(lead("complex_method"), {"nloc": 45}, "f", None).bucket == "S"
+    # No stored NLOC: the span its size findings place it on bounds it.
+    spanned = _finding_effort(lead("nested_complexity"), {"start": 1, "end": 30}, "f", None)
+    assert (spanned.bucket, spanned.lines) == ("S", 24)
+    one = _finding_effort(lead("complex_conditional", operator_count=5), {"nloc": 500}, "f", None)
+    assert (one.bucket, one.lines) == ("S", 6)
+    assert one.basis.startswith("inferred from the condition's 6 terms")
+    # Nothing stored bounds the fix: it says so rather than guess.
+    for marker, shape in (
+        ("primitive_obsession", {"nloc": 20}),
+        ("error_handling", {"nloc": 20}),
+        ("complex_conditional", {"nloc": 20}),
+        ("complex_method", {}),
+    ):
+        unsized = _finding_effort(lead(marker), shape, "f", None)
+        assert (unsized.bucket, unsized.lines) == ("M", None)
+        assert unsized.basis.startswith("not sized")
+
+
+@pytest.mark.parametrize(("name", "where"), [("<anonymous@5>", "at"), ("<anonymous>", "near")])
+def test_an_unnamed_function_is_named_by_where_it_starts(name, where) -> None:
+    """The walk names an unnamed callback ``<anonymous>`` or ``<anonymous@5>``;
+    a title and a why point the reader at its file and line instead."""
+    findings = copy.deepcopy(FINDINGS)
+    walk = next(f for f in findings if f.get("function_name") == "walk")
+    walk.update(function_name=name)
+    item = next(i for i in _build(findings=findings).items if i.target.file_path == "src/plain.py")
+    assert "anonymous" not in item.title and "anonymous" not in item.why
+    assert f"the function {where} plain.py:5" in item.title
+    assert item.why.startswith(f"The function {where} plain.py:5 ")
+    # The target still carries the stored name, so lookups by it keep working.
+    assert item.target.symbol == name
+
+
+def test_an_unnamed_refactor_lead_keeps_its_stored_name_on_the_target() -> None:
+    """A plan on an unnamed function reads by its place and still targets the
+    stored name, so its history rows and any lookup by symbol keep matching."""
+    name = "<anonymous@10>"
+    findings = copy.deepcopy(FINDINGS)
+    for f in findings:
+        if f.get("function_name") == "run":
+            f["function_name"] = name
+    refactoring = copy.deepcopy(REFACTORING)
+    for row in refactoring:
+        for step in row["details"]["steps"]:
+            if step["target_symbol"] == "run":
+                step["target_symbol"] = name
+    item = next(
+        i
+        for i in _build(findings=findings, refactoring=refactoring).items
+        if i.target.file_path == "src/core.py"
+    )
+    assert item.target.symbol == name
+    assert "anonymous" not in item.title and "the function at core.py:10" in item.title
+    assert all("anonymous" not in s.text for s in item.action.steps)
+
+
+def test_subject_reads_an_unnamed_function_by_its_place() -> None:
+    from repowise.core.analysis.health.fix_first import text
+
+    assert text.subject("a/b.ts::Cls.<anonymous@5>", "a/b.ts") == "the function at b.ts:5"
+    # A bare name has no start line of its own: the finding's line is only near.
+    assert text.subject("<anonymous>", "a/b.ts", 56) == "the function near b.ts:56"
+    assert text.subject("<anonymous>", "a/b.ts") == "a function in b.ts"
+    assert text.subject("Cls.run", "a/b.ts", 5) == "Cls.run"
+    assert text.subject(None, "a/b.ts") == "b.ts"
+    assert text.sentence("the function at b.ts:5 nests") == "The function at b.ts:5 nests"
+    assert text.sentence("run nests") == "run nests"

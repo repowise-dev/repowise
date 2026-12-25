@@ -32,7 +32,6 @@ PageType = Literal[
     "api_contract",
     "symbol_spotlight",
     "file_page",
-    "scc_page",
     "module_page",
     "flow_page",
     "repo_overview",
@@ -49,7 +48,6 @@ GENERATION_LEVELS: dict[str, int] = {
     "api_contract": 0,
     "symbol_spotlight": 1,
     "file_page": 2,
-    "scc_page": 3,
     "module_page": 4,
     # After the module pages, so a walkthrough can name the page each step
     # belongs to by the title the namer gave it.
@@ -327,7 +325,7 @@ class GenerationConfig:
     deterministic: bool = False
 
     # ---- Incremental regeneration: file-level pages only ---------------
-    # Levels 3 to 8 (cycles, modules, layers, repo overview, architecture
+    # Levels 4 to 8 (modules, layers, repo overview, architecture
     # diagram, infra, onboarding) describe the repository, not a file. They
     # render from the graph and from ``parsed_files``, and an incremental run
     # holds only the files that changed, so letting them run would overwrite a
@@ -555,7 +553,7 @@ class GeneratedPage:
         output_tokens:    Completion tokens produced.
         cached_tokens:    Tokens served from provider cache.
         generation_level: Numeric generation level (0-7).
-        target_path:      File/module/SCC this page documents.
+        target_path:      File or module this page documents.
         created_at:       ISO-8601 UTC timestamp.
         updated_at:       ISO-8601 UTC timestamp.
         confidence:       How far this page's statements can be trusted, set
@@ -644,7 +642,6 @@ def compute_page_id(page_type: str, target_path: str) -> str:
 # next index. A new page type of this shape belongs here and nowhere else.
 STRUCTURALLY_KEYED_PAGE_TYPES: tuple[str, ...] = (
     "module_page",
-    "scc_page",
     # Keyed by the entry symbol it walks; which operations get a page moves
     # with the call graph, so a deselected one has to be swept.
     "flow_page",
@@ -676,6 +673,16 @@ def is_model_free(metadata_json: str | None) -> bool:
         return bool(json.loads(metadata_json or "{}").get("model_free"))
     except (AttributeError, ValueError):
         return False
+
+
+def is_model_written(page_type: str, metadata_json: str | None) -> bool:
+    """Whether a model writes this stored page: its type is one, and it is not model-free.
+
+    Metadata is parsed only for ``MODEL_FREE_PAGE_TYPES``.
+    """
+    if page_type in MODEL_FREE_PAGE_TYPES:
+        return not is_model_free(metadata_json)
+    return page_type in MODEL_WRITTEN_PAGE_TYPES
 
 
 # Metadata key holding the provider error a page fell back to its stub over.
@@ -744,15 +751,6 @@ def member_structural_key(members: Iterable[str], *, prefix: str) -> str:
     """
     digest = hashlib.sha256("\n".join(sorted(members)).encode("utf-8")).hexdigest()
     return f"{prefix}-{digest[:12]}"
-
-
-def scc_page_slug(members: list[str]) -> str:
-    """Return the ``target_path`` for a cycle's ``scc_page``, keyed by contents.
-
-    The original case for :func:`member_structural_key`: a cycle is identified
-    by its members and nothing else.
-    """
-    return member_structural_key(members, prefix="scc")
 
 
 def _parse_datetime(ts: str) -> datetime:

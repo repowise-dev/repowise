@@ -1,0 +1,387 @@
+# The connections between the services of each system, labelled from source,
+# deploy files and docs, without seeing what a tool finds in them.
+#
+#   service | system | name | repo:path, repo:path
+#       Every folder or file with code of the service; the first is where it lives.
+#       A library compiled into several services is listed under each.
+#   pair | system | from | to | kind | status | repo:file:line -> repo:file:line
+#       "from" depends on "to": caller and server (http, grpc), reader and sender
+#       (topic), user and creator of the table in the same database (table).
+#
+#   real      the other end is known and in the checkouts.
+#   either    true in a way, but a map may leave it out: a call that another
+#             service passes on, two services that share the code creating a table or
+#             use one table a third creates.
+#   runtime   nothing in the checkouts says what is called ("?").
+#   external  a service outside, called by the system's own code at this host.
+#
+# README.md has the rest. Order: built on first, then the systems held out.
+
+service | apollo | apollo-portal | apollo:apollo-portal, apollo:apollo-common, apollo:apollo-audit
+service | apollo | apollo-configservice | apollo:apollo-configservice, apollo:apollo-biz, apollo:apollo-common, apollo:apollo-audit
+service | apollo | apollo-adminservice | apollo:apollo-adminservice, apollo:apollo-biz, apollo:apollo-common, apollo:apollo-audit
+service | apollo | apollo-assembly | apollo:apollo-assembly, apollo:apollo-biz, apollo:apollo-common, apollo:apollo-audit
+pair | apollo | apollo-adminservice | apollo-configservice | http | real | apollo:apollo-adminservice/src/main/resources/application.yml:51 -> apollo:apollo-configservice/src/main/java/com/ctrip/framework/apollo/configservice/ConfigServerEurekaServerConfigure.java:39
+pair | apollo | apollo-portal | apollo-adminservice | http | real | apollo:apollo-portal/src/main/java/com/ctrip/framework/apollo/portal/api/AdminServiceAPI.java:90 -> apollo:apollo-adminservice/src/main/java/com/ctrip/framework/apollo/adminservice/controller/NamespaceController.java:77
+pair | apollo | apollo-portal | apollo-configservice | http | real | apollo:apollo-portal/src/main/java/com/ctrip/framework/apollo/portal/component/AdminServiceAddressLocator.java:141 -> apollo:apollo-configservice/src/main/java/com/ctrip/framework/apollo/metaservice/controller/ServiceController.java:54
+pair | apollo | apollo-adminservice | apollo-configservice | table | either | apollo:apollo-adminservice/src/main/java/com/ctrip/framework/apollo/adminservice/controller/InstanceConfigController.java:77 -> apollo:apollo-configservice/src/main/java/com/ctrip/framework/apollo/configservice/util/InstanceConfigAuditUtil.java:139
+pair | apollo | apollo-configservice | apollo-adminservice | table | either | apollo:apollo-configservice/src/main/java/com/ctrip/framework/apollo/configservice/service/config/DefaultConfigService.java:49 -> apollo:apollo-adminservice/src/main/java/com/ctrip/framework/apollo/adminservice/controller/ReleaseController.java:127
+pair | apollo | apollo-configservice | apollo-adminservice | topic | either | apollo:apollo-configservice/src/main/java/com/ctrip/framework/apollo/configservice/ConfigServiceAutoConfiguration.java:117 -> apollo:apollo-adminservice/src/main/java/com/ctrip/framework/apollo/adminservice/controller/ReleaseController.java:138
+pair | apollo | apollo-portal | ? | http | runtime | apollo:apollo-portal/src/main/java/com/ctrip/framework/apollo/portal/component/ConfigReleaseWebhookNotifier.java:67
+
+service | bank-of-anthos | frontend | bank-of-anthos:src/frontend
+service | bank-of-anthos | userservice | bank-of-anthos:src/accounts/userservice
+service | bank-of-anthos | contacts | bank-of-anthos:src/accounts/contacts
+service | bank-of-anthos | accounts-db | bank-of-anthos:src/accounts/accounts-db
+service | bank-of-anthos | balancereader | bank-of-anthos:src/ledger/balancereader
+service | bank-of-anthos | ledgerwriter | bank-of-anthos:src/ledger/ledgerwriter
+service | bank-of-anthos | transactionhistory | bank-of-anthos:src/ledger/transactionhistory
+service | bank-of-anthos | ledger-db | bank-of-anthos:src/ledger/ledger-db
+service | bank-of-anthos | ledgermonolith | bank-of-anthos:src/ledgermonolith
+service | bank-of-anthos | loadgenerator | bank-of-anthos:src/loadgenerator
+service | bank-of-anthos | pgpool-operator | bank-of-anthos:extras/postgres-hpa/helm-postgres-ha/pgpool-operator
+pair | bank-of-anthos | frontend | balancereader | http | real | bank-of-anthos:src/frontend/frontend.py:121 -> bank-of-anthos:src/ledger/balancereader/src/main/java/anthos/samples/bankofanthos/balancereader/BalanceReaderController.java:147
+pair | bank-of-anthos | frontend | contacts | http | real | bank-of-anthos:src/frontend/frontend.py:385 -> bank-of-anthos:src/accounts/contacts/contacts.py:93
+pair | bank-of-anthos | frontend | ledgermonolith | http | real | bank-of-anthos:src/frontend/frontend.py:355 -> bank-of-anthos:src/ledgermonolith/src/main/java/anthos/samples/bankofanthos/ledgermonolith/LedgerMonolithController.java:231
+pair | bank-of-anthos | frontend | ledgerwriter | http | real | bank-of-anthos:src/frontend/frontend.py:355 -> bank-of-anthos:src/ledger/ledgerwriter/src/main/java/anthos/samples/bankofanthos/ledgerwriter/LedgerWriterController.java:133
+pair | bank-of-anthos | frontend | transactionhistory | http | real | bank-of-anthos:src/frontend/frontend.py:127 -> bank-of-anthos:src/ledger/transactionhistory/src/main/java/anthos/samples/bankofanthos/transactionhistory/TransactionHistoryController.java:166
+pair | bank-of-anthos | frontend | userservice | http | real | bank-of-anthos:src/frontend/frontend.py:469 -> bank-of-anthos:src/accounts/userservice/userservice.py:230
+pair | bank-of-anthos | ledgerwriter | balancereader | http | real | bank-of-anthos:src/ledger/ledgerwriter/src/main/java/anthos/samples/bankofanthos/ledgerwriter/LedgerWriterController.java:223 -> bank-of-anthos:src/ledger/balancereader/src/main/java/anthos/samples/bankofanthos/balancereader/BalanceReaderController.java:147
+pair | bank-of-anthos | loadgenerator | frontend | http | real | bank-of-anthos:src/loadgenerator/locustfile.py:166 -> bank-of-anthos:src/frontend/frontend.py:212
+pair | bank-of-anthos | balancereader | ledger-db | table | real | bank-of-anthos:src/ledger/balancereader/src/main/java/anthos/samples/bankofanthos/balancereader/Transaction.java:38 -> bank-of-anthos:src/ledger/ledger-db/initdb/0_init_tables.sql:15
+pair | bank-of-anthos | contacts | accounts-db | table | real | bank-of-anthos:src/accounts/contacts/db.py:56 -> bank-of-anthos:src/accounts/accounts-db/initdb/0-accounts-schema.sql:36
+pair | bank-of-anthos | ledgerwriter | ledger-db | table | real | bank-of-anthos:src/ledger/ledgerwriter/src/main/java/anthos/samples/bankofanthos/ledgerwriter/Transaction.java:39 -> bank-of-anthos:src/ledger/ledger-db/initdb/0_init_tables.sql:15
+pair | bank-of-anthos | transactionhistory | ledger-db | table | real | bank-of-anthos:src/ledger/transactionhistory/src/main/java/anthos/samples/bankofanthos/transactionhistory/Transaction.java:35 -> bank-of-anthos:src/ledger/ledger-db/initdb/0_init_tables.sql:15
+pair | bank-of-anthos | userservice | accounts-db | table | real | bank-of-anthos:src/accounts/userservice/db.py:62 -> bank-of-anthos:src/accounts/accounts-db/initdb/0-accounts-schema.sql:17
+pair | bank-of-anthos | balancereader | ledgerwriter | table | either | bank-of-anthos:src/ledger/balancereader/src/main/java/anthos/samples/bankofanthos/balancereader/Transaction.java:38 -> bank-of-anthos:src/ledger/ledgerwriter/src/main/java/anthos/samples/bankofanthos/ledgerwriter/Transaction.java:39
+pair | bank-of-anthos | balancereader | transactionhistory | table | either | bank-of-anthos:src/ledger/balancereader/src/main/java/anthos/samples/bankofanthos/balancereader/Transaction.java:38 -> bank-of-anthos:src/ledger/transactionhistory/src/main/java/anthos/samples/bankofanthos/transactionhistory/Transaction.java:35
+pair | bank-of-anthos | ledgerwriter | balancereader | table | either | bank-of-anthos:src/ledger/ledgerwriter/src/main/java/anthos/samples/bankofanthos/ledgerwriter/Transaction.java:39 -> bank-of-anthos:src/ledger/balancereader/src/main/java/anthos/samples/bankofanthos/balancereader/Transaction.java:38
+pair | bank-of-anthos | ledgerwriter | transactionhistory | table | either | bank-of-anthos:src/ledger/ledgerwriter/src/main/java/anthos/samples/bankofanthos/ledgerwriter/Transaction.java:39 -> bank-of-anthos:src/ledger/transactionhistory/src/main/java/anthos/samples/bankofanthos/transactionhistory/Transaction.java:35
+pair | bank-of-anthos | transactionhistory | balancereader | table | either | bank-of-anthos:src/ledger/transactionhistory/src/main/java/anthos/samples/bankofanthos/transactionhistory/Transaction.java:35 -> bank-of-anthos:src/ledger/balancereader/src/main/java/anthos/samples/bankofanthos/balancereader/Transaction.java:38
+pair | bank-of-anthos | transactionhistory | ledgerwriter | table | either | bank-of-anthos:src/ledger/transactionhistory/src/main/java/anthos/samples/bankofanthos/transactionhistory/Transaction.java:35 -> bank-of-anthos:src/ledger/ledgerwriter/src/main/java/anthos/samples/bankofanthos/ledgerwriter/Transaction.java:39
+pair | bank-of-anthos | ledgermonolith | ledger-db | table | either | bank-of-anthos:src/ledgermonolith/src/main/java/anthos/samples/bankofanthos/ledgermonolith/Transaction.java:39 -> bank-of-anthos:src/ledger/ledger-db/initdb/0_init_tables.sql:15
+pair | bank-of-anthos | frontend | metadata.google.internal | http | external | bank-of-anthos:src/frontend/frontend.py:821
+
+service | cbioportal | cbioportal | cbioportal:src/main, cbioportal:docker, cbioportal:pom.xml
+pair | cbioportal | cbioportal | ? | http | runtime | cbioportal:src/main/java/org/cbioportal/legacy/web/MatchMinerController.java:76
+pair | cbioportal | cbioportal | cbioportal-session-service.herokuapp.com | http | external | cbioportal:src/main/java/org/cbioportal/legacy/service/util/SessionServiceRequestHandler.java:97
+pair | cbioportal | cbioportal | public.api.oncokb.org | http | external | cbioportal:src/main/java/org/cbioportal/application/proxy/ProxyController.java:153
+pair | cbioportal | cbioportal | www.3dhotspots.org | http | external | cbioportal:src/main/java/org/cbioportal/application/proxy/LegacyProxyController.java:93
+pair | cbioportal | cbioportal | www.google-analytics.com | http | external | cbioportal:src/main/java/org/cbioportal/legacy/web/util/GoogleAnalyticsInterceptor.java:84
+
+service | eShop | Basket.API | eShop:src/Basket.API, eShop:src/eShop.ServiceDefaults, eShop:src/EventBus, eShop:src/EventBusRabbitMQ
+service | eShop | Catalog.API | eShop:src/Catalog.API, eShop:src/eShop.ServiceDefaults, eShop:src/EventBus, eShop:src/EventBusRabbitMQ, eShop:src/IntegrationEventLogEF, eShop:src/Shared
+service | eShop | Identity.API | eShop:src/Identity.API, eShop:src/eShop.ServiceDefaults, eShop:src/Shared
+service | eShop | Ordering.API | eShop:src/Ordering.API, eShop:src/Ordering.Domain, eShop:src/Ordering.Infrastructure, eShop:src/eShop.ServiceDefaults, eShop:src/EventBus, eShop:src/EventBusRabbitMQ, eShop:src/IntegrationEventLogEF, eShop:src/Shared
+service | eShop | OrderProcessor | eShop:src/OrderProcessor, eShop:src/eShop.ServiceDefaults, eShop:src/EventBus, eShop:src/EventBusRabbitMQ
+service | eShop | PaymentProcessor | eShop:src/PaymentProcessor, eShop:src/eShop.ServiceDefaults, eShop:src/EventBus, eShop:src/EventBusRabbitMQ
+service | eShop | Webhooks.API | eShop:src/Webhooks.API, eShop:src/eShop.ServiceDefaults, eShop:src/EventBus, eShop:src/EventBusRabbitMQ, eShop:src/IntegrationEventLogEF, eShop:src/Shared
+service | eShop | WebApp | eShop:src/WebApp, eShop:src/WebAppComponents, eShop:src/eShop.ServiceDefaults, eShop:src/EventBus, eShop:src/EventBusRabbitMQ
+service | eShop | WebhookClient | eShop:src/WebhookClient, eShop:src/eShop.ServiceDefaults
+service | eShop | ClientApp | eShop:src/ClientApp
+service | eShop | HybridApp | eShop:src/HybridApp, eShop:src/WebAppComponents
+pair | eShop | ClientApp | Basket.API | grpc | real | eShop:src/ClientApp/Services/Basket/BasketService.cs:125 -> eShop:src/Basket.API/Grpc/BasketService.cs:13
+pair | eShop | WebApp | Basket.API | grpc | real | eShop:src/WebApp/Services/BasketService.cs:11 -> eShop:src/Basket.API/Grpc/BasketService.cs:13
+pair | eShop | Basket.API | Identity.API | http | real | eShop:src/eShop.ServiceDefaults/AuthenticationExtensions.cs:38 -> eShop:src/Identity.API/Program.cs:52
+pair | eShop | ClientApp | Catalog.API | http | real | eShop:src/ClientApp/Services/Catalog/CatalogService.cs:31 -> eShop:src/Catalog.API/Apis/CatalogApi.cs:22
+pair | eShop | ClientApp | Identity.API | http | real | eShop:src/ClientApp/Services/Identity/IdentityService.cs:133 -> eShop:src/Identity.API/Program.cs:52
+pair | eShop | ClientApp | Ordering.API | http | real | eShop:src/ClientApp/Services/Order/OrderService.cs:54 -> eShop:src/Ordering.API/Apis/OrdersApi.cs:13
+pair | eShop | HybridApp | Catalog.API | http | real | eShop:src/HybridApp/Services/CatalogService.cs:22 -> eShop:src/Catalog.API/Apis/CatalogApi.cs:27
+pair | eShop | Ordering.API | Identity.API | http | real | eShop:src/eShop.ServiceDefaults/AuthenticationExtensions.cs:38 -> eShop:src/Identity.API/Program.cs:52
+pair | eShop | WebApp | Catalog.API | http | real | eShop:src/WebAppComponents/Services/CatalogService.cs:20 -> eShop:src/Catalog.API/Apis/CatalogApi.cs:27
+pair | eShop | WebApp | Identity.API | http | real | eShop:src/WebApp/Extensions/Extensions.cs:75 -> eShop:src/Identity.API/Program.cs:52
+pair | eShop | WebApp | Ordering.API | http | real | eShop:src/WebApp/Services/OrderingService.cs:9 -> eShop:src/Ordering.API/Apis/OrdersApi.cs:13
+pair | eShop | WebhookClient | Identity.API | http | real | eShop:src/WebhookClient/Extensions/Extensions.cs:51 -> eShop:src/Identity.API/Program.cs:52
+pair | eShop | WebhookClient | Webhooks.API | http | real | eShop:src/WebhookClient/Services/WebhooksClient.cs:7 -> eShop:src/Webhooks.API/Apis/WebHooksApi.cs:35
+pair | eShop | Webhooks.API | Identity.API | http | real | eShop:src/eShop.ServiceDefaults/AuthenticationExtensions.cs:38 -> eShop:src/Identity.API/Program.cs:52
+pair | eShop | Webhooks.API | WebhookClient | http | real | eShop:src/Webhooks.API/Services/WebhooksSender.cs:32 -> eShop:src/WebhookClient/Endpoints/WebhookEndpoints.cs:31
+pair | eShop | OrderProcessor | Ordering.API | table | real | eShop:src/OrderProcessor/Services/GracePeriodOrdersRepository.cs:26 -> eShop:src/Ordering.Infrastructure/Migrations/20230925222426_Initial.cs:123
+pair | eShop | Basket.API | Ordering.API | topic | real | eShop:src/Basket.API/Extensions/Extensions.cs:19 -> eShop:src/Ordering.API/Application/Commands/CreateOrderCommandHandler.cs:32
+pair | eShop | Catalog.API | Ordering.API | topic | real | eShop:src/Catalog.API/Extensions/Extensions.cs:32 -> eShop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToAwaitingValidationDomainEventHandler.cs:33
+pair | eShop | Ordering.API | Catalog.API | topic | real | eShop:src/Ordering.API/Extensions/Extensions.cs:58 -> eShop:src/Catalog.API/IntegrationEvents/EventHandling/OrderStatusChangedToAwaitingValidationIntegrationEventHandler.cs:29
+pair | eShop | Ordering.API | OrderProcessor | topic | real | eShop:src/Ordering.API/Extensions/Extensions.cs:57 -> eShop:src/OrderProcessor/Services/GracePeriodManagerService.cs:60
+pair | eShop | Ordering.API | PaymentProcessor | topic | real | eShop:src/Ordering.API/Extensions/Extensions.cs:61 -> eShop:src/PaymentProcessor/IntegrationEvents/EventHandling/OrderStatusChangedToStockConfirmedIntegrationEventHandler.cs:32
+pair | eShop | PaymentProcessor | Ordering.API | topic | real | eShop:src/PaymentProcessor/Program.cs:6 -> eShop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToStockConfirmedDomainEventHandler.cs:30
+pair | eShop | WebApp | Ordering.API | topic | real | eShop:src/WebApp/Extensions/Extensions.cs:45 -> eShop:src/Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToAwaitingValidationDomainEventHandler.cs:33
+pair | eShop | Webhooks.API | Catalog.API | topic | real | eShop:src/Webhooks.API/Extensions/Extensions.cs:21 -> eShop:src/Catalog.API/Apis/CatalogApi.cs:399
+pair | eShop | Webhooks.API | Ordering.API | topic | real | eShop:src/Webhooks.API/Extensions/Extensions.cs:22 -> eShop:src/Ordering.API/Application/DomainEventHandlers/OrderShippedDomainEventHandler.cs:30
+
+service | flagsmith | api | flagsmith:api
+service | flagsmith | frontend | flagsmith:frontend
+service | flagsmith | mcp | flagsmith:mcp
+service | flagsmith | edge-proxy | edge-proxy:
+pair | flagsmith | edge-proxy | api | http | real | edge-proxy:src/edge_proxy/environments.py:238 -> flagsmith:api/api/urls/v1.py:83
+pair | flagsmith | frontend | api | http | real | flagsmith:frontend/common/services/useProject.ts:28 -> flagsmith:api/projects/urls.py:43
+pair | flagsmith | mcp | api | http | real | flagsmith:mcp/src/flagsmith_mcp/server.py:51 -> flagsmith:api/projects/urls.py:43
+pair | flagsmith | api | ? | http | runtime | flagsmith:api/webhooks/webhooks.py:194
+pair | flagsmith | api | api.github.com | http | external | flagsmith:api/integrations/github/client.py:114
+pair | flagsmith | api | api.hsforms.com | http | external | flagsmith:api/integrations/lead_tracking/hubspot/client.py:141
+pair | flagsmith | api | api.mixpanel.com | http | external | flagsmith:api/integrations/mixpanel/mixpanel.py:34
+pair | flagsmith | api | api2.amplitude.com | http | external | flagsmith:api/integrations/amplitude/amplitude.py:28
+pair | flagsmith | api | app.launchdarkly.com | http | external | flagsmith:api/integrations/launch_darkly/client.py:108
+pair | flagsmith | api | edge.api.flagsmith.com | http | external | flagsmith:api/edge_api/identities/edge_request_forwarder.py:27
+pair | flagsmith | api | heapanalytics.com | http | external | flagsmith:api/integrations/heap/heap.py:25
+pair | flagsmith | api | origin.realtime.flagsmith.com | http | external | flagsmith:api/sse/tasks.py:38
+pair | flagsmith | api | www.googleapis.com | http | external | flagsmith:api/custom_auth/oauth/google.py:22
+pair | flagsmith | edge-proxy | edge.api.flagsmith.com | http | external | edge-proxy:src/edge_proxy/environments.py:238
+pair | flagsmith | frontend | api.github.com | http | external | flagsmith:frontend/web/components/GithubStar.tsx:24
+pair | flagsmith | frontend | slack.com | http | external | flagsmith:frontend/api/slack-client.js:11
+
+service | Kavita | Kavita.Server | Kavita:Kavita.Server, Kavita:Kavita.API, Kavita:Kavita.Common, Kavita:Kavita.Database, Kavita:Kavita.Email, Kavita:Kavita.Models, Kavita:Kavita.Services
+service | Kavita | web | Kavita:UI/Web
+pair | Kavita | web | Kavita.Server | http | real | Kavita:UI/Web/src/app/_services/library.service.ts:117 -> Kavita:Kavita.Server/Controllers/LibraryController.cs:246
+pair | Kavita | Kavita.Server | ? | http | runtime | Kavita:Kavita.Services/SettingsService.cs:549
+pair | Kavita | Kavita.Server | api.github.com | http | external | Kavita:Kavita.Services/GithubApiService.cs:52
+pair | Kavita | Kavita.Server | discord.com | http | external | Kavita:Kavita.Services/Plus/OAuthService.cs:70
+pair | Kavita | Kavita.Server | fonts.google.com | http | external | Kavita:Kavita.Services/FontService.cs:245
+pair | Kavita | Kavita.Server | plus.kavitareader.com | http | external | Kavita:Kavita.Services/Plus/KavitaPlusApiService.cs:72
+pair | Kavita | Kavita.Server | raw.githubusercontent.com | http | external | Kavita:Kavita.Services/GithubApiService.cs:130
+pair | Kavita | Kavita.Server | readingservices.kobo.com | http | external | Kavita:Kavita.Server/Controllers/KoboAnnotationController.cs:53
+pair | Kavita | Kavita.Server | stats.kavitareader.com | http | external | Kavita:Kavita.Services/StatsService.cs:120
+pair | Kavita | Kavita.Server | storeapi.kobo.com | http | external | Kavita:Kavita.Services/Kobo/KoboSyncService.cs:1643
+pair | Kavita | Kavita.Server | www.kavitareader.com | http | external | Kavita:Kavita.Services/Metadata/CoverDbService.cs:277
+
+service | mealie | api | mealie:mealie
+service | mealie | frontend | mealie:frontend
+pair | mealie | frontend | api | http | real | mealie:frontend/app/lib/api/user/users.ts:63 -> mealie:mealie/routes/users/crud.py:24
+pair | mealie | api | ? | http | runtime | mealie:mealie/services/event_bus_service/publisher.py:62
+pair | mealie | api | api.github.com | http | external | mealie:mealie/core/release_checker.py:23
+
+service | open-webui | backend | open-webui:backend
+service | open-webui | frontend | open-webui:src, open-webui:static, open-webui:crypto, open-webui:vite.config.ts, open-webui:svelte.config.js, open-webui:package.json
+pair | open-webui | frontend | backend | http | real | open-webui:src/lib/apis/chats/index.ts:79 -> open-webui:backend/open_webui/routers/chats.py:926
+pair | open-webui | backend | ? | http | runtime | open-webui:backend/open_webui/utils/webhook.py:110
+pair | open-webui | backend | api.deepgram.com | http | external | open-webui:backend/open_webui/routers/audio/__init__.py:1013
+pair | open-webui | backend | api.elevenlabs.io | http | external | open-webui:backend/open_webui/routers/audio/__init__.py:629
+pair | open-webui | backend | api.mistral.ai | http | external | open-webui:backend/open_webui/retrieval/loaders/mistral.py:257
+pair | open-webui | backend | api.openai.com | http | external | open-webui:backend/open_webui/routers/openai.py:1966
+pair | open-webui | backend | api.openwebui.com | http | external | open-webui:backend/open_webui/config.py:199
+pair | open-webui | backend | api.search.brave.com | http | external | open-webui:backend/open_webui/retrieval/web/brave.py:34
+pair | open-webui | backend | api.tavily.com | http | external | open-webui:backend/open_webui/retrieval/web/tavily.py:37
+pair | open-webui | backend | catalog.openwebui.com | http | external | open-webui:backend/open_webui/routers/configs.py:204
+pair | open-webui | backend | huggingface.co | http | external | open-webui:backend/open_webui/utils/runtimes/__init__.py:326
+pair | open-webui | backend | update.openwebui.com | http | external | open-webui:backend/open_webui/main.py:2835
+pair | open-webui | frontend | www.googleapis.com | http | external | open-webui:src/lib/utils/google-drive-picker.ts:139
+
+service | openlmis | buq | openlmis/openlmis-buq:, openlmis/openlmis-service-util:
+service | openlmis | cce | openlmis/openlmis-cce:, openlmis/openlmis-service-util:
+service | openlmis | requisition | openlmis-requisition:, openlmis/openlmis-service-util:
+pair | openlmis | buq | requisition | table | real | openlmis/openlmis-buq:src/main/java/org/openlmis/buq/repository/buq/BottomUpQuantificationRepository.java:45 -> openlmis-requisition:src/main/resources/db/migration/20170208084607951__initial_schema.sql:107
+pair | openlmis | requisition | ? | http | runtime | openlmis-requisition:src/main/java/org/openlmis/requisition/service/AuthService.java:69
+
+service | sockshop | front-end | sockshop/front-end:
+service | sockshop | catalogue | sockshop/catalogue:
+service | sockshop | catalogue-db | sockshop/catalogue:docker/catalogue-db
+service | sockshop | carts | sockshop/carts:
+service | sockshop | orders | sockshop/orders:
+service | sockshop | payment | sockshop/payment:
+service | sockshop | shipping | sockshop/shipping:
+service | sockshop | queue-master | sockshop/queue-master:
+service | sockshop | user | sockshop/user:
+service | sockshop | user-db | sockshop/user:docker/user-db
+pair | sockshop | front-end | carts | http | real | sockshop/front-end:api/cart/index.js:16 -> sockshop/carts:src/main/java/works/weave/socks/cart/controllers/ItemsController.java:39
+pair | sockshop | front-end | catalogue | http | real | sockshop/front-end:api/catalogue/index.js:18 -> sockshop/catalogue:transport.go:38
+pair | sockshop | front-end | orders | http | real | sockshop/front-end:api/orders/index.js:122 -> sockshop/orders:src/main/java/works/weave/socks/orders/controllers/OrdersController.java:50
+pair | sockshop | front-end | user | http | real | sockshop/front-end:api/user/index.js:8 -> sockshop/user:api/transport.go:50
+pair | sockshop | orders | carts | http | real | sockshop/orders:src/main/java/works/weave/socks/orders/controllers/OrdersController.java:71 -> sockshop/carts:src/main/java/works/weave/socks/cart/controllers/ItemsController.java:39
+pair | sockshop | orders | payment | http | real | sockshop/orders:src/main/java/works/weave/socks/orders/controllers/OrdersController.java:85 -> sockshop/payment:transport.go:29
+pair | sockshop | orders | shipping | http | real | sockshop/orders:src/main/java/works/weave/socks/orders/controllers/OrdersController.java:101 -> sockshop/shipping:src/main/java/works/weave/socks/shipping/controllers/ShippingController.java:37
+pair | sockshop | orders | user | http | real | sockshop/orders:src/main/java/works/weave/socks/orders/controllers/OrdersController.java:65 -> sockshop/user:api/transport.go:50
+pair | sockshop | catalogue | catalogue-db | table | real | sockshop/catalogue:service.go:55 -> sockshop/catalogue:docker/catalogue-db/data/dump.sql:5
+pair | sockshop | user | user-db | table | real | sockshop/user:db/mongodb/mongodb.go:120 -> sockshop/user:docker/user-db/scripts/customer-insert.js:6
+pair | sockshop | queue-master | shipping | topic | real | sockshop/queue-master:src/main/java/works/weave/socks/queuemaster/configuration/ShippingConsumerConfiguration.java:37 -> sockshop/shipping:src/main/java/works/weave/socks/shipping/controllers/ShippingController.java:43
+
+service | bindery | bindery | bindery:cmd/bindery, bindery:internal
+service | bindery | web | bindery:web
+service | bindery | telemetry-server | bindery:cmd/telemetry-server
+service | bindery | discord-stats | bindery:cmd/discord-stats
+service | bindery | log-alert | bindery:charts/bindery/templates/log-alert-cronjob.yaml
+service | bindery | pingdrift | bindery:tools/pingdrift
+pair | bindery | bindery | telemetry-server | http | real | bindery:internal/telemetry/client.go:310 -> bindery:cmd/telemetry-server/main.go:277
+pair | bindery | discord-stats | telemetry-server | http | real | bindery:cmd/discord-stats/main.go:124 -> bindery:cmd/telemetry-server/main.go:275
+pair | bindery | log-alert | bindery | http | real | bindery:charts/bindery/templates/log-alert-cronjob.yaml:94 -> bindery:cmd/bindery/sensitive_routes.go:35
+pair | bindery | web | bindery | http | real | bindery:web/src/api/core.ts:122 -> bindery:cmd/bindery/main.go:978
+pair | bindery | pingdrift | telemetry-server | http | either | bindery:tools/pingdrift/main.go:108 -> bindery:cmd/telemetry-server/main.go:278
+pair | bindery | bindery | ? | http | runtime | bindery:internal/indexer/newznab/client.go:1181
+pair | bindery | log-alert | ? | http | runtime | bindery:charts/bindery/templates/log-alert-cronjob.yaml:125
+pair | bindery | bindery | api.audible.com | http | external | bindery:internal/metadata/audible/client.go:186
+pair | bindery | bindery | api.audnex.us | http | external | bindery:internal/metadata/audnex/client.go:125
+pair | bindery | bindery | api.hardcover.app | http | external | bindery:internal/metadata/hardcover/transport.go:164
+pair | bindery | bindery | api.nb.no | http | external | bindery:internal/metadata/nb/client.go:452
+pair | bindery | bindery | authority.bibsys.no | http | external | bindery:internal/metadata/nb/client.go:462
+pair | bindery | bindery | catalogo.bne.es | http | external | bindery:internal/metadata/bne/client.go:346
+pair | bindery | bindery | catalogue.bnf.fr | http | external | bindery:internal/metadata/bnf/client.go:596
+pair | bindery | bindery | commons.wikimedia.org | http | external | bindery:internal/metadata/wikidata/client.go:442
+pair | bindery | bindery | covers.openlibrary.org | http | external | bindery:internal/api/imageproxy.go:438
+pair | bindery | bindery | openlibrary.org | http | external | bindery:internal/metadata/openlibrary/client.go:1337
+pair | bindery | bindery | portal.dnb.de | http | external | bindery:internal/metadata/dnb/cover.go:36
+pair | bindery | bindery | ranobedb.org | http | external | bindery:internal/metadata/ranobedb/client.go:321
+pair | bindery | bindery | services.dnb.de | http | external | bindery:internal/metadata/dnb/client.go:243
+pair | bindery | bindery | www.googleapis.com | http | external | bindery:internal/metadata/googlebooks/client.go:204
+pair | bindery | bindery | www.wikidata.org | http | external | bindery:internal/metadata/wikidata/client.go:363
+pair | bindery | discord-stats | api.github.com | http | external | bindery:cmd/discord-stats/main.go:144
+pair | bindery | discord-stats | discord.com | http | external | bindery:cmd/discord-stats/main.go:178
+pair | bindery | telemetry-server | api.github.com | http | external | bindery:cmd/telemetry-server/latest.go:28
+
+service | catalyst | api | catalyst:api
+service | catalyst | user | catalyst:user
+service | catalyst | verification_code | catalyst:verification_code
+service | catalyst | email | catalyst:email
+service | catalyst | admin | catalyst:admin
+service | catalyst | configurator | catalyst:configurator
+pair | catalyst | email | api | topic | real | catalyst:email/services/email.service.ts:9 -> catalyst:api/services/api.service.ts:570
+pair | catalyst | email | user | topic | real | catalyst:email/services/email.service.ts:50 -> catalyst:user/services/user.service.ts:238
+pair | catalyst | user | api | topic | real | catalyst:user/services/user.service.ts:326 -> catalyst:api/services/api.service.ts:186
+pair | catalyst | verification_code | api | topic | real | catalyst:verification_code/services/verification_code.service.ts:52 -> catalyst:api/services/api.service.ts:563
+pair | catalyst | verification_code | user | topic | real | catalyst:verification_code/services/verification_code.service.ts:80 -> catalyst:user/services/user.service.ts:301
+pair | catalyst | api | email | topic | either | catalyst:api/services/api.service.ts:570 -> catalyst:email/services/email.service.ts:9
+pair | catalyst | api | user | topic | either | catalyst:api/services/api.service.ts:186 -> catalyst:user/services/user.service.ts:326
+pair | catalyst | api | verification_code | topic | either | catalyst:api/services/api.service.ts:563 -> catalyst:verification_code/services/verification_code.service.ts:52
+pair | catalyst | user | verification_code | topic | either | catalyst:user/services/user.service.ts:301 -> catalyst:verification_code/services/verification_code.service.ts:80
+pair | catalyst | admin | api.graph.cool | http | external | catalyst:admin/libraries/apolloClient.js:10
+
+service | coolstore-microservices | web | coolstore-microservices:src/web
+service | coolstore-microservices | webapigatewayapp | coolstore-microservices:src/dotnet/api-gateway
+service | coolstore-microservices | identityapp | coolstore-microservices:src/dotnet/identity-server
+service | coolstore-microservices | shoppingcartapp | coolstore-microservices:src/dotnet/shopping-cart, coolstore-microservices:src/dotnet/building-blocks
+service | coolstore-microservices | inventoryapp | coolstore-microservices:src/rust/crates/inventory, coolstore-microservices:src/rust/src/cmd/inventory, coolstore-microservices:src/rust/crates/common, coolstore-microservices:src/rust/docker/Dockerfile-inventory
+service | coolstore-microservices | productcatalogapp | coolstore-microservices:src/rust/crates/product_catalog, coolstore-microservices:src/rust/src/cmd/product_catalog, coolstore-microservices:src/rust/crates/common, coolstore-microservices:src/rust/docker/Dockerfile-product-catalog
+service | coolstore-microservices | saleapp | coolstore-microservices:src/go
+pair | coolstore-microservices | productcatalogapp | inventoryapp | http | real | coolstore-microservices:src/rust/crates/product_catalog/src/handlers.rs:86 -> coolstore-microservices:src/rust/crates/inventory/src/lib.rs:34
+pair | coolstore-microservices | shoppingcartapp | productcatalogapp | http | real | coolstore-microservices:src/dotnet/shopping-cart/Infrastructure/Gateways/ProductCatalogGateway.cs:25 -> coolstore-microservices:src/rust/crates/product_catalog/src/lib.rs:46
+pair | coolstore-microservices | web | webapigatewayapp | http | real | coolstore-microservices:src/web/app/lib/auth.ts:91 -> coolstore-microservices:src/dotnet/api-gateway/Middleware/GatewayEndpoints.cs:62
+pair | coolstore-microservices | webapigatewayapp | identityapp | http | real | coolstore-microservices:src/dotnet/api-gateway/Services/DiscoveryService.cs:25 -> coolstore-microservices:src/dotnet/identity-server/Startup.cs:129
+pair | coolstore-microservices | webapigatewayapp | inventoryapp | http | real | coolstore-microservices:src/dotnet/api-gateway/appsettings.json:110 -> coolstore-microservices:src/rust/crates/inventory/src/lib.rs:34
+pair | coolstore-microservices | webapigatewayapp | productcatalogapp | http | real | coolstore-microservices:src/dotnet/api-gateway/appsettings.json:117 -> coolstore-microservices:src/rust/crates/product_catalog/src/lib.rs:34
+pair | coolstore-microservices | webapigatewayapp | saleapp | http | real | coolstore-microservices:src/dotnet/api-gateway/appsettings.json:131 -> coolstore-microservices:src/go/cmd/sale/main.go:24
+pair | coolstore-microservices | webapigatewayapp | shoppingcartapp | http | real | coolstore-microservices:src/dotnet/api-gateway/appsettings.json:124 -> coolstore-microservices:src/dotnet/shopping-cart/Program.cs:61
+pair | coolstore-microservices | webapigatewayapp | web | http | real | coolstore-microservices:src/dotnet/api-gateway/appsettings.json:138 -> coolstore-microservices:src/web/app/routes/index.tsx:1
+pair | coolstore-microservices | saleapp | shoppingcartapp | topic | real | coolstore-microservices:src/go/cmd/sale/main.go:26 -> coolstore-microservices:src/dotnet/shopping-cart/UseCases/Checkout/CheckOutHandler.cs:26
+pair | coolstore-microservices | identityapp | webapigatewayapp | http | either | coolstore-microservices:src/dotnet/identity-server/Config.cs:59 -> coolstore-microservices:src/dotnet/api-gateway/Middleware/GatewayEndpoints.cs:20
+pair | coolstore-microservices | web | productcatalogapp | http | either | coolstore-microservices:src/web/app/lib/auth.ts:103 -> coolstore-microservices:src/rust/crates/product_catalog/src/lib.rs:35
+pair | coolstore-microservices | web | shoppingcartapp | http | either | coolstore-microservices:src/web/app/lib/auth.ts:142 -> coolstore-microservices:src/dotnet/shopping-cart/Program.cs:61
+
+service | go-micro-boilerplate | account-svc | go-micro-boilerplate:services/account-svc, go-micro-boilerplate:pkg, go-micro-boilerplate:proto
+service | go-micro-boilerplate | rest-api-svc | go-micro-boilerplate:services/rest-api-svc, go-micro-boilerplate:pkg, go-micro-boilerplate:proto
+pair | go-micro-boilerplate | rest-api-svc | account-svc | grpc | real | go-micro-boilerplate:services/rest-api-svc/account/user_create.go:17 -> go-micro-boilerplate:services/account-svc/handler.go:47
+
+service | gsrs | gateway | gsrs/gsrs3-main-deployment:gateway
+service | gsrs | frontend | gsrs/gsrs3-main-deployment:frontend, gsrs/GSRSFrontend:
+service | gsrs | substances | gsrs/gsrs3-main-deployment:substances, gsrs/gsrs-spring-module-substances:, gsrs/gsrs-spring-starter:
+service | gsrs | applications | gsrs/gsrs3-main-deployment:applications, gsrs/gsrs-spring-module-drug-applications:, gsrs/gsrs-spring-starter:
+service | gsrs | products | gsrs/gsrs3-main-deployment:products, gsrs/gsrs-spring-module-drug-products:, gsrs/gsrs-spring-starter:
+service | gsrs | clinical-trials | gsrs/gsrs3-main-deployment:clinical-trials, gsrs/gsrs-spring-module-clinical-trials:, gsrs/gsrs-spring-starter:
+service | gsrs | adverse-events | gsrs/gsrs3-main-deployment:adverse-events, gsrs/gsrs-spring-module-adverse-events:, gsrs/gsrs-spring-starter:
+service | gsrs | impurities | gsrs/gsrs3-main-deployment:impurities, gsrs/gsrs-spring-starter:
+service | gsrs | invitro-pharmacology | gsrs/gsrs3-main-deployment:invitro-pharmacology, gsrs/gsrs-spring-starter:
+service | gsrs | ssg4m | gsrs/gsrs3-main-deployment:ssg4m
+pair | gsrs | applications | substances | http | real | gsrs/gsrs-spring-module-drug-applications:gsrs-module-applications-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/application/SubstanceModuleService.java:141 -> gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/gsrs/module/substance/controllers/SubstanceController.java:161
+pair | gsrs | clinical-trials | substances | http | either | gsrs/gsrs-spring-module-clinical-trials:gsrs-module-clinical-trials-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/clinicaltrial/us/services/SubstanceAPIService.java:72 -> gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/gsrs/module/substance/controllers/SubstanceController.java:161
+pair | gsrs | frontend | gateway | http | real | gsrs/GSRSFrontend:src/app/core/base/base-http.service.ts:10 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/gateway-env.conf:8
+pair | gsrs | gateway | adverse-events | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:330 -> gsrs/gsrs3-main-deployment:adverse-events/src/main/resources/adverse-events-env.conf:9
+pair | gsrs | gateway | applications | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:164 -> gsrs/gsrs3-main-deployment:applications/src/main/resources/applications-env.conf:9
+pair | gsrs | gateway | clinical-trials | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:276 -> gsrs/gsrs3-main-deployment:clinical-trials/src/main/resources/clinical-trials-env.conf:9
+pair | gsrs | gateway | frontend | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:144 -> gsrs/gsrs3-main-deployment:frontend/src/main/resources/frontend-env.conf:9
+pair | gsrs | gateway | impurities | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:249 -> gsrs/gsrs3-main-deployment:impurities/src/main/resources/impurities-env.conf:9
+pair | gsrs | gateway | invitro-pharmacology | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:400 -> gsrs/gsrs3-main-deployment:invitro-pharmacology/src/main/resources/invitro-pharmacology-env.conf:9
+pair | gsrs | gateway | products | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:222 -> gsrs/gsrs3-main-deployment:products/src/main/resources/products-env.conf:9
+pair | gsrs | gateway | ssg4m | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:378 -> gsrs/gsrs3-main-deployment:ssg4m/src/main/resources/ssg4m-env.conf:9
+pair | gsrs | gateway | substances | http | real | gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:434 -> gsrs/gsrs3-main-deployment:substances/src/main/resources/substances-env.conf:8
+pair | gsrs | products | substances | http | real | gsrs/gsrs-spring-module-drug-products:gsrs-module-products-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/products/product/services/SubstanceApiService.java:130 -> gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/gsrs/module/substance/controllers/SubstanceController.java:161
+pair | gsrs | adverse-events | substances | table | real | gsrs/gsrs-spring-starter:gsrs-spring-boot-autoconfigure/src/main/java/gsrs/security/LegacyAuthenticationFilter.java:99 -> gsrs/gsrs3-main-deployment:substances/database/sql/PostgreSQL/GSRS_3.1/GSRS_3.1_PostgreSQL_FULL.sql:36
+pair | gsrs | applications | clinical-trials | table | real | gsrs/gsrs-spring-module-drug-applications:gsrs-module-applications-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/application/application/repositories/ApplicationRepository.java:32 -> gsrs/gsrs-spring-module-clinical-trials:gsrs-module-clinical-trials-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/clinicaltrial/us/models/ClinicalTrialUS.java:30
+pair | gsrs | applications | substances | table | real | gsrs/gsrs-spring-starter:gsrs-spring-boot-autoconfigure/src/main/java/gsrs/security/LegacyAuthenticationFilter.java:99 -> gsrs/gsrs3-main-deployment:substances/database/sql/PostgreSQL/GSRS_3.1/GSRS_3.1_PostgreSQL_FULL.sql:36
+pair | gsrs | clinical-trials | substances | table | real | gsrs/gsrs-spring-starter:gsrs-spring-boot-autoconfigure/src/main/java/gsrs/security/LegacyAuthenticationFilter.java:99 -> gsrs/gsrs3-main-deployment:substances/database/sql/PostgreSQL/GSRS_3.1/GSRS_3.1_PostgreSQL_FULL.sql:36
+pair | gsrs | impurities | substances | table | real | gsrs/gsrs-spring-starter:gsrs-spring-boot-autoconfigure/src/main/java/gsrs/security/LegacyAuthenticationFilter.java:99 -> gsrs/gsrs3-main-deployment:substances/database/sql/PostgreSQL/GSRS_3.1/GSRS_3.1_PostgreSQL_FULL.sql:36
+pair | gsrs | invitro-pharmacology | substances | table | real | gsrs/gsrs-spring-starter:gsrs-spring-boot-autoconfigure/src/main/java/gsrs/security/LegacyAuthenticationFilter.java:99 -> gsrs/gsrs3-main-deployment:substances/database/sql/PostgreSQL/GSRS_3.1/GSRS_3.1_PostgreSQL_FULL.sql:36
+pair | gsrs | products | substances | table | real | gsrs/gsrs-spring-starter:gsrs-spring-boot-autoconfigure/src/main/java/gsrs/security/LegacyAuthenticationFilter.java:99 -> gsrs/gsrs3-main-deployment:substances/database/sql/PostgreSQL/GSRS_3.1/GSRS_3.1_PostgreSQL_FULL.sql:36
+pair | gsrs | clinical-trials | gateway | http | real | gsrs/gsrs-spring-module-clinical-trials:gsrs-module-clinical-trials-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/clinicaltrial/us/services/SubstanceAPIService.java:72 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/gateway-env.conf:8
+pair | gsrs | frontend | adverse-events | http | either | gsrs/GSRSFrontend:src/app/fda/adverse-event/service/adverseevent.service.ts:37 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:330
+pair | gsrs | frontend | applications | http | either | gsrs/GSRSFrontend:src/app/fda/application/service/application.service.ts:72 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:164
+pair | gsrs | frontend | clinical-trials | http | either | gsrs/GSRSFrontend:src/app/fda/clinical-trials/clinical-trial/clinical-trial.service.ts:99 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:276
+pair | gsrs | frontend | impurities | http | either | gsrs/GSRSFrontend:src/app/fda/impurities/service/impurities.service.ts:39 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:249
+pair | gsrs | frontend | invitro-pharmacology | http | either | gsrs/GSRSFrontend:src/app/fda/invitro-pharmacology/service/invitro-pharmacology.service.ts:41 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:400
+pair | gsrs | frontend | products | http | either | gsrs/GSRSFrontend:src/app/fda/product/service/product.service.ts:56 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:222
+pair | gsrs | frontend | ssg4m | http | either | gsrs/GSRSFrontend:src/app/core/substance-ssg4m/substance-ssg4m-form.service.ts:64 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:378
+pair | gsrs | frontend | substances | http | either | gsrs/GSRSFrontend:src/app/core/controlled-vocabulary/controlled-vocabulary.service.ts:27 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/application.conf:434
+pair | gsrs | impurities | substances | http | either | gsrs/gsrs3-main-deployment:impurities/src/main/resources/application.conf:184 -> gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/gsrs/module/substance/controllers/SubstanceController.java:161
+pair | gsrs | invitro-pharmacology | substances | http | either | gsrs/gsrs3-main-deployment:invitro-pharmacology/src/main/resources/application.conf:182 -> gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/gsrs/module/substance/controllers/SubstanceController.java:161
+pair | gsrs | products | gateway | http | either | gsrs/gsrs-spring-module-drug-products:gsrs-module-products-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/products/product/services/SubstanceApiService.java:130 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/gateway-env.conf:8
+pair | gsrs | ssg4m | substances | http | either | gsrs/gsrs3-main-deployment:ssg4m/src/main/resources/application.conf:149 -> gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/gsrs/module/substance/controllers/SubstanceController.java:161
+pair | gsrs | substances | applications | http | either | gsrs/gsrs-spring-module-substances:gsrs-fda-substance-extension/src/main/java/fda/gsrs/substance/indexers/SubstanceApplicationIndexValueMaker.java:52 -> gsrs/gsrs-spring-module-drug-applications:gsrs-module-applications-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/application/applicationall/controllers/ApplicationAllController.java:49
+pair | gsrs | substances | clinical-trials | http | either | gsrs/gsrs-spring-module-substances:gsrs-fda-substance-extension/src/main/java/fda/gsrs/substance/indexers/SubstanceClinicalUSTrialIndexValueMaker.java:50 -> gsrs/gsrs-spring-module-clinical-trials:gsrs-module-clinical-trials-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/clinicaltrial/us/controllers/ClinicalTrialUSController.java:31
+pair | gsrs | substances | gateway | http | either | gsrs/gsrs-spring-module-substances:gsrs-fda-substance-extension/src/main/java/fda/gsrs/substance/indexers/SubstanceApplicationIndexValueMaker.java:52 -> gsrs/gsrs3-main-deployment:gateway/src/main/resources/gateway-env.conf:8
+pair | gsrs | substances | products | http | either | gsrs/gsrs-spring-module-substances:gsrs-fda-substance-extension/src/main/java/fda/gsrs/substance/indexers/SubstanceProductIndexValueMaker.java:65 -> gsrs/gsrs-spring-module-drug-products:gsrs-module-products-spring-boot-autoconfigure/src/main/java/gov/hhs/gsrs/products/product/controllers/ProductController.java:56
+pair | gsrs | applications | products | table | either | gsrs/gsrs3-main-deployment:applications/sql/srscid_search_count_mv.sql:58 -> gsrs/gsrs3-main-deployment:products/sql/elist_product_mv.sql:1
+pair | gsrs | substances | cactus.nci.nih.gov | http | external | gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/ix/ncats/resolvers/AbstractStructureResolver.java:159
+pair | gsrs | substances | pubchem.ncbi.nlm.nih.gov | http | external | gsrs/gsrs-spring-module-substances:gsrs-module-substances-core/src/main/java/gsrs/module/substance/utils/PubChemUtils.java:79
+
+service | mlToolKits | databaseapi | mlToolKits:microservices/database_api_image
+service | mlToolKits | projection | mlToolKits:microservices/projection_image
+service | mlToolKits | builder | mlToolKits:microservices/builder_image
+service | mlToolKits | datatypehandler | mlToolKits:microservices/data_type_handler_image
+service | mlToolKits | histogram | mlToolKits:microservices/histogram_image
+service | mlToolKits | databasexecutor | mlToolKits:microservices/database_executor_image
+service | mlToolKits | model | mlToolKits:microservices/model_image
+service | mlToolKits | binaryexecutor | mlToolKits:microservices/binary_executor_image
+service | mlToolKits | codexecutor | mlToolKits:microservices/code_executor_image
+pair | mlToolKits | binaryexecutor | codexecutor | table | either | mlToolKits:microservices/binary_executor_image/utils.py:312 -> mlToolKits:microservices/code_executor_image/utils.py:94
+pair | mlToolKits | binaryexecutor | databaseapi | table | either | mlToolKits:microservices/binary_executor_image/utils.py:323 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | binaryexecutor | databasexecutor | table | either | mlToolKits:microservices/binary_executor_image/utils.py:312 -> mlToolKits:microservices/database_executor_image/utils.py:104
+pair | mlToolKits | binaryexecutor | model | table | either | mlToolKits:microservices/binary_executor_image/utils.py:269 -> mlToolKits:microservices/model_image/utils.py:75
+pair | mlToolKits | builder | databaseapi | table | either | mlToolKits:microservices/builder_image/builder.py:174 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | codexecutor | binaryexecutor | table | either | mlToolKits:microservices/code_executor_image/utils.py:256 -> mlToolKits:microservices/binary_executor_image/utils.py:93
+pair | mlToolKits | codexecutor | databaseapi | table | either | mlToolKits:microservices/code_executor_image/utils.py:244 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | codexecutor | databasexecutor | table | either | mlToolKits:microservices/code_executor_image/utils.py:256 -> mlToolKits:microservices/database_executor_image/utils.py:104
+pair | mlToolKits | codexecutor | model | table | either | mlToolKits:microservices/code_executor_image/utils.py:256 -> mlToolKits:microservices/model_image/utils.py:75
+pair | mlToolKits | databaseapi | binaryexecutor | table | either | mlToolKits:microservices/database_api_image/utils.py:21 -> mlToolKits:microservices/binary_executor_image/utils.py:51
+pair | mlToolKits | databaseapi | builder | table | either | mlToolKits:microservices/database_api_image/utils.py:21 -> mlToolKits:microservices/builder_image/utils.py:26
+pair | mlToolKits | databaseapi | codexecutor | table | either | mlToolKits:microservices/database_api_image/utils.py:21 -> mlToolKits:microservices/code_executor_image/utils.py:49
+pair | mlToolKits | databaseapi | databasexecutor | table | either | mlToolKits:microservices/database_api_image/utils.py:21 -> mlToolKits:microservices/database_executor_image/utils.py:52
+pair | mlToolKits | databaseapi | histogram | table | either | mlToolKits:microservices/database_api_image/utils.py:21 -> mlToolKits:microservices/histogram_image/utils.py:56
+pair | mlToolKits | databaseapi | model | table | either | mlToolKits:microservices/database_api_image/utils.py:21 -> mlToolKits:microservices/model_image/utils.py:28
+pair | mlToolKits | databaseapi | projection | table | either | mlToolKits:microservices/database_api_image/utils.py:21 -> mlToolKits:microservices/projection_image/utils.py:52
+pair | mlToolKits | databasexecutor | binaryexecutor | table | either | mlToolKits:microservices/database_executor_image/utils.py:364 -> mlToolKits:microservices/binary_executor_image/utils.py:93
+pair | mlToolKits | databasexecutor | codexecutor | table | either | mlToolKits:microservices/database_executor_image/utils.py:364 -> mlToolKits:microservices/code_executor_image/utils.py:94
+pair | mlToolKits | databasexecutor | databaseapi | table | either | mlToolKits:microservices/database_executor_image/utils.py:352 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | databasexecutor | model | table | either | mlToolKits:microservices/database_executor_image/utils.py:364 -> mlToolKits:microservices/model_image/utils.py:75
+pair | mlToolKits | datatypehandler | databaseapi | table | either | mlToolKits:microservices/data_type_handler_image/data_type_update.py:17 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | histogram | databaseapi | table | either | mlToolKits:microservices/histogram_image/histogram.py:35 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | model | binaryexecutor | table | either | mlToolKits:microservices/model_image/utils.py:271 -> mlToolKits:microservices/binary_executor_image/utils.py:93
+pair | mlToolKits | model | codexecutor | table | either | mlToolKits:microservices/model_image/utils.py:271 -> mlToolKits:microservices/code_executor_image/utils.py:94
+pair | mlToolKits | model | databaseapi | table | either | mlToolKits:microservices/model_image/utils.py:259 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | model | databasexecutor | table | either | mlToolKits:microservices/model_image/utils.py:271 -> mlToolKits:microservices/database_executor_image/utils.py:104
+pair | mlToolKits | projection | databaseapi | table | either | mlToolKits:microservices/projection_image/projection.py:35 -> mlToolKits:microservices/database_api_image/utils.py:34
+pair | mlToolKits | codexecutor | ? | http | runtime | mlToolKits:microservices/code_executor_image/code_execution.py:21
+pair | mlToolKits | databaseapi | ? | http | runtime | mlToolKits:microservices/database_api_image/database.py:111
+
+service | sample-spring-microservices-kubernetes | gateway | sample-spring-microservices-kubernetes:gateway-service
+service | sample-spring-microservices-kubernetes | organization | sample-spring-microservices-kubernetes:organization-service
+service | sample-spring-microservices-kubernetes | department | sample-spring-microservices-kubernetes:department-service
+service | sample-spring-microservices-kubernetes | employee | sample-spring-microservices-kubernetes:employee-service
+service | sample-spring-microservices-kubernetes | admin | sample-spring-microservices-kubernetes:admin-service
+pair | sample-spring-microservices-kubernetes | admin | department | http | real | sample-spring-microservices-kubernetes:admin-service/src/main/java/pl/piomin/services/admin/AdminApplication.java:11 -> sample-spring-microservices-kubernetes:department-service/src/main/resources/application.yml:22
+pair | sample-spring-microservices-kubernetes | admin | employee | http | real | sample-spring-microservices-kubernetes:admin-service/src/main/java/pl/piomin/services/admin/AdminApplication.java:11 -> sample-spring-microservices-kubernetes:employee-service/src/main/resources/application.yml:16
+pair | sample-spring-microservices-kubernetes | admin | organization | http | real | sample-spring-microservices-kubernetes:admin-service/src/main/java/pl/piomin/services/admin/AdminApplication.java:11 -> sample-spring-microservices-kubernetes:organization-service/src/main/resources/application.yml:13
+pair | sample-spring-microservices-kubernetes | department | employee | http | real | sample-spring-microservices-kubernetes:department-service/src/main/java/pl/piomin/services/department/controller/DepartmentController.java:53 -> sample-spring-microservices-kubernetes:employee-service/src/main/java/pl/piomin/services/employee/controller/EmployeeController.java:43
+pair | sample-spring-microservices-kubernetes | gateway | department | http | real | sample-spring-microservices-kubernetes:gateway-service/src/main/resources/application.yml:22 -> sample-spring-microservices-kubernetes:department-service/src/main/java/pl/piomin/services/department/controller/DepartmentController.java:68
+pair | sample-spring-microservices-kubernetes | gateway | employee | http | real | sample-spring-microservices-kubernetes:gateway-service/src/main/resources/application.yml:16 -> sample-spring-microservices-kubernetes:employee-service/src/main/java/pl/piomin/services/employee/controller/EmployeeController.java:37
+pair | sample-spring-microservices-kubernetes | gateway | organization | http | real | sample-spring-microservices-kubernetes:gateway-service/src/main/resources/application.yml:28 -> sample-spring-microservices-kubernetes:organization-service/src/main/java/pl/piomin/services/organization/controller/OrganizationController.java:30
+pair | sample-spring-microservices-kubernetes | organization | department | http | real | sample-spring-microservices-kubernetes:organization-service/src/main/java/pl/piomin/services/organization/controller/OrganizationController.java:46 -> sample-spring-microservices-kubernetes:department-service/src/main/java/pl/piomin/services/department/controller/DepartmentController.java:74
+pair | sample-spring-microservices-kubernetes | organization | employee | http | real | sample-spring-microservices-kubernetes:organization-service/src/main/java/pl/piomin/services/organization/controller/OrganizationController.java:62 -> sample-spring-microservices-kubernetes:employee-service/src/main/java/pl/piomin/services/employee/controller/EmployeeController.java:49
+
+service | VN-Law-Advisor | web | VN-Law-Advisor:web
+service | VN-Law-Advisor | auth-service | VN-Law-Advisor:backend/auth-service
+service | VN-Law-Advisor | law-service | VN-Law-Advisor:backend/law-service
+service | VN-Law-Advisor | qna-service | VN-Law-Advisor:backend/rag
+service | VN-Law-Advisor | recommendation-service | VN-Law-Advisor:backend/recommendation
+service | VN-Law-Advisor | law-crawler | VN-Law-Advisor:law-crawler
+pair | VN-Law-Advisor | web | auth-service | http | real | VN-Law-Advisor:web/services/auth.service.ts:58 -> VN-Law-Advisor:backend/auth-service/routes/index.js:10
+pair | VN-Law-Advisor | web | law-service | http | real | VN-Law-Advisor:web/services/pdchude.service.ts:12 -> VN-Law-Advisor:backend/law-service/src/main/java/lingutechies/vnlawadvisor/lawservice/ChuDe/ChuDeController.java:15
+pair | VN-Law-Advisor | web | qna-service | http | real | VN-Law-Advisor:web/services/qna.service.ts:32 -> VN-Law-Advisor:backend/rag/app.py:66
+pair | VN-Law-Advisor | web | recommendation-service | http | real | VN-Law-Advisor:web/services/vbqppl.service.ts:32 -> VN-Law-Advisor:backend/recommendation/get_recommendations.py:35
+pair | VN-Law-Advisor | law-crawler | law-service | table | real | VN-Law-Advisor:law-crawler/main.py:42 -> VN-Law-Advisor:backend/law-service/src/main/java/lingutechies/vnlawadvisor/lawservice/ChuDe/ChuDe.java:11
+pair | VN-Law-Advisor | qna-service | law-service | http | either | VN-Law-Advisor:backend/rag/evaluation/evaluate-codification.py:45 -> VN-Law-Advisor:backend/law-service/src/main/java/lingutechies/vnlawadvisor/lawservice/PDDeMuc/PDDemucController.java:32
+pair | VN-Law-Advisor | law-service | law-crawler | table | either | VN-Law-Advisor:backend/law-service/src/main/java/lingutechies/vnlawadvisor/lawservice/ChuDe/ChuDeRepository.java:11 -> VN-Law-Advisor:law-crawler/main.py:29
+pair | VN-Law-Advisor | law-crawler | vbpl.vn | http | external | VN-Law-Advisor:law-crawler/document-crawler/main.py:48
+pair | VN-Law-Advisor | qna-service | hm78d3nz1mmn6cjr.us-east-1.aws.endpoints.huggingface.cloud | http | external | VN-Law-Advisor:backend/rag/app.py:127

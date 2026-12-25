@@ -10,6 +10,7 @@ scan could not see may hold another site.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import io
 import json
@@ -21,6 +22,7 @@ import re
 import tokenize
 from collections import Counter
 from collections.abc import Iterable
+from functools import cached_property
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -29,19 +31,29 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.fs_walk import PRUNED_DIRS, iter_glob
+from repowise.core.ingestion.celery_jobs import START_METHODS
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
-from repowise.core.test_paths import is_test_related_path
+from repowise.core.pyparse import parse_python
+from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, effective_char_budget
 from repowise.server.mcp_server._c_masks import c_family_masks
 from repowise.server.mcp_server._edit_sites_go import go_judge, go_target
 from repowise.server.mcp_server._edit_sites_twins import Twin, Twins, sibling_twins
 from repowise.server.mcp_server._enclosing import enclosing_at, enclosing_ranges
-from repowise.server.mcp_server._helpers import read_repo_file_text
+from repowise.server.mcp_server._helpers import (
+    filter_edge_rows,
+    filter_path_list,
+    is_excluded,
+    read_repo_file_text,
+)
 from repowise.server.mcp_server._meta import (
     _changed_files_between,
     _working_tree_dirty_paths,
@@ -62,6 +74,9 @@ SMALL_SET_LINES = 20
 # to those holding the name; past it the set is reported incomplete rather
 # than read without bound.
 MAX_FILES = 1000
+# Ceiling on files the unscanned-name check reads; past it the holders it
+# did not read are counted in a reason rather than read without bound.
+_MAX_UNSCANNED_FILES = 100
 # Ceiling on files the importer walk collects from the index (nothing is read).
 MAX_IMPORTERS = 5000
 # Share of the response budget one edit set may fill; the card keeps the rest.
@@ -85,6 +100,12 @@ _IMPORT_SCOPED_LANGUAGES = frozenset({"python", "typescript", "javascript"})
 # declaring it (any of these languages can share it).
 _DIRECTORY_PACKAGE_LANGUAGES = frozenset({"go", "java", "kotlin"})
 _JVM = ("java", "kotlin", "scala", "groovy")
+_JVM_EXTENSIONS = REGISTRY.extensions_for(_JVM)
+# Where a binary name stands without its package too: a build file's test list.
+_BARE_BINARY_NAME_EXTENSIONS = _JVM_EXTENSIONS | {".xml"}
+# Folders that hold a file of any package, or of none.
+_SOURCE_ROOTS = frozenset({"", "src", *_JVM})
+_JVM_TYPE_KINDS = frozenset({"class", "interface", "enum", "record", "object", "trait"})
 _PACKAGE_LINE = re.compile(r"^\s*package\s+([\w.]+)")
 _JVM_NAME = re.compile(r'^\s*@file\s*:\s*JvmName\s*\(\s*"(\w+)"')
 _PYTHON_EXTENSIONS = REGISTRY.extensions_for(("python",))
@@ -205,6 +226,8 @@ def _read_lines(root: Path, rel: str) -> list[str] | None:
     text = read_repo_file_text(root, rel, allow_extracted=False)
     if text is None:
         return None
+    # A byte order mark is no part of the first line: it hides an import there.
+    text = text.removeprefix("\ufeff")
     # Only a newline ends a line: splitlines() also splits on form feeds and
     # other separators, which would shift every line number after them.
     return [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")]
@@ -222,6 +245,51 @@ def first_call_line(lines_json: str | None) -> int | None:
 def _word(name: str) -> re.Pattern[str]:
     """*name* as a whole identifier."""
     return re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
+
+
+class _Spelling(NamedTuple):
+    """How live files spell a symbol's name."""
+
+    #: In the languages that write a binary name without its package.
+    source: re.Pattern[str]
+    #: In every other file.
+    other: re.Pattern[str]
+
+    def of(self, rel: str) -> re.Pattern[str]:
+        bare = PurePosixPath(rel).suffix in _BARE_BINARY_NAME_EXTENSIONS
+        return self.source if bare else self.other
+
+
+def _spelling(node: GraphNode) -> _Spelling:
+    """*node*'s name as a whole identifier and, for a JVM type, as its part of a
+    binary name (``pkg.Outer$Inner``, ``pkg.Outer$*``), which reflection configs,
+    shrinker rules and ``Class.forName`` write.
+
+    A nested type is read only behind its own outer type. ``Outer$name`` is also a
+    variable in a shell or PHP string and a name in JavaScript, so outside JVM
+    source the outer type must follow its package, read as the folder it is in, or
+    a wildcard. In JVM source, where Kotlin has such strings, a bare one must stand
+    before a name shaped like a type, a wildcard or a number.
+    """
+    name = _bare_name(node)
+    word = _word(name)
+    path = PurePosixPath(node.file_path)
+    if node.kind not in _JVM_TYPE_KINDS or path.suffix not in _JVM_EXTENSIONS:
+        return _Spelling(word, word)
+    n = re.escape(name)
+    # Kotlin strings and regexes escape the dollar, regexes the dot too.
+    package = r"\w" if path.parent.name in _SOURCE_ROOTS else rf"\b{re.escape(path.parent.name)}"
+    after = [before + dot for before in (package, r"\*") for dot in (r"[./]", r"\\\.")]
+    dollar = r"\\{0,2}\$"
+    other = [word.pattern, *(rf"(?<={a}){n}(?={dollar}[\w*$\"'])" for a in after)]
+    source = [rf"(?<![\w$]){n}(?={dollar}(?:[A-Z]\w*[a-z]|\*|\d))"]
+    owners = node.node_id.split("::")[1:-1]
+    if owners:
+        owner = re.escape(id_segment_name(owners[-1]))
+        for dollar in (r"\$", r"\\\$", r"\\\\\$"):
+            other += [rf"(?<={a}{owner}{dollar}){n}(?!\w)" for a in (*after, r"\w\$")]
+            source.append(rf"(?<=\b{owner}{dollar}){n}(?!\w)")
+    return _Spelling(re.compile("|".join(other + source)), re.compile("|".join(other)))
 
 
 def _renames(
@@ -253,6 +321,15 @@ def _renames(
     return aliases, aliases & imported
 
 
+#: What follows a task's name where it is queued: ``sync_users.delay(1)``.
+_JOB_START_AFTER = re.compile(rf"\.(?:{'|'.join(sorted(START_METHODS))})\s*\(")
+
+
+def _starts(text: str, name: str) -> bool:
+    """Whether *text* queues *name* as a job."""
+    return any(_JOB_START_AFTER.match(text, m.end()) for m in _word(name).finditer(text))
+
+
 def _calls(text: str, name: str) -> bool:
     """Whether *text* uses *name* in one of the call forms above."""
     return any(
@@ -266,13 +343,14 @@ def _calls(text: str, name: str) -> bool:
 
 def _call_texts(
     root: Path,
-    wanted: dict[str, set[tuple[int, str]]],
-    defs: dict[str, set[tuple[int, str]]],
-) -> tuple[dict[tuple[str, int, str], str], set[tuple[str, int, str]]]:
-    """``(file, line, name) -> text`` for each line that still calls *name* or its
-    import alias, and the *defs* ``(file, line, name)`` whose live line no longer
-    defines *name*. A file that cannot be read answers neither."""
-    out: dict[tuple[str, int, str], str] = {}
+    wanted: dict[str, set[tuple[Any, ...]]],
+    defs: dict[str, set[tuple[Any, ...]]],
+) -> tuple[dict[tuple[str, int, str, bool], str], set[tuple[str, int, str]]]:
+    """``(file, line, name, starts) -> text`` for each line that still calls *name* or
+    its import alias (queues it as a job where *starts*), and the *defs*
+    ``(file, line, name)`` whose live line no longer defines *name*. A file that cannot
+    be read answers neither."""
+    out: dict[tuple[str, int, str, bool], str] = {}
     moved: set[tuple[str, int, str]] = set()
     for rel in wanted.keys() | defs.keys():
         lines = _read_lines(root, rel)
@@ -282,18 +360,19 @@ def _call_texts(
             (rel, n, name) for n, name in defs.get(rel, ()) if not name_at_line(lines, name, n)
         )
         imports: set[int] | None = None
-        for n, name in wanted.get(rel, ()):
+        for n, name, starts in wanted.get(rel, ()):
             if not 0 < n <= len(lines):
                 continue
             text = lines[n - 1]
-            if not _calls(text, name):
+            runs = _starts if starts else _calls
+            if not runs(text, name):
                 if imports is None:
                     imports = _import_lines(lines)
                 python = Path(rel).suffix in _PYTHON_EXTENSIONS
                 _, local = _renames(lines, name, imports, python)
-                if not any(_calls(text, a) for a in local):
+                if not any(runs(text, a) for a in local):
                     continue
-            out[(rel, n, name)] = text.strip()[:MAX_TEXT_CHARS]
+            out[(rel, n, name, starts)] = text.strip()[:MAX_TEXT_CHARS]
     return out, moved
 
 
@@ -303,16 +382,18 @@ def _leaf(symbol_id: str) -> str:
 
 def _row_checks(
     rows: list[dict[str, Any]], callee_id: str | None
-) -> tuple[dict[int, tuple[str, int, str]], dict[int, tuple[str, int, str]]]:
-    """Per row index, ``(file, call_line, callee)`` and ``(file, line, caller)`` to check live."""
-    asks: dict[int, tuple[str, int, str]] = {}
+) -> tuple[dict[int, tuple[str, int, str, bool]], dict[int, tuple[str, int, str]]]:
+    """Per row index, ``(file, call_line, callee, starts)`` and ``(file, line, caller)`` to
+    check live."""
+    asks: dict[int, tuple[str, int, str, bool]] = {}
     defs: dict[int, tuple[str, int, str]] = {}
     for i, row in enumerate(rows):
         if not row.get("file"):
             continue
         callee = row.get("via_wrapper") or row.get("target") or callee_id
         if row.get("call_line") and callee:
-            asks[i] = (row["file"], row["call_line"], _leaf(callee))
+            starts = row.get("edge_type") == "starts_job"
+            asks[i] = (row["file"], row["call_line"], _leaf(callee), starts)
         caller = row.get("symbol_id") or row.get("caller") or ""
         # A name too short to tell apart on a line is left unchecked, as in get_symbol.
         name = _leaf(caller) if "::" in caller else ""
@@ -321,10 +402,10 @@ def _row_checks(
     return asks, defs
 
 
-def _by_file(keys: Iterable[tuple[str, int, str]]) -> dict[str, set[tuple[int, str]]]:
-    out: dict[str, set[tuple[int, str]]] = {}
-    for rel, n, name in keys:
-        out.setdefault(rel, set()).add((n, name))
+def _by_file(keys: Iterable[tuple[Any, ...]]) -> dict[str, set[tuple[Any, ...]]]:
+    out: dict[str, set[tuple[Any, ...]]] = {}
+    for rel, *rest in keys:
+        out.setdefault(rel, set()).add(tuple(rest))
     return out
 
 
@@ -343,7 +424,7 @@ async def attach_call_text(
     asks, defs = _row_checks(rows, callee_id)
     if not asks and not defs:
         return
-    texts: dict[tuple[str, int, str], str] = {}
+    texts: dict[tuple[str, int, str, bool], str] = {}
     moved: set[tuple[str, int, str]] = set()
     if repo_root:
         texts, moved = await asyncio.to_thread(
@@ -525,6 +606,11 @@ class _ProseLines:
             self._read_once = self._read()
         return self._read_once
 
+    @property
+    def unreadable(self) -> bool:
+        """Whether nothing can be told: the file does not tokenize or has no mask."""
+        return self._once()[1] is None
+
     def is_code(self, n: int, m: re.Match[str]) -> bool:
         """Whether hit *m* on line *n* is the name as code; false when nothing can be told."""
         how, read = self._once()
@@ -629,9 +715,10 @@ _SUBSCRIPTED = re.compile(r"(?:[\w$)\]]|\?\.)$")
 
 _TAG_BEFORE = re.compile(r"</?$")
 # Reversed text before a hit: optional path or dotted-name characters, then a
-# quote; after it, an optional dotted tail, then a quote (``"pkg.Name.attr"``).
-_NAMED_STRING = re.compile(r"[\w./@:$-]*[\"'`]")
-_NAMED_TAIL = re.compile(r"[\w.$]*[\"'`]")
+# quote; after it, an optional dotted tail, then a quote (``"pkg.Name.attr"``). A
+# Kotlin string escapes the dollar of a binary name (``"pkg.Outer\$Inner"``).
+_NAMED_STRING = re.compile(r"(?:[\w./@:-]|\$\\{0,2})*[\"'`]")
+_NAMED_TAIL = re.compile(r"(?:[\w.]|\\{0,2}\$)*[\"'`]")
 # The whole body of such a string: a name, path or dotted name, not a type
 # expression (``"Optional[Name]"`` is a type use and stays a reference).
 _NAMED_BODY = re.compile(r"[\w./@:$-]+")
@@ -657,9 +744,34 @@ _OBJECT_ROOT = re.compile(r"(?<![\w$.)\]])([A-Za-z_$][\w$]*)(?:\s*\??\.\s*[A-Za-
 _ARGUMENT_BEFORE = re.compile(r"[(,]\s*$")
 _KEYWORD_AFTER = re.compile(r"\s*=(?!=)")
 _SLOT_BEFORE = re.compile(r"(?:^|[{(,])\s*$")
+# ``class C[NAME: int]``, which Python 3.11 does not parse.
+_TYPE_PARAMETER = getattr(ast, "TypeVar", ast.arg)
+# What a Python field or parameter follows, for a file that does not parse.
+_DECLARED_BEFORE = re.compile(r"(?:^|[{(,;*])\s*$")
 _SLOT_AFTER = re.compile(r"\s*:(?!:)")
 # Object roots that are the caller's own instance or class, never a module.
 _OWN_RECEIVERS = frozenset({"self", "cls", "this"})
+
+
+def _declared_slots(lines: list[str]) -> set[tuple[int, int]] | None:
+    """``(line, byte column)`` of each parameter, annotated variable, ``case`` capture
+    and type parameter; ``None`` when the file does not parse. Every other ``NAME:``
+    of a Python file is a use: a dict key, a slice bound, the end of a header."""
+    try:
+        # A lone carriage return ends a line for the parser and not for *lines*.
+        tree = parse_python("\n".join(lines).replace("\r", " "))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    slots: set[tuple[int, int]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AnnAssign):
+            slots.add((node.target.lineno, node.target.col_offset))
+        elif isinstance(node, ast.arg | _TYPE_PARAMETER):
+            slots.add((node.lineno, node.col_offset))
+        elif isinstance(node, ast.MatchAs) and node.name:
+            # ``case NAME`` and ``case int() as NAME`` both end in the name.
+            slots.add((node.end_lineno, node.end_col_offset - len(node.name.encode())))
+    return slots
 
 
 class _Foreign:
@@ -674,7 +786,9 @@ class _Foreign:
       comes from an import (a module): ``self.name``, ``ctx.name``,
       ``f().name`` are another object's attribute;
     - in Python, a keyword argument (``f(name=1)``) and a field or
-      parameter (``name: str``) name a slot. A TypeScript or JavaScript
+      parameter (``name: str``) name a slot, a dict key (``{NAME: 1}``) does
+      not. In a file that does not parse they read the same: the use is kept
+      and ``undecided`` set. A TypeScript or JavaScript
       object key is kept: a module mock (``vi.mock(p, () => ({ name }))``)
       spells the export by it.
 
@@ -695,10 +809,26 @@ class _Foreign:
             _PY_STAR_IMPORT.search(lines[n - 1]) for n in imports
         )
         self._prose = prose
+        self._lines = lines
         self.on_object = False
+        self.undecided = False
+
+    @cached_property
+    def _slots(self) -> set[tuple[int, int]] | None:
+        return _declared_slots(self._lines)
+
+    def _declares(self, n: int, before: str) -> bool:
+        """Whether the ``name:`` after *before* on line *n* declares a field or parameter."""
+        if not self._bare:
+            return True  # no import names it, so it is a slot or a local's use
+        if self._slots is None:
+            self.undecided |= bool(_DECLARED_BEFORE.search(before))
+            return False
+        return (n, len(before.encode())) in self._slots
 
     def __call__(self, n: int, text: str, m: re.Match[str]) -> bool:
         if not self._prose.is_code(n, m):
+            self.undecided |= self._python and self._prose.unreadable
             return False
         before, after = text[: m.start()], text[m.end() :]
         if _ON_OBJECT.search(before):
@@ -711,8 +841,10 @@ class _Foreign:
             if root is None or root.group(1) not in _OWN_RECEIVERS:
                 self.on_object = True
             return True
+        if self._python and _SLOT_AFTER.match(after):
+            return self._declares(n, before)
         if _SLOT_BEFORE.search(before) and _SLOT_AFTER.match(after):
-            return self._python
+            return False
         if self._python and _ARGUMENT_BEFORE.search(before) and _KEYWORD_AFTER.match(after):
             return True
         return not self._bare
@@ -832,6 +964,8 @@ class _Judge(NamedTuple):
 
     member: bool
     own: set[int]
+    # The symbol's own spellings in the file (:func:`_spelling`).
+    word: re.Pattern[str]
     # A Go target's package (:class:`GoTarget`): import-qualified uses are judged.
     go: Any = None
     # The definition file's unrelated same-named members, for a member.
@@ -864,6 +998,7 @@ class _Scope(NamedTuple):
     """What decides which uses in a file are the symbol's."""
 
     member: bool
+    spelling: _Spelling
     # Files holding a base method the symbol answers for, or an override of it.
     kin: frozenset[str]
     go: Any = None
@@ -888,11 +1023,12 @@ def _scan(
     dict[str, str],
     list[str],
     list[str],
+    list[str],
 ]:
     """``(sites, unreadable, stale call lines, files renaming it, default-exported,
     local import aliases per Python file, package declared per file, files
     defining a member of their own by the name, Python files naming it on an
-    object no import binds)``.
+    object no import binds, files whose ``name:`` could not be told apart)``.
 
     In a *dirty* file the graph's lines predate the edit, so a call is read
     from the text (the name followed by ``(``) instead. A plain reference
@@ -908,6 +1044,7 @@ def _scan(
     packages: dict[str, str] = {}
     own: list[str] = []
     on_object: list[str] = []
+    unparsed: list[str] = []
     is_default = False
     for rel in files:
         lines = _read_lines(root, rel)
@@ -934,15 +1071,20 @@ def _scan(
         )
         if own_lines:
             own.append(rel)
-        found, missed, through_object = _file_sites(
+        found, missed, foreign = _file_sites(
             rel, lines, imports, name, local, definition, graph_calls, live,
-            _Judge(scope.member, own_lines, scope.go, scope.twins),
+            _Judge(scope.member, own_lines, scope.spelling.of(rel), scope.go, scope.twins),
         )
         sites += found
         stale += missed
-        if through_object:
+        if foreign and foreign.on_object:
             on_object.append(rel)
-    return sites, unreadable, stale, renamed, is_default, python_aliases, packages, own, on_object
+        if foreign and foreign.undecided:
+            unparsed.append(rel)
+    return (
+        sites, unreadable, stale, renamed, is_default, python_aliases, packages, own, on_object,
+        unparsed,
+    )
 
 
 # Bound under any name by its importers, so no spelling can be scanned for.
@@ -967,15 +1109,15 @@ def _file_sites(
     graph_calls: set[int],
     live: bool,
     judge: _Judge,
-) -> tuple[list[dict[str, Any]], int, bool]:
-    """``(sites, stale graph call lines, named on an object no import binds)`` of one read file.
+) -> tuple[list[dict[str, Any]], int, _Foreign | None]:
+    """``(sites, stale graph call lines, the judge of an importing file)`` of one read file.
 
     Uses that name something else are left out, except on the graph's call
     lines: for a symbol that is not a member, what an importing file binds
     itself (:class:`_Foreign`); for a member, another class's own member of
     that name (:class:`_OwnMember`).
     """
-    word = _word(name)
+    word = judge.word
     # A rename outside an import already marks the file; its spelling is
     # not listed, since an object key (``{ name: vi.fn() }``) reads the same.
     spellings = [word] + [_word(a) for a in local]
@@ -986,6 +1128,17 @@ def _file_sites(
     # Read on the graph's call lines too: a call the graph bound by name alone
     # (``mg.Deps(...)`` for ``UI.Deps``) is still another package's.
     go_foreign = go_judge(rel, lines, imports, judge.go, member=judge.member)
+
+    def judged(n: int, text: str, hits: list[re.Match[str]]) -> list[re.Match[str]]:
+        """The hits on line *n* that the import, Go and foreign judges keep."""
+        if n in imports:
+            return _outside_module(text, hits)
+        if go_foreign is not None:
+            hits = [h for h in hits if not (prose.is_code(n, h) and go_foreign(text, h))]
+        if foreign is not None and n not in graph_calls:
+            hits = [h for h in hits if not foreign(n, text, h)]
+        return hits
+
     sites: list[dict[str, Any]] = []
     stale = 0
     for n, text in enumerate(lines, 1):
@@ -993,13 +1146,7 @@ def _file_sites(
         if n in graph_calls and not hits:
             stale += 1
             continue
-        if n in imports:
-            hits = _outside_module(text, hits)
-        else:
-            if go_foreign is not None:
-                hits = [h for h in hits if not (prose.is_code(n, h) and go_foreign(text, h))]
-            if foreign is not None and n not in graph_calls:
-                hits = [h for h in hits if not foreign(n, text, h)]
+        hits = judged(n, text, hits)
         if not hits:
             continue
         is_def = not def_seen and def_start <= n <= def_end
@@ -1019,8 +1166,11 @@ def _file_sites(
             kind = "string"
         site = _site(rel, n, kind, lines)
         _flag(site, word, text, prose(n, hits) if kind == "reference" else False)
+        # Where a rename edits: the name's own spellings that survived the judges.
+        site["cols"] = [h.start() for h in hits if h.re is word]
+        site["source"] = text
         sites.append(site)
-    return sites, stale, isinstance(foreign, _Foreign) and foreign.on_object
+    return sites, stale, foreign if isinstance(foreign, _Foreign) else None
 
 
 def _calls_here(
@@ -1256,7 +1406,7 @@ def _jvm_package_files(
     from repowise.server.mcp_server._line_hits import _files_holding
 
     def_file = node.file_path
-    exts = REGISTRY.extensions_for(_JVM)
+    exts = _JVM_EXTENSIONS
     top = id_segment_name(node.node_id.split("::")[1]) if "::" in node.node_id else _bare_name(node)
     needles = [f"package {package}", f"{package}.{top}"]
     if PurePosixPath(def_file).suffix == ".kt":
@@ -1307,6 +1457,7 @@ class _EdgeFacts(NamedTuple):
 
     call_lines: dict[str, set[int]]
     uncertain: bool
+    guessed: bool
     dynamic: bool
     unlined: bool
 
@@ -1323,6 +1474,7 @@ class _ScanResult(NamedTuple):
     packages: dict[str, str]
     own_member: list[str]
     on_object: list[str]
+    unparsed: list[str]
 
 
 async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> list[Any]:
@@ -1334,6 +1486,7 @@ async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> l
         GraphEdge.imported_names_json,
         GraphEdge.call_lines_json,
         GraphEdge.confidence,
+        GraphEdge.resolution_origin,
     )
     return (
         await session.execute(
@@ -1350,12 +1503,18 @@ async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> l
 
 
 async def _importer_files(
-    session: AsyncSession, repo_id: str, def_file: str, name: str, edges: list[Any]
+    session: AsyncSession,
+    repo_id: str,
+    def_file: str,
+    name: str,
+    edges: list[Any],
+    exclude_spec: Any = None,
 ) -> tuple[set[str], set[str], bool]:
     """``(files, holders, cut)``: the definition file, its importers, and files
     re-exporting the name onward; *holders* the files the walk followed (the
     definition and each file that may bind the name); *cut* when the walk
-    stopped at its ceiling."""
+    stopped at its ceiling. An importer *exclude_spec* matches is neither a
+    candidate nor a hop onward."""
     # A package barrel's own importers are scanned too.
     files: set[str] = {def_file}
     files.update(row[0] for row in edges if row[2] == "imports")
@@ -1373,7 +1532,7 @@ async def _importer_files(
                 )
             ).all()
         frontier = []
-        for src, names_json in rows:
+        for src, names_json in filter_edge_rows(rows, exclude_spec, lambda r: (r[0],)):
             files.add(src)
             names = _edge_names(names_json)
             # Unknown names may carry this one onward, so they are followed too.
@@ -1386,8 +1545,8 @@ async def _importer_files(
 def _edge_facts(edges: list[Any], node: GraphNode, name: str, files: set[str]) -> _EdgeFacts:
     """Call lines per file from the call edges; adds each calling file to *files*."""
     call_lines: dict[str, set[int]] = {}
-    uncertain = dynamic = unlined = False
-    for src, tgt, etype, names_json, lines_json, conf in edges:
+    uncertain = guessed = dynamic = unlined = False
+    for src, tgt, etype, names_json, lines_json, conf, origin in edges:
         if etype == "dynamic_uses":
             names = _edge_names(names_json)
             if tgt == node.node_id or not names or name in names:
@@ -1405,7 +1564,9 @@ def _edge_facts(edges: list[Any], node: GraphNode, name: str, files: set[str]) -
         call_lines.setdefault(src_file, set()).update(lines)
         if (conf or 0) < _MIN_CALL_CONFIDENCE:
             uncertain = True
-    return _EdgeFacts(call_lines, uncertain, dynamic, unlined)
+        if is_guess(origin, src):
+            guessed = True
+    return _EdgeFacts(call_lines, uncertain, guessed, dynamic, unlined)
 
 
 async def _node_language(session: AsyncSession, repo_id: str, node: GraphNode) -> str:
@@ -1604,6 +1765,7 @@ async def _module_object_reasons(
     root: Path,
     on_object: list[str],
     holders: set[str],
+    exclude_spec: Any = None,
 ) -> list[str]:
     """Why uses on an object no import binds may be the symbol's.
 
@@ -1624,6 +1786,7 @@ async def _module_object_reasons(
             )
         )
     ).all()
+    rows = filter_edge_rows(rows, exclude_spec, lambda r: (r[0], r[1]))
     imported: dict[str, set[str]] = {}
     for src, tgt in rows:
         imported.setdefault(src, set()).add(tgt)
@@ -1638,21 +1801,28 @@ async def _module_object_reasons(
 
 
 async def _python_alias_exports(
-    session: AsyncSession, repo_id: str, python_aliases: dict[str, set[str]], renamed_in: set[str]
+    session: AsyncSession,
+    repo_id: str,
+    python_aliases: dict[str, set[str]],
+    renamed_in: set[str],
+    exclude_spec: Any = None,
 ) -> None:
-    """Add to *renamed_in* each file whose Python alias another file imports."""
+    """Add to *renamed_in* each file whose Python alias another file, not one
+    *exclude_spec* matches, imports."""
     if not python_aliases:
         return
     # Any module-level Python name is importable, so an alias another file
     # imports (or may, by unknown names or ``*``) leaves its file.
     rows = await session.execute(
-        select(GraphEdge.target_node_id, GraphEdge.imported_names_json).where(
+        select(
+            GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.imported_names_json
+        ).where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.edge_type == "imports",
             GraphEdge.target_node_id.in_(list(python_aliases)),
         )
     )
-    for tgt, names_json in rows.all():
+    for _src, tgt, names_json in filter_edge_rows(rows.all(), exclude_spec, lambda r: (r[0],)):
         names = _edge_names(names_json)
         if not names or "*" in names or python_aliases[tgt] & set(names):
             renamed_in.add(tgt)
@@ -1663,12 +1833,18 @@ def _evidence_reasons(scan: _ScanResult, facts: _EdgeFacts) -> list[str]:
     reasons: list[str] = []
     if scan.unreadable:
         reasons.append(f"unreadable: {', '.join(scan.unreadable[:3])}")
+    if scan.unparsed:
+        reasons.append(
+            f"does not parse as Python, so a listed line may be no use: {', '.join(scan.unparsed[:3])}"
+        )
     if scan.stale:
         reasons.append(f"stale: {scan.stale} graph call lines no longer name it")
     if facts.unlined:
         reasons.append("call edges without line numbers")
     if facts.uncertain:
         reasons.append("low-confidence call edges")
+    if facts.guessed:
+        reasons.append(f"a call {GUESS_PHRASE}")
     if facts.dynamic:
         reasons.append("dynamic use of the symbol or its file")
     return reasons
@@ -1723,41 +1899,165 @@ def _language_family(language: str) -> tuple[str, ...]:
     return _JVM if language in _JVM else (language,)
 
 
-def _member_reasons(
+# ``{ a: b } = await import(...)`` and ``export { a as b } from``, on one line or several.
+_FOREIGN_NAMES = re.compile(
+    r"\{([^{}]*)\}\s*(?:from\b|=\s*(?:await\s+)?(?:require|import)\b)"
+)
+
+
+def _imports_renamed(rel: str, lines: list[str], name: str) -> bool:
+    """Whether this file takes *name* from another file under another name."""
+    python = Path(rel).suffix in _PYTHON_EXTENSIONS
+    imports = _import_lines(lines) - _import_lines(lines, _EXPORT_START)
+    if _renames(lines, name, imports, python)[1]:
+        return True
+    esc = re.escape(name)
+    other = re.compile(rf"(?<![\w$.]){esc}\s*(?::|\bas\b)\s*(?!{esc}\b)[\w$]")
+    return any(other.search(m[1]) for m in _FOREIGN_NAMES.finditer("\n".join(lines)))
+
+
+def _defines_own(lines: list[str], name: str) -> bool:
+    """Whether *lines* define a symbol of their own called *name*.
+
+    Such a file's uses are that symbol's, not this one's (a mirrored
+    constant, another package's class of the same name), so it is no
+    evidence of a missed site, unless it also imports the name under another
+    (:func:`_imports_renamed`). A declaration keyword, a typed method
+    header, or a plain assignment of the name counts. An assignment only
+    counts outside any open bracket: ``name=name`` inside an open call is
+    a keyword argument, which is a use, so bracket depth is tracked (a
+    plain count, as for import statements) and the line must open at
+    depth zero.
+    """
+    esc = re.escape(name)
+    own = re.compile(
+        r"^\s*(?:(?:export|public|private|protected|static|final|abstract|sealed|open|"
+        r"pub(?:\([^)]*\))?)\s+)*"
+        rf"(?:(?:async\s+)?(?:def|fn|func|function|sub)\s+(?:\([^)]*\)\s*)?{esc}\s*[(<]"
+        rf"|(?:class|interface|enum|struct|trait|protocol|record|object|type)\s+{esc}\b"
+        rf"|(?:const|let|var|val)\s+{esc}\b"
+        rf"|(?!(?:return|if|while|for|new|throw|yield|await|case|else|default|do|typeof|delete)\b)[\w<>\[\].?]+\s+{esc}"
+        rf"\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?[{{;])"
+    )
+    assign = re.compile(rf"^\s*{esc}\s*(?::[^=]+)?=(?!=)")
+    depth = 0
+    for text in lines:
+        if own.match(text) or (depth == 0 and assign.match(text)):
+            return True
+        depth = max(
+            0, depth + sum(text.count(c) for c in "({[") - sum(text.count(c) for c in ")}]")
+        )
+    return False
+
+
+def _unscanned_hits(
+    root: Path, node: GraphNode, candidates: list[str], member_exts: frozenset[str] | None
+) -> tuple[str | None, list[str], int]:
+    """``(first same-family file, other files, unverified rest)`` among
+    *candidates* that name *node*.
+
+    *member_exts* is the member's language-family extensions, or ``None``
+    for a symbol that is not a member. A same-family file naming a member
+    is reported even when it defines its own symbol of the name: it may
+    still reach the target through an untyped receiver, so the same-name
+    carve-out applies only outside the family (and to non-members).
+    Same-family files are read first, so the member answer is settled
+    before other languages spend the read ceiling; reading stops once
+    three other files are named or ``_MAX_UNSCANNED_FILES`` files have
+    been read. The rest are only known to hold the name as text, and are
+    counted, not read.
+    """
+    name, spelling = _bare_name(node), _spelling(node)
+    if member_exts is not None:
+        candidates = sorted(
+            candidates, key=lambda rel: PurePosixPath(rel).suffix not in member_exts
+        )
+    member_hit: str | None = None
+    others: list[str] = []
+    for i, rel in enumerate(candidates):
+        if len(others) >= 3 or i >= _MAX_UNSCANNED_FILES:
+            return member_hit, others, len(candidates) - i
+        lines = _read_lines(root, rel)
+        word = spelling.of(rel)
+        if lines is not None and not any(word.search(t) for t in lines):
+            continue
+        if member_exts is not None and PurePosixPath(rel).suffix in member_exts:
+            # The first such file is enough to say why, and keeps the reason short.
+            member_hit = member_hit or rel
+        elif (
+            lines is not None
+            and _defines_own(lines, name)
+            and not _imports_renamed(rel, lines, name)
+        ):
+            continue
+        else:
+            others.append(rel)
+    return member_hit, others, 0
+
+
+def _unscanned_reasons(
     root: Path,
     node: GraphNode,
-    name: str,
     language: str,
     scanned: set[str],
     held: set[str] | None,
 ) -> list[str]:
-    """Why a member's set may miss calls through receivers of unknown type.
+    """Why files outside the scan may hold sites the list does not show.
 
-    The scan reads importers only. A file that never imports the definition
-    can still reach the member through a parameter, an attribute, an
-    inherited bare call or a destructuring, so any file of its language
-    family outside the scan that names it as a word may hold another site.
+    The scan reads the definition's importers (and its package). A file
+    that never imports it can still name the symbol: a member through a
+    receiver of unknown type, and any symbol as a string key, a dotted
+    path in config, or a template name. So a file git grep finds holding
+    the name, outside the scan, that names it as a word may hold another
+    site, whatever its language. Documents are left out: naming it there
+    is the wider ``doc`` kind, and release notes record history. So are
+    vendored and generated files (a lockfile, a bundle, a generator's
+    output): nobody edits them by hand, so they hold no site to change. A file
+    defining its own symbol of the name is left out too, except a
+    same-family file naming a member, which may still call the target's.
     """
-    if node.kind not in _MEMBER_KINDS and node.node_id.count("::") <= 1:
-        return []
-    exts = REGISTRY.extensions_for(_language_family(language))
-    if not exts or held is None:
+    member = node.kind in _MEMBER_KINDS or node.node_id.count("::") > 1
+    exts = REGISTRY.extensions_for(_language_family(language)) if member else ()
+    if member and (not exts or held is None):
         return ["member: calls through untyped receivers are not scanned"]
-    word = _word(name)
-    for rel in sorted(held):
-        if rel in scanned or PurePosixPath(rel).suffix not in exts:
-            continue
-        lines = _read_lines(root, rel)
-        if lines is None or any(word.search(t) for t in lines):
-            # The first such file is enough to say why, and keeps the reason short.
-            return [f"member: an unscanned file names it: {rel}"]
-    return []
+    if held is None:
+        return []
+    candidates = [rel for rel in sorted(held - scanned) if _may_hold_a_site(rel)]
+    member_hit, others, more = _unscanned_hits(root, node, candidates, exts if member else None)
+    return _unscanned_phrases(member_hit, others, more)
+
+
+def _may_hold_a_site(rel: str) -> bool:
+    """Whether an unscanned file holding the name could hold a site to edit:
+    not a document, and not vendored or generated (see ``_unscanned_reasons``)."""
+    return (
+        classification_token(rel) not in DOC_EXTENSIONS
+        and path_origin(rel) not in UNMAINTAINED_ORIGINS
+    )
+
+
+def _unscanned_phrases(member_hit: str | None, others: list[str], more: int) -> list[str]:
+    """The reasons :func:`_unscanned_hits`'s answer gives."""
+    reasons: list[str] = []
+    if member_hit is not None:
+        reasons.append(f"member: an unscanned file names it: {member_hit}")
+    if others:
+        reason = f"an unscanned file names it: {', '.join(others[:3])}"
+        if more:
+            reason += f" and {more} more unscanned files hold the name"
+        reasons.append(reason)
+    elif more:
+        # The read ceiling stopped the check before these could be
+        # cleared, so the set cannot answer complete on their account.
+        reasons.append(f"{more} more unscanned files hold the name")
+    return reasons
 
 
 async def _dispatch_kin(
-    session: AsyncSession, repo_id: str, node: GraphNode
+    session: AsyncSession, repo_id: str, node: GraphNode, exclude_spec: Any = None
 ) -> tuple[list[str], list[str]]:
-    """``(base methods, overriding methods)`` *node* is joined to by ``dispatches_to``."""
+    """``(base methods, overriding methods)`` *node* is joined to by ``dispatches_to``,
+    leaving out those in files *exclude_spec* matches."""
     rows = (
         await session.execute(
             select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
@@ -1771,6 +2071,7 @@ async def _dispatch_kin(
             )
         )
     ).all()
+    rows = filter_edge_rows(rows, exclude_spec, lambda r: (r[0], r[1]))
     bases = sorted({src for src, tgt in rows if tgt == node.node_id and src != node.node_id})
     overrides = sorted({tgt for src, tgt in rows if src == node.node_id and tgt != node.node_id})
     return bases, overrides
@@ -1790,25 +2091,26 @@ def _dispatch_reasons(bases: list[str], overrides: list[str]) -> list[str]:
     return reasons
 
 
-def _site_order(site: dict[str, Any]) -> tuple[Any, ...]:
+def _site_order(site: dict[str, Any], flags: FileTestFlags) -> tuple[Any, ...]:
     """The definition first, code before other definitions and documents,
     production before tests."""
     return (
         site["kind"] != "definition",
         _TRAILING_KINDS.get(site["kind"], 0),
-        is_test_related_path(site["path"]),
+        flags.is_test_material(site["path"]),
         site["path"],
         site["line"],
     )
 
 
 def _served_sites(sites: list[dict[str, Any]], reasons: list[str]) -> dict[str, Any]:
-    """Sort and cap *sites* into the flat reply search_codebase merges."""
+    """Cap the ordered *sites* into the flat reply search_codebase merges."""
     for site in sites:
         # Facts the edit-set block reads; a flat row keeps its structural kind.
         site.pop("alias", None)
         site.pop("prose", None)
-    sites.sort(key=_site_order)
+        site.pop("cols", None)
+        site.pop("source", None)
     if len(sites) > MAX_SITES:
         reasons.append(f"over {MAX_SITES} sites")
     out: dict[str, Any] = {"sites": sites[:MAX_SITES], "complete": not reasons}
@@ -1834,15 +2136,23 @@ async def _edit_set(
     node: GraphNode,
     *,
     wider: bool,
+    exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """``(sites, reasons)``: every live site naming *node*, uncapped, and why
-    the list may not be all of them."""
+    the list may not be all of them.
+
+    A file *exclude_spec* matches is never read, listed or named in a reason,
+    and its graph rows decide nothing: the index can keep rows for a file
+    excluded after it was built.
+    """
     root = Path(repo_root).resolve()
     name = _bare_name(node)
     reasons: list[str] = []
+    spec = exclude_spec
 
-    edges = await _edges_into(session, repo_id, node)
-    files, holders, cut = await _importer_files(session, repo_id, node.file_path, name, edges)
+    edges = filter_edge_rows(await _edges_into(session, repo_id, node), spec)
+    files, holders, cut = await _importer_files(session, repo_id, node.file_path, name, edges, spec)
     if cut:
         reasons.append(f"over {MAX_IMPORTERS} importing files")
     facts = _edge_facts(edges, node, name, files)
@@ -1851,6 +2161,7 @@ async def _edit_set(
     if unseen is None:
         reasons.append("working tree status unknown")
         unseen = []
+    unseen = filter_path_list(unseen, spec)
     row_commit = await session.scalar(
         select(Repository.head_commit).where(Repository.id == repo_id)
     )
@@ -1860,25 +2171,31 @@ async def _edit_set(
     reasons += why
     # Committed since the index or edited since: either way the graph's lines
     # predate the file, so it is read like an uncommitted edit.
-    unseen = sorted(set(unseen) | set(committed))
+    unseen = sorted(set(unseen) | set(filter_path_list(committed, spec)))
     dirty = frozenset(unseen)
 
     language = await _node_language(session, repo_id, node)
     package_files, package, why = await asyncio.to_thread(_package_scope, root, node, language)
+    package_files = filter_path_list(package_files, spec)
     files.update(package_files)
     reasons += why
 
     held = await asyncio.to_thread(_holding, root, name)
+    if held is not None and spec:
+        held = set(filter_path_list(sorted(held), spec))
     ordered, unindexed = await asyncio.to_thread(
         _capped_candidates, root, name, files, unseen, held, node.file_path, reasons
     )
     definition = await _definition_span(root, node, name, language, dirty)
-    bases, overrides = await _dispatch_kin(session, repo_id, node)
+    bases, overrides = await _dispatch_kin(session, repo_id, node, spec)
     scope = _Scope(
         node.kind in _MEMBER_KINDS or node.node_id.count("::") > 1,
+        _spelling(node),
         frozenset(file_of_symbol(i) for i in bases + overrides),
         await asyncio.to_thread(_go_scope, root, node, language),
-        await sibling_twins(session, repo_id, node, name, {*bases, *overrides}, dirty),
+        await sibling_twins(
+            session, repo_id, node, name, {*bases, *overrides}, dirty, exclude_spec=spec
+        ),
     )
     scan = _ScanResult(
         *await asyncio.to_thread(
@@ -1890,21 +2207,29 @@ async def _edit_set(
         scan = scan._replace(
             stale=scan.stale + _unread_call_lines(facts.call_lines, ordered, dirty)
         )
-    await _python_alias_exports(session, repo_id, scan.python_aliases, scan.renamed_in)
-    reasons += await _module_object_reasons(session, repo_id, root, scan.on_object, holders)
+    await _python_alias_exports(session, repo_id, scan.python_aliases, scan.renamed_in, spec)
+    reasons += await _module_object_reasons(session, repo_id, root, scan.on_object, holders, spec)
 
     reasons += _evidence_reasons(scan, facts)
     scanned = set(ordered) - set(scan.unreadable)
     foreign = _foreign_package_files(package_files, scanned, scan.packages, package, language)
     reasons += _scope_reasons(node, scan, foreign, language, set(unindexed))
     reasons += await asyncio.to_thread(
-        _member_reasons, root, node, name, language, scanned | set(unindexed), held
+        _unscanned_reasons,
+        root,
+        node,
+        language,
+        scanned | set(unindexed) | set(scan.unreadable),
+        held,
     )
     reasons += _dispatch_reasons(bases, overrides)
     if wider:
         reasons += await _widen(
-            session, repo_id, root, node, name, ordered + unindexed, scan.sites
+            session, repo_id, root, node, name, ordered + unindexed, scan.sites, spec
         )
+    if flags is None:
+        flags = await file_test_flags(session, repo_id, (s["path"] for s in scan.sites))
+    scan.sites.sort(key=lambda site: _site_order(site, flags))
     return scan.sites, reasons
 
 
@@ -1922,6 +2247,8 @@ async def reference_edit_set(
     node: GraphNode,
     *,
     wider: bool = False,
+    exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> dict[str, Any]:
     """Every live site naming *node*, classified, with a completeness verdict.
 
@@ -1932,7 +2259,9 @@ async def reference_edit_set(
     same_name | doc (see :mod:`._edit_sites_wider`). search_codebase serves
     these rows; get_context serves :func:`edit_set_block`.
     """
-    sites, reasons = await _edit_set(session, repo_id, repo_root, node, wider=wider)
+    sites, reasons = await _edit_set(
+        session, repo_id, repo_root, node, wider=wider, exclude_spec=exclude_spec, flags=flags
+    )
     return _served_sites(sites, reasons)
 
 
@@ -1948,7 +2277,7 @@ def _file_lines(
     """``(lines by kind per file, prose lines left out)``, files in serving order."""
     by_file: dict[str, dict[str, list[int]]] = {}
     left_out = 0
-    for site in sorted(sites, key=_site_order):
+    for site in sites:
         kind = _block_kind(site)
         if kind == "prose" and not prose:
             left_out += 1
@@ -1971,6 +2300,8 @@ async def edit_set_block(
     collector: OmissionCollector | None = None,
     *,
     prose: bool = False,
+    exclude_spec: Any = None,
+    rename_to: str | None = None,
 ) -> dict[str, Any]:
     """get_context's ``references`` block: the edit set, one entry per file.
 
@@ -1982,14 +2313,17 @@ async def edit_set_block(
     in ``prose_lines`` otherwise). ``sites_total`` counts every listed line.
     Past the block's share of the response budget the leading files are
     served and the rest go to *collector*, with ``files_total`` and
-    ``complete: false``: nothing is left out without its count.
+    ``complete: false``: nothing is left out without its count. With
+    *rename_to* each served file also carries ``edits`` (see :func:`_rename_edits`).
     """
     from repowise.server.mcp_server._line_hits import line_read_memo
 
     # The candidate files and the document rows grep the same name: one git
     # grep serves both, as search_codebase's edit sets already share theirs.
     with line_read_memo():
-        sites, reasons = await _edit_set(session, repo_id, repo_root, node, wider=True)
+        sites, reasons = await _edit_set(
+            session, repo_id, repo_root, node, wider=True, exclude_spec=exclude_spec
+        )
     by_file, left_out = _file_lines(sites, prose)
     budget = int(effective_char_budget() * _BLOCK_SHARE)
     # ``in`` only adds bytes, so the files that fit with it are a prefix of
@@ -2004,28 +2338,159 @@ async def edit_set_block(
     except SQLAlchemyError:
         _log.warning("references: enclosing symbols failed for %s", node.node_id, exc_info=True)
     shown = _fit(shown, budget)
-    if len(shown) < len(by_file):
-        rest = {p: k for p, k in by_file.items() if p not in shown}
+    left: dict[str, Any] = {}
+    if rename_to:
+        editable = [s for s in sites if s["path"] in shown and _editable(s, prose)]
+        edits = await asyncio.to_thread(
+            _rename_edits, Path(repo_root).resolve(), editable, node, rename_to
+        )
+        left = _attach_edits(shown, edits, budget)
+        _report_left(collector, node.node_id, "references.edits", left)
+    cut = len(shown) < len(by_file)
+    if cut:
         where = "the rest are under _meta.omitted" if collector is not None else "the rest are not shown"
         reasons.append(f"{len(shown)} of {len(by_file)} files shown to fit the response; {where}")
-        if collector is not None:
-            collector.add(f"{node.node_id} :: references.files not shown", rest)
+        rest = {p: k for p, k in by_file.items() if p not in shown}
+        _report_left(collector, node.node_id, "references.files", rest)
     out: dict[str, Any] = {
         "complete": not reasons,
         "sites_total": sum(len(n) for kinds in by_file.values() for n in kinds.values()),
     }
-    if len(shown) < len(by_file):
+    if cut:
         out["files_total"] = len(by_file)
+    if left:
+        out["edits_omitted"] = list(left)
     if left_out:
         out["prose_lines"] = left_out
     if reasons:
         out["reasons"] = reasons
         # The budget cut names its own way back; any other reason means lines
         # the set may have missed, which a text search lists.
-        if len(reasons) > (len(shown) < len(by_file)):
+        if len(reasons) > cut:
             out["hint"] = incomplete_hint(_bare_name(node))
     out["files"] = shown
     return out
+
+
+# Lines that do not spell the name itself: another symbol's, an import alias's, a re-export's.
+_NO_EDIT_KINDS = frozenset({"alias", "same_name", "reexport"})
+
+
+def _editable(site: dict[str, Any], prose: bool) -> bool:
+    """Whether a rename edits *site*'s lines; prose only when *prose* is served."""
+    kind = _block_kind(site)
+    return kind not in _NO_EDIT_KINDS and (prose or kind != "prose")
+
+
+def _module_path_re(def_path: str, name: str) -> re.Pattern[str]:
+    """The spellings of *def_path*'s own module path (``pkg.name.x``, ``pkg/name``,
+    ``./name``, ``name.py``, ``name.name``): a rename does not move a file."""
+    mod = PurePosixPath(def_path)
+    python = mod.suffix in (".py", ".pyi")
+    if mod.stem == ("__init__" if python else "index"):
+        mod = mod.parent  # a package's module is its folder
+    stem, parent = re.escape(mod.stem), re.escape(mod.parent.name)
+    paths_of = [rf"(?:{parent}|\.)/{stem}" if parent else rf"\./{stem}"]
+    if mod.suffix:
+        paths_of.append(rf"{stem}{re.escape(mod.suffix)}(?![\w$])")
+    if python:
+        # Dotted paths name Python modules; elsewhere (a Java class is its file) the symbol.
+        paths_of += [
+            rf"(?<![\w.]){stem}(?=\.{re.escape(name)}(?![\w$]))",
+            r"^\s*import\s+\w+(?:\.\w+)+",
+        ]
+        if parent:
+            # Only with a dot after: ``pkg.name(...)`` may call a package re-export.
+            paths_of.append(rf"{parent}\.{stem}(?=\.)")
+    return re.compile("|".join(paths_of))
+
+
+def _site_lines(
+    root: Path, site: dict[str, Any], read: dict[str, list[str]]
+) -> list[tuple[int, str]]:
+    """``(n, raw line)`` for each line *site* lists: its scanned text, else
+    the file's, read once into *read*."""
+    numbers = site.get("lines") or [site["line"]]
+    source = site.get("source")
+    if source is not None:
+        return [(n, source) for n in numbers]
+    path = site["path"]
+    if path not in read:
+        read[path] = _read_lines(root, path) or []
+    lines = read[path]
+    return [(n, lines[n - 1]) for n in numbers if n <= len(lines)]
+
+
+def _kept_cols(
+    old: str, cols: list[int] | None, word: re.Pattern[str], module: re.Pattern[str]
+) -> list[int]:
+    """The columns of *cols* (every whole word when ``None``) outside a module
+    path or an import's module on *old*."""
+    if cols is None:
+        cols = [m.start() for m in word.finditer(old)]
+    spans = [m.span() for m in module.finditer(old)]
+    spans += [m.span(m.lastindex or 0) for m in _IMPORT_SOURCE.finditer(old)]
+    return [c for c in cols if not any(a <= c < b for a, b in spans)]
+
+
+def _replace_at(text: str, cols: list[int], width: int, new: str) -> str:
+    """*text* with *width* characters at each of *cols* replaced by *new*."""
+    for col in reversed(cols):
+        text = text[:col] + new + text[col + width :]
+    return text
+
+
+def _rename_edits(
+    root: Path, sites: list[dict[str, Any]], node: GraphNode, new: str
+) -> dict[str, list[dict[str, Any]]]:
+    """``{path: [{"line", "old", "new"}]}`` for each line of *sites* (already
+    passed by :func:`_editable`): the raw line, and it with each spelling of
+    *node*'s name replaced by *new*.
+
+    A scanned site carries its line and the columns its judges kept; a document
+    row is read again, every whole-word name on its lines replaced. Either way
+    a spelling inside *node*'s own module path (:func:`_module_path_re`) or
+    inside any import's module stays.
+    """
+    name = _bare_name(node)
+    spelling, module = _spelling(node), _module_path_re(node.file_path, name)
+    read: dict[str, list[str]] = {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for site in sites:
+        for n, old in _site_lines(root, site, read):
+            cols = _kept_cols(old, site.get("cols"), spelling.of(site["path"]), module)
+            if cols:
+                edit = {"line": n, "old": old, "new": _replace_at(old, cols, len(name), new)}
+                out.setdefault(site["path"], []).append(edit)
+    return {path: sorted(edits, key=lambda e: e["line"]) for path, edits in out.items()}
+
+
+def _attach_edits(
+    shown: dict[str, dict[str, Any]], edits: dict[str, list[dict[str, Any]]], budget: int
+) -> dict[str, list[dict[str, Any]]]:
+    """Give each served file its *edits* while the JSON fits *budget*; the
+    edits left out, by file. Edits fill the room the served files leave; they
+    never cost a file its lines."""
+    left: dict[str, list[dict[str, Any]]] = {}
+    used = len(json.dumps(shown, separators=(",", ":")))
+    for path in shown:
+        if path not in edits:
+            continue
+        cost = len(json.dumps({"edits": edits[path]}, separators=(",", ":")))
+        if used + cost > budget:
+            left[path] = edits[path]
+            continue
+        shown[path]["edits"] = edits[path]
+        used += cost
+    return left
+
+
+def _report_left(
+    collector: OmissionCollector | None, node_id: str, label: str, rest: dict[str, Any]
+) -> None:
+    """Record *rest* under ``_meta.omitted`` when there is any and a collector."""
+    if rest and collector is not None:
+        collector.add(f"{node_id} :: {label} not shown", rest)
 
 
 def _fit(by_file: dict[str, dict[str, Any]], budget: int) -> dict[str, dict[str, Any]]:
@@ -2085,15 +2550,19 @@ async def _widen(
     name: str,
     files: list[str],
     sites: list[dict[str, Any]],
+    exclude_spec: Any = None,
 ) -> list[str]:
-    """Add re-export, same-name and doc sites to *sites*; why the docs may be short."""
+    """Add re-export, same-name and doc sites to *sites*, none in a file
+    *exclude_spec* matches; why the docs may be short."""
     from repowise.server.mcp_server import _edit_sites_wider as wide
 
     seen = {(s["path"], s["line"]) for s in sites}
     found = await asyncio.to_thread(wide.reexport_sites, root, files, node.file_path)
     found += await wide.same_name_sites(session, repo_id, root, node, name)
-    docs, reasons = await asyncio.to_thread(wide.doc_sites, root, name)
+    docs, reasons = await asyncio.to_thread(wide.doc_sites, root, name, _spelling(node).other)
     for site in found + docs:
+        if is_excluded(site["path"], exclude_spec):
+            continue
         if (site["path"], site["line"]) not in seen:
             seen.add((site["path"], site["line"]))
             sites.append(site)

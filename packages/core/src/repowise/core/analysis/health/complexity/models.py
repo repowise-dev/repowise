@@ -147,6 +147,11 @@ class FunctionComplexity:
     # True when the body returns at once behind, or sits wholly inside, a
     # module constant that is ``False`` in this file. ``complexity/gating.py``.
     gated_off: bool = False
+    # True when the function is Rust test-only code in any file: it carries
+    # ``#[test]`` (or a kin) or sits in a ``#[cfg(test)]`` item
+    # (``FileComplexity.rust_test_line_ranges``). A production file's inline
+    # tests are test code, though the file's origin is production.
+    test_code: bool = False
     # 1-indexed (start, end) lines of the first block that reaches
     # ``max_nesting``, when the function nests at all: the concrete place to
     # start flattening it. ``cyclomatic._walk_function_body``.
@@ -163,6 +168,9 @@ class FunctionComplexity:
     # walk digests. None where the file yields no token rows.
     body_digest: str | None = None
     body_tokens: int | None = None
+    # ``(callee, line)`` of each value built as an eager ``setdefault`` default
+    # (``perf.eager_defaults``), stored per function symbol; Python only.
+    eager_defaults: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if self.complex_conditions is None:
@@ -181,6 +189,24 @@ class FunctionComplexity:
             "nloc": self.nloc,
             "params": self.param_count or None,
             "max_nesting": self.max_nesting,
+        }
+
+    def fact_row(self, symbol_id: str) -> dict[str, Any]:
+        """This function's ``function_facts`` row, keyed on its graph *symbol_id*:
+        what ``write_function_facts`` stores and ``stored_fact_row`` reads back."""
+        facts = self.facts
+        return {
+            "symbol_id": symbol_id,
+            "awaits": facts.awaits if facts else None,
+            "is_generator": facts.is_generator if facts else None,
+            "uses_receiver": facts.uses_receiver if facts else None,
+            "receiver_assigns": facts.receiver_assigns if facts else None,
+            "receiver_assigns_known": (facts.receiver_assigns is not None if facts else None),
+            "early_exits": facts.early_exits if facts else None,
+            **self.stored_metrics(),
+            "body_digest": self.body_digest,
+            "body_tokens": self.body_tokens,
+            "eager_defaults": self.eager_defaults,
         }
 
 
@@ -202,6 +228,18 @@ class CohesionGroup:
     methods: list[str]
     fields: list[str]
     calls: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MemberUse:
+    """What one method of a class reaches: the instance fields it reads or
+    writes and the sibling methods it calls. Constructors have none (they
+    link no members in LCOM4). The Extract Class detector partitions a
+    connected class by it."""
+
+    name: str
+    fields: frozenset[str]
+    calls: frozenset[str]
 
 
 @dataclass
@@ -258,6 +296,34 @@ class ClassComplexity:
     # a Ruby ``module`` is never instantiated, so it is a mixin or a function
     # bag, not a class.
     kind: str = ""
+    # The class extends another class (``LanguageNodeMap.extends_class``), so
+    # its methods may use inherited members the cohesion graph cannot see.
+    extends_class: bool = False
+    # Declared inside another class: its methods may read the outer class's
+    # members (a Java inner class), which the cohesion graph cannot see.
+    nested: bool = False
+    # Methods bound to this class: an override or overridable member
+    # (``override``, ``virtual``, ``abstract``, ``open``, ``@Override``), a
+    # ``synchronized`` one (it shares the instance monitor), or one a framework
+    # finds by an annotation, attribute or decorator on it (a route, a
+    # transaction boundary, a wired handler). Moving one breaks that binding.
+    pinned_methods: frozenset[str] = frozenset()
+    # Per-method member use, filled for a scored class of at least
+    # ``MEMBER_USE_MIN_METHODS`` methods (smaller ones are never split by
+    # responsibility), in method order. Constructors are left out.
+    member_use: tuple[MemberUse, ...] = ()
+    # Methods that use the class beyond its instance fields: they name a
+    # static field it declares (a shared cache, a mapper, a logger) or pass
+    # ``this`` / ``self`` itself on as a value.
+    self_bound: frozenset[str] = frozenset()
+    # Fields declared fixed after construction (``final``, ``readonly``,
+    # Kotlin ``val`` without a getter): an injected dependency two classes can
+    # both hold.
+    fixed_fields: frozenset[str] = frozenset()
+    # A C# ``partial`` type, measured from this part alone. Another part may
+    # live in another file, which only the repository can tell, so the health
+    # pass clears the cohesion fields when it does (``clear_split_partials``).
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -287,9 +353,10 @@ class ErrorHandlingHit:
 
     kind: str
     line: int  # 1-indexed
-    # Rust only: the idiomatic invariant assertion this hit is (``lock_poison``,
-    # ``thread_join``, ``invariant_expect``, ``unreachable``), see
-    # ``complexity.rust_unwrap``. ``None`` for a plain occurrence.
+    # The idiom this hit is: a Rust invariant assertion (``lock_poison``,
+    # ``thread_join``, ``invariant_expect``, ``unreachable``, see
+    # ``complexity.rust_unwrap``) or a deliberate Python ``except Exception``
+    # (``fallback``, ``explained``). ``None`` for a plain occurrence.
     idiom: str | None = None
 
 
@@ -472,6 +539,9 @@ class FileComplexity:
     # Performance-risk occurrences (whole-tree perf pass). Empty when the
     # language opts out of the perf pass (no ``call_kinds``) or parsing failed.
     perf_hits: list[PerfHit] = field(default_factory=list)
+    # ``perf.unbounded_reduction`` hits. Apart from ``perf_hits`` because the
+    # cross-function and promotion passes run on those first.
+    unbounded_reductions: list[PerfHit] = field(default_factory=list)
     # Names imported from an I/O-typed library in this file, mapped to their
     # boundary kind (db / network / filesystem / subprocess / lock). The
     # per-file import bridge; PR4's cross-function reachability consumes it.

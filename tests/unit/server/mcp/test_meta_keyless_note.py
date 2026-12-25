@@ -165,7 +165,7 @@ async def test_a_medium_reply_with_a_body_does_not_carry_the_note(tmp_path, monk
 
     body = {"path": "pkg/mod.py", "name": "mod", "source": "def mod(): ...", "lines": [1, 1]}
     monkeypatch.setattr(degraded, "_build_symbol_bodies", lambda *_a, **_k: ([body], True))
-    monkeypatch.setattr(degraded, "_degraded_confidence", lambda *_a, **_k: "medium")
+    monkeypatch.setattr(degraded, "_degraded_grade", lambda *_a, **_k: ("medium", "named_body"))
 
     async def _next(*_a, **_k):
         return "read it"

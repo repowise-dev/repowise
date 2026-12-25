@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 from repowise.cli.commands import _index_outcome
 from repowise.core.workspace.repo_contracts import repo_contracts_path
+from tests.unit.workspace._repo_index import store_units
 
 _USER_ROUTE = '@app.get("/users/{user_id}")\ndef get_user(user_id: int):\n    return {}\n'
 _ORDER_ROUTE = '@app.post("/orders")\ndef create_order():\n    return {}\n'
@@ -34,6 +36,7 @@ def mono(tmp_path: Path) -> Path:
     (repo / "services" / "api" / "app.py").write_text(_HEAD + _USER_ROUTE)
     (repo / "web" / "package.json").write_text('{"name": "web"}\n')
     (repo / "web" / "src" / "api.ts").write_text(_CALL)
+    asyncio.run(store_units(repo))
     return repo
 
 
@@ -124,14 +127,43 @@ def test_rows_read_under_other_settings_are_not_diffed(
     assert "contract change" not in out
 
 
-def test_off_a_contract_change_prints_nothing(
+def test_turned_off_prints_nothing_and_removes_the_stored_contracts(
     mono: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _turn_on(mono)
     _update(mono, capsys)
     (mono / ".repowise" / "config.yaml").write_text("contracts:\n  in_repo: false\n")
     _routes(mono, _ORDER_ROUTE)
-    before = repo_contracts_path(mono).read_bytes()
 
     assert _update(mono, capsys) == ""
-    assert repo_contracts_path(mono).read_bytes() == before
+    assert not repo_contracts_path(mono).exists()
+
+
+def test_the_line_names_in_repo_links_apart_from_service_links(
+    mono: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _turn_on(mono)
+
+    out = _update(mono, capsys)
+
+    assert "1 linked in this repo, 0 to other repos (" in out
+
+
+def test_kept_rows_still_print_their_counts(
+    mono: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.workspace import repo_contracts
+
+    _turn_on(mono)
+
+    async def _kept(root: Path) -> repo_contracts.RepoContractsResult:
+        return repo_contracts.RepoContractsResult(
+            False, 462, 206, repo_contracts_path(root), service_links=0
+        )
+
+    monkeypatch.setattr(repo_contracts, "run_repo_contract_extraction", _kept)
+
+    out = _update(mono, capsys)
+
+    assert "Contracts: 462 found, 206 linked in this repo, 0 to other repos (unchanged)" in out
+    assert "contract change" not in out

@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, Download, Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { resolveToken, useThemeVersion } from "../shared/use-theme-tokens";
 import { toFriendlyMessage } from "../lib/errors";
+import { Skeleton } from "../ui/skeleton";
+import { estimateDiagramSize, orientForColumn, type DiagramSize } from "./mermaid-size";
 
 type MermaidSecurityLevel = "strict" | "loose";
 
@@ -118,6 +120,10 @@ function mermaidThemeConfig() {
 
 let mermaidSignature = "";
 
+/** Sizes already drawn this session, so a diagram met again reserves exactly. */
+const drawnSizes = new Map<string, DiagramSize>();
+const MAX_DRAWN = 200;
+
 async function ensureMermaid(securityLevel: MermaidSecurityLevel) {
   const { default: mermaid } = await import("mermaid");
   const config = mermaidThemeConfig();
@@ -185,6 +191,13 @@ function useMermaidRender(
             // content-sized containers — the old "blank maximize dialog" bug.
             svgEl.style.display = "block";
           }
+          const size = svgNaturalSize(target);
+          if (size) {
+            // Bounded: the oldest entry goes first once a long session has
+            // drawn a few hundred distinct diagrams.
+            if (!drawnSizes.has(chart) && drawnSizes.size >= MAX_DRAWN) drawnSizes.delete(drawnSizes.keys().next().value!);
+            drawnSizes.set(chart, size);
+          }
           setRenderTick((t) => t + 1);
         })
         .catch((e: unknown) => {
@@ -217,6 +230,109 @@ function fitScale(size: { w: number; h: number } | null, boxW: number, boxH: num
   if (!size) return 1;
   const s = Math.min(1, boxW / size.w, boxH / size.h);
   return s > 0 && Number.isFinite(s) ? s : 1;
+}
+
+const CSS_VAR = /var\(\s*(--[\w-]+)\s*(?:,([^()]*))?\)/g;
+
+/**
+ * The rendered diagram as a file that stands on its own: every `var(--token)`
+ * resolved to the color it has where the diagram sits, and the frame's surface
+ * painted behind it, so it reads the same outside the page in either theme.
+ */
+function standaloneSvg(container: HTMLDivElement | null): string | null {
+  const svg = container?.querySelector("svg");
+  if (!container || !svg) return null;
+  const scope = getComputedStyle(container);
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  const vb = svg.viewBox?.baseVal;
+  const size = svgNaturalSize(container);
+  const ground = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  ground.setAttribute("x", String(vb?.width ? vb.x : 0));
+  ground.setAttribute("y", String(vb?.height ? vb.y : 0));
+  ground.setAttribute("width", String(vb?.width || size?.w || 0));
+  ground.setAttribute("height", String(vb?.height || size?.h || 0));
+  ground.setAttribute("fill", "var(--color-bg-surface)");
+  clone.insertBefore(ground, clone.firstChild);
+  let text = new XMLSerializer().serializeToString(clone);
+  if (!/^<svg[^>]*\sxmlns=/.test(text)) {
+    text = text.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  const resolve = (css: string) =>
+    css.replace(
+      CSS_VAR,
+      (_, name: string, fallback?: string) =>
+        scope.getPropertyValue(name).trim() || resolveToken(name) || fallback?.trim() || "currentColor",
+    );
+  // Only style sheets and attribute values carry tokens; a label that reads
+  // "var(--x)" is text and stays as written.
+  return text
+    .replace(/(<style[^>]*>)([\s\S]*?)(<\/style>)/g, (_, open: string, css: string, close: string) => open + resolve(css) + close)
+    .replace(/="([^"]*var\([^"]*)"/g, (_, value: string) => `="${resolve(value)}"`);
+}
+
+function downloadSvg(container: HTMLDivElement | null): void {
+  const svg = standaloneSvg(container);
+  if (!svg) return;
+  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "diagram.svg";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+const ICON_BUTTON =
+  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)] disabled:opacity-40";
+
+/** Copy the Mermaid source and download the drawn SVG, with native browser APIs. */
+function DiagramActions({ chart, container }: { chart: string; container: HTMLDivElement | null }) {
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+  const show = (state: "copied" | "failed") => {
+    setCopy(state);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopy("idle"), 2000);
+  };
+  const copySource = async () => {
+    try {
+      await navigator.clipboard.writeText(chart);
+      show("copied");
+    } catch {
+      // No clipboard (plain HTTP) or permission refused.
+      show("failed");
+    }
+  };
+  const copied = copy === "copied";
+  const label = copied ? "Mermaid source copied" : copy === "failed" ? "Copy failed" : "";
+  return (
+    <>
+      <button
+        type="button"
+        onClick={copySource}
+        className={ICON_BUTTON}
+        aria-label={label || "Copy Mermaid source"}
+        title={copied ? "Copied" : copy === "failed" ? "Copy failed" : "Copy Mermaid"}
+      >
+        {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      </button>
+      <button
+        type="button"
+        onClick={() => downloadSvg(container)}
+        disabled={!container?.querySelector("svg")}
+        className={ICON_BUTTON}
+        aria-label="Download diagram as SVG"
+        title="Download SVG"
+      >
+        <Download className="h-3.5 w-3.5" />
+      </button>
+      <span aria-live="polite" className="sr-only">
+        {label}
+      </span>
+    </>
+  );
 }
 
 function MaximizedDialog({
@@ -309,6 +425,8 @@ function MaximizedDialog({
           Diagram
         </span>
         <div className="flex items-center gap-1">
+          <DiagramActions chart={chart} container={container} />
+          <span aria-hidden className="mx-1 h-4 w-px bg-[var(--color-border-default)]" />
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(0.1, z - 0.25))}
@@ -376,12 +494,17 @@ function MaximizedDialog({
 /** `p-4` on the frame, both sides — the width a diagram cannot use. */
 const FRAME_PADDING = 32;
 
-export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagramProps) {
+export function MermaidDiagram({ chart: source, securityLevel = "strict" }: MermaidDiagramProps) {
+  const chart = useMemo(() => orientForColumn(source), [source]);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [maximized, setMaximized] = useState(false);
   const frameRef = useRef<HTMLDivElement | null>(null);
-  const [fit, setFit] = useState<{ scale: number; height: number } | null>(null);
+  // `height` is null for an SVG that states no size: it shows unscaled.
+  const [fit, setFit] = useState<{ scale: number; height: number | null } | null>(null);
   const { error, renderTick } = useMermaidRender(chart, container, securityLevel);
+  const reserve = useMemo(() => drawnSizes.get(chart) ?? estimateDiagramSize(chart), [chart]);
+  // A new chart holds its own space until it is drawn, not the last one's fit.
+  useEffect(() => setFit(null), [chart]);
 
   // Fit the rendered SVG to the column it is read in. Width only: a wide
   // diagram clipped mid-subgraph is the failure this exists to stop, whereas a
@@ -395,9 +518,8 @@ export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagr
     if (!frame || renderTick === 0) return;
     const refit = () => {
       const size = svgNaturalSize(container);
-      if (!size) return;
       const scale = fitScale(size, frame.clientWidth - FRAME_PADDING, Infinity);
-      setFit({ scale, height: size.h * scale });
+      setFit({ scale, height: size ? size.h * scale : null });
     };
     refit();
     // Re-fit when the column resizes — the sidebar collapsing is a resize, and
@@ -420,29 +542,48 @@ export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagr
     <>
       <figure
         ref={frameRef}
-        role="img"
-        aria-label="Mermaid diagram"
         className="group relative my-4 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]"
       >
-        <button
-          type="button"
-          onClick={() => setMaximized(true)}
-          className="absolute top-2 right-2 z-10 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 backdrop-blur p-1.5 text-[var(--color-text-secondary)] opacity-0 group-hover:opacity-100 hover:text-[var(--color-text-primary)] transition-opacity"
-          aria-label="Maximize diagram"
-          title="Maximize"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </button>
+        {/* Hidden until the diagram is hovered or a button is focused, and
+            always shown where there is no hover (touch). */}
+        <div className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 backdrop-blur p-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
+          <DiagramActions chart={chart} container={container} />
+          <button
+            type="button"
+            onClick={() => setMaximized(true)}
+            className={ICON_BUTTON}
+            aria-label="Maximize diagram"
+            title="Maximize"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
         {/* Scaled to the column and centred, so the whole diagram is on screen
             at once. Dense ones do come out small; the maximize button above is
             the way into those, and it pans and zooms. */}
+        {/* The image role sits on the drawing, not the figure, so the buttons
+            above stay reachable to assistive technology. */}
         <div
+          role="img"
+          aria-label="Mermaid diagram"
           className="flex justify-center overflow-y-auto overflow-x-hidden p-4"
-          style={{ maxHeight: "75vh", ...(fit ? { height: fit.height + FRAME_PADDING } : {}) }}
+          style={{ maxHeight: "75vh", ...(fit?.height != null ? { height: fit.height + FRAME_PADDING } : {}) }}
         >
+          {/* Until the drawing is fitted, a silhouette of about its fitted
+              size holds the space, so the page does not grow under the reader
+              when mermaid lands. Width-capped like the fit, so its aspect
+              ratio gives the scaled height in any column, server-rendered
+              included. The drawing waits out of flow, clipped to nothing. */}
+          {!fit && (
+            <Skeleton
+              aria-hidden
+              className="shrink-0"
+              style={{ width: reserve.w, maxWidth: "100%", aspectRatio: `${reserve.w} / ${reserve.h}` }}
+            />
+          )}
           <div
             ref={setContainer}
-            className="w-max shrink-0"
+            className={fit ? "w-max shrink-0" : "invisible absolute h-0 w-0 overflow-hidden"}
             style={fit ? { transform: `scale(${fit.scale})`, transformOrigin: "top center" } : {}}
           />
         </div>

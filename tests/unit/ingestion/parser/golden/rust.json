@@ -32,7 +32,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -55,7 +58,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -78,7 +84,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -99,11 +108,13 @@
     "parse_errors": [],
     "content_hash": "7dbce8d308c5c223f5f47520bb7f5fc4e1fc1ec9610d956db5c7784267157c75",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   },
   "rust/flat_match.rs": {
     "file_info": {
@@ -138,7 +149,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -161,7 +175,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -184,7 +201,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -201,11 +221,13 @@
     "parse_errors": [],
     "content_hash": "b83c4127399f7f23e336ebba80bbf6c4ec8a0e61427197c193239da4bae8be7f",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   },
   "rust/nested.rs": {
     "file_info": {
@@ -240,7 +262,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -263,7 +288,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -280,11 +308,13 @@
     "parse_errors": [],
     "content_hash": "51ed1194d6d80798cb70fb15af0134de5e484d0e25dcc809cae9231b5e5b1121",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   },
   "rust/perf_io_in_loop.rs": {
     "file_info": {
@@ -313,13 +343,16 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "rust",
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -342,7 +375,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -365,7 +401,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -382,13 +421,16 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "rust",
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -411,7 +453,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -428,13 +473,16 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "rust",
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -451,13 +499,16 @@
         "docstring": null,
         "decorators": [],
         "visibility": "private",
-        "is_async": false,
+        "is_async": true,
         "complexity_estimate": 1,
         "language": "rust",
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -480,7 +531,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -503,7 +557,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -526,7 +583,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -560,8 +620,8 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       }
     ],
     "exports": [],
@@ -583,7 +643,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "fetch_all",
@@ -591,7 +652,12 @@
         "caller_symbol_id": "lang_samples/rust/perf_io_in_loop.rs::sqlx_fetch_in_loop",
         "line": 18,
         "argument_count": 1,
-        "receiver_call": null,
+        "receiver_call": {
+          "target_name": "query",
+          "receiver_name": "sqlx",
+          "argument_count": 1,
+          "unnamed_object": false
+        },
         "start_byte": 844,
         "scope_name": null,
         "edge_type": "calls",
@@ -600,7 +666,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "read",
@@ -617,7 +684,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "read_to_string",
@@ -634,7 +702,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "get",
@@ -651,7 +720,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "new",
@@ -668,7 +738,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "new",
@@ -685,7 +756,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "connect",
@@ -702,7 +774,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "sleep",
@@ -719,7 +792,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "read",
@@ -736,7 +810,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "read",
@@ -753,7 +828,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "new",
@@ -770,7 +846,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "push_str",
@@ -787,7 +864,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -798,14 +876,17 @@
       {
         "type_name": "PgPool",
         "line": 14,
-        "origin": "method_param"
+        "origin": "method_param",
+        "qualifier": null
       },
       {
         "type_name": "Duration",
         "line": 56,
-        "origin": "method_param"
+        "origin": "method_param",
+        "qualifier": "std::time"
       }
     ],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [
@@ -816,7 +897,7 @@
         "line": 18,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 854,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -824,7 +905,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "d",
@@ -833,7 +915,7 @@
         "line": 57,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 1929,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -841,10 +923,12 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "rust"
   }
 }

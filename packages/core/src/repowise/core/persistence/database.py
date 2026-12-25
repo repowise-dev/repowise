@@ -16,8 +16,8 @@ import hashlib
 import os
 import sqlite3
 import warnings
-from collections.abc import AsyncGenerator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +34,15 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql import text
 
-from . import read_snapshots  # noqa: F401  (a write to a view's input drops the stored view)
+from repowise.core.damaged_index import mark_damage
+
+from . import (
+    finding_status,
+    read_snapshots,  # noqa: F401  (a write to a view's input drops the stored view)
+)
 from .models import Base
+from .page_key import pages_keyed_by_repository, rekey_pages
+from .sql import file_is_read_only, lock_schema
 
 log = structlog.get_logger(__name__)
 
@@ -153,6 +160,12 @@ def _make_pragma_listener(busy_timeout_ms: int):
                     _set_journal_mode_wal(cursor)
                     continue
                 cursor.execute(f"PRAGMA {name}={value}")
+        except BaseException:
+            # SQLAlchemy never saw this connection, so nothing else would close
+            # it: a damaged file would keep a thread and an open handle per try.
+            with suppress(Exception):  # the first error is the one to report
+                dbapi_connection.close()  # type: ignore[attr-defined]
+            raise
         finally:
             cursor.close()
 
@@ -183,7 +196,10 @@ DB_FILENAME = "wiki.db"
 REPOWISE_DIRNAME = ".repowise"
 #: Index summary beside the DB: last synced commit, config fingerprint, versions.
 STATE_FILENAME = "state.json"
-#: Repo-local vector store directory.
+#: Repo-local vector store directory (see ``vector_store.numpy_store``).
+VECTORS_DIRNAME = "vectors"
+#: Where repowise before 0.63 kept its LanceDB store. Never read: an index with
+#: only this store is told to run ``repowise reindex``, and doctor removes it.
 LANCEDB_DIRNAME = "lancedb"
 #: Sealed copies of the MCP server's per-index caches, one file per repo and cache.
 MCP_CACHE_DIRNAME = "mcp_cache"
@@ -286,7 +302,8 @@ class ReadOnlyStoreError(RuntimeError):
     """``FullTextSearch.ensure_index`` was called on a store opened read-only.
 
     ``init_db`` keeps its own contract there: a store already on the current
-    schema opens without a write, anything else fails on the write itself.
+    schema opens without a write, one that only lacks the page key or the
+    current full-text index is left as it is, anything else fails on the write.
     """
 
     code = "read_only_store"
@@ -427,6 +444,18 @@ def create_engine(
         # listen on the sync engine that backs the AsyncEngine.
         timeout = busy_timeout_ms if busy_timeout_ms is not None else _SQLITE_BUSY_TIMEOUT_MS
         event.listen(engine.sync_engine, "connect", _make_pragma_listener(timeout))
+        # A host's finding statuses (``finding_status.status_overlay``), laid
+        # over each connection checked out inside the overlay's block.
+        event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
+
+        # The path, not the engine: this listener hangs on the dialect, which the
+        # mappers' compiled-statement caches hold long after the engine is disposed.
+        database = engine.url.database or ""
+
+        def _mark(context: Any) -> None:
+            mark_damage(context.original_exception, database)
+
+        event.listen(engine.sync_engine, "handle_error", _mark)
     return engine
 
 
@@ -551,6 +580,19 @@ _DATA_STEPS_ON_CREATE: dict[str, Callable[[object], object]] = {
 }
 
 
+def _create_missing_tables(connection: Any) -> None:
+    """``create_all``, under the write lock on SQLite when a table is missing.
+
+    ``create_all`` looks before it creates, so without the lock another opener
+    can create the table in between.
+    """
+    if connection.dialect.name != "sqlite":
+        Base.metadata.create_all(connection)
+    elif not Base.metadata.tables.keys() <= _table_names(connection):
+        with _sqlite_write(connection):
+            Base.metadata.create_all(connection)
+
+
 def _table_names(connection: object) -> set[str]:
     return set(inspect(connection).get_table_names())
 
@@ -579,25 +621,75 @@ def _run_data_step(step: Callable[[object], object], connection: object) -> None
 #: Tables a SQLite store rebuilds when a column the model now allows NULL in is
 #: still NOT NULL on disk: SQLite cannot relax a constraint in place, and the
 #: additive reconciler below never does. Leaf tables only, since nothing may
-#: reference a table that is copied, dropped and renamed. Each holds derived
-#: rows, so an interrupted rebuild costs a recompute, never source data.
-#: ``health_snapshots`` is history rather than derived, but small, and an
-#: interrupted rebuild leaves its rows in the staging table.
+#: reference a table that is copied, dropped and renamed.
 _SQLITE_REBUILD_FOR_NULLABLE: frozenset[str] = frozenset(
     {"health_file_metrics", "health_snapshots"}
 )
 
 
+@contextmanager
+def _sqlite_write(connection: Any) -> Iterator[None]:
+    """Run several statements as one write, or a savepoint of the transaction already open.
+
+    The driver opens a transaction for the first INSERT or UPDATE and never for
+    DDL. An open one therefore holds the write lock already.
+
+    A step that adds to the schema looks again inside this, so it never runs a
+    statement that fails because another opener was first. Such a failure is
+    not harmless: Python 3.11 keeps the failed statement until its cursor is
+    collected, and collecting it while the connection waits for a lock freezes
+    the whole process until that wait times out.
+    """
+    nested = connection.connection.driver_connection.in_transaction
+    begin, commit, rollback = (
+        ("SAVEPOINT step", "RELEASE step", "ROLLBACK TO step")
+        if nested
+        else ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+    )
+    connection.exec_driver_sql(begin)
+    try:
+        yield
+    except BaseException:
+        connection.exec_driver_sql(rollback)
+        raise
+    connection.exec_driver_sql(commit)
+
+
+def _add_sqlite_column(connection: Any, table: Any, column: Any, ddl: object) -> None:
+    """Run *ddl*, which adds *column*, unless another opener added it first."""
+    with _sqlite_write(connection):
+        if column.name not in {c["name"] for c in inspect(connection).get_columns(table.name)}:
+            connection.execute(ddl)
+
+
+def _columns_to_relax(connection: object, table: Any) -> list[Any]:
+    """The columns a rebuild of *table* copies; empty when no nullable one is NOT NULL."""
+    live = {c["name"]: c for c in inspect(connection).get_columns(table.name)}  # type: ignore[attr-defined]
+    columns = [c for c in table.columns if c.name in live]
+    if any(c.nullable and not live[c.name]["nullable"] for c in columns):
+        return columns
+    return []
+
+
 def _relax_not_null(connection: object, table: object) -> None:
     """Rebuild *table* from the model if a now-nullable column is NOT NULL.
+
+    The write lock is taken only when a rebuild is due, so a current store
+    opens without a write. The columns are read again under it: another opener
+    may have rebuilt the table while this one waited.
+    """
+    if _columns_to_relax(connection, table):
+        with _sqlite_write(connection):
+            if columns := _columns_to_relax(connection, table):
+                _rebuild_table(connection, table, columns)
+
+
+def _rebuild_table(connection: object, table: object, columns: list[Any]) -> None:
+    """Give *table* the model's shape, keeping its rows.
 
     SQLite's documented procedure: create the new shape under a staging name,
     copy the shared columns, drop the old table, rename, recreate indexes.
     """
-    live = {c["name"]: c for c in inspect(connection).get_columns(table.name)}  # type: ignore[attr-defined]
-    columns = [c for c in table.columns if c.name in live]  # type: ignore[attr-defined]
-    if not any(c.nullable and not live[c.name]["nullable"] for c in columns):
-        return
     name = table.name  # type: ignore[attr-defined]
     staging = f"_rebuild_{name}"
     dialect = connection.dialect  # type: ignore[attr-defined]
@@ -677,12 +769,14 @@ def _reconcile_columns(
         if column.name in db_cols:
             continue
         what = f"{table.name}.{column.name}"
-        run(
-            what,
-            lambda table=table, column=column: text(
-                f'ALTER TABLE "{table.name}" ADD COLUMN {_add_column_ddl(column, dialect)}'
-            ),
-        )
+
+        def add(column: Any = column) -> object:
+            ddl = text(f'ALTER TABLE "{table.name}" ADD COLUMN {_add_column_ddl(column, dialect)}')
+            if dialect.name != "sqlite":
+                return ddl
+            return _add_sqlite_column(connection, table, column, ddl)
+
+        run(what, add)
         data_step = _DATA_STEPS_ON_ADD.get(what)
         if data_step is not None and not any(name == what for name, _ in failures):
             run(f"{what}:data", lambda data_step=data_step: _run_data_step(data_step, connection))
@@ -723,13 +817,13 @@ def _reconcile_schema(connection: object) -> None:
 
     **Not atomic on SQLite, deliberately convergent instead.** ``init_db``
     opens a transactional block, but pysqlite does not begin a transaction for
-    DDL, so every ``ALTER TABLE`` and ``CREATE INDEX`` here autocommits as it
-    runs. A statement that fails therefore cannot be rolled back, and aborting
-    the loop would strand every table ordered after the victim in
-    ``Base.metadata`` on that call and on every later one: a permanently
-    half-migrated store. So a failed statement is recorded and the walk
-    continues, and the first failure is re-raised once the walk is done. Two
-    properties follow, both wanted:
+    DDL, so each added column, index and table rebuild here commits on its own
+    (see :func:`_sqlite_write` for how two openers share the work). A step that
+    fails therefore leaves the earlier ones in place, and aborting the loop
+    would strand every table ordered after the victim in ``Base.metadata`` on
+    that call and on every later one: a permanently half-migrated store. So a
+    failed statement is recorded and the walk continues, and the first failure
+    is re-raised once the walk is done. Two properties follow, both wanted:
 
       * calling again makes progress, because the tables after the victim are
         reached on the first call rather than never;
@@ -797,7 +891,7 @@ def _reconcile_schema(connection: object) -> None:
                 continue
             _run(
                 f"{table.name}:{index.name}",
-                lambda index=index: CreateIndex(index),
+                lambda index=index: CreateIndex(index, if_not_exists=True),
             )
 
     if failures:
@@ -817,11 +911,14 @@ _RECONCILE_LOGIC_VERSION = 1
 
 @functools.cache
 def _model_signature() -> str:
-    """What ``create_all`` and ``_reconcile_schema`` act on, as text.
+    """What ``init_db`` brings a store to, as text.
 
-    Tables, column names, types, lengths and nullability, and index names.
+    Tables, primary keys, column names, types, lengths and nullability, index
+    names, and the full-text table, which no model declares.
     """
-    parts = [f"logic={_RECONCILE_LOGIC_VERSION}"]
+    from repowise.core.persistence.search import PAGE_FTS_DDL
+
+    parts = [f"logic={_RECONCILE_LOGIC_VERSION}", PAGE_FTS_DDL]
     for name in sorted(Base.metadata.tables):
         table = Base.metadata.tables[name]
         columns = sorted(
@@ -829,7 +926,8 @@ def _model_signature() -> str:
             for c in table.columns
         )
         indexes = sorted(str(i.name) for i in table.indexes)
-        parts.append(f"{name}|{columns}|{indexes}")
+        key = [c.name for c in table.primary_key.columns]
+        parts.append(f"{name}|{key}|{columns}|{indexes}")
     return "\n".join(parts)
 
 
@@ -859,23 +957,39 @@ async def _sqlite_stamp_state(conn: Any) -> tuple[int, int]:
     return int(user_version or 0), int(cookie or 0)
 
 
-#: PostgreSQL advisory lock key held while a transaction creates core tables or indexes.
-_PG_SCHEMA_LOCK_KEY = 0x7277_7363_6865_6D61  # "rwschema"
-
-
 async def hold_schema_lock(conn: Any) -> None:
-    """On PostgreSQL, serialize schema DDL across processes until *conn*'s transaction ends.
+    """Hold :func:`~repowise.core.persistence.sql.lock_schema` for *conn*'s transaction."""
+    await conn.run_sync(lock_schema)
 
-    ``CREATE TABLE`` checks for the table first, so two processes opening one
-    empty database at once (a server and a worker starting together) both see
-    it missing and the second fails on ``pg_type_typname_nsp_index``. Holding
-    this lock makes the second wait, then find the tables the first committed.
-    SQLite needs nothing: its writer lock already serializes DDL.
+
+async def _move_page_key(engine: AsyncEngine) -> bool:
+    """Key pages by repository, in one transaction (see ``page_key``).
+
+    False when the file is read-only: reads work on either key.
     """
-    if conn.dialect.name == "postgresql":
-        await conn.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_SCHEMA_LOCK_KEY}
-        )
+    sqlite = engine.dialect.name == "sqlite"
+    async with engine.connect() as conn:
+        if await conn.run_sync(pages_keyed_by_repository):
+            return True
+        enforced = 0
+        if sqlite:
+            # Off while the tables are rebuilt, so a row that already broke a
+            # foreign key is kept. SQLite ignores the switch inside a transaction.
+            enforced = (await conn.exec_driver_sql("PRAGMA foreign_keys")).scalar() or 0
+            await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+        await conn.rollback()
+        try:
+            async with conn.begin():
+                await conn.run_sync(rekey_pages)
+        except DBAPIError as exc:
+            if not file_is_read_only(exc):
+                raise
+            log.warning("page_key_not_moved", error=str(exc.orig))
+            return False
+        finally:
+            if sqlite:
+                await conn.exec_driver_sql(f"PRAGMA foreign_keys = {int(enforced)}")
+    return True
 
 
 async def init_db(engine: AsyncEngine) -> None:
@@ -886,7 +1000,8 @@ async def init_db(engine: AsyncEngine) -> None:
     missing columns/indexes back-filled in place rather than hitting a
     cryptic ``no such column`` error from the ORM.
 
-    Then applies pending plugin storage revisions, after loading plugins so the
+    Then keys pages by repository on a store that predates that key, and
+    applies pending plugin storage revisions, after loading plugins so the
     stamp covers every registered revision.
 
     On SQLite a complete pass records :func:`schema_stamp` in
@@ -913,7 +1028,7 @@ async def init_db(engine: AsyncEngine) -> None:
                 return
         await hold_schema_lock(conn)
         before = await conn.run_sync(_table_names)
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_create_missing_tables)
         # Raises when the walk is incomplete, so a partial reconcile is never stamped.
         await conn.run_sync(_reconcile_schema)
         await conn.run_sync(_fill_created_tables, before)
@@ -930,8 +1045,15 @@ async def init_db(engine: AsyncEngine) -> None:
 
             await conn.execute(text(PAGE_FTS_DDL))
 
+    complete = await _move_page_key(engine)
+
     # After the core schema, each revision in its own transaction.
-    complete = await storage_migrations.apply_pending(engine)
+    complete = await storage_migrations.apply_pending(engine) and complete
+    if sqlite:
+        from repowise.core.persistence.search import upgrade_page_fts
+
+        # Before the stamp: a stamped store returns above and would keep the old index.
+        complete = await upgrade_page_fts(engine) and complete
     if sqlite and complete:
         async with engine.begin() as conn:
             # Last, so the cookie read covers every statement above.

@@ -21,7 +21,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.server import mcp_server as _mcp_server
-from repowise.server.deps import resolve_session_factory, verify_api_key
+from repowise.server.deps import (
+    enforce_body_repo_scope,
+    resolve_session_factory,
+    verify_api_key,
+)
 from repowise.server.mcp_server._tool_selection import (
     client_tool_surface,
     describe_tool_surface,
@@ -35,18 +39,12 @@ from repowise.server.schemas.mcp import (
 )
 from repowise.server.services import setup_cli
 
-# Both endpoints below are ``async def`` and call ``describe_tool_surface``
-# synchronously, and that call imports all 17 tool modules the first time it
-# runs. Pay it here, at app import, so it lands before uvicorn starts serving
-# rather than inside the event loop on whichever request happens to be first —
-# which is where it used to land, back when importing ``_tool_selection`` pulled
-# the whole tool surface in as a side effect.
-_mcp_server.ensure_full_surface()
-
 router = APIRouter(
     prefix="/api/mcp",
     tags=["mcp"],
-    dependencies=[Depends(verify_api_key)],
+    # Every route here reads the tool surface; its first read imports every
+    # tool module, so that runs off the event loop.
+    dependencies=[Depends(verify_api_key), Depends(_mcp_server.load_full_surface)],
 )
 
 
@@ -115,6 +113,7 @@ async def update_tool_surface(
     body: UpdateMcpToolsRequest, request: Request
 ) -> McpToolSurfaceResponse:
     """Persist a new ``mcp.tools`` override for a repo and return the surface."""
+    await enforce_body_repo_scope(request, body.repo_id)
     repo_path = await _repo_path_for(request, body.repo_id)
     if repo_path is None:
         raise HTTPException(404, f"Repo not found: {body.repo_id}")

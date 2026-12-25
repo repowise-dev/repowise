@@ -21,12 +21,34 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..batches import scalars_in
 from ..models import Page
 
 TOMBSTONE = "tombstone"
+
+#: Rows ``wiki_pages`` holds for search alone: a document's heading sections
+#: are retrieval units, not pages a reader browses or counts.
+SEARCH_ONLY_PAGE_TYPE = "document_section"
+
+#: The pages the wiki holds, for a raw-SQL reader: every page but a tombstone,
+#: which stays in ``wiki_pages`` only for stale-path tracking, and a section row.
+#: Sections are matched by their id prefix, which every store version carries.
+LIVE_PAGE_SQL = (
+    f"freshness_status != 'tombstone' AND id NOT LIKE '{SEARCH_ONLY_PAGE_TYPE}:%'"
+)
+
+
+def live_page() -> Any:
+    """``WHERE`` clause for the pages the wiki holds, the form of :data:`LIVE_PAGE_SQL`.
+
+    Every page count reads one of the two, so the Docs tree, Overview, the
+    dashboard and the workspace count the same pages and share of fresh ones.
+    """
+    return and_(Page.freshness_status != TOMBSTONE, Page.page_type != SEARCH_ONLY_PAGE_TYPE)
+
 
 # Why a page became a tombstone, in its metadata.
 TOMBSTONE_REASON_KEY = "tombstone_reason"
@@ -34,13 +56,18 @@ TOMBSTONE_DELETED = "deleted"
 TOMBSTONE_RETIRED = "retired"
 
 
-def tombstone_reason(metadata_json: str | None) -> str:
-    """The recorded reason; ``deleted`` for a row written before reasons were."""
+def page_metadata(metadata_json: str | None) -> dict[str, Any]:
+    """A page's ``metadata_json`` decoded; empty when it is not an object."""
     try:
         meta = json.loads(metadata_json or "{}")
     except (ValueError, TypeError):
-        meta = {}
-    reason = meta.get(TOMBSTONE_REASON_KEY) if isinstance(meta, dict) else None
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def tombstone_reason(metadata_json: str | None) -> str:
+    """The recorded reason; ``deleted`` for a row written before reasons were."""
+    reason = page_metadata(metadata_json).get(TOMBSTONE_REASON_KEY)
     return TOMBSTONE_RETIRED if reason == TOMBSTONE_RETIRED else TOMBSTONE_DELETED
 
 
@@ -126,3 +153,44 @@ async def deleted_file_paths(session: AsyncSession, repo_id: str, paths: Iterabl
         for path, rows in by_path.items()
         if (page := _reader_page(rows)) is not None and page.freshness_status == TOMBSTONE
     }
+
+
+async def carry_page_marks(session: AsyncSession, repo_id: str) -> int:
+    """Move a person's note and pin from a renamed file's old page to its new one.
+
+    Waits while the new page is not written, and leaves a note where it is when
+    the new page has its own. Returns how many pages were marked.
+    """
+    res = await session.execute(
+        select(Page).where(
+            Page.repository_id == repo_id,
+            Page.freshness_status == TOMBSTONE,
+            or_(Page.human_notes.is_not(None), Page.pinned.is_(True)),
+        )
+    )
+    successors = {new: old for old in res.scalars() if (new := _renamed_page_id(old))}
+    pages = await scalars_in(
+        session,
+        select(Page).where(Page.repository_id == repo_id, Page.freshness_status != TOMBSTONE),
+        Page.id,
+        successors,
+    )
+    for page in pages:
+        old = successors[page.id]
+        if old.pinned:
+            page.pinned, old.pinned = True, False
+        if old.human_notes and not page.human_notes:
+            page.human_notes, old.human_notes = old.human_notes, None
+    await session.flush()
+    return len(pages)
+
+
+def _renamed_page_id(page: Page) -> str | None:
+    """The id *page* has at the path its file was renamed to, if it was."""
+    from repowise.core.generation.models import compute_page_id
+
+    paths = page_metadata(page.metadata_json).get("successor_paths")
+    if not paths:
+        return None
+    _path, sep, symbol = page.target_path.partition("::")
+    return compute_page_id(page.page_type, f"{paths[0]}{sep}{symbol}")

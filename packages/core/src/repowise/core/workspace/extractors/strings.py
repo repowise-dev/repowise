@@ -18,6 +18,15 @@ inlined; any other expression becomes ``${expr}``. An escaped brace (``{{``) is
 refused rather than corrupted, because no later step can tell it from a
 parameter.
 
+A JS condition ``host ? `${host}/api` : "/api"`` reads as ``${process.env.HOST}/api`` where
+``host`` is a setting: ``process.env.HOST`` with no default or an empty one, or a name the file
+sets once to it in a statement of one line. Refused: any other key, a negated, nested or
+several-line condition, branches that differ after the hole, a tail that holds the key again, a
+tail with no leading slash, a variable the bundler sets (``NODE_ENV``, ``import.meta.env.MODE``),
+``process.env.K as string`` and ``process.env.K!``, a statement with no ``;`` that a comment
+follows. A variable that the framework does not expose to the browser (no ``NEXT_PUBLIC_``) is
+undefined in a client component; it is still named.
+
 The bracket scanner here is quote- and template-aware and knows nothing about
 comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 """
@@ -25,9 +34,10 @@ comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, lru_cache
 from itertools import pairwise
 
 from .langs import CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY, RUST
@@ -89,6 +99,16 @@ _QUOTES = "'\"`"
 SCAN_LIMIT = 50_000
 
 
+# A run inside a string that cannot end it.
+_STRING_RUN = re.compile(r"[^\\'\"`$]+")
+
+
+@lru_cache(maxsize=16)
+def _code_run(sep: str | None) -> re.Pattern[str]:
+    """A run outside strings that opens and closes nothing and holds no *sep*."""
+    return re.compile(rf"[^'\"`()\[\]{{}}{re.escape(sep or '')}]+")
+
+
 def _scan(
     text: str,
     start: int,
@@ -115,7 +135,11 @@ def _scan(
     quote: str | None = None
     seps: list[int] = []
     i = start
+    code_run = _code_run(sep)
     while i < end:
+        if run := (code_run if quote is None else _STRING_RUN).match(text, i, end):
+            i = run.end()
+            continue
         ch = text[i]
         if quote is not None:
             if ch == "\\":
@@ -212,9 +236,10 @@ _TEMPLATE_INTERP_RE = re.compile(r"\$\{([^{}]+)\}")
 # Dropped from an interpolated expression (``settings.base.rstrip('/')``) so a
 # base-token reader sees the attribute, not ``rstrip``.
 _TRAILING_CALL_RE = re.compile(r"\.\s*\w+\s*\([^()]*\)\s*$")
-# A dotted name converted to text by a no-argument method: `id.toString()`, `name.strip()`.
+# A dotted name converted to text: `id.toString()`, `name.strip()`, `encodeURIComponent(id)`.
 _CONVERSION_RE = re.compile(
     NAME_RE.pattern + r"\.\s*(?:toString|trim|toLowerCase|toUpperCase|strip|lower|upper)\s*\(\s*\)"
+    r"|encodeURIComponent\s*\(\s*" + NAME_RE.pattern + r"\s*\)"
 )
 
 
@@ -328,8 +353,8 @@ def _literal_text(
     if syntax.refuse is not None and syntax.refuse.search(body):
         return None
     if syntax.interpolation is None:
-        if not constants:
-            return body
+        if len(constants) == getattr(constants, "settings", 0):
+            return body  # a setting is never inlined, so it alone folds no hole
         return _TEMPLATE_INTERP_RE.sub(lambda m: _fold(m.group(1), syntax, constants), body)
 
     def sub(m: re.Match[str]) -> str:
@@ -457,6 +482,63 @@ def _concat(text: str, syntax: StringSyntax, constants: dict[str, str]) -> str |
     return "".join(out)
 
 
+# The start of a JS read of the environment, and the operators that give a value a fallback.
+ENV_READ_RE = re.compile(r"(?:process\.env|import\.meta\.env)\b")
+FALLBACK_OP_RE = re.compile(r"\|\||\?\?")
+
+
+def fallback_operands(expr: str) -> list[str]:
+    """The operands of *expr* split at each ``||`` and ``??``: ``a || ""`` gives ``["a", '""']``."""
+    return [part.strip() for part in FALLBACK_OP_RE.split(expr)]
+
+
+def setting_text(expr: str) -> str | None:
+    """``${process.env.K}`` where the JS *expr* reads K with no default or an empty one."""
+    read, *rest = fallback_operands(expr)
+    if len(rest) > 1 or (rest and resolve_string(rest[0], JS_SYNTAX) != ""):
+        return None
+    return _env_hole(read)
+
+
+@dataclass(frozen=True)
+class Fallback:
+    """A JS value read from *key*, else the empty text, with *tail* after it."""
+
+    key: str
+    tail: str
+
+
+def fallback(text: str, syntax: StringSyntax, constants: dict[str, str]) -> Fallback | None:
+    """The key and tail of the JS condition ``key ? `${key}/tail` : "/tail"``, else ``None``."""
+    key, mark, rest = (part.strip() for part in text.partition("?"))
+    branches = split_top_level(rest, ":")
+    if not mark or not NAME_RE.fullmatch(key) or len(branches) != 2:
+        return None
+    then, other = (_parse_literal(branch, syntax) or ("", "", "") for branch in branches)
+    if then[1] != "`":
+        return None
+    hole = _TEMPLATE_INTERP_RE.match(then[2])
+    if hole is None or hole.group(1).strip() != key or not other[2].startswith("/"):
+        return None
+    if other[2] != then[2][hole.end() :] or (other[1] != "`" and "${" in other[2]):
+        return None  # compared unfolded; a plain quote sends `${` as written
+    if any(h.group(1).strip() == key for h in _TEMPLATE_INTERP_RE.finditer(other[2])):
+        return None  # the key is the host in one branch and empty in the other
+    tail = _literal_text(other, syntax, constants)
+    return Fallback(key, tail) if tail is not None else None
+
+
+def setting_of(key: str, constants: dict[str, str]) -> str | None:
+    """``${process.env.K}`` where the JS *key* reads K, or is one of *constants* that does."""
+    return setting_text(key) or setting_text(constants.get(key, ""))
+
+
+def _condition(text: str, syntax: StringSyntax, constants: dict[str, str]) -> str | None:
+    found = fallback(text, syntax, constants) if syntax is JS_SYNTAX else None
+    read = found and setting_of(found.key, constants)
+    return read + found.tail if found and read else None
+
+
 def resolve_string(
     expr: str, syntax: StringSyntax, constants: dict[str, str] | None = None
 ) -> str | None:
@@ -467,10 +549,12 @@ def resolve_string(
     """
     constants = constants or {}
     text = expr.strip()
+    if text.startswith("(") and match_paren(text, 0) == len(text) - 1:
+        return resolve_string(text[1:-1], syntax, constants)  # `(base + '/' + id)`
     parsed = _parse_literal(text, syntax)
     if parsed is not None:
         return _literal_text(parsed, syntax, constants)
-    for fold in (_format_template, _format_method, _join, _concat):
+    for fold in (_format_template, _format_method, _join, _concat, _condition):
         folded = fold(text, syntax, constants)
         if folded is not None:
             return folded
@@ -495,6 +579,110 @@ def inline_names(text: str, names: dict[str, str]) -> str:
     only hole-free constants.
     """
     return _TEMPLATE_INTERP_RE.sub(lambda m: names.get(m.group(1).strip(), m.group(0)), text)
+
+
+_LEADING_NAME_RE = re.compile(r"\$\{\s*([$\w.]+)\s*\}")
+# A base with a literal path after its host: `http://host/api`, `http://${host}/api`, `${HOST}/api`.
+# *literal* is a host that is written out, its port open or not (`http://127.0.0.1:${port}`).
+_BASE_WITH_PATH_RE = re.compile(
+    r"(?P<host>(?P<literal>(?:https?:)?//[^/${}]*[\w\]](?::\$\{[^{}]+\})?)"
+    r"|(?:https?:)?//[^/]+|\$\{[^{}]+\}(?:://[^/]+)?)(?P<path>/[^/${}?#][^${}?#]*)"
+)
+
+
+_WORD_RE = re.compile(r"[\w$]+")
+_ASSIGNED_RE = re.compile(r"(?<![\w$.])([\w$]+)\s*[-+*/|&?:]{0,2}=(?![=>~])")
+# The names each captures are bound by a function, a block or a loop. Spans are
+# bounded, so text that opens none of them is read once.
+_INNER_BINDING_RES = (
+    # `def f(x)`, `function (x)`, `func (r *R) f(x string)`, `fun f(x: String)`
+    re.compile(
+        r"\b(?:def|function|func?|fn)\b[^(){}\n]{0,120}(?:\([^()]{0,200}\)[ \t]*\w*)?\(([^()]{0,2000})"
+    ),
+    # `(a, x) => `, `save(x): void {`, `void f(String x) throws E {`; a condition binds nothing
+    re.compile(
+        r"(?<!\bif)(?<!\bif )(?<!\bwhile)(?<!\bwhile )(?<!\bswitch)(?<!\bswitch )"
+        r"\(([^()]{0,2000})\)\s{0,20}(?::[^(){};=?\n]{0,200}|throws\b[^(){};]{0,200})?(?:=>|\{)"
+    ),
+    re.compile(r"(?<![\w$])([\w$]+)\s{0,20}[=-]>"),
+    re.compile(r"\{\s*([^{}()\n]{1,200}?)->"),  # Kotlin `{ a, x -> `
+    re.compile(r"\bdef\s+[\w.?!]+[ \t]+([^(=\n]{1,200})"),  # Ruby `def f x`
+    re.compile(r"(?<![\w$,])([\w$]+(?:[ \t]*,[ \t]*[\w$]+){1,8})[ \t]*:="),  # Go `x, err := `
+    re.compile(r"[{o]\s*\|([^|\n]{1,200})\|"),  # Ruby `{ |x| `, `do |x|`
+    re.compile(r"\bfor\b([^{;\n]{1,200}?)(?::|\bin\b)"),  # `for _, x := range`, `for x in`
+    re.compile(r"\bas\s+([^()\n]{1,200})\)"),  # PHP `foreach ($xs as $x)`
+)
+
+
+@lru_cache(maxsize=16)
+def _rebound_names(content: str) -> frozenset[str]:
+    """Names *content* assigns more than once, or a function, block or loop in it also binds.
+
+    One reading for every brace, Python and Ruby syntax, with no scope: such a
+    name may mean another value where it is used, so it is not to be inlined.
+    """
+    assigned = Counter(m.group(1).lstrip("$") for m in _ASSIGNED_RE.finditer(content))
+    names = {name for name, times in assigned.items() if times > 1}
+    for pattern in _INNER_BINDING_RES:
+        for m in pattern.finditer(content):
+            names.update(word.lstrip("$") for word in _WORD_RE.findall(m.group(1)))
+    return frozenset(names).union(*(b.names for b in _js_bindings(content)))
+
+
+_JS_FUNCTION_RE = re.compile(r"\bfunction\b[^(){}\n]{0,120}\(([^()]{0,2000})")
+_JS_DECLARED_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)")
+
+
+def js_bound_names(code: str) -> frozenset[str]:
+    """Names the JS or TS *code*, its strings and comments blanked, declares or takes as parameters."""
+    names = {m.group(1) for m in _JS_DECLARED_RE.finditer(code)}
+    for pattern in (_JS_FUNCTION_RE, *_INNER_BINDING_RES[1:3]):
+        for m in pattern.finditer(code):
+            for parameter in split_top_level(m.group(1), ","):
+                names.update(_parameter_names(parameter))
+    return frozenset(names).union(*(b.names for b in _js_bindings(code)))
+
+
+def _parameter_names(parameter: str) -> Iterator[str]:
+    """The names one parameter binds: ``x`` of ``x: T = y``, ``a`` and ``c`` of ``{ a, b: c = d }``."""
+    parameter = parameter.strip().removeprefix("...").strip()
+    if parameter[:1] in ("{", "["):
+        end = match_paren(parameter, 0, closer="}" if parameter[0] == "{" else "]")
+        for entry in split_top_level(parameter[1:end], ","):
+            yield from _parameter_names(entry.partition("=")[0].rpartition(":")[2])
+    elif (name := re.match(r"[A-Za-z_$][\w$]*", parameter)) is not None:
+        yield name.group()
+
+
+def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], content: str) -> str:
+    """Resolved *url* with the path of the base it starts with, when *content* assigns that base one.
+
+    A base placeholder is dropped from a URL's path, so one that holds a path of
+    its own (``API = f"http://{HOST}/api"``) would name the wrong route. A
+    literal host comes along; one that is not keeps the base's own name, which
+    is what places the call (``${API}/api/users``). A base that is a host alone,
+    whose path has a hole, or whose name is bound again (:func:`_rebound_names`) stays as it is.
+    So does one with a hole glued on (``${API}${path}``): a wrapper, whose path is its caller's.
+    """
+    m = _LEADING_NAME_RE.match(url)
+    base = base_with_path(m.group(1), syntax, constants, content) if m else None
+    if base is None:
+        return url
+    rest = url[m.end() :]
+    if rest.startswith("${"):
+        return url
+    path = base["path"].rstrip("/") if rest.startswith("/") else base["path"]
+    return (base["literal"] or m.group()) + path + rest
+
+
+def base_with_path(
+    name: str, syntax: StringSyntax, constants: dict[str, str], content: str
+) -> re.Match[str] | None:
+    """The ``host``, its ``literal`` and the ``path`` of the base *content* assigns *name*."""
+    raw = _lookup(name, constants, syntax)
+    text = resolve_string(raw, syntax, constants) if raw else None
+    base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
+    return None if base is None or name.lstrip("$") in _rebound_names(content) else base
 
 
 def string_constants(
@@ -527,7 +715,9 @@ def string_constants(
         into = owned if m.groupdict().get("own") else seen
         # A second assignment retires the name whatever it assigns: the reader
         # cannot tell which one reaches the use site.
-        into[name] = None if name in into or resolve_string(rhs, syntax) is None else rhs
+        ends = _ends_statement(text, m.start("rhs"), m.end("rhs"))  # else `|| 'x'` may follow
+        settled = resolve_string(rhs, syntax) is not None or _setting_entry(rhs, syntax, ends)
+        into[name] = None if name in into or not settled else rhs
     for name, rhs in owned.items():
         # A `self.X` that does not settle, or that a class or module `X` also
         # assigns, blocks the `self.X` lookup alone: the bare `X` keeps folding.
@@ -546,7 +736,26 @@ def string_constants(
     for m in _MULTI_ASSIGN_RE.finditer(text):
         for name in m.group(1).replace(" ", "").split(","):
             seen[name.lstrip("$")] = None
-    return {name: text for name, text in seen.items() if text is not None}
+    out = _Constants((name, text) for name, text in seen.items() if text is not None)
+    out.settings = sum(_setting_entry(text, syntax) for text in out.values())
+    return out
+
+
+class _Constants(dict[str, str]):
+    # How many entries are settings or conditions, counted once per file for `_literal_text`.
+    settings = 0
+
+
+def visible_constants(constants: dict[str, str], hidden: Collection[str]) -> dict[str, str]:
+    """*constants* without the names of *hidden* and their members."""
+    out = _Constants((k, v) for k, v in constants.items() if k.partition(".")[0] not in hidden)
+    out.settings = sum(_setting_entry(text, JS_SYNTAX) for text in out.values())
+    return out
+
+
+def _setting_entry(rhs: str, syntax: StringSyntax, ends: bool = True) -> bool:
+    # A setting, or a condition on a name, resolves only where its key is settled.
+    return ends and syntax is JS_SYNTAX and bool(setting_text(rhs) or fallback(rhs, syntax, {}))
 
 
 def _record_class_statics(content: str, seen: dict[str, str | None]) -> None:
@@ -588,14 +797,16 @@ def _static_rebinding_re(key: str) -> re.Pattern[str]:
 # The header stops at another `class` word, so `// the base class` above a
 # declaration does not take the next word (`export`) as the class name.
 _CLASS_OPEN_RE = re.compile(
-    r"class(?<![\w$]class)\s+(?P<name>[A-Za-z_$][\w$]*)(?:(?!(?<![\w$.])class\b)[^{;])*\{"
+    r"class(?<![\w$]class)\s+(?P<name>[A-Za-z_$][\w$]*)(?:\s+extends\s+(?P<base>[A-Za-z_$][\w$]*))?(?:(?!(?<![\w$.])class\b)[^{;])*\{"
 )
 # A class field and what it is set to: a declaration on its own line
 # (`private base = x`, `base: string = x`) or `this.base = x` anywhere, with
 # `op` set for a compound assignment (`this.base += x`).
 _FIELD_DECL_RE = re.compile(
-    r"^[ \t]*(?P<mods>(?:(?:private|protected|public|readonly|static|override)[ \t]+)*)"
-    r"(?P<name>[A-Za-z_$][\w$]*)[ \t]*[?!]?(?:[ \t]*:[^=\n]+)?=(?![=>])[ \t]*(?P<rhs>[^\n]+)$",
+    r"(?:^[ \t]*|(?<=[{;])[ \t]*)"
+    r"(?P<mods>(?:(?:private|protected|public|readonly|static|override)[ \t]+)*)"
+    r"(?P<name>[A-Za-z_$][\w$]*)[ \t]*[?!]?(?:[ \t]*:[^=\n]+)?=(?![=>])[ \t]*"
+    r"(?P<rhs>[^\n;]+?)(?:[ \t]*(?:;|\}[ \t]*$)|$)",
     re.MULTILINE,
 )
 _THIS_ASSIGN_RE = re.compile(
@@ -627,11 +838,41 @@ class ClassFields:
     static_fields: dict[str, str] = field(default_factory=dict)
     static_spans: tuple[tuple[int, int], ...] = ()
     name: str = ""
+    base_name: str = ""
 
     def fields_at(self, pos: int) -> dict[str, str]:
         """The fields ``this.name`` reads at *pos*: static in a static member."""
         static = any(a <= pos < b for a, b in self.static_spans)
         return self.static_fields if static else self.fields
+
+
+_BRACKET_RE = re.compile(r"[()\[\]{}]")
+_OPENER = {")": "(", "]": "[", "}": "{"}
+
+
+def _pairs_up(code: str) -> bool:
+    """Whether every bracket of *code* closes the one opened last."""
+    opened: list[str] = []
+    for m in _BRACKET_RE.finditer(code):
+        bracket = m.group()
+        if bracket not in _OPENER:
+            opened.append(bracket)
+        elif not opened or opened.pop() != _OPENER[bracket]:
+            return False
+    return not opened
+
+
+@lru_cache(maxsize=16)
+def _bracket_text(content: str) -> str:
+    """JS *content* to match brackets in: comments, strings and regexes blanked, offsets kept.
+
+    A division read as a regex, or ``//`` in JSX text, makes the mask blank real
+    code. Its brackets then rarely pair up, and *content* itself is returned.
+    """
+    from repowise.core.ingestion.source_mask import mask_source
+
+    code = mask_source(content, ".js", strings=True)
+    return code if _pairs_up(code) else content
 
 
 def js_class_fields(content: str) -> list[ClassFields]:
@@ -643,23 +884,32 @@ def js_class_fields(content: str) -> list[ClassFields]:
     constant, nor one set to a bare name (``this.base = base``), usually a
     constructor parameter shadowing any constant of that name. Innermost
     classes come first.
+
+    Classes and their brackets are found in :func:`_bracket_text`, so neither an
+    apostrophe in a comment nor a quote in a regex ends a body early.
     """
+    if _CLASS_OPEN_RE.search(content) is None:
+        return []
+    code = _bracket_text(content)
     spans: list[tuple[int, int]] = []
     names: dict[tuple[int, int], str] = {}
-    for c in _CLASS_OPEN_RE.finditer(content):
-        close = match_paren(content, c.end() - 1, len(content), closer="}")
+    bases: dict[tuple[int, int], str] = {}
+    for c in _CLASS_OPEN_RE.finditer(code):
+        close = match_paren(code, c.end() - 1, len(content), closer="}")
         if close > 0:
             spans.append((c.end(), close))
             names[spans[-1]] = c.group("name")
+            if c.group("base"):
+                bases[spans[-1]] = c.group("base")
     out: list[ClassFields] = []
     for start, end in sorted(spans, key=lambda s: s[1] - s[0]):
         inner = [s for s in spans if start < s[0] and s[1] < end]
-        statics = _static_spans(content, start, end)
+        statics = _static_spans(code, start, end)
         seen: dict[str, str | None] = {}
         seen_static: dict[str, str | None] = {}
         depth, at = 0, start
         for m in _FIELD_DECL_RE.finditer(content, start, end):
-            depth += content.count("{", at, m.start()) - content.count("}", at, m.start())
+            depth += code.count("{", at, m.start()) - code.count("}", at, m.start())
             at = m.start()
             if depth == 0:
                 _record(seen_static if "static" in m.group("mods") else seen, content, m)
@@ -669,27 +919,35 @@ def js_class_fields(content: str) -> list[ClassFields]:
                 _record(seen_static if in_static else seen, content, m)
         fields = {name: rhs for name, rhs in seen.items() if rhs}
         static_fields = {name: rhs for name, rhs in seen_static.items() if rhs}
-        if fields or static_fields:
+        if fields or static_fields or (start, end) in bases:
             out.append(
-                ClassFields(start, end, fields, static_fields, statics, names[(start, end)])
+                ClassFields(
+                    start,
+                    end,
+                    fields,
+                    static_fields,
+                    statics,
+                    names[(start, end)],
+                    bases.get((start, end), ""),
+                )
             )
     return out
 
 
-def _static_spans(content: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
-    """The bodies of the static members directly in the class body ``content[start:end]``."""
+def _static_spans(code: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
+    """The bodies of the static members directly in the class body ``code[start:end]``."""
     out: list[tuple[int, int]] = []
-    for m in _STATIC_MEMBER_RE.finditer(content, start, end):
-        if content.count("{", start, m.start()) != content.count("}", start, m.start()):
+    for m in _STATIC_MEMBER_RE.finditer(code, start, end):
+        if code.count("{", start, m.start()) != code.count("}", start, m.start()):
             continue  # inside a member, not directly in the class body
         brace = m.start("open")
         if m.group("open") == "(":
-            close = match_paren(content, brace)
-            body = _JS_BODY_RE.match(content, close + 1) if close > 0 else None
+            close = match_paren(code, brace)
+            body = _JS_BODY_RE.match(code, close + 1) if close > 0 else None
             if body is None or body.group("arrow") or not body.group("open"):
                 continue
             brace = body.start("open")
-        close = match_paren(content, brace, closer="}")
+        close = match_paren(code, brace, closer="}")
         if close > 0:
             out.append((brace, close))
     return tuple(out)
@@ -728,6 +986,32 @@ _LITERAL_THEN_COMMENT_RE = re.compile(
 )
 
 
+# The start of a value that is one whole read of the environment, ``${process.env.NAME}``.
+ENV_HOLE = "${process.env."
+_ENV_READ_RE = re.compile(
+    rf"""{ENV_READ_RE.pattern}(?:\.(?P<dot>[A-Za-z_]\w*)|\[\s*(?P<q>['"])(?P<index>[A-Za-z_]\w*)(?P=q)\s*\])"""
+    r"""(?:\s*(?://[^\n]*|/\*(?:(?!\*/).)*\*/))*""",
+    re.DOTALL,
+)
+# Variables that the bundler sets, not the deployment: Vite's own are on ``import.meta.env`` only.
+_BUILT_IN_VARIABLES = {
+    "process": frozenset({"NODE_ENV"}),
+    "import": frozenset({"NODE_ENV", "BASE_URL", "MODE", "DEV", "PROD", "SSR"}),
+}
+
+
+def _env_hole(read: str) -> str | None:
+    # ``${process.env.K}`` where *read* is one read of a variable the deployment sets.
+    m = _ENV_READ_RE.fullmatch(read)
+    key = m and (m.group("dot") or m.group("index"))
+    built_in = _BUILT_IN_VARIABLES[read.partition(".")[0]] if key else ()
+    return f"{ENV_HOLE}{key}}}" if key and key not in built_in else None
+
+
+# An entry that holds only comments, such as the one after a trailing comma.
+COMMENTS_RE = re.compile(r"(?:\s|//[^\n]*|/\*(?:(?!\*/).)*\*/)*", re.DOTALL)
+
+
 def map_entry(entry: str) -> tuple[str, str, int] | None:
     """``(key, value source, value offset)`` of one ``key: value`` / ``key = value`` entry.
 
@@ -740,6 +1024,13 @@ def map_entry(entry: str) -> tuple[str, str, int] | None:
     return m.group("id") or m.group("quoted"), m.group("value"), m.start("value")
 
 
+def _retire_env(seen: dict[str, str | None], name: str) -> None:
+    # A later entry at name, or with no key, sets again a key read from the environment at or below it.
+    for other, value in seen.items():
+        if (other == name or other.startswith(f"{name}.")) and value and value.startswith(ENV_HOLE):
+            seen[other] = None
+
+
 def _fold_members(
     content: str,
     brace: int,
@@ -747,6 +1038,7 @@ def _fold_members(
     syntax: StringSyntax,
     seen: dict[str, str | None],
     close: int | None = None,
+    keep_env: bool = False,
 ) -> None:
     """Record each entry of the object literal opening at *brace* as ``prefix.key``.
 
@@ -759,20 +1051,32 @@ def _fold_members(
         return
     _, seps = _scan(content, brace + 1, close, sep=",")
     for start, end in pairwise([brace, *seps, close]):
-        member = map_entry(content[start + 1 : end])
+        entry = content[start + 1 : end]
+        member = map_entry(entry)
         if member is None:
+            if not COMMENTS_RE.fullmatch(entry):
+                # A spread, a shorthand, a method, a getter or a computed key may set any key here.
+                seen[f"{prefix}.*"] = None
+                if keep_env:
+                    _retire_env(seen, prefix)
             continue
         key, value, value_at = member
         name = f"{prefix}.{key}"
+        if keep_env:
+            _retire_env(seen, name)
         if value[0] in _QUOTES and "/" in value and len(value) <= _MEMBER_VALUE_MAX:
             value = _LITERAL_THEN_COMMENT_RE.sub(r"\g<lit>", value)
+        if keep_env and (env := _env_hole(value)) is not None:
+            seen[name] = None if name in seen else env
+            continue
         if value[0] not in _MEMBER_VALUE_START or len(value) > _MEMBER_VALUE_MAX:
             seen[name] = None
             continue
         if value[0] == "{":
             if value.endswith("}"):
                 offset = start + 1 + value_at
-                _fold_members(content, offset, name, syntax, seen, offset + len(value) - 1)
+                shut = offset + len(value) - 1
+                _fold_members(content, offset, name, syntax, seen, shut, keep_env=keep_env)
             continue
         if syntax.assignment_strip is not None:
             value = syntax.assignment_strip.sub("", value).strip()
@@ -787,15 +1091,21 @@ _MULTI_ASSIGN_RE = re.compile(
 )
 
 
-def object_members(content: str, brace: int, syntax: StringSyntax) -> dict[str, str]:
-    """``key -> value source`` for each string entry of the object literal opening at *brace*.
+def object_members(
+    content: str, brace: int, syntax: StringSyntax, *, keep_env: bool = False
+) -> dict[str, str | None]:
+    """``key -> value source`` for each entry of the object literal opening at *brace*.
 
     The rules of a ``members`` constant: a nested object's keys are dotted, and
-    an entry that is not a string expression is left out.
+    an entry that is not a string expression is ``None``. An entry with no key
+    of its own, such as a spread, is ``prefix.*``. With *keep_env*, an entry
+    that is one read of the environment (``process.env.NAME``) is
+    ``${process.env.NAME}``, unless an entry at it or at a parent, or an
+    entry with no key, follows it.
     """
     seen: dict[str, str | None] = {}
-    _fold_members(content, brace, "", syntax, seen)
-    return {name[1:]: value for name, value in seen.items() if value is not None}
+    _fold_members(content, brace, "", syntax, seen, keep_env=keep_env)
+    return {name[1:]: value for name, value in seen.items()}
 
 
 # How far above a use a JS local's declaration is looked for.
@@ -804,26 +1114,37 @@ _JS_LOCAL_WINDOW = 2_000
 
 @cache
 def _js_declaration_re(name: str) -> re.Pattern[str]:
-    return re.compile(rf"(?:var|let|const)\s+{re.escape(name)}\s*=(?![=>])")
+    return re.compile(rf"(?:var|let|const)\s+{re.escape(name)}\s*(?::[^=;\n]{{1,200}})?=(?![=>])")
 
 
 @cache
 def _js_rebinding_re(name: str) -> re.Pattern[str]:
-    """An assignment to *name* or a member of it, or a parameter of that name."""
+    """An assignment to *name* or a member of it, or a parameter of that name.
+
+    A parameter is found with no scope: a function above the use that names it refuses, closed or not.
+    A method with a return type that holds a brace or a ``?``, or that follows other text on its
+    line, or whose brace is on a later line, is not read.
+    """
     n = re.escape(name)
+    head = (  # `save<T>(a, x)` up to the closing parenthesis and the space after it
+        rf"(?!(?:if|for|while|switch|catch|with|await)\b)[A-Za-z_$][\w$]*\s*"
+        rf"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>\s*)?"
+        rf"\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*"
+    )
     return re.compile(
         rf"(?<![\w$.]){n}\s*(?:\.\s*[\w$]+\s*|\[[^\]]*\]\s*)?[-+*/|&?]?=(?![=>])"  # `x =`, `x.uri =`, `x['uri'] =`
         rf"|Object\.assign\s*\(\s*{n}(?![\w$])"
         rf"|function(?![\w$])[^(]*\([^)]*(?<![\w$.]){n}(?![\w$])[^)]*\)"  # `function (err, x)`
         rf"|(?<![\w$.]){n}\s*=>|\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*=>"  # `x =>`, `(a, x) =>`
-        # A method shorthand `save(x) {`; a control header (`if (x) {`) is not one.
-        rf"|(?<![\w$.])(?!(?:if|for|while|switch|catch|with)\b)[A-Za-z_$][\w$]*\s*"
-        rf"\([^()]*(?<![\w$.]){n}(?![\w$])[^()]*\)\s*\{{"
+        # A method shorthand `save(x) {`, with type parameters; a control header (`if (x) {`) is not one.
+        rf"|(?<![\w$.]){head}\{{"
+        # A return type (`save<T>(x: T): void {`) is read only where a class member starts, a line that
+        # opens with modifiers: after `) :` a ternary (`c ? f(x) : {}`) or a case label (`case f(x): {`)
+        # looks the same, and a `?` ends the return type (`f(x) : c ? {`). A return type that holds
+        # a brace or a `?`, or that ends before the brace's line, is not read.
+        rf"|(?m:^)[ \t]*(?:(?:public|private|protected|static|async|override|readonly|abstract)\s+)*"
+        rf"{head}:[ \t]*[\w$][^{{}};=()?\n]*?\{{"
     )
-
-
-# A line that continues the statement above it, or a statement left open by an operator.
-_CONTINUES_RE = re.compile(r"\s*[-+*/.?:|&]")
 
 
 def js_local_value(content: str, name: str, pos: int) -> str | None:
@@ -835,8 +1156,9 @@ def js_local_value(content: str, name: str, pos: int) -> str | None:
     request(options)``, where the file's constants refuse a name each handler
     declares again. A statement continued on the next line, an assignment to
     the name or one of its members, and a parameter of the same name between
-    the two all refuse. Ceiling: only the last :data:`_JS_LOCAL_WINDOW`
-    characters are read.
+    the two all refuse, as do a loop variable, a catch parameter and a destructured name of the same
+    name that hold at the use (:func:`_js_bindings`). Ceiling: only the last
+    :data:`_JS_LOCAL_WINDOW` characters are read.
     """
     decl: re.Match[str] | None = None
     for m in _js_declaration_re(name).finditer(content, max(0, pos - _JS_LOCAL_WINDOW), pos):
@@ -848,17 +1170,142 @@ def js_local_value(content: str, name: str, pos: int) -> str | None:
     if not ends:
         return None  # the statement runs into the use
     statement = content[decl.end() : ends[0]].rstrip()
-    if not statement.endswith(";") and (
-        _CONTINUES_RE.match(content, ends[0] + 1) or _CONTINUES_RE.match(statement[-1:] or ";")
-    ):
+    if not statement.endswith(";") and not _ends_statement(content, decl.end(), ends[0]):
         return None  # the expression goes on past the line
     rhs = split_top_level(statement, ",")[0].strip().rstrip(";").strip()
-    between = "{" + content[ends[0] : pos]
-    if _scan(between, 0, len(between), closer="}")[0] >= 0:
+    if len(split_top_level(rhs, ";")) > 1:
+        return None  # another statement on the same line, which may change it
+    if _block_end(content, ends[0], pos) < pos:
         return None  # the declaring block closed before the use
     if _js_rebinding_re(name).search(content, ends[0], pos):
         return None  # reassigned, mutated or shadowed before the use
+    if _bound_after(content, name, decl.end(), pos):
+        return None  # a loop variable, a catch parameter or a destructured name holds there
     return rhs or None
+
+
+@dataclass(frozen=True)
+class _Binding:
+    """A place that gives names to the code around it: a loop header, a catch clause, a destructuring
+    declaration. The names hold from *start* to *end*, offsets of the text; *head* is where the binding
+    is written."""
+
+    head: int
+    start: int
+    end: int
+    names: frozenset[str]
+
+
+_NON_SPACE_RE = re.compile(r"\S")
+_OPEN_BEFORE_RE = re.compile(r"\(\s*$")
+_DECLARATION_WORD_RE = re.compile(r"\s*(?:const|let|var)(?![\w$])\s*")
+# A loop or catch header: `for (`, `for await (`, `catch (`; a call `p.catch(` is not one.
+_HEADER_RE = re.compile(r"(?<![\w$.])(for(?:\s+await)?|catch)\s*\(")
+_DESTRUCTURING_RE = re.compile(r"\b(?:const|let|var)\s*([\[{])")
+_FOR_EACH_RE = re.compile(r"(?<![\w$])(?:of|in)(?![\w$])")
+
+
+def _target_names(target: str) -> frozenset[str]:
+    """The names a binding target holds: an identifier, or a pattern in ``{}`` or ``[]``. In a pattern
+    only the target of each element binds: the value of ``key: target``, never the key, and never the
+    default after ``=``."""
+    target = target.strip().removeprefix("...").strip()
+    if target[:1] not in ("{", "["):
+        found = _BARE_NAME_RE.match(target)  # a type after `:` binds nothing
+        return frozenset({found.group()}) if found else frozenset()
+    names: frozenset[str] = frozenset()
+    for element in split_top_level(target[1:-1], ","):
+        value = split_top_level(split_top_level(element, "=")[0], ":")[-1]
+        names |= _target_names(value)
+    return names
+
+
+def _declarator_names(declarator: str) -> frozenset[str]:
+    """The names of one declarator, ``const`` or ``let`` word and initialiser left out."""
+    left = split_top_level(declarator, "=")[0]
+    return _target_names(_DECLARATION_WORD_RE.sub("", left, count=1))
+
+
+def _skip_space(code: str, at: int) -> int:
+    found = _NON_SPACE_RE.search(code, at)
+    return found.start() if found else len(code)
+
+
+def _scope_end(code: str, at: int) -> int:
+    """Where the scope that begins at *at* ends: the end of the block that opens there, else the end
+    of the expression or statement that does (:func:`_expression_end`). A block that never closes
+    runs to the end of the text. Limit: a statement that goes on past a line break with no operator
+    at the break, as a nested ``for (...)`` header on a line of its own, ends at the break.
+    """
+    if code[at : at + 1] == "{":
+        close = match_paren(code, at, closer="}")
+        return close + 1 if close >= 0 else len(code)
+    end = _expression_end(code, at, min(len(code), at + SCAN_LIMIT))
+    return end if end >= 0 else len(code)
+
+
+def _block_end(code: str, at: int, end: int | None = None) -> int:
+    """Where the block that holds *at* ends: its closing ``}`` before *end*, else the end of the
+    text. *end* is :data:`SCAN_LIMIT` characters after *at* unless given."""
+    text = "{" + code[at : at + SCAN_LIMIT if end is None else end]
+    close = _scan(text, 0, len(text), closer="}")[0]
+    return at + close - 1 if close >= 0 else len(code)
+
+
+def _declared(inner: str) -> frozenset[str]:
+    """The names a ``for (...)`` header declares: the left side of ``of`` or ``in``, or each declarator
+    of a classic header (``let i = 0, j = 1``). The right side of each declares nothing."""
+    parts = split_top_level(inner, ";")
+    if len(parts) > 1:
+        return frozenset().union(*map(_declarator_names, split_top_level(parts[0], ",")))
+    m = _FOR_EACH_RE.search(inner)
+    return _declarator_names(inner[: m.start()]) if m else frozenset()
+
+
+def _header_bindings(code: str) -> Iterator[_Binding]:
+    """The ``for`` headers and ``catch`` clauses of *code*, each holding its names in the body."""
+    for m in _HEADER_RE.finditer(code):
+        at = m.end() - 1
+        close = match_paren(code, at)
+        if close < 0:
+            continue
+        inner = code[at + 1 : close]
+        names = _target_names(inner) if m.group(1) == "catch" else _declared(inner)
+        body = _skip_space(code, close + 1)
+        if names:
+            yield _Binding(at, body, _scope_end(code, body), names)
+
+
+def _destructuring_bindings(code: str) -> Iterator[_Binding]:
+    for m in _DESTRUCTURING_RE.finditer(code):
+        if _OPEN_BEFORE_RE.search(code, max(0, m.start() - 20), m.start()):
+            continue  # in a loop header, which binds it for the loop only
+        close = match_paren(code, m.end() - 1, closer="]" if m.group(1) == "[" else "}")
+        if close >= 0:
+            names = _target_names(code[m.end() - 1 : close + 1])
+            yield _Binding(m.start(), close + 1, _block_end(code, close + 1), names)
+
+
+@lru_cache(maxsize=16)
+def _js_bindings(code: str) -> tuple[_Binding, ...]:
+    """Every binding of the JS text *code*: a ``for`` or ``catch`` header, a destructuring declaration.
+    Read once for the text. The parameters of a function are read by :func:`_js_rebinding_re`.
+
+    Each binding is found from its head (a keyword and a parenthesis, or a declaration's bracket) and
+    ends with the block, the statement or the group that holds it, so a loop that closed does not
+    bind the name after it. Ceiling: *code* is read as written, so a header inside a string literal
+    can add a binding, which only refuses a local.
+    """
+    return (*_header_bindings(code), *_destructuring_bindings(code))
+
+
+def _bound_after(content: str, name: str, after: int, pos: int) -> bool:
+    """Whether a binding of *name* written after *after* holds at *pos* of *content*; one written on a
+    line that is a comment is not one."""
+    return any(
+        name in b.names and after < b.start <= pos < b.end and not on_comment_line(content, b.head)
+        for b in _js_bindings(content)
+    )
 
 
 # A typed local declaration (`var uri = `, `string url = `, `Uri? u = `). The
@@ -953,15 +1400,25 @@ def js_first_parameter_scope(content: str, name: str, offset: int) -> bool:
 
 
 def _expression_holds(content: str, start: int, offset: int) -> bool:
-    """Whether an arrow's expression body starting at *start* runs on to *offset*:
-    no bracket it did not open closes, and no top-level ``;``, ``,`` or line
-    break that ends the statement (automatic semicolon insertion) ends it."""
-    text = "(" + content[start:offset]
-    if any(_scan(text, 0, len(text), closer=c)[0] >= 0 for c in ")]}"):
-        return False
-    if any(_scan(content, start, offset, sep=s)[1] for s in ";,"):
-        return False
-    return not any(_ends_statement(content, start, nl) for nl in _scan(content, start, offset, sep="\n")[1])
+    """Whether an arrow's expression body starting at *start* runs on to *offset*."""
+    return _expression_end(content, start, offset) < 0
+
+
+def _expression_end(code: str, at: int, end: int) -> int:
+    """Where the JS expression or statement that starts at *at* ends before *end*, else -1: at the
+    bracket that closes the group around it, at a top-level ``;`` or ``,``, or at a top-level line
+    break that ends the statement (:func:`_ends_statement`, automatic semicolon insertion)."""
+    text = "(" + code[at:end]
+    ends = [at + c - 1 for c in (_scan(text, 0, len(text), closer=c)[0] for c in ")]}") if c >= 0]
+    for sep in ";,":
+        ends += _scan(code, at, end, sep=sep, first_sep_only=True)[1]
+    line = at
+    while breaks := _scan(code, line, end, sep="\n", first_sep_only=True)[1]:
+        if _ends_statement(code, at, breaks[0]):
+            ends.append(breaks[0])
+            break
+        line = breaks[0] + 1
+    return min(ends, default=-1)
 
 
 # A line that carries on the expression above it: a member, an operator or a ternary.
@@ -969,8 +1426,9 @@ _CONTINUED_LINE_RE = re.compile(r"\s*(?:[.?:+\-*/%&|]|=>)")
 
 
 def _ends_statement(content: str, start: int, newline: int) -> bool:
-    """Whether the line break at *newline* ends an arrow body begun at *start*:
-    the body has text before it and the next line does not carry it on."""
+    """Whether the line break at *newline* ends the expression or statement begun at *start*:
+    it has text before the break and no operator carries it on, at the end of that text or at the
+    start of the next line."""
     before = content[start:newline].rstrip()
     if not before or before[-1] in "+-*/%&|?:=.":
         return False  # the body starts on the next line, or an operator carries on
@@ -1111,8 +1569,9 @@ def resolve_argument(
     """``(values, refused)`` for *arg*: each selected value resolved to plain text.
 
     A value that does not resolve, or resolves to a template with a hole in
-    it, is dropped and ``refused`` is set, so a caller can tell "the call did
-    not say" from "the call said something this file cannot settle".
+    it or a Spring expression (``#{...}``, evaluated at startup), is dropped
+    and ``refused`` is set, so a caller can tell "the call did not say" from
+    "the call said something this file cannot settle".
     *normalize* maps the resolved text first (a queue URL to its last
     segment, a parameter to ``{param}``), so a hole it removes is no hole.
     """
@@ -1120,6 +1579,8 @@ def resolve_argument(
     refused = False
     for raw in select_argument(args, arg):
         text = resolve_string(raw, syntax, constants)
+        if text is not None and "#{" in text:
+            text = None  # before *normalize*, which turns `chat#${id}` into `chat#{param}`
         if text is not None and normalize is not None:
             text = normalize(text)
         if text is None or "${" in text:
@@ -1300,7 +1761,11 @@ def syntax_for_suffix(suffix: str) -> StringSyntax | None:
 
 __all__ = [
     "APEX_SYNTAX",
+    "COMMENTS_RE",
     "CSHARP_SYNTAX",
+    "ENV_HOLE",
+    "ENV_READ_RE",
+    "FALLBACK_OP_RE",
     "GO_SYNTAX",
     "JAVA_SYNTAX",
     "JS_SYNTAX",
@@ -1313,10 +1778,14 @@ __all__ = [
     "SCAN_LIMIT",
     "Arg",
     "ClassFields",
+    "Fallback",
     "StringSyntax",
     "call_arguments",
     "enclosing_local",
+    "fallback",
+    "fallback_operands",
     "inline_names",
+    "js_bound_names",
     "js_class_fields",
     "js_first_parameter_scope",
     "js_local_value",
@@ -1328,9 +1797,13 @@ __all__ = [
     "resolve_argument",
     "resolve_string",
     "select_argument",
+    "setting_of",
+    "setting_text",
     "split_first_arg",
     "split_top_level",
     "string_constants",
     "syntax_for_suffix",
     "unescape_backslashes",
+    "url_on_base",
+    "visible_constants",
 ]

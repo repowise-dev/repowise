@@ -22,7 +22,7 @@ from repowise.core.generation.models import GeneratedPage
 from repowise.core.persistence import FullTextSearch, get_session
 from repowise.core.persistence.crud import upsert_page
 from repowise.core.persistence.models import Page, PageVersion, WikiSymbol
-from repowise.core.persistence.vector_store import LanceDBVectorStore
+from repowise.core.persistence.vector_store import NumpyVectorStore
 from repowise.core.pipeline.cleanup_debt import load_cleanup_debt, record_cleanup_debt
 from repowise.core.providers.embedding.base import MockEmbedder
 
@@ -51,6 +51,7 @@ def _result(repo_name: str, generated_pages: list[GeneratedPage]) -> SimpleNames
     return SimpleNamespace(
         repo_name=repo_name,
         index_persisted_incrementally=True,
+        graph_builder=None,
         parsed_files=[],
         file_infos=[],
         generated_pages=generated_pages,
@@ -124,8 +125,8 @@ async def test_the_tombstoned_page_leaves_the_full_text_index(tmp_path):
     (repo_path / "kept.py").write_text("x", encoding="utf-8")
     await _seed_file_pages(repo_path, "kept.py", "gone.py")
 
-    engine, _sf, _ = await open_repo_db(repo_path, repo_name="r")
-    fts = FullTextSearch(engine)
+    engine, _sf, repo_id = await open_repo_db(repo_path, repo_name="r")
+    fts = FullTextSearch(engine, repository_id=repo_id)
     await fts.ensure_index()
     for path in ("kept.py", "gone.py"):
         await fts.index(f"file_page:{path}", path, f"{path} handles xylophone tuning.")
@@ -186,9 +187,9 @@ async def test_fast_reinit_reconciles_source_and_search_without_generating_pages
                 page.id: page.content for page in (await session.execute(select(Page))).scalars()
             }
             if already_tombstoned:
-                page = await session.get(Page, "file_page:gone.py")
+                page = await session.get(Page, (repo_id, "file_page:gone.py"))
                 page.freshness_status = "tombstone"
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repo_id)
         await fts.ensure_index()
         for path in paths:
             await fts.index(
@@ -201,7 +202,7 @@ async def test_fast_reinit_reconciles_source_and_search_without_generating_pages
     finally:
         await engine.dispose()
 
-    vector_store = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    vector_store = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     await vector_store.embed_batch([(f"file_page:{path}", path, {}) for path in paths])
     await vector_store.close()
 
@@ -233,7 +234,7 @@ async def test_fast_reinit_reconciles_source_and_search_without_generating_pages
     finally:
         await engine.dispose()
 
-    reopened = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    reopened = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     try:
         assert await reopened.list_page_ids() == {
             "file_page:kept.py",
@@ -262,14 +263,14 @@ async def test_fast_reinit_retries_failed_search_cleanup(tmp_path, monkeypatch, 
     repo_path = tmp_path / "repo"
     repo_path.mkdir()
     (repo_path / "kept.py").write_text("x", encoding="utf-8")
-    await _seed_file_pages(repo_path, "kept.py", "gone.py")
+    repo_id = await _seed_file_pages(repo_path, "kept.py", "gone.py")
     engine, sf, _ = await open_repo_db(repo_path, repo_name="r")
     try:
         if already_tombstoned:
             async with get_session(sf) as session:
-                page = await session.get(Page, "file_page:gone.py")
+                page = await session.get(Page, (repo_id, "file_page:gone.py"))
                 page.freshness_status = "tombstone"
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repo_id)
         await fts.ensure_index()
         await fts.index(
             "file_page:gone.py",
@@ -314,31 +315,31 @@ async def test_fast_reinit_closes_delete_only_store_when_cleanup_fails(
     (repo_path / "kept.py").write_text("x", encoding="utf-8")
     await _seed_file_pages(repo_path, "kept.py", "gone.py")
     if already_tombstoned:
-        engine, sf, _ = await open_repo_db(repo_path, repo_name="r")
+        engine, sf, repo_id = await open_repo_db(repo_path, repo_name="r")
         try:
             async with get_session(sf) as session:
-                page = await session.get(Page, "file_page:gone.py")
+                page = await session.get(Page, (repo_id, "file_page:gone.py"))
                 page.freshness_status = "tombstone"
         finally:
             await engine.dispose()
-    store = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    store = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     await store.embed_batch([("file_page:gone.py", "gone", {})])
     await store.close()
     opened = []
 
     async def unavailable(self, page_ids):
-        await self._ensure_connected()
+        await self.open()
         opened.append(self)
         raise RuntimeError("vector cleanup unavailable")
 
     with monkeypatch.context() as patcher:
-        patcher.setattr(LanceDBVectorStore, "delete_many", unavailable)
+        patcher.setattr(NumpyVectorStore, "delete_many", unavailable)
         with pytest.raises(RuntimeError, match="vector cleanup unavailable"):
             await persist_result(_result("r", []), repo_path)
 
     assert len(opened) == 1
-    assert opened[0]._db is None
-    assert opened[0]._table is None
+    # Closed: the row the open loaded is released.
+    assert len(opened[0]) == 0
     assert await _status(repo_path, "file_page:gone.py") == (
         "tombstone" if already_tombstoned else "fresh"
     )
@@ -348,7 +349,7 @@ async def test_fast_reinit_closes_delete_only_store_when_cleanup_fails(
 
     assert await _status(repo_path, "file_page:gone.py") == "tombstone"
     assert load_cleanup_debt(repo_path)["vectors"] == set()
-    reopened = LanceDBVectorStore(str(repo_path / ".repowise" / "lancedb"), MockEmbedder())
+    reopened = NumpyVectorStore(repo_path / ".repowise" / "vectors", MockEmbedder())
     try:
         assert await reopened.list_page_ids() == set()
     finally:

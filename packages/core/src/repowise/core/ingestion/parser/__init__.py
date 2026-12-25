@@ -28,10 +28,13 @@ Capture-name conventions (shared across ALL .scm files):
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from tree_sitter import Language
 
+from ..celery_jobs import celery_names, task_uses, uses_a_task_method
 from ..extractors import extract_heritage, extract_module_docstring
 from ..extractors.imports.dart import _dart_import
 from ..extractors.imports.elixir import _elixir_imports
@@ -48,14 +51,28 @@ from ..extractors.imports.rust import (
 from ..extractors.imports.scala import _scala_imports
 from ..extractors.imports.ts_js import _cjs_imports, _is_dynamic_esm_import
 from ..extractors.visibility import ts_export_aliases
+from ..lang_helpers import swift
+from ..lang_helpers.jvm_header import jvm_module_name
+from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
+from ..lang_helpers.python import is_local_definition
 from ..language_configs import LANGUAGE_CONFIGS, LanguageConfig
-from ..models import FileInfo, Import, ParsedFile, Symbol, compute_content_hash
+from ..models import CallSite, FileInfo, Import, ParsedFile, Symbol, compute_content_hash
 from ..parser_helpers import _collect_error_nodes, _run_query
-from ..python_local_refs import local_refs_from_tree, parse_python_module
+from ..python_local_refs import (
+    LocalDefinition,
+    local_ref_key,
+    local_refs_from_tree,
+    parse_python_module,
+)
 from ..python_registrars import registering_functions
 from ..salesforce_soql import apex_schema_refs
 from ..sfc_source import component_call_sites, prepare_source, scan
+from ..source_mask import drop_jvm_comments
 from ..special_handlers import SPECIAL_HANDLER_LANGUAGES, parse_special
+
+if TYPE_CHECKING:
+    from ..cpp_active_arms import MacroFacts
+
 from .calls import (
     _DOTTED_PATH,
     _PATH_RECEIVERS,
@@ -67,10 +84,10 @@ from .calls import (
     _fold_receiverless_twins,
     _is_bare,
     _jsx_supplied_props,
-    _normalize_php_receiver,
     _objc_call_target,
     _receiver_text,
 )
+from .flow import flow_facts
 from .grammars import (
     _LANGUAGE_REGISTRY,
     _MISSING_GRAMMAR_REPORTED,
@@ -79,7 +96,9 @@ from .grammars import (
     _compile_query,
     _get_language,
     _load_compiled_query,
+    _maybe_recover_jsx_ampersands,
     _parse_tree,
+    _recover_jsx_ampersands,
     _recover_kotlin_annotated_declarations,
     _recover_kotlin_misparsed_spans,
     failed_query_languages,
@@ -94,6 +113,7 @@ from .references import (
     _REFERENCE_LANGUAGES,
     _bare_reference_names,
     _extract_references,
+    _extract_type_mentions,
     _extract_type_refs,
 )
 from .symbol_rules import (
@@ -135,6 +155,9 @@ from .symbols import (
 # A file with more symbols than this is almost certainly generated; warn, never truncate.
 _SYMBOL_COUNT_WARN_THRESHOLD = 500
 
+# ``parse_file`` was given no macro facts: read the repo's own (``ASTParser._facts_of_repo``).
+_REPO_FACTS: Any = object()
+
 
 class ASTParser:
     """Unified AST parser — works for all languages via .scm query files.
@@ -151,7 +174,32 @@ class ASTParser:
     """
 
     def __init__(self) -> None:
-        pass
+        # {(repo root, its database's stat): MacroFacts}, for a caller that passes none.
+        self._repo_facts: dict[tuple[str, tuple], MacroFacts | None] = {}
+
+    def _macro_facts_for(self, file_info: FileInfo, given: Any) -> Callable[[], Any]:
+        """What the twin pass calls for the facts: *given*, or the repo's when none were."""
+        if given is _REPO_FACTS:
+            return lambda: self._facts_of_repo(file_info)
+        return lambda: given
+
+    def _facts_of_repo(self, file_info: FileInfo) -> MacroFacts | None:
+        """The :class:`MacroFacts` of *file_info*'s repo, read from disk.
+
+        Re-read when the compilation database changes. Ceiling: a long-lived
+        parser keeps the facts it read across an edit to a header that decides
+        an arm; the pipeline passes fresh facts on every run instead.
+        """
+        from ..cpp_active_arms import database_signature, repo_macro_facts
+
+        abs_path = Path(file_info.abs_path).as_posix()
+        if not file_info.path or not abs_path.endswith("/" + file_info.path):
+            return None
+        root = abs_path[: -len(file_info.path) - 1]
+        key = (root, database_signature(Path(root)))
+        if key not in self._repo_facts:
+            self._repo_facts[key] = repo_macro_facts(Path(root)) if key[1] else None
+        return self._repo_facts[key]
 
     def parse_imports(self, file_info: FileInfo, source: bytes) -> list[Import]:
         """Only *source*'s imports: :meth:`parse_file`'s grammar, query and import pass.
@@ -179,8 +227,16 @@ class ASTParser:
         imports = _extract_imports(matches, config, file_info, src)
         return imports + _masked_imports(lang, original_source)
 
-    def parse_file(self, file_info: FileInfo, source: bytes) -> ParsedFile:
-        """Parse *source* bytes and return a fully populated ParsedFile."""
+    def parse_file(
+        self, file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS
+    ) -> ParsedFile:
+        """Parse *source* bytes and return a fully populated ParsedFile.
+
+        *macro_facts* picks the ``#define`` arm a multi-arm macro keeps
+        (:mod:`..cpp_active_arms`): the pipeline passes the facts it computed, or
+        None for today's first live arm. Left out, they are computed once per repo,
+        and only when a file has a multi-arm macro.
+        """
         lang = file_info.language
         content_hash = compute_content_hash(source)
 
@@ -216,18 +272,27 @@ class ASTParser:
             )
             if recovered_annotations or root is not parsed_root:
                 parse_errors = _collect_error_nodes(root)
+        root, parse_errors, source = _maybe_recover_jsx_ampersands(
+            grammar_tag, language, root, parse_errors, source
+        )
 
         src = source.decode("utf-8", errors="replace")
+        if grammar_tag == "tsx" and lang == "javascript":
+            config = LANGUAGE_CONFIGS.get("typescript", config)
 
         # Execute the compiled query ONCE per file; every pass below reads
         # the same capture dicts.
         query = _load_compiled_query(lang, grammar_tag)
         matches = _run_query(query, root) if query is not None else []
 
-        symbols = _finalize_symbols(
-            _extract_symbols(matches, config, file_info, src, original_source), root, src, file_info
+        extracted, dropped = without_inactive_arm_twins(
+            lang,
+            _extract_symbols(matches, config, file_info, src, original_source),
+            source,
+            original=original_source,
+            macro_facts=self._macro_facts_for(file_info, macro_facts),
         )
-        _restore_kotlin_annotations(symbols, recovered_annotations)
+        symbols = _finalize_symbols(extracted, root, src, file_info)
         imports = _extract_imports(matches, config, file_info, src)
         imports.extend(_masked_imports(lang, original_source))
         calls = _extract_calls(matches, config, file_info, src, symbols)
@@ -241,9 +306,18 @@ class ASTParser:
         )
         # Python names used in their own module outside a call or import,
         # stamped so dead-code can rescue them.
-        local_refs, registrars = (
-            _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
+        local_refs, registrars, celery, celery_calls = (
+            _python_module_facts(src, symbols, calls)
+            if lang == "python"
+            else (frozenset(), frozenset(), frozenset(), [])
         )
+        if lang == "swift":
+            local_refs = swift.local_refs(symbols, src)
+        flow, lowered_calls = flow_facts(lang, file_info.path, root, source, symbols, dropped)
+        # The lowering finds a declaration at the line it has without them.
+        _restore_kotlin_annotations(symbols, recovered_annotations)
+        calls.extend(lowered_calls)
+        calls, references = outside_dropped(calls, dropped), outside_dropped(references, dropped)
         _warn_symbol_bloat(file_info, symbols)
 
         return ParsedFile(
@@ -251,7 +325,7 @@ class ASTParser:
             symbols=symbols,
             imports=imports,
             exports=_derive_exports(symbols),
-            module_name=_go_package_name(root) if lang == "go" else None,
+            module_name=_module_name(lang, file_info.path, root, src),
             export_aliases=ts_export_aliases(src) if lang in _TS_JS_LANGUAGES else {},
             calls=calls,
             heritage=extract_heritage(matches, config, file_info, src),
@@ -259,14 +333,26 @@ class ASTParser:
             parse_errors=parse_errors,
             content_hash=content_hash,
             type_refs=_extract_type_refs(matches, src, lang),
+            type_mentions=_extract_type_mentions(matches, src, lang),
             local_refs=local_refs,
             registrars=registrars,
+            celery_names=celery,
+            task_uses=celery_calls,
             references=references,
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
-            schema_refs=(
-                apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []
-            ),
+            schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
+            grammar_tag=grammar_tag,
+            flow=flow,
         )
+
+
+def _module_name(lang: str, path: str, root: Any, src: str) -> str | None:
+    """What the file's header names it to other files, in the languages that have one."""
+    if lang == "go":
+        return _go_package_name(root)
+    if lang in ("java", "kotlin", "scala"):
+        return jvm_module_name(path, drop_jvm_comments(src)) or None
+    return None
 
 
 def _go_package_name(root: Any) -> str | None:
@@ -381,27 +467,51 @@ def _derive_exports(symbols: list[Symbol]) -> list[str]:
 _DEFAULT_PARSER: ASTParser | None = None
 
 
-def _python_module_facts(src: str, symbols: list[Symbol]) -> tuple[frozenset[str], frozenset[str]]:
-    """``(local_refs, registrars)`` for a Python module, from one ``ast`` parse.
+def _python_module_facts(
+    src: str, symbols: list[Symbol], calls: list[CallSite]
+) -> tuple[frozenset[str], frozenset[str], frozenset[tuple[str, str, str]], list[CallSite]]:
+    """``(local_refs, registrars, celery_names, task_uses)`` for a Python module, from one
+    ``ast`` parse.
 
-    See ``python_local_refs`` and ``python_registrars``.
+    See ``python_local_refs``, ``python_registrars`` and ``celery_jobs``.
     """
     top_level_names = {s.name for s in symbols if s.name and not s.parent_name}
-    tree = parse_python_module(src) if top_level_names else None
+    # ``app = Celery()`` or ``task.delay()`` alone is a module without a function or class.
+    read = top_level_names or "elery" in src or uses_a_task_method(calls)
+    tree = parse_python_module(src) if read else None
     if tree is None:
-        return frozenset(), frozenset()
+        return frozenset(), frozenset(), frozenset(), []
     nested_classes = {
-        (s.parent_name, s.name) for s in symbols if s.kind == "class" and s.parent_name
+        (s.parent_name, s.name)
+        for s in symbols
+        if s.kind == "class" and s.parent_name and not is_local_definition(s)
     }
     return (
-        local_refs_from_tree(tree, top_level_names, nested_classes),
+        local_refs_from_tree(tree, top_level_names, nested_classes, _local_definitions(symbols)),
         registering_functions(tree),
+        celery_names(tree),
+        task_uses(tree, calls),
     )
 
 
-def parse_file(file_info: FileInfo, source: bytes) -> ParsedFile:
+def _local_definitions(symbols: list[Symbol]) -> list[LocalDefinition]:
+    """What the functions of a Python file define, methods of local classes aside."""
+    found: list[LocalDefinition] = []
+    scope = (0, 0)
+    for symbol in sorted(symbols, key=lambda s: (s.start_line, -s.end_line)):
+        lines = (symbol.start_line, symbol.end_line)
+        if not is_local_definition(symbol):
+            if symbol.kind in ("function", "method"):
+                scope = lines
+        elif symbol.kind != "method":
+            key = local_ref_key(symbol.parent_name, symbol.name)
+            found.append(LocalDefinition(key, symbol.name, lines, scope))
+    return found
+
+
+def parse_file(file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS) -> ParsedFile:
     """Module-level convenience: parse a file using the default ASTParser."""
     global _DEFAULT_PARSER
     if _DEFAULT_PARSER is None:
         _DEFAULT_PARSER = ASTParser()
-    return _DEFAULT_PARSER.parse_file(file_info, source)
+    return _DEFAULT_PARSER.parse_file(file_info, source, macro_facts)

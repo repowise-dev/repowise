@@ -20,6 +20,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.ingestion.open_calls import unread
 
 log = structlog.get_logger(__name__)
 _CACHE_NAME = "graph_seed_edges.pkl"
@@ -109,6 +110,30 @@ async def _query_database_stamp(repo_path: Path) -> tuple[str, int, str] | None:
         await engine.dispose()
 
 
+async def _external_calls_current(repo_path: Path, repo_id: str) -> bool:
+    """Whether the stored ``external_call_sites`` hold the current version.
+
+    A database that cannot answer reads as not current: a full build, never a
+    failed update.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import external_call_sites_complete
+    from repowise.core.persistence.database import resolve_db_url
+
+    try:
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                return await external_call_sites_complete(session, repo_id)
+        finally:
+            await engine.dispose()
+    except (SQLAlchemyError, OSError) as exc:
+        log.warning("graph_seed_external_calls_unavailable", error=str(exc))
+        return False
+
+
 def _incremental_cache_is_enabled(root: Path) -> bool:
     """Whether the last persisted index run had incremental graph state enabled."""
     try:
@@ -172,10 +197,15 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
         log.info("graph_seed_cache_skipped", reason="repository has no persisted graph edges")
         return None
     repo_id, edge_count, fingerprint = stamp
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
-    if not fingerprint or fingerprint != parser_fingerprint():
-        log.info("graph_seed_cache_skipped", reason="edge parser fingerprint mismatch")
+    if not fingerprint or fingerprint != graph_fingerprint():
+        log.info("graph_seed_cache_skipped", reason="graph fingerprint mismatch")
+        return None
+    # A patch re-resolves only its scope, so it can only maintain a package-call
+    # table some full build already filled at this version.
+    if not await _external_calls_current(root, repo_id):
+        log.info("graph_seed_cache_skipped", reason="external call sites are not current")
         return None
     cache_path = root / ".repowise" / _CACHE_NAME
     try:
@@ -331,7 +361,7 @@ def restore_unparsed_graph_rows(
         return
 
     for node_id in required_nodes:
-        graph.add_node(node_id, **previous_nodes[node_id])
+        graph.add_node(node_id, **unread(previous_nodes[node_id]))
     restored_edges = 0
     for source, target, attrs in previous_edges:
         existing = graph.get_edge_data(source, target)
@@ -385,7 +415,7 @@ def _restore_snapshot_rows(
         return False
     previous_nodes, previous_edges = rows
     for node_id in missing_node_ids:
-        graph.add_node(node_id, **previous_nodes[node_id])
+        graph.add_node(node_id, **unread(previous_nodes[node_id]))
     for source, target, attrs in previous_edges.values():
         graph.add_edge(source, target, **attrs)
     return True
@@ -480,7 +510,7 @@ def _metric_memo_code() -> str:
 
     digest = hashlib.sha256(
         "|".join(
-            (__version__, community_code_fingerprint(), version("numpy"), version("scipy"))
+            (__version__, community_code_fingerprint(), version("numpy"))
         ).encode()
     )
     for module in (
@@ -597,7 +627,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
     whose graph equals the snapshot it loaded, and that replayed its metrics,
     puts that file back instead of writing it again.
     """
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     root = Path(repo_path).resolve()
     kept = root / ".repowise" / _KEPT_NAME
@@ -610,7 +640,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             "version": _CACHE_VERSION,
             "repo_id": repo_id,
             "edge_count": edge_count,
-            "parser_fingerprint": stored_fingerprint or parser_fingerprint(),
+            "parser_fingerprint": stored_fingerprint or graph_fingerprint(),
         }
         graph = graph_builder.graph()
         memo = _metric_memo(graph_builder)
@@ -635,6 +665,12 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             return
         payload = {
             **header,
+            # First, for size: pickle refers back to its first 256 strings in two bytes and
+            # to later ones in five, and these repeat on every node and edge.
+            "attribute_names": sorted(
+                {name for _, attrs in graph.nodes(data=True) for name in attrs}
+                | {name for _, _, attrs in graph.edges(data=True) for name in attrs}
+            ),
             "nodes": [(node, dict(attrs)) for node, attrs in graph.nodes(data=True)],
             "edges": [
                 (source, target, dict(attrs)) for source, target, attrs in graph.edges(data=True)

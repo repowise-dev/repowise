@@ -20,8 +20,9 @@ import { FIX_FIRST_QUEUE } from "./fixtures/fix-first";
 
 const [REFACTOR, FINDING, PERF] = FIX_FIRST_QUEUE.items as [FixItem, FixItem, FixItem];
 
-function renderList(overrides: Partial<React.ComponentProps<typeof FixFirstList>> = {}) {
-  return render(
+/** Renders the list and opens its section, which starts folded under the score. */
+function renderList(overrides: Partial<React.ComponentProps<typeof FixFirstList>> = {}, open = true) {
+  const result = render(
     <FixFirstList
       queue={FIX_FIRST_QUEUE}
       scope="production"
@@ -31,6 +32,11 @@ function renderList(overrides: Partial<React.ComponentProps<typeof FixFirstList>
       {...overrides}
     />,
   );
+  if (open) {
+    const toggle = within(screen.getByRole("heading", { level: 2 })).getByRole("button");
+    if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  }
+  return result;
 }
 
 /** Rows start closed; open one by its title. */
@@ -40,13 +46,12 @@ function openRow(item: FixItem) {
 
 describe("Fix first header", () => {
   it("starts closed, with the title and the item count on the toggle", () => {
-    const { container } = renderList();
-    const details = container.querySelector("details")!;
+    renderList({}, false);
+    const heading = screen.getByRole("heading", { level: 2, name: /Highest-interest technical debt/ });
     // Under the score: the headline keeps the first screen.
-    expect(details.open).toBe(false);
-    const summary = container.querySelector("summary")!;
-    expect(summary.textContent).toContain("Highest-interest technical debt");
-    expect(summary.textContent).toContain("3 items");
+    expect(within(heading).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    // The count sits beside the heading, outside its name.
+    expect(heading.parentElement?.textContent).toContain("3 items");
   });
 
   it("states shown of eligible, and lists every nonzero exclusion in a popover", async () => {
@@ -150,7 +155,7 @@ describe("Fix first items", () => {
   });
 
   it("shows a due item's first step on the closed row, and the plan's own words when open", () => {
-    const first = "No test reaches this; add a characterization test for `run` before the edit.";
+    const first = "Check whether a test runs `run`; if none does, add a characterization test before the edit.";
     const step = {
       ...REFACTOR.action.steps[0]!,
       signature: "def _<name>(repo_path):",
@@ -183,9 +188,25 @@ describe("Fix first items", () => {
     expect(screen.queryByText(later.action.steps[0]!.text)).toBeNull();
   });
 
+  it("labels a measured hotspot with no next step Investigate, not Now", () => {
+    const investigate: FixItem = { ...PERF, tier: "investigate" };
+    renderList({ queue: { ...FIX_FIRST_QUEUE, items: [investigate], lead: investigate } });
+    expect(screen.getByText("Investigate")).toBeTruthy();
+    expect(screen.queryByText("Now")).toBeNull();
+  });
+
+  it("leads an investigate row with what to look at, not a first step", () => {
+    const investigate: FixItem = { ...PERF, tier: "investigate" };
+    renderList({ queue: { ...FIX_FIRST_QUEUE, items: [investigate], lead: investigate } });
+    expect(screen.getByText(/Look first/)).toBeTruthy();
+    expect(screen.queryByText(/First step/)).toBeNull();
+  });
+
   it("names the plan by its unit, and offers none for a bare finding", () => {
     expect(fixPlanLabel(REFACTOR)).toBe("Open the refactoring plan");
     expect(fixPlanLabel(PERF)).toBe("Open the performance fix");
+    // An investigate item has no fix a rule names: no plan link to the generic one.
+    expect(fixPlanLabel({ ...PERF, tier: "investigate" })).toBeNull();
     expect(fixPlanLabel(FINDING)).toBeNull();
     expect(fixPlanLabel({ kind: "finding", source: { ...FINDING.source, plan_ids: [] } })).toBeNull();
     expect(fixPlanLabel({ kind: "finding", source: { ...FINDING.source, plan_ids: ["refac2_big"] } })).toBe(

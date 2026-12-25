@@ -10,11 +10,14 @@ A merge that names no change of its own (``Merge branch 'main' of …``, a
 release branch brought back) often carries changes that do: squash commits
 and PR merges made on the other side. Those come out as their own changes, and
 the merge keeps only the commits nothing else claims; a merge left with none
-is bookkeeping and is dropped.
+is bookkeeping and is dropped. Every change's ``merged_at`` is when it reached
+the main line: a change split out of a merge takes the merge's time, not the
+time it landed on the branch the merge brought in.
 
-Identity, first that applies: the PR or MR number the message names
-(:func:`~repowise.core.forges.changes.change_number`), a Gerrit ``Change-Id``
-trailer, the merge commit, the commit.
+Identity, first that applies: the Perforce changelist a git-p4 or p4-fusion
+mirror wrote into the message (:mod:`repowise.core.changelist`), the PR or MR
+number the message names (:func:`~repowise.core.forges.changes.change_number`),
+a Gerrit ``Change-Id`` trailer, the merge commit, the commit.
 
 Git calls per run: the first-parent walk with ``--numstat``; when it met a
 merge, one metadata walk over the commits merges brought in; and when a merge
@@ -29,8 +32,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from repowise.core.changelist import (
+    changelist_number,
+    split_changelist,
+    without_changelist_number,
+)
 from repowise.core.forges import ForgeKind, change_number, get_forge
-from repowise.core.ingestion.git_indexer._constants import classify_commit_category
+
+from .category import classify_change
 
 SHAPE_MERGE = "merge"
 SHAPE_SQUASH = "squash"
@@ -38,11 +47,18 @@ SHAPE_COMMIT = "commit"
 
 KIND_PR = "pr"
 KIND_CHANGE_ID = "change_id"
+KIND_CHANGELIST = "changelist"
 KIND_MERGE = "merge"
 KIND_COMMIT = "commit"
 
-_ID_PREFIX = {KIND_PR: "pr", KIND_CHANGE_ID: "change", KIND_MERGE: "merge", KIND_COMMIT: "commit"}
-_NAMED = (KIND_PR, KIND_CHANGE_ID)
+_ID_PREFIX = {
+    KIND_PR: "pr",
+    KIND_CHANGE_ID: "change",
+    KIND_CHANGELIST: "cl",
+    KIND_MERGE: "merge",
+    KIND_COMMIT: "commit",
+}
+_NAMED = (KIND_PR, KIND_CHANGE_ID, KIND_CHANGELIST)
 
 _CHANGE_ID_RE = re.compile(r"^Change-Id:\s*(I[0-9a-f]{40})\s*$", re.MULTILINE)
 #: Merge subjects that are boilerplate; the change's title is the body's first line.
@@ -101,6 +117,8 @@ class _Commit:
     ts: int
     subject: str
     body: str
+    # Read before the mirror trailer was cut from subject and body.
+    changelist: str | None = None
 
     @property
     def is_merge(self) -> bool:
@@ -155,10 +173,31 @@ def without_own_ref(title: str, number: str) -> str:
     return title
 
 
+def _shown_title(head: _Commit, kind: str, value: str) -> str:
+    """The change's title less the ref a surface prints beside it."""
+    title = change_title(head.subject, head.body, head.is_merge)
+    if kind == KIND_PR:
+        return without_own_ref(title, value)
+    if kind == KIND_CHANGELIST:
+        return without_changelist_number(title, value) or title
+    return title
+
+
 def change_identity(
-    subject: str, body: str, sha: str, is_merge: bool, forge: ForgeKind | str
+    subject: str,
+    body: str,
+    sha: str,
+    is_merge: bool,
+    forge: ForgeKind | str,
+    changelist: str | None = None,
 ) -> tuple[str, str, str | None]:
-    """``(kind, value, forge_ref)`` in the order PR number, Change-Id, merge, commit."""
+    """``(kind, value, forge_ref)`` in the order changelist, PR number, Change-Id, merge, commit.
+
+    *changelist* is the number a parser read before cutting the mirror trailer
+    from *subject* and *body*.
+    """
+    if changelist := changelist or changelist_number(f"{subject}\n{body}"):
+        return KIND_CHANGELIST, changelist, f"CL {changelist}"
     number = change_number(subject, body, forge)
     if number is not None:
         return KIND_PR, str(number), get_forge(forge).format_change_ref(number)
@@ -221,8 +260,9 @@ def _graph(repo: Any, head: str, exclude: list[str]) -> dict[str, _Commit]:
         except ValueError:
             stamp = 0
         sha = sha.strip()
+        subject, body, changelist = split_changelist(subject, "\x1f".join(parts[6:]))
         graph[sha] = _Commit(
-            sha, tuple(parents.split()), name, email, stamp, subject, "\x1f".join(parts[6:]).strip()
+            sha, tuple(parents.split()), name, email, stamp, subject, body, changelist
         )
     return graph
 
@@ -255,6 +295,40 @@ def _is_ancestor(repo: Any, sha: str, head: str) -> bool:
     return True
 
 
+def _landed_by(repo: Any, sha: str, head: str) -> str:
+    """The first-parent commit of *head* that landed *sha*: *sha* itself when
+    it is on the main line, else the merge that brought it in.
+
+    The newest stored change can be one split out of a merge (it shares the
+    merge's time), so its head is off the main line. Reading ``sha..head``
+    from there would read that merge again and store it a second time.
+    """
+    try:
+        path = repo.git.rev_list("--first-parent", "--ancestry-path", f"{sha}..{head}").split()
+    except Exception:
+        return sha
+    if not path:
+        return sha
+    oldest = path[-1]
+    try:
+        first_parent = repo.git.rev_parse(f"{oldest}^1")
+    except Exception:
+        return sha
+    return sha if first_parent == sha else oldest
+
+
+def _landed_at(repo: Any, sha: str, when: datetime | None) -> bool:
+    """Whether first-parent commit *sha* is the merge a split-out change stored
+    at *when* landed with (it takes the merge's time; see :meth:`_Builder._emit`)."""
+    if when is None:
+        return False
+    try:
+        stamp = int(repo.git.log("-1", "--format=%ct", sha).strip())
+    except Exception:
+        return False
+    return stamp == int(when.timestamp())
+
+
 def reconstruct_changes(
     repo: Any,
     forge: ForgeKind | str,
@@ -262,12 +336,16 @@ def reconstruct_changes(
     limit: int,
     since_sha: str | None = None,
     taken: Mapping[str, str] | None = None,
+    since_at: datetime | None = None,
 ) -> list[ReconstructedChange] | None:
     """Changes landed on HEAD's first-parent line, newest first.
 
     *limit* bounds the first-parent commits read. With *since_sha* only
     changes after it are read; ``None`` is returned when it is no longer an
     ancestor of HEAD (a rebase or branch switch), and the caller rebuilds.
+    *since_at* is that change's stored ``merged_at``: when *since_sha* is off
+    the main line (a change split out of a merge), the merge that lands it must
+    have that time, else the history was rewritten and ``None`` is returned.
     *taken* maps stored change ids to their head sha, so a repeated identity
     (a PR number cherry-picked twice) gets a distinct id while the change that
     holds it keeps its own across runs.
@@ -281,6 +359,14 @@ def reconstruct_changes(
             return []
         if not _is_ancestor(repo, since_sha, head):
             return None
+        landing = _landed_by(repo, since_sha, head)
+        if landing != since_sha and not _landed_at(repo, landing, since_at):
+            # Off the main line and brought in by a merge other than the one
+            # it was stored from: the main line was rewritten around it.
+            return None
+        since_sha = landing
+        if since_sha == head:
+            return []
     rev = f"{since_sha}..{head}" if since_sha else head
     records = _first_parent_records(repo, rev, limit)
     if not records:
@@ -299,6 +385,10 @@ def reconstruct_changes(
         builder.landed(header, _folded_files(numstat_lines))
     builder.out.sort(key=lambda c: (c.merged_at or datetime.min.replace(tzinfo=UTC)), reverse=True)
     return builder.out
+
+
+def _moment(ts: int) -> datetime | None:
+    return datetime.fromtimestamp(ts, tz=UTC) if ts > 0 else None
 
 
 class _Builder:
@@ -331,6 +421,18 @@ class _Builder:
             stack.extend(self.graph[sha].parents)
         return found
 
+    def _reach(self, start: str, within: set[str]) -> set[str]:
+        """Commits of *within* reachable from *start*, *start* included."""
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            sha = stack.pop()
+            if sha in seen or sha not in within:
+                continue
+            seen.add(sha)
+            stack.extend(self.graph[sha].parents)
+        return seen
+
     def _own(self, shas: list[str]) -> list[str]:
         own = [s for s in shas if not self.graph[s].is_merge]
         own.sort(key=lambda s: self.graph[s].ts, reverse=True)
@@ -346,10 +448,9 @@ class _Builder:
             header["ts"],
             header["subject"],
             header["body"],
+            header.get("changelist"),
         )
-        kind, value, ref = change_identity(
-            commit.subject, commit.body, commit.sha, commit.is_merge, self.forge
-        )
+        kind, value, ref = self._identity(commit)
         if not commit.is_merge:
             self._emit(commit, kind, value, ref, [commit.sha], files)
             return
@@ -385,7 +486,11 @@ class _Builder:
                 continue
             self.claimed.add(sha)
             node = self.graph[sha]
-            inner = self._members(node.parents[1:], pool) if node.is_merge else []
+            inner = []
+            if node.is_merge:
+                # ``M^1..M^2``: what was already on the branch it merged into
+                # (a squash landed there before, say) is not this merge's.
+                inner = self._members(node.parents[1:], pool - self._reach(node.parents[0], pool))
             groups.append((node, inner))
         rest = self._own([s for s in members if s not in self.claimed])
         self.claimed.update(pool)
@@ -393,12 +498,25 @@ class _Builder:
         for node, inner in groups:
             k, v, r = self._identity(node)
             commits = self._own(inner) if node.is_merge else [node.sha]
-            self._emit(node, k, v, r, commits, stats.get(node.sha, []))
+            # Landed on the main line when the outer merge did: a PR merged into
+            # a release branch in November that reaches main in December belongs
+            # to December's window, not to a window the reader already saw.
+            self._emit(node, k, v, r, commits, stats.get(node.sha, []), landed=merge.ts)
         if rest:
             self._emit(merge, kind, value, ref, rest, _merged_files(*(stats.get(s, []) for s in rest)))
 
     def _identity(self, commit: _Commit) -> tuple[str, str, str | None]:
-        return change_identity(commit.subject, commit.body, commit.sha, commit.is_merge, self.forge)
+        return change_identity(
+            commit.subject, commit.body, commit.sha, commit.is_merge, self.forge, commit.changelist
+        )
+
+    def _title(self, head: _Commit, kind: str, value: str, commits: list[str]) -> str:
+        title = _shown_title(head, kind, value)
+        if kind == KIND_MERGE and commits and title.startswith(_BOILERPLATE_MERGE):
+            # A plain ``git merge`` leaves only git's own subject. The oldest
+            # commit on the branch names the work, as its author opened it.
+            return self.graph[commits[-1]].subject.strip() or title
+        return title
 
     def _emit(
         self,
@@ -408,7 +526,11 @@ class _Builder:
         ref: str | None,
         commits: list[str],
         files: list[tuple[str, int, int]],
+        *,
+        landed: int | None = None,
     ) -> None:
+        """Record one change; *landed* is when it reached the main line, when
+        that was a later first-parent commit than *head* (a split merge)."""
         change_id = f"{_ID_PREFIX[kind]}-{value}"
         if self.ids.get(change_id, head.sha) != head.sha:
             change_id = f"{change_id}-{head.sha[:12]}"
@@ -425,9 +547,7 @@ class _Builder:
             shape = SHAPE_SQUASH
         else:
             shape = SHAPE_COMMIT
-        title = change_title(head.subject, head.body, head.is_merge)
-        if kind == KIND_PR:
-            title = without_own_ref(title, value)
+        title = self._title(head, kind, value, commits)
         self.out.append(
             ReconstructedChange(
                 change_id=change_id,
@@ -437,19 +557,20 @@ class _Builder:
                 forge=str(ForgeKind(self.forge)),
                 forge_ref=ref,
                 title=title,
-                merged_at=datetime.fromtimestamp(head.ts, tz=UTC) if head.ts > 0 else None,
+                merged_at=_moment(head.ts if landed is None else landed),
                 head_sha=head.sha,
                 author_name=author_name,
                 author_email=author_email,
                 commit_shas=commits,
                 files=files,
-                category=classify_commit_category(title),
+                category=classify_change(title, files).category,
                 body=head.body,
             )
         )
 
 
 __all__ = [
+    "KIND_CHANGELIST",
     "KIND_CHANGE_ID",
     "KIND_COMMIT",
     "KIND_MERGE",

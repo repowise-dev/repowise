@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.health.signals import iso_utc
+from repowise.core.exclusion import build_exclude_spec
 from repowise.core.persistence import crud
 from repowise.core.persistence.decision_graph import get_governing_decisions
 from repowise.core.persistence.models import (
@@ -19,7 +20,7 @@ from repowise.core.persistence.models import (
     WikiSymbol,
 )
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
-from repowise.server.deps import get_db_session, verify_api_key
+from repowise.server.deps import get_db_session, may_reach_object_repo, verify_api_key
 from repowise.server.schemas import Paginated, SymbolImportanceComponents, SymbolResponse
 from repowise.server.services.symbol_ranking import (
     compute_components,
@@ -397,7 +398,14 @@ async def symbol_detail(
     # own declaring file or class, which 34,570 of 34,808 symbols on this repo
     # have — was served as a caller.
     node = await crud.get_graph_node(session, repo_id, symbol_id)
-    relations = await load_symbol_relations(session, repo_id, symbol_id, present=node is not None)
+    repo = await crud.get_repository(session, repo_id)
+    relations = await load_symbol_relations(
+        session,
+        repo_id,
+        symbol_id,
+        present=node is not None,
+        exclude_spec=build_exclude_spec(repo.local_path) if repo is not None else None,
+    )
 
     governing = [
         {"id": d.id, "title": d.title, "status": d.status}
@@ -506,11 +514,12 @@ async def lookup_by_name(
 @router.get("/{symbol_db_id}", response_model=SymbolResponse)
 async def get_symbol(
     symbol_db_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> SymbolResponse:
     """Get a single symbol by its database ID."""
 
     sym = await session.get(WikiSymbol, symbol_db_id)
-    if sym is None:
+    if sym is None or not await may_reach_object_repo(request, session, sym.repository_id):
         raise HTTPException(status_code=404, detail="Symbol not found")
     return SymbolResponse.from_orm(sym)

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.framework_facts import ANDROID
 
 _LAUNCHER = (
     "<intent-filter>\n"
@@ -99,7 +100,12 @@ _FILES = {
 
 
 def _report(root: Path):
-    for rel, text in _FILES.items():
+    return _analyzed(root, _FILES)[1]
+
+
+def _analyzed(root: Path, files: dict[str, str]):
+    """The graph with its framework edges, and the dead-code report over it."""
+    for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -114,7 +120,7 @@ def _report(root: Path):
     graph = builder.build()
     builder.add_framework_edges([])
     analyzer = DeadCodeAnalyzer(graph, git_meta_map={}, source_map=source_map, repo_root=root)
-    return analyzer.analyze({"min_confidence": 0.0})
+    return graph, analyzer.analyze({"min_confidence": 0.0})
 
 
 def _of(report, kind: DeadCodeKind) -> set[str]:
@@ -208,3 +214,118 @@ def test_manifest_application_attributes_rescued(tmp_path: Path) -> None:
     assert "de.danoeh.antennapod.activity.PreferenceActivity" in registered
     assert "de.danoeh.antennapod.core.AppComponentFactory" in registered
 
+
+# Google Cast loads the class the OPTIONS_PROVIDER_CLASS_NAME metadata names.
+_CAST_SRC = "app/src/main/java/com/example/player"
+_CAST_FILES = {
+    "settings.gradle.kts": 'include(":app")\ninclude(":tv")\n',
+    "app/build.gradle.kts": (
+        'plugins { id("com.android.application") }\n'
+        'android {\n    namespace = "com.example.player"\n}\n'
+    ),
+    "app/src/main/AndroidManifest.xml": (
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        "  <application>\n"
+        "    <meta-data\n"
+        '        android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"\n'
+        '        android:value="com.example.player.playback.cast.CastOptionsProvider" />\n'
+        '    <meta-data android:name="com.example.player.APP_ID" android:value="@string/app_id" />\n'
+        f'    <activity android:name=".MainActivity" android:exported="true">\n{_LAUNCHER}'
+        "    </activity>\n"
+        '    <service android:name=".playback.PlaybackService">\n'
+        '      <meta-data android:name="com.example.player.FLAVOR_PROVIDER"\n'
+        '          android:value="com.example.player.flavor.FlavorProvider" />\n'
+        "    </service>\n"
+        "  </application>\n</manifest>\n"
+    ),
+    f"{_CAST_SRC}/MainActivity.kt": (
+        "package com.example.player\n\nclass MainActivity {\n    fun onCreate() {}\n}\n"
+    ),
+    f"{_CAST_SRC}/playback/PlaybackService.kt": (
+        "package com.example.player.playback\n\nclass PlaybackService {\n    fun onBind() {}\n}\n"
+    ),
+    f"{_CAST_SRC}/playback/cast/CastOptionsProvider.kt": (
+        "package com.example.player.playback.cast\n\n"
+        'class CastOptionsProvider {\n    fun getCastOptions(): String = "app"\n}\n'
+    ),
+    # Named only by the metadata of a test source set's manifest.
+    "app/src/androidTest/AndroidManifest.xml": (
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        "  <application>\n"
+        '    <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"\n'
+        '        android:value="com.example.player.testing.TestOptionsProvider" />\n'
+        "  </application>\n</manifest>\n"
+    ),
+    f"{_CAST_SRC}/testing/TestOptionsProvider.kt": (
+        "package com.example.player.testing\n\n"
+        'class TestOptionsProvider {\n    fun getCastOptions(): String = "test"\n}\n'
+    ),
+    # A second app defines the same class: the name resolves to two files.
+    f"{_CAST_SRC}/flavor/FlavorProvider.kt": (
+        "package com.example.player.flavor\n\nclass FlavorProvider {\n    fun tier() = 0\n}\n"
+    ),
+    "tv/build.gradle.kts": (
+        'plugins { id("com.android.application") }\n'
+        'android {\n    namespace = "com.example.player.tv"\n}\n'
+    ),
+    "tv/src/main/java/com/example/player/flavor/FlavorProvider.kt": (
+        "package com.example.player.flavor\n\nclass FlavorProvider {\n    fun tier() = 1\n}\n"
+    ),
+}
+
+
+def _unreachable_paths(report) -> set[str]:
+    return {f.file_path for f in report.findings if f.kind is DeadCodeKind.UNREACHABLE_FILE}
+
+
+def test_manifest_meta_data_class_gets_a_reachability_edge(tmp_path: Path):
+    graph, report = _analyzed(tmp_path, _CAST_FILES)
+    provider = f"{_CAST_SRC}/playback/cast/CastOptionsProvider.kt"
+    assert graph.has_edge(ANDROID.anchor, provider)
+    assert not graph.nodes[provider].get("is_entry_point")
+    assert provider not in _unreachable_paths(report)
+    assert "CastOptionsProvider" not in _of(report, DeadCodeKind.UNUSED_EXPORT)
+
+
+def test_manifest_meta_data_value_that_is_no_single_class_links_nothing(tmp_path: Path):
+    graph, report = _analyzed(tmp_path, _CAST_FILES)
+    assert set(graph.successors(ANDROID.anchor)) == {
+        f"{_CAST_SRC}/MainActivity.kt",
+        f"{_CAST_SRC}/playback/PlaybackService.kt",
+        f"{_CAST_SRC}/playback/cast/CastOptionsProvider.kt",
+    }
+    assert {
+        f"{_CAST_SRC}/testing/TestOptionsProvider.kt",
+        f"{_CAST_SRC}/flavor/FlavorProvider.kt",
+        "tv/src/main/java/com/example/player/flavor/FlavorProvider.kt",
+    } <= _unreachable_paths(report)
+
+
+def test_meta_data_classes_read_only_class_values_of_application_activity_and_service():
+    from repowise.core.ingestion.framework_edges.android_manifest import _meta_data_classes
+
+    manifest = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+        <application>
+            <meta-data android:name="a" android:value="com.example.app.AppLevel" />
+            <meta-data android:name="b" android:value="@string/app_id" />
+            <meta-data android:name="c" android:value="12451000" />
+            <meta-data android:name="d" android:value="true" />
+            <meta-data android:name="e" android:value=".Relative" />
+            <!-- <meta-data android:name="f" android:value="com.example.app.CommentedOut" /> -->
+            <activity android:name=".MainActivity">
+                <meta-data android:name="g" android:value="com.example.app.ActivityLevel" />
+            </activity>
+            <service android:name=".SyncService"><meta-data
+                android:value="com.example.app.ServiceLevel" android:name="h"></meta-data></service>
+            <receiver android:name=".BootReceiver">
+                <meta-data android:name="i" android:value="com.example.app.ReceiverLevel" />
+            </receiver>
+            <meta-data android:name="j" android:value="com.example.app.AfterReceiver" />
+        </application>
+    </manifest>"""
+    assert list(_meta_data_classes(manifest)) == [
+        "com.example.app.AppLevel",
+        "com.example.app.ActivityLevel",
+        "com.example.app.ServiceLevel",
+        "com.example.app.AfterReceiver",
+    ]

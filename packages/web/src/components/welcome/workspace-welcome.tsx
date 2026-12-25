@@ -1,15 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useSearchParams } from "next/navigation";
-import useSWR from "swr";
+import useSWR, { type SWRConfiguration } from "swr";
 import { useFormatter, useTranslations } from "next-intl";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@repowise-dev/ui/ui/dialog";
 import { seriesColor } from "@repowise-dev/ui/shared/series";
 import { workspacePrompt } from "@repowise-dev/ui/onboarding/first-prompts";
 import { getOnboardingState, updateOnboardingState } from "@/lib/api/setup";
-import { getWorkspaceSetup, type WorkspaceSetupResponse } from "@/lib/api/workspace";
+import { getWorkspaceFirstCalls, getWorkspaceSetup, type WorkspaceSetupResponse } from "@/lib/api/workspace";
 import { getMetaVersion } from "@/lib/api/meta";
 import { isNewBrowser, markVersionSeen, sessionMomentTaken, takeSessionMoment } from "@/lib/release-moment";
 import { decideWelcome } from "@/lib/welcome-moment";
@@ -29,6 +29,7 @@ import {
   MomentBand,
   MomentLabel,
 } from "@/components/layout/moment-shell";
+import { nextAsk, withFirstCalls, type FirstCalls } from "./first-call-wait";
 import { FIRST_CALL_POLL_MS, SIZE, StepFooter, advancesOnEnter } from "./welcome-dialog";
 import { CopyQuestion, TIPS_AFTER_MS } from "./welcome-step-agent";
 
@@ -45,13 +46,13 @@ export interface WorkspaceWelcomeFacts {
   /** Indexed members and their files. */
   repoCount: number;
   fileCount: number;
-  /** Contract links between members; null when not read. */
+  /** Contract links from one member to another; null when not read. */
   contractLinks: number | null;
   /** The pair that changed together most. */
   /** `sessions`: the work sessions the busiest cross-repo file pair shared. */
   topCoChange: { a: string; b: string; sessions: number } | null;
-  /** The least healthy member, 0-10. */
-  lowest: { name: string; score: number } | null;
+  /** The least healthy member and its figure as the overview's ribbon prints it. */
+  lowest: { name: string; value: string } | null;
   /** Members with no index yet. */
   notIndexed: string[];
   /** Indexed members' aliases, for the first questions. */
@@ -192,20 +193,37 @@ export function WorkspaceWelcomeDialog({
   );
 }
 
-/** The members' setup while the dialog is open; while `watching` (step 2),
- *  it checks for the first call until one lands on any member. */
+const NO_CALLS: FirstCalls = {};
+
+// SWR stops an interval on an error, so a failed answer is asked for again.
+const FIRST_CALLS_SWR: SWRConfiguration<FirstCalls> = {
+  revalidateOnFocus: false,
+  dedupingInterval: 0,
+  onErrorRetry: (_error, _key, _config, ask, opts) => void setTimeout(() => void ask(opts), FIRST_CALL_POLL_MS),
+};
+
+/** The members' setup while the dialog is open; while `watching` (step 2), it
+ *  waits for the first call, asking what `nextAsk` says. */
 function useWorkspaceFirstCall(open: boolean, watching: boolean) {
-  const [polling, setPolling] = useState(false);
-  const { data: setup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
+  const [waiting, setWaiting] = useState(false);
+  const reread = useRef(new Set<string>());
+  const { data: loaded, mutate: readSetup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
     revalidateOnFocus: false,
     shouldRetryOnError: false,
-    refreshInterval: polling ? FIRST_CALL_POLL_MS : 0,
   });
-  const firstCall = firstWorkspaceCall(setup);
+  const { data: calls = NO_CALLS } = useSWR(open ? ["workspace-first-calls", "welcome"] : null, getWorkspaceFirstCalls, {
+    ...FIRST_CALLS_SWR,
+    refreshInterval: waiting ? FIRST_CALL_POLL_MS : 0,
+  });
   useEffect(() => {
-    setPolling(watching && Boolean(setup) && !firstCall);
-  }, [watching, setup, firstCall]);
-  return { setup: setup ?? null, firstCall };
+    const next = watching ? nextAsk(loaded, calls, reread.current) : null;
+    setWaiting(next !== null);
+    if (next !== "setup") return;
+    Object.keys(calls).forEach((alias) => reread.current.add(alias));
+    void readSetup();
+  }, [watching, loaded, calls, readSetup]);
+  const setup = useMemo(() => (loaded ? withFirstCalls(loaded, calls) : null), [loaded, calls]);
+  return { setup, firstCall: firstWorkspaceCall(setup) };
 }
 
 /** A step's title and lede in the band. */
@@ -255,7 +273,7 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
       series: 1,
       label: t("contracts.label"),
       value: format.number(facts.contractLinks),
-      unit: t("contracts.unit"),
+      unit: t("contracts.unit", { count: facts.contractLinks }),
       caption: t("contracts.caption"),
       href: "/workspace/contracts",
       open: t("contracts.open"),
@@ -278,7 +296,7 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
       key: "lowest",
       series: 2,
       label: t("lowest.label"),
-      value: facts.lowest.score.toFixed(1),
+      value: facts.lowest.value,
       unit: "",
       caption: t.rich("lowest.caption", { name: facts.lowest.name, count: facts.repoCount, mono }),
       href: "/workspace",

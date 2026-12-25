@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
+from itertools import chain
+from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import (
     Contract,
@@ -13,6 +16,11 @@ from repowise.core.workspace.contracts import (
 )
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
 
+from .schemas import SchemaScripts
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 #: ``meta`` key on a consumer two or more repos could serve, none of them
 #: placed by its host or base: it links to none of them (see :meth:`MatchState.refuse`).
 AMBIGUOUS_PROVIDER = "ambiguous_provider"
@@ -21,6 +29,18 @@ AMBIGUOUS_PROVIDER = "ambiguous_provider"
 def internal(provider: Contract, consumer: Contract) -> bool:
     """One program calling itself, which no pass links."""
     return same_service(provider.repo, provider.service, consumer.repo, consumer.service)
+
+
+def own_repo_first(servers: list[Contract], consumer: Contract) -> list[Contract]:
+    """*servers* in the consumer's own repo when there are any, else all of them.
+
+    Repos of one workspace may serve the same id and have nothing to do with
+    each other, so a repo beside the caller's takes no call its own repo serves.
+    A target the host or base settled is kept as it is.
+    """
+    if consumer.meta.get("target_repo"):
+        return servers
+    return [p for p in servers if p.repo == consumer.repo] or servers
 
 
 def spans_repos(providers: list[Contract]) -> bool:
@@ -44,6 +64,14 @@ class MatchState:
     #: Service-level edges for consumers whose target repo is known but whose
     #: route is not (:func:`.http.service_pass`); never mixed into ``links``.
     service_links: list[ContractLink] = field(default_factory=list)
+    #: Each repo's own part of ``provider_index``.
+    own_index: dict[str, dict[str, list[Contract]]] = field(default_factory=dict)
+    #: The index keys an id reaches, read once: a gRPC or wildcard id scans them all.
+    keys_of: dict[str, list[str]] = field(default_factory=dict)
+    #: HTTP providers by path without mount prefixes, built on first use by :mod:`.http`.
+    http_mounts: dict[str, list[Contract]] | None = None
+    #: What each repo's own protos call a gRPC service (:func:`declared_grpc_names`).
+    grpc_names: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
     @classmethod
     def build(cls, contracts: list[Contract]) -> MatchState:
@@ -51,19 +79,48 @@ class MatchState:
 
         A vendored ``.proto`` copy (see :func:`shared_idl`) is not indexed.
         """
+        state = cls({}, [], grpc_names=declared_grpc_names(contracts))
         provider_index: dict[str, list[Contract]] = defaultdict(list)
+        own_index: dict[str, dict[str, list[Contract]]] = defaultdict(lambda: defaultdict(list))
         consumers: list[Contract] = []
         vendored = shared_idl(contracts)
         for c in contracts:
             if c.role == "provider":
                 if id(c) not in vendored:
-                    provider_index[normalize_contract_id(c.contract_id)].append(c)
+                    key = state.match_id(c)
+                    provider_index[key].append(c)
+                    own_index[c.repo][key].append(c)
             else:
                 # Stamped by this run's passes, never carried from a stored row.
                 c.meta.pop(AMBIGUOUS_PROVIDER, None)
                 if not c.meta.get("external"):
                     consumers.append(c)
-        return cls(provider_index, consumers)
+        state.provider_index, state.own_index = provider_index, dict(own_index)
+        state.consumers = consumers
+        return state
+
+    def match_id(self, contract: Contract) -> str:
+        return match_id(contract, self.grpc_names)
+
+    def providers_of(self, consumer: Contract) -> list[Contract]:
+        """Every provider the id of *consumer* reaches, wildcards included.
+
+        An id another repo declares word for word hides a wildcard one (Go's
+        ``HandleFunc("/cart")``), so the caller's own repo is also read alone.
+        """
+        own_id = self.match_id(consumer)
+        keys = self.keys_of.get(own_id)
+        if keys is None:
+            keys = self.keys_of[own_id] = find_matching_keys(own_id, self.provider_index)
+        found = [p for k in keys for p in self.provider_index[k]]
+        if any(p.repo == consumer.repo for p in found):
+            return found
+        own = self.own_index.get(consumer.repo, {})
+        return [*(p for k in find_matching_keys(own_id, own) for p in own[k]), *found]
+
+    @cached_property
+    def schema_scripts(self) -> SchemaScripts:
+        return SchemaScripts(chain(self.consumers, *self.provider_index.values()))
 
     def unmatched(self, contract_type: str) -> list[Contract]:
         """Consumers of *contract_type* no pass has linked yet."""
@@ -73,6 +130,10 @@ class MatchState:
             if c.contract_type == contract_type and id(c) not in self.matched
         ]
 
+    def is_matched(self, consumer: Contract) -> bool:
+        """Whether a pass has already linked, served or refused *consumer*."""
+        return id(consumer) in self.matched
+
     def mark_served(self, consumer: Contract) -> None:
         """Mark *consumer* as served internally so later matching passes skip it."""
         self.matched.add(id(consumer))
@@ -81,7 +142,8 @@ class MatchState:
         """Link *consumer* to nothing: its route is served by two or more repos and
         neither its host nor its base says which one it calls. Later passes skip
         it, and diagnostics count it as an ambiguous provider, also when its own
-        service declares the route too."""
+        service declares the route too (a relative ``fetch`` it serves is not
+        refused: :attr:`..TypeMatcher.own_service_first`)."""
         consumer.meta[AMBIGUOUS_PROVIDER] = True
         self.matched.add(id(consumer))
 
@@ -158,7 +220,11 @@ def find_matching_keys(consumer_id: str, provider_index: dict[str, list[Contract
     normalized = normalize_contract_id(consumer_id)
 
     if normalized in provider_index:
-        return [normalized]
+        service, _, method = normalized.partition("::")[2].rpartition("/")
+        if not normalized.startswith("grpc::") or "." in service:
+            return [normalized]
+        # A bare gRPC name may mean any package's service, so none hides the others.
+        return [k for k in _grpc_keys(normalized, provider_index) if k.endswith(f"/{method}")]
 
     # HTTP wildcard: consumer http::*::/path matches any method on that path
     if normalized.startswith("http::*::"):
@@ -221,6 +287,44 @@ def _grpc_service(contract: Contract) -> str:
     return normalize_contract_id(contract.contract_id)[len("grpc::") :].rpartition("/")[0]
 
 
+def _is_proto(contract: Contract) -> bool:
+    """A service a ``.proto`` declares, as opposed to one that code registers."""
+    return contract.role == "provider" and contract.meta.get("source") == "proto"
+
+
+def declared_grpc_names(contracts: list[Contract]) -> dict[tuple[str, str], str]:
+    """``{(repo, bare service): qualified service}`` where a repo's protos name just one."""
+    names: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for c in contracts:
+        if c.contract_type == "grpc" and _is_proto(c):
+            service = _grpc_service(c)
+            names[c.repo, service.rpartition(".")[2]].add(service)
+    return {key: next(iter(found)) for key, found in names.items() if len(found) == 1}
+
+
+def match_id(contract: Contract, grpc_names: Mapping[tuple[str, str], str]) -> str:
+    """The normalized id *contract* is matched on.
+
+    A generated stub names its service without the package. The protos of its
+    own repo say which package that is (*grpc_names*), so two repos that each
+    have a ``CartService`` of their own do not meet on the bare name.
+    """
+    own = normalize_contract_id(contract.contract_id)
+    if contract.contract_type != "grpc":
+        return own
+    service, _, method = own[len("grpc::") :].rpartition("/")
+    return f"grpc::{grpc_names.get((contract.repo, service), service)}/{method}"
+
+
+def registered_first(servers: list[Contract]) -> list[Contract]:
+    """*servers* less the repos that only hold the ``.proto`` when another registers the service.
+
+    A caller often keeps the proto of a service that runs in another repo.
+    """
+    registering = {p.repo for p in servers if not _is_proto(p)}
+    return [p for p in servers if p.repo in registering] or servers
+
+
 def shared_idl(contracts: list[Contract]) -> set[int]:
     """The ``id()`` of each ``.proto`` provider row that is a vendored copy, not the server.
 
@@ -238,7 +342,7 @@ def shared_idl(contracts: list[Contract]) -> set[int]:
             continue
         service = _grpc_service(c)
         bare = service.rpartition(".")[2]
-        if c.role == "provider" and c.meta.get("source") == "proto":
+        if _is_proto(c):
             copies[service].append(c)
         elif c.role == "provider":
             servers[bare].add(c.repo)
@@ -284,8 +388,12 @@ def prefer_target_repo(providers: list[Contract], consumer: Contract) -> list[Co
 __all__ = [
     "AMBIGUOUS_PROVIDER",
     "MatchState",
+    "declared_grpc_names",
     "find_matching_keys",
     "internal",
+    "match_id",
+    "own_repo_first",
     "prefer_target_repo",
+    "registered_first",
     "spans_repos",
 ]

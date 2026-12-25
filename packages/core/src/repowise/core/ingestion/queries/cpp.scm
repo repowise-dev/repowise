@@ -84,6 +84,28 @@
   )
 ) @symbol.def
 
+; Operator and destructor defined in place, in a class body or at namespace
+; scope: ``bool operator()(int x) const { }``, ``~Foo() { }``.
+(function_definition
+  declarator: (function_declarator
+    declarator: [
+      (operator_name)
+      (destructor_name)
+    ] @symbol.name
+    parameters: (parameter_list) @symbol.params
+  )
+) @symbol.def
+
+; Conversion operator defined in a class body: ``operator bool() const { }``.
+; The parser names it from the cast's type.
+(function_definition
+  declarator: (operator_cast
+    declarator: (abstract_function_declarator
+      parameters: (parameter_list) @symbol.params
+    )
+  ) @symbol.name
+) @symbol.def
+
 ; Qualified function definition: ReturnType ClassName::method(params) { }
 (function_definition
   declarator: (function_declarator
@@ -127,6 +149,7 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
     (pointer_declarator
@@ -138,6 +161,7 @@
             (qualified_identifier name: (identifier) @symbol.name)
             (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
             (qualified_identifier name: (operator_name) @symbol.name)
+            (operator_name) @symbol.name
           ]
           parameters: (parameter_list) @symbol.params)))
     (reference_declarator
@@ -148,6 +172,7 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
     (function_declarator
@@ -167,6 +192,17 @@
 ; Struct
 (struct_specifier
   name: (type_identifier) @symbol.name
+) @symbol.def
+
+; Specialization: template<typename C> struct formatter<std::tm, C> { ... }
+(class_specifier
+  name: (template_type) @symbol.name
+  body: (_)
+) @symbol.def
+
+(struct_specifier
+  name: (template_type) @symbol.name
+  body: (_)
 ) @symbol.def
 
 ; Enum (type_identifier is a direct child, not a named field in this grammar)
@@ -362,11 +398,24 @@
 ; Calls
 ; ---------------------------------------------------------------------------
 
-; Simple function call: foo(args)
+; Simple function call: foo(args), foo<T>(args)
 (call_expression
-  function: (identifier) @call.target
+  function: [
+    (identifier) @call.target
+    (template_function name: (identifier) @call.target)
+  ]
   arguments: (argument_list) @call.arguments
 ) @call.site
+
+; A loop macro with a block, ``list_for_each(p, head) { .. }``: a function with no
+; type is not C or C++ inside a body, so the grammar's definition is a call.
+(compound_statement
+  (function_definition
+    !type
+    declarator: (function_declarator
+      declarator: (identifier) @call.target
+      parameters: (parameter_list) @call.arguments)
+  ) @call.site)
 
 ; Method call: obj.method(args) or obj->method(args), and the two ``this``
 ; spellings. ``this->m()`` keeps ``this`` as the receiver, which the resolver
@@ -385,7 +434,10 @@
         argument: (this)
         field: (field_identifier) @call.receiver)
     ]
-    field: (field_identifier) @call.target
+    field: [
+      (field_identifier) @call.target
+      (template_method name: (field_identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -393,7 +445,10 @@
 ; Scoped call: ClassName::method(args) or namespace::function(args)
 (call_expression
   function: (qualified_identifier
-    name: (identifier) @call.target
+    name: [
+      (identifier) @call.target
+      (template_function name: (identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -406,7 +461,10 @@
 (call_expression
   function: (qualified_identifier
     scope: (_) @call.scope
-    name: (identifier) @call.target
+    name: [
+      (identifier) @call.target
+      (template_function name: (identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -424,11 +482,55 @@
   function: (qualified_identifier
     name: (qualified_identifier
       scope: (namespace_identifier) @call.scope
-      name: (identifier) @call.target
+      name: [
+        (identifier) @call.target
+        (template_function name: (identifier) @call.target)
+      ]
     )
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
+
+; Constructions written without a call expression: ``new T(..)``, ``new T{..}``,
+; ``T{..}``, ``T v(..)``, ``T v{..}``. The type name is the target, so each binds
+; the way ``T(..)`` does (``call_cpp_constructions``). Only a plain or qualified
+; type name: a template, a builtin or ``auto`` is no capture. A declaration
+; must declare a plain variable, so ``T *p(x)`` is not one, and the function
+; declaration ``T v();`` is a ``function_declarator`` that never matches.
+(new_expression
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  ; ``new T[n]{..}`` initialises n elements, not one constructor call.
+  !declarator
+  arguments: [(argument_list) (initializer_list)] @call.arguments
+) @call.site
+
+(compound_literal_expression
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  value: (initializer_list) @call.arguments
+) @call.site
+
+(declaration
+  type: [
+    (type_identifier) @call.target
+    (qualified_identifier
+      scope: (_) @call.scope
+      name: (type_identifier) @call.target)
+  ]
+  declarator: (init_declarator
+    declarator: (identifier)
+    value: [(argument_list) (initializer_list)] @call.arguments
+  ) @call.site
+)
 
 ; Chained call: obj.method1().method2(args)
 (call_expression

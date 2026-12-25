@@ -43,7 +43,7 @@ async def _build_repo(tmp_path: Path, *, embed_stub: bool) -> Path:
     )
     from repowise.core.persistence.crud import upsert_page, upsert_repository
     from repowise.core.persistence.database import init_db
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repo_path = (tmp_path / "repo").resolve()
@@ -79,13 +79,13 @@ async def _build_repo(tmp_path: Path, *, embed_stub: bool) -> Path:
             )
         await session.commit()
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     for page_id, path in ((WRITTEN, "src/written"), (STUB, "src/stub")):
         await fts.index(page_id, f"Module: {path}", BODY, summary="", target_path=path)
     await engine.dispose()
 
-    store = LanceDBVectorStore(str(repowise_dir / "lancedb"), embedder=MockEmbedder())
+    store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
     await store.embed_and_upsert(WRITTEN, BODY, {"title": "Module: src/written"})
     if embed_stub:
         await store.embed_and_upsert(STUB, BODY, {"title": "Module: src/stub"})

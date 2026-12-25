@@ -14,10 +14,12 @@ from repowise.core.persistence.crud.authority import (
 from repowise.core.persistence.database import get_session
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
+    _is_workspace_mode,
     filter_path_list,
 )
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._why_evidence import annotate_response_evidence_async
+from repowise.server.mcp_server._workspace_routing import reference_repo
 from repowise.server.mcp_server.tool_why.loading import _attach_decision_evidence, _load_corpus
 from repowise.server.mcp_server.tool_why.projection import _governing_decision_entry
 
@@ -30,7 +32,7 @@ async def _why_reference(
 ) -> dict[str, Any]:
     """Resolve one emitted decision/evidence id without relevance search."""
 
-    ctx, repository, records, _target_git, accepted = await _load_corpus(repo, None)
+    ctx, repository, records, _target_git, authority = await _load_corpus(repo, None)
     async with get_session(ctx.session_factory) as session:
         await _attach_decision_evidence(session, records)
         resolved_id, candidates = await _resolve_reference_id(session, reference_id, records)
@@ -65,7 +67,7 @@ async def _why_reference(
                     _get_exclude_spec(ctx.path),
                 ),
                 [],
-                accepted=accepted,
+                authority=authority,
             )
             for record in records
         ]
@@ -211,3 +213,18 @@ def _resolve_unattached_evidence_reference(
     return resolve_cached_evidence_reference(
         repository, reference_id
     ) or resolve_persisted_evidence_reference(repository, reference_id, repo_root)
+
+
+def _reference_coordinates(
+    reference: dict[str, Any], decision_id: str | None, repo: str | None
+) -> tuple[str | None, str | None]:
+    """Fill the id and repo a caller left unset from their structured reference."""
+    if decision_id is None and isinstance(reference.get("id"), str):
+        decision_id = reference["id"]
+    if (
+        repo is None
+        and _is_workspace_mode()
+        and isinstance(reference.get("repository"), str)
+    ):
+        repo = reference_repo(reference)
+    return decision_id, repo

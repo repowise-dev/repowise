@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from sqlalchemy import func, select
 
 from repowise.core.analysis.risk_semantics import file_risk_scales
-from repowise.core.analysis.test_reachability import direct_importers
+from repowise.core.analysis.test_reachability import direct_importers, warm_test_reach
+from repowise.core.ids import framework_asset_path
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.crud import get_graph_nodes_by_ids, get_test_file_paths
@@ -22,6 +26,7 @@ from repowise.core.persistence.models import (
 from repowise.core.registry import ToolRecipe
 from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.core.support_paths import is_doc_or_config_path
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._changes import file_changes
 from repowise.server.mcp_server._episodes import enrich_episode_counts as _enrich_episodes
@@ -47,16 +52,20 @@ from repowise.server.mcp_server._why_pointer import attach_why_pointer
 from repowise.server.mcp_server._workspace_routing import (
     hint_misses,
     needs_routing,
+    note_unnamed_default,
     one_repo_refusal,
     rekey_targets,
+    repo_arg,
     route_targets,
     settle_missing,
     single_repo,
 )
 
 from .assessment import (
+    CoChangeWindow,
     _assess_one_target,
     _get_active_contributor_count,
+    attach_advisory_calls,
     fix_annotation,
     normalize_target_path,
 )
@@ -118,6 +127,39 @@ _INCLUDE_BLOCKS = frozenset(_TARGET_CARD_INCLUDES) | {
     "changes",
     "hotspots",
 }
+#: ``since`` spellings: a calendar date, or a number of days before the indexed commit.
+_SINCE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SINCE_DAYS_RE = re.compile(r"^(\d{1,5})d$")
+
+
+def _valid_since(since: str) -> bool:
+    """Whether *since* is ``YYYY-MM-DD`` (a real date) or ``<N>d``."""
+    value = since.strip().lower()
+    if _SINCE_DAYS_RE.match(value):
+        return True
+    if not _SINCE_DATE_RE.match(value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _since_date(since: str, as_of: datetime | None) -> str:
+    """The ``YYYY-MM-DD`` a valid *since* names.
+
+    ``<N>d`` counts back from the indexed commit, not the wall clock, so a
+    window means the same on a checkout pinned in the past.
+    """
+    value = since.strip().lower()
+    days = _SINCE_DAYS_RE.match(value)
+    if days is None:
+        return value
+    anchor = as_of or datetime.now(UTC)
+    return (anchor - timedelta(days=int(days.group(1)))).date().isoformat()
+
+
 #: Blocks only the PR directive builds: without ``changed_files`` they hold nothing.
 _PR_ONLY_INCLUDES = ("tests", "blast")
 
@@ -191,7 +233,11 @@ async def _file_dependency_edges(
         node = node_meta.get(node_id)
         return node is not None and node.node_type == "file"
 
-    return [e for e in edges if is_file(e.source_node_id) and is_file(e.target_node_id)]
+    def is_dependent(node_id: str) -> bool:
+        # A scene or prefab is no file of the index, but it breaks with its script.
+        return is_file(node_id) or framework_asset_path(node_id) is not None
+
+    return [e for e in edges if is_dependent(e.source_node_id) and is_file(e.target_node_id)]
 
 
 async def _load_dependency_graph(session: Any, repo_id: str, roots: set[str]) -> _DependencyGraph:
@@ -292,6 +338,7 @@ async def _gather_evidence(
     exclude_spec: Any,
     collector: OmissionCollector,
     include_set: set[str],
+    since: str | None = None,
 ) -> _RiskEvidence:
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
@@ -311,7 +358,17 @@ async def _gather_evidence(
                 )
             )
         ).scalar()
+        window = None
+        if since:
+            indexed = await session.execute(
+                select(GitMetadata.file_path).where(GitMetadata.repository_id == repo_id)
+            )
+            window = CoChangeWindow(
+                _since_date(since, as_of_ts), frozenset(indexed.scalars().all())
+            )
 
+        # The cards below share this session at the same time.
+        await warm_test_reach(session, repo_id)
         results = await asyncio.gather(
             *[
                 _assess_one_target(
@@ -328,10 +385,12 @@ async def _gather_evidence(
                     "graph" in include_set,
                     as_of_ts=as_of_ts,
                     repo_root=repo_root,
+                    window=window,
                 )
                 for t in targets
             ]
         )
+        await attach_advisory_calls(session, repo_id, repo_root, list(results))
         global_hotspots = []
         if "hotspots" in include_set:
             global_hotspots = await _global_hotspots(
@@ -400,14 +459,49 @@ async def _change_tests(ctx: Any, paths: list[str]) -> ChangeTests:
             ctx.path, ctx.session_factory, change
         )
         async with get_session(ctx.session_factory) as session:
-            importers = await direct_importers(session, (await _get_repo(session)).id, paths)
+            repo_id = (await _get_repo(session)).id
+            importers = await direct_importers(session, repo_id, paths)
+            flags = await file_test_flags(session, repo_id, set().union(*importers.values()))
     except SelectionUnavailableError as exc:
         return ChangeTests(status=exc.status, message=str(exc))
     except Exception as exc:  # the rest of the directive stands without its tests
         return ChangeTests(status="unknown", message=f"Could not select tests: {exc}")
     return ChangeTests(
-        result=result, selection=selection, importers=importers, roots=checkout.roots
+        result=result, selection=selection, importers=importers, roots=checkout.roots, flags=flags
     )
+
+
+_NO_KNOWN_PATHS = "None of the changed paths is in this checkout or its index."
+
+
+async def _unknown_paths(ctx: Any, paths: list[str]) -> list[str]:
+    """Those of *paths* that neither the checkout nor the index holds, as given.
+
+    A changed file the checkout lacks is a deletion only when the index knew
+    it. A path nothing knows (a typo, a file moved long ago, one only another
+    branch has) is the rule ``targets`` reports as ``no_such_path``; read as a
+    deletion it would force every test.
+    """
+    root = Path(ctx.path)
+    lookup = {p: normalize_target_path(p, repo_root=str(root)) for p in paths}
+    absent = {p: path for p, path in lookup.items() if not (root / path).exists()}
+    if not absent:
+        return []
+    wanted = sorted(set(absent.values()))
+    try:
+        async with get_session(ctx.session_factory) as session:
+            repo_id = (await _get_repo(session)).id
+            known = set(await get_graph_nodes_by_ids(session, repo_id, wanted))
+            for batch in chunked(wanted):
+                rows = await session.execute(
+                    select(GitMetadata.file_path).where(
+                        GitMetadata.repository_id == repo_id, GitMetadata.file_path.in_(batch)
+                    )
+                )
+                known.update(rows.scalars())
+    except Exception:  # an unreadable index leaves every absent path a deletion, as before
+        return []
+    return [p for p, path in absent.items() if path not in known]
 
 
 async def _lead_with_pr_directive(
@@ -423,6 +517,9 @@ async def _lead_with_pr_directive(
     touched: list[str] | None = None,
 ) -> dict:
     governance_risk = await _governance_directive(ctx, changed_files)
+    paths = touched or changed_files
+    unknown = await _unknown_paths(ctx, paths)
+    known = [p for p in paths if p not in unknown]
     _build_pr_directive(
         response,
         evidence.pr_blast_radius,
@@ -432,11 +529,22 @@ async def _lead_with_pr_directive(
         governance_risk,
         evidence.test_paths,
         ctx.alias,
-        tests=await _change_tests(ctx, touched or changed_files),
+        tests=(
+            await _change_tests(ctx, known)
+            if known
+            else ChangeTests(status="unknown", message=_NO_KNOWN_PATHS)
+        ),
         full_scale=full_scale,
         include_tests=include_tests,
         include_blast=include_blast,
     )
+    if unknown:
+        directive = response["directive"]
+        directive["unresolved_files"] = unknown
+        directive["summary"] += (
+            f" {len(unknown)} changed path(s) are in neither this checkout nor its index,"
+            " so test selection left them out."
+        )
     # Insertion order is the serialized order, and PR mode leads with the directive.
     return {"directive": response.pop("directive"), **response}
 
@@ -464,6 +572,7 @@ async def get_risk(
     repo: str | None = None,
     changed_files: list[str] | None = None,
     include: list[str] | None = None,
+    since: str | None = None,
 ) -> dict:
     """What history says about touching these files — bug fixes, churn, owners.
 
@@ -473,13 +582,15 @@ async def get_risk(
     ``changed_files`` for PR mode: the response leads with ``directive``
     (may_break, missing_cochanges, missing_tests, tests_to_run); read it
     first. ``directive.reach`` is never a breakage probability. For a
-    commit or range use ``get_change_risk``.
+    commit or range use ``get_change_risk`` if listed.
 
     Args:
         targets: file paths; defaults to changed_files.
         changed_files: PR-changed files for PR mode.
         include: "graph", "owners"; with changed_files only: "tests" (typed
             test rows), "blast".
+        since: "YYYY-MM-DD" or "90d": count co_change_partners over commits
+            since then (all indexed history, recency-weighted, by default).
         repo: usually omitted.
     """
     if repo == "all":
@@ -490,6 +601,16 @@ async def get_risk(
         return error_reply(
             "invalid_args",
             {"error": "targets or changed_files is required", "_meta": _build_meta()},
+        )
+    if since is not None and not _valid_since(since):
+        from repowise.server.mcp_server._savings.interaction import error_reply
+
+        return error_reply(
+            "invalid_args",
+            {
+                "error": f"since must be YYYY-MM-DD or <N>d (days), got {since!r}",
+                "_meta": _build_meta(),
+            },
         )
     routes = (
         await route_targets([*(targets or []), *(changed_files or [])], paths_only=True)
@@ -502,12 +623,14 @@ async def get_risk(
         alias = single_repo(routes)
         if alias is None:
             return {**one_repo_refusal("get_risk", routes), "_meta": _build_meta()}
+        note_unnamed_default(routes)
         local = {r.target: r.local for r in routes}
         routed = await get_risk(
             [local[t] for t in targets] if targets else None,
-            repo=alias,
+            repo=repo_arg(alias),
             changed_files=[local[t] for t in changed_files] if changed_files else None,
             include=include,
+            since=since,
         )
         rekey_targets(routed, routes)
         if any(r.routed for r in routes):
@@ -527,7 +650,7 @@ async def get_risk(
     targets = filter_path_list(targets or changed_files, exclude_spec)
     changed_files = filter_path_list(changed_files, exclude_spec)
     evidence = await _gather_evidence(
-        ctx, targets, changed_files, exclude_spec, collector, include_set
+        ctx, targets, changed_files, exclude_spec, collector, include_set, since
     )
     await _enrich_cards(
         evidence.results, ctx, evidence.repository.id, collector, "graph" in include_set

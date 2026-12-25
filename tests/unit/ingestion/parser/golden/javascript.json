@@ -32,7 +32,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -55,7 +58,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -72,11 +78,13 @@
     "parse_errors": [],
     "content_hash": "ff81b31f1543f66233b59100860f79944d1df2d6afdb7ef98fb46da289e86094",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "javascript"
   },
   "javascript/route.js": {
     "file_info": {
@@ -111,7 +119,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -134,7 +145,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -157,7 +171,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -191,8 +208,8 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 1
       }
     ],
     "exports": [],
@@ -214,7 +231,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "post",
@@ -231,7 +249,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "status",
@@ -248,7 +267,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "json",
@@ -259,7 +279,8 @@
         "receiver_call": {
           "target_name": "status",
           "receiver_name": "res",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 250,
         "scope_name": null,
@@ -269,7 +290,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "doWork",
@@ -286,7 +308,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "json",
@@ -303,7 +326,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "status",
@@ -320,7 +344,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "json",
@@ -331,7 +356,8 @@
         "receiver_call": {
           "target_name": "status",
           "receiver_name": "res",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 419,
         "scope_name": null,
@@ -341,7 +367,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "log",
@@ -358,7 +385,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "next",
@@ -375,7 +403,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "status",
@@ -392,7 +421,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "json",
@@ -403,7 +433,8 @@
         "receiver_call": {
           "target_name": "status",
           "receiver_name": "res",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 643,
         "scope_name": null,
@@ -413,7 +444,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "next",
@@ -430,7 +462,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -438,17 +471,18 @@
     "parse_errors": [],
     "content_hash": "7d8866e84333a7fcb45d5da48ecc033e587c41522c02a38ccd1a0f857c9b17b5",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [
       {
-        "target_name": "logRequest",
+        "target_name": "express",
         "receiver_name": null,
-        "caller_symbol_id": null,
-        "line": 6,
+        "caller_symbol_id": "lang_samples/javascript/route.js::router",
+        "line": 2,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 51,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -456,7 +490,44 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
+      },
+      {
+        "target_name": "router",
+        "receiver_name": null,
+        "caller_symbol_id": null,
+        "line": 5,
+        "argument_count": null,
+        "receiver_call": null,
+        "start_byte": 103,
+        "scope_name": null,
+        "edge_type": "calls",
+        "supplied_props": null,
+        "bare_name_fallback": false,
+        "spawned": false,
+        "program_call": false,
+        "argument_types": null,
+        "argument_names": null,
+        "is_construction": false
+      },
+      {
+        "target_name": "logRequest",
+        "receiver_name": null,
+        "caller_symbol_id": null,
+        "line": 6,
+        "argument_count": null,
+        "receiver_call": null,
+        "start_byte": 123,
+        "scope_name": null,
+        "edge_type": "calls",
+        "supplied_props": null,
+        "bare_name_fallback": false,
+        "spawned": false,
+        "program_call": false,
+        "argument_types": null,
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "validateRequest",
@@ -465,7 +536,7 @@
         "line": 7,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 137,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -473,7 +544,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "data",
@@ -482,7 +554,7 @@
         "line": 15,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 375,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -490,7 +562,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "message",
@@ -499,7 +572,7 @@
         "line": 17,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 440,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -507,7 +580,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "method",
@@ -516,7 +590,7 @@
         "line": 23,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 522,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -524,7 +598,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "path",
@@ -533,7 +608,7 @@
         "line": 23,
         "argument_count": null,
         "receiver_call": null,
-        "start_byte": 0,
+        "start_byte": 534,
         "scope_name": null,
         "edge_type": "calls",
         "supplied_props": null,
@@ -541,10 +616,12 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "javascript"
   }
 }

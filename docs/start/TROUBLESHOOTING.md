@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with:
+Find the symptom below and run the fix. Start with:
 
 ```bash
 repowise doctor            # install, API keys, index drift, store health, wired agents
@@ -25,15 +25,18 @@ on `PATH`.
 
 Agent hosts start `repowise` by name, so restart the host after fixing `PATH`.
 
-**"Provider X requires the 'Y' package".** Every provider SDK ships with
-repowise, so this means a broken or partial install. `pip install <package>`
-clears it at once; reinstalling repowise (`uv tool install --reinstall
-repowise`, or `pip install --force-reinstall repowise`) fixes the cause.
+**"Provider X requires the 'Y' package".** For `litellm`, install the extra
+the way you installed repowise (`uv tool install 'repowise[litellm]'`,
+`pipx inject repowise litellm`, or `pip install 'repowise[litellm]'`);
+`repowise doctor` prints the exact command. Every other provider SDK ships
+with repowise, so for them this means a broken or partial install:
+`pip install <package>` clears it at once, and reinstalling repowise
+(`uv tool install --reinstall repowise`, or
+`pip install --force-reinstall repowise`) fixes the cause.
 
-**Garbled symbols or encoding errors on Windows.** The CLI switches its own
-output to UTF-8 and substitutes a placeholder for any glyph the console cannot
-draw, so a run should never stop on an encoding error. If a wrapper script or
-an older shell still fails, set `PYTHONIOENCODING=utf-8` before running it
+**Garbled symbols or encoding errors on Windows.** The CLI writes UTF-8 and
+replaces glyphs the console cannot draw. If a wrapper script or an older shell
+still fails, set `PYTHONIOENCODING=utf-8` before running it
 (`$env:PYTHONIOENCODING = "utf-8"` in PowerShell).
 
 ## Indexing
@@ -47,6 +50,14 @@ model call for the ones you have, even if you switched provider.
 means the run did not finish (run `repowise init --resume`) or the repo is
 Index only (run `repowise update --full`).
 
+**`Cannot list the folder ...`.** The user running repowise may not open that
+folder, so the run stops with exit code 1 and leaves the stored index as it
+was, instead of treating the files in it as deleted. Restore read and search
+access (`chmod u+rx <folder>`), or exclude the folder in `.repowiseIgnore`,
+then run the command again. A folder git tracks nothing in, such as a
+service's private data folder, is skipped with a warning. Without git, every
+unlistable folder that is not excluded stops the run.
+
 **Memory or time on a very large repository.** Options, roughly in order of
 effect:
 
@@ -57,60 +68,38 @@ repowise init -x vendor/ -x 'generated/**'   # exclude what you never edit
 repowise init --max-file-pages 2000          # cap file pages, highest importance first
 ```
 
-The parse pool defaults to at most eight worker processes; each one holds its
-own parser, so lowering the count is the most direct memory lever.
+The parse pool defaults to at most eight worker processes, and lowering the
+count is the most direct memory lever.
 
-**Indexing one directory of a large repository.** When the path you index is a
-subdirectory of a larger git repository, git rows (per-file history, per-commit
-file detail) are recorded for that directory only, so the database stays
-proportional to the directory rather than to the whole repository. Co-change
-partners outside the directory are not recorded. Set `REPOWISE_GIT_SCOPE=repo`
-to record the whole repository instead. An index created before this change
-keeps its old rows until `repowise init --force` rebuilds it.
+**Indexing one directory of a large repository.** When you index a
+subdirectory of a larger git repository, git history is recorded for that
+directory only, and co-change partners outside it are not recorded. Set `REPOWISE_GIT_SCOPE=repo` to record the whole repository, then
+rebuild with `repowise init --force`.
 
 **An update spends minutes after the files are already indexed.** After an
-update commits, repowise scans recent commits for what each did to code health.
-A commit that touches more than 300 files is skipped, so a bulk import cannot
-stall it; change the limit with `REPOWISE_COMMIT_HEALTH_MAX_FILES` (`0` removes
-it), or turn the scan off with `REPOWISE_COMMIT_HEALTH_COMMITS=0`. An update on
-a `--mode fast` index does not run the scan.
+update, repowise scans recent commits for what each did to code health. A
+commit that touches more than 300 files is skipped. Change the limit with
+`REPOWISE_COMMIT_HEALTH_MAX_FILES` (`0` removes it), or turn the scan off with
+`REPOWISE_COMMIT_HEALTH_COMMITS=0`. An update on a `--mode fast` index does
+not run the scan.
 
-**Is the index finished when `repowise init` returns?** Yes. When init scans
-commit health (each repo of a workspace init, or a single-repo init whose index
-checkpoint failed), it spends at most 10 s per repo inline and starts no
-background process, so nothing writes `.repowise/wiki.db` after init exits and
-it is safe to archive or cache at once. The commits that budget leaves are
-scanned by the next `repowise update`.
+**Is the index finished when `repowise init` returns?** Yes. Nothing writes
+`.repowise/wiki.db` after init exits, so it is safe to archive or cache at
+once. Commits init did not scan for health are scanned by the next
+`repowise update`.
 
 **An update of a very large repository takes as long as the first index.**
-Every update walks and reads the repository and runs global analysis. The
-graph itself is patched for body-only edits in Java, Python, JavaScript,
-TypeScript, Go, C#, Kotlin, Rust, Ruby, PHP, Scala and Swift when the parsed
-dependency surface is unchanged. Changed imports/exports/signatures,
-added/removed/renamed files and unsupported languages fall back to the full
-rebuild. The patch re-resolves the changed files' imports, calls and heritage;
-global type-use, framework and dynamic-hint passes and centrality/community
-metrics still run repo-wide. Metrics therefore remain fresh, but these global
-passes still cost time on a large repository.
-A sealed `.repowise/graph_seed_edges.pkl` snapshot avoids re-reading seed edges
-from the database when it matches the repository ID, edge count and parser
-fingerprint. A missing or stale snapshot falls back safely, so the first update
-of an index built before the snapshot existed runs a full rebuild to create it.
-Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full; then
-Repowise does not read, write, or invalidate the incremental graph seed or
-resolved-import caches. `state.json` records `graph_update` with the selected
-`patch`/`full` path, whether the feature was enabled, the fallback reason, and
-the patched file list.
-When phase timings are enabled, `rebuild.graph` is the overall graph stage;
-`rebuild.graph.patch` and `rebuild.graph.full` identify which graph-build path
-actually ran. The log states the fallback reason when an attempted patch is
-unsafe or its seed/resolution cache is unavailable.
+Every update reads the repository and runs repo-wide analysis. In most
+languages a body-only edit updates the graph in place. Larger edits can rebuild
+it. `state.json` says
+which ran, under `graph_update`. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always
+rebuild. Which edits are patched, per language:
+[updating the graph after an edit](../architecture/graph-algorithms.md#updating-the-graph-after-an-edit).
 
-To compare both update paths end-to-end on a synthetic large repository, run
-`python scripts/benchmark_incremental_graph_update.py` from a Repowise checkout.
-It defaults to 5,000 files, makes isolated full/patch copies, checks persisted
-graph convergence, and writes phase timings to `bench/results/`. It uses no
-model provider or LLM and isolates temporary editor/MCP configuration.
+**"The index at ... is damaged and cannot be read."** SQLite cannot read
+`.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
+that exist) to another folder, then run `repowise init` again. Wiki pages and
+decisions stored only in that file are not carried over.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files
@@ -119,9 +108,20 @@ you hit provider rate limits.
 
 ## Answers
 
-**The agent does not see the repowise tools.** Restart the host; most read MCP
+**The agent does not see the repowise tools.** Restart the host, since most read MCP
 config only at startup. Then `repowise doctor --repair`, then re-run
 `repowise agents add --target=<id> --yes` for your host.
+
+If that host's `Agent:` row in `repowise doctor` warns that `repowise` is not
+on PATH, the host cannot start the server. Run the fix the row gives
+(`uv tool update-shell`, `pipx ensurepath`, or activate the virtual
+environment), then restart the host. `repowise agents refresh` repoints a
+pinned path that no longer exists.
+
+**Codex does not see the repowise tools.** Codex ignores the project's
+`.codex/config.toml` until you trust the folder. Run `codex` once in the
+repository and trust it, then restart Codex. `codex mcp list` should then show
+`repowise`. See [Codex](../agent/CODEX.md).
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
@@ -129,11 +129,10 @@ carries the indexed commit and warns when it trails `HEAD`. Run
 installs (`repowise hook install` puts it back) or run `repowise watch`. See
 [Auto-Sync](../scale/AUTO_SYNC.md).
 
-**An empty result.** Empty means "not found in what was analyzed", which is
-not always "none exists". An empty caller list comes with a `*_basis` field
-saying how much of that language's calls the graph resolved, and a response
-whose `_meta` reports `degraded` failed to load part of the index. Read those
-before concluding nothing calls a symbol or nothing is wrong.
+**An empty result.** Empty means "not found in what was analyzed". An empty
+caller list comes with a `*_basis` field saying how much of that language's
+calls the graph resolved, and `_meta.degraded` means part of the index failed
+to load. Read those before concluding nothing calls a symbol.
 
 **Semantic search returns nothing, or warns `embedder.mock_active`.** No real
 embedder is configured, so search is full-text only. Set `REPOWISE_EMBEDDER`
@@ -165,3 +164,9 @@ when you run them separately.
 **How do I remove repowise?** `repowise uninstall --dry-run` lists everything
 it wrote; `repowise uninstall` asks what to remove. The index is not selected
 by default because rebuilding it is the expensive part.
+
+## Still stuck?
+
+Ask on [Discord](https://discord.gg/cQVpuDB6rh), or open an issue on
+[GitHub](https://github.com/repowise-dev/repowise/issues) with the output of
+`repowise doctor`.

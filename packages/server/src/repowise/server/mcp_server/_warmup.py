@@ -13,7 +13,7 @@ in flight; :func:`~._graph_files.per_index` locks per cache, so that call
 waits on the warm build only when it reads the same cache, and then reuses
 it. From then on each call builds what it reads, as before. It is skipped when the machine
 is short of free memory, since every MCP server on the machine holds its own
-copy.
+copy, and when ``performance.warm_caches`` is off.
 """
 
 from __future__ import annotations
@@ -52,10 +52,10 @@ async def _file_paths(session: Any, repo_id: str) -> Any:
     return await file_path_index(session, repo_id)
 
 
-async def _graph_paths(session: Any, repo_id: str) -> Any:
-    from repowise.server.mcp_server._graph_files import graph_file_paths
+async def _graph_tests(session: Any, repo_id: str) -> Any:
+    from repowise.server.mcp_server._graph_files import graph_file_tests
 
-    return await graph_file_paths(session, repo_id)
+    return await graph_file_tests(session, repo_id)
 
 
 async def _symbol_text(session: Any, repo_id: str) -> Any:
@@ -68,6 +68,18 @@ async def _filename_words(session: Any, repo_id: str) -> Any:
     from repowise.server.mcp_server._prose_symbols import _filename_index
 
     return await _filename_index(session, repo_id)
+
+
+async def _name_documents(session: Any, repo_id: str) -> Any:
+    from repowise.server.mcp_server._name_documents import _name_doc_index
+
+    return await _name_doc_index(session, repo_id)
+
+
+async def _file_page_stems(session: Any, repo_id: str) -> Any:
+    from repowise.server.mcp_server._flow_path import file_page_stems
+
+    return await file_page_stems(session, repo_id)
 
 
 async def _projected(session: Any, repo_id: str) -> Any:
@@ -86,9 +98,11 @@ async def _adjacency(session: Any, repo_id: str) -> Any:
 #: order a question reads them.
 WARM_STEPS: tuple[tuple[str, Callable[[Any, str], Awaitable[Any]]], ...] = (
     ("search_file_paths", _file_paths),
-    ("graph_file_paths", _graph_paths),
+    ("graph_file_tests", _graph_tests),
     ("prose_symbol_text", _symbol_text),
     ("prose_filename_words", _filename_words),
+    ("name_documents", _name_documents),
+    ("file_page_stems", _file_page_stems),
     ("projected_graph", _projected),
     ("file_adjacency", _adjacency),
 )
@@ -103,6 +117,11 @@ async def warm_index_caches() -> None:
         return
     ctx = await _resolve_repo_context(None)
     if ctx.session_factory is None:
+        return
+    # Started at a workspace root, the caches warmed are the default member's,
+    # so its config.yaml decides too.
+    if ctx.path is not None and _turned_off(ctx.path):
+        _log.info("repowise MCP: skipping cache warmup, performance.warm_caches is off")
         return
     started = time.perf_counter()
     if await _build_caches(ctx):
@@ -153,10 +172,31 @@ def _memory_needed() -> int:
     return max(MIN_FREE_MEMORY_BYTES, FREE_MEMORY_PER_STORE_BYTE * store)
 
 
+def _turned_off(repo_path: Any) -> bool:
+    """``performance.warm_caches: false`` in *repo_path*'s config.yaml.
+
+    An unreadable config warms as the default does: the warmup is an
+    optimisation, and a broken file is ``repowise doctor``'s to report.
+    """
+    if not repo_path:
+        return False
+    try:
+        from repowise.core.settings.writers import current
+
+        return current(repo_path, "performance.warm_caches").value is False
+    except (ValueError, OSError):  # RepoConfigError is a ValueError
+        return False
+
+
 def start() -> None:
-    """Start the warmup once per server, unless free memory is short."""
+    """Start the warmup once per server, unless turned off or free memory is short."""
     global _task, _call_seen
     if _task is not None:
+        return
+    from repowise.server.mcp_server import _state
+
+    if _turned_off(_state._repo_path):
+        _log.info("repowise MCP: skipping cache warmup, performance.warm_caches is off")
         return
     from repowise.core.procutils import available_memory_bytes
 

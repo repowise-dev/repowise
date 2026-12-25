@@ -4,6 +4,7 @@ import React from "react";
 import { SWRConfig } from "swr";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { healthMark } from "@repowise-dev/ui/health/tokens";
 import { sessionMomentTaken } from "@/lib/release-moment";
 
 const mocks = vi.hoisted(() => ({
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   welcomeSeen: {} as Record<string, string>,
   updateOnboardingState: vi.fn(),
   getWorkspaceSetup: vi.fn(),
+  getWorkspaceFirstCalls: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(mocks.search) }));
@@ -35,7 +37,10 @@ vi.mock("@/lib/api/setup", () => ({
   connectSetupAgent: vi.fn(),
   setSetupHook: vi.fn(),
 }));
-vi.mock("@/lib/api/workspace", () => ({ getWorkspaceSetup: mocks.getWorkspaceSetup }));
+vi.mock("@/lib/api/workspace", () => ({
+  getWorkspaceSetup: mocks.getWorkspaceSetup,
+  getWorkspaceFirstCalls: mocks.getWorkspaceFirstCalls,
+}));
 vi.mock("@/lib/api/meta", () => ({ getMetaVersion: async () => ({ server_version: "0.62.0" }) }));
 
 import {
@@ -53,7 +58,7 @@ const FACTS: WorkspaceWelcomeFacts = {
   fileCount: 2911,
   contractLinks: 18,
   topCoChange: { a: "web-checkout", b: "payments-api", sessions: 41 },
-  lowest: { name: "ledger-worker", score: 5.2 },
+  lowest: { name: "ledger-worker", value: "5.2" },
   notIndexed: ["notifications-svc"],
   members: ["payments-api", "web-checkout", "ledger-worker"],
 };
@@ -77,6 +82,7 @@ beforeEach(() => {
   mocks.welcomeSeen = {};
   mocks.updateOnboardingState.mockResolvedValue({});
   mocks.getWorkspaceSetup.mockResolvedValue({ repos: [member("payments-api", null)], essentials_done: 0, open: 0 });
+  mocks.getWorkspaceFirstCalls.mockResolvedValue({});
 });
 afterEach(() => {
   cleanup();
@@ -89,6 +95,11 @@ describe("WorkspaceWelcomeMoment", () => {
     expect(await screen.findByRole("heading", { name: "We mapped 3 repos in acme" })).toBeTruthy();
     expect(mocks.updateOnboardingState).toHaveBeenCalledWith({ welcome_seen_repo: WORKSPACE_WELCOME_KEY });
     expect(sessionMomentTaken()).toBe(true);
+  });
+
+  it("counts one link in the singular", async () => {
+    wrap(<WorkspaceWelcomeMoment facts={{ ...FACTS, contractLinks: 1 }} />);
+    expect(await screen.findByText("link between repos")).toBeTruthy();
   });
 
   it("stays shut once seen on this machine", async () => {
@@ -122,7 +133,19 @@ describe("WorkspaceWelcomeDialog", () => {
     expect(screen.getByRole("link", { name: "Finish in Setup" }).getAttribute("href")).toBe("/workspace/setup");
   });
 
-  it("checks for the first call on any member while step 2 waits", async () => {
+  it("prints the lowest member's health floored, as every health figure is", () => {
+    wrap(
+      <WorkspaceWelcomeDialog
+        open
+        onOpenChange={vi.fn()}
+        facts={{ ...FACTS, lowest: { name: "ledger-worker", value: healthMark(7.87).value } }}
+      />,
+    );
+    expect(screen.getByText("7.8")).toBeTruthy();
+    expect(screen.queryByText("7.9")).toBeNull();
+  });
+
+  it("asks only for the first calls while step 2 waits, until one lands", async () => {
     vi.useFakeTimers();
     try {
       wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
@@ -130,18 +153,97 @@ describe("WorkspaceWelcomeDialog", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10);
       });
-      mocks.getWorkspaceSetup.mockResolvedValue({
-        repos: [member("payments-api", "2026-11-20T10:00:00Z")],
+      const poll = () =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS + 50);
+        });
+      await poll();
+      // Once on open, once from the poll.
+      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
+
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
+      await poll();
+      expect(screen.getByText(/^First call /)).toBeTruthy();
+      expect(screen.queryByText("Waiting for its first call")).toBeNull();
+
+      await poll();
+      await poll();
+      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(3);
+      expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a member that becomes readable during the wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const setup = (status: "available" | "unavailable") => ({
+        repos: [{ ...member("payments-api", null), status }],
         essentials_done: 0,
         open: 0,
       });
+      mocks.getWorkspaceSetup.mockResolvedValue(setup("unavailable"));
+      wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
+      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
+      const wait = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await wait(10);
+      mocks.getWorkspaceSetup.mockResolvedValue(setup("available"));
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
+      await wait(FIRST_CALL_POLL_MS + 50);
+      expect(screen.getByText(/^First call /)).toBeTruthy();
+      expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for the setup once more, not at every check, while a called member stays unreadable", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getWorkspaceSetup.mockResolvedValue({
+        repos: [member("payments-api", null), { ...member("web-checkout", null), status: "unavailable" as const }],
+        essentials_done: 0,
+        open: 0,
+      });
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "web-checkout": "2026-11-20T10:00:00Z" });
+      wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
+      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
+      for (let i = 0; i < 12; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS);
+        });
+      }
+      expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(2);
+      expect(mocks.getWorkspaceFirstCalls.mock.calls.length).toBeGreaterThanOrEqual(12);
+      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps asking after a failed answer, at its own pace under the app's request sharing", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getWorkspaceFirstCalls.mockRejectedValueOnce(new Error("busy"));
+      render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 60_000 }}>
+          <WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />
+        </SWRConfig>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS + 50);
       });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
-      });
-      expect(mocks.getWorkspaceSetup.mock.calls.length).toBeGreaterThan(1);
       expect(screen.getByText(/^First call /)).toBeTruthy();
     } finally {
       vi.useRealTimers();

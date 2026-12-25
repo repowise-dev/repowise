@@ -71,8 +71,11 @@ def _convert(run, symbols=None, root=ROOT, reader=None):
     )
 
 
-def _profile(nodes: list[tuple[int, str, str, int, int, list[int]]], samples: list[int]) -> bytes:
-    """A cpuprofile; each node is (id, functionName, url, 0-based line, 0-based column, children)."""
+def _profile(
+    nodes: list[tuple[int, str, str, int, int, list[int]]], samples: list[int], start: int = 0
+) -> bytes:
+    """A cpuprofile; each node is (id, functionName, url, 0-based line, 0-based column, children).
+    Samples are 1 ms apart from *start* (microseconds on the monotonic clock)."""
     doc = {
         "nodes": [
             {"id": i, "callFrame": {"functionName": name, "scriptId": "1", "url": url,
@@ -80,8 +83,8 @@ def _profile(nodes: list[tuple[int, str, str, int, int, list[int]]], samples: li
              "hitCount": 0, "children": kids}
             for i, name, url, line, col, kids in nodes
         ],
-        "startTime": 0,
-        "endTime": 1000 * (len(samples) + 1),
+        "startTime": start,
+        "endTime": start + 1000 * (len(samples) + 1),
         "samples": samples,
         "timeDeltas": [1000] * len(samples),
     }
@@ -168,7 +171,114 @@ def test_node_internals_and_node_modules_are_charged_to_the_repo_caller() -> Non
     entry = conv.document["symbols"][0]
     assert (entry["function"], entry["self_samples"]) == ("app.hashAll", 3)
     assert conv.document["skipped"] == {"outside_repo": 1, "vendored": 1}
-    assert conv.share(conv.libraries) == pytest.approx(1 / 3, abs=1e-3)
+    # Node's own modules count as libraries in the run's split, like node_modules.
+    assert (conv.libraries, conv.repo_self) == (conv.total, 0)
+
+
+def test_library_time_no_repo_frame_holds_is_named_by_its_package() -> None:
+    # Work resumed after an await: a microtask runs prettier with no repo frame above it.
+    store = "/work/node_modules/.pnpm/prettier@3.1.0/node_modules/prettier"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2, 5, 7]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "digest", "node:internal/crypto/hash", 149, 39, []),
+            (5, "processTicksAndRejections", "node:internal/process/task_queues", 1, 1, [6]),
+            (6, "format", f"file://{store}/index.mjs", 10, 1, [8]),
+            (8, "parse", f"file://{store}/plugins/typescript.mjs", 3, 1, []),
+            (7, "clone", "file:///work/node_modules/@ark/util/out/clone.js", 5, 1, []),
+        ],
+        [3, 3, 8, 8, 8, 8, 8, 6, 7],
+    )
+    conv = _convert(read(data))
+    assert conv.unowned_libraries == {"prettier": 6000.0, "@ark/util": 1000.0}
+    # Named only when it holds a tenth of the run: @ark/util's 11% is, a smaller one not.
+    assert conv.summary()["unowned_libraries"] == {"prettier": 0.6667, "@ark/util": 0.1111}
+    # A run whose library time all sits under repo code says nothing more.
+    plain = _convert(read(_profile(
+        [(1, "(root)", "", -1, -1, [2]), (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+         (3, "mapAll", f"{URL}node_modules/tinydep/index.js", 2, 15, [])],
+        [3, 3],
+    )))
+    assert plain.unowned_libraries == {} and "unowned_libraries" not in plain.summary()
+
+
+def test_import_time_with_no_repo_frame_is_never_named_as_a_library() -> None:
+    # A package loading (Node's module loader compiling it) is import time, not its work.
+    store = "/work/node_modules/.pnpm/prettier@3.1.0/node_modules/prettier"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "loadESM", "node:internal/modules/esm/loader", 1, 1, [3]),
+            (3, "(anonymous)", f"file://{store}/plugins/typescript.mjs", 0, 0, [4]),
+            (4, "Nv", f"file://{store}/plugins/typescript.mjs", 14, 1, []),
+        ],
+        [4, 4, 4],
+    )
+    conv = _convert(read(data))
+    assert conv.unowned_libraries == {} and "unowned_libraries" not in conv.summary()
+
+
+def test_a_deep_copy_below_a_library_call_names_its_leaf() -> None:
+    schema = "file:///work/node_modules/@ark/schema/out/node.js"
+    util = "file:///work/node_modules/@ark/util/out/clone.js"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "attach", schema, 10, 1, [4, 7]),
+            (4, "deepClone", util, 2, 1, [5]),
+            (5, "_clone", util, 5, 1, [6]),
+            (6, "_clone", util, 5, 1, []),
+            (7, "traverse", schema, 40, 1, []),
+        ],
+        [6, 6, 5, 7],
+    )
+    (entry,) = _convert(read(data)).document["symbols"]
+    # The stacks end in _clone, the copy's recursion; the copy names the leaf.
+    assert entry["inside"] == [
+        {"name": "attach", "kind": "library", "share": 1.0,
+         "leaf": {"name": "deepClone", "kind": "library", "share": 0.75}},
+    ]
+    # A copy whose stacks go on into repo code (a customizer it calls back) keeps the
+    # leaf where they end; so does a callee that is itself the copy, recursing.
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "attach", schema, 10, 1, [4]),
+            (4, "cloneDeepWith", util, 2, 1, [5]),
+            (5, "tokenize", f"{URL}lib/text.js", 3, 20, []),
+        ],
+        [5, 5],
+    )
+    hash_all = next(e for e in _convert(read(data)).document["symbols"] if e["function"] == "app.hashAll")
+    assert hash_all["inside"][0]["leaf"]["name"] == "lib.text.tokenize"
+    # Likewise a callback into another package (a customizer the copy calls).
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "attach", schema, 10, 1, [4]),
+            (4, "cloneDeepWith", util, 2, 1, [5]),
+            (5, "customize", "file:///work/node_modules/other/index.js", 3, 1, []),
+        ],
+        [5, 5],
+    )
+    (entry,) = _convert(read(data)).document["symbols"]
+    assert entry["inside"][0]["leaf"]["name"] == "customize"
+    data = _profile(
+        [
+            (1, "(root)", "", -1, -1, [2]),
+            (2, "hashAll", f"{URL}app.js", 15, 16, [3]),
+            (3, "deepClone", util, 2, 1, [4]),
+            (4, "deepClone", util, 2, 1, [5]),
+            (5, "_clone", util, 5, 1, []),
+        ],
+        [5],
+    )
+    (entry,) = _convert(read(data)).document["symbols"]
+    assert entry["inside"][0]["leaf"]["name"] == "_clone"
 
 
 def test_typescript_frames_of_the_checkout_are_refused() -> None:
@@ -357,3 +467,63 @@ def test_the_profiles_of_one_runs_processes_merge_into_one_run() -> None:
     assert got["app.makeText"]["self_samples"] == 2
     assert got["app.main"]["total_samples"] == 3
     assert got["lib.text.tokenize"]["self_samples"] == 2
+
+
+# The main thread of `node main.js` waiting on its worker is a bare (idle);
+# blocked on a child from execFileSync it sits in spawnSync (Node 22).
+_IDLE_MAIN = [(1, "(root)", "", -1, -1, [2]), (2, "(idle)", "", -1, -1, [])]
+_SPAWNING_MAIN = [
+    (1, "(root)", "", -1, -1, [2]), (2, "main", f"{URL}app.js", 31, 13, [3]),
+    (3, "execFileSync", "node:child_process", 900, 23, [4]),
+    (4, "spawnSync", "node:internal/child_process", 1100, 18, []),
+]
+_BUSY_WORKER = [(1, "(root)", "", -1, -1, [2]), (2, "tokenize", f"{URL}lib/text.js", 2, 17, [])]
+
+
+def _merged(*profiles: bytes):
+    from repowise.core.evidence.add import prepare_evidence_files
+
+    files = [(f"CPU.{n}.cpuprofile", data) for n, data in enumerate(profiles)]
+    return prepare_evidence_files(files, checkout_root=FIXTURE, commit="a" * 40).run
+
+
+def test_a_wait_while_another_profile_of_the_run_was_busy_counts_in_no_bucket() -> None:
+    # Main idles from 1 ms to 5 ms; its worker is busy from 3 ms to 7 ms.
+    main = _profile(_IDLE_MAIN, [2, 2, 2, 2])
+    worker = _profile(_BUSY_WORKER, [2, 2, 2, 2], start=2000)
+
+    alone = _convert(read(main))
+    merged = _convert(_merged(main, worker))
+
+    assert alone.waits == 4000
+    # The 2 ms main waited while the worker ran are that work, which the run
+    # holds on the worker's stacks; the wait before it started stays a wait.
+    assert merged.waits == 2000
+    assert merged.repo_self == 4000
+    # Any order of the files reads the same.
+    assert _convert(_merged(worker, main)).waits == 2000
+
+
+def test_a_wait_while_the_other_profiles_only_waited_stays_a_wait() -> None:
+    main = _profile(_IDLE_MAIN, [2, 2, 2, 2])
+    idle_worker = _profile(_IDLE_MAIN, [2, 2, 2, 2], start=2000)
+
+    assert _convert(_merged(main, idle_worker)).waits == 8000
+
+
+def test_a_child_started_synchronously_that_wrote_its_profile_is_not_a_library_wait() -> None:
+    parent = _profile(_SPAWNING_MAIN, [4, 4, 4, 4])
+    child = _profile(_BUSY_WORKER, [2, 2, 2, 2], start=500)
+
+    alone = _convert(read(parent))
+    merged = _convert(_merged(parent, child))
+
+    # Alone, the child's work is not in the profile: the spawn is library time
+    # under main and the share of the run spent on another process.
+    assert (alone.libraries, alone.child_processes) == (4000, 4000)
+    # With the child's profile, the 3 ms the child ran are its own rows; the
+    # 1 ms before its first sample stays with main.
+    assert (merged.libraries, merged.child_processes) == (1000, 1000)
+    got = {e["function"]: e for e in merged.document["symbols"]}
+    assert got["lib.text.tokenize"]["self_samples"] == 4
+    assert got["app.main"]["self_samples"] == 1

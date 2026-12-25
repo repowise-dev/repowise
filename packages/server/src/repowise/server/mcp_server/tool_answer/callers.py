@@ -9,21 +9,37 @@ question is untouched.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.persistence.crud import get_graph_nodes_by_ids
+from repowise.core.analysis.diff_risk.markers import HASH_COMMENT_LANGUAGES
+from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+from repowise.core.evidence.ingest import load_origins
+from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.models import TRIGGER_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
+from repowise.core.ingestion.symbol_identity import constructs_label, file_of_symbol
+from repowise.core.persistence.crud import construction_edges, get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
-from repowise.core.test_paths import is_test_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._budget import cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
-from repowise.server.mcp_server._graph_files import graph_file_paths
-from repowise.server.mcp_server._helpers import filter_dicts_by_key
+from repowise.server.mcp_server._graph_files import graph_file_tests
+from repowise.server.mcp_server._helpers import (
+    fetch_allowed_edges,
+    filter_dicts_by_key,
+    is_excluded,
+    node_is_excluded,
+    read_repo_file_text,
+)
+from repowise.server.mcp_server._line_hits import _files_holding
 from repowise.server.mcp_server._query_shape import _unmistakably_code
 from repowise.server.mcp_server._wrapper_callers import (
     MIN_CALL_CONFIDENCE,
@@ -32,6 +48,8 @@ from repowise.server.mcp_server._wrapper_callers import (
 )
 from repowise.server.mcp_server.tool_answer.config import _RELEVANCE_NAME_WEIGHT
 from repowise.server.mcp_server.tool_answer.hydration import _text_stems
+
+_log = logging.getLogger("repowise.mcp.answer")
 
 _SUBJECT = (
     r"\b(?:who|which|what)(?:\s+(?:non-test|production|source|other|file|files|function|"
@@ -53,6 +71,13 @@ _NAMED_CALLER_QUESTION = re.compile(
     _SUBJECT + r"(?:uses?|registers?|references?|imports?|depends?\s+on)\b"
     r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:used|registered|referenced|imported)\b"
     r"|\bdepend(?:s|ing)?\s+on\b|\bused\s+by\b",
+    re.IGNORECASE,
+)
+#: Asks who queues a job. These words describe much else, so they count only when the
+#: question names the symbol and the graph holds a start of it.
+_START_QUESTION = re.compile(
+    _SUBJECT + r"(?:starts?|queues?|enqueues?)\b"
+    r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:started|queued|enqueued)\b",
     re.IGNORECASE,
 )
 
@@ -89,23 +114,29 @@ _MAX_RETRIEVED_TARGETS = 2
 _MAX_DIRECT = 50
 _MAX_IMPORTER_ROWS = 3
 _MAX_ROWS = 8
+#: Test rows kept beside production ones when the reply also names unresolved calls.
+_MAX_TEST_ROWS_BESIDE = 2
+#: A name written in more files than this is too common for a count to say anything.
+_MAX_UNRESOLVED_READ = 200
 
 
 class CallerEvidence(NamedTuple):
-    """Graph caller rows, production first, and whether the question named the target."""
+    """Rows for what calls or starts a target, production first; whether the question named it."""
 
     rows: list[dict]
     named: bool = False
+    #: ``(name, files)``: production files with a member call of the target's name and no edge for it.
+    unresolved: tuple[str, int] = ("", 0)
 
     @property
     def graph_answered(self) -> bool:
-        """A named target with a direct production call: enough to grade on.
+        """A named target production code calls or starts directly: enough to grade on.
 
         Hop and importer rows are leads, and a target resolved from retrieval
         may be the wrong symbol, so neither lifts a grade.
         """
         return self.named and any(
-            r["edge_type"] == "calls" and "via_wrapper" not in r and not r.get("test")
+            r["edge_type"] in TRIGGER_EDGE_TYPES and "via_wrapper" not in r and not r.get("test")
             for r in self.rows
         )
 
@@ -118,6 +149,13 @@ def is_caller_question(question: str, question_ids: set[str]) -> bool:
     if _CALLER_QUESTION.search(question):
         return True
     return bool(_named_ids(question_ids)) and bool(_NAMED_CALLER_QUESTION.search(question))
+
+
+def may_ask_for_callers(question: str, question_ids: set[str]) -> bool:
+    """A caller question, or one asking who starts a named symbol as a job."""
+    return is_caller_question(question, question_ids) or (
+        bool(_named_ids(question_ids)) and bool(_START_QUESTION.search(question))
+    )
 
 
 def is_impact_question(question: str, question_ids: set[str]) -> bool:
@@ -147,8 +185,15 @@ def _qualifier_matches(node: GraphNode, qualifier: str) -> bool:
 
 
 async def _named_targets(
-    session: AsyncSession, repo_id: str, names: list[str], question: str = ""
+    session: AsyncSession,
+    repo_id: str,
+    names: list[str],
+    question: str = "",
+    exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> list[GraphNode]:
+    if flags is None:
+        flags = await graph_file_tests(session, repo_id)
     res = await session.execute(
         select(GraphNode).where(
             GraphNode.repository_id == repo_id,
@@ -159,9 +204,13 @@ async def _named_targets(
     )
     by_leaf: dict[str, list[GraphNode]] = {}
     for node in res.scalars().all():
-        if node.file_path and not is_test_path(node.file_path, node.language):
+        if (
+            node.file_path
+            and not flags.is_test(node.file_path, node.language)
+            and not is_excluded(node.file_path, exclude_spec)
+        ):
             by_leaf.setdefault(node.name, []).append(node)
-    modules = await _modules_meant(session, repo_id, names, question)
+    modules = await _modules_meant(session, repo_id, names, question, flags)
     out: list[GraphNode] = []
     for name in names:
         qualifier, _, leaf = name.rpartition(".")
@@ -180,7 +229,7 @@ async def _named_targets(
 
 
 async def _modules_meant(
-    session: AsyncSession, repo_id: str, names: list[str], question: str
+    session: AsyncSession, repo_id: str, names: list[str], question: str, flags: FileTestFlags
 ) -> dict[str, tuple[set[str], set[str]]]:
     """Bare names the question uses for a module of that file stem.
 
@@ -191,9 +240,7 @@ async def _modules_meant(
     other words. Lowercase names only: a capitalised one names a type, whose
     file is often named after it.
     """
-    files = await _module_files(
-        session, repo_id, {n for n in names if "." not in n and n[:1].islower()}
-    )
+    files = _module_files(flags, {n for n in names if "." not in n and n[:1].islower()})
     if not files:
         return {}
     res = await session.execute(
@@ -216,14 +263,14 @@ async def _modules_meant(
     return out
 
 
-async def _module_files(session: AsyncSession, repo_id: str, names: set[str]) -> dict[str, set[str]]:
+def _module_files(flags: FileTestFlags, names: set[str]) -> dict[str, set[str]]:
     """The production files each of *names* is the file stem of."""
     files: dict[str, set[str]] = {}
     if not names:
         return files
-    for path in await graph_file_paths(session, repo_id):
+    for path in flags:
         stem = PurePosixPath(path).stem
-        if stem in names and not is_test_path(path):
+        if stem in names and not flags.is_test(path):
             files.setdefault(stem, set()).add(path)
     return files
 
@@ -235,12 +282,12 @@ def _owner_words(node: GraphNode) -> set[str]:
 
 
 async def _retrieved_targets(
-    session: AsyncSession, repo_id: str, hits: list[dict]
+    session: AsyncSession, repo_id: str, hits: list[dict], flags: FileTestFlags
 ) -> list[GraphNode]:
     """The top hit's symbols whose names carry the question's terms."""
     top = hits[0] if hits else {}
     path = top.get("target_path")
-    if not path or is_test_path(path):
+    if not path or flags.is_test(path):
         return []
     picked = sorted(
         (
@@ -272,6 +319,8 @@ def caller_row(
     target: str,
     edge_type: str,
     call_line: int | None = None,
+    *,
+    guess: bool = False,
 ) -> dict:
     row: dict[str, Any] = {"caller": caller, "file": file}
     # A module-level caller sits at line 0, which names no line to open.
@@ -281,30 +330,120 @@ def caller_row(
         row["call_line"] = call_line
     row["target"] = target
     row["edge_type"] = edge_type
+    if guess:
+        row["guess"] = True
     return row
 
 
+def guess_note(row: dict) -> str:
+    """The end of a sentence stating *row*: empty unless its link is a guess."""
+    return f" ({GUESS_PHRASE})" if row.get("guess") else ""
+
+
 async def _direct_edges(
-    session: AsyncSession, repo_id: str, target: GraphNode, *, cross_file: bool
+    session: AsyncSession,
+    repo_id: str,
+    target: GraphNode,
+    *,
+    cross_file: bool,
+    exclude_spec: Any = None,
 ) -> list[GraphEdge]:
-    """One target's inbound calls, capped on their own so a hub cannot starve the rest."""
-    res = await session.execute(
+    """One target's inbound calls and job starts, capped on their own so a hub cannot
+    starve the rest.
+
+    Callers in excluded files are dropped before the cap, so they never take an
+    allowed caller's place.
+    """
+    stmt = (
         select(GraphEdge)
         .where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.target_node_id == target.node_id,
-            GraphEdge.edge_type == "calls",
+            GraphEdge.edge_type.in_(TRIGGER_EDGE_TYPES),
             GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
         )
-        .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id)
-        .limit(_MAX_DIRECT)
+        # Calls first, so job starts never push one past the cap.
+        .order_by(
+            GraphEdge.edge_type,
+            GraphEdge.confidence.desc(),
+            GraphEdge.source_node_id,
+            GraphEdge.id,
+        )
+    )
+    found = await fetch_allowed_edges(
+        session,
+        stmt,
+        exclude_spec,
+        limit=_MAX_DIRECT,
+        endpoints=lambda row: (row[0].source_node_id,),
     )
     return [
         e
-        for e in res.scalars().all()
+        for (e,) in found
         if e.source_node_id != target.node_id
         and not (cross_file and file_of_symbol(e.source_node_id) == target.file_path)
     ]
+
+
+async def _construction_edges(
+    session: AsyncSession,
+    repo_id: str,
+    targets: list[GraphNode],
+    *,
+    cross_file: bool,
+    exclude_spec: Any = None,
+) -> dict[str, list[GraphEdge]]:
+    """Per Python ``__init__`` target, the calls constructing its class, as its direct rows are read.
+
+    The same floor, cap and exclusions; a retrieved target keeps only callers
+    in other files.
+    """
+    found = await construction_edges(session, repo_id, [t.node_id for t in targets])
+    files = {t.node_id: t.file_path for t in targets}
+    return {
+        init: [
+            e
+            for e in edges
+            if (e.confidence or 0) >= MIN_CALL_CONFIDENCE
+            and not node_is_excluded(e.source_node_id, exclude_spec)
+            and not (cross_file and file_of_symbol(e.source_node_id) == files[init])
+        ][:_MAX_DIRECT]
+        for init, edges in found.items()
+    }
+
+
+def _construction_rows(
+    edges: list[GraphEdge], nodes: dict[str, GraphNode], seen: set[str]
+) -> list[dict]:
+    """Caller rows for calls constructing a target's class, ``via: constructs Foo``; *seen* grows."""
+    rows = []
+    for e in edges:
+        if e.source_node_id in seen:
+            continue
+        seen.add(e.source_node_id)
+        src = nodes.get(e.source_node_id)
+        row = caller_row(
+            e.source_node_id,
+            src.file_path if src else file_of_symbol(e.source_node_id),
+            src.start_line if src else None,
+            e.target_node_id,
+            "calls",
+            first_call_line(e.call_lines_json),
+            guess=is_guess(e.resolution_origin, e.source_node_id),
+        )
+        row["via"] = constructs_label(e.target_node_id)
+        rows.append(row)
+    return rows
+
+
+def _log_search_error(search: asyncio.Task) -> None:
+    """Read the error of a file search that a failed graph query leaves unawaited."""
+    if not search.cancelled() and (error := search.exception()):
+        _log.debug(
+            "get_answer: file search beside the graph lookup failed; "
+            "a lookup error logged before this one has another cause",
+            exc_info=error,
+        )
 
 
 async def caller_evidence(
@@ -325,24 +464,49 @@ async def caller_evidence(
     files importing it by name, which is how a handler or extension gets
     registered. Served call rows carry ``call_line`` and its live ``text``.
     """
-    if not is_caller_question(question, question_ids):
+    if not may_ask_for_callers(question, question_ids):
         return NO_EVIDENCE
     named = _named_ids(question_ids)
-    targets = await _named_targets(session, repo_id, named, question) if named else []
+    flags = await graph_file_tests(session, repo_id)
+    targets = (
+        await _named_targets(session, repo_id, named, question, exclude_spec, flags)
+        if named
+        else []
+    )
     cross_file = not targets
     if cross_file:
         if not _CALLER_QUESTION.search(question):
             return NO_EVIDENCE
-        targets = await _retrieved_targets(session, repo_id, hits)
+        targets = await _retrieved_targets(session, repo_id, hits, flags)
     if not targets:
         return NO_EVIDENCE
 
+    # Started here, so git reads the files while the graph is queried.
+    written_in = None
+    if (
+        repo_root is not None
+        and not cross_file
+        and len(targets) == 1
+        and _CALLER_QUESTION.search(question)
+    ):
+        written_in = asyncio.create_task(
+            asyncio.to_thread(_files_holding, Path(repo_root), targets[0].name, word=True)
+        )
+        written_in.add_done_callback(_log_search_error)
+
     edges = {
-        t.node_id: await _direct_edges(session, repo_id, t, cross_file=cross_file)
+        t.node_id: await _direct_edges(
+            session, repo_id, t, cross_file=cross_file, exclude_spec=exclude_spec
+        )
         for t in targets
     }
+    built = await _construction_edges(
+        session, repo_id, targets, cross_file=cross_file, exclude_spec=exclude_spec
+    )
     nodes = await get_graph_nodes_by_ids(
-        session, repo_id, list({e.source_node_id for es in edges.values() for e in es})
+        session,
+        repo_id,
+        list({e.source_node_id for es in (*edges.values(), *built.values()) for e in es}),
     )
 
     rows: list[dict] = []
@@ -350,9 +514,11 @@ async def caller_evidence(
     for target in targets:
         mine = edges[target.node_id]
         for e in mine:
-            if e.source_node_id in seen:
-                continue
-            seen.add(e.source_node_id)
+            # A function may call one target and queue another: a start is a row of its own.
+            if e.edge_type == "calls":
+                if e.source_node_id in seen:
+                    continue
+                seen.add(e.source_node_id)
             src = nodes.get(e.source_node_id)
             rows.append(
                 caller_row(
@@ -360,12 +526,18 @@ async def caller_evidence(
                     src.file_path if src else file_of_symbol(e.source_node_id),
                     src.start_line if src else None,
                     target.node_id,
-                    "calls",
+                    e.edge_type,
                     first_call_line(e.call_lines_json),
+                    guess=is_guess(e.resolution_origin, e.source_node_id),
                 )
             )
         hop = await forwarding_wrapper_callers(
-            session, repo_id, target, [e.source_node_id for e in mine], known_nodes=nodes
+            session,
+            repo_id,
+            target,
+            [e.source_node_id for e in mine],
+            known_nodes=nodes,
+            exclude_spec=exclude_spec,
         )
         for h in hop:
             caller = h.get("symbol_id") or h["file"]
@@ -379,37 +551,139 @@ async def caller_evidence(
                 target.node_id,
                 h.get("edge_type") or "imports",
                 h.get("call_line"),
+                guess=bool(h.get("guess")),
             )
             if h.get("wholesale"):
                 row["wholesale"] = True
             row["via_wrapper"] = h["via_wrapper"]
             rows.append(row)
+    # After every target's own rows, so a constructing caller never takes the
+    # place of a direct row another target has.
+    rows.extend(
+        _construction_rows([e for t in targets for e in built.get(t.node_id, ())], nodes, seen)
+    )
 
-    rows.extend(await _registering_files(session, repo_id, rows, nodes))
+    rows.extend(await _registering_files(session, repo_id, rows, nodes, exclude_spec, flags))
     for row in rows:
-        if is_test_path(row["file"]):
+        if flags.is_test(row["file"]):
             row["test"] = True
     rows = filter_dicts_by_key(rows, "file", exclude_spec)
-    rows.sort(key=lambda r: bool(r.get("test")))
+    starts = any(r["edge_type"] == "starts_job" for r in rows)
+    asks_callers = is_caller_question(question, question_ids)
+    if not starts and not asks_callers:
+        return NO_EVIDENCE
+    # The kind asked about first, so another target's rows never push it past the row limit.
+    rank = {"calls": 0, "starts_job": 1 if asks_callers else -1} if starts else {}
+    rows.sort(key=lambda r: (bool(r.get("test")), rank.get(r["edge_type"], 2)))
     await attach_call_text(repo_root, rows[:_MAX_ROWS])
     # Unserved rows are never checked against the live file.
     for row in rows[_MAX_ROWS:]:
         row.pop("call_line", None)
-    return CallerEvidence(rows, named=not cross_file)
+    unresolved = ("", 0)
+    if written_in is not None:
+        name = targets[0].name
+        count = await _unresolved_files(
+            session, repo_id, Path(repo_root), name, await written_in, exclude_spec, flags
+        )
+        unresolved = (name, count)
+    return CallerEvidence(rows, named=not cross_file, unresolved=unresolved)
+
+
+async def _unresolved_files(
+    session: AsyncSession,
+    repo_id: str,
+    root: Path,
+    name: str,
+    written_in: list[str] | None,
+    exclude_spec: Any,
+    flags: FileTestFlags,
+) -> int:
+    """How many production files call a member named *name* with no edge for any such call.
+
+    A call through a receiver whose type the resolver cannot tell has no edge,
+    so the graph's callers alone read as if these files did not exist.
+    *written_in* is the files holding the name, ``None`` when git cannot say.
+    """
+    code = REGISTRY.all_code_extensions()
+    paths = {
+        p
+        for p in written_in or ()
+        if PurePosixPath(p).suffix.lower() in code and not is_excluded(p, exclude_spec)
+    }
+    if not paths:
+        return 0
+    nodes = (
+        await session.execute(
+            select(GraphNode.node_id, GraphNode.file_path).where(
+                GraphNode.repository_id == repo_id,
+                GraphNode.node_type == "symbol",
+                GraphNode.name == name,
+            )
+        )
+    ).all()
+    # A file defining the name most likely calls its own.
+    paths -= {path for _id, path in nodes}
+    resolved = await session.scalars(
+        select(GraphEdge.source_node_id).where(
+            GraphEdge.repository_id == repo_id,
+            GraphEdge.target_node_id.in_([node_id for node_id, _path in nodes]),
+            GraphEdge.edge_type.in_(TRIGGER_EDGE_TYPES),
+            GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
+        )
+    )
+    paths -= {file_of_symbol(source) for source in resolved}
+    origins = await load_origins(session, repo_id, paths, test_flags=flags)
+    paths = {p for p in paths if origins.get(p) == "production"}
+    if len(paths) > _MAX_UNRESOLVED_READ:
+        return 0
+    return await asyncio.to_thread(_count_member_callers, root, paths, name)
+
+
+def _count_member_callers(root: Path, paths: set[str], name: str) -> int:
+    """How many of *paths* call *name* on something, outside comments and strings.
+
+    Only member calls: a bare ``name(`` is also how C declares a function and
+    how Go lists an interface's method, and ``Type::name(`` how C++ defines one.
+    ``...name(`` spreads a bare call.
+    Ceiling: a comment style the masker does not know (Lua's ``--``) counts.
+    """
+    call = re.compile(rf"(?:(?<!\.)\.|->)\s*{re.escape(name)}\s*\(")
+    count = 0
+    for path in paths:
+        text = read_repo_file_text(root, path)
+        if not text or not call.search(text):
+            continue
+        language = REGISTRY.from_extension(PurePosixPath(path).suffix.lower())
+        code = mask_comments_and_strings(
+            text, hash_comments=language in HASH_COMMENT_LANGUAGES, **mask_dialect(path)
+        )
+        count += bool(call.search(code))
+    return count
 
 
 async def _registering_files(
-    session: AsyncSession, repo_id: str, rows: list[dict], nodes: dict[str, GraphNode]
+    session: AsyncSession,
+    repo_id: str,
+    rows: list[dict],
+    nodes: dict[str, GraphNode],
+    exclude_spec: Any = None,
+    flags: FileTestFlags | None = None,
 ) -> list[dict]:
-    """Files importing, by name, a production caller that no production code calls."""
+    """Files importing, by name, a production caller that no production code calls.
+
+    A caller in an excluded file does not count as production code calling it,
+    so it cannot suppress an allowed importer.
+    """
+    if flags is None:
+        flags = await graph_file_tests(session, repo_id)
     callers = [
         nodes[r["caller"]]
         for r in rows
-        if r["edge_type"] == "calls"
+        if r["edge_type"] in TRIGGER_EDGE_TYPES
         and "via_wrapper" not in r
         and r["caller"] in nodes
         and nodes[r["caller"]].kind in ("function", "method", "class")
-        and not is_test_path(r["file"])
+        and not flags.is_test(r["file"])
     ]
     if not callers:
         return []
@@ -421,16 +695,22 @@ async def _registering_files(
             GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
         )
     )
-    called = {dst for src, dst in res.all() if not is_test_path(file_of_symbol(src))}
+    called = {
+        dst
+        for src, dst in res.all()
+        if not flags.is_test(file_of_symbol(src)) and not node_is_excluded(src, exclude_spec)
+    }
     unreached = [c for c in callers if c.node_id not in called]
     if not unreached:
         return []
     listed = {r["file"] for r in rows} | {c.file_path for c in unreached}
     # A wholesale import (a barrel, ``import *``) does not say this symbol is used.
-    imported = [t for t in await files_importing(session, repo_id, unreached, listed) if t[3]]
+    imported = [
+        t for t in await files_importing(session, repo_id, unreached, listed, exclude_spec) if t[3]
+    ]
     # Production importers first, so a test importing the same symbol cannot
     # take the only slots.
-    imported.sort(key=lambda t: is_test_path(t[0]))
+    imported.sort(key=lambda t: flags.is_test(t[0]))
     return [
         caller_row(importer, importer, None, symbol_id, "imports")
         for importer, _conf, symbol_id, _named in imported[:_MAX_IMPORTER_ROWS]
@@ -443,11 +723,36 @@ def attach_graph_callers(payload: dict, evidence: CallerEvidence) -> dict:
     The lead is written from every row, not the served cut, so its counts are
     true; the projection states it only where no model wrote the answer.
     """
+    said = [caller_sentence(evidence.rows), unresolved_sentence(evidence)]
     if evidence.rows:
-        cap_collection(payload, "graph_callers", evidence.rows, _MAX_ROWS)
-        if sentence := caller_sentence(evidence.rows):
-            payload["_graph_callers_answer"] = sentence
+        emitted = _rows_beside_unresolved(evidence.rows) if said[1] else None
+        cap_collection(payload, "graph_callers", evidence.rows, _MAX_ROWS, emitted=emitted)
+    if any(said):
+        payload["_graph_callers_answer"] = " ".join(filter(None, said))
     return payload
+
+
+def _rows_beside_unresolved(rows: list[dict]) -> list[dict]:
+    """The served rows with fewer tests, where production callers already answer.
+
+    The unresolved calls are what the reader needs next; the lead still counts
+    every test caller.
+    """
+    served = rows[:_MAX_ROWS]
+    production = [r for r in served if not r.get("test")]
+    tests = [r for r in served if r.get("test")]
+    return production + tests[:_MAX_TEST_ROWS_BESIDE] if production else served
+
+
+def unresolved_sentence(evidence: CallerEvidence) -> str | None:
+    """That files call the target's name without an edge; never that they call the target."""
+    name, files = evidence.unresolved
+    if not files:
+        return None
+    called = any(not r.get("test") and r["edge_type"] == "calls" for r in evidence.rows)
+    more = "more " if called else ""
+    who = f"{files} {more}production " + ("file calls" if files == 1 else "files call")
+    return f'{who} this name, unresolved by the graph: search_codebase("{name}").'
 
 
 def short_id(symbol_id: str) -> str:
@@ -455,6 +760,10 @@ def short_id(symbol_id: str) -> str:
 
 
 def _phrase(row: dict) -> str:
+    return _statement(row) + guess_note(row)
+
+
+def _statement(row: dict) -> str:
     line = row.get("call_line") or row.get("line")
     where = f"{row['file']}:{line}" if line is not None else row["file"]
     target = short_id(row["target"])
@@ -476,6 +785,13 @@ def _phrase(row: dict) -> str:
         return f"{row['file']} imports {target}"
     if wrapper:
         return f"{short_id(row['caller'])} ({where}) calls {target} via wrapper {short_id(wrapper)}"
+    if row["edge_type"] == "starts_job":
+        return (
+            f"{short_id(row['caller'])} ({where}) starts {target} as a job, which runs separately"
+        )
+    if row.get("via"):
+        # A construction row: ``constructs Foo``.
+        return f"{short_id(row['caller'])} ({where}) {row['via']}"
     return f"{short_id(row['caller'])} ({where}) calls {target}"
 
 
@@ -485,12 +801,16 @@ def caller_lines(rows: list[dict]) -> list[str]:
 
 
 def caller_sentence(rows: list[dict]) -> str | None:
-    """The keyless ``answer`` lead: production rows, then the count of test callers."""
+    """The keyless ``answer`` lead: production rows, then the counts of test rows."""
     production = [r for r in rows if not r.get("test")]
-    tests = sum(1 for r in rows if r.get("test") and r["edge_type"] == "calls")
+    tests = Counter(
+        kind for _, kind in {(r["caller"], r["edge_type"]) for r in rows if r.get("test")}
+    )
     parts = [_phrase(r) for r in production[:_MAX_ROWS]]
-    if tests:
-        parts.append(f"{tests} test caller{'s' if tests != 1 else ''}")
+    if calls := tests["calls"]:
+        parts.append(f"{calls} test caller{'s' if calls != 1 else ''}")
+    if starts := tests["starts_job"]:
+        parts.append(f"{starts} test{'s that queue' if starts != 1 else ' that queues'} the job")
     if not parts:
         return None
     return "From the call graph: " + "; ".join(parts) + "."

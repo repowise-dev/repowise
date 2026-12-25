@@ -20,12 +20,21 @@ from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.origins import LinkStrategy
 
 from . import data, http, topic
-from .common import MatchState, find_matching_keys, internal, prefer_target_repo, spans_repos
+from .common import (
+    MatchState,
+    internal,
+    own_repo_first,
+    prefer_target_repo,
+    registered_first,
+    spans_repos,
+)
 from .http import annotate_consumer_targets
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract, ContractLink
     from repowise.core.workspace.service_names import GatewayRoute
+
+    from .schemas import SchemaScripts
 
 
 @dataclass(frozen=True)
@@ -43,9 +52,21 @@ class TypeMatcher:
     keys: Callable[[Contract, dict[str, list[Contract]]], list[str]] | None = None
     #: A consumer of the type reaches one provider: when its host or base does
     #: not place it and two or more repos serve its id, it links to none of
-    #: them (:meth:`.common.MatchState.refuse`). Off for broadcasts and shared
-    #: tables, where every repo on the id is a true end.
+    #: them (:meth:`.common.MatchState.refuse`). Off for broadcasts and for
+    #: tables, which several repos may share (:func:`.data.own_schema_first`).
     one_provider_repo: bool = False
+    #: Narrows the providers of a consumer's id before any is linked, those in
+    #: its own service included. Diagnostics reads the same rule.
+    narrow: Callable[[list[Contract], Contract, SchemaScripts], list[Contract]] | None = None
+    #: A consumer this returns True for is served by a provider in its own
+    #: service when one declares its id, and links to no other: a relative
+    #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
+    own_service_first: Callable[[Contract], bool] | None = None
+    #: A consumer this returns True for is left to a later pass when only other repos
+    #: declare its id: its own repo serves it under a longer name.
+    own_repo_later: Callable[[MatchState, Contract], bool] | None = None
+    #: Narrows the providers of an id to those likelier to run it.
+    prefer: Callable[[list[Contract]], list[Contract]] | None = None
 
 
 MATCHERS: dict[str, TypeMatcher] = {
@@ -53,6 +74,8 @@ MATCHERS: dict[str, TypeMatcher] = {
         deferred=http.is_deferred,
         accepts=http.accepts,
         one_provider_repo=True,
+        own_service_first=http.reaches_own_origin,
+        own_repo_later=http.own_repo_mounts,
         passes=(
             http.gateway_pass,
             http.base_resolved_pass,
@@ -61,14 +84,18 @@ MATCHERS: dict[str, TypeMatcher] = {
             http.service_pass,
         ),
     ),
-    "grpc": TypeMatcher(one_provider_repo=True),
+    "grpc": TypeMatcher(one_provider_repo=True, prefer=registered_first),
     "topic": TypeMatcher(
         deferred=topic.is_binding,
         accepts=topic.accepts,
         passes=(topic.binding_pass,),
         keys=topic.matching_keys,
     ),
-    "data": TypeMatcher(accepts=data.accepts, passes=(data.shared_table_pass,)),
+    "data": TypeMatcher(
+        accepts=data.accepts,
+        narrow=data.own_database,
+        passes=(data.shared_table_pass, data.qualified_table_pass),
+    ),
 }
 
 _NO_RULES = TypeMatcher()
@@ -77,20 +104,37 @@ _NO_RULES = TypeMatcher()
 def _servers(state: MatchState, consumer: Contract, rules: TypeMatcher) -> list[Contract]:
     """Providers outside *consumer*'s own service that may serve it on its id.
 
-    A provider in its own service marks it served instead.
+    A provider in its own service marks it served instead, and is its only
+    server when the type's ``own_service_first`` holds for it.
     """
     if rules.keys is not None:
         keys = rules.keys(consumer, state.provider_index)
+        providers = [p for k in keys for p in state.provider_index[k]]
     else:
-        keys = find_matching_keys(consumer.contract_id, state.provider_index)
-    providers = [p for k in keys for p in state.provider_index[k]]
+        providers = state.providers_of(consumer)
+    if rules.narrow is not None:
+        providers = rules.narrow(providers, consumer, state.schema_scripts)
     servers: list[Contract] = []
+    served = False
     for provider in prefer_target_repo(providers, consumer):
         if internal(provider, consumer):
-            state.mark_served(consumer)
+            served = True
         elif rules.accepts is None or rules.accepts(provider, consumer):
             servers.append(provider)
+    if served:
+        state.mark_served(consumer)
+        if rules.own_service_first is not None and rules.own_service_first(consumer):
+            return []
     return servers
+
+
+def _left_to_own_repo(
+    state: MatchState, consumer: Contract, rules: TypeMatcher, servers: list[Contract]
+) -> bool:
+    """Whether only other repos serve *consumer*'s id, and its own repo does in a later pass."""
+    if rules.own_repo_later is None or not servers:
+        return False
+    return all(p.repo != consumer.repo for p in servers) and rules.own_repo_later(state, consumer)
 
 
 def _exact_pass(state: MatchState) -> None:
@@ -99,9 +143,15 @@ def _exact_pass(state: MatchState) -> None:
         if rules.deferred is not None and rules.deferred(consumer):
             continue
         servers = _servers(state, consumer, rules)
-        if rules.one_provider_repo and spans_repos(servers):
-            state.refuse(consumer)
-            continue
+        if rules.prefer is not None:
+            servers = rules.prefer(servers)
+        if rules.one_provider_repo:
+            servers = own_repo_first(servers, consumer)
+            if _left_to_own_repo(state, consumer, rules, servers):
+                continue
+            if spans_repos(servers):
+                state.refuse(consumer)
+                continue
         own = normalize_contract_id(consumer.contract_id)
         # A host or base token that names the provider's repo is what joined them.
         target = consumer.meta.get("target_repo") if consumer.meta.get("target_via") else None

@@ -82,6 +82,15 @@ describe("RelativeTime", () => {
     });
   });
 
+  it("hydrates an age past 30 days to the short date", async () => {
+    const { errors, html, text } = await renderThenHydrate(() => (
+      <RelativeTime date="2026-02-01T09:00:00Z" template="Indexed {time}" />
+    ));
+    expect(errors).toEqual([]);
+    expect(html).toContain("Feb 1, 2026");
+    expect(text).toBe("Indexed Feb 1");
+  });
+
   it("words the age from the viewer's clock when a server component built the copy", async () => {
     // What an RSC host passes: localised wording, built at server time, as
     // plain strings. Nothing in it carries the server's notion of "now".
@@ -197,10 +206,10 @@ describe("OverviewBody hydration", () => {
       () => <OverviewBody summary={summary()} routes={{ base: "/repos/r1" }} />,
     );
     expect(errors).toEqual([]);
-    // The change line and the hotspot row word their age once hydrated.
-    expect(html).toContain("Since the previous index, <time");
-    expect(html).toContain("Mar 19, 2026</time>");
-    expect(text).toContain("Since the previous index, 3d ago");
+    // The hotspot row words its age once hydrated; the seven-day line reads
+    // its window from the data, so both renders say the same.
+    expect(html).toContain("Mar 20, 2026</time>");
     expect(text).toContain("2d ago");
+    expect(text).toContain("Last 7 days");
   });
 });

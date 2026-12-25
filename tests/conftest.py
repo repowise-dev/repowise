@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -11,6 +12,16 @@ import sys
 from pathlib import Path
 
 import pytest
+
+# Git's auto-maintenance runs detached after commands like ``git commit`` and
+# creates and removes ``.git/objects/maintenance.lock`` while a test may be
+# copying that ``.git`` with ``shutil.copytree``. Turn it off for every git
+# process the suite starts, appending to any GIT_CONFIG_* pairs already set.
+_count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+for _i, (_key, _value) in enumerate((("maintenance.auto", "false"), ("gc.auto", "0")), _count):
+    os.environ[f"GIT_CONFIG_KEY_{_i}"] = _key
+    os.environ[f"GIT_CONFIG_VALUE_{_i}"] = _value
+os.environ["GIT_CONFIG_COUNT"] = str(_count + 2)
 
 #: Seconds per test file from a CI run, written by scripts/shard_weights.py.
 SHARD_WEIGHTS = Path(__file__).with_name("shard_weights.json")
@@ -154,6 +165,23 @@ def _no_real_editor_setup():
 
 
 @pytest.fixture(autouse=True)
+def _no_declared_claude_plugin(monkeypatch):
+    """The developer's plugin declaration never reaches a test.
+
+    With it set, registration writes nothing and every test expecting a write fails.
+    """
+    monkeypatch.delenv("REPOWISE_CLAUDE_PLUGIN_INSTALLED", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _not_run_from_a_worktree(monkeypatch):
+    """Registration tests read the same whether pytest runs from a worktree's venv or not."""
+    from repowise.cli.editor_integrations import claude_config
+
+    monkeypatch.setattr(claude_config, "running_from_worktree", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_local_ollama_probe(monkeypatch):
     """No test reaches an Ollama on this machine: the probe answers "not running".
 
@@ -183,6 +211,7 @@ def _no_background_commit_health():
 
     mp = MonkeyPatch()
     mp.setenv("REPOWISE_COMMIT_HEALTH_BACKGROUND", "0")
+    mp.setenv("REPOWISE_CHANGE_SUMMARIES_BACKGROUND", "0")
     yield
     mp.undo()
 
@@ -234,6 +263,12 @@ def _isolate_tokens_file(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
     """Keep a developer's ``~/.repowise/tokens.yaml`` from turning server auth on."""
     missing = tmp_path_factory.getbasetemp() / "no-tokens.yaml"
     monkeypatch.setenv("REPOWISE_TOKENS_FILE", str(missing))
+
+
+@pytest.fixture(autouse=True)
+def _strict_graph_build(monkeypatch: pytest.MonkeyPatch):
+    """A resolver bug fails the test instead of being skipped per file."""
+    monkeypatch.setenv("REPOWISE_STRICT_GRAPH", "1")
 
 
 _REAL_HOME = Path.home()
@@ -385,3 +420,31 @@ def dry_violation_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     from repowise.core.analysis import finding_registry
 
     monkeypatch.delitem(finding_registry.REGISTRY, "dry_violation")
+
+
+@pytest.fixture
+def deny_listing(monkeypatch: pytest.MonkeyPatch):
+    """``deny(path, error)`` makes listing *path* raise *error*; ``deny(path, None)`` allows it again.
+
+    ``os.walk`` sees the same failure on every system, where a real permission
+    change needs a non-root POSIX user or a Windows ACL.
+    """
+    denied: dict[str, type[OSError]] = {}
+    real = os.scandir
+
+    def scandir(path="."):
+        error = None if isinstance(path, int) else denied.get(os.path.normcase(os.path.abspath(path)))
+        if error is not None:
+            code = {PermissionError: errno.EACCES, FileNotFoundError: errno.ENOENT}[error]
+            raise error(code, os.strerror(code), os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    def deny(path: Path, error: type[OSError] | None = PermissionError) -> None:
+        key = os.path.normcase(os.path.abspath(path.resolve()))
+        denied.pop(key, None)
+        if error is not None:
+            denied[key] = error
+
+    return deny

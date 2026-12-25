@@ -135,7 +135,7 @@ def path_tokens(query: str, paths: Sequence[str] = ()) -> list[str]:
 
 def _has_code_extension(token: str) -> bool:
     """``plugin.go``, ``x.py``: a file name, not a dotted symbol name."""
-    return os.path.splitext(token)[1] in _code_exts()
+    return os.path.splitext(token)[1].lower() in _code_exts()
 
 
 def _names_indexed_segments(token: str, paths: Sequence[str]) -> bool:
@@ -221,10 +221,15 @@ def _folds_case(token: str) -> bool:
 
 def _names_symbol(token: str, names: Container[str]) -> bool:
     """Case-sensitive first, then case-insensitive where ``_folds_case`` allows;
-    a dotted token also counts when its last part names a symbol."""
+    a dotted token also counts when its last part names a symbol. A file name
+    (``call_resolver.py``) names a file: its extension is never a symbol."""
     if token in names or (_folds_case(token) and token.lower() in names):
         return True
-    return "." in token and _names_symbol(token.rsplit(".", 1)[1], names)
+    return (
+        "." in token
+        and not _has_code_extension(token)
+        and _names_symbol(token.rsplit(".", 1)[1], names)
+    )
 
 
 def _embedded_identifiers(query: str, names: Container[str] | None = None) -> list[str]:
@@ -271,6 +276,39 @@ def _unmistakably_code(token: str) -> bool:
     if "_" in body or any(ch.isdigit() for ch in body):
         return True
     return any(ch.islower() for ch in body) and any(ch.isupper() for ch in body[1:])
+
+
+_SENTENCE_END_RE = re.compile(r"(?<=[.?!])\s+|\n+")
+_ASKS_RE = re.compile(r"\b(?:what|how|where|when|why|who|which|does|do|is|are)\b", re.IGNORECASE)
+#: What brings a name in, before it: the name is not expected to exist yet.
+_BRINGS_IN_RE = re.compile(
+    r"\b(?:add(?:s|ed|ing)?|new|(?:chang|creat|declar|defin|expos|introduc|implement|mak|nam|"
+    r"register|replac|renam|support|writ|build)(?:e?s|e?d|e|ing|ten)?)\b",
+    re.IGNORECASE,
+)
+#: Says what the code should become, wherever it stands.
+_PROPOSES_RE = re.compile(r"\b(?:should|could|let'?s|need\w*|want\w*)\b", re.IGNORECASE)
+_QUOTED_RE = re.compile(r"""`[^`]*`|"[^"]*"|(?<!\w)'[^']*'(?!\w)""")
+
+
+def asks_about_name(question: str, name: str) -> bool:
+    """Whether a sentence of *question* asks what existing code *name* does.
+
+    A name inside a pasted path, log line or placeholder (``src/x9f2/a.py``,
+    ``\\nByte``), a hash, and a name the sentence wants to bring in are not asked about.
+    """
+    if not re.search(r"[a-z][A-Z]|[A-Za-z]_[A-Za-z]", name) or re.fullmatch(r"[0-9a-fA-F]+", name):
+        return False
+    written = re.compile(rf"(?:^|[\s(\"'`]){re.escape(name)}(?:\(\))?(?=$|[\s)\"'`,;?!]|\.(?:\s|$)|'s\b)")
+    # Several quoted words are a log line, a command or an error text.
+    question = _QUOTED_RE.sub(lambda m: " " if len(m[0].split()) > 1 else m[0], question)
+    return any(
+        (at := written.search(sentence))
+        and _ASKS_RE.search(sentence, 0, at.start())
+        and not _BRINGS_IN_RE.search(sentence, 0, at.start())
+        and not _PROPOSES_RE.search(sentence)
+        for sentence in _SENTENCE_END_RE.split(question)
+    )
 
 
 def defined_identifiers(query: str, names: Container[str]) -> list[str]:
@@ -342,7 +380,9 @@ def _in_code_context(query: str, m: re.Match[str]) -> bool:
 def _name_lookup_keys(query: str) -> set[str]:
     """Lowered names ``_embedded_identifiers`` may test for ``query``, so a
     caller loads only these rows of the symbol table."""
-    return {t.rsplit(".", 1)[-1].lower() for t in _name_tokens(query)}
+    return {
+        t.rsplit(".", 1)[-1].lower() for t in _name_tokens(query) if not _has_code_extension(t)
+    }
 
 
 _CAMEL_HUMP_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
@@ -558,6 +598,47 @@ def regex_query(query: str) -> re.Pattern[str] | None:
 _WINDOWS_PATH = re.compile(r"^[\w.-]*(?:\\[\w.-]{2,}){2,}$")
 
 
+def _re_internals() -> tuple[Any, Any]:
+    """Return CPython's internal ``(re._constants, re._parser)`` modules."""
+    import importlib
+
+    return importlib.import_module("re._constants"), importlib.import_module("re._parser")
+
+
+def _longest_literal(items: Any) -> str | None:
+    """The longest printable, UTF-8-encodable run of 3+ plain characters
+    unconditionally required by *items*.
+
+    Walks top-level items and unconditional non-case-insensitive groups;
+    anything inside a branch, repeat, lookaround, or character class breaks
+    the run so optional text never counts.
+    """
+    c, _ = _re_internals()
+    best = run = ""
+
+    def walk(seq: Any) -> None:
+        nonlocal best, run
+        for op, av in seq:
+            if op is c.LITERAL:
+                run += chr(av)
+                if len(run) > len(best):
+                    best = run
+            elif op is c.SUBPATTERN and not (av[1] & re.IGNORECASE):
+                walk(av[3])
+            else:
+                run = ""
+
+    walk(items)
+    # A line never holds a newline, and a lone surrogate has no bytes to find.
+    if len(best) < 3 or not best.isprintable():
+        return None
+    try:
+        best.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return best
+
+
 def required_literal(pattern: re.Pattern[str]) -> str | None:
     """The longest run of plain characters every match contains, 3 or more long.
 
@@ -567,21 +648,155 @@ def required_literal(pattern: re.Pattern[str]) -> str | None:
     """
     if pattern.flags & re.IGNORECASE:
         return None
-    from re import _constants as c  # type: ignore[attr-defined]
-    from re import _parser  # type: ignore[attr-defined]
+    _, parser = _re_internals()
+    return _longest_literal(parser.parse(pattern.pattern))
 
-    best = run = ""
-    for op, av in _parser.parse(pattern.pattern):
-        run = run + chr(av) if op is c.LITERAL else ""
-        best = max(best, run, key=len)
-    # A line never holds a newline, and a lone surrogate has no bytes to find.
-    if len(best) < 3 or not best.isprintable():
+
+def _skip_char_class(text: str, start: int) -> int:
+    """Advance from ``text[start] == '['`` past the closing ``']'``."""
+    i = start + 1
+    if i < len(text) and text[i] == "^":
+        i += 1
+    if i < len(text) and text[i] == "]":
+        i += 1
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            i += 2
+            continue
+        i += 1
+        if ch == "]":
+            break
+    return i
+
+
+def _split_top_level_pipes(text: str) -> list[str]:
+    """Split *text* on unescaped ``|`` at parenthesis depth 0 outside ``[...]``."""
+    parts: list[str] = []
+    start = depth = i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            i += 2
+            continue
+        if ch == "[":
+            i = _skip_char_class(text, i)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "|" and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+_LEADING_FLAGS = re.compile(r"^\(\?[aiLmsux-]+(?:\))")
+_LEADING_ANCHOR = re.compile(r"^(?:\^|\\[AbBZ])")
+_TRAILING_ANCHOR = re.compile(r"(?<!\\)(?:\$|\\[bBZ])$")
+_GROUP_PREFIX = re.compile(r"^\((?:\?(?:P<[^>]+>|[aiLmsux-]*:))?")
+
+
+def _strip_outer_anchors(text: str) -> str:
+    """Strip leading inline global flags and outer anchors from *text*."""
+    s = text
+    while m := _LEADING_FLAGS.match(s):
+        s = s[m.end() :]
+    while m := _LEADING_ANCHOR.match(s):
+        s = s[m.end() :]
+    while m := _TRAILING_ANCHOR.search(s):
+        s = s[: m.start()]
+    return s
+
+
+def _matching_close_paren(text: str) -> int:
+    """Index of the ``')'`` matching ``text[0] == '('``, or ``-1``."""
+    depth = i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            i += 2
+            continue
+        if ch == "[":
+            i = _skip_char_class(text, i)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _unwrap_outer_group(text: str) -> str | None:
+    """Strip outer anchors and one balanced enclosing group around *text*, if any."""
+    s = _strip_outer_anchors(text)
+    if not s.startswith("(") or _matching_close_paren(s) != len(s) - 1:
         return None
-    try:
-        best.encode("utf-8")
-    except UnicodeEncodeError:
+    m = _GROUP_PREFIX.match(s)
+    return s[m.end() : -1] if m else None
+
+
+def _extract_branch_texts(pattern_text: str, count: int) -> list[str]:
+    """The raw source text of each branch in a top-level alternation."""
+    cur = pattern_text
+    for _ in range(4):
+        parts = _split_top_level_pipes(cur)
+        if len(parts) == count:
+            return parts
+        if len(parts) != 1:
+            break
+        unwrapped = _unwrap_outer_group(cur)
+        if unwrapped is None:
+            break
+        cur = unwrapped
+    return [f"branch {i + 1}" for i in range(count)]
+
+
+def _unwrap_ast_items(items: list[Any], c: Any) -> list[Any]:
+    """Strip outer anchors and single unconditional non-IGNORECASE groups."""
+    cur = items
+    while True:
+        while cur and cur[0][0] is c.AT:
+            cur = cur[1:]
+        while cur and cur[-1][0] is c.AT:
+            cur = cur[:-1]
+        if len(cur) == 1 and cur[0][0] is c.SUBPATTERN and not (cur[0][1][1] & re.IGNORECASE):
+            cur = list(cur[0][1][3])
+            continue
+        return cur
+
+
+def branch_literals(pattern: re.Pattern[str]) -> list[tuple[str, str | None]] | None:
+    """``[(branch_text, required_literal), ...]`` when *pattern*'s top level is
+    an alternation, else ``None``.
+
+    Each branch's literal is read with the same rule as :func:`required_literal`,
+    including any common prefix/suffix ``re._parser`` factored outside the
+    ``BRANCH`` node. ``None`` for a case-insensitive pattern or a pattern whose
+    top level is not a single alternation.
+    """
+    if pattern.flags & re.IGNORECASE:
         return None
-    return best
+    c, parser = _re_internals()
+    items = _unwrap_ast_items(list(parser.parse(pattern.pattern)), c)
+    branch_indices = [i for i, (op, _av) in enumerate(items) if op is c.BRANCH]
+    if len(branch_indices) != 1:
+        return None
+    idx = branch_indices[0]
+    prefix, branches, suffix = items[:idx], items[idx][1][1], items[idx + 1 :]
+    if len(branches) < 2:
+        return None
+    texts = _extract_branch_texts(pattern.pattern, len(branches))
+    return [
+        (text, _longest_literal([*prefix, *branch, *suffix]))
+        for text, branch in zip(texts, branches, strict=True)
+    ]
 
 
 def query_pattern(query: str) -> tuple[str, Any] | None:

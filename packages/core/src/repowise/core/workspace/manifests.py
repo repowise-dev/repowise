@@ -1,18 +1,12 @@
-"""Package manifests across a workspace: one table keyed by ecosystem.
+"""Package dependencies between the repos of a workspace, read from manifests.
 
-Each :class:`Ecosystem` names the files that mark a directory as a service root
-(read by :mod:`.extractors.service_boundary`) and, where it has one, the scanner
-that turns its manifests into cross-repo package edges (read by
-:func:`detect_package_dependencies_with_diagnostics`). Adding an ecosystem is
-one row; the two consumers cannot drift apart.
-
-Service markers are deliberately not the language registry's package-root
-manifests: a ``Dockerfile`` or ``requirements.txt`` marks a deployable service
-without being a package, while build files such as ``*.csproj`` mark packages
-inside one service.
+Each of :data:`SCANNERS` turns one ecosystem's manifests into cross-repo package
+edges (read by :func:`detect_package_dependencies_with_diagnostics`). Which
+folders are services is not decided here: see
+:mod:`repowise.core.build_units.services`.
 
 :func:`_index_manifests` reads every repo once up front: one pruned walk finds
-the .NET, Maven and composer manifests, the declared npm workspace gives the
+the .NET, Maven, CMake and composer manifests, the declared npm workspace gives the
 npm packages the repo publishes, and the root ``pyproject.toml`` with its uv
 workspace members gives the Python distributions, so a dependency can match a
 sibling repo by package *name*, not only by a relative path.
@@ -20,20 +14,20 @@ sibling repo by package *name*, not only by a relative path.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json, load_xml
 from repowise.core.ingestion.composer import (
     COMPOSER_JSON,
     ComposerManifest,
     is_package_dir,
     read_composer,
 )
-from repowise.core.ingestion.external_systems import _dist_key, pypi
+from repowise.core.ingestion.external_systems import _dist_key, cmake, pypi
 from repowise.core.ingestion.resolvers.ts_workspace import (
     build_workspace_map,
     read_workspaces_field,
@@ -62,7 +56,7 @@ class CrossRepoPackageDep:
     source_manifest: str
     # npm_local_path, npm_workspace, npm_package, composer_path, composer_package,
     # pip_path, pip_package, cargo_path, go_replace, dotnet_project_ref, dotnet_nuget_internal,
-    # maven_coordinate
+    # maven_coordinate, cmake_path
     kind: str
     target_package: str = ""
     target_manifest: str = ""
@@ -106,6 +100,9 @@ class _ManifestIndex:
     trees: dict[Path, Any] = field(default_factory=dict)
     by_repo: dict[str, list[Path]] = field(default_factory=dict)
     poms_by_repo: dict[str, list[Path]] = field(default_factory=dict)
+    cmake_by_root: dict[Path, list[Path]] = field(default_factory=dict)
+    alias_by_root: dict[Path, str] = field(default_factory=dict)
+    ambiguous_roots: set[Path] = field(default_factory=set)
     assembly_to_repo: dict[str, str] = field(default_factory=dict)
     #: alias -> [(repo-relative manifest path, decoded package.json)]
     npm_by_repo: dict[str, list[tuple[str, dict]]] = field(default_factory=dict)
@@ -128,7 +125,7 @@ class _ManifestIndex:
 
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return load_json(path.read_text(encoding="utf-8"), path)
     except (OSError, ValueError):
         return None
 
@@ -174,7 +171,7 @@ def _walk_project_manifests(
     repo_root: Path,
     index: _ManifestIndex,
 ) -> tuple[list[Path], list[Path], list[ComposerManifest]]:
-    """Collect .NET, Maven and first-party composer manifests in one pruned walk."""
+    """Collect .NET, Maven, CMake and first-party composer manifests in one pruned walk."""
     from xml.etree import ElementTree as ET
 
     from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
@@ -198,6 +195,8 @@ def _walk_project_manifests(
             path = dirpath / filename
             if filename == "pom.xml":
                 poms.append(path)
+            elif filename in cmake.filenames:
+                index.cmake_by_root.setdefault(repo_root, []).append(path)
             elif filename == COMPOSER_JSON:
                 rel = path.parent.relative_to(repo_root).as_posix()
                 rel = "" if rel == "." else rel
@@ -208,7 +207,7 @@ def _walk_project_manifests(
                 if any(part.lower() in _CSPROJ_SKIP_DIRS_LOWER for part in relative_dirs):
                     continue
                 try:
-                    index.trees[path] = ET.parse(path)
+                    index.trees[path] = ET.ElementTree(load_xml(path.read_bytes(), path))
                 except (ET.ParseError, OSError):
                     continue
                 csprojects.append(path)
@@ -232,6 +231,9 @@ def _index_manifests(repo_paths: dict[str, Path]) -> _ManifestIndex:
     # Insertion order matches the previous per-alias rebuild, so a name
     # defined in two repos still resolves to the last repo in repo_paths.
     for alias, path in repo_paths.items():
+        # Existing path scanners prefer the first alias on ties. CMake refuses ties.
+        if index.alias_by_root.setdefault(path, alias) != alias:
+            index.ambiguous_roots.add(path)
         found, poms, composer = _walk_project_manifests(path, index)
         for csproj in found:
             index.assembly_to_repo[_assembly_name(index.trees[csproj], csproj)] = alias
@@ -269,26 +271,16 @@ _Deps = Iterator["CrossRepoPackageDep | None"]
 def _resolve_target_repo(
     relative_ref: str,
     source_repo_path: Path,
-    repo_paths: dict[str, Path],
+    alias_by_root: dict[Path, str],
 ) -> str | None:
     """Resolve a relative path reference to a repo alias, or None."""
     try:
         target_abs = (source_repo_path / relative_ref).resolve()
-        # Most-specific root first makes physically nested selected repos
-        # deterministic. Path.relative_to supplies the separator-aware
-        # containment check that string prefixes (``lib`` vs ``lib-old``) do not.
-        roots = sorted(
-            repo_paths.items(),
-            key=lambda item: len(item[1].parts),
-            reverse=True,
-        )
-        for alias, repo_path in roots:
-            try:
-                target_abs.relative_to(repo_path)
-            except ValueError:
-                continue
-            else:
-                return alias
+        # Nearest selected ancestor wins, without sorting every workspace
+        # root for each subdirectory in a large CMake project.
+        for root in (target_abs, *target_abs.parents):
+            if root in alias_by_root:
+                return alias_by_root[root]
     except Exception:
         # A manifest reference that cannot be resolved to a path is the one
         # way this returns None without having compared anything, so it is
@@ -305,7 +297,7 @@ def _resolve_target_repo(
 def _path_dep(
     index: _ManifestIndex, alias: str, base: Path, ref: str, manifest: str, kind: str
 ) -> CrossRepoPackageDep | None:
-    target = _resolve_target_repo(ref, base, index.repo_paths)
+    target = _resolve_target_repo(ref, base, index.alias_by_root)
     if target and target != alias:
         return CrossRepoPackageDep(
             source_repo=alias, target_repo=target, source_manifest=manifest, kind=kind
@@ -453,6 +445,36 @@ def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
                 yield _name_dep(index, alias, "pypi", key, version, manifest, "pip_package")
 
 
+def _cmake_manifests(index: _ManifestIndex, alias: str, root: Path) -> Iterator[Path]:
+    """Skip third-party and generated lists, and never read a sibling's manifest as ours."""
+    from repowise.core.code_origin import is_vendored_or_generated_path
+    from repowise.core.fs_walk import POLICY_BLOCKED_DIRS
+
+    excluded = cmake.BUILD_DIRS | POLICY_BLOCKED_DIRS
+    for path in index.cmake_by_root.get(root, ()):
+        rel = path.relative_to(root)
+        if excluded.intersection(rel.parts) or is_vendored_or_generated_path(rel.as_posix()):
+            continue
+        if path.is_symlink() or not path.is_file():
+            continue
+        if _resolve_target_repo(".", path.parent, index.alias_by_root) == alias:
+            yield path
+
+
+def _scan_cmake(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
+    """Only owned list files and existing, uniquely owned source directories."""
+    if repo_path in index.ambiguous_roots:
+        return
+    for path in _cmake_manifests(index, alias, repo_path):
+        rel = path.relative_to(repo_path).as_posix()
+        for ref in cmake.local_source_dirs(path):
+            dep = _path_dep(index, alias, path.parent, ref, rel, "cmake_path")
+            if dep is None or index.repo_paths[dep.target_repo] in index.ambiguous_roots:
+                continue
+            if (path.parent / ref).is_dir():
+                yield dep
+
+
 def _scan_cargo(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     """Cargo path dependencies."""
     cargo_path = repo_path / "Cargo.toml"
@@ -460,7 +482,8 @@ def _scan_cargo(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
         return
     data = _load_toml(cargo_path)
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-        for spec in data.get(section, {}).values():
+        table = data.get(section)
+        for spec in table.values() if isinstance(table, dict) else ():
             if isinstance(spec, dict) and "path" in spec:
                 yield _path_dep(index, alias, repo_path, spec["path"], "Cargo.toml", "cargo_path")
 
@@ -471,8 +494,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     if not go_mod.is_file():
         return
     try:
-        content = go_mod.read_text(encoding="utf-8")
-    except Exception:
+        content = go_mod.read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return
     in_replace_block = False
     for line in content.splitlines():
@@ -485,8 +508,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
             continue
         if stripped.startswith("replace ") or in_replace_block:
             parts = stripped.replace("replace ", "").split("=>")
-            if len(parts) == 2:
-                target_path = parts[1].strip().split()[0]  # first token after =>
+            if len(parts) == 2 and parts[1].strip():
+                target_path = parts[1].split()[0]  # first token after =>
                 if target_path.startswith("..") or target_path.startswith("./"):
                     yield _path_dep(index, alias, repo_path, target_path, "go.mod", "go_replace")
 
@@ -547,7 +570,7 @@ def _scan_csproj(
                 continue
             if tag == "ProjectReference":
                 rel = include.replace("\\", "/")
-                target = _resolve_target_repo(rel, csproj.parent, repo_paths)
+                target = _resolve_target_repo(rel, csproj.parent, index.alias_by_root)
                 if target and target != alias:
                     results.append(
                         CrossRepoPackageDep(
@@ -584,31 +607,18 @@ def _scan_dotnet(index: _ManifestIndex, alias: str, repo_path: Path) -> list[Cro
 Scanner = Callable[[_ManifestIndex, str, Path], Iterable[CrossRepoPackageDep | None]]
 
 
-@dataclass(frozen=True, slots=True)
-class Ecosystem:
-    name: str
-    #: Files whose presence (next to source) marks a directory as a service root.
-    markers: tuple[str, ...]
-    #: Per-repo cross-repo edge scanner. Maven has none here: a coordinate only
-    #: resolves against every repo's reactor at once, so it runs as one
-    #: workspace pass after the table.
-    scan: Scanner | None = None
-
-
-ECOSYSTEMS: tuple[Ecosystem, ...] = (
-    Ecosystem("npm", (PACKAGE_JSON,), _scan_npm),
-    Ecosystem("composer", (COMPOSER_JSON,), _scan_composer),
-    Ecosystem("python", ("pyproject.toml", "requirements.txt"), _scan_python),
-    Ecosystem("cargo", ("Cargo.toml",), _scan_cargo),
-    Ecosystem("go", ("go.mod",), _scan_go_mod),
-    Ecosystem("dotnet", (), _scan_dotnet),
-    Ecosystem("maven", ("pom.xml",)),
-    Ecosystem("gradle", ("build.gradle", "build.gradle.kts")),
-    Ecosystem("mix", ("mix.exs",)),
-    Ecosystem("container", ("Dockerfile",)),
+#: One per ecosystem that can name another repo's package. Maven has none here:
+#: a coordinate only resolves against every repo's reactor at once, so it runs
+#: as one workspace pass after these.
+SCANNERS: tuple[Scanner, ...] = (
+    _scan_npm,
+    _scan_composer,
+    _scan_python,
+    _scan_cargo,
+    _scan_go_mod,
+    _scan_dotnet,
+    _scan_cmake,
 )
-
-SERVICE_MARKERS: frozenset[str] = frozenset(m for eco in ECOSYSTEMS for m in eco.markers)
 
 
 # ---------------------------------------------------------------------------
@@ -644,10 +654,8 @@ def detect_package_dependencies_with_diagnostics(
     index = _index_manifests(resolved_repo_paths)
 
     for alias, path in resolved_repo_paths.items():
-        for eco in ECOSYSTEMS:
-            if eco.scan is None:
-                continue
-            for dep in eco.scan(index, alias, path):
+        for scan in SCANNERS:
+            for dep in scan(index, alias, path):
                 if dep is not None:
                     results.setdefault(_dep_key(dep), dep)
 

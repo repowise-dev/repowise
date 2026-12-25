@@ -1,33 +1,25 @@
 # Graph Intelligence
 
-repowise builds a two-tier graph of your codebase, files and symbols, with no
-model calls and no network. It needs no LLM key, is built during
-`repowise init` and is kept current by `repowise update`. Every edge carries its
-own evidence: the strategy that produced it and the confidence that strategy
-earns, so an agent or a reviewer can tell a fact from a guess. An LLM is only
-an optional upgrade for wiki prose, so the graph is reproducible.
+Use the graph to see who depends on a file or symbol, what a change can break,
+and how much to trust each link. repowise builds a two-tier graph of your
+codebase, files and symbols, with no model calls, no network and no LLM key. It
+is built during `repowise init` and kept current by `repowise update`. Every
+edge carries the strategy that produced it and the confidence that strategy
+earns, so an agent or a reviewer can tell a fact from a guess.
 
 <p>
-  <img src="https://img.shields.io/badge/18-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="18 edge types" />
-  <img src="https://img.shields.io/badge/40-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="40 resolution origins" />
-  <img src="https://img.shields.io/badge/28-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="28 full-AST languages" />
+  <img src="https://img.shields.io/badge/19-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="19 edge types" />
+  <img src="https://img.shields.io/badge/37-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="37 resolution origins" />
+  <img src="https://img.shields.io/badge/31-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="31 full-AST languages" />
   <img src="https://img.shields.io/badge/0-LLM_calls-1E293B?style=flat-square&labelColor=0A0A0A" alt="zero LLM calls" />
 </p>
-
-**Contents:** [Quick start](#quick-start), [How an edge is made](#how-an-edge-is-made),
-[How far to trust it](#how-far-to-trust-it), [What is in the graph](#what-is-in-the-graph),
-[Every edge says how it got there](#every-edge-says-how-it-got-there),
-[Typing the receiver](#typing-the-receiver), [Edge types](#edge-types),
-[Flows that say why they stopped](#flows-that-say-why-they-stopped),
-[What the graph powers](#what-the-graph-powers), [Seeing it yourself](#seeing-it-yourself),
-[Limits](#limits)
 
 ## Quick start
 
 ```bash
 repowise init                                    # builds the graph; no API key needed
 repowise context src/app.py --include callers    # who depends on this file, with confidence
-repowise serve                                   # dashboard: Graph, Architecture, Coupling, Blast radius
+repowise serve                                   # dashboard: Architecture, Knowledge Graph, Review
 ```
 
 From an agent, over MCP:
@@ -37,12 +29,14 @@ get_context(targets=["src/app.py::App.run"], include=["callers"])
 get_symbol(id="src/app.py::App.run", depth=2)
 ```
 
-`get_context` lists callers and callees with their confidence; `get_symbol` at
+`get_context` lists callers and callees with their confidence. `get_symbol` at
 depth 2 also returns the bodies the symbol calls. Both expansions drop call
 edges below 0.7, which keeps the repo-wide name guesses out of them (see
 [how an agent should read confidence](#how-an-agent-should-read-confidence)).
 
-## How an edge is made
+## Reading the results
+
+### How an edge is made
 
 To draw an edge for `user.save()`, a tool has to know what `user` is.
 repowise reads the receiver's declared type and resolves `save` on that type.
@@ -50,39 +44,12 @@ Where it cannot, it falls back to matching the name across the repo, and the
 edge says which of the two happened. A wrong arrow that looks like an answer is
 worse than a labelled guess, so nothing turns a guess into a fact.
 
-An edge is two claims, made in two stages that fail in different ways:
-
-| Stage | What it does | Fails when | Costs you |
-|---|---|---|---|
-| Capture | A per-language tree-sitter query notices that a call was written | no query covers that call shape | recall: the edge does not exist |
-| Resolution | Turns the captured name and receiver into one declaration in one file; the 40 resolution origins live here | the receiver cannot be typed, or the name is ambiguous | precision if it guesses, recall if it declines |
-
-A missed capture is silent, so it is measured against a compiler. A bad
-resolution is visible, because the origin on the edge names the strategy, so a
-wrong class of edge is found and fixed once. At the bottom of the ladder
-repowise declines to guess, trading recall for precision. The design and the
-capture queries are in
+A call can go missing in two ways: the parser did not notice it, or the resolver
+declined to guess what it calls. At the bottom of the ladder repowise prefers a
+missing edge to a wrong one. The design is in
 [architecture/graph-algorithms.md](../architecture/graph-algorithms.md#call-edges-capture-resolution-and-measurement).
 
-## How far to trust it
-
-| Answer key | Scope | Result |
-|---|---|---|
-| Compiler (Go RTA call graph, `tsc`) | Go and TypeScript, 7 cells over 5 repositories, 37,853 compiler edges | Precision 0.976 to 0.995 |
-| javac | Java, 7 repositories (3 held out) | Precision 0.898 to 1.000 |
-| Compiler index | C on git, held out from all tuning | Precision 0.979 at 0.837 recall |
-
-In all seven Go and TypeScript cells, no tool in the five-tool comparison that
-finds as much of the call graph gets more of it right; two tools post higher
-precision in some cells by drawing much smaller graphs. Recall leads in three of
-the seven cells, and most misses are dynamic dispatch. Dart, Kotlin, C#, C++,
-Rust and Python (against jedi, a static analyser) are measured in the same table.
-
-Per-language figures, the five-tool table and sample sizes:
-[BENCHMARKS.md: accuracy by language](../BENCHMARKS.md#accuracy-by-language)
-and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compiler-five-tools).
-
-## What is in the graph
+### What is in the graph
 
 **Two tiers of node.** Files and packages on one tier; functions, classes,
 methods and interfaces on the other. Third-party packages appear as lightweight
@@ -103,37 +70,14 @@ features disagree about what counts as a dependency:
 | Symbol use | "what reaches this symbol?" Containment is excluded, since a class holding a method is not a use of it |
 | Reachability | "does anything use this at all?" The dead-code view |
 
-## Every edge says how it got there
+### Every edge says how it got there
 
 Each `calls` and `references` edge is stamped with a **resolution origin**: the
-named strategy that produced it. There are 40, from a closed vocabulary, and
-each one carries exactly one confidence, so the origin distribution and the
-confidence histogram are two views of the same data. The table lists the 19
-base origins; the other 21 are [receiver-typing variants](#typing-the-receiver).
+named strategy that produced it. There are 37, and each one carries exactly one
+confidence. Every origin is listed in
+[resolution origins](../architecture/language-support.md#resolution-origins).
 
-| Confidence | Origin | What was established |
-|:---:|---|---|
-| 0.95 | `same_file` | The callee is defined in the calling file |
-| 0.95 | `self_scope` | `self` / `this`: a method on the caller's own class |
-| 0.95 | `enclosing_class` | A bare call, bound to the caller's own class |
-| 0.93 | `receiver_same_file` | The receiver names a type declared in this file |
-| 0.93 | `scoped_name` | C/C++ `Qualifier::name()`: the class is written at the call site |
-| 0.90 | `import_scoped` | The name was imported from the file that defines it |
-| 0.90 | `same_package` | A sibling file that needs no import (Go, JVM) |
-| 0.90 | `receiver_same_package` | The receiver is a class in the same package (JVM) |
-| 0.90 | `self_inherited` | `self` / `this` or Python `super()`, found on exactly one ancestor |
-| 0.90 | `enclosing_inherited` | A bare call, found on exactly one ancestor |
-| 0.88 | `package_alias` | Go `pkg.Func`, resolved across the whole package |
-| 0.88 | `module_alias` | The receiver is an imported module, or a Rust module path (`crate::index::open_ro()`, `super::f()`, a `mod` the file declares) walked down the module tree |
-| 0.88 | `crate_root` | A Rust crate-scoped reference |
-| 0.88 | `receiver_import` | The receiver's type was found in an imported file |
-| 0.85 | `import_merged` | It is in one of the imported files; which one is unattributed |
-| 0.85 | `same_target` | C/C++: a sibling translation unit of the same build target |
-| 0.75 | `receiver_global` | The `(class, method)` pair exists somewhere in the repo |
-| 0.50 | `global_unique` | The name is unique repo-wide. A guess, and stored as one |
-| 0.50 | `import_elsewhere` | Python: the name is imported only inside another function of the file, and that one import is read here. A guess |
-
-### How an agent should read confidence
+#### How an agent should read confidence
 
 | Confidence | Read it as |
 |:---:|---|
@@ -146,9 +90,9 @@ An agent tracing a flow can decline anything below a threshold and know what it
 declined. A reviewer reading a blast radius can tell "this definitely breaks"
 from "this shares a method name with something that breaks".
 
-## Typing the receiver
+### Typing the receiver
 
-21 of the 40 origins read the receiver's declaration and resolve the method on
+Where it can, repowise reads what type a value has and resolves the method on
 that type, instead of matching a bare method name.
 
 ```java
@@ -159,35 +103,13 @@ void handle(UserRepo repo) {     // parameter declares the type
 }
 ```
 
-| Family | Example | Origins |
-|---|---|:---:|
-| Locals and parameters, including Go's method receiver | `var repo = new UserRepo()`, `func (s *Server) handle()` | 4 |
-| Fields of the enclosing class | `this.cache.evict(...)` | 4 |
-| Framework-retyped symbols | `@shared_task def add` makes `add` a `Task`, so `add.s()` is `Task::s` | 4 |
-| C# extension methods and Kotlin extension functions, via the type they extend or one of its ancestors | `items.Paged(10)`, `helper.logScreenView(name)` | 3 |
-| Dotted receivers typed hop by hop through declared fields | `this.a.b.m()` | 2 |
-| The declared return type of an inner call | `repo.find(id).save()` | 4 |
+This works through locals, parameters, fields, chained fields and declared
+return types. Which languages use which method is in
+[receiver typing](../architecture/language-support.md#receiver-typing).
 
-The families map onto the same scopes as the base origins (same file, same
-package, import, global), and a typed origin shares its untyped twin's
-confidence: the inferred type had to declare the method before any edge was
-emitted. A Python function whose every `return` hands on an imported module
-(`def load(): import mod; return mod`) types its call as that module, so
-`load().f()` and `m = load(); m.f()` reach `mod.f` under the return-type and
-local-typed origins. Declaration scanning covers Java, C#, Python, Go, Kotlin, Swift,
-TypeScript, Rust and C++. Other languages use the base origins and say so on
-every edge.
+### Edge types
 
-A chained call nothing types on the result of a library call or a constructor
-(`Path(p).resolve()`, a library builder) never falls back to a module-level
-function of the same name: that result is a value, and a value's method is a
-method. A repo function's result may be a module (`_lazy_mod().helper()`), so
-it keeps the fallback. Ceiling: a library call that returns a module
-(`importlib.import_module(name).f()`) stays unlinked.
-
-## Edge types
-
-The graph has 18 edge types, each one a distinct claim. These seven matter most
+The graph has 19 edge types, each one a distinct claim. These eight matter most
 when you read an answer:
 
 | Edge | Claims | Does not claim |
@@ -196,6 +118,7 @@ when you read an answer:
 | `references` | Something holds a handle to this function: a dispatch-table entry, a callback field, a registration macro | That it is ever invoked. Enough to make deleting it unsafe, not enough to call it a call |
 | `dispatches_to` | A base method points at an implementation that could answer for it | A proven override. No signature is compared |
 | `framework_binds` | A framework wires these two symbols together: a pytest fixture, a Spring injection | A call. Nothing here is source a parser could have seen |
+| `starts_job` | This function queues that Celery task, with `delay` or `apply_async` | That the task runs inside the caller. A worker runs it, so execution flows stop at the send |
 | `type_use` | A type is referenced in a constructor, method, delegate or record parameter | An import. Weighted below one |
 | `co_changes` | These files keep changing in the same commit | Any code dependency at all |
 | `documents` | A Markdown document links to this file (confidence 1.0) or names its path in backticks (0.8) | That the document depends on it, or that it is used. Graph metrics, dead-code reachability, health dependents and dependency paths ignore it |
@@ -206,7 +129,14 @@ The other eleven are `imports`, `defines`, `has_method`, `extends`,
 registration layers out of dead-code reports, and a `framework_binds` hop counts
 as a use without appearing in an execution flow as a call.
 
-## Flows that say why they stopped
+### Calls across a native boundary
+
+When C#, Java or Kotlin code declares a native function (P/Invoke or JNI),
+repowise links the declaration to the C or C++ function it names. Callers, blast
+radius and dead code then follow the call into native code
+([how names are matched](../architecture/graph-algorithms.md#resolution-edge-cases)).
+
+### Flows that say why they stopped
 
 An execution flow walks the call graph from an entry point, and every flow ends
 with one of six reasons:
@@ -217,14 +147,67 @@ with one of six reasons:
 | `cycle` | Every successor was already on this trace: recursion or mutual calls |
 | `depth_limit` | The hop budget ran out. Nothing is known beyond it |
 | `confidence_filtered` | Every successor sat below the confidence floor |
-| `excluded_target` | Every successor was a test, demo or fixture node |
+| `excluded_target` | Every successor was in a file a flow leaves out: a test, test double, example, tooling or build file |
 | `callees_truncated` | Rows were cut before the walk saw them |
 
 `no_callees` is not called a leaf: a symbol whose calls were not resolved looks
 the same as a function that calls nothing. When a confidence floor stopped the
 walk, the flow reports which origins it declined.
 
-## What the graph powers
+## Accuracy and limits
+
+| Answer key | Scope | Result |
+|---|---|---|
+| Compiler (Go RTA call graph, `tsc`) | Go and TypeScript, 7 cells over 5 repositories, 37,853 compiler edges | Precision 0.979 to 0.997 |
+| javac | Java, 7 repositories (3 held out) | Precision 0.901 to 1.000 |
+| Compiler index | C on git, held out from all tuning | Precision 0.975 at 0.921 recall |
+
+In all seven Go and TypeScript cells, no tool in the five-tool comparison that
+finds as much of the call graph gets more of it right. Two tools post higher
+precision in some cells by drawing much smaller graphs. Recall leads in three of
+the seven cells. On syft, most misses are interface dispatch. Dart, Kotlin, C#, C++,
+Rust and Python (against jedi, a static analyser) are measured in the same table.
+
+Per-language figures, the five-tool table and sample sizes:
+[BENCHMARKS.md: accuracy by language](../BENCHMARKS.md#accuracy-by-language)
+and [every repository and tool](../BENCHMARKS_METHODS.md#method-graph).
+
+- An empty caller or callee list means none were found, not that none exist.
+  Typed languages with explicit declarations resolve best.
+- Interface dispatch is a possible target, not a proven one: `dispatches_to`
+  compares no signature.
+- Recall is lower than the leading tool in four of seven compiler-graded cells.
+  Read a precision figure together with its recall.
+- Unused methods are reported only for C# and Apex
+  ([DEAD_CODE.md](DEAD_CODE.md#c-methods)).
+
+## Where it shows up
+
+**For your agent**, over MCP:
+
+| Tool | Gives you |
+|---|---|
+| `get_context(targets)` | Dependencies, dependents and co-change partners for a file or symbol. `include=["callers"]` for callers with confidence |
+| `get_symbol(id, depth)` | One symbol's verified body. Depth 2-3 adds the bodies it calls |
+| `get_risk(targets)` | What history and the graph say about touching these paths |
+| `get_dead_code()` | Unreachable files, unused exports and zombie packages, by confidence tier |
+| `get_execution_flows()` | Traced flows with their termination reason (opt-in) |
+| `get_blast_radius()` | Cross-repo impact, in workspace mode (opt-in) |
+
+Opt-in tools are enabled through the tool surface settings. See
+[MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_execution_flows).
+
+**In the dashboard**, `repowise serve` draws the graph on the Architecture page
+(with a Coupling tab) and the Knowledge Graph page. What a change can break is on
+the Review page, and dead code is a tab of Code Health.
+
+**Across a multi-repo workspace**, a service-level system graph adds declared
+dependency rules between services, cycle detection, a dependency-structure matrix
+and a 1-10 architecture score. See
+[Architecture Conformance](../scale/WORKSPACES.md#architecture-conformance) and
+[Architecture Metrics](../scale/WORKSPACES.md#architecture-metrics).
+
+### What the graph powers
 
 | Feature | What the graph contributes |
 |---|---|
@@ -232,64 +215,19 @@ walk, the flow reports which origins it declined.
 | Dead code | Reachability over the union view, so a symbol reached only by a framework, a dispatch table or a type reference is not dead |
 | Communities | Leiden clustering (Louvain as fallback) finds the modules your codebase actually has, often not the directory layout |
 | Centrality | PageRank over the file tier ranks what everything depends on, and betweenness finds the bridges. Neither is fed co-change or `documents` edges |
-| Cycles | Strongly connected components, documented together because nothing in them can be explained before the others |
+| Cycles | Strongly connected components of production files; the Repo report lists the ones that tie folders together |
 | Execution flows | Entry point to leaf, ranked, with the termination reason attached |
 | Framework wiring | Routes to handlers, DI registrations to implementations, ORM entities to relationships, across Django, FastAPI, Flask, Spring, ASP.NET, Rails, Laravel, Next.js, Express, Axum, Gin and more |
 
 The algorithms behind these are in
 [architecture/graph-algorithms.md](../architecture/graph-algorithms.md).
 
-## Seeing it yourself
-
-**For your agent**, over MCP:
-
-| Tool | Gives you |
-|---|---|
-| `get_context(targets)` | Dependencies, dependents and co-change partners for a file or symbol; `include=["callers"]` for callers with confidence |
-| `get_symbol(id, depth)` | One symbol's verified body; depth 2-3 adds the bodies it calls |
-| `get_risk(targets)` | What history and the graph say about touching these paths |
-| `get_dead_code()` | Unreachable files, unused exports and zombie packages, by confidence tier |
-| `get_execution_flows()` | Traced flows with their termination reason (opt-in) |
-| `get_blast_radius()` | Cross-repo impact, in workspace mode (opt-in) |
-
-Opt-in tools are enabled through the tool surface settings; see
-[MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_execution_flows).
-
-**In the dashboard**, `repowise serve` gives you the Graph, Architecture,
-Coupling, Blast radius, Knowledge graph and Dead code views.
-
-**Across a multi-repo workspace**, a service-level system graph adds declared
-dependency rules between services, cycle detection, a dependency-structure matrix
-and a 1-10 architecture score; see
-[Architecture Conformance](../scale/WORKSPACES.md#architecture-conformance) and
-[Architecture Metrics](../scale/WORKSPACES.md#architecture-metrics).
-
-## Limits
-
-- Statically typed languages with explicit declarations resolve best;
-  dynamically typed and reflective code falls back to the low-confidence origins.
-- Receiver typing reads declarations with per-language patterns, not a full
-  type checker, so a declaration the patterns cannot see leaves a weaker origin.
-- `dispatches_to` compares no signature: a possible target, not a proven override.
-- `global_unique` at 0.50 is a labelled guess, kept for reachability.
-- Unused methods are not reported for any language, because method-level
-  precision is too low to recommend deletions.
-- Recall is lower than the leading tool in four of seven compiler-graded cells.
-- The graph keeps one node per overload set, so on Java and C# a call can land
-  on the wrong overload. C# reads 0.780 to 0.942 against
-  the compiler.
-- Precision is published for eleven languages. Go, TypeScript, Dart, Python, C,
-  C++, Java, Kotlin, C# and Rust are graded against a compiler or analyser;
-  Apex against 90 hand-graded rows, with recall against a census of literal
-  references.
-- Read a precision figure together with its recall. Two tools post higher
-  precision in some compiler cells, each by drawing a much smaller graph.
-
 ## See also
 
-- [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md): what works per language, and the tier each one sits in
-- [architecture/language-support.md](../architecture/language-support.md): call resolution internals and the contributor recipe
+- [INTELLIGENCE_LAYERS.md](INTELLIGENCE_LAYERS.md): every layer at a glance
 - [architecture/graph-algorithms.md](../architecture/graph-algorithms.md): PageRank, Leiden, betweenness and SCC, plus how call edges are captured and measured
+- [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md): what works per language, and the tier each one sits in
+- [architecture/language-support.md](../architecture/language-support.md): every resolution origin, call resolution internals and the contributor recipe
 - [DEAD_CODE.md](DEAD_CODE.md): how reachability becomes a confidence-tiered report
 - [CHANGE_RISK.md](CHANGE_RISK.md): how live diff-shape review and structural PR impact stay distinct
 - [reference/COMPUTED_GLOSSARY.md](../reference/COMPUTED_GLOSSARY.md): every derived metric, defined

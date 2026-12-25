@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -45,26 +45,6 @@ def rank_tests_by_reach(by_file: Mapping[str, Iterable[str]]) -> list[str]:
     return sorted(reach, key=lambda t: (-reach[t], t))
 
 
-#: Prefixes that name a module for its slot in a dispatch table, not for
-#: its subject, so its tests are named after the subject alone: ``tool_dead_code``
-#: is tested by ``test_dead_code``, not ``test_tool_dead_code``.
-_ROLE_PREFIXES = ("tool_", "get_")
-
-#: Below this, a stripped stem is too generic to be evidence of anything.
-_MIN_STEM_LENGTH = 3
-
-
-def _subject_names(path: str) -> list[str]:
-    """*path*, and *path* with a dispatch-role prefix stripped from its file name."""
-    head, _, name = path.rpartition("/")
-    stem = name.split(".", 1)[0]
-    out = [path]
-    for prefix in _ROLE_PREFIXES:
-        if stem.startswith(prefix) and len(stem) - len(prefix) >= _MIN_STEM_LENGTH:
-            out.append(f"{head}/{name[len(prefix):]}" if head else name[len(prefix) :])
-    return out
-
-
 async def untested_files(session: AsyncSession, repo_id: str, paths: list[str]) -> list[str]:
     """The code files among *paths* nothing can be shown to test, in their order.
 
@@ -83,12 +63,22 @@ class FileTests:
     ``new`` (a file the index has not seen, which no index can vouch for
     either way), ``not_applicable`` (generated, vendored, build, tooling or
     docs example code, or a migration: no test is owed,
-    :func:`~repowise.core.code_origin.owes_a_test`), ``tested`` or ``untested``.
+    :func:`~repowise.core.code_origin.owes_a_test`), ``tested``, ``cannot_tell``
+    (only a chain of imports leads from a test to it) or ``untested``.
     The three test tuples are the evidence, strongest first; any one makes
     the file ``tested``.
     """
 
-    state: Literal["test", "not_code", "type_only", "new", "not_applicable", "tested", "untested"]
+    state: Literal[
+        "test",
+        "not_code",
+        "type_only",
+        "new",
+        "not_applicable",
+        "tested",
+        "cannot_tell",
+        "untested",
+    ]
     #: Tests with a per-test coverage row for the file (execution proof).
     covered_by: tuple[str, ...] = ()
     #: Test files that reach it in the dependency graph (a recorded edge).
@@ -124,26 +114,88 @@ async def file_tests(session: AsyncSession, repo_id: str, paths: list[str]) -> d
     their own. Nor is a file the index has not seen (one the change adds):
     it is ``new``, since its tests and callers are not in the graph yet.
     """
+    from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.analysis.test_reachability import cached_test_files
 
-    rows: dict[str, FileTests] = {}
     if not paths:
-        return rows
+        return {}
     test_files = await cached_test_files(session, repo_id)
     indexed_files = await _indexed_files(session, repo_id)
-    for p in dict.fromkeys(paths):
-        known = _known_state(p, test_files, indexed_files)
-        if known is not None:
-            rows[p] = FileTests(known)
-    candidates = [p for p in dict.fromkeys(paths) if p not in rows]
-    owed = await _owing_a_test(session, repo_id, candidates)
-    rows.update((p, FileTests("not_applicable")) for p in candidates if p not in owed)
-    candidates = [p for p in candidates if p in owed]
+    rows, candidates = settle_file_tests(
+        paths,
+        test_files=test_files,
+        indexed_files=indexed_files,
+        origins=await stored_origins(session, repo_id, paths),
+    )
     if candidates:
         rows.update(
             await _code_file_tests(session, repo_id, candidates, test_files, indexed_files or ())
         )
     return {p: rows[p] for p in dict.fromkeys(paths)}
+
+
+def settle_file_tests(
+    paths: Iterable[str],
+    *,
+    test_files: frozenset[str],
+    indexed_files: frozenset[str] | None,
+    origins: Mapping[str, str | None],
+) -> tuple[dict[str, FileTests], list[str]]:
+    """``(rows, candidates)``: the :func:`file_tests` rows a path's kind settles
+    before any evidence is read (``test``, ``not_code``, ``new``,
+    ``not_applicable``), and the code files left for :func:`judge_file_tests`,
+    in order.
+
+    *test_files* are the indexed test files, *indexed_files* every indexed file
+    (``None``: no index to call a file ``new`` by), *origins* the stored
+    ``code_origin`` by path (a path without one reads its path's).
+    """
+    from repowise.core.code_origin import owes_a_test
+
+    rows: dict[str, FileTests] = {}
+    candidates: list[str] = []
+    for p in dict.fromkeys(paths):
+        known = _known_state(p, test_files, indexed_files)
+        if known is not None:
+            rows[p] = FileTests(known)
+        elif not owes_a_test(p, origins.get(p)):
+            rows[p] = FileTests("not_applicable")
+        else:
+            candidates.append(p)
+    return rows, candidates
+
+
+def judge_file_tests(
+    candidates: Iterable[str],
+    *,
+    covered: Mapping[str, Iterable[str]],
+    reached: Mapping[str, Iterable[str]],
+    test_files: frozenset[str],
+    indexed_files: frozenset[str] | tuple[()],
+    unknown: Collection[str] = (),
+) -> dict[str, FileTests]:
+    """``tested``, ``cannot_tell`` or ``untested`` for each of *candidates* (code files
+    :func:`settle_file_tests` left), from its evidence, strongest first.
+
+    *covered* is each file's tests with a per-test coverage row, *reached* the
+    test files reaching it in the dependency graph (``tests_reaching_by_tier``
+    with ``helpers=True``); a name match against *test_files* is the third
+    signal. A file with none is ``untested``, or ``cannot_tell`` when it is among
+    *unknown* (the graph cannot answer for it either way). Whether an untested file declares
+    only types (``type_only``) needs its source, so it is the caller's.
+    """
+    from repowise.core.analysis.test_reachability import tests_named_for
+
+    candidates = list(candidates)
+    named = tests_named_for(candidates, test_files, indexed_files)
+    rows: dict[str, FileTests] = {}
+    for p in candidates:
+        # The graph's rule has already weighed the names of a file it cannot answer for.
+        by_name = tuple(named[p].tests) if p in named and p not in unknown else ()
+        evidence = (tuple(covered.get(p, ())), tuple(reached.get(p, ())), by_name)
+        silent = "cannot_tell" if p in unknown else "untested"
+        rows[p] = FileTests("tested" if any(evidence) else silent, *evidence)
+    return rows
 
 
 async def _indexed_files(session: AsyncSession, repo_id: str) -> frozenset[str] | None:
@@ -155,16 +207,6 @@ async def _indexed_files(session: AsyncSession, repo_id: str) -> frozenset[str] 
         return await cached_file_paths(session, repo_id) or None
     except Exception:
         return None
-
-
-async def _owing_a_test(session: AsyncSession, repo_id: str, paths: list[str]) -> set[str]:
-    """The *paths* whose origin owes a test: the stored ``code_origin``, else the path's
-    (:func:`~repowise.core.code_origin.owes_a_test`)."""
-    from repowise.core.analysis.test_reach.db import stored_origins
-    from repowise.core.code_origin import owes_a_test
-
-    stored = await stored_origins(session, repo_id, paths)
-    return {p for p in paths if owes_a_test(p, stored.get(p))}
 
 
 def _known_state(
@@ -193,38 +235,38 @@ async def _code_file_tests(
 ) -> dict[str, FileTests]:
     """:func:`file_tests` for code files that are not tests themselves."""
     from repowise.core.analysis.test_reachability import (
+        any_tests_reaching,
         read_under,
-        tests_matching_by_name,
-        tests_reaching_by_tier,
         type_only_files,
     )
     from repowise.core.persistence.crud import covered_source_files
 
     covered = await covered_source_files(session, repo_id, set(candidates))
-    # With the helper, barrel and package hops: silence here is about to
-    # become "untested", so every tier that can show a test loads the file
-    # runs first. Degrades to "no signal" and never raises: a failed walk
-    # must not turn into a false accusation.
+    # The answer the Tests page gives. Degrades to "cannot tell" and never
+    # raises: a failed walk must not turn into a false accusation.
+    walked = True
     try:
-        found = await tests_reaching_by_tier(
-            session, repo_id, candidates, test_files=set(test_files), helpers=True
-        )
-        reached = {p: by.tests for p, by in found.items()}
+        found = await any_tests_reaching(session, repo_id, candidates)
     except Exception:
-        reached = {}
-    subjects = {p: _subject_names(p) for p in candidates}
-    named = tests_matching_by_name(
-        sorted({n for ns in subjects.values() for n in ns}),
-        test_files,
-        indexed_files,
+        found, walked = {}, False
+    unknown = {p for p, row in found.items() if row.state == "cannot_tell"}
+    reached = {
+        p: row.reached.tests if row.reached else row.mocked_by
+        for p, row in found.items()
+        if p not in unknown and not (row.reached and row.reached.via == "name-match")
+    }
+    rows = judge_file_tests(
+        candidates,
+        covered=covered,
+        reached=reached,
+        test_files=test_files,
+        indexed_files=indexed_files,
+        unknown=unknown,
     )
-    rows: dict[str, FileTests] = {}
-    for p in candidates:
-        by_name = tuple(dict.fromkeys(t for n in subjects[p] if n in named for t in named[n].tests))
-        evidence = (tuple(covered.get(p, ())), tuple(reached.get(p, ())), by_name)
-        state = "tested" if any(evidence) else "untested"
-        rows[p] = FileTests(state, *evidence)
-    gaps = [p for p, row in rows.items() if row.state == "untested"]
+    if not walked:
+        silent = FileTests("cannot_tell")
+        rows = {p: silent if row.state == "untested" else row for p, row in rows.items()}
+    gaps = [p for p, row in rows.items() if row.state in ("untested", "cannot_tell")]
     if gaps:
         root = (
             await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
@@ -347,6 +389,7 @@ class PRBlastRadiusAnalyzer:
         # 7. Structural impact heuristic (0-10). The compatibility field is an
         #    exact alias supplied by the shared public semantics contract.
         structural_impact_score = self._compute_overall_risk(direct_risks, transitive_affected)
+        from repowise.core.code_origin import path_origin
 
         result = {
             "direct_risks": direct_risks,
@@ -355,7 +398,11 @@ class PRBlastRadiusAnalyzer:
             "recommended_reviewers": recommended_reviewers,
             "test_gaps": test_gaps,
             "test_impact": test_impact,
-            **structural_impact_contract(structural_impact_score),
+            # Non-test dependents floor the band, as MCP's ``may_break`` total does.
+            **structural_impact_contract(
+                structural_impact_score,
+                dependents=sum(path_origin(e["path"]) != "test" for e in transitive_affected),
+            ),
         }
         if with_graph:
             result.update(await self._screen_extras(all_affected_paths, changed_files, test_impact))

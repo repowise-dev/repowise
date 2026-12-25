@@ -14,7 +14,7 @@ from .types import CostEstimate, CostRange, PageTypePlan
 # repo indexed before this change carries historical LLM averages for these
 # types that would otherwise price free pages as if a model still wrote them.
 STRUCTURAL_PAGE_TYPES = frozenset(
-    {"file_page", "symbol_spotlight", "api_contract", "infra_page", "scc_page"}
+    {"file_page", "symbol_spotlight", "api_contract", "infra_page"}
 )
 
 
@@ -122,8 +122,8 @@ def _embedding_cost(pages: int, embedder: str | None, model: str | None) -> tupl
     """
     if not embedder or not pages:
         return 0, 0.0
-    from repowise.core.persistence.vector_store._base import EMBED_TEXT_MAX_CHARS
+    from repowise.core.persistence.vector_store._base import embed_text_max_chars
 
-    tokens = pages * (EMBED_TEXT_MAX_CHARS // 4)
+    tokens = pages * (embed_text_max_chars() // 4)
     rate = lookup_embedding_cost(embedder, model) or 0.0
     return tokens, (tokens / 1000) * rate

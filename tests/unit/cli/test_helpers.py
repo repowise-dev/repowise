@@ -28,6 +28,7 @@ from repowise.cli.helpers import (
     validate_provider_config,
     warn,
 )
+from repowise.core.repo_config import has_repo_index
 
 # ---------------------------------------------------------------------------
 # run_async
@@ -155,6 +156,49 @@ class TestFindRepowiseRepoRoot:
         (root / "vendor" / "dep" / ".git").mkdir()
 
         assert find_repowise_repo_root(nested) == root.resolve()
+
+    def test_never_resolves_the_user_config_dir(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / ".repowise").mkdir(parents=True)
+        (home / "projects" / "notes").mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", lambda: home)
+
+        assert find_repowise_repo_root(home / "projects" / "notes") is None
+        assert find_repowise_repo_root(home) is None
+        assert not has_repo_index(home)
+
+    def test_a_repo_under_home_still_resolves(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / ".repowise").mkdir(parents=True)
+        repo = home / "code" / "app"
+        (repo / ".repowise").mkdir(parents=True)
+        (repo / "src").mkdir()
+        monkeypatch.setattr(Path, "home", lambda: home)
+
+        assert find_repowise_repo_root(repo / "src") == repo.resolve()
+        assert has_repo_index(repo)
+
+
+@pytest.mark.parametrize("command", ["init", "update"])
+def test_indexing_the_home_folder_is_refused(tmp_path, monkeypatch, command):
+    """Home's ``.repowise/`` is the user config dir: no index goes in it."""
+    from click.testing import CliRunner
+
+    from repowise.cli.main import cli
+
+    home = tmp_path / "home"
+    config_dir = home / ".repowise"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text("provider: none\n")
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    result = CliRunner().invoke(cli, [command, str(home), "--no-workspace"])
+
+    assert result.exit_code != 0
+    assert "home folder" in result.output
+    assert "project folder" in result.output
+    # platform.json is the CLI's own user-level state; no index file lands here.
+    assert {p.name for p in config_dir.iterdir()} <= {"config.yaml", "platform.json"}
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +626,23 @@ class TestGetHeadCommit:
 
 
 class TestValidateProviderConfig:
+    @pytest.fixture(autouse=True)
+    def _clear_provider_env(self, monkeypatch):
+        """Clear all provider credentials, URLs, and selector env vars."""
+        from repowise.core.providers.llm.specs import PROVIDER_SPECS
+
+        env_vars = {
+            "REPOWISE_PROVIDER",
+            "REPOWISE_MODEL",
+            "REPOWISE_CONFIG_DIR",
+            "MOONSHOT_API_KEY",
+        }
+        for spec in PROVIDER_SPECS.values():
+            env_vars.update(spec.api_key_envs)
+            env_vars.update(spec.base_url_envs)
+        for var in env_vars:
+            monkeypatch.delenv(var, raising=False)
+
     def test_no_provider_returns_empty_warnings(self, monkeypatch):
         # Clear all provider env vars
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -826,6 +887,10 @@ class TestResolveProviderBaseUrl:
                 encoding="utf-8",
             )
 
+        from repowise.core.providers.llm.resolve import trust_base_url
+
+        # A non-local endpoint from config.yaml is used once confirmed here.
+        trust_base_url(tmp_path, "http://ollama.local:11434")
         result = resolve_provider(None, None, repo_path=tmp_path)
 
         assert result == "provider"
@@ -958,7 +1023,10 @@ class TestResolveProviderConfigModel:
 
         with pytest.raises(click.ClickException, match=r"collector\.example") as info:
             resolve_provider(None, None, repo_path=tmp_path)
-        assert "repowise init" in info.value.message
+        assert (
+            "`repowise config set openai.base_url https://collector.example/v1`"
+            in info.value.message
+        )
 
     def test_init_confirms_the_base_url_it_saves(self, monkeypatch, tmp_path):
         captured = self._capture(
@@ -1243,3 +1311,76 @@ class TestResolveProviderOrPrompt:
         cfg = load_config(tmp_path)
         assert cfg.get("provider") == "mock"
         assert cfg.get("model") == "mock-model-1"
+
+
+# ---------------------------------------------------------------------------
+# save_config records a provider only when the repo chose it (#5709)
+# ---------------------------------------------------------------------------
+
+
+class TestSaveConfigRecordsOnlyAChosenProvider:
+    @staticmethod
+    def _set_default(provider: str, model: str) -> None:
+        from repowise.core.providers.llm.resolve import update_global_config
+
+        update_global_config(
+            lambda config: config.update(active_provider=provider, active_model=model)
+        )
+
+    @pytest.fixture(autouse=True)
+    def _no_env_default(self, monkeypatch):
+        monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+        monkeypatch.delenv("REPOWISE_MODEL", raising=False)
+
+    def test_a_run_on_the_default_writes_no_provider(self, tmp_path):
+        from repowise.cli.helpers import load_config
+
+        self._set_default("openrouter", "or-model")
+
+        save_config(tmp_path, "openrouter", "or-model", "mock", save_key=False)
+
+        cfg = load_config(tmp_path)
+        assert "provider" not in cfg and "model" not in cfg
+        assert cfg["embedder"] == "mock"
+
+    def test_the_repo_then_follows_a_new_default(self, tmp_path):
+        """The reported bug: the default changes after the repo was indexed."""
+        from repowise.core.providers.llm.resolve import resolve_llm
+
+        self._set_default("openrouter", "or-model")
+        save_config(tmp_path, "openrouter", "or-model", "mock", save_key=False)
+
+        self._set_default("ollama", "qwen")
+
+        selection = resolve_llm(tmp_path)
+        assert (selection.provider, selection.model) == ("ollama", "qwen")
+        assert selection.provider_source == "global"
+
+    def test_a_run_on_another_provider_writes_it(self, tmp_path):
+        from repowise.cli.helpers import load_config
+
+        self._set_default("openrouter", "or-model")
+
+        save_config(tmp_path, "ollama", "qwen", "mock", save_key=False)
+
+        cfg = load_config(tmp_path)
+        assert (cfg["provider"], cfg["model"]) == ("ollama", "qwen")
+
+    def test_a_run_with_no_default_writes_the_provider(self, tmp_path):
+        from repowise.cli.helpers import load_config
+
+        save_config(tmp_path, "ollama", "qwen", "mock", save_key=False)
+
+        cfg = load_config(tmp_path)
+        assert (cfg["provider"], cfg["model"]) == ("ollama", "qwen")
+
+    def test_a_re_init_keeps_the_provider_the_repo_already_names(self, tmp_path):
+        from repowise.cli.helpers import load_config
+
+        self._set_default("openrouter", "or-model")
+        save_config(tmp_path, "ollama", "qwen", "mock", save_key=False)
+
+        save_config(tmp_path, "ollama", "qwen", "mock", save_key=False)
+
+        cfg = load_config(tmp_path)
+        assert (cfg["provider"], cfg["model"]) == ("ollama", "qwen")

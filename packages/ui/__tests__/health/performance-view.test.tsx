@@ -402,6 +402,32 @@ describe("PerformanceView states", () => {
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });
 
+  it("leaves its connect asks to the host while the host asks for evidence itself", async () => {
+    const empty = page({
+      items: [],
+      total: 0,
+      has_more: false,
+      next_offset: null,
+      scopes: { now: 0, production: 0, all: 0 },
+      summary: { ...page().summary, total: 0, repository_total: 0 },
+    });
+    const { unmount } = render(
+      <PerformanceView adapter={adapter()} runtimeEvidence={{ connected: false }} stepAsks={{ connect: true }} />,
+    );
+    expect(await screen.findByRole("region", { name: "Performance causes" })).toBeTruthy();
+    expect(screen.queryByText("Ranked by code shape.")).toBeNull();
+    unmount();
+    render(
+      <PerformanceView
+        adapter={adapter({ getPerformanceOpportunities: async () => empty })}
+        runtimeEvidence={{ connected: false, found: null }}
+        stepAsks={{ connect: true }}
+      />,
+    );
+    expect(await screen.findByText(/No performance changes worth making now/)).toBeTruthy();
+    expect(screen.queryByText("Add runtime evidence to rank by measured time")).toBeNull();
+  });
+
   it("keeps the good state once runtime evidence is connected", async () => {
     const empty = page({
       items: [],
@@ -1104,7 +1130,7 @@ describe("PerformanceView drawer plan steps and validation", () => {
     expect(within(second).queryByRole("button", { name: "Copy command" })).toBeNull();
     expect(within(second).queryByText(/No test reaches/)).toBeNull();
     const third = step(/Batch the third call/);
-    expect(within(third).getByText("No test reaches this step.")).toBeTruthy();
+    expect(within(third).getByText("No known test runs this step.")).toBeTruthy();
     expect(within(third).queryByRole("button", { name: "Copy command" })).toBeNull();
   });
 

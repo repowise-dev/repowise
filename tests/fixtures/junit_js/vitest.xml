@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="5" failures="0" errors="0" time="0.00385338">
+    <testsuite name="test/cart.test.ts" timestamp="2026-12-05T17:42:05.355Z" hostname="modal" tests="5" failures="0" errors="0" skipped="0" time="0.00385338">
+        <testcase classname="test/cart.test.ts" name="cart &gt; adds an item" time="0.001609798">
+        </testcase>
+        <testcase classname="test/cart.test.ts" name="cart &gt; totals &gt; total of [1] is 1" time="0.000424602">
+        </testcase>
+        <testcase classname="test/cart.test.ts" name="cart &gt; totals &gt; total of [2] is 2" time="0.00013238">
+        </testcase>
+        <testcase classname="test/cart.test.ts" name="parse" time="0.00016487">
+        </testcase>
+        <testcase classname="test/cart.test.ts" name="handles (parens) and [brackets]" time="0.000164191">
+        </testcase>
+    </testsuite>
+</testsuites>

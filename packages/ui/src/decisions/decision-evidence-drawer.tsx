@@ -18,6 +18,8 @@ export interface DecisionEvidenceDrawerProps {
   open: boolean;
   onClose: () => void;
   decisionTitle?: string;
+  /** Where an evidence row's file reference leads. Without it the location is plain text. */
+  fileHref?: ((path: string, line?: number | null) => string) | undefined;
 }
 
 /**
@@ -32,6 +34,7 @@ export function DecisionEvidenceDrawer({
   open,
   onClose,
   decisionTitle,
+  fileHref,
 }: DecisionEvidenceDrawerProps) {
   // Defensive sort: API returns source_rank desc, but don't rely on it.
   const sorted = React.useMemo(
@@ -45,7 +48,7 @@ export function DecisionEvidenceDrawer({
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
           className={cn(
-            "fixed right-0 top-0 z-50 flex h-full w-full max-w-[560px] flex-col",
+            "panel-surface fixed right-0 top-0 z-50 flex h-full w-full max-w-[560px] flex-col",
             "border-l border-[var(--color-border-default)] bg-[var(--color-bg-surface)] shadow-2xl",
             "data-[state=open]:animate-in data-[state=closed]:animate-out",
             "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
@@ -88,7 +91,7 @@ export function DecisionEvidenceDrawer({
             {!isLoading && !error && sorted && sorted.length > 0 && (
               <ul className="space-y-3">
                 {sorted.map((row, i) => (
-                  <EvidenceRow key={row.id} row={row} isPrimary={i === 0} />
+                  <EvidenceRow key={row.id} row={row} isPrimary={i === 0} fileHref={fileHref} />
                 ))}
               </ul>
             )}
@@ -99,7 +102,15 @@ export function DecisionEvidenceDrawer({
   );
 }
 
-function EvidenceRow({ row, isPrimary }: { row: DecisionEvidence; isPrimary?: boolean }) {
+function EvidenceRow({
+  row,
+  isPrimary,
+  fileHref,
+}: {
+  row: DecisionEvidence;
+  isPrimary?: boolean;
+  fileHref?: DecisionEvidenceDrawerProps["fileHref"];
+}) {
   return (
     <li className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)]/40 p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -127,19 +138,29 @@ function EvidenceRow({ row, isPrimary }: { row: DecisionEvidence; isPrimary?: bo
         </span>
       </div>
 
-      <blockquote className="rounded border border-[var(--color-border-default)] bg-[var(--color-bg-canvas,var(--color-bg-surface))] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--color-text-primary)] whitespace-pre-wrap">
+      <blockquote className="rounded border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--color-text-primary)] whitespace-pre-wrap">
         {row.source_quote}
       </blockquote>
 
       {(row.evidence_file || row.evidence_commit) && (
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-          {row.evidence_file && (
-            <span className="inline-flex items-center gap-1 font-mono">
-              <FileText className="h-3 w-3" aria-hidden />
-              {row.evidence_file}
-              {row.evidence_line != null && `:${row.evidence_line}`}
-            </span>
-          )}
+          {row.evidence_file &&
+            (fileHref ? (
+              <a
+                href={fileHref(row.evidence_file, row.evidence_line)}
+                className="inline-flex items-center gap-1 font-mono hover:text-[var(--color-accent-primary)] hover:underline"
+              >
+                <FileText className="h-3 w-3" aria-hidden />
+                {row.evidence_file}
+                {row.evidence_line != null && `:${row.evidence_line}`}
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-1 font-mono">
+                <FileText className="h-3 w-3" aria-hidden />
+                {row.evidence_file}
+                {row.evidence_line != null && `:${row.evidence_line}`}
+              </span>
+            ))}
           {row.evidence_commit && (
             <span className="inline-flex items-center gap-1 font-mono">
               <GitCommit className="h-3 w-3" aria-hidden />

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +28,7 @@ from typing import Any
 import click
 from rich.markup import escape
 
+from repowise.cli.errors import failed_exit
 from repowise.cli.helpers import console, run_async
 from repowise.cli.output import emit_json, emit_refusal, format_option, notice_console
 from repowise.cli.platform import decision_sync as ds
@@ -96,7 +96,9 @@ def _gate(repo_path: Path, *, network: bool = True) -> _Gate:
     gate = _Gate(person_only=policy.require_approval, sends=policy.sends)
     if not network:
         return gate
-    if os.environ.get("REPOWISE_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"}:
+    from repowise.core.platform.offline import is_offline
+
+    if is_offline():
         gate.blocker, gate.code = "REPOWISE_OFFLINE is set.", "offline"
         return gate
     from repowise.cli.platform import publish as pub
@@ -437,7 +439,7 @@ def push_command(path: str | None, dry_run: bool, fmt: str) -> None:
         _save_sent(repo_path, sent)
     _report_push(items, snapshot=snapshot.short_id, dry_run=False, stopped=run.stopped, fmt=fmt)
     if any(i.result in ("refused", "not_sent") for i in items):
-        raise click.exceptions.Exit(1)
+        raise failed_exit("push_incomplete")
 
 
 def _summary(results: list[ds.PushResult]) -> dict[str, int]:

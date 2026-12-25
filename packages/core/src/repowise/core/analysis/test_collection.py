@@ -21,17 +21,22 @@ and the gap as inputs is the upgrade.
 from __future__ import annotations
 
 import asyncio
+import functools
+import itertools
+import re
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 import structlog
 
+from ..js_test_roots import JS_TEST_CONFIG_NAMES, JsTestRoots, read_js_test_roots
 from ..pytest_roots import PytestRoots
 from .function_hunks import FileFunctions
-from .test_selection import Selection, TestSelectionConfig, project_dirs
+from .test_selection import Selection, TestSelectionConfig, is_runnable_test, project_dirs
 
 log = structlog.get_logger(__name__)
 
@@ -40,6 +45,9 @@ log = structlog.get_logger(__name__)
 # new seed, so a cut-off can never drop a test.
 _IMPORT_CLOSURE_DEPTH = sys.maxsize
 
+# Threads reading the test files whose names do not decide.
+_READERS = 8
+
 
 @dataclass(frozen=True)
 class Checkout:
@@ -47,7 +55,8 @@ class Checkout:
 
     *read* returns a tracked file's text (``None`` when unreadable) and
     *exists* whether a path is present; :func:`read_checkout` answers both from
-    disk, a server may answer them from what it stores. *holding*, when given,
+    disk, a server may answer them from what it stores; *read* is called from
+    several threads. *holding*, when given,
     answers which tracked files hold any of some names without reading each
     file here (``None`` when it cannot); without it every source is read.
     """
@@ -58,6 +67,53 @@ class Checkout:
     read: Callable[[str], str | None]
     exists: Callable[[str], bool]
     holding: Callable[[Collection[str]], Collection[str] | None] | None = None
+
+    @functools.cached_property
+    def js_test_roots(self) -> JsTestRoots:
+        """Where the tracked Vitest and Jest configs collect tests."""
+        configs = [p for p in self.tracked if PurePosixPath(p).name in JS_TEST_CONFIG_NAMES]
+        with ThreadPoolExecutor(_READERS) as pool:
+            texts = pool.map(lambda p: self.read(p) or "", configs)
+            return read_js_test_roots(zip(configs, texts, strict=True))
+
+    @functools.cached_property
+    def tests(self) -> tuple[list[str], list[str]]:
+        """The tracked tests a runner collects, and the files that may be one but cannot be read.
+
+        A name decides where it can. Else the text does, of a file in a test tree or
+        one a Vitest or Jest config collects (:mod:`.test_case_text`), and a ``.test``
+        file is tcltest's by its content.
+        """
+        from ..ingestion.traverser import _tcltest_language
+        from .test_case_text import collected_by_config, content_decides, holds_test_case
+
+        tests: list[str] = []
+        unreadable: list[str] = []
+        unsaid: list[str] = []
+        for path in self.tracked:
+            if is_runnable_test(path, self.roots):
+                tests.append(path)
+            elif PurePosixPath(path).suffix.lower() == ".test":
+                text = self.read(path)
+                if text is None:
+                    unreadable.append(path)
+                elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
+                    tests.append(path)
+            elif content_decides(path, self.roots) or self.js_test_roots.collects(path):
+                unsaid.append(path)
+
+        def is_one(path: str) -> bool:
+            if content_decides(path, self.roots):
+                return holds_test_case(path, self.read(path) or "", self.roots)
+            return collected_by_config(path, self.js_test_roots, self.read)
+
+        # Opening each file is most of the cost on a cold disk, so several at once.
+        # One that cannot be read stays a helper, as its name says.
+        with ThreadPoolExecutor(_READERS) as pool:
+            held = pool.map(is_one, unsaid)
+            tests += itertools.compress(unsaid, held)
+        return sorted(tests), sorted(unreadable)
+
 
 def read_checkout(repo_path, head: str | None = None) -> Checkout:
     """Tracked files, their conftests and pytest configs, and pytest's collection roots.
@@ -217,7 +273,9 @@ def plan_scopes(
     scopes = trigger_scopes(paths, checkout.tracked, namers, config, dirs)
     if change.head is None:
         scopes.update(_empty_new_files(change.files, checkout))
-    groups = _package_groups(scopes, set(paths))
+    added, sibling_groups = _new_file_scopes(change, checkout, scopes, config, dirs)
+    scopes.update(added)
+    groups = {**_package_groups(scopes, set(paths)), **sibling_groups}
     routes = sorted({r for scope in scopes.values() for r in scope.routes} - set(paths))
     return Plan(namers, scopes, routes, groups, dirs)
 
@@ -268,6 +326,153 @@ def _empty_new_files(paths: Collection[str], checkout: Checkout) -> dict[str, An
     return out
 
 
+# File stems that name their directory, not themselves: ``pkg/index.ts`` is
+# imported as ``pkg``.
+_DIRECTORY_STEMS = frozenset({"index", "__init__", "main", "mod", "page", "route", "layout"})
+# Code a tool loads by its file name, which no import names: a runner, bundler
+# or framework config (``playwright.config.ts``, ``jest.setup.js``,
+# ``setupTests.ts``), a dotfile, ``sitecustomize.py``, a Cargo ``build.rs``. A
+# new one keeps its rule: it can change any test.
+_TOOL_LOADED = re.compile(
+    r"\.(config|setup)\.|^setup|^\.|^(sitecustomize|usercustomize)\.py$|^build\.rs$", re.I
+)
+# A line that loads a module by name: an import-like keyword, or the word
+# written as a path or a dotted name (``"./fresh"``, ``plugins.fresh``).
+_LOADS = re.compile(r"\b(import|from|require|use|mod|include|load|extends)\b")
+# What is left of a block comment's continuation line, or a line comment in a
+# language whose marker the mask does not read.
+_COMMENT = re.compile(r"\s*(//|/?\*|--)")
+
+
+def _without_comment(path: str, line: str) -> str:
+    """One added *line* of *path* with its comments blanked, columns kept.
+
+    Python is cut at its comment token (a fragment that does not tokenize is
+    kept whole); other languages go through the masking :func:`~.fixture_readers.code_text`
+    uses, which keeps ``#`` (a lost ``#include`` would select less).
+    """
+    import io
+    import tokenize
+
+    from .security_scan import mask_comments_and_strings, mask_dialect
+
+    if not path.endswith(".py"):
+        return mask_comments_and_strings(
+            line, strings=False, hash_comments=False, **mask_dialect(path)
+        )
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(line.strip() + "\n").readline):
+            if token.type == tokenize.COMMENT:
+                stripped = line.strip()
+                return stripped[: token.start[1]]
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        pass
+    return line
+
+
+def _new_file_scopes(
+    change, checkout: Checkout, taken: Mapping[str, Any], config, dirs: Collection[str]
+) -> tuple[dict[str, Any], dict[str, tuple[str, ...]]]:
+    """A :func:`~.selection_scopes.new_file_scope` for each code file the change
+    adds that no other scope took, and the sibling routes, as :func:`_package_groups`.
+
+    The unchanged code beside each file is walked as one ``<dir>/*`` route; a
+    changed sibling is looked up as itself. Test code is left to the test rules.
+    """
+    from ..test_paths import is_test_related_path
+    from .selection_scopes import new_file_scope
+    from .test_selection import full_run_reason, is_code_file
+
+    tracked = set(checkout.tracked)
+    new = set(change.added) & set(change.files)
+    if change.head is None:  # uncommitted work: an untracked file is new too
+        new |= {p for p in change.files if p not in tracked}
+    asked = sorted(
+        p
+        for p in new
+        if p not in taken
+        and is_code_file(p)
+        and not is_test_related_path(p)
+        and not _TOOL_LOADED.search(PurePosixPath(p).name)
+        and full_run_reason(p, config.full_run_on, dirs) is None
+    )
+    if not asked:
+        return {}, {}
+    namers = _changed_namers(asked, change.files)
+    wanted = {str(PurePosixPath(p).parent) for p in asked}
+    by_dir: dict[str, list[str]] = {}
+    for p in checkout.tracked:
+        parent = str(PurePosixPath(p).parent)
+        if parent in wanted and p not in new and is_code_file(p) and not is_test_related_path(p):
+            by_dir.setdefault(parent, []).append(p)
+    scopes: dict[str, Any] = {}
+    groups: dict[str, tuple[str, ...]] = {}
+    for path in asked:
+        parent = str(PurePosixPath(path).parent)
+        siblings = by_dir.get(parent, [])
+        beside = [s for s in siblings if s in change.files]
+        if rest := tuple(s for s in siblings if s not in change.files):
+            label = f"{parent}/*"
+            groups[label] = rest
+            beside.append(label)
+        scopes[path] = new_file_scope(path, namers.get(path, ()), tuple(beside), len(siblings))
+    return scopes, groups
+
+
+def _changed_namers(new: Collection[str], files: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """``{new file: the changed code loading it}``: its module word in a line the change adds.
+
+    The word is the file's stem, or its directory's name for a stem that
+    names the directory (``pkg/index.ts``). It counts outside comments, in a
+    line that loads by name (:data:`_LOADS`), or written as a path or
+    dotted name (``"./fresh"``, ``plugins.fresh``). A file naming a new file
+    that is named in turn stands for it too, so a chain of added modules
+    reaches the changed file at its top. Ceiling: a word match can still
+    over-claim (a common stem in an unrelated import line), which replaces the
+    full run for a file nothing beside it stands for; an import resolved per
+    language is the upgrade.
+    """
+    from .test_selection import is_code_file
+
+    words: dict[str, set[str]] = {}
+    for p in new:
+        pure = PurePosixPath(p)
+        if word := pure.parent.name if pure.stem in _DIRECTORY_STEMS else pure.stem:
+            words.setdefault(word, set()).add(p)
+    if not words:
+        return {}
+    alternatives = "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+    pattern = re.compile(rf"(?<![\w$])({alternatives})(?![\w$])")
+    direct: dict[str, set[str]] = {}
+    for path, diff in files.items():
+        lines = getattr(diff, "added", None)
+        if not lines or not is_code_file(path):
+            continue
+        for added in lines:
+            line = _without_comment(path, added)
+            if _COMMENT.match(line):
+                continue
+            loads = _LOADS.search(line) is not None
+            for m in pattern.finditer(line):
+                around = line[m.start() - 1 : m.start()] + line[m.end() : m.end() + 1]
+                if loads or any(c in "./\\'\"`" for c in around):
+                    for target in words[m.group(1)] - {path}:
+                        direct.setdefault(target, set()).add(path)
+    out: dict[str, tuple[str, ...]] = {}
+    for p in new:
+        seen: set[str] = set()
+        stack = list(direct.get(p, ()))
+        while stack:
+            namer = stack.pop()
+            if namer in seen or namer == p:
+                continue
+            seen.add(namer)
+            stack.extend(direct.get(namer, ()))
+        if seen:
+            out[p] = tuple(sorted(seen))
+    return out
+
+
 def _scan_texts(
     checkout: Checkout, asked: Collection[str], cancelled: Callable[[], bool]
 ) -> Iterator[tuple[str, str]]:
@@ -308,6 +513,7 @@ async def collect(
     scope_groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
     project_dirs: Collection[str] | None = None,
+    known_tests: Collection[str],
 ) -> dict:
     """Resolve the change's files to impacted tests + labelled fallbacks.
 
@@ -322,16 +528,23 @@ async def collect(
     *scope_groups* (``Plan.groups``) names the scope routes standing for a
     set of files. *project_dirs* (``Plan.project_dirs``) tell a changed
     ``setup.py`` module from a build file; without them the name decides.
+    *known_tests* (``Checkout.tests``) adds the tests only their text shows to
+    those the names show.
     """
     from ..persistence.crud import get_test_coverage_summary
     from ..persistence.crud.analysis.coverage_map import map_is_truncated
     from ..persistence.crud.analysis.health.metrics import health_file_paths
+    from ..test_paths import is_test_related_path
     from .function_hunks import function_scoped_lines
 
     out = empty_result(len(change.files) + len(change.deleted))
     if not out["changed_files"]:
         return out
     _indexed_commit(repo_path, indexed_commit, out)
+    known = frozenset(known_tests)
+
+    def is_test(path: str) -> bool:
+        return is_runnable_test(path, roots) or path in known
 
     summary = await get_test_coverage_summary(session, repo_id)
     out["map_empty"] = summary.get("pair_count", 0) == 0
@@ -353,11 +566,29 @@ async def collect(
     routes = sorted({*routes, *scope_routes})
     # git runs off the event loop when the map's commit needs moving to the base.
     out["query_lines"] = lines = await asyncio.to_thread(query_lines, change, measured, repo_path)
+    usable = out["map_current"] and not (out["map_empty"] or out["map_truncated"])
     functions = (
         await function_scoped_lines(
             session, repo_id, repo_path, change, measured_side(change, measured), lines
         )
-        if out["map_current"] and not (out["map_empty"] or out["map_truncated"])
+        if usable
+        else {}
+    )
+    modules = (
+        await _module_scoped(
+            session,
+            repo_id,
+            repo_path,
+            change,
+            lines,
+            functions,
+            repo_keys,
+            read_source,
+            is_test,
+            # By name alone: a test only its text shows may be another's helper too.
+            is_support=lambda p: is_test_related_path(p) and not is_runnable_test(p, roots),
+        )
+        if usable
         else {}
     )
     await resolve_impacted(
@@ -373,7 +604,15 @@ async def collect(
         groups=scope_groups,
         cancelled=cancelled,
         functions=functions,
+        modules=modules,
     )
+    if out["measured_test_files"]:
+        # What these read is source text, not code they run: the map cannot speak for them.
+        walkers = await _tree_walking_helper_tests(
+            session, repo_id, repo_path, read_source, is_test
+        )
+        out["measured_test_files"] = [t for t in out["measured_test_files"] if t not in walkers]
+    _pick_changed_tests(change, known, out)
     # Changed files with lines whose covering tests were matched by file all the same.
     covered = {f for row in out["covered"].values() for f in row["source_files"]}
     out["matched_by_file"] = sorted(
@@ -385,6 +624,90 @@ async def collect(
     if explain:
         await _explain_route(session, repo_id, explain, change, out)
     return out
+
+
+def _pick_changed_tests(change, known_tests: Collection[str], out: dict) -> None:
+    """Each changed test is its own pick, one the index has not seen included."""
+    mine = dict.fromkeys(p for p in change.files if p in known_tests)
+    picked = {r["source_file"] for r in out["inferred"] if r["test_file"] == r["source_file"]}
+    out["inferred"] += [
+        {"source_file": p, "test_file": p, "via": "changed-test"} for p in mine if p not in picked
+    ]
+    out["unknown"] = [p for p in out["unknown"] if p not in mine]
+
+
+async def _module_scoped(
+    session,
+    repo_id,
+    repo_path,
+    change,
+    lines,
+    functions,
+    repo_keys,
+    read_source,
+    is_test,
+    *,
+    is_support,
+) -> dict[str, frozenset[str]]:
+    """The changed Python files with module-level changes the per-test map can answer
+    (:func:`~.module_hunks.module_scoped_tests`), with the test files each needs."""
+    from .function_hunks import is_python_source
+    from .module_hunks import module_scoped_tests
+
+    paths = [
+        p
+        for p, asked in lines.items()
+        if asked is not None and p in change.files and p not in functions and is_python_source(p)
+    ]
+    return await module_scoped_tests(
+        session,
+        repo_id,
+        repo_path,
+        change,
+        paths,
+        repo_keys=repo_keys,
+        read_source=read_source,
+        is_test=is_test,
+        is_support=is_support,
+    )
+
+
+async def _tree_walking_helper_tests(
+    session, repo_id: str, repo_path, read_source, is_test: Callable[[str], bool]
+) -> set[str]:
+    """Test files importing a test helper that lists and reads files under a source
+    directory, directly or through other helpers.
+
+    A test doing the walk itself always runs (``always_run``); one calling a
+    helper that does is not seen there. The per-test map cannot leave it out
+    either: a module-level edit changes the text it reads without it running
+    any changed line.
+    """
+    from ..ingestion.always_run import walks_source_tree
+    from .test_reach.db import cached_file_paths, imported_names
+    from .test_selection import is_test_helper
+
+    def read(path: str) -> str | None:
+        if read_source is not None:
+            return read_source(path)
+        try:
+            return (Path(repo_path) / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+    helpers = sorted(p for p in await cached_file_paths(session, repo_id) if is_test_helper(p))
+    frontier = [p for p in helpers if (text := read(p)) and walks_source_tree(p, text)]
+    seen, tests = set(frontier), set()
+    while frontier:
+        rows = await imported_names(session, repo_id, frontier)
+        frontier = []
+        for source, _, _ in rows:
+            if is_test(source):
+                tests.add(source)
+            if is_test_helper(source) and source not in seen:
+                seen.add(source)
+                frontier.append(source)
+    return tests
 
 
 async def _explain_route(session, repo_id: str, test: str, change, out: dict) -> None:
@@ -425,7 +748,7 @@ async def _place_tests(session, repo_id: str, out: dict) -> None:
 
 def _indexed_commit(repo_path, row_commit: str | None, out: dict) -> None:
     """The commit the index describes, read by the one resolver the server's freshness uses."""
-    from ..workspace.update import resolve_indexed_commit
+    from ..workspace.state import resolve_indexed_commit
 
     resolved = resolve_indexed_commit(Path(repo_path), row_commit)
     if resolved.problem:
@@ -456,7 +779,7 @@ async def _gap_routes(
         cached_import_graphs,
         cached_test_files,
     )
-    from .test_selection import is_code_file, is_runnable_test, split_rewired, with_rewired
+    from .test_selection import is_code_file, split_rewired, with_rewired
 
     try:
         indexed: frozenset[str] | None = await cached_file_paths(session, repo_id)
@@ -607,7 +930,9 @@ def _are_blobs(repo_path, specs: list[tuple[str, str]]) -> list[bool] | None:
     return [line == "blob" for line in lines]
 
 
-def query_lines(change, measured: str | None, repo_path=None) -> dict[str, set[int] | None]:
+def query_lines(
+    change, measured: str | None, repo_path=None, *, both_sides: bool = True
+) -> dict[str, set[int] | None]:
     """The lines to look up per file, in the line numbers of the commit the map was measured at.
 
     Coverage measured at the change's base is keyed in the old file's line
@@ -617,6 +942,10 @@ def query_lines(change, measured: str | None, repo_path=None) -> dict[str, set[i
     touched line in, or right beside, code edited between the two is matched
     by file. Measured anywhere else, or for a deleted or hunkless file, only
     the file can be matched (``None``).
+
+    A pure insertion has no old line: it counts as the lines on both sides of
+    it, or with *both_sides* off only as the line before, so code added
+    between two functions does not touch the second.
     """
     side = measured_side(change, measured)
     since = None if side else _diffs_since(repo_path, change, measured)
@@ -625,15 +954,40 @@ def query_lines(change, measured: str | None, repo_path=None) -> dict[str, set[i
         if not diff.hunks:
             lines[path] = None
         elif side:
-            lines[path] = _touched_lines(diff.hunks, side)
+            lines[path] = _touched_lines(diff.hunks, side, both_sides)
         elif since is not None:
             moved = since.get(path)
             lines[path] = _moved_back(
-                moved.hunks if moved else (), _touched_lines(diff.hunks, "old")
+                moved.hunks if moved else (), _touched_lines(diff.hunks, "old", both_sides)
             )
         else:
             lines[path] = None
     return lines
+
+
+def indexed_lines(change, indexed_commit: str | None, repo_path=None) -> dict[str, set[int]]:
+    """The lines *change* edits per file, numbered as the symbol index has them.
+
+    Code added right after a line counts as that line, so a function added
+    straight below another still names the one above. A file keeps its new-side
+    numbers when the index read it from the working tree, or when its lines
+    cannot be moved back (edited since the index in the same place, an index on
+    another branch). Never raises.
+    """
+    from ..workspace.state import read_repo_state
+
+    try:
+        moved = query_lines(change, indexed_commit, repo_path, both_sides=False)
+        state = read_repo_state(Path(repo_path)) if repo_path else {}
+        uncommitted = {*change.added, *(state.get("working_tree_paths") or ())}
+    except Exception as exc:  # what reads the lines stands without the move
+        log.debug("indexed_lines_failed", error=f"{type(exc).__name__}: {exc}")
+        moved, uncommitted = {}, set()
+    lines = {
+        path: diff.new_lines if path in uncommitted or moved.get(path) is None else moved[path]
+        for path, diff in change.files.items()
+    }
+    return {path: touched for path, touched in lines.items() if touched}
 
 
 def _diffs_since(repo_path, change, measured: str | None) -> dict | None:
@@ -691,12 +1045,13 @@ def measured_side(change, measured: str | None) -> str | None:
     return None
 
 
-def _touched_lines(hunks, side: str) -> set[int]:
-    """Lines the hunks touch on *side*; for a pure insertion or deletion, its two neighbours."""
+def _touched_lines(hunks, side: str, both_sides: bool = True) -> set[int]:
+    """Lines the hunks touch on *side*; for a pure insertion or deletion, its two
+    neighbours, or only the one before it with *both_sides* off."""
     lines: set[int] = set()
     for old_start, old_count, new_start, new_count in hunks:
         start, count = (old_start, old_count) if side == "old" else (new_start, new_count)
-        lines.update(range(start, start + count) if count else {start, start + 1} - {0})
+        lines.update(range(start, start + count) if count else {start, start + both_sides} - {0})
     return lines
 
 
@@ -724,9 +1079,14 @@ def empty_result(changed_files: int) -> dict:
         "test_hops": {},  # test file -> fewest hops from the change, for ordering only
         "changed_files": changed_files,
         "covered": {},  # test_id -> {test_file, source_files: [...]}
+        # test helper no test imports -> the test code naming it (``helper_readers``)
+        "helper_readers": {},
         # changed files whose covering tests answer them (``function_hunks``),
         # and every test file the per-test map measured, read only for those
         "function_covered": [],
+        # changed files with module-level changes, and the test files that ran
+        # code reading a changed name or import one (``module_hunks``)
+        "module_covered": {},
         "measured_test_files": [],
         "inferred": [],  # {source_file, test_file, via}
         "unknown": [],  # source_file (nothing knows of a test for it)
@@ -747,6 +1107,7 @@ async def resolve_impacted(
     groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
     functions: Mapping[str, FileFunctions] | None = None,
+    modules: Mapping[str, Collection[str]] | None = None,
 ) -> dict:
     """Classify each changed file: covered tests, inferred tests, or unknown.
 
@@ -797,7 +1158,8 @@ async def resolve_impacted(
     graph_targets = sorted({*changed, *route_only})
     has_rows = await _record_coverage(session, repo_id, asked, route_only, out, groups)
     out["function_covered"] = answered = sorted(p for p in functions if p in has_rows)
-    if answered:
+    out["module_covered"] = {p: sorted(t) for p, t in sorted((modules or {}).items())}
+    if answered or out["module_covered"]:
         out["measured_test_files"] = sorted(await measured_test_files(session, repo_id))
     if not graph_targets:
         return out
@@ -818,8 +1180,9 @@ async def resolve_impacted(
     except Exception as exc:
         # Nothing the graph said can be trusted; selection runs everything.
         out["graph_error"] = f"{type(exc).__name__}: {exc}"
-        graph = GraphCandidates({}, {}, [], {})
+        graph = GraphCandidates({}, {}, [], {}, {})
     out["helper_importers"] = graph.importers
+    out["helper_readers"] = graph.readers
     out["conftest_notes"] = graph.notes
     out["test_hops"] = graph.hops
     _record_inferred(graph_targets, graph.candidates, changed, has_rows, repo_keys, out)
@@ -906,12 +1269,14 @@ def _record_inferred(
 
 
 class GraphCandidates(NamedTuple):
-    """What :func:`_graph_candidates` found: per-target picks, importers, notes, hops."""
+    """What :func:`_graph_candidates` found: per-target picks, importers, notes, hops,
+    and the test code naming each helper no test imports."""
 
     candidates: dict[str, list]
     importers: dict[str, list[str]]
     notes: list[str]
     hops: dict[str, int]
+    readers: dict[str, list[str]]
 
 
 async def _graph_candidates(
@@ -925,6 +1290,7 @@ async def _graph_candidates(
     read_source: Callable[[str], str | None] | None = None,
     groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
+    helper_readers: bool = True,
 ) -> GraphCandidates:
     """``{target: [(test file, via), ...]}`` from the graph, each test file's importers, notes.
 
@@ -944,14 +1310,22 @@ async def _graph_candidates(
 
     The import edges are read once per index state (:func:`cached_import_graphs`)
     and every walk runs over them in memory; *hops* is each candidate's distance to the
-    *changed* files (every target when not given; :func:`_test_hops`).
+    *changed* files (every target when not given; :func:`_test_hops`). A caller reading
+    only the candidates passes ``helper_readers=False``: the helper scan reads every
+    test file.
     """
     from .conftest_routes import scoped_candidates
-    from .test_reachability import cached_import_graphs, cached_test_files
+    from .plugin_loaders import local_module_check
+    from .test_reachability import cached_file_paths, cached_import_graphs, cached_test_files
     from .test_selection import is_code_file, plugin_loader
 
     texts = pytest_texts or {}
-    test_files = {f for f in await cached_test_files(session, repo_id) if is_code_file(f)}
+    # Plugins are judged against the indexed files and the targets, which hold
+    # the files changed since the index. Ceiling: a file the index excludes
+    # counts as installed here; selection's helper rule reads the checkout.
+    files = {*await cached_file_paths(session, repo_id), *targets} if texts else set()
+    indexed_tests = await cached_test_files(session, repo_id)
+    test_files = {f for f in indexed_tests if is_code_file(f)}
     graph, wide = await cached_import_graphs(session, repo_id)
     found, entries, calls = await _tier_picks(
         session, repo_id, targets, test_files, roots, graph, wide, groups, cancelled
@@ -970,13 +1344,46 @@ async def _graph_candidates(
         parent_entries,
         test_files,
         texts.get,
-        plugin_loader=plugin_loader(texts.items()),
+        plugin_loader=plugin_loader(texts.items(), files),
+        local_plugin=local_module_check(files),
         read_source=read_source,
     )
     importers = {test: sorted(found_by) for test, found_by in parents.items()}
     sources = targets if changed is None else [t for t in targets if t in changed]
     hops = _test_hops(out, calls, wide.hops(sources), set(sources))
-    return GraphCandidates(out, importers, notes, hops)
+    readers = (
+        _unimported_helper_readers(out, importers, indexed_tests, read_source)
+        if helper_readers
+        else {}
+    )
+    return GraphCandidates(out, importers, notes, hops, readers)
+
+
+def _unimported_helper_readers(
+    candidates: Mapping[str, list],
+    importers: Mapping[str, list[str]],
+    test_files: Collection[str],
+    read_source: Callable[[str], str | None] | None,
+) -> dict[str, list[str]]:
+    """``{test helper the walk met that no test imports: the test files naming it}``.
+
+    *test_files* are every file the index flags as a test, data included: a case
+    list naming the helper is a reader too. Read only when such a helper is met,
+    since selection otherwise runs everything for it; without *read_source*
+    nothing is read and it still does.
+    """
+    from .fixture_readers import helper_readers
+    from .test_selection import is_test_helper
+
+    if read_source is None:
+        return {}
+    helpers = {
+        t
+        for picks in candidates.values()
+        for t, _ in picks
+        if t in test_files and not importers.get(t) and is_test_helper(t)
+    }
+    return helper_readers(helpers, test_files, read_source) if helpers else {}
 
 
 def _test_hops(
@@ -1113,7 +1520,6 @@ def select(change, result: dict, config, checkout: Checkout, plan: Plan) -> Sele
     from .test_selection import (
         SelectionInput,
         is_documentation,
-        is_runnable_test,
         plugin_loader,
         select_tests,
     )
@@ -1123,7 +1529,7 @@ def select(change, result: dict, config, checkout: Checkout, plan: Plan) -> Sele
     tracked = checkout.tracked
     go_test_dirs = {str(Path(p).parent.as_posix()) for p in tracked if p.endswith("_test.go")}
     placed = result["placed_tests"]
-    known_tests = sorted(p for p in tracked if is_runnable_test(p, checkout.roots))
+    known_tests, unreadable_tests = checkout.tests
     return select_tests(
         SelectionInput(
             changed=change.files,
@@ -1138,15 +1544,19 @@ def select(change, result: dict, config, checkout: Checkout, plan: Plan) -> Sele
             index_problem=result["index_problem"]
             or (
                 None
-                if tracked
-                else "git could not list the checkout's files, so its tests are unknown."
+                if tracked and not unreadable_tests
+                else (
+                    f"Cannot read {unreadable_tests[0]}, so its test status is unknown."
+                    if unreadable_tests
+                    else "git could not list the checkout's files, so its tests are unknown."
+                )
             ),
             graph_error=result["graph_error"],
             missing={f for f in named if not checkout.exists(f)},
             go_test_dirs=go_test_dirs,
             known_tests=known_tests,
             doc_readers={p: n[0] for p, n in plan.namers.items() if is_documentation(p)},
-            plugin_loader=plugin_loader(checkout.pytest_texts),
+            plugin_loader=plugin_loader(checkout.pytest_texts, tracked),
             unplaced_tests=[] if placed is None else [t for t in known_tests if t not in placed],
             always_run_tests=result["always_run_tests"],
             scopes=plan.scopes,
@@ -1188,6 +1598,7 @@ async def select_for_change(
         scope_groups=plan.groups,
         cancelled=cancelled,
         project_dirs=plan.project_dirs,
+        known_tests=(await asyncio.to_thread(lambda: checkout.tests))[0],
     )
     result["diff"] = change.label
     _stop(cancelled)
@@ -1230,7 +1641,12 @@ async def narrow_scopes(
     try:
         candidates = (
             await _graph_candidates(
-                session, repo_id, files, pytest_texts=texts, read_source=read_source
+                session,
+                repo_id,
+                files,
+                pytest_texts=texts,
+                read_source=read_source,
+                helper_readers=False,
             )
         ).candidates
     except Exception as exc:  # the walk's own answer stands: every test under each scope

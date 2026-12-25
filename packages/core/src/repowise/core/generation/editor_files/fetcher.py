@@ -13,6 +13,7 @@ import subprocess
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +35,7 @@ from repowise.core.generation.entry_points import (
     rank_entry_points,
 )
 from repowise.core.index_scope import load_index_scope, resolve_index_scope
+from repowise.core.ingestion.tech_stack import detect_build_commands, detect_tech_stack
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first, without_sources
 from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
@@ -55,7 +57,6 @@ from .data import (
     KGTourStepSummary,
 )
 from .sections import load_sections, resolve_sections
-from .tech_stack import detect_build_commands, detect_tech_stack
 
 # Maximum items per section: the block is read into every agent turn.
 _MAX_MODULES = 6
@@ -148,6 +149,9 @@ class EditorFileDataFetcher:
             decisions=pinned,
             decisions_in_force=decisions_in_force,
             record_decisions=mode == "full",
+            seed_declined=await self._seed_declined(s, mode, decisions_in_force),
+            measured_evidence=await self._has_measured_evidence(),
+            error_evidence=await self._has_error_runs(),
             build_commands=detect_build_commands(self._repo_path) if "commands" in s else {},
             avg_confidence=await self._get_avg_confidence(),
             code_health=(
@@ -161,6 +165,45 @@ class EditorFileDataFetcher:
             sections=s,
             mcp_tools=self._get_mcp_tools(),
         )
+
+    async def _has_measured_evidence(self) -> bool:
+        """Whether ``get_answer`` leads a speed question with stored evidence:
+        a run ranks a function (``crud.measured_costs``), or the newest run of
+        a leading class ranks none for a reason it states (its time is outside
+        repo code, or it was too short: ``crud.newest_unranked_note``).
+
+        Only the pointer is written, never the rows or the note: they change
+        with every run, and the file is read on every turn.
+        """
+        from repowise.core.evidence.payloads import view_leads
+
+        if not self._sections & {"how_to_work", "how_to_work_full"}:
+            return False  # no moment line renders it
+        try:
+            async with self._session.begin_nested():
+                view = await crud.measured_costs(self._session, self._repo_id, limit=1)
+                # The rows get_answer leads with, not benchmarks or unit-test runs alone.
+                if view_leads(view):
+                    return True
+                # The same test get_answer's no-rows reply makes before it leads with the note.
+                if await crud.unranked_reason(self._session, self._repo_id) != "not_ranked":
+                    return False
+                note = await crud.newest_unranked_note(self._session, self._repo_id, lead_only=True)
+        except Exception:  # an index from before the evidence tables
+            return False
+        return note is not None
+
+    async def _has_error_runs(self) -> bool:
+        """Whether a production error run is stored (``crud.error_groups``).
+        Only the pointer is written, never a group: they change every window."""
+        if not self._sections & {"how_to_work", "how_to_work_full"}:
+            return False  # no moment line renders it
+        try:
+            async with self._session.begin_nested():
+                found = await crud.error_groups(self._session, self._repo_id, limit=0)
+        except Exception:  # an index from before the error store
+            return False
+        return found is not None
 
     def _get_index_scope(self) -> dict:
         return load_index_scope(self._repo_path) or resolve_index_scope({})
@@ -189,11 +232,7 @@ class EditorFileDataFetcher:
             page_type="repo_overview",
             limit=1,
         )
-        if not pages:
-            return ""
-        content = pages[0].content or ""
-        skip_preamble = _is_structure_only(pages[0])
-        return _extract_sentences(content, max_sentences=1, skip_preamble=skip_preamble)
+        return overview_lead(pages[0]) if pages else ""
 
     async def _get_key_modules(self) -> list[KeyModule]:
         """Top modules by PageRank with owner from git metadata."""
@@ -361,43 +400,67 @@ class EditorFileDataFetcher:
 
         These files are read into every session, so the block is a one-line
         pointer to where decisions are served (the edit-time notice and
-        ``get_why``) plus the few a person pinned as law. Acceptance, not a
-        status string a recurrence check wrote, is what counts as in force.
+        ``get_why``) plus the few a person pinned as law. In force is the set
+        every other surface counts (``count_decisions_by_lane``'s
+        ``in_force``: accepted, outside history), less records anchored
+        entirely in excluded paths.
 
         A pinned line a person did not sign says so, because an agent reads
         this block as the team's rules.
 
-        Working agreements are left out: they are rules about how the work is
-        done, which belong in the agent's own instruction files, not here.
+        Working agreements are not listed by name: they are rules about how
+        the work is done, which belong in the agent's own instruction files.
+        They still count as in force, as they do everywhere else.
         """
         from repowise.core.analysis.decisions.lifecycle import AGREEMENT_KIND
         from repowise.core.exclusion import build_exclude_spec, decision_is_excluded
         from repowise.core.persistence.crud.authority import (
+            accepted_decision_ids,
             accepted_predicate,
             decision_signatures,
             pinned_decision_ids,
         )
 
-        pinned_ids = await pinned_decision_ids(self._session, self._repo_id)
-        result = await self._session.execute(
-            select(DecisionRecord)
-            .where(
-                DecisionRecord.repository_id == self._repo_id,
-                DecisionRecord.status == "active",
-                func.coalesce(DecisionRecord.kind, "") != AGREEMENT_KIND,
-                accepted_predicate(),
-            )
-            # Pinned first, so the window below always holds them.
-            .order_by(
-                DecisionRecord.id.in_(pinned_ids).desc(), DecisionRecord.staleness_score.asc()
-            )
-            # Over-fetch: records anchored entirely in excluded paths (vendored
-            # venvs mined before exclude rules changed) are dropped below.
-            .limit(_MAX_PINNED_DECISIONS * 3)
+        # The in-force set as a set, by the rule ``in_force`` counts with.
+        in_force_ids = await accepted_decision_ids(
+            self._session, self._repo_id, governing_only=True
         )
+        if not in_force_ids:
+            return False, []
+        pinned_ids = await pinned_decision_ids(self._session, self._repo_id)
+        accepted = (
+            select(DecisionRecord)
+            .where(DecisionRecord.repository_id == self._repo_id, accepted_predicate())
+            # Pinned first, so the window below always holds them, and named
+            # decisions before agreements, so agreements never crowd them out.
+            .order_by(
+                DecisionRecord.id.in_(pinned_ids).desc(),
+                (func.coalesce(DecisionRecord.kind, "") == AGREEMENT_KIND).asc(),
+                DecisionRecord.staleness_score.asc(),
+                DecisionRecord.id,
+            )
+        )
+        # Over-fetch: records anchored entirely in excluded paths (vendored
+        # venvs mined before exclude rules changed) are dropped below.
+        window = _MAX_PINNED_DECISIONS * 3
         exclude_spec = build_exclude_spec(self._repo_path)
-        records = [r for r in result.scalars().all() if not decision_is_excluded(r, exclude_spec)]
-        pinned = _pinned(records, pinned_ids)[:_MAX_PINNED_DECISIONS]
+
+        def kept(rows: Iterable[DecisionRecord]) -> list[DecisionRecord]:
+            return [
+                r
+                for r in rows
+                if r.id in in_force_ids and not decision_is_excluded(r, exclude_spec)
+            ]
+
+        rows = (await self._session.execute(accepted.limit(window))).scalars().all()
+        records = kept(rows)
+        if not records and len(rows) == window:
+            # A full window of excluded records says nothing about the rest,
+            # and "none in force" turns on the seed offer, so read past it.
+            rest = await self._session.execute(accepted.offset(window))
+            return bool(kept(rest.scalars())), []
+        named = [r for r in records if (r.kind or "") != AGREEMENT_KIND]
+        pinned = _pinned(named, pinned_ids)[:_MAX_PINNED_DECISIONS]
         signatures = await decision_signatures(self._session, self._repo_id, pinned)
         summaries = [
             DecisionSummary(
@@ -410,6 +473,16 @@ class EditorFileDataFetcher:
             for rec in pinned
         ]
         return bool(records), summaries
+
+    async def _seed_declined(self, sections: frozenset[str], mode: str, in_force: bool) -> bool:
+        """Whether the person declined the offer to seed decisions
+        (``repowise next --dismiss decisions``), so it is not made again.
+        Read only where the offer would show."""
+        if "decisions" not in sections or mode != "full" or in_force:
+            return False
+        from repowise.core.persistence.crud.analysis.setup_facts import decisions_seed_declined
+
+        return await decisions_seed_declined(self._session, self._repo_id)
 
     async def _get_avg_confidence(self) -> float:
         """Average confidence score across all wiki pages for this repo."""
@@ -555,10 +628,13 @@ class EditorFileDataFetcher:
         )
 
     async def _get_fix_first(self) -> list[dict]:
-        """The queue's top items, or nothing on a store that cannot build it."""
+        """The queue's top due items (never the backlog), or nothing on a store
+        that cannot build it."""
         try:
             async with self._session.begin_nested():
-                queue = await load_fix_first(self._session, self._repo_id, limit=None)
+                queue = await load_fix_first(
+                    self._session, self._repo_id, limit=None, part="queue"
+                )
                 # No runtime evidence in agent files: see ``without_sources``.
                 hidden = await measured_hotspot_ids(self._session, self._repo_id)
         except Exception:  # an index from before the refactoring or perf tables
@@ -658,6 +734,7 @@ def _get_head_short_sha(repo_path: Path) -> str:
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=repo_path,
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             text=True,
             timeout=5,
         )
@@ -685,6 +762,13 @@ def _is_structure_only(page: object) -> bool:
     page furniture, not prose about what the module is for.
     """
     return getattr(page, "provider_name", "") == "template"
+
+
+def overview_lead(page: Any, sentences: int = 1) -> str:
+    """What a repository is, in the first *sentences* of its repo_overview page."""
+    return _extract_sentences(
+        page.content or "", max_sentences=sentences, skip_preamble=_is_structure_only(page)
+    )
 
 
 def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = False) -> str:

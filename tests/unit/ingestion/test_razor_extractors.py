@@ -11,14 +11,14 @@ file itself declares.
 
 from __future__ import annotations
 
-import time
 from datetime import datetime
 
 import pytest
 
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
-from repowise.core.ingestion.sfc_source import prepare_source
+from repowise.core.ingestion.sfc_source import _cached_scan, prepare_source
+from tests.unit._timing import assert_linear_growth
 
 _COMPONENT = b"""@page "/orders"
 @inject OrderService OrderService
@@ -113,19 +113,61 @@ class TestCalls:
         assert grid.caller_symbol_id.endswith("::Orders")
 
     def test_many_comments_and_tags_scan_in_linear_time(self) -> None:
-        start = time.perf_counter()
-        prepare_source("razor", b"@* c *@<Card />\n" * 20_000)
-        assert time.perf_counter() - start < 1
+        # Each tag once checked every comment span and counted newlines from the
+        # start of the file, so N lines cost N^2.
+        line = b"@* c *@<Card />\n"
+        assert_linear_growth(
+            lambda source: prepare_source("razor", source),
+            line * 2_500,
+            line * 10_000,
+            reset=_cached_scan.cache_clear,
+        )
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="attribute-bound handlers (Click=\"@SaveOrders\") are not projected yet",
-    )
     def test_attribute_bound_handler_carries_an_edge(self, parsed) -> None:
         # ``Click="@SaveOrders"`` is the only reference to SaveOrders in the
-        # component. Until attribute expressions are projected it reads as
-        # unreferenced; this turns green when they are.
+        # component. Attribute expressions are projected as calls so it is referenced.
         assert "SaveOrders" in {c.target_name for c in parsed.calls}
+
+    def test_html_button_onclick_and_lambda_handlers(self, parser: ASTParser) -> None:
+        content = b"""@page "/test"
+<button @onclick="HandleClick">Click</button>
+<button @onchange="@((e) => ProcessChange(e))">Change</button>
+@code {
+    void HandleClick() {}
+    void ProcessChange(object e) {}
+}
+"""
+        parsed = parser.parse_file(_file("Pages/Test.razor"), content)
+        targets = {c.target_name for c in parsed.calls}
+        assert "HandleClick" in targets
+        assert "ProcessChange" in targets
+
+    def test_non_event_on_attributes_add_no_call(self, parser: ASTParser) -> None:
+        content = b"""@page "/test"
+<button once="Nope" online="Ghost" onclick="RealClick">Click</button>
+<div @oncustom="CustomEvent"></div>
+<button @onclick="BlazorClick">Click</button>
+<button onclick="@ExplicitClick">Click</button>
+<button onclick="@@EscapedClick">Click</button>
+<Child OnClickCallback="@ComponentClick" OnValueChanged="UnprovenCallback" />
+@code {
+    void RealClick() {}
+    void CustomEvent() {}
+    void BlazorClick() {}
+    void ExplicitClick() {}
+    void EscapedClick() {}
+    void ComponentClick() {}
+    void UnprovenCallback() {}
+}
+"""
+        parsed = parser.parse_file(_file("Pages/Test.razor"), content)
+        targets = {c.target_name for c in parsed.calls}
+        assert {"BlazorClick", "ExplicitClick", "CustomEvent", "ComponentClick"} <= targets
+        assert "RealClick" not in targets
+        assert "EscapedClick" not in targets
+        assert "UnprovenCallback" not in targets
+        assert "Nope" not in targets
+        assert "Ghost" not in targets
 
 
 class TestCshtml:

@@ -37,11 +37,18 @@ from repowise.core.persistence.database import (
     LANCEDB_DIRNAME,
     MCP_CACHE_DIRNAME,
     STATE_FILENAME,
+    VECTORS_DIRNAME,
 )
+from repowise.core.persistence.vector_store.numpy_store import KEYLESS_MARKER
 from repowise.core.pipeline.cleanup_debt import CLEANUP_DEBT_FILENAME
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME as _GRAPH_SEED
 from repowise.core.pipeline.incremental.resolution_cache import _FILENAME as _RESOLVED_IMPORTS
 from repowise.core.precedent.store import EPISODES_DIRNAME
+from repowise.core.workspace.extractors.http.file_reads import (
+    CALL_READS_FILENAME,
+    ROUTE_READS_FILENAME,
+)
+from repowise.core.workspace.network_probe import PROBE_HITS_FILENAME
 
 __all__ = ["CARRIED_DIRS", "CARRIED_FILES", "CARRIED_GLOBS", "SEALED_FILES"]
 
@@ -61,6 +68,9 @@ SEALED_FILES: tuple[str, ...] = (
     _HEALTH_WALK,
     _DEAD_CODE_TOKENS,
     _DOC_DRIFT_EXTRACT,
+    ROUTE_READS_FILENAME,
+    CALL_READS_FILENAME,
+    PROBE_HITS_FILENAME,
 )
 
 #: Single files directly under ``.repowise/``. ``wiki.db`` is a live SQLite
@@ -71,6 +81,7 @@ CARRIED_FILES: tuple[str, ...] = (
     STATE_FILENAME,
     KNOWLEDGE_GRAPH_FILENAME,
     CLEANUP_DEBT_FILENAME,
+    KEYLESS_MARKER,
     _RATIONALE_HARVEST,
     _WINDOW_CACHE_NAME,
     _FIX_WALK,
@@ -89,6 +100,9 @@ CARRIED_GLOBS: tuple[str, ...] = (_DEEP_CACHE_GLOB,)
 CARRIED_DIRS: tuple[str, ...] = (
     EPISODES_DIRNAME,
     DOCUMENT_CACHE_DIRNAME,
+    VECTORS_DIRNAME,
+    # A store from before 0.63: carried so an index restored with only that
+    # store still says to run ``repowise reindex`` rather than going keyless.
     LANCEDB_DIRNAME,
     MCP_CACHE_DIRNAME,
 )

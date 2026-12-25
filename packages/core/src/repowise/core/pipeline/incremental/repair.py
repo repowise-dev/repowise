@@ -48,6 +48,9 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
         # pointer). Widening from an unknown base is not something we can do
         # safely, so leave no marker rather than a broken one.
         new_state.pop("pending_repair", None)
+        # The graph record must not say all of it was stored (``graph_rebuild_tried``).
+        if isinstance(new_state.get("graph_update"), dict):
+            new_state["graph_update"].pop("built_by", None)
         return
     # Union, not replace: the marker names one range, so it has to name
     # everything still unrepaired in it. Run 1 failing the git persist and run 2
@@ -94,7 +97,11 @@ def resolve_repair_base(
 
     def _git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["git", "-C", str(repo_path), *args], capture_output=True, timeout=30, text=True
+            ["git", "-C", str(repo_path), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+            text=True,
         )
 
     try:

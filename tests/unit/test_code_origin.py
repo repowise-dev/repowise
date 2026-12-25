@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from repowise.core.code_origin import (
@@ -11,7 +13,9 @@ from repowise.core.code_origin import (
     is_generated_header,
     is_migration_path,
     is_vendored_or_generated_path,
+    path_origin,
     ship_rank,
+    unscored_origin,
 )
 
 _JQUERY = (
@@ -37,6 +41,45 @@ _OWN_HEADER = (
 )
 
 
+@pytest.mark.parametrize("prefix", ["", "      * Copyright Acme\n\n\n"])
+@pytest.mark.parametrize("as_bytes", [False, True])
+def test_rocket_bms_copybook_is_generated_but_stays_indexed(prefix: str, as_bytes: bool) -> None:
+    text = (
+        prefix
+        + "      *   Rocket Visual COBOL 2017  7.0.00247\n"
+        + "      *   Rocket BMS Screen Painter\n"
+        + "      *   MapSet Name   MBANK30\n"
+        + "       01 MBANK30I.\n"
+        + "          02 FIELDL PIC S9(4) COMP.\n"
+    )
+    assert code_origin("sources/copybook/MBANK30.cpy", text.encode() if as_bytes else text) == (
+        "generated"
+    )
+    assert not is_generated_header(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "      * Hand-written map fields\n       01 MBANK30I.\n",
+        "      * Rocket Visual COBOL 2017 7.0.00247\n       01 MBANK30I.\n",
+        "      * Workaround for Rocket BMS Screen Painter\n       01 MBANK30I.\n",
+        "      * Rocket BMS Screen Painter compatibility\n       01 MBANK30I.\n",
+        "       01 MBANK30I.\n      * Rocket BMS Screen Painter\n",
+        "\n" * 40 + "      * Rocket BMS Screen Painter\n       01 MBANK30I.\n",
+    ],
+)
+def test_hand_written_copybook_is_not_a_painter_output(text: str) -> None:
+    assert code_origin("sources/copybook/MBANK30.cpy", text) == "production"
+    assert not is_generated_header(text)
+
+
+def test_rocket_bms_mention_outside_copybooks_stays_production() -> None:
+    assert code_origin("src/painter.py", "# Rocket BMS Screen Painter\nprint('example')\n") == (
+        "production"
+    )
+
+
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
@@ -47,6 +90,18 @@ _OWN_HEADER = (
         ("pkg/external/client.go", "production"),  # external/ only at the root
         ("tests/test_app.py", "test"),
         ("src/app.test.ts", "test"),
+        # Storybook and Cypress material is test support, not production (#4613)
+        ("src/Button.stories.tsx", "test"),
+        (".storybook/preview.ts", "test"),
+        ("cypress/support/commands.ts", "test"),
+        ("cypress/fixtures/user.json", "test"),
+        ("tests-build/src/lib.rs", "test"),
+        ("tests-integration/src/lib.rs", "test"),
+        ("tests-integration/tests/macros.rs", "test"),
+        ("app/tests_results/service.py", "production"),
+        ("lab/tests_catalog/models.py", "production"),
+        ("src/tests-ui/app.ts", "production"),
+        ("internal/tests_api/handler.go", "production"),
         (
             "packages/codemods/src/v5/remove-overloads/__testfixtures__/default-import.input.tsx",
             "test",
@@ -71,6 +126,11 @@ _OWN_HEADER = (
         ("third_party/zlib/inflate.c", "vendored"),
         ("src/thirdparty/docopt.py", "vendored"),
         ("external/abseil/str.cc", "vendored"),
+        ("extlibs/headers/stb_image/stb_image.h", "vendored"),
+        ("extlibs/headers/miniaudio/miniaudio.c", "vendored"),
+        ("deps/ExtLibs/glad/include/glad/gl.h", "vendored"),
+        ("src/extlib/parser.cpp", "production"),  # singular: not the convention
+        ("extlibs/pathlib.go", "production"),  # a Go module's own package
         # cloned reference checkouts in a root .repos/ are someone else's code
         (".repos/foo/src/index.ts", "vendored"),
         (".repos/foo/packages/a/src/x.ts", "vendored"),
@@ -81,8 +141,8 @@ _OWN_HEADER = (
         ("docs_src/tutorial/first_steps.py", "docs_example"),
         ("docs/conf.py", "docs_example"),
         ("doc/man_docs.go", "production"),  # cobra's doc/ is a shipped package
-        ("src/x/examples/a.py", "production"),  # a nested examples/ can ship
-        ("pkg/samples/registry.go", "production"),
+        ("src/x/examples/a.py", "docs_example"),
+        ("pkg/samples/registry.go", "docs_example"),
         ("src/tutorials/steps.py", "production"),
         ("examples/a.py", "docs_example"),
         ("docs/examples/a.py", "docs_example"),
@@ -95,10 +155,20 @@ _OWN_HEADER = (
         ("samples/hello/Program.cs", "docs_example"),
         ("tutorials/part1/app.js", "docs_example"),
         ("tutorial_01/app.py", "docs_example"),
+        ("sample-app/src/Main.kt", "docs_example"),
+        ("sample-apps/demo/App.tsx", "docs_example"),
+        ("test-app/src/Main.kt", "docs_example"),
+        ("test_apps/openapi_test_app/main.py", "docs_example"),
+        ("aeron-samples/src/main/java/io/aeron/samples/Ping.java", "docs_example"),
+        ("modules/foo-examples/a.ts", "docs_example"),
+        ("src/examples-api/a.ts", "production"),
+        ("playground/a.py", "docs_example"),
+        ("src/pkg/playground/a.py", "production"),
         ("scripts/release.py", "tooling"),
         (".github/scripts/label.js", "tooling"),
         # Browser scripts a served static tree ships are product code.
         ("src/main/resources/static/scripts/pages/OwnerDetailsPage.js", "production"),
+        ("src/Shop.Web/wwwroot/Scripts/checkout.js", "production"),
         ("public/scripts/app.js", "production"),
         ("scripts/public/seed.py", "tooling"),
         ("tools/gen.go", "tooling"),
@@ -125,6 +195,12 @@ _OWN_HEADER = (
         ("Src/Build/Compiler.cs", "production"),
         ("src/build/scripts/bundle.py", "tooling"),
         ("src/build/generated/x.ts", "generated"),
+        # A package manager writes its lockfile; the manifest beside it is the project's.
+        ("Cargo.lock", "generated"),
+        ("services/api/go.sum", "generated"),
+        ("web/package-lock.json", "generated"),
+        ("Gemfile.lock", "generated"),
+        ("go.mod", "production"),
         ("src/build/__tests__/a.ts", "test"),
         # A ``tools/`` folder inside the product is its own code.
         ("lib/ai/tools/get-weather.ts", "production"),
@@ -132,6 +208,26 @@ _OWN_HEADER = (
         ("pkg/tools/client.go", "production"),
         ("src/main/java/com/x/tools/HttpUtil.java", "production"),
         ("modal_app/security/tools/gitleaks.py", "production"),
+        ("libs/core/core_lib/tools/base.py", "production"),  # an agent's tools package
+        ("agent/tools/search.sh", "production"),
+        # A script under a capitalised ``Tools/`` at any depth is a developer's.
+        ("Code/Tools/ShaderCompiler/Source/export_keywords.py", "tooling"),
+        ("Plugins/Art/Interface/Tools/DCC/Blender/start.py", "tooling"),
+        ("Engine/Tools/Deploy/run.bat", "tooling"),
+        ("Code\\Tools\\Gen\\gen.py", "tooling"),
+        ("Engine/Tools/tests/test_gen.py", "test"),
+        ("public/Tools/install.sh", "production"),  # served to users
+        ("Engine/tools/gen.py", "production"),
+        ("Code/Tools/AssetProcessor/Native/main.cpp", "production"),  # a shipped program
+        ("Source/Tools/Inspector.cs", "production"),
+        # A root ``cmake/`` holds the build's helpers, whatever their language.
+        ("cmake/Tools/Platform/Android/android_support.py", "tooling"),
+        ("cmake/check_include_style.py", "tooling"),
+        ("CMake/install_test_project/test.sh", "tooling"),
+        ("cmake/detect_libcpp_version.cpp", "tooling"),
+        ("cmake/FindFoo.cmake", "build"),
+        ("internal/grammars/cmake/parser.c", "production"),  # a CMake grammar
+        ("src/cmake/__init__.py", "production"),
         # Dart's ``tool/`` (flutter samples' CI scripts), but not a shipped one.
         ("tool/ci_script.dart", "tooling"),
         ("desktop_photo_search/material/tool/grind.dart", "tooling"),
@@ -153,6 +249,14 @@ _OWN_HEADER = (
         ("db/migrate/20240101_add_users.rb", "tooling"),
         ("db/data_migrations/20240101_backfill.rb", "tooling"),
         ("src/django_test_migrations/logic.py", "production"),
+        # A singular migration/ directory counts when its entries are numbered.
+        ("packages/database/migration/20240101_add_x/migration.ts", "tooling"),
+        ("src/migration/1700000000000-Init.ts", "tooling"),
+        ("src/main/resources/db/migration/V2__backfill.java", "tooling"),
+        ("modules/migration/comment.go", "production"),
+        # Semgrep rule targets are written to break the rule they test.
+        (".semgrep/authz.py", "test"),
+        ("semgrep/authz.py", "production"),
         ("src/__generated__/schema.ts", "generated"),
         ("api/user_pb2.py", "generated"),
         ("api/user_grpc.pb.go", "generated"),
@@ -176,6 +280,26 @@ _OWN_HEADER = (
         ("src/app/_vendors/client.py", "production"),
         ("src/app/my_vendor/client.py", "production"),
         ("src/app/_vendor.py", "production"),
+        # Lower-case vendor/ at any depth; another spelling needs a library folder below it
+        ("app/vendor/assets/javascripts/select2.js", "vendored"),
+        ("Vendor/AFNetworking/AFHTTPClient.m", "vendored"),
+        ("ios/App/Vendor/SDWebImage/SDImageCache.m", "vendored"),
+        ("src/Presentation/Nop.Web/Areas/Admin/Views/Vendor/Create.cshtml", "production"),
+        ("src/Presentation/Nop.Web/Views/Vendor/Info.cshtml", "production"),
+        ("src/main/java/com/shop/Vendor.java", "production"),
+        # A library copied in under its release below a lib/ or libs/ shelf
+        ("libs/reveal.js/6.0.1/plugin/notes/notes.js", "vendored"),
+        ("media/libs/highlight.js/11.3.1/highlight.js", "vendored"),
+        ("lib/jquery-3.6.0/jquery.js", "vendored"),
+        ("app/lib/chartjs/v4.4.1/chart.mjs", "vendored"),
+        # ...not an API or schema version, nor a release folder off the shelf
+        ("lib/api/v2/client.ts", "production"),
+        ("lib/schema/1.2/model.py", "production"),
+        ("api/1.2.0/handlers.go", "production"),
+        ("libs/core/src/version.rs", "production"),
+        ("lib/foo-2.0/x.js", "production"),
+        ("lib/jquery-ui-1.13.2/widget.js", "vendored"),
+        ("lib/app/module/1.2.3/x.js", "production"),
         # the Dart SDK headers a Flutter FFI plugin vendors under dart-sdk/
         ("pedometer/src/dart-sdk/include/dart_tools_api.h", "vendored"),
         ("src/dart-sdk/include/internal/dart_api_dl_impl.h", "vendored"),
@@ -189,7 +313,7 @@ _OWN_HEADER = (
         # external/ is vendored at the root or as a native tree's library shelf
         ("src/external/foo.cpp", "production"),
         ("libs/external/x/a.h", "production"),
-        ("a/b/External/Foo.cpp", "production"),
+        ("a/b/External/Foo.cs", "production"),  # a C# wrapper beside the native copy
         ("src/native/external/zlib.cmake", "build"),  # no library directory: a CMake module
         # a bare generated/ only as a build output
         ("app/generated/handlers.py", "production"),
@@ -265,7 +389,10 @@ def test_generated_banner_in_the_header() -> None:
             "/**\n * Copyright (c) Meta\n *\n * @generated SignedSource<<abc>>\n */\n"
             "export const q = 1;\n",
         ),
-        ("pkg/x.py", "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n"),
+        (
+            "pkg/x.py",
+            "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\nx = 1\n",
+        ),
         (
             "src/api.ts",
             "/* eslint-disable */\n/**\n * Petstore API\n"
@@ -333,6 +460,28 @@ def test_visual_cpp_resource_header_is_generated_without_skipping_ingestion(
     assert code_origin(path, text) == "generated"
     # The resource IDs must remain in the graph for their includers.
     assert not is_generated_header(text)
+
+
+@pytest.mark.parametrize(
+    "banner",
+    [
+        "This is auto-generated file. See gen_helpers.py for details.",
+        "This is an auto-generated file.",
+        "This is an automatically generated file.",
+    ],
+)
+def test_this_is_auto_generated_file_banner_is_generated_without_skipping_ingestion(
+    banner: str,
+) -> None:
+    text = f"/* {banner} */\n\nstatic void *(* const bpf_map_lookup_elem)(void *map, const void *key) = (void *) 1;\n"
+    assert code_origin("headers/helper_defs.h", text) == "generated"
+    # The declarations must remain in the graph for their includers.
+    assert not is_generated_header(text)
+
+
+def test_prose_about_an_auto_generated_file_is_not_a_banner() -> None:
+    text = "/* This is the hand-written companion to the auto-generated file above. */\n\nint add(int a, int b);\n"
+    assert code_origin("headers/notes.h", text) == "production"
 
 
 @pytest.mark.parametrize(
@@ -612,6 +761,316 @@ def test_bundled_and_extern_count_only_for_c_and_cpp() -> None:
     assert code_origin("extern/client.go") == "production"
     # Below the root, ``extern/`` is as often a library's own C API.
     assert code_origin("include/foo/extern/api.h") == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "thirdparty/zstd/common/zstd_common.c",
+        "Engine/Source/ThirdParty/zlib/zlib-1.2.13/zlib.h",
+        "Engine/Plugins/Media/Foo/Source/ThirdParty/Bar/bar.h",
+        "Code/3rdParty/rapidxml/rapidxml.hpp",
+        "modules/text/third_party/icu/icu.cpp",
+    ],
+)
+def test_engine_third_party_trees_are_vendored_at_any_depth(path: str) -> None:
+    assert code_origin(path) == "vendored"
+
+
+def _library(root, path: str, license_dir: str | None) -> None:
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text("int x;\n")
+    if license_dir is not None:
+        (root / license_dir).mkdir(parents=True, exist_ok=True)
+        (root / license_dir / "LICENSE.txt").write_text("MIT\n")
+
+
+@pytest.mark.parametrize(
+    ("path", "license_dir"),
+    [
+        ("libs/extern/zstd/lib/zstd.c", "libs/extern/zstd"),
+        ("src/contrib/minizip/unzip.c", "src/contrib/minizip"),
+        ("contrib/boost/libs/core/x.hpp", "contrib/boost"),
+        ("libs/external/x/a.h", "libs/external/x"),
+    ],
+)
+def test_licensed_library_under_an_external_shelf_is_vendored(
+    tmp_path, path: str, license_dir: str
+) -> None:
+    _library(tmp_path, path, license_dir)
+    assert code_origin(path, repo_root=tmp_path) == "vendored"
+    # The path alone cannot see the license, so it keeps the path rules' answer.
+    assert code_origin(path) == "production"
+
+
+def test_own_file_added_into_a_versioned_library_stays_production() -> None:
+    path = "libs/reveal.js/6.0.1/plugin/slides-kit-languages.js"
+    assert code_origin(path, project="slides-kit") == "production"
+    assert code_origin("libs/reveal.js/6.0.1/plugin/notes.js", project="slides-kit") == "vendored"
+    # Without the project, the path alone reads it as part of the copy.
+    assert is_vendored_or_generated_path(path)
+
+
+_SPDX_LIBRARY = "/* SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause) */\n#ifndef X\n"
+
+
+def test_spdx_tag_matching_a_named_license_beside_it_is_vendored(tmp_path) -> None:
+    (tmp_path / "net/xdp/headers").mkdir(parents=True)
+    (tmp_path / "net/xdp/headers/LICENSE.BSD-2-Clause").write_text("")
+    path = "net/xdp/headers/bpf_helpers.h"
+    assert code_origin(path, _SPDX_LIBRARY, repo_root=tmp_path) == "vendored"
+    # The tool that fetched them carries the repository's own tag.
+    own = "// Copyright (c) Acme\n// SPDX-License-Identifier: BSD-3-Clause\npackage headers\n"
+    assert code_origin("net/xdp/headers/update.go", own, repo_root=tmp_path) == "production"
+    # Without the checkout the license file cannot be seen.
+    assert code_origin(path, _SPDX_LIBRARY) == "production"
+
+
+@pytest.mark.parametrize(
+    ("title", "tag", "named", "origin"),
+    [
+        ("MIT License", "MIT", "LICENSE-MIT", "production"),
+        ("GNU GENERAL PUBLIC LICENSE Version 3", "GPL-3.0-only", "COPYING.GPL-3.0", "production"),
+        ("Apache License Version 2.0", "Apache-2.0", "LICENSE-APACHE-2.0", "production"),
+        ("BSD 3-Clause License", "MIT", "LICENSE-MIT", "vendored"),
+        ("Copyright (c) 2024 Acme", "MIT", "LICENSE-MIT", "vendored"),
+    ],
+)
+def test_named_copy_of_the_root_license_is_the_repositorys(
+    tmp_path, title: str, tag: str, named: str, origin: str
+) -> None:
+    (tmp_path / "LICENSE").write_text(title + "\n\nPermission is hereby granted.\n")
+    (tmp_path / "src/native").mkdir(parents=True)
+    (tmp_path / "src/native" / named).write_text("")
+    head = "/* SPDX-License-Identifier: " + tag + " */\n"
+    assert code_origin("src/native/a.c", head, repo_root=tmp_path) == origin
+
+
+def test_own_package_with_named_licenses_stays_production(tmp_path) -> None:
+    head = "// SPDX-License-Identifier: MIT OR Apache-2.0\n"
+    crate = tmp_path / "crates/foo"
+    crate.mkdir(parents=True)
+    for name in ("LICENSE-MIT", "LICENSE-APACHE", "Cargo.toml"):
+        (crate / name).write_text("")
+    assert code_origin("crates/foo/lib.rs", head, repo_root=tmp_path) == "production"
+    # The root carries the same named licenses: the tags are the repository's.
+    (crate / "Cargo.toml").unlink()
+    (tmp_path / "LICENSE-MIT").write_text("")
+    (tmp_path / "LICENSE-APACHE").write_text("")
+    assert code_origin("crates/foo/lib.rs", head, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("license_path", "path"),
+    [
+        # A bare LICENSE names no license.
+        ("net/headers/LICENSE", "net/headers/a.h"),
+        # The repository's root license is its own.
+        ("LICENSE.BSD-2-Clause", "a.h"),
+        # A named license in another folder says nothing about this one.
+        ("net/LICENSE.BSD-2-Clause", "net/headers/a.h"),
+        # LICENSE.txt is named for no license.
+        ("net/headers/LICENSE.txt", "net/headers/a.h"),
+    ],
+)
+def test_spdx_tag_without_a_named_license_beside_it_stays_production(
+    tmp_path, license_path: str, path: str
+) -> None:
+    (tmp_path / license_path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / license_path).write_text("")
+    assert code_origin(path, _SPDX_LIBRARY, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        ("vendors/System.Device.Location/GeoCoordinate.cs", "System.Device.Location.csproj"),
+        ("vendors/Acme.Shared/Models/Order.cs", "Acme.Shared.csproj"),
+        ("Vendors/zlib/inflate.c", "LICENSE"),
+    ],
+)
+def test_project_under_a_vendors_shelf_is_vendored(tmp_path, path: str, marker: str) -> None:
+    lib = tmp_path / "/".join(path.split("/")[:2])
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("x")
+    (lib / marker).write_text("")
+    assert code_origin(path, repo_root=tmp_path) == "vendored"
+    assert is_vendored_or_generated_path(path, repo_root=tmp_path)
+    # The path alone cannot see the project, so a plural vendors/ stays production.
+    assert code_origin(path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        # A first-party module about vendors carries no project of its own.
+        ("vendors/api/views.py", None),
+        ("sdk/llms/src/providers/vendors/openai/client.ts", None),
+        # A file directly in vendors/ is the repository's own.
+        ("vendors/models.py", "vendors/package.json"),
+        # The repository's own manifest sits above the shelf, not in a project below it.
+        ("app/vendors/billing/invoice.ts", "app/package.json"),
+        # Below the root, vendors/ holds a monorepo's own adapter packages.
+        ("packages/vendors/stripe/index.ts", "packages/vendors/stripe/package.json"),
+    ],
+)
+def test_vendors_without_a_project_below_stays_production(
+    tmp_path, path: str, marker: str | None
+) -> None:
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("x")
+    if marker:
+        (tmp_path / marker).write_text("")
+    assert code_origin(path, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "license_dir"),
+    [
+        # A monorepo's own library directory carries no license of its own.
+        ("libs/external/x/a.h", None),
+        ("contrib/pg_stat_statements/pg_stat_statements.c", None),
+        # A file directly in a lower-case shelf is the repository's own glue.
+        ("a/b/external/Foo.cpp", "a/b/external"),
+        # The repository's license sits above the shelf, not in a library under it.
+        ("src/external/api/client.cpp", ""),
+        # Only C and C++ trees copy libraries in by hand like this.
+        ("src/external/sdk/client.py", "src/external/sdk"),
+        ("src/main/java/org/x/external/http/Sender.java", "src/main/java/org/x/external/http"),
+    ],
+)
+def test_external_shelf_without_a_licensed_library_stays_production(
+    tmp_path, path: str, license_dir: str | None
+) -> None:
+    _library(tmp_path, path, license_dir)
+    assert code_origin(path, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Plugins/Overlay/External/ImGui/v1.82/imgui/imgui.cpp",
+        "Engine/Core/External/TaskDeque/Deque.h",
+        "TestFramework/External/stb_truetype.h",
+        "TestFramework/External/Perlin.cpp",
+        "Demo/Contrib/fastlz/fastlz.c",
+        "Demo/Contrib/stb_truetype.h",
+        "Code/Externals/md5/md5.h",
+        r"Engine\External\zlib\inflate.c",
+    ],
+)
+def test_c_and_cpp_under_a_capitalised_library_shelf_are_vendored(path: str) -> None:
+    # No license file needed: the capitalised shelf name is the evidence.
+    assert code_origin(path) == "vendored"
+    assert is_vendored_or_generated_path(path)
+
+
+def test_generator_output_on_a_library_shelf_stays_generated() -> None:
+    assert code_origin("Plugins/X/External/Lib/moc_window.cpp") == "generated"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/contrib/feature/module.cpp",  # lower case: a project's own module
+        "libs/external/net/client.h",
+        "Game/External/Wrapper.cs",  # other languages keep first-party code there
+        "apps/desktop/src/Contrib/hooks/use.ts",
+        "Engine/External/notes.md",
+    ],
+)
+def test_other_shelves_and_languages_stay_production(path: str) -> None:
+    assert code_origin(path) != "vendored"
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        # A source file named like a license is the library's own code.
+        ("contrib/mymod/other.cpp", "contrib/mymod/license_check.cpp"),
+        ("libs/external/net/x.cpp", "libs/external/net/license.h"),
+        # A license above an inner shelf belongs to the outer module, not the library.
+        ("contrib/ours/external/lib/a.c", "contrib/ours/LICENSE"),
+    ],
+)
+def test_license_marker_must_be_a_license_under_the_innermost_shelf(
+    tmp_path, path: str, marker: str
+) -> None:
+    _library(tmp_path, path, None)
+    (tmp_path / marker).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / marker).write_text("x")
+    assert code_origin(path, repo_root=tmp_path) == "production"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Source/Game/Public/MyActor.generated.h",
+        "Source/Game/Private/MyActor.gen.cpp",
+        "Intermediate/Build/Win64/UnrealEditor/Inc/Game/UHT/MyActor.gen.cpp",
+        "Plugins/Foo/Intermediate/Build/Win64/UE4Editor/Inc/Foo/Foo.init.gen.cpp",
+        "Intermediate/Build/Win64/UnrealEditor/Inc/Game/UHT/Game.init.cpp",
+        "src/moc_mainwindow.cpp",
+        "src/qrc_resources.cpp",
+        "src/mainwindow.moc",
+    ],
+)
+def test_unreal_and_qt_generator_output_is_generated(path: str) -> None:
+    assert code_origin(path) == "generated"
+    assert is_vendored_or_generated_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # uic's ``ui_<form>.h`` needs its banner: games keep hand-written ui_*.h.
+        "code/ui/ui_local.h",
+        "code/ui/ui_main.c",
+        "src/ui_mainwindow.h",
+        "src/moc_utils.py",
+        "src/intermediate/lower.cpp",
+    ],
+)
+def test_generator_like_names_stay_production(path: str) -> None:
+    assert code_origin(path) == "production"
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        (
+            "src/ui_mainwindow.h",
+            "/********************************************************************************\n"
+            "** Form generated from reading UI file 'mainwindow.ui'\n"
+            "**\n** Created by: Qt User Interface Compiler version 6.5.0\n",
+        ),
+        (
+            "src/moc/widget.cpp",
+            "/****************************************************************************\n"
+            "** Meta object code from reading C++ file 'widget.h'\n",
+        ),
+        (
+            "src/resources.cpp",
+            "/****************************************************************************\n"
+            "** Resource object code\n**\n** Created by: The Resource Compiler for Qt\n",
+        ),
+        (
+            "Source/Game/MyActor.cpp",
+            "/*===========================================================================\n"
+            "\tGenerated code exported from UnrealHeaderTool.\n"
+            "\tDO NOT modify this manually! Edit the corresponding .h files instead!\n",
+        ),
+    ],
+)
+def test_unreal_and_qt_banners_are_generated(path: str, text: str) -> None:
+    assert code_origin(path, text) == "generated"
+
+
+def test_qt_banner_wording_in_prose_stays_production() -> None:
+    text = "// This widget shows the form generated from reading UI file input.\nint x;\n"
+    assert code_origin("src/form_view.cpp", text) == "production"
+    banner = "/*****\n** Form generated from reading UI file 'a.ui'\n"
+    assert code_origin("src/form.py", banner) == "production"
 
 
 _RAGEL_C = (
@@ -908,9 +1367,14 @@ def test_reference_stub_markers_are_anchored() -> None:
         "rollup.config.prod.mjs",
         "gulpfile.js",
         "Rakefile",
+        "SConstruct",
+        "system/camerad/SConscript",
         "foo.gemspec",
         "build.cake",
         "build/tasks.cake",
+        "Source/Game/Game.Build.cs",
+        "Source/Game.Target.cs",
+        "Source/GameEditor.Target.cs",
     ],
 )
 def test_build_files_by_type(path: str) -> None:
@@ -934,6 +1398,7 @@ def test_build_files_by_type(path: str) -> None:
         ("src/Button.props.ts", "production"),
         ("cake.cs", "production"),  # an app named cake, not a Cake script
         ("src/Cake/CakeHost.cs", "production"),
+        ("Source/Game/Private/BuildCsParser.cs", "production"),
         ("src/BuildInfo.java", "production"),
         ("src/main/kotlin/Settings.kt", "production"),
         ("lib/rake_task.rb", "production"),
@@ -956,6 +1421,17 @@ def test_migration_paths() -> None:
     assert is_migration_path("alembic/versions/abc.py")
     assert not is_migration_path("api/versions/v1.py")
     assert not is_migration_path("src/migrate.py")
+
+
+def test_singular_migration_dir_needs_numbered_entries() -> None:
+    assert is_migration_path("packages/database/migration/20240101_add_x/migration.ts")
+    assert is_migration_path("src/migration/1700000000000-Init.ts")
+    assert is_migration_path("db/migration/V1__init.java")
+    # An importer that migrates a user's data from another service ships.
+    assert not is_migration_path("modules/migration/comment.go")
+    assert not is_migration_path("src/migration/index.ts")
+    assert not is_migration_path("src/migration.ts")
+    assert not is_migration_path("src/migration/1password.ts")
 
 
 def test_prefixed_migration_dirs_under_db() -> None:
@@ -1008,11 +1484,72 @@ def test_build_rs_under_src_is_a_dead_code_root_but_keeps_its_origin() -> None:
         ("crates/grep/examples/simplegrep.rs", "docs_example"),
         ("apps/examples/desktop-app/src-tauri/src/main.rs", "docs_example"),
         ("crates/core/src/examples/registry.rs", "production"),  # a module of the crate
-        ("pkg/x/examples/a.py", "production"),  # other languages: root only
+        ("pkg/x/examples/a.py", "docs_example"),
         ("src/main/kotlin/org/example/App.kt", "production"),
     ],
 )
 def test_deps_benchmarks_and_cargo_examples(path: str, expected: str) -> None:
+    assert code_origin(path) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("packages/x/examples/app.ts", "docs_example"),
+        ("libs/langgraph/_examples/graph.py", "docs_example"),
+        ("src/Samples/Todo/Program.cs", "docs_example"),
+        ("packages/ui/demos/Button.tsx", "docs_example"),
+        ("components/button/demo/basic.tsx", "docs_example"),
+        # An example project's own source set stays an example.
+        ("lib/samples/hello/src/main/java/com/acme/App.java", "docs_example"),
+        ("lib/examples/hello/src/main.rs", "docs_example"),
+        ("crates/core/src/samples/run.rs", "production"),  # a module of the crate
+        # A test in an example is a test.
+        ("packages/x/examples/app.test.ts", "test"),
+        # A JVM package named for samples is the application's own code.
+        ("src/main/java/com/acme/samples/Ping.java", "production"),
+        ("app/src/commonMain/kotlin/org/acme/demos/Ping.kt", "production"),
+        # A singular name is as often the product's own.
+        ("x/mlxrunner/sample/sample.go", "production"),
+        ("homeassistant/components/demo/light.py", "production"),
+        ("packages/x/example/app.ts", "production"),
+        ("packages/x/demo/app.ts", "production"),
+        # The folder's whole name, and never the file's.
+        ("src/examples_registry/a.py", "production"),
+        ("pkg/x/samples.go", "production"),
+        ("components/button/demo.tsx", "production"),
+        # An application's own demo mode, not a component library's demos.
+        ("client/src/components/layout/demo/x.tsx", "production"),
+    ],
+)
+def test_nested_example_folders(path: str, expected: str) -> None:
+    assert code_origin(path) == expected
+    assert path_origin(path.replace("/", "\\")) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        # Dotted .NET test and benchmark projects, at any depth.
+        ("src/Quartz.Tests.Unit/TestAssemblySetup.cs", "test"),
+        ("src/core/Akka.Streams.Tests.Performance/FlowThroughput.cs", "test"),
+        ("src/Foo.Tests.Shared/Builders.cs", "test"),
+        ("src/Quartz.Benchmark/Program.cs", "tooling"),
+        ("src/Quartz.Benchmark.Competitors/Scheduler.cs", "tooling"),
+        ("src/Foo.Benchmarks/ParseBench.cs", "tooling"),
+        ("benchmarks/Foo/Program.cs", "tooling"),
+        ("src/Foo.Benchmarks.Tests/ParseBenchTests.cs", "test"),  # test wins
+        # Whole words after the first dot only.
+        ("src/MassTransit.Testing/InMemoryTestHarness.cs", "production"),
+        ("src/Foo.Benchmarking/Timer.cs", "production"),
+        ("src/Foo.Contest/Entry.cs", "production"),
+        ("src/Benchmark.Core/Runner.cs", "production"),
+        ("src/Foo.Core/Scheduler.cs", "production"),
+        # A lowercase dotted bundle keeps its classification.
+        ("plugins/org.foo.benchmark.model/src/Model.java", "production"),
+    ],
+)
+def test_dotted_dotnet_test_and_benchmark_projects(path: str, expected: str) -> None:
     assert code_origin(path) == expected
 
 
@@ -1149,6 +1686,90 @@ def test_minified_head_is_generated() -> None:
     assert code_origin("chat/src/backendMain/resources/js/chat.js") == "production"
 
 
+def test_minified_head_after_a_long_license_comment_is_generated() -> None:
+    # Ace keeps its 25-line BSD text above the minified code.
+    license_text = "/*\nCopyright (c) 2010, Ajax.org B.V.\n" + " * a license line\n" * 25 + "*/\n\n"
+    blob = "(function(){" + "a=1;" * 700
+    assert code_origin("front-end/editor/ace.js", license_text + blob) == "generated"
+    two = "/*\n  Highlight.js 10.1.1\n  License: BSD-3-Clause\n*/\n// more\n"
+    assert code_origin("front-end/js/highlight.js", two + blob) == "generated"
+    # Hand-written code under the same comment stays.
+    body = "export function f(a, b) {\n  return a + b;\n}\n" * 200
+    assert code_origin("front-end/js/book.js", license_text + body) == "production"
+
+
+def _gitattributes(root, text: str) -> None:
+    (root / ".gitattributes").write_text(text, encoding="utf-8")
+
+
+def test_linguist_attributes_decide_vendored_and_generated(tmp_path) -> None:
+    _gitattributes(
+        tmp_path,
+        "* text=auto eol=lf\n"
+        "# copied stemmers\n"
+        "pkg/search/lunr-language/** linguist-vendored\n"
+        "pkg/theme/js/** linguist-vendored\n"
+        "pkg/theme/js/base.js linguist-vendored=false\n"
+        "*.pb.go -linguist-generated\n"
+        "api/schema.ts linguist-generated=true\n"
+        "assets/ linguist-vendored\n",
+    )
+    root = tmp_path
+    assert code_origin("pkg/search/lunr-language/lunr.fr.js", "x", repo_root=root) == "vendored"
+    assert code_origin("pkg/theme/js/bootstrap.js", repo_root=root) == "vendored"
+    # The later unset line wins for its file.
+    assert code_origin("pkg/theme/js/base.js", repo_root=root) == "production"
+    assert code_origin("api/schema.ts", repo_root=root) == "generated"
+    # The repository's word beats the minified-content rule.
+    minified = "!function(){" + "a=1;" * 1000
+    assert code_origin("pkg/theme/js/x.min.js", minified, repo_root=root) == "vendored"
+    # Unset keeps the name rule from calling it generated.
+    assert code_origin("api/v1/user.pb.go", repo_root=root) == "production"
+    # A trailing-slash pattern matches no file, as in git.
+    assert code_origin("assets/app.js", repo_root=root) == "production"
+    # Without the checkout, or with no attribute, the other rules decide.
+    assert code_origin("pkg/search/lunr-language/lunr.fr.js") == "production"
+    assert code_origin("pkg/app.py", repo_root=root) == "production"
+    assert is_vendored_or_generated_path("pkg/theme/js/x.js", repo_root=root)
+    assert not is_vendored_or_generated_path("pkg/theme/js/base.js", repo_root=root)
+
+
+def test_linguist_pattern_on_a_directory_leaves_its_files_alone(tmp_path) -> None:
+    _gitattributes(tmp_path, "frontend/* linguist-vendored\nlib/** linguist-vendored\n")
+    assert code_origin("frontend/.eslintrc.js", repo_root=tmp_path) == "vendored"
+    assert code_origin("frontend/src/App.vue", repo_root=tmp_path) == "production"
+    assert code_origin("lib/a/b.js", repo_root=tmp_path) == "vendored"
+
+
+def test_linguist_vendored_false_overrides_a_vendor_dir(tmp_path) -> None:
+    _gitattributes(tmp_path, "vendor/acme/** linguist-vendored=false\n")
+    assert code_origin("vendor/acme/lib.go", repo_root=tmp_path) == "production"
+    assert code_origin("vendor/other/lib.go", repo_root=tmp_path) == "vendored"
+
+
+_LUNR = (
+    "/**\n"
+    " * lunr - http://lunrjs.com - A bit like Solr, but much smaller and not as bright - 2.3.9\n"
+    " * Copyright (C) 2020 Oliver Nightingale\n"
+    " * @license MIT\n"
+    " */\n\n;(function(){\n"
+)
+
+
+def test_script_titled_with_its_release_is_vendored_anywhere() -> None:
+    path = "mkdocs/contrib/search/templates/search/lunr.js"
+    assert code_origin(path, _LUNR, project="mkdocs") == "vendored"
+    # The project's own release banner names the project.
+    assert code_origin("src/lunr.js", _LUNR, project="lunr.js") == "production"
+    # No @license tag, no release on the title, or a title naming another
+    # file: the repository's own script.
+    assert code_origin(path, _LUNR.replace("@license", "License:"), project="x") == "production"
+    assert code_origin(path, _LUNR.replace(" - 2.3.9", ""), project="x") == "production"
+    assert code_origin("src/search.js", _LUNR, project="x") == "production"
+    # Unknown project: the rule does not run.
+    assert code_origin(path, _LUNR) == "production"
+
+
 def test_long_hand_written_js_stays_production() -> None:
     body = "export function f(a, b) {\n  return a + b;\n}\n" * 200
     assert code_origin("src/math.js", body) == "production"
@@ -1183,6 +1804,31 @@ def test_webpack_chunks_and_runtime_are_generated(text: str) -> None:
 )
 def test_code_about_webpack_is_not_a_chunk(text: str) -> None:
     assert code_origin("src/loader.ts", text) == "production"
+
+
+def test_a_bundle_whose_licenses_terser_moved_out_is_generated() -> None:
+    # open-webui's swagger-ui bundle, reformatted onto short lines after the build.
+    head = (
+        "/*! For license information please see swagger-ui-bundle.js.LICENSE.txt */\n"
+        "!(function webpackUniversalModuleDefinition(s, o) {\n"
+        "\t'object' == typeof exports && 'object' == typeof module\n"
+        "\t\t? (module.exports = o())\n"
+    )
+    assert (
+        code_origin("backend/open_webui/static/swagger-ui/swagger-ui-bundle.js", head)
+        == "generated"
+    )
+    # Only as the file's opening comment: code that mentions it, or another note, stays ours.
+    assert code_origin("src/app.js", "const x = 1;\n" + head) == "production"
+    assert (
+        code_origin("src/app.js", "/*! For license information see LICENSE */\nrun();\n")
+        == "production"
+    )
+    # Only a script or stylesheet: a C file under the same comment is not a bundle.
+    banner = "/*! For license information please see app.js.LICENSE.txt */\n"
+    assert code_origin("src/main.c", banner + "int main(void) { return 0; }\n") == "production"
+    assert code_origin("dist/app.css", banner + ".a{color:red}\n") == "generated"
+    assert code_origin("dist/app.js", "﻿" + banner + "run();\n") == "generated"
 
 
 def test_cocoapods_target_support_files_are_generated() -> None:
@@ -1265,3 +1911,399 @@ def test_a_test_under_a_data_folder_stays_a_test(tmp_path) -> None:
     (tmp_path / "backend" / "data" / "test_bank.py").write_text("")
     assert code_origin("backend/data/problems/p0/solutions/go.go", repo_root=tmp_path) == "data"
     assert code_origin("backend/data/test_bank.py", repo_root=tmp_path) == "test"
+
+
+def test_unscored_origin_reads_the_generated_banner_from_the_checkout(tmp_path):
+    rel = "packages/types/src/generated/http.ts"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("// Generated from the OpenAPI schema. Do not edit.\nexport {};\n")
+    assert unscored_origin(rel, tmp_path) == "generated"
+    # No checkout to read: the path alone decides.
+    assert unscored_origin(rel, None) == "production"
+    assert unscored_origin("src/missing.ts", tmp_path) == "production"
+
+
+def test_go_build_ignore_and_blank_import_tools_files_are_tooling() -> None:
+    gen_union = "//go:build ignore\n\npackage main\n\nfunc main() {}\n"
+    tidydeps = (
+        "//go:build for_go_mod_tidy_only\n\n"
+        "package deps\n\n"
+        "import (\n"
+        '\t_ "github.com/example/alpha"\n'
+        '\t_ "github.com/example/beta" // pin tool\n'
+        ")\n"
+    )
+    single_blank_import = (
+        '//go:build tools\n\npackage tools\n\nimport _ "golang.org/x/tools/cmd/stringer"\n'
+    )
+    legacy_ignore = "// +build ignore\n\npackage main\n\nfunc main() {}\n"
+    linux_code = "//go:build linux\n\npackage shape\n\nfunc Area() int { return 1 }\n"
+    tools_with_func = (
+        '//go:build tools\n\npackage tools\n\nimport _ "github.com/example/tool"\n\nfunc Run() {}\n'
+    )
+    unconstrained_blank_import = 'package deps\n\nimport _ "github.com/lib/pq"\n'
+
+    assert code_origin("shape/gen_union.go", gen_union) == "tooling"
+    assert code_origin("deps/tidydeps.go", tidydeps) == "tooling"
+    assert code_origin("deps/single.go", single_blank_import) == "tooling"
+    assert code_origin("shape/gen_legacy.go", legacy_ignore) == "tooling"
+    assert code_origin("shape/area.go", linux_code) == "production"
+    assert code_origin("pkg/tools_with_func.go", tools_with_func) == "production"
+    assert code_origin("deps/driver.go", unconstrained_blank_import) == "production"
+
+
+# -- Copies that name their source in the checkout ---------------------------
+
+_MIT_TEXT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
+_AOSP = "/*\n * Copyright 2018 The Android Open Source Project\n *\n * Licensed under the Apache License\n */\n"
+
+
+def _repo(root, files: dict[str, str]):
+    for path, text in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return root
+
+
+def _own(count: int, header: str = "", suffix: str = "java") -> dict[str, str]:
+    return {f"src/own/File{i}.{suffix}": f"{header}class File{i} {{}}\n" for i in range(count)}
+
+
+def _origin_in(root, path: str) -> str:
+    return code_origin(path, (root / path).read_bytes(), project="acme", repo_root=root)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "This is a copy of the `ItemTouchHelper` class from AndroidX.",
+        "This source was originally taken from `com.vaadin:android-json`.",
+        "Forked from https://github.com/splitwise/TokenAutoComplete.",
+        "This is a vendored version of the webview_go project",
+        "These header files are vendored from [mlx-c](https://github.com/ml-explore/mlx-c).",
+        "This is a forked version of ESLint's CodePathAnalysis.",
+    ],
+)
+def test_a_folder_whose_readme_says_it_is_a_copy_is_vendored(tmp_path, sentence: str) -> None:
+    root = _repo(
+        tmp_path,
+        {"ui/touch/README.md": f"# Touch\n\n{sentence}\n", "ui/touch/src/A.java": "class A {}"},
+    )
+    assert _origin_in(root, "ui/touch/src/A.java") == "vendored"
+    assert is_vendored_or_generated_path("ui/touch/src/A.java", repo_root=root)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Each attempt starts from a fresh copy of the source.",
+        "Values are copied from the parent order.",
+        "Run `cp` to make a copy of the settings file.",
+        "The defaults are copied from production.",
+        "This file is copied from common.py.",
+        "This configuration is copied from the deployment guide.",
+        "Copied from the old wiki page.",
+        "This package was built from a fork of an alpha version of react-window.",
+        "This is not a copy of the upstream parser.",
+    ],
+)
+def test_a_readme_that_only_mentions_copying_stays_production(tmp_path, sentence: str) -> None:
+    root = _repo(tmp_path, {"orders/README.md": sentence, "orders/A.java": "class A {}"})
+    assert _origin_in(root, "orders/A.java") == "production"
+
+
+def test_a_readme_naming_a_folder_of_this_repository_is_no_outside_copy(tmp_path) -> None:
+    sentence = "These files are copied from `server/build/` in this monorepo."
+    files = {"lib/assets/README.md": sentence, "lib/assets/hook.java": "class H {}"}
+    root = _repo(tmp_path / "inside", {**files, "server/build/hook.java": "class H {}"})
+    assert _origin_in(root, "lib/assets/hook.java") == "production"
+    top = {"lib/b/README.md": "These files are copied from server/.", "lib/b/H.java": "class H {}"}
+    assert _origin_in(_repo(root, top), "lib/b/H.java") == "production"
+    outside = _repo(tmp_path / "outside", files)
+    assert _origin_in(outside, "lib/assets/hook.java") == "vendored"
+
+
+def test_the_root_readme_of_a_fork_says_nothing_about_its_files(tmp_path) -> None:
+    root = _repo(
+        tmp_path, {"README.md": "This is a fork of acme/base.", "src/A.java": "class A {}"}
+    )
+    assert _origin_in(root, "src/A.java") == "production"
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "/* Copyright 2016 Acme Inc. Licensed under the Apache License */\n",
+        "/*\n * Copyright 2021 Analytical Graphics, Inc. and/or its affiliates\n */\n",
+        "/*\n * Copyright 2002-2019 the original author or authors.\n */\n",
+        "/*\n * Copyright 2013 The Example Foundation\n */\n",
+        "/*\n * Copyright 2013 The Android Open Source Project\n * Copyright 2024 Acme\n */\n",
+        "// Permission is hereby granted, free of charge\n",
+        "/*\n * Copyright 2013 The Android Open Source Project\n * Based on BottomSheet.\n */\n",
+        "// Copyright 2021 The Prometheus Authors\npackage tsdb\n\n// Largely inspired from theirs.\n",
+    ],
+)
+def test_contributor_company_and_shared_notices_stay_production(tmp_path, notice: str) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            **_own(60),
+            "LICENSE": "Copyright (c) 2020 Acme",
+            "src/x/Thing.java": notice + "class T {}",
+        },
+    )
+    assert _origin_in(root, "src/x/Thing.java") == "production"
+
+
+def test_a_library_folder_with_foreign_notices_is_vendored(tmp_path) -> None:
+    grant = "Redistribution and use in source and binary forms"
+    theirs = f"/**\n * Copyright (c) 2014, FinancialForce.com, inc\n * {grant}\n */\n"
+    colleague = "/**\n * Copyright (c) 2024, Jane Employee\n */\n"
+    own = "/**\n * Copyright (c) 2013, Andrew Example\n */\n"
+    root = _repo(
+        tmp_path,
+        {
+            **_own(20, own, "cls"),
+            "app/libs/common/classes/Query.cls": theirs + "public class Query {}",
+            "app/libs/common/classes/Domain.cls": theirs + "public class Domain {}",
+            "app/libs/common/classes/IDomain.cls": "public interface IDomain {}",
+            "app/libs/shared/classes/Ours.cls": own + "public class Ours {}",
+            "app/libs/billing/classes/Pricing.cls": colleague + "public class Pricing {}",
+            "app/libs/mixed/classes/Theirs.cls": theirs + "public class Theirs {}",
+            "app/libs/mixed/classes/Ours.cls": own + "public class Ours {}",
+        },
+    )
+    assert _origin_in(root, "app/libs/common/classes/Query.cls") == "vendored"
+    assert _origin_in(root, "app/libs/common/classes/IDomain.cls") == "vendored"
+    assert _origin_in(root, "app/libs/shared/classes/Ours.cls") == "production"
+    assert _origin_in(root, "app/libs/mixed/classes/Theirs.cls") == "production"
+    assert _origin_in(root, "app/libs/mixed/classes/Ours.cls") == "production"
+    assert _origin_in(root, "app/libs/billing/classes/Pricing.cls") == "production"
+
+
+def test_the_owner_of_the_remote_is_no_stranger(tmp_path, monkeypatch) -> None:
+    notice = "/*\n * Copyright 2018 Example Labs\n * Licensed under the Apache License\n */\n"
+    path = "clients/libs/plugin/Output.java"
+    files = {**_own(60), "LICENSE": "GNU AGPL", path: notice + "class O {}"}
+    assert _origin_in(_repo(tmp_path / "a", files), path) == "vendored"
+    monkeypatch.setattr("repowise.core.git_refs.remote_owner", lambda _root: "example")
+    assert _origin_in(_repo(tmp_path / "b", files), path) == "production"
+
+
+def test_a_singular_lib_is_the_repositorys_own_module(tmp_path) -> None:
+    notice = f"/*\n * Copyright 2018 Someone\n * {_MIT_TEXT}\n */\n"
+    path = "lib/src/main/java/com/a/Crash.java"
+    root = _repo(tmp_path, {**_own(60), path: notice + "class Crash {}"})
+    assert _origin_in(root, path) == "production"
+
+
+def test_a_repository_that_lives_under_libs_is_not_a_shelf(tmp_path) -> None:
+    header = "# Copyright 2015 Some Employer\n"
+    root = _repo(tmp_path, {f"libs/gem/part{i}.rb": header + "x = 1\n" for i in range(5)})
+    assert _origin_in(root, "libs/gem/part0.rb") == "production"
+
+
+def test_a_preserved_one_line_banner_is_vendored_anywhere() -> None:
+    banner = (
+        "/*! @license DOMPurify 3.4.14 | (c) Cure53 | Released under the Apache license 2.0 */\n"
+    )
+    path = "src/Plugins/Forums/Content/js/purify.js"
+    assert code_origin(path, banner + "(function () {})", project="acme") == "vendored"
+    own = "/*! Acme Widgets 1.2.3 | (c) Acme | MIT license */\n"
+    assert code_origin("src/widgets.js", own + "(function () {})", project="acme") == "production"
+
+
+def test_wsdl2apex_output_below_a_license_is_generated() -> None:
+    header = "/**\n * Copyright (c) 2012, Andrew Example\n */\n\n//Generated by wsdl2apex\n\n"
+    path = "force-app/main/classes/MetadataService.cls"
+    assert code_origin(path, header + "public class MetadataService {}") == "generated"
+    prose = "// Wraps the class generated by wsdl2apex\n"
+    assert code_origin(path, prose + "public class MetadataService {}") == "production"
+
+
+def test_unminified_bundles_are_generated() -> None:
+    esbuild = '"use strict";\nvar owl = (() => {\n  var __defProp = Object.defineProperty;\n'
+    webpack = "/**\n * Copyright 2024 Someone\n */\n\n/******/ // The require scope\n"
+    assert code_origin("web/static/lib/owl/owl.js", esbuild) == "generated"
+    assert code_origin("web/viewer/viewer.js", webpack) == "generated"
+    mention = 'const helper = "var __defProp = Object.defineProperty;";\n'
+    assert code_origin("web/src/print.js", mention) == "production"
+    docstring = '"""\nvar __defProp = Object.defineProperty;\n"""\n'
+    assert code_origin("src/page.py", docstring) == "production"
+    template = "const t = `\nvar __defProp = Object.defineProperty;\n`;\n"
+    assert code_origin("web/src/template.js", template) == "production"
+    template = "const t = `\n/******/ // The require scope\n`;\n"
+    assert code_origin("web/src/template.js", template) == "production"
+
+
+def test_a_workspace_packages_own_banner_stays_production() -> None:
+    banner = "/*! SSO Widget 1.2.3 | Copyright Example Corp | MIT license */\n"
+    assert code_origin("packages/sso/src/login.js", banner, project="acme") == "production"
+
+
+def test_python_beside_robot_framework_suites_is_test(tmp_path) -> None:
+    root = _repo(
+        tmp_path,
+        {
+            "robot/Shop/tests/cart.robot": "*** Test Cases ***",
+            "robot/Shop/resources/CartPageObject.py": "class Cart: ...",
+            "robot/arm/resources/control.py": "def move(): ...",
+            "robot/arm/models/arm.robot": "<robot/>",
+            "robot/Shop/src/motor.py": "def move(): ...",
+        },
+    )
+    assert _origin_in(root, "robot/Shop/resources/CartPageObject.py") == "test"
+    assert _origin_in(root, "robot/arm/resources/control.py") == "production"
+    assert _origin_in(root, "robot/Shop/src/motor.py") == "production"
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "# Copyright 2020" + " " * 4000 + "!",
+        "# Copyright 2024 Alice" + " " * 4000 + "Example",
+        "/*! Widget" + " " * 4000 + "*/",
+        "# Copyright " + "2020, " * 600 + "!",
+    ],
+)
+def test_a_padded_head_is_read_in_linear_time(tmp_path, head: str) -> None:
+    started = time.perf_counter()
+    code_origin("src/widget.js", head, project="acme", repo_root=tmp_path)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_an_embedded_nul_in_a_path_does_not_raise(tmp_path) -> None:
+    assert code_origin("lib/foo\x00/bar.py", "x = 1", repo_root=tmp_path) == "production"
+    assert code_origin("robot/a\x00/resources/b.py", "x = 1", repo_root=tmp_path) == "production"
+
+
+def test_plugin_builds_and_anonymous_apex_are_tooling(tmp_path) -> None:
+    settings = (
+        "pluginManagement {\n"
+        '    includeBuild("build-plugin")\n'
+        '    includeBuild("gradle-plugin")\n'
+        '    gradlePluginPortal() // includeBuild("old-plugin")\n'
+        '    maven { url = uri("https://repo.example.com") }\n'
+        '    repositories { google { content { includeGroup("a") } } }\n'
+        "}\n"
+        'includeBuild("components")\n'
+    )
+    source = "src/main/kotlin/Plugin.kt"
+    root = _repo(
+        tmp_path,
+        {
+            "settings.gradle.kts": settings,
+            "gradle-plugin/build.gradle.kts": 'plugins { id("maven-publish") }',
+            **{
+                f"{d}/{source}": "class P"
+                for d in ("build-plugin", "gradle-plugin", "old-plugin", "components")
+            },
+        },
+    )
+    origins = {
+        d: _origin_in(root, f"{d}/{source}")
+        for d in ("build-plugin", "gradle-plugin", "old-plugin", "components")
+    }
+    assert origins == {
+        "build-plugin": "tooling",
+        "gradle-plugin": "production",
+        "old-plugin": "production",
+        "components": "production",
+    }
+    assert code_origin("services/billing/buildSrc/src/main/kotlin/Deps.kt") == "tooling"
+    assert code_origin("scripts-data/setup.apex") == "tooling"
+    assert code_origin("force-app/main/classes/Setup.cls") == "production"
+
+
+def test_a_documentation_build_module_with_its_pages_is_docs(tmp_path) -> None:
+    source = "src/main/java/org/acme/docs/Example.java"
+    root = _repo(
+        tmp_path,
+        {
+            f"documentation/acme-docs/{source}": "class E {}",
+            "documentation/acme-docs/src/docs/antora/modules/ROOT/pages/index.adoc": "= Docs",
+            f"framework-docs/{source}": "class E {}",
+            "framework-docs/antora.yml": "name: framework",
+            "framework-docs/modules/ROOT/pages/index.adoc": "= Framework",
+            f"Guide_Docs/{source}": "class E {}",
+            "Guide_Docs/src/docs/index.md": "# Guide",
+            f"guide_docs/{source}": "class E {}",
+            "guide_docs/src/docs/index.md": "# Guide",
+            f"openapi-docs/{source}": "class E {}",
+            "openapi-docs/antora.yml": "name: api",
+            "openapi-docs/src/docs/.keep": "",
+            f"documentation/sdk/{source}": "class E {}",
+            "documentation/sdk/src/docs/index.adoc": "= SDK",
+            f"core/{source}": "class E {}",
+            "core/src/docs/index.adoc": "= Core",
+        },
+    )
+    assert _origin_in(root, f"documentation/acme-docs/{source}") == "docs_example"
+    assert _origin_in(root, f"framework-docs/{source}") == "docs_example"
+    assert _origin_in(root, f"guide_docs/{source}") == "docs_example"
+    assert _origin_in(root, f"Guide_Docs/{source}") == "docs_example"
+    # A module kept in documentation/ but not named for docs is a product of its own.
+    assert _origin_in(root, f"documentation/sdk/{source}") == "production"
+    # Named for docs with a site config but no pages: a module that serves API docs.
+    assert _origin_in(root, f"openapi-docs/{source}") == "production"
+    # Pages but not named for docs: the module ships.
+    assert _origin_in(root, f"core/{source}") == "production"
+
+
+def test_a_preserve_banner_under_resources_is_vendored() -> None:
+    leaflet = (
+        "/* @preserve\n"
+        " * Leaflet 1.6.0+Detached: bd88f73, a JS library for interactive maps. http://leafletjs.com\n"
+        " * (c) 2010-2019 Vladimir Agafonkin, (c) 2010-2011 CloudMade\n"
+        " */\n\n(function (global, factory) {})\n"
+    )
+    path = "src/main/webapp/resources/leaflet/leaflet-src.js"
+    assert code_origin(path, leaflet, project="cargotracker") == "vendored"
+    own = "/* Copyright (c) 2024 Example. Cargo map widget. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", own) == "production"
+    assert code_origin(path, "\ufeff" + leaflet, project="cargotracker") == "vendored"
+    kept = "/* @preserve Copyright (c) 2024 Example Corp. */\n$(function () {})\n"
+    assert code_origin("src/main/webapp/resources/js/progress.js", kept) == "production"
+    mention = "/* Mapping helpers, see @preserve notes below. (c) Example */\nvar a = 1\n"
+    assert code_origin("src/main/webapp/resources/js/map.js", mention) == "production"
+
+
+def test_a_license_link_counts_as_the_license_of_a_preserved_banner() -> None:
+    select2 = (
+        "/*! Select2 4.1.0-beta.1 | https://github.com/select2/select2/blob/master/LICENSE.md */\n"
+    )
+    path = "src/pretix/static/select2/i18n/ar.js"
+    assert code_origin(path, select2 + "!function(){}();", project="pretix") == "vendored"
+    own = "/*! Pretix 4.1.0 | https://github.com/pretix/pretix/blob/master/LICENSE */\n"
+    assert code_origin("src/pretix/static/pretix.js", own, project="pretix") == "production"
+    linked = "/* Billing v2.1 | https://github.com/acme/billing/blob/main/LICENSE */\n"
+    assert code_origin("static/js/billing.js", linked, project="shop") == "production"
+    page = "/*! Billing 2.0.1 | see https://example.org/license-check */\n"
+    assert code_origin("static/js/billing.js", page, project="shop") == "production"
+    unlicensed = "/*! Select2 4.1.0 | https://select2.org */\n"
+    assert code_origin(path, unlicensed + "!function(){}();", project="pretix") == "production"
+
+
+def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
+    notice = f"/*    MIT License\n    Copyright (c) 2017 TGASharpLib\n\n{_MIT_TEXT}\n*/\n"
+    path = "source/Playnite/Common/TGASharpLib.cs"
+    assert code_origin(path, notice + "using System;", project="playnite") == "vendored"
+    # The project unknown, a file named for its folder or the repository, a holder
+    # that is not the file, or no license text: the repository's own.
+    assert code_origin(path, notice + "using System;") == "production"
+    named = notice.replace("TGASharpLib", "Playnite")
+    assert code_origin("source/Playnite/Playnite.cs", named, project="playnite") == "production"
+    sdk = notice.replace("TGASharpLib", "PlayniteSdk")
+    assert code_origin("source/Sdk/PlayniteSdk.cs", sdk, project="playnite") == "production"
+    folder = notice.replace("TGASharpLib", "Parser")
+    assert code_origin("src/Parser/Parser.cs", folder, project="app") == "production"
+    person = notice.replace("TGASharpLib", "Jane Doe")
+    assert code_origin(path, person + "using System;", project="playnite") == "production"
+    mixed = notice.replace(
+        "Copyright (c) 2017 TGASharpLib",
+        "Portions Copyright (c) 2017 TGASharpLib\n    Copyright (c) 2024 Shop",
+    )
+    assert code_origin(path, mixed + "using System;", project="playnite") == "production"
+    bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
+    assert code_origin(path, bare, project="playnite") == "production"

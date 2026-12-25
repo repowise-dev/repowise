@@ -99,7 +99,7 @@ async def test_summary_only_match_returns_the_page(async_engine, async_session, 
         repo.id,
         summary="Reconciles the changelog against the release manifest.",
     )
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(
         "file_page:src/main.py",
@@ -130,7 +130,7 @@ async def test_path_shaped_query_matches_on_target_path_alone(async_engine, asyn
         summary="Gathers counters and flushes them.",
         target_path="packages/telemetry/collector.py",
     )
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(
         "file_page:packages/telemetry/collector.py",
@@ -147,7 +147,7 @@ async def test_path_shaped_query_matches_on_target_path_alone(async_engine, asyn
 
 async def test_index_without_the_new_fields_still_writes_a_row(async_engine):
     """The two new arguments are optional, so an old caller keeps working."""
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id="r")
     await fts.ensure_index()
     await fts.index("p1", "Title", "searchable body text")
 
@@ -164,7 +164,7 @@ async def test_index_without_the_new_fields_warns_once(async_engine, caplog):
     nothing failing anywhere, so the omission is logged. Once per instance —
     every one of those call sites writes in a loop over the whole corpus.
     """
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id="r")
     await fts.ensure_index()
 
     with caplog.at_level("WARNING", logger="repowise.core.persistence.search"):
@@ -178,7 +178,7 @@ async def test_index_without_the_new_fields_warns_once(async_engine, caplog):
 
 async def test_index_with_an_empty_summary_does_not_warn(async_engine):
     """An empty string is a real value — some page types have no summary."""
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id="r")
     await fts.ensure_index()
     await fts.index("p1", "Title", "body", summary="", target_path="")
 
@@ -221,6 +221,32 @@ async def test_rebuild_discards_orphans_instead_of_refusing(
     await FullTextSearch(async_engine).ensure_index()
 
     assert await _fts_columns(async_engine) == list(PAGE_FTS_COLUMNS)
+    assert await _indexed_ids(async_engine) == {"file_page:src/main.py"}
+
+
+async def test_rebuild_leaves_tombstoned_pages_out(async_engine, async_session, repo):
+    """A tombstone leaves the index, so the refill must not put it back.
+
+    Refilling from every ``wiki_pages`` row re-indexed each tombstone, and
+    doctor then reported it as an orphaned full-text row.
+    """
+    await _seed_page(async_session, repo.id)
+    await _seed_page(
+        async_session,
+        repo.id,
+        page_id="file_page:src/gone.py",
+        title="File: src/gone.py",
+        target_path="src/gone.py",
+    )
+    async with async_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE wiki_pages SET freshness_status = 'tombstone' WHERE id = :p"),
+            {"p": "file_page:src/gone.py"},
+        )
+    await _downgrade_to_old_schema(async_engine)
+
+    await FullTextSearch(async_engine).ensure_index()
+
     assert await _indexed_ids(async_engine) == {"file_page:src/main.py"}
 
 
@@ -275,7 +301,7 @@ async def test_prune_orphans_removes_rows_whose_page_is_gone(
     between leaves a row that answers queries in full and 404s when opened.
     """
     await _seed_page(async_session, repo.id)
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index("file_page:src/main.py", "Main", "body", summary="s", target_path="p")
     await fts.index("swept:gone", "Gone", "body of a swept page", summary="s", target_path="p")
@@ -287,7 +313,7 @@ async def test_prune_orphans_removes_rows_whose_page_is_gone(
 async def test_prune_orphans_is_a_no_op_on_a_clean_store(async_engine, async_session, repo):
     """It runs on every command, so the common case must not touch the index."""
     await _seed_page(async_session, repo.id)
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index("file_page:src/main.py", "Main", "body", summary="s", target_path="p")
 
@@ -304,7 +330,7 @@ async def test_ensure_index_prunes_orphans_on_a_current_schema(
     interrupted sweep land from now on, and nothing else ever reconciles them.
     """
     await _seed_page(async_session, repo.id)
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index("swept:gone", "Gone", "body", summary="s", target_path="p")
 
@@ -339,7 +365,7 @@ async def test_a_vocabulary_only_term_finds_the_page_without_an_embedder(
     name or comment returned nothing.
     """
     await _seed_page(async_session, repo.id, **_VOCABULARY_PAGE)
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(
         "file_page:src/main.py",
@@ -383,7 +409,7 @@ async def test_unreadable_page_metadata_indexes_without_a_vocabulary(
     await _seed_page(async_session, repo.id)
     async with async_engine.begin() as conn:
         await conn.execute(text("UPDATE wiki_pages SET metadata_json = '{not json'"))
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(
         "file_page:src/main.py", "File: src/main.py", "Entry point body.", summary="", target_path=""
@@ -397,7 +423,7 @@ async def test_the_vocabulary_and_the_digest_are_both_searchable(
 ):
     """Two columns kept off the rendered body, one per kind of reader-invisible text."""
     await _seed_page(async_session, repo.id, **_VOCABULARY_PAGE)
-    fts = FullTextSearch(async_engine)
+    fts = FullTextSearch(async_engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(
         "file_page:src/main.py",

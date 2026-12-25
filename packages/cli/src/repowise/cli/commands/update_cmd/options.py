@@ -6,7 +6,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline.index_ahead import IndexAhead
 
 from .config_changes import ConfigChanges
 
@@ -53,9 +55,21 @@ class UpdateRun:
     state: dict = field(default_factory=dict)
     cfg: dict = field(default_factory=dict)
     index_only: bool = False
-    base_ref: str = field(init=False, repr=False)
+    # None when the index has no commit to diff from and diffs content instead.
+    base_ref: str | None = field(init=False, repr=False)
+    # What a stopped docs run left in the index that this run must re-read.
+    index_ahead: IndexAhead | None = None
     defer_docs: bool = False
+    dry_run: bool = False
     head: str | None = None
+    # The workspace whose lock this run took (#5341), released when run_update returns.
+    workspace_lock_root: Path | None = None
+    # With no commit: the stored content baseline, the walk's snapshot now and
+    # the diffs between them (see ``repowise.core.ingestion.content_baseline``).
+    content_baseline: dict[str, str] | None = None
+    content_snapshot: dict[str, str] | None = None
+    content_diffs: list = field(default_factory=list)
+    content_digest: str | None = None
     # The repair marker this run could not check, so it keeps it (see
     # ``unchecked_repair_marker``).
     unchecked_repair: dict | None = None
@@ -74,6 +88,8 @@ class UpdateRun:
     refresh_git: bool = False
     git_is_current: bool = False
     extraction_changed: bool = False
+    # Extensions whose document extractor moved since the last index.
+    claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
     scanner_changed: bool = False
     stale_db_paths: list[str] = field(default_factory=list)
     stale_deterministic_ids: set[str] = field(default_factory=set)
@@ -105,11 +121,18 @@ class UpdateRun:
     affected: Any = None
     partial_health_report: Any = None
     dead_code_report: Any = None
+    # The dead-code pass was asked for and raised.
+    dead_code_failed: bool = False
     doc_drift_report: Any = None
     persisted_git_meta: Any = None
     knowledge_graph_result: Any = None
     # The graph kept its shape: the refresh patches only the changed files' nodes.
     knowledge_graph_shape_unchanged: bool = False
+
+    @property
+    def sync_point(self) -> str | None:
+        """What a once-per-commit stamp keys on: HEAD, or the content digest without one."""
+        return self.head or self.content_digest
 
     @property
     def full_generation(self) -> bool:
@@ -152,7 +175,12 @@ class DocsPass:
     decision_vector_store: Any = None
     prior_pages: dict = field(default_factory=dict)
     generated_pages: list = field(default_factory=list)
+    # Planned pages whose generation raised: their stored version stays stale.
+    failed_page_ids: list[str] = field(default_factory=list)
     full_stats: dict = field(default_factory=dict)
     db_total_pages: int = 0
-    # Range-scoped persist steps that failed; they become the repair marker.
+    # Range-scoped persist steps that failed, the index write's included; they
+    # become the repair marker.
     failed_steps: list[str] = field(default_factory=list)
+    #: The run's finished index write (``full_persist.IndexSave``).
+    index: Any = None

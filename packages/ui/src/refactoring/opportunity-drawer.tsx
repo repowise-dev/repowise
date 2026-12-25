@@ -296,7 +296,7 @@ function DrawerBody({
       <p className="border-b border-[var(--color-border-default)] px-5 py-2 text-xs text-[var(--color-text-secondary)]">
         {blastRadiusLine(detail)}{" "}
         {guardingTests > 0
-          ? `${guarding.atLeast ? "At least " : ""}${formatNumber(guardingTests)} guarding test${guardingTests === 1 ? "" : "s"} reach it.`
+          ? `${guarding.atLeast ? "At least " : ""}${formatNumber(guardingTests)} guarding ${guardingTests === 1 ? "test reaches" : "tests reach"} it.`
           : "No guarding tests found."}
       </p>
 
@@ -396,7 +396,7 @@ function DrawerBody({
             says whether tests guard the file, which is what a person decides on. */}
         <CollapsibleSection
           title="Verify"
-          hint={guardingTests > 0 ? `${formatNumber(guardingTests)} tests` : "none guarding"}
+          hint={guardingTests > 0 ? `${formatNumber(guardingTests)} ${guardingTests === 1 ? "test" : "tests"}` : "none guarding"}
           defaultOpen={guardingTests === 0}
         >
           {detail.validation_profiles.length > 0 ? (
@@ -411,8 +411,8 @@ function DrawerBody({
             </div>
           ) : (
             <p className="text-xs text-[var(--color-text-secondary)]">
-              No guarding tests found. Write one that pins the current behaviour before applying
-              these steps.
+              No guarding tests found. Check whether a test runs this code; if none does, write one that
+              pins the current behaviour before applying these steps.
             </p>
           )}
         </CollapsibleSection>

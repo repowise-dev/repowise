@@ -4,13 +4,10 @@ import {
   Route,
   Skull,
   Flame,
-  Workflow,
   Search,
   X,
-  ChevronDown,
 } from "lucide-react";
-import { memo, useState } from "react";
-import { Popover, PopoverTrigger, PopoverContent } from "../ui/popover";
+import { memo } from "react";
 import { FIELD_CLASS } from "../ui/input";
 import { cn } from "../lib/cn";
 
@@ -115,8 +112,9 @@ interface GraphToolbarProps {
   onTogglePathFinder: () => void;
   /** Hosts without a path-finder implementation hide the toggle entirely. */
   pathFinderAvailable?: boolean;
-  showFlows: boolean;
-  onToggleFlows: () => void;
+  /** Shown but inert while the graph loads: the path finder needs the graph,
+   *  and one opened early would land beside it and squeeze the map. */
+  traceDisabled?: boolean | undefined;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   searchMatchCount?: number;
@@ -139,27 +137,14 @@ interface GraphToolbarProps {
 }
 
 export interface GraphToolbarCopy {
-  trace: string;
-  traceTitle: string;
-  /** Title when the host has no path finder. */
-  traceTitleFlowsOnly: string;
-  traceAriaPathOpen: string;
-  traceAriaFlowsOpen: string;
   findPath: string;
-  executionFlows: string;
   searchPlaceholder: string;
   searchLabel: string;
   clearSearch: string;
 }
 
 export const GRAPH_TOOLBAR_COPY: GraphToolbarCopy = {
-  trace: "Trace",
-  traceTitle: "Trace a dependency path or an execution flow",
-  traceTitleFlowsOnly: "Trace an execution flow",
-  traceAriaPathOpen: "Trace: dependency path open",
-  traceAriaFlowsOpen: "Trace: execution flows open",
   findPath: "Find dependency path",
-  executionFlows: "Execution flows",
   searchPlaceholder: "Search nodes…",
   searchLabel: "Search graph nodes",
   clearSearch: "Clear search",
@@ -285,9 +270,9 @@ export function GraphNodeFilter({
 }
 
 /**
- * The header row's canvas controls: Trace (path finder, execution flows) and
- * Search. The host puts the narrowing control and the scope switcher beside
- * it, so the Files row reads Showing / Communities|Files / Trace / Search,
+ * The header row's canvas controls: the path finder and Search. The host puts
+ * the narrowing control and the scope switcher beside it, so the Files row
+ * reads Showing / Communities|Files / Find dependency path / Search,
  * with room for Export. It carried seven more (two layout glyphs, two colour
  * glyphs, fit, help and a mobile disclosure for all of them); each is gone or
  * moved, and the deprecated props say where.
@@ -297,8 +282,7 @@ export const GraphToolbar = memo(function GraphToolbar({
   showPathFinder,
   onTogglePathFinder,
   pathFinderAvailable = true,
-  showFlows,
-  onToggleFlows,
+  traceDisabled,
   searchQuery,
   onSearchChange,
   searchMatchCount,
@@ -307,85 +291,28 @@ export const GraphToolbar = memo(function GraphToolbar({
   copy,
 }: GraphToolbarProps) {
   const c = { ...GRAPH_TOOLBAR_COPY, ...copy };
-  const [traceOpen, setTraceOpen] = useState(false);
   // Derive scope from the legacy ViewMode so this component remains the single
   // source of truth — callers can continue to round-trip the wire-format
   // `viewMode` value through query params without translation.
   const { scope: activeScope } = viewModeToScopeOverlays(viewMode);
 
-  // The constellation has no file nodes to trace between, so Trace is hidden
-  // there rather than shown in a half-working state.
+  // The constellation has no file nodes to find a path between, so the control is
+  // hidden there rather than shown in a half-working state.
   const isConstellation = activeScope === "architecture";
-
-  const traceActive = showPathFinder || showFlows;
 
   return (
     <div className="flex flex-wrap items-center justify-end gap-1.5">
-      {/* Path finding and execution flows are two uncommon actions that were
-          two unlabelled glyphs. DESIGN_LANGUAGE.md: do not abbreviate an
-          uncommon action to make it fit. One named control, opened on demand,
-          carries both with their words. */}
-      {!isConstellation && (
-        <Popover open={traceOpen} onOpenChange={setTraceOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              className={`${itemClass} ${traceActive ? itemActiveClass : itemIdleClass}`}
-              title={pathFinderAvailable ? c.traceTitle : c.traceTitleFlowsOnly}
-              // Not colour alone. The two buttons this replaced each carried
-              // their own `aria-pressed`; without this a reader who cannot see
-              // the accent has to open the menu to learn a trace panel is
-              // already open.
-              aria-label={
-                showPathFinder
-                  ? c.traceAriaPathOpen
-                  : showFlows
-                    ? c.traceAriaFlowsOpen
-                    : c.trace
-              }
-            >
-              <Route className="w-3 h-3" />
-              <span>{c.trace}</span>
-              <ChevronDown className="w-3 h-3" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-56 p-1">
-            {pathFinderAvailable && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTraceOpen(false);
-                  onTogglePathFinder();
-                }}
-                aria-pressed={showPathFinder}
-                className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--color-bg-wash-hover)] ${
-                  showPathFinder
-                    ? "bg-[var(--color-selection-wash)] font-medium text-[var(--color-text-primary)]"
-                    : "text-[var(--color-text-primary)]"
-                }`}
-              >
-                <Route className="h-3.5 w-3.5 shrink-0" />
-                {c.findPath}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setTraceOpen(false);
-                onToggleFlows();
-              }}
-              aria-pressed={showFlows}
-              className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--color-bg-wash-hover)] ${
-                showFlows
-                  ? "bg-[var(--color-selection-wash)] font-medium text-[var(--color-text-primary)]"
-                  : "text-[var(--color-text-primary)]"
-              }`}
-            >
-              <Workflow className="h-3.5 w-3.5 shrink-0" />
-              {c.executionFlows}
-            </button>
-          </PopoverContent>
-        </Popover>
+      {!isConstellation && pathFinderAvailable && (
+        <button
+          type="button"
+          disabled={traceDisabled}
+          onClick={onTogglePathFinder}
+          aria-pressed={showPathFinder}
+          className={`${itemClass} ${showPathFinder ? itemActiveClass : itemIdleClass} disabled:pointer-events-none disabled:opacity-50`}
+        >
+          <Route className="w-3 h-3" />
+          <span>{c.findPath}</span>
+        </button>
       )}
 
       {/* A bordered field of its own width, so it stops stretching to whatever

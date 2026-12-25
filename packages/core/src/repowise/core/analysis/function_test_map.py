@@ -16,10 +16,11 @@ caller, either it is among that caller's k nearest one hop closer, or the
 caller already holds k tests at least as close.
 
 Which tests run is the per-language rule the health walk already uses
-(``complexity.test_case``), read off the symbol's name. A language whose cases
-that rule cannot tell from a name (JUnit's ``@Test``, Rust's ``#[test]``, a
-language with no rule) seeds nothing, so its functions are left unmapped rather
-than called untested. A mapped function with no test is one the graph saw
+(``complexity.test_case``), read off the symbol's name, or for Java and C# off
+the marker its graph node keeps (``@Test``, ``[Fact]``). Those two are mapped
+only where a test reaches: too few of their calls resolve to say none does. A
+language with no such rule (Rust's ``#[test]``) seeds nothing, so its functions
+are left unmapped rather than called untested. A mapped function with no test is one the graph saw
 called, by resolved edges, and no test reached within the depth; a function
 with no resolved caller at all (dispatch by name, a framework hook) is left
 unmapped too. Rows two and three hops out are stored for readers that want
@@ -33,14 +34,17 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
+from typing import Any
 
 from repowise.core.analysis.execution_graph import ExecutionGraphIndex
 from repowise.core.analysis.health.complexity.test_case import (
+    is_case_macro,
     runs_module_callbacks,
+    test_case_by_marker,
     test_case_by_name,
 )
 from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
-from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.test_paths import paired_test_names
 
 # How many tests each function keeps. Measured on this repository and hermes:
@@ -67,6 +71,8 @@ class MappedTest:
 
 
 FunctionTests = dict[str, tuple[MappedTest, ...]]
+#: The graph's nodes: symbol id to attributes.
+Nodes = Mapping[str, Mapping[str, Any]]
 
 
 @lru_cache(maxsize=4096)
@@ -74,9 +80,25 @@ def _language(path: str) -> str | None:
     return EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix)
 
 
+# C++ calls resolve less often than the tests reach them (overloads, templates,
+# macros), so a C++ function no test edge reaches is left unmapped rather than
+# called untested. Lift when C++ call recall nears the other languages'.
+_REACH_ONLY_LANGUAGES = frozenset({"cpp"})
+
+
+# Their cases carry a marker, not a name.
+_MARKED_LANGUAGES = frozenset({"csharp", "java"})
+# An interface member with one of these has a body.
+_WITH_BODY = frozenset({"default", "private", "static"})
+_OTHER_TYPES = frozenset({"class", "enum", "record", "struct"})
+
+
 @lru_cache(maxsize=64)
 def _seeds_tests(language: str | None) -> bool:
-    """Whether the language's test cases can be found from the graph alone."""
+    """Whether the language's test cases can be found from the graph alone, so
+    a called function no test reaches can be called untested."""
+    if language in _REACH_ONLY_LANGUAGES:
+        return False
     return test_case_by_name("", language) is not None or runs_module_callbacks(language)
 
 
@@ -87,7 +109,7 @@ def runnable_selector(symbol_id: str) -> str | None:
         return None
     language = _language(path)
     name = rest.rsplit("::", 1)[-1]
-    if name == _MODULE:
+    if name == _MODULE or is_case_macro(name, language):
         return path if runs_module_callbacks(language) else None
     return symbol_id if test_case_by_name(name, language) else None
 
@@ -111,15 +133,49 @@ def _affinity(function_id: str, selector: str) -> tuple[int, int, str]:
     )
 
 
-def _seeds(index: ExecutionGraphIndex, test_files: Iterable[str]) -> dict[str, str]:
+def _seeds(index: ExecutionGraphIndex, test_files: Iterable[str], nodes: Nodes) -> dict[str, str]:
     """Every runnable test symbol, mapped to its selector."""
     seeds: dict[str, str] = {}
     for path in test_files:
+        language = _language(path)
         for symbol in index.declares.get(path, ()):
-            selector = runnable_selector(symbol)
+            if language in _MARKED_LANGUAGES:
+                markers = (nodes.get(symbol) or {}).get("decorators") or ()
+                selector = symbol if test_case_by_marker(markers, language) else None
+            else:
+                selector = runnable_selector(symbol)
             if selector is not None:
                 seeds[symbol] = selector
     return seeds
+
+
+def _declared_only(symbols: Iterable[str], nodes: Nodes) -> set[str]:
+    """The Java and C# methods of *symbols* with no body: an interface's, or an
+    abstract one. A test that calls one runs an implementation, not it.
+
+    Ceiling: a C# interface method may have a body and no modifier that says so.
+    It counts as having none, so it gets no test rather than a wrong one, until
+    the graph keeps whether a method has a body.
+    """
+    asked = [s for s in symbols if _language(file_of_symbol(s)) in _MARKED_LANGUAGES]
+    if not asked:
+        return set()
+    named: dict[bool, set[tuple[Any, Any]]] = {True: set(), False: set()}
+    for _, attrs in nodes.items():
+        kind = attrs.get("kind")
+        if kind == "interface" or kind in _OTHER_TYPES:
+            named[kind == "interface"].add((attrs.get("file_path"), attrs.get("name")))
+    # A method's id names its innermost type only, so a class nested in the same
+    # file may share it. Such a pair keeps its tests, the interface's included.
+    interfaces = named[True] - named[False]
+    out: set[str] = set()
+    for symbol in asked:
+        path, *scope = symbol.split("::")
+        modifiers = set((nodes.get(symbol) or {}).get("modifiers") or ())
+        member = len(scope) > 1 and (path, id_segment_name(scope[-2])) in interfaces
+        if "abstract" in modifiers or (member and not modifiers & _WITH_BODY):
+            out.add(symbol)
+    return out
 
 
 def _offer(
@@ -142,8 +198,11 @@ def function_test_map(
     test_files: Collection[str],
     *,
     k: int = FUNCTION_TEST_K,
+    nodes: Nodes | None = None,
 ) -> FunctionTests:
     """Each mapped non-test symbol's *k* nearest tests, nearest first.
+
+    *nodes* are the graph's: without them the cases of Java and C# are not found.
 
     A symbol is mapped when a test reaches it, or when it has a resolved caller
     and its language seeds tests: then an empty tuple means no test reaches it.
@@ -153,7 +212,9 @@ def function_test_map(
     from repowise.core.analysis.test_reachability import DEFAULT_CALL_DEPTH
 
     tests = set(test_files)
-    frontier = {symbol: (selector,) for symbol, selector in _seeds(index, tests).items()}
+    frontier = {
+        symbol: (selector,) for symbol, selector in _seeds(index, tests, nodes or {}).items()
+    }
     best: dict[str, dict[str, int]] = {}
     for hops in range(1, DEFAULT_CALL_DEPTH + 1):
         offers: dict[str, set[str]] = {}
@@ -164,6 +225,7 @@ def function_test_map(
         for callee, selectors in offers.items():
             if gained := _offer(best, callee, selectors, hops, k):
                 frontier[callee] = gained
+    bodiless = _declared_only(best, nodes or {})
     out: FunctionTests = {
         node: tuple(
             MappedTest(selector, hops)
@@ -172,7 +234,7 @@ def function_test_map(
             )
         )
         for node, known in best.items()
-        if file_of_symbol(node) not in tests
+        if node not in bodiless and file_of_symbol(node) not in tests
     }
     for node in index.reverse:
         path = file_of_symbol(node)

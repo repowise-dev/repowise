@@ -12,18 +12,49 @@ gains a discriminator:
   ``StringUtil.java::StringUtil::append#1(String)``, so an inserted overload
   never renames its siblings. C# members those types still join spell each
   generic type with its arity, ``When#2(Func`2)`` beside ``When#2(Func`3)``.
+  C# members equal even there append what the CLR still tells apart: a
+  generic method its type-parameter count, ``Run#1(Func`1)`1`` beside
+  ``Run#1(Func`1)``, and an explicit interface implementation its interface,
+  ``GetEnumerator#0()@IEnumerable``. Only the member with the trait takes it.
+  Java members equal there, two classes of one name, keep the package that is
+  written: ``at#1(java_sql_Date)`` beside ``at#1(Date)``.
   A Kotlin extension's receiver leads its types, as it leads the JVM
   signature it compiles to: ``Byte.toHexString()`` is
   ``Util.kt::toHexString#0(Byte)``, beside ``toHexString#0(Int)``.
+  Swift spells each parameter's argument label before its type, which keeps its
+  type arguments: ``index#2(of:TokenType,after:Int)``. Functions equal even there
+  (another result or constraint, a requirement and its default) take ``~<n>``.
+  C++ template definitions those types still join (SFINAE overloads that
+  differ only in their constraints) append their template parameters,
+  compacted: ``write#2(OutputIt,T)<Char,T,FMT_ENABLE_IF(is_integral<T>)>``.
+  Ones equal even there take ``~<n>``, their place among the equal ones,
+  the first keeping none. A C++ ``const`` member function still sharing its
+  key with a non-const twin appends ``@const``, ``getTile#1@const`` beside
+  ``getTile``: only the const twin is suffixed, so the other keeps its id.
 - ``#<tag>(<predicate>)`` on the last segment: one build variant of a symbol
   declared once per configuration, ``lib.rs::f#cfg(not(unix))``. A call may
-  mean any variant.
+  mean any variant. A Rust item in a macro block carries the block's name,
+  ``lib.rs::f#cfg(cfg_rt!)``.
+- ``#impl(<trait>)`` on a Rust method that several impls of one type declare:
+  ``Error::from#impl(From<Io>)`` beside ``Error::from#impl(From<Utf8Error>)``.
+  One trait of several types adds the type: ``get#impl(Store_for_Repo<Mem>)``.
+  An inherent method keeps the plain id. ``#in(<enum>)`` on a Rust enum variant
+  another definition of the file shares its name with, ``Signal#in(Request)``;
+  the other keeps the plain id unless it is a variant too. Build variants of
+  one such member add their predicate, ``from#impl(From<Io>,cfg(unix))``.
 - `` `<digits> `` on a type segment: the CLR generic arity that tells a C#
   ``IFoo<T>`` from a same-file ``IFoo``, ``IFoo.cs::IFoo`1``. Its members
   carry the suffix in ``parent_name`` and so in their own ids.
 - ``#setter`` / ``#deleter`` on a Python property's ``@x.setter`` or
   ``@x.deleter`` def, ``m.py::C::x#setter``. The getter keeps the plain id,
   and no call names the mutator, so the suffix is no payload to split off.
+- ``#type`` on a TypeScript type alias or interface sharing its name with a
+  value of the same scope, ``commands.ts::Theme#type`` beside the
+  ``const Theme``. The value keeps the plain id; interfaces that merge keep
+  sharing one. Like ``#setter``, it is no payload to split off.
+
+Members of two same-named classes nested in different classes take no suffix
+but a longer path, settled before any of these: see ``nested_identity``.
 
 ``Symbol.name``, ``qualified_name`` and the signature never change, and a name
 declared once keeps its plain id. Discriminators are registered per language
@@ -34,18 +65,25 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 from ..ids import SYMBOL_SEP
 from .decorator_names import property_mutator_role
+from .lang_helpers import swift
+from .lang_helpers.python import is_local
 from .models import Symbol
 from .return_types import signature_parameter_count, signature_parameters
 from .type_names import strip_type_arguments, type_argument_count
 
 # The payload after ``#``: a parameter count with optional parameter types, or
 # a build-variant predicate.
-_PAYLOAD = re.compile(r"\d+(?:\([^()]*\))?|[A-Za-z_]\w*\(.*\)")
+_PAYLOAD = re.compile(
+    r"\d+(?:\([^()]*\))?(?:<.*>)?(?:~\d+)?(?:`\d+)?(?:@\w+(?:`\d+)?)?|[A-Za-z_]\w*\(.*\)"
+)
 _COUNT = re.compile(r"\d+")
+# A payload that names the owner of a Rust member, with its build variant's predicate.
+_RUST_OWNER = re.compile(r"(?P<owner>(?:impl|in)\(.*?)(?:,(?P<cfg>cfg\(.*\)))?\)")
 _GENERIC_ARITY = re.compile(r"`\d+$")
 
 #: The name of the synthetic per-file symbol that top-level calls hang off.
@@ -76,10 +114,40 @@ def symbol_id_discriminator(symbol_id: str) -> str | None:
 
 
 def symbol_id_arity(symbol_id: str) -> str | None:
-    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``."""
+    """The discriminator without its parameter types: ``put#1(String)`` -> ``1``.
+
+    A Rust owner is no arity: ``from#impl(From<Io>)`` gives None.
+    """
     payload = symbol_id_discriminator(symbol_id)
     count = _COUNT.match(payload) if payload else None
-    return count.group() if count else payload
+    if payload is None or count is not None:
+        return count.group() if count else None
+    owned = _RUST_OWNER.fullmatch(payload)
+    return owned["cfg"] if owned else payload
+
+
+def build_variant_set(symbol_id: str) -> str | None:
+    """What the build variants of one symbol share, or None for an id that is no variant.
+
+    ``f#cfg(unix)`` -> ``f``, ``from#impl(From<Io>,cfg(unix))`` -> ``from#impl(From<Io>)``.
+    """
+    base, payload = split_symbol_id(symbol_id)
+    if payload is None or _COUNT.match(payload):
+        return None
+    owned = _RUST_OWNER.fullmatch(payload)
+    if owned is None:
+        return base
+    return f"{base}#{owned['owner']})" if owned["cfg"] else None
+
+
+def overload_signature(symbol_id: str) -> str | None:
+    """The payload's count and parameter types alone: ``write#2(T)<T>`` -> ``2(T)``."""
+    payload = symbol_id_discriminator(symbol_id)
+    count = _COUNT.match(payload) if payload else None
+    if payload is None or count is None:
+        return payload
+    rest = payload[count.end() :]
+    return count.group() + (rest[: rest.find(")") + 1] if rest.startswith("(") else "")
 
 
 def untyped_symbol_id(symbol_id: str) -> str:
@@ -116,6 +184,19 @@ def module_symbol_id(path: str) -> str:
 def file_of_symbol(symbol_id: str) -> str:
     """The file path an id starts with: ``A.java::A::m`` -> ``A.java``; a file id is itself."""
     return symbol_id.partition(SYMBOL_SEP)[0]
+
+
+def constructed_class(symbol_id: str) -> str | None:
+    """``path::Foo`` for a Python constructor ``path::Foo::__init__``, else None."""
+    owner, sep, name = symbol_id.rpartition("::")
+    if not sep or name != "__init__" or "::" not in owner:
+        return None
+    return owner if file_of_symbol(symbol_id).endswith((".py", ".pyi")) else None
+
+
+def constructs_label(class_id: str) -> str:
+    """``constructs Foo``: how a caller reaching ``Foo.__init__`` through ``Foo(...)`` is labelled."""
+    return f"constructs {id_segment_name(class_id.rpartition('::')[2])}"
 
 
 def local_symbol_id(symbol_id: str) -> str:
@@ -182,6 +263,24 @@ def erased_type(parameter: str) -> str:
         "[]" if m == "..." else re.sub(r"[\s,]", "", m) for m in _TYPE_MARKS.findall(text)
     )
     return "_".join(re.split(r"\.|::", w)[-1] for w in words) + marks
+
+
+_INNERMOST_TYPE_ARGUMENTS = re.compile(r"<[^<>]*>")
+
+
+_QUALIFIER_DOT = re.compile(r"(?<=\w)\s*\.\s*(?=\w)")
+
+
+def java_erased_type(parameter: str, *, qualified: bool = False) -> str:
+    """``Collection<? extends T> xs`` -> ``Collection``, ``List<String[]> xs`` -> ``List``.
+
+    Java overloads never differ in type arguments alone, so no mark inside
+    them counts. *qualified* keeps a written package, ``java_sql_Date``.
+    """
+    text, nested = _ANNOTATION.sub(" ", parameter), 1
+    while nested:
+        text, nested = _INNERMOST_TYPE_ARGUMENTS.subn("", text)
+    return erased_type(_QUALIFIER_DOT.sub("_", text) if qualified else text)
 
 
 # A Kotlin annotation's name, ``@StringRes`` or ``@param:Json``; its arguments
@@ -279,9 +378,13 @@ def kotlin_erased_type(parameter: str) -> str:
     return erased + ("[]" if "vararg" in head.split() else "")
 
 
+# Languages whose parameters erase by rules of their own.
+_ERASED_TYPE = {"java": java_erased_type, "kotlin": kotlin_erased_type}
+
+
 def erased_parameter_types(symbol: Symbol) -> list[str]:
     """``["String", "int[]"]``: each parameter's erased type, as an id spells it."""
-    erase = kotlin_erased_type if symbol.language == "kotlin" else erased_type
+    erase = _ERASED_TYPE.get(symbol.language, erased_type)
     return [erase(p) for p in signature_parameters(symbol.signature or "") or []]
 
 
@@ -291,6 +394,8 @@ def _parameter_types(symbol: Symbol) -> str:
     A Kotlin extension's receiver comes first, which is what tells
     ``Byte.toHexString()`` from ``Int.toHexString()``.
     """
+    if symbol.language == "swift":
+        return "(" + ",".join(swift.spelled_parameters(symbol.signature or "")) + ")"
     receiver = [symbol.written_receiver] if symbol.written_receiver else []
     return "(" + ",".join(receiver + erased_parameter_types(symbol)) + ")"
 
@@ -319,13 +424,113 @@ def _normalize_cfg_whitespace(predicate: str) -> str:
     return "".join(result)
 
 
+_RUST_MACRO_BLOCK = re.compile(r"\w+!")
+
+
 def _rust_cfg_predicate(symbol: Symbol) -> str | None:
-    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None."""
+    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None.
+
+    The macro blocks around it (``cfg_rt!``) count as conditions of their own:
+    ``cfg(all(cfg_rt!,unix))``.
+    """
+    conditions = [d for d in symbol.decorators if _RUST_MACRO_BLOCK.fullmatch(d)]
     for decorator in symbol.decorators:
         predicate = _normalize_cfg_whitespace(decorator)
         if predicate.startswith("cfg(") and predicate.endswith(")"):
-            return predicate
-    return None
+            conditions.append(predicate[4:-1])
+            break
+    if len(conditions) > 1:
+        return f"cfg(all({','.join(conditions)}))"
+    return f"cfg({conditions[0]})" if conditions else None
+
+
+_RUST_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_RUST_LIFETIME = re.compile(r"'\w+\b(?!')\s*,?")
+_RUST_GLOBAL_PATH = re.compile(r"(?<![\w>\s])\s*::|^\s*::")
+_TRAILING_COMMA = re.compile(r",(?=[>)\]])")
+_PUNCTUATION_SPACE = re.compile(r"\s*([^\w\s])\s*")
+
+
+def _rust_trait_tag(written: str) -> str:
+    """``From<&'a io::Error>`` -> ``From<&io_Error>``: a trait as an id spells it.
+
+    Lifetimes and comments go, and ``Fn(A) -> B`` reads ``Fn(A)=B``. Paths stay,
+    since ``From<io::Error>`` and ``From<fmt::Error>`` often meet in one type.
+    The result holds no space, ``.``, ``/``, ``#`` or ``::``, which id
+    consumers split on.
+    """
+    text = _RUST_LIFETIME.sub("", _RUST_COMMENT.sub(" ", written).replace("r#", ""))
+    text = _RUST_GLOBAL_PATH.sub("", text).replace("->", "=")
+    text = _PUNCTUATION_SPACE.sub(r"\1", text.strip()).replace("<>", "")
+    text = _TRAILING_COMMA.sub("", text)
+    return re.sub(r"\s+|::|[./#]", "_", text)
+
+
+def _rust_enum_of(variant: Symbol, symbols: list[Symbol]) -> str | None:
+    """The enum whose body holds *variant*."""
+    holders = [
+        s for s in symbols if s.kind == "enum" and s.start_line <= variant.start_line <= s.end_line
+    ]
+    return max(holders, key=lambda s: s.start_line).name if holders else None
+
+
+def rust_impl_member_id(symbol: Symbol, implementing: str) -> str:
+    """The id of a trait method written for the type *implementing*, with both named in
+    full. :func:`settle_rust_owners` cuts it to what the file needs."""
+    trait = _rust_trait_tag(symbol.explicit_interface or "")
+    return f"{symbol.id}#impl({trait}_for_{_rust_trait_tag(implementing)})"
+
+
+def _rust_owners(members: list[Symbol], symbols: list[Symbol]) -> dict[int, str]:
+    """The trait impl or the enum that declares each of *members*, by index.
+
+    The implementing type is named only where one trait has several here.
+    """
+    traits = {}
+    for i, s in enumerate(members):
+        payload = split_symbol_id(s.id)[1]
+        if payload is not None:
+            trait = _rust_trait_tag(s.explicit_interface or "")
+            traits[i] = (trait, payload.removeprefix(f"impl({trait}_for_").removesuffix(")"))
+    types_of = Counter(trait for trait, _ in set(traits.values()))
+    owners = {
+        i: f"impl({trait}_for_{type_}" if types_of[trait] > 1 else f"impl({trait}"
+        for i, (trait, type_) in traits.items()
+    }
+    for i, symbol in enumerate(members):
+        if symbol.kind == "variable" and (enum := _rust_enum_of(symbol, symbols)):
+            owners[i] = f"in({enum}"
+    return owners
+
+
+def settle_rust_owners(symbols: list[Symbol]) -> None:
+    """Tell apart members of one name by the trait or the enum that declares each, in place.
+
+    A trait method comes with the id :func:`rust_impl_member_id` gives it.
+    """
+    groups: dict[str, list[Symbol]] = defaultdict(list)
+    for symbol in symbols:
+        groups[split_symbol_id(symbol.id)[0]].append(symbol)
+    for base, members in groups.items():
+        owners = _rust_owners(members, symbols) if len(members) > 1 else {}
+        for symbol in members:
+            symbol.id = base
+        _tag_rust_owners(members, owners)
+
+
+def _tag_rust_owners(members: list[Symbol], owners: Mapping[int, str]) -> None:
+    owned: dict[str, list[Symbol]] = defaultdict(list)
+    for i, owner in owners.items():
+        owned[owner].append(members[i])
+    left = [s for i, s in enumerate(members) if i not in owners]
+    # An impl block is no definition of its type: it shares the type's id by design.
+    if len(owned) + any(s.kind != "impl" for s in left) < 2:
+        return
+    for owner, group in owned.items():
+        predicates = {_rust_cfg_predicate(symbol) for symbol in group}
+        for symbol in group:
+            predicate = _rust_cfg_predicate(symbol) if len(predicates) > 1 else None
+            symbol.id = f"{symbol.id}#{owner}{',' + predicate if predicate else ''})"
 
 
 # Which discriminator tells colliding members apart, per language. A build
@@ -336,12 +541,9 @@ _DISCRIMINATORS: dict[str, Callable[[Symbol], str | None]] = {
     "csharp": _parameter_count,
     "cpp": _parameter_count,
     "kotlin": _parameter_count,
+    "swift": _parameter_count,
     "rust": _rust_cfg_predicate,
 }
-
-# Languages where a type may share its name with a sibling of another arity.
-_GENERIC_ARITY_LANGUAGES = frozenset({"csharp"})
-
 
 def has_overload_identity(language: str) -> bool:
     """Does *language* give colliding declarations their own ids?"""
@@ -352,6 +554,107 @@ def symbol_discriminator(symbol: Symbol) -> str | None:
     """What would tell *symbol* apart from a same-id sibling, or None."""
     discriminator = _DISCRIMINATORS.get(symbol.language)
     return None if discriminator is None else discriminator(symbol)
+
+
+_CALLABLE_KINDS = frozenset({"function", "method"})
+
+
+def _first_definition_keeps_node(existing: dict[str, Any] | None, sym: Symbol) -> bool:
+    """Does the definition already holding *sym*'s id keep its node?
+
+    Where overloads get their own ids, two definitions still sharing one erase
+    to one signature: the first declared keeps the node, so its span does not
+    depend on how many follow it. A function sharing its id with a Kotlin
+    property takes the node: calls name it.
+    """
+    if existing is None or existing.get("is_declaration") is not False:
+        return False
+    if not has_overload_identity(sym.language):
+        return False
+    return not (sym.kind in _CALLABLE_KINDS and existing.get("kind") not in _CALLABLE_KINDS)
+
+
+def _is_local_beside(symbol: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """Is *symbol* local to a Python function, and *held* a definition that is not?"""
+    return is_local(symbol) and held.get("is_declaration") is False and not is_local(held)
+
+
+def takes_shared_id(existing: dict[str, Any] | None, sym: Symbol) -> bool:
+    """Does *sym* take its id from *existing*, the attributes of the symbol that holds it?
+
+    A declaration never displaces a definition. A definition displaces a
+    declaration, and another definition as :func:`_first_definition_keeps_node`
+    says. What a Python function defines for itself never displaces what the
+    file defines: ``def make(): class Store`` beside ``class make: class Store``.
+    The graph's node and the stored symbol row of an id both follow this.
+    """
+    if sym.is_declaration:
+        return existing is None or existing.get("is_declaration") is not False
+    if existing is not None and _is_local_beside(vars(sym), existing):
+        return False
+    return not _first_definition_keeps_node(existing, sym)
+
+
+# C/C++ kinds a type forward declaration (``class Env;``) can carry.
+_FORWARD_DECLARED_TYPE_KINDS = frozenset({"class", "struct", "enum"})
+
+
+def is_type_forward_declaration(attrs: Mapping[str, Any]) -> bool:
+    """Is this ``class Env;``, a C/C++ type named without being defined?
+
+    *attrs* is a symbol's attributes (``vars(sym)`` or a graph node's data).
+    The graph keeps it, marked ``is_declaration``, for call resolution and dead
+    code; it is no symbol of its file, so it gets no stored row and no page
+    lists it among what the file defines.
+    """
+    return bool(
+        attrs.get("is_declaration")
+        and attrs.get("language") in ("c", "cpp")
+        and attrs.get("kind") in _FORWARD_DECLARED_TYPE_KINDS
+    )
+
+
+def id_holders(symbols: Iterable[Symbol]) -> list[Symbol]:
+    """One stored symbol for each id among *symbols*, in source order: the one that holds it.
+
+    The others keep no row and no node of their own: a field or property beside
+    a function of its name, a definition beside another of the same erasure, a
+    declaration beside its definition. A type forward declaration never holds a
+    row, so a C prototype sharing its id (``int stat(...);`` beside
+    ``struct stat;``) keeps its own.
+    """
+    holders: dict[str, Symbol] = {}
+    for sym in symbols:
+        if is_type_forward_declaration(vars(sym)):
+            continue
+        held = holders.get(sym.id)
+        if held is None or takes_shared_id(vars(held), sym):
+            holders[sym.id] = sym
+    return list(holders.values())
+
+
+def symbols_by_id(symbols: Iterable[Symbol]) -> dict[str, Symbol]:
+    """``{id: symbol}`` over *symbols*, the last listed holding each id.
+
+    Except that a type forward declaration never displaces the type it names:
+    a ``class Shape;`` written after ``class Shape {..}`` would otherwise take
+    the id, and with it the span and fields, from the definition. Nor does a
+    Python function's own definition displace one of the file.
+    """
+    held: dict[str, Symbol] = {}
+    for sym in symbols:
+        current = held.get(sym.id)
+        if (
+            current is not None
+            and current.kind in _FORWARD_DECLARED_TYPE_KINDS
+            and not current.is_declaration
+            and is_type_forward_declaration(vars(sym))
+        ):
+            continue
+        if current is not None and _is_local_beside(vars(sym), vars(current)):
+            continue
+        held[sym.id] = sym
+    return held
 
 
 def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
@@ -365,8 +668,6 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
     discriminator = _DISCRIMINATORS.get(language)
     if discriminator is None:
         return
-    if language in _GENERIC_ARITY_LANGUAGES:
-        _split_generic_types(symbols)
     groups: dict[str, list[Symbol]] = defaultdict(list)
     for symbol in symbols:
         groups[symbol.id].append(symbol)
@@ -376,10 +677,18 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
         keyed = [(symbol, discriminator(symbol)) for symbol in members]
         if discriminator is _parameter_count:
             keyed = _split_same_counts(keyed)
-        if len({key for _, key in keyed if key is not None}) < 2:
-            continue
+        if language == "swift":
+            keyed = _number_equal_keys(keyed)
+        if language == "cpp":
+            # Whether the set splits is decided blind to constness, so a
+            # non-const twin keeps its id.
+            blind = _split_template_overloads(keyed, by_constness=False)
+            split = len({key for _, key in blind if key is not None}) > 1
+            keyed = _split_const_twins(_split_template_overloads(keyed))
+        else:
+            split = len({key for _, key in keyed if key is not None}) > 1
         for symbol, key in keyed:
-            if key is not None:
+            if key is not None and (split or key.endswith(_CONST_SUFFIX)):
                 symbol.id = f"{base}#{key}"
 
 
@@ -395,11 +704,24 @@ def split_python_property_mutators(symbols: list[Symbol]) -> None:
             symbol.id = f"{symbol.id}#{role}"
 
 
+_TYPE_ONLY_KINDS = frozenset({"type_alias", "interface"})
+_VALUE_KINDS = frozenset({"constant", "variable", "function"})
+_TYPE_SUFFIX = "#type"
+
+
+def split_type_value_twins(symbols: list[Symbol]) -> None:
+    valued = {symbol.id for symbol in symbols if symbol.kind in _VALUE_KINDS}
+    for symbol in symbols:
+        if symbol.kind in _TYPE_ONLY_KINDS and symbol.id in valued:
+            symbol.id = f"{symbol.id}{_TYPE_SUFFIX}"
+
+
 def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
     """Append parameter types to every count two members share, when they differ.
 
     A C# pair the erased types still join (``Func<T, bool>`` and ``Func<T,
-    Ctx<T>, bool>``) is told apart by each type's generic arity instead.
+    Ctx<T>, bool>``) is told apart by each type's generic arity instead, a
+    Java pair (``Date`` and ``java.sql.Date``) by the package one writes.
     """
     typed: dict[str, dict[int, str]] = defaultdict(dict)
     for index, (symbol, key) in enumerate(keyed):
@@ -407,12 +729,166 @@ def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Sym
             typed[key][index] = f"{key}{_parameter_types(symbol)}"
     out = list(keyed)
     for count, by_index in typed.items():
-        if keyed[next(iter(by_index))][0].language == "csharp":
+        language = keyed[next(iter(by_index))][0].language
+        if language == "csharp":
             by_index = _split_by_generic_arity(keyed, count, by_index)
+        elif language == "java":
+            by_index = _split_by_written_package(keyed, count, by_index)
         if len(set(by_index.values())) > 1:
             for index, key in by_index.items():
                 out[index] = (keyed[index][0], key)
     return out
+
+
+def _number_equal_keys(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
+    """Append ``~2``, ``~3`` to the second and later members of one key.
+
+    Swift declares two functions of one name, labels and parameter types that differ in
+    their result or constraints, or as a protocol's requirement and its default.
+    """
+    seen: Counter[str | None] = Counter()
+    out = []
+    for symbol, key in keyed:
+        seen[key] += 1
+        out.append((symbol, f"{key}~{seen[key]}" if key is not None and seen[key] > 1 else key))
+    return out
+
+
+_CONST_SUFFIX = "@const"
+
+
+def _is_const_member(symbol: Symbol) -> bool:
+    return "const" in symbol.modifiers
+
+
+def non_const_twin_ids(symbol_id: str) -> tuple[str, str] | None:
+    """Where the non-const twin of a ``@const`` id may sit: ``(f#1(int), f)``; None for another id.
+
+    The twin keeps its typed id inside a split set, else the plain one.
+    """
+    base, payload = split_symbol_id(symbol_id)
+    if payload is None or not payload.endswith(_CONST_SUFFIX):
+        return None
+    return f"{base}#{payload[: -len(_CONST_SUFFIX)]}", base
+
+
+def _split_const_twins(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:
+    """Append ``@const`` to each C++ const member that shares its key with a non-const one."""
+    by_key: dict[str, list[int]] = defaultdict(list)
+    for index, (_symbol, key) in enumerate(keyed):
+        if key is not None:
+            by_key[key].append(index)
+    out = list(keyed)
+    for key, indices in by_key.items():
+        const = [i for i in indices if _is_const_member(keyed[i][0])]
+        if const and len(const) < len(indices):
+            for i in const:
+                out[i] = (keyed[i][0], key + _CONST_SUFFIX)
+    return out
+
+
+# How a C++ template head is compacted for an id: comments, defaults (written
+# on a declaration, never repeated on its definition), ``typename`` and
+# ``class`` go, a qualified name keeps its last segment (``std::is_same<T,
+# U>::value`` -> ``is_same<T,U>``), and a pack reads as the array erased types
+# spell (``typename... Args`` -> ``Args[]``), so no separator survives.
+_HEAD_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_HEAD_KEYWORD = re.compile(r"\b(?:typename|class)\b")
+_HEAD_QUALIFIER = re.compile(r"\b\w+\s*::\s*|(?<=>)(?:\s*::\s*(?:template\s+)?\w+)+|::")
+_HEAD_PACK = re.compile(r"\.\.\.\s*(\w*)")
+_HEAD_SPACE = re.compile(r"\s*([^\w\s])\s*")
+
+
+def _is_operator(head: str, index: int) -> bool:
+    """Is ``head[index]`` part of ``>=``, ``==``, ``->`` and the like, neither a bracket nor a default?"""
+    char, before, after = head[index], head[index - 1 : index], head[index + 1 : index + 2]
+    if char not in "<>=":
+        return False
+    return "=" in (before, after) or (char == "=" and before in ("<", ">", "!")) or (
+        char == ">" and before == "-"
+    )
+
+
+def _without_defaults(head: str) -> str:
+    """``<typename T = int, int N = 0>`` -> ``<typename T , int N >``: each top-level ``= ...`` cut."""
+    out: list[str] = []
+    depth, skipping = 0, False
+    for index, char in enumerate(head):
+        if not _is_operator(head, index):
+            depth += (char in "<([{") - (char in ">)]}")
+            if depth == 1 and char in ",=":
+                skipping = char == "="
+            skipping = skipping and depth > 0
+        if not skipping:
+            out.append(char)
+    return "".join(out)
+
+
+def template_head(symbol: Symbol) -> str:
+    """``<typename T, FMT_ENABLE_IF(std::is_integral<T>::value)>`` -> ``<T,FMT_ENABLE_IF(is_integral<T>)>``."""
+    text = symbol.template_parameters
+    if not text:
+        return ""
+    text = _without_defaults(_HEAD_COMMENT.sub(" ", text))
+    text = _HEAD_QUALIFIER.sub("", _HEAD_KEYWORD.sub(" ", text))
+    text = re.sub(r"[./#]", "_", _HEAD_PACK.sub(r" \1[]", text))
+    return _HEAD_SPACE.sub(r"\1", " ".join(text.split()))
+
+
+def _split_template_overloads(
+    keyed: list[tuple[Symbol, str | None]], *, by_constness: bool = True
+) -> list[tuple[Symbol, str | None]]:
+    """Tell apart the C++ template definitions that still share a key.
+
+    Where their template heads differ, every member of the key appends its
+    own head, so a declaration stays with the definition writing the same
+    head. Template definitions equal even there append ``~<n>``, their place
+    among the equal ones; the first keeps none. A const and a non-const
+    twin are not equal: ``@const`` tells them apart, never an ordinal.
+    """
+    by_key: dict[str, list[int]] = defaultdict(list)
+    for index, (_symbol, key) in enumerate(keyed):
+        if key is not None:
+            by_key[key].append(index)
+    out = list(keyed)
+    for key, indices in by_key.items():
+        for index, suffix in _template_suffixes([keyed[i][0] for i in indices], by_constness).items():
+            out[indices[index]] = (keyed[indices[index]][0], key + suffix)
+    return out
+
+
+def _template_suffixes(members: list[Symbol], by_constness: bool) -> dict[int, str]:
+    """``{position: suffix}`` for the *members* of one key that need a head or ordinal."""
+    heads = [template_head(member) for member in members]
+    defined = [i for i, member in enumerate(members) if not member.is_declaration]
+    if len(defined) < 2:
+        return {}
+    split = len({heads[i] for i in defined}) > 1
+    equal = [(heads[i], by_constness and _is_const_member(members[i])) for i in range(len(members))]
+    seen: Counter[tuple[str, bool]] = Counter(equal[i] for i in defined if heads[i])
+    ordinals: dict[int, str] = {}
+    for i in reversed(defined):
+        if heads[i]:
+            ordinals[i] = f"~{seen[equal[i]]}" if seen[equal[i]] > 1 else ""
+            seen[equal[i]] -= 1
+    suffixes = {i: (heads[i] if split else "") + ordinals.get(i, "") for i in range(len(members))}
+    return {i: suffix for i, suffix in suffixes.items() if suffix}
+
+
+def _split_by_written_package(
+    keyed: list[tuple[Symbol, str | None]], count: str, by_index: dict[int, str]
+) -> dict[int, str]:
+    """*by_index* with each key two Java members share respelled with the packages they write."""
+    seen = Counter(by_index.values())
+
+    def respelled(symbol: Symbol) -> str:
+        parameters = signature_parameters(symbol.signature or "") or []
+        return f"{count}({','.join(java_erased_type(p, qualified=True) for p in parameters)})"
+
+    return {
+        index: respelled(keyed[index][0]) if seen[key] > 1 else key
+        for index, key in by_index.items()
+    }
 
 
 def _split_by_generic_arity(
@@ -423,10 +899,26 @@ def _split_by_generic_arity(
     Only the members that collide change; a sibling that does not keeps its id.
     """
     seen = Counter(by_index.values())
-    return {
+    respelled = {
         index: f"{count}{_clr_parameter_types(keyed[index][0])}" if seen[key] > 1 else key
         for index, key in by_index.items()
     }
+    still = Counter(respelled.values())
+    return {
+        index: key + _clr_traits(keyed[index][0]) if still[key] > 1 else key
+        for index, key in respelled.items()
+    }
+
+
+def _clr_traits(symbol: Symbol) -> str:
+    """`` `1@IHook`1``: a C# method's own type-parameter count and its explicit interface."""
+    arity = f"`{symbol.type_parameter_count}" if symbol.type_parameter_count else ""
+    interface = symbol.explicit_interface
+    if interface is None:
+        return arity
+    name = strip_type_arguments(interface).rpartition(".")[2].strip()
+    interface_arity = type_argument_count(interface)
+    return f"{arity}@{name}" + (f"`{interface_arity}" if interface_arity else "")
 
 
 # The array, pointer and nullable marks that may follow an erased type's name.
@@ -454,13 +946,19 @@ def parameter_type_arity(parameter: str) -> int:
 
 
 def same_parameters(declared: Symbol, defined: Symbol) -> bool:
-    """Do both declare one parameter list, by count and erased types?"""
-    count = _parameter_count(declared)
+    """Do both declare one parameter list, by count, erased types and C++ constness?"""
+    count = _pairing_count(declared)
     return (
         count is not None
-        and count == _parameter_count(defined)
+        and count == _pairing_count(defined)
         and _parameter_types(declared) == _parameter_types(defined)
     )
+
+
+def _pairing_count(symbol: Symbol) -> str | None:
+    """The parameter count, marked when the member is C++ ``const``: a const twin pairs only with const."""
+    count = _parameter_count(symbol)
+    return count + _CONST_SUFFIX if count is not None and _is_const_member(symbol) else count
 
 
 def pair_overloads(declared: list[Symbol], defined: list[Symbol]) -> dict[str, str]:
@@ -471,13 +969,13 @@ def pair_overloads(declared: list[Symbol], defined: list[Symbol]) -> dict[str, s
     """
     by_key: dict[str | None, dict[str, str]] = defaultdict(dict)
     for symbol in defined:
-        by_key[_parameter_count(symbol)].setdefault(_parameter_types(symbol), symbol.id)
+        by_key[_pairing_count(symbol)].setdefault(_parameter_types(symbol), symbol.id)
     pairs: dict[str, str] = {}
     left: dict[str | None, list[Symbol]] = defaultdict(list)
     for symbol in declared:
-        target = by_key[_parameter_count(symbol)].get(_parameter_types(symbol))
+        target = by_key[_pairing_count(symbol)].get(_parameter_types(symbol))
         if target is None:
-            left[_parameter_count(symbol)].append(symbol)
+            left[_pairing_count(symbol)].append(symbol)
         else:
             pairs[symbol.id] = target
     pairs.update(_pair_by_count(left, by_key, set(pairs.values())))
@@ -496,8 +994,8 @@ def _pair_by_count(
     return pairs
 
 
-def _split_generic_types(symbols: list[Symbol]) -> None:
-    """Suffix a generic type that shares its id with a sibling of another arity.
+def split_generic_types(symbols: list[Symbol]) -> None:
+    """Suffix a C# generic type that shares its id with a sibling of another arity, in place.
 
     The non-generic sibling keeps the plain id. Members declared inside the
     renamed type's span are re-parented onto it, which has to happen before
@@ -506,7 +1004,7 @@ def _split_generic_types(symbols: list[Symbol]) -> None:
     """
     types: dict[str, list[Symbol]] = defaultdict(list)
     for symbol in symbols:
-        if symbol.type_parameter_count is not None:
+        if symbol.type_parameter_count is not None and symbol.kind not in _CALLABLE_KINDS:
             types[symbol.id].append(symbol)
     for siblings in types.values():
         if len({s.type_parameter_count for s in siblings}) < 2:
@@ -535,23 +1033,35 @@ def _reparent_members(symbols: list[Symbol], owner: Symbol, segment: str) -> Non
 __all__ = [
     "MODULE_SYMBOL_NAME",
     "base_symbol_id",
+    "build_variant_set",
     "clr_parameter_type",
     "disambiguate_colliding_ids",
     "file_of_symbol",
     "has_overload_identity",
+    "id_holders",
     "id_segment_name",
+    "is_type_forward_declaration",
+    "java_erased_type",
     "kotlin_erased_type",
     "local_symbol_id",
     "make_symbol_id",
     "module_symbol_id",
+    "non_const_twin_ids",
     "outer_scope",
     "overload_sets",
+    "overload_signature",
     "pair_overloads",
     "parameter_type_arity",
+    "rust_impl_member_id",
+    "settle_rust_owners",
+    "split_generic_types",
     "split_python_property_mutators",
     "split_symbol_id",
     "symbol_discriminator",
     "symbol_id_arity",
     "symbol_id_discriminator",
+    "symbols_by_id",
+    "takes_shared_id",
+    "template_head",
     "untyped_symbol_id",
 ]

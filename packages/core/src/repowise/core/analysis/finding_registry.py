@@ -37,6 +37,9 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
+# The held sets live in an import-light module so the portable folds can count
+# hotspots without this one's imports; re-exported here for every existing caller.
+from repowise.core.analysis.held_origins import HELD_ORIGINS, MAP_HELD_ORIGINS, stored_origin
 from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
 
 FindingStatus = Literal["validated", "provisional", "hidden"]
@@ -62,23 +65,18 @@ class FindingTypeStatus:
 
 _VALIDATED = FindingTypeStatus("validated")
 
-_LABELLED = "hand-labelled findings from one TS/Python monorepo"
-
 REGISTRY: dict[str, FindingTypeStatus] = {
+    # No type below has a recorded precision figure, so their measurement
+    # fields stay unset; each stays hidden until a re-measure clears the floor.
     "unused_internal": FindingTypeStatus(
         "hidden",
-        precision=0.005,
-        corpus=f"{_LABELLED}, 1,511 in all",
-        measured_on="2026-09-29",
         reason=(
-            "Measured on TS/Python code: private-symbol findings were almost all "
-            "false, because same-file uses leave no 'reads' edge there."
+            "Measured on TS/Python code: precision is below the publishing bar; "
+            "some same-file uses leave no edge."
         ),
     ),
     "duplicated_assertion_block": FindingTypeStatus(
         "hidden",
-        corpus=f"{_LABELLED}, 1,168 in all",
-        measured_on="2026-09-29",
         reason="Clones are matched on token shape only, so unrelated assertions pair up.",
     ),
     # The failing subset is clones over import blocks and data literals. A
@@ -88,8 +86,6 @@ REGISTRY: dict[str, FindingTypeStatus] = {
     # re-measure and flip this back).
     "dry_violation": FindingTypeStatus(
         "hidden",
-        corpus=_LABELLED,
-        measured_on="2026-09-29",
         reason="Flags duplicated import blocks and data literals as design duplication.",
     ),
 }
@@ -141,17 +137,24 @@ _NONE_SERVED = "No opportunity was served to judge."
 _IN_MEMORY = "In-memory lookups are read as database calls."
 _ONE_PLAN = "One judged plan was not acceptable as written."
 
-# Each row covers a whole layer on one language (``kinds=None``). Precision is
+#: The dead-code kinds the C# sample judged. ``unused_method`` came later and was
+#: judged by itself (docs/layers/DEAD_CODE.md), so it carries no label.
+_WITHOUT_METHODS = frozenset(
+    {"unreachable_file", "unused_export", "unused_internal", "zombie_package"}
+)
+
+# Each row covers a whole layer on one language unless it names kinds. Precision is
 # the share of true positives in a judged sample (debatable counted as a miss)
 # unless the row names another measure. Columns: layer, language, precision,
 # corpus, cause, then optionally the state, its measurement date (default
-# gated, ``_AUDIT_DATE``) and the measure. ``_PREVIEW`` serves a row labelled
+# gated, ``_AUDIT_DATE``), the measure and the kinds. ``_PREVIEW`` serves a row labelled
 # with its measurement, ``"gated"`` in its place holds the layer back again,
 # and deleting the row ungates it.
 _GateRow = (
     tuple[GateLayer, str, float | None, str, str]
     | tuple[GateLayer, str, float | None, str, str, GateState, str]
     | tuple[GateLayer, str, float | None, str, str, GateState, str, str]
+    | tuple[GateLayer, str, float | None, str, str, GateState, str, str, frozenset[str]]
 )
 _GATE_ROWS: tuple[_GateRow, ...] = (
     # Health ships on a not-wrong bar (debatable counts as not wrong): Java,
@@ -167,7 +170,7 @@ _GATE_ROWS: tuple[_GateRow, ...] = (
     ("performance", "cpp", None, "no served opportunities on 2 C++ repos", _NONE_SERVED, _PREVIEW, _REAUDIT_DATE),
     # Dead code: pooled precision, with the lowest corpus in the corpus words.
     ("dead_code", "java", 0.37, "30 judged findings from 3 Java repos (lowest 0%)", "Android manifest and layout uses are unseen.", _PREVIEW, _REAUDIT_DATE),
-    ("dead_code", "csharp", 0.26, "80 judged findings from 2 C# repos (lowest 5%)", "Custom MEF export attributes and C# 14 extension blocks are unseen.", _PREVIEW, _REAUDIT_DATE),
+    ("dead_code", "csharp", 0.26, "80 judged findings from 2 C# repos (lowest 5%)", "Custom MEF export attributes and C# 14 extension blocks are unseen.", _PREVIEW, _REAUDIT_DATE, "precision", _WITHOUT_METHODS),
     ("dead_code", "c", 0.66, "35 judged findings from 2 C repos (lowest 0%)", "P/Invoke exports are unseen.", _PREVIEW, _REAUDIT_DATE),
     ("dead_code", "cpp", 0.68, "25 judged findings from 1 C++ repo", "Build-listed translation units and macro uses are unseen.", _PREVIEW, _REAUDIT_DATE),
     ("dead_code", "kotlin", 0.18, "34 judged findings from 2 Kotlin repos (lowest 0%)", "DI-bound classes are not roots.", _PREVIEW, _REAUDIT_DATE),
@@ -185,9 +188,10 @@ def _row_gate(
     state: GateState = "gated",
     measured_on: str = _AUDIT_DATE,
     measure: str = "precision",
+    kinds: frozenset[str] | None = None,
 ) -> LanguageGate:
     return LanguageGate(
-        layer, language, precision, corpus, measured_on, cause, state=state, measure=measure
+        layer, language, precision, corpus, measured_on, cause, kinds, state, measure
     )
 
 
@@ -234,23 +238,6 @@ def is_estimated(kind: Any, details: Any) -> bool:
         except ValueError:
             return False
     return isinstance(details, Mapping) and details.get(COVERAGE_BASIS_KEY) == "estimated"
-
-#: The stored ``code_origin`` values a health finding is never served on.
-HELD_ORIGINS: tuple[str, ...] = ("vendored", "generated")
-
-#: The stored ``code_origin`` values the area map leaves out until the reader
-#: brings them back: tests, docs examples, build files and data folders' code,
-#: plus everything no health finding is served on. Prose docs have no health
-#: row, so never appear.
-MAP_HELD_ORIGINS: tuple[str, ...] = ("test", "docs_example", "build", "data", *HELD_ORIGINS)
-
-
-def stored_origin(code_origin: Any, is_test: Any) -> str:
-    """A row's origin, reading a row stamped before ``code_origin`` off ``is_test``."""
-    if isinstance(code_origin, str) and code_origin:
-        return code_origin
-    return "test" if is_test is True else "production"
-
 
 def map_held(include: Iterable[str]) -> frozenset[str]:
     """The origins the map holds out when the reader has brought back *include*."""

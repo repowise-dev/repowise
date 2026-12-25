@@ -17,7 +17,7 @@ repowise serve                    # local dashboard and MCP server
 ```
 
 `--no-prose` makes no model calls. Indexing time and memory by repository size are in
-[BENCHMARKS.md](../BENCHMARKS.md#scale).
+[How we measured](../BENCHMARKS_METHODS.md#method-build).
 
 ## 2. Check what it says about code you know
 
@@ -25,6 +25,11 @@ Open the dashboard and look at Code Health, Fix first and Dead code, or run
 `repowise next` and `repowise dead-code`. After indexing, Repowise reports how many of
 its lowest-scoring files had bug fixes in your own recent history, which tells you
 whether the health score holds on your code.
+
+Then connect your agent and ask it about the same code. Claude Code is connected by
+`init`. For another one, run `repowise agents add --target=<id> --yes` with an id from
+[the agent list](../agent/INTEGRATIONS.md). Published results, with their method, are in
+[BENCHMARKS.md](../BENCHMARKS.md).
 
 ## 3. Name your components
 
@@ -36,7 +41,7 @@ repowise components check
 repowise components ownership     # declared owners against the last 90 days
 ```
 
-See [Components and ownership](../layers/COMPONENTS.md).
+See [Components and ownership](../layers/REPORTS.md#components-and-ownership).
 
 ## 4. Read a few recent changes
 
@@ -57,7 +62,7 @@ component need reaching tests, and run it the way CI would:
 repowise check HEAD~1..HEAD --sarif-file policy.sarif
 ```
 
-See [Change policy](../layers/POLICY.md) and [Repowise in CI](../start/CI.md).
+See [Change policy](../layers/REPORTS.md#change-policy) and [Repowise in CI](../start/CI.md).
 
 ## 6. Produce the packs you would hand over
 

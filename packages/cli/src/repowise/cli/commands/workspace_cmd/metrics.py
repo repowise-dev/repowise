@@ -7,7 +7,12 @@ import click
 from repowise.cli.helpers import console, resolve_repo_path
 from repowise.cli.output import emit_json, format_option, json_option, resolve_format
 
-from ._shared import _print_evidence, _report_artifact_provenance, _require_workspace
+from ._shared import (
+    _print_evidence,
+    _report_artifact_provenance,
+    _require_system_graph,
+    _require_workspace,
+)
 from .group import workspace_group
 
 
@@ -31,18 +36,12 @@ def workspace_metrics(path: str | None, fmt: str, as_json: bool) -> None:
         tags_by_repo_from_config,
     )
     from repowise.core.workspace.cycles import cycle_total
-    from repowise.core.workspace.system_graph import load_system_graph
 
-    fmt =resolve_format(fmt, as_json)
+    fmt = resolve_format(fmt, as_json)
     start = resolve_repo_path(path)
     ws_root, ws_config = _require_workspace(start)
 
-    graph = load_system_graph(ws_root)
-    if graph is None:
-        raise click.ClickException(
-            "No system graph found. Run 'repowise update --workspace' to build "
-            "cross-repo relationships first."
-        )
+    graph = _require_system_graph(ws_root)
 
     violations = check_conformance(
         graph, ws_config.conformance.rules, tags_by_repo_from_config(ws_config)
@@ -89,6 +88,8 @@ def workspace_metrics(path: str | None, fmt: str, as_json: bool) -> None:
         f"\n  Architecture score  [bold {score_color}]{metrics.score:.1f}[/bold {score_color}]"
         f" / 10   [dim]({metrics.architecture_type}{qualifier})[/dim]"
     )
+    if evidence is not None:
+        console.print(f"  Score coverage      {evidence['coverage']}")
     console.print(
         f"  Propagation cost    [bold]{metrics.propagation_cost_pct:.1f}%[/bold]"
         f"   [dim]avg share of other services each one can reach[/dim]"

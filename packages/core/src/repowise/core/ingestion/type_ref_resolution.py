@@ -43,15 +43,17 @@ language tag.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .cohesion import OWN_TYPE_NAME_HINT, withdraw_declaration_hint
-from .models import CONTAINMENT_EDGE_TYPES, TS_JS_LANGUAGES, ParsedFile
+from .cohesion import INFERRED_NAME_HINT, OWN_TYPE_NAME_HINT, withdraw_weak_hint
+from .models import CONTAINMENT_EDGE_TYPES, TS_JS_LANGUAGES, Import, ParsedFile, TypeReference
+from .resolution_containment import Failure, resolve_contained
 from .symbol_identity import file_of_symbol
+from .ts_declarations import is_declaration_file
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -145,6 +147,19 @@ _TYPE_DECLARATION_KINDS: frozenset[str] = frozenset(
 )
 
 
+def _own_type_names(parsed: ParsedFile) -> set[str]:
+    """The type names *parsed* declares, nested ones included.
+
+    A C++ forward declaration (``class Widget;``) is left out: it names a type
+    another file defines.
+    """
+    return {
+        s.name
+        for s in parsed.symbols
+        if s.name and s.kind in _TYPE_DECLARATION_KINDS and not s.is_declaration
+    }
+
+
 def _mark_own_name_edges(parsed: ParsedFile, graph: nx.DiGraph) -> None:
     """Stamp each ``type_use`` edge whose every type name *parsed* declares itself.
 
@@ -152,7 +167,7 @@ def _mark_own_name_edges(parsed: ParsedFile, graph: nx.DiGraph) -> None:
     so it cannot close a dependency cycle. An edge with one name the file does
     not declare is real evidence and is left alone.
     """
-    own = {s.name for s in parsed.symbols if s.name and s.kind in _TYPE_DECLARATION_KINDS}
+    own = _own_type_names(parsed)
     src = parsed.file_info.path
     if not own or not graph.has_node(src):
         return
@@ -265,6 +280,7 @@ def _resolve_rust_type_refs(
             import_targets.add(imp.resolved_file)
     # Sorted once: import_targets is a set; first-match must be deterministic.
     sorted_imports = sorted(import_targets)
+    own_types = _own_type_names(parsed)
 
     for ref in parsed.type_refs:
         type_name = ref.type_name
@@ -279,13 +295,118 @@ def _resolve_rust_type_refs(
         target, inferred = _find_rust_type_file(
             bare, from_path, sorted_imports, ctx, graph, defined_names
         )
-        if target is None:
+        if target is None or (inferred and ref.qualifier is None and bare in own_types):
             continue
+        named = not inferred or _rust_writes_link(
+            ref, bare, target, parsed, ctx, defined_names
+        )
         _add_or_merge_type_use_edge(graph, src=from_path, dst=target,
                                     type_name=bare, origin=ref.origin,
+                                    hint_source=None if named else INFERRED_NAME_HINT,
                                     widens_scope=not inferred)
         emitted += 1
     return emitted
+
+
+def _rust_writes_link(
+    ref: TypeReference,
+    bare: str,
+    target: str,
+    parsed: ParsedFile,
+    ctx: ResolverContext,
+    defined_names: dict[str, set[str]],
+) -> bool:
+    """Whether the file itself says that *ref* leads to *target*.
+
+    Read off the ``use`` that binds the first word of the reference, else off
+    the path written inline (``crate::a::B``), else, for a bare name, off the
+    globs: ``std::path::Path`` comes through none of them. Any of them may stop
+    at a module that only passes the type on: see :func:`_rust_reaches`.
+    """
+    from .resolvers.rust import resolve_rust_import
+
+    path = f"{ref.qualifier}::{bare}" if ref.qualifier else bare
+    # Each file it leads to, and whether the type itself is named as coming from there.
+    bound = [
+        (imp.resolved_file, imp.module_path.endswith(f"::{bare}"))
+        for imp in parsed.imports
+        if any(f"{path}::".startswith(f"{name}::") for name in _rust_bound_names(imp))
+    ]
+    if not bound and ref.qualifier:
+        inline = resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)
+        bound = [(inline, True)]
+    if any(file == target for file, _ in bound):
+        return True
+    if bare not in defined_names.get(target, _EMPTY_NAMES):
+        return False
+    if not bound and not ref.qualifier:
+        bound = [(i.resolved_file, False) for i in parsed.imports if "*" in _rust_bound_names(i)]
+    return _rust_reaches(path, bare, bound, target, ctx.parsed_files or {}, defined_names)
+
+
+def _rust_bound_names(imp: Import) -> list[str]:
+    """The names *imp* binds: ``mod child;`` is stored as a wildcard and binds its own."""
+    from .call_receiver_typing.rust_scope import declared_module
+
+    module = declared_module(imp)
+    return [module] if module else imp.imported_names
+
+
+def _rust_reaches(
+    path: str,
+    bare: str,
+    start: list[tuple[str | None, bool]],
+    target: str,
+    parsed_files: Mapping[str, ParsedFile],
+    defined_names: dict[str, set[str]],
+) -> bool:
+    """Whether the ``use`` and ``mod`` lines from *start* on carry a part of *path* to *target*.
+
+    A private ``use`` counts too: a file that names the type through one is
+    allowed to, or it would not compile. A module the type is named as coming
+    from (True in *start*) that shows no line for it counts as well: the
+    re-export sits in a macro (``cfg_rt! { pub use .. }``), out of the parser's
+    sight. One that takes the name from elsewhere does not.
+    """
+    seen = set(start)
+    todo = list(start)
+    while todo:
+        file, named = todo.pop()
+        if file == target:
+            return True
+        if file not in parsed_files:
+            continue
+        onward = _rust_onward(path, parsed_files[file])
+        if (
+            named
+            and bare not in defined_names.get(file, _EMPTY_NAMES)
+            # ``use super::*`` in a test module passes nothing on.
+            and all("*" in _rust_bound_names(i) and not i.is_reexport for i in onward)
+        ):
+            return True
+        found = {(i.resolved_file, i.module_path.endswith(f"::{bare}")) for i in onward} - seen
+        seen |= found
+        todo.extend(found)
+    return False
+
+
+_RUST_PATH_HEAD_RE = re.compile(r"(?:self::)?(\w+)")
+
+
+def _rust_onward(path: str, parsed: ParsedFile) -> list[Import]:
+    """The lines *parsed* takes a part of *path* from.
+
+    With ``mod imp; pub use imp::User;`` that is both: under ``#[path]`` only
+    the ``mod`` line knows the file.
+    """
+    taken = [i for i in parsed.imports if _rust_binds_part(i, path)]
+    heads = [m[1] for i in taken if (m := _RUST_PATH_HEAD_RE.match(i.module_path))]
+    parts = "::".join([path, *heads])
+    return [i for i in parsed.imports if _rust_binds_part(i, parts)] if heads else taken
+
+
+def _rust_binds_part(imp: Import, path: str) -> bool:
+    return any(n == "*" or f"::{n}::" in f"::{path}::" for n in _rust_bound_names(imp))
 
 
 def _rust_unique_owner_index(
@@ -552,6 +673,7 @@ def _resolve_c_type_refs(
     # Sorted once: set iteration; first-match must be deterministic.
     sorted_imports = sorted(import_targets)
     sorted_siblings = sorted(sibling_files)
+    own_types = _own_type_names(parsed)
 
     emitted = 0
     seen_targets: set[tuple[str, str]] = set()
@@ -562,13 +684,14 @@ def _resolve_c_type_refs(
             continue
         if is_cpp and name in _CPP_STL_HEAD_NAMES:
             continue
-        target = _find_c_type_file(
-            name, from_path, sorted_imports, sorted_siblings, ctx, graph,
-            defined_names,
-        )
+        target = _first_defining(name, sorted_imports, defined_names)
+        included = target is not None
+        if target is None and name not in own_types:
+            target = _guess_c_type_file(
+                name, from_path, sorted_siblings, ctx, graph, defined_names
+            )
         # A type defined in this very translation unit has no cross-file edge
-        # to mint — ``_find_c_type_file`` returns ``None`` for it (the stem
-        # map excludes ``from_path``). It is still genuinely referenced, so
+        # to mint. It is still genuinely referenced, so
         # stamp it onto ``local_type_uses`` so the dead-code analyzer rescues
         # it, exactly as the Go and TS resolvers do for intra-module type
         # refs. Otherwise a struct/class used only inside its own .cpp reads
@@ -582,7 +705,8 @@ def _resolve_c_type_refs(
             continue
         seen_targets.add((name, target))
         _add_or_merge_type_use_edge(graph, src=from_path, dst=target,
-                                    type_name=name, origin=ref.origin)
+                                    type_name=name, origin=ref.origin,
+                                    hint_source=None if included else INFERRED_NAME_HINT)
         emitted += 1
 
     _stamp_local_type_uses(graph, from_path, same_file_refs)
@@ -590,29 +714,47 @@ def _resolve_c_type_refs(
     return emitted
 
 
-def _find_c_type_file(
+def _first_defining(
+    name: str, paths: list[str], defined_names: dict[str, set[str]]
+) -> str | None:
+    """The first of *paths* that defines *name*."""
+    return next((p for p in paths if name in defined_names.get(p, _EMPTY_NAMES)), None)
+
+
+def _declares_type(graph: nx.DiGraph, path: str, name: str) -> bool:
+    """Whether *path* declares a type called *name*, not a function or a value."""
+    return any(
+        node.get("name") == name
+        and node.get("kind") in _TYPE_DECLARATION_KINDS
+        and not node.get("is_declaration")
+        for node in (
+            graph.nodes[s]
+            for _, s, edge in graph.out_edges(path, data=True)
+            if edge.get("edge_type") in CONTAINMENT_EDGE_TYPES
+        )
+    )
+
+
+def _guess_c_type_file(
     type_name: str,
     from_path: str,
-    sorted_imports: list[str],
     sorted_siblings: list[str],
     ctx: ResolverContext,
     graph: nx.DiGraph,
     defined_names: dict[str, set[str]],
 ) -> str | None:
-    """Find the file defining *type_name*, preferring ``#include``d headers.
+    """A file that may define *type_name*, which no ``#include``d header does.
 
-    Falls back to *sorted_siblings* (same workspace target, usually a
-    sibling ``.cc`` declaring an internal class that another ``.cc`` in
-    the same target uses by value), then the global stem map.
+    One of *sorted_siblings* (same workspace target, usually a sibling ``.cc``
+    declaring an internal class that another ``.cc`` in the same target uses by
+    value) that declares such a type, else the one file named after it.
     """
-    for imp_file in sorted_imports:
-        if type_name in defined_names.get(imp_file, _EMPTY_NAMES):
-            return imp_file
-
     for sib in sorted_siblings:
-        if sib == from_path:
-            continue
-        if type_name in defined_names.get(sib, _EMPTY_NAMES):
+        if (
+            sib != from_path
+            and type_name in defined_names.get(sib, _EMPTY_NAMES)
+            and _declares_type(graph, sib, type_name)
+        ):
             return sib
 
     # Same language family only: the stem map spans every language.
@@ -713,6 +855,7 @@ def _resolve_ts_type_refs(
             target = _find_unique_ambient_declaration(
                 name, from_path, graph, defined_names, ctx
             )
+        guessed = target is None
         if target is None:
             target = _find_ts_type_in_stem_map(
                 name, from_path, ctx, graph, defined_names
@@ -725,7 +868,12 @@ def _resolve_ts_type_refs(
         if not graph.has_node(target):
             continue
         _add_or_merge_type_use_edge(
-            graph, src=from_path, dst=target, type_name=name, origin=ref.origin
+            graph,
+            src=from_path,
+            dst=target,
+            type_name=name,
+            origin=ref.origin,
+            hint_source=INFERRED_NAME_HINT if guessed else None,
         )
         emitted += 1
 
@@ -741,12 +889,12 @@ def _find_unique_ambient_declaration(
     defined_names: dict[str, set[str]],
     ctx: ResolverContext,
 ) -> str | None:
-    """Resolve an unimported type from one ambient ``.d.ts`` owner."""
+    """Resolve an unimported type from one ambient declaration-file owner."""
     owners_by_name = getattr(ctx, "_ts_ambient_type_owners", None)
     if owners_by_name is None:
         owners_by_name: dict[str, list[str]] = {}
         for path, names in defined_names.items():
-            if not path.endswith(".d.ts") or not graph.has_node(path):
+            if not is_declaration_file(path) or not graph.has_node(path):
                 continue
             ambient_names = _ambient_declaration_names(path, names, ctx)
             for name in ambient_names:
@@ -980,6 +1128,63 @@ def _apex_namespaces(ctx: ResolverContext) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Strategy: Ruby (Rails / Zeitwerk)
+# ---------------------------------------------------------------------------
+
+# References whose target's methods the referencing file's own bare calls can
+# reach: a superclass and a module mixed in. Any other constant mention
+# (``Foo.bar``, ``Foo::Bar.new``) records a use but brings no names into scope.
+_RUBY_SCOPE_ORIGINS = frozenset({"extends", "mixin"})
+
+
+def _resolve_ruby_type_refs(
+    parsed: ParsedFile,
+    ctx: ResolverContext,
+    graph: nx.DiGraph,
+    defined_names: dict[str, set[str]],
+) -> int:
+    """Resolve Ruby constant references through the Zeitwerk index.
+
+    Rails code names its dependencies as constants and lets Zeitwerk load
+    them, so ``ConversationFinder.new`` is the only sign the controller uses
+    ``app/finders/conversation_finder.rb``. ``Foo::BAR`` names ``Foo``: an
+    unresolved path is retried without its last segment. A repo without
+    ``config/application.rb`` has no index and gets no edges.
+    """
+    from .resolvers.ruby_rails import get_or_build_rails_index
+    from .type_names import bare_type_name, type_qualifier
+
+    if not parsed.type_refs:
+        return 0
+    index = get_or_build_rails_index(ctx)
+    if index is None:
+        return 0
+    from_path = parsed.file_info.path
+    emitted = 0
+    for ref in parsed.type_refs:
+        constant, target = ref.type_name, None
+        while target is None:
+            target = index.resolve(constant, from_path)
+            if target is None:
+                constant = type_qualifier(constant)
+                if constant.strip(":") == "":
+                    break
+        if target is None or target == from_path or not graph.has_node(target):
+            continue
+        _add_or_merge_type_use_edge(
+            graph,
+            src=from_path,
+            dst=target,
+            # The class name the target defines, as the unused-export pass reads it.
+            type_name=bare_type_name(constant),
+            origin=ref.origin,
+            widens_scope=ref.origin in _RUBY_SCOPE_ORIGINS,
+        )
+        emitted += 1
+    return emitted
+
+
+# ---------------------------------------------------------------------------
 # Strategy registry
 # ---------------------------------------------------------------------------
 
@@ -1001,6 +1206,7 @@ _STRATEGIES: dict[str, Strategy] = {
     "java": _resolve_jvm_type_refs,
     "kotlin": _resolve_jvm_type_refs,
     "apex": _resolve_apex_type_refs,
+    "ruby": _resolve_ruby_type_refs,
 }
 
 
@@ -1008,19 +1214,35 @@ def resolve_type_refs(
     parsed_files: dict[str, ParsedFile],
     ctx: ResolverContext,
     graph: nx.DiGraph,
+    failures: list[Failure] | None = None,
 ) -> dict[str, int]:
     """Dispatch each parsed file to its language's type-ref strategy.
 
-    Returns a per-language emitted-edge count for logging.
+    Returns a per-language emitted-edge count for logging. A file whose
+    strategy raises is recorded in *failures* and skipped
+    (:mod:`.resolution_containment`).
     """
     counts: dict[str, int] = {}
+    failures = [] if failures is None else failures
     defined_names = _build_defined_name_index(graph)
     for parsed in parsed_files.values():
         lang = parsed.file_info.language
         strategy = _STRATEGIES.get(lang)
         if strategy is None:
             continue
-        emitted = strategy(parsed, ctx, graph, defined_names)
+        src = parsed.file_info.path
+        had = set(graph.successors(src)) if src in graph else set()
+        emitted = resolve_contained(
+            failures, "type_refs", src, strategy, parsed, ctx, graph, defined_names
+        )
+        if emitted is None:
+            # Strategies write as they go: drop the edges this file added. A
+            # name merged into an edge it already had stays, as a fact it did read.
+            if src in graph:
+                graph.remove_edges_from(
+                    [(src, d) for d in list(graph.successors(src)) if d not in had]
+                )
+            continue
         if lang in _OWN_TYPE_FIRST_LANGUAGES:
             _mark_own_name_edges(parsed, graph)
         if emitted:
@@ -1046,7 +1268,8 @@ def _add_or_merge_type_use_edge(
     """Add a ``type_use`` edge between two files, merging on conflict.
 
     *hint_source* marks the edge's provenance when the two files belong to one
-    compilation unit (see :mod:`repowise.core.ingestion.cohesion`); it is
+    compilation unit or only the name led to *dst* (see
+    :mod:`repowise.core.ingestion.cohesion`); it is
     stamped on creation only, since an existing edge already carries whatever
     stronger evidence produced it.
 
@@ -1081,7 +1304,8 @@ def _add_or_merge_type_use_edge(
         # are genuinely import-linked however the earlier references were found.
         if widens_scope:
             data.pop("no_scope_widening", None)
-        withdraw_declaration_hint(data)
+        if hint_source != INFERRED_NAME_HINT:
+            withdraw_weak_hint(data)
         return
     attrs: dict[str, Any] = {
         "edge_type": "type_use",

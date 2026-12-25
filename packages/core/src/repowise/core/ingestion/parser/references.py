@@ -7,7 +7,12 @@ from dataclasses import dataclass, field
 from tree_sitter import Node
 
 from ..extractors import node_text
-from ..models import CallSite, FileInfo, Import, Symbol, TypeReference
+from ..lang_helpers.type_heads import (
+    TYPE_MENTION_EXTRACTORS,
+    ruby_constant_origin,
+    rust_type_qualifier,
+)
+from ..models import CallSite, FileInfo, Import, Symbol, TypeMention, TypeReference
 from ..parser_helpers import (
     TYPE_HEAD_EXTRACTORS,
     _classify_param_origin,
@@ -20,7 +25,9 @@ _node_text = node_text
 
 # Languages whose query defines the ``@reference.*`` captures. The SFC tags
 # reuse the TS captures but stay out: resolution has no local-shadow scan for them.
-_REFERENCE_LANGUAGES = ("cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python")
+_REFERENCE_LANGUAGES = (
+    "cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python", "gdscript",
+)
 
 # Languages where a bare name resolves only through the file's own symbols or
 # a name it imports, so any other bare name cannot pass the reference floor.
@@ -59,11 +66,14 @@ def _extract_references(
     function with no inbound edge, which read as a ``safe_to_delete``
     unused export and took out whole handler and interop layers.
     TS/JS and Python capture any value position: an argument, a list or
-    object entry, a return, an assignment and a default export.
+    object entry, a return, an assignment and a default export. TS/JS also
+    capture read positions (an operand, a member base, a spread, ``typeof``),
+    where the name may be a module-level ``const``/``let``.
 
     ``@reference.receiver`` is optional; capturing it is what lets
     ``_add_reference_edges`` restrict a bare name to free functions and
-    allow a qualified name to reach a method.
+    classes (and, in TS/JS, module bindings) and allow a qualified name to
+    reach a method.
 
     Self-gating on the reference captures, so a language whose query
     defines none produces nothing and pays two dict lookups. Two guards
@@ -119,6 +129,25 @@ def _extract_references(
     return references
 
 
+def _assigned_through(name_node: Node) -> bool:
+    """Is *name_node* the base of a member written to (``X.displayName = ...``)?
+
+    Setting a property on a binding is no read of it: a component nothing
+    renders but whose ``displayName`` is set is still unused.
+    """
+    member = name_node.parent
+    if member is None or member.type not in ("member_expression", "subscript_expression"):
+        return False
+    if member.child_by_field_name("object") != name_node:
+        return False
+    target = member.parent
+    return (
+        target is not None
+        and target.type in ("assignment_expression", "augmented_assignment_expression")
+        and target.child_by_field_name("left") == member
+    )
+
+
 def _macro_argument_allowed(capture_dict: dict, plain_nodes: list[Node], src: str) -> bool:
     """A registration-macro argument needs a SCREAMING_CASE callee and to be its only argument."""
     via_nodes = capture_dict.get("reference.via", [])
@@ -150,19 +179,23 @@ class _ReferenceScope:
             return None
         if self.bindable is not None and receiver is None and name not in self.bindable:
             return None
+        if _assigned_through(name_node):
+            return None
         line = name_node.start_point[0] + 1
         enclosing = _find_enclosing_symbol(line, self.symbol_ranges)
         if is_table and enclosing in self.callable_ids:
             return None
-        if (line, name, receiver) in self.seen:
+        # Per position, not per line: each read gets its own shadow decision.
+        if (name_node.start_byte, name, receiver) in self.seen:
             return None
-        self.seen.add((line, name, receiver))
+        self.seen.add((name_node.start_byte, name, receiver))
         return CallSite(
             target_name=name,
             receiver_name=receiver,
             caller_symbol_id=enclosing,
             line=line,
             argument_count=None,
+            start_byte=name_node.start_byte,
         )
 
 
@@ -190,7 +223,7 @@ def _extract_type_refs(
     head_of = TYPE_HEAD_EXTRACTORS.get(lang, _head_type_identifier)
 
     refs: list[TypeReference] = []
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, int, str | None]] = set()
 
     for capture_dict in matches:
         type_nodes = capture_dict.get("param.type", [])
@@ -205,11 +238,26 @@ def _extract_type_refs(
             if lang == "rust" and _rust_shadowed_by_type_param(type_node, head, src):
                 continue
             line = type_node.start_point[0] + 1
-            key = (head, line)
+            origin = (
+                ruby_constant_origin(type_node)
+                if lang == "ruby"
+                else _classify_param_origin(type_node)
+            )
+            qualifier = rust_type_qualifier(type_node, src) if lang == "rust" else None
+            # A Ruby origin decides whether the edge widens call scope, so
+            # ``Foo.setup; include Foo`` on one line keeps both references.
+            key = (head, line, origin) if lang == "ruby" else (head, line, qualifier)
             if key in seen:
                 continue
             seen.add(key)
-            origin = _classify_param_origin(type_node)
-            refs.append(TypeReference(type_name=head, line=line, origin=origin))
+            refs.append(
+                TypeReference(type_name=head, line=line, origin=origin, qualifier=qualifier)
+            )
 
     return refs
+
+
+def _extract_type_mentions(matches: list[dict], src: str, lang: str) -> list[TypeMention]:
+    """Every type the file names, unfiltered, where *lang* has an extractor."""
+    extract = TYPE_MENTION_EXTRACTORS.get(lang)
+    return extract(matches, src) if extract is not None else []

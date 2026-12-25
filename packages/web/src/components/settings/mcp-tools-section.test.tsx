@@ -9,7 +9,7 @@ vi.mock("@/lib/api/mcp-tools", () => mocks);
 const settings = vi.hoisted(() => ({ getSettings: vi.fn(), setSetting: vi.fn() }));
 vi.mock("@/lib/api/settings", () => settings);
 
-import { McpToolsSection } from "./mcp-tools-section";
+import { McpToolsSection, McpToolsSummary, mcpToolsSummaryText } from "./mcp-tools-section";
 
 const surface = {
   is_workspace: false,
@@ -163,5 +163,49 @@ describe("McpToolsSection", () => {
 
     await screen.findByRole("switch", { name: "get_dead_code" });
     expect(screen.queryByRole("switch", { name: "Load the read tools up front" })).toBeNull();
+  });
+});
+
+describe("tools per repository summary", () => {
+  const t = (key: string, values?: Record<string, string | number>) => `${key}:${JSON.stringify(values ?? {})}`;
+
+  it("says each client's default when nothing is set, with its sizes", () => {
+    expect(mcpToolsSummaryText({ ...surface, override: null } as never, t)).toBe(
+      'perRepoDefaultCounts:{"standard":1,"core":1}',
+    );
+    expect(mcpToolsSummaryText({ ...surface, override: null, profiles: undefined } as never, t)).toBe(
+      "perRepoDefault:{}",
+    );
+  });
+
+  it("names a set profile and how many tools it turns on", () => {
+    const set = { ...surface, override: "standard", profile: "standard" };
+    expect(mcpToolsSummaryText(set as never, t)).toBe('perRepoProfile:{"profile":"standard","count":1}');
+  });
+
+  it("reads an empty list as each client's default", () => {
+    expect(mcpToolsSummaryText({ ...surface, override: [] } as never, t)).toBe(
+      'perRepoDefaultCounts:{"standard":1,"core":1}',
+    );
+  });
+
+  it("says the default was changed when only +/- deltas are set", () => {
+    expect(mcpToolsSummaryText({ ...surface, override: ["+get_dead_code"] } as never, t)).toBe(
+      "perRepoDefaultChanged:{}",
+    );
+    expect(mcpToolsSummaryText({ ...surface, override: "-get_answer" } as never, t)).toBe(
+      "perRepoDefaultChanged:{}",
+    );
+  });
+
+  it("counts a custom list", () => {
+    const custom = { ...surface, override: ["get_answer", "get_dead_code"], profile: null };
+    expect(mcpToolsSummaryText(custom as never, t)).toBe('perRepoCustom:{"count":1}');
+  });
+
+  it("renders the line once the surface loads", async () => {
+    mocks.getMcpToolSurface.mockResolvedValue({ ...surface, override: "core", profile: "core" });
+    render(<McpToolsSummary repoId="r9" />);
+    expect(await screen.findByText("Core set, 1 tool")).toBeTruthy();
   });
 });

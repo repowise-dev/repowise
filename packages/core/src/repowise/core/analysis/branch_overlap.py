@@ -40,6 +40,9 @@ CO_CHANGE_ROWS_PER_BRANCH = 3
 # Git serves concurrent reads, and the exact diffs are the only per-hit cost left.
 _DIFF_WORKERS = 4
 
+# The branch listing and the two line-of-work reads run side by side.
+_REF_READ_WORKERS = 3
+
 _SAME_FILE = "same file"
 
 
@@ -152,20 +155,23 @@ def _prefer(candidate: git_refs.BranchRef, kept: git_refs.BranchRef) -> bool:
     return len(candidate.name) < len(kept.name)
 
 
-def _same_line_of_work(repo_path: str, current: str) -> set[str]:
+def _same_line_of_work(pool: ThreadPoolExecutor, repo_path: str, current: str) -> set[str]:
     """Branches stacked on this one or that this one is stacked on: one change
-    split over two refs shares every file, which is not two changes racing."""
-    return git_refs.refs_containing(repo_path, current) | git_refs.refs_merged_into(
-        repo_path, current
-    )
+    split over two refs shares every file, which is not two changes racing.
+
+    The two reads walk every ref and neither needs the other, so they run at once.
+    """
+    containing = pool.submit(git_refs.refs_containing, repo_path, current)
+    merged = pool.submit(git_refs.refs_merged_into, repo_path, current)
+    return containing.result() | merged.result()
 
 
 def _candidates(
-    repo_path: str, skip_names: set[str], skip_shas: set[str]
+    listed: list[git_refs.BranchRef], skip_names: set[str], skip_shas: set[str]
 ) -> list[git_refs.BranchRef]:
     """Branches worth diffing, newest first, one entry per distinct tip."""
     by_sha: dict[str, git_refs.BranchRef] = {}
-    for ref in git_refs.list_branches(repo_path):
+    for ref in listed:
         if ref.name in skip_names or ref.sha in skip_shas:
             continue
         kept = by_sha.get(ref.sha)
@@ -188,8 +194,14 @@ def _other_remote_trunks(repo_path: str, refs: Iterable[git_refs.BranchRef]) -> 
     base, each of that remote's branches would claim everything its trunk did
     since the two diverged, and overlap with nearly any change.
     """
-    remotes = {_remote_of(ref) for ref in refs} - {None, "origin"}
-    trunks = {remote: git_refs.remote_trunk(repo_path, remote) for remote in sorted(remotes)}
+    remotes = sorted({_remote_of(ref) for ref in refs} - {None, "origin"})
+    if not remotes:
+        return {}
+    # A few git reads per remote and none depends on another; a clone with a
+    # remote per contributor fork otherwise reads them one at a time.
+    with ThreadPoolExecutor(max_workers=_DIFF_WORKERS) as pool:
+        found = pool.map(lambda remote: git_refs.remote_trunk(repo_path, remote), remotes)
+        trunks = dict(zip(remotes, found, strict=True))
     return {remote: trunk for remote, trunk in trunks.items() if trunk}
 
 
@@ -250,6 +262,27 @@ def _order(entries: list[BranchOverlapEntry]) -> tuple[BranchOverlapEntry, ...]:
     return tuple(ordered)
 
 
+def _other_branches(
+    repo_path: str, base: str, current: str, resolved: str
+) -> list[git_refs.BranchRef]:
+    """Every branch that is neither the base nor this change's own line of work.
+
+    Listing the branches and finding the ones on this line of work each read
+    every ref, the slow part on a repository with thousands of them, and none
+    waits on another, so they run at once.
+    """
+    with ThreadPoolExecutor(max_workers=_REF_READ_WORKERS) as pool:
+        listed = pool.submit(git_refs.list_branches, repo_path)
+        same_line = _same_line_of_work(pool, repo_path, current)
+        tips = (git_refs.resolve(repo_path, base), git_refs.resolve(repo_path, current))
+        return _candidates(
+            listed.result(),
+            # The local copy of the base is the same trunk, however far it has moved.
+            {base, base.removeprefix("origin/"), current, resolved} | same_line,
+            {sha for sha in tips if sha},
+        )
+
+
 def scan_branches(
     repo_path: str,
     changed_files: Iterable[str],
@@ -266,18 +299,7 @@ def scan_branches(
     resolved = current
     if current == "HEAD":
         resolved = git_refs.current_branch(repo_path) or current
-    refs = _candidates(
-        repo_path,
-        # The local copy of the base is the same trunk, however far it has moved.
-        {base, base.removeprefix("origin/"), current, resolved}
-        | _same_line_of_work(repo_path, current),
-        {
-            sha
-            for sha in (git_refs.resolve(repo_path, base), git_refs.resolve(repo_path, current))
-            if sha
-        },
-    )
-
+    refs = _other_branches(repo_path, base, current, resolved)
     refs, bases = _measured_refs(repo_path, refs, base)
     scanned = refs[:limit]
     touched = _files_touched(repo_path, scanned, bases)

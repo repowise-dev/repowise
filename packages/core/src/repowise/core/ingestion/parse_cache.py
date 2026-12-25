@@ -34,6 +34,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.code_digest import code_digest
 
 from . import models
 from .models import FileInfo, ParsedFile
@@ -68,7 +69,8 @@ def _models_schema_fingerprint(h: Any) -> None:
             continue
         if getattr(obj, "__module__", None) != models.__name__:
             continue  # skip re-exports; only fingerprint models.py's own types
-        h.update(f"dc:{name}".encode())
+        # A record with slots cannot be read from the pickle of one without.
+        h.update(f"dc:{name}:{'__slots__' in vars(obj)}".encode())
         for f in dataclasses.fields(obj):
             # ``str(f.type)`` is the annotation text (string under
             # ``from __future__ import annotations``); it changes whenever a
@@ -80,8 +82,8 @@ def _models_schema_fingerprint(h: Any) -> None:
 def parser_fingerprint() -> str:
     """Fingerprint of everything that determines a ParsedFile besides bytes.
 
-    Hashes every ``.scm`` query source (extraction rules), the field shape of
-    every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
+    Hashes every ``.scm`` query source (extraction rules), the lowering of the
+    type engine's facts, the field shape of every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
     self-invalidates), plus ``PARSER_SCHEMA_VERSION`` (Python-side extraction
     logic). Deliberately *not* the package ``__version__``: an unrelated release
     must not churn a user's whole parse cache. The schema version is bumped only
@@ -101,13 +103,30 @@ def parser_fingerprint() -> str:
         _models_schema_fingerprint(h)
     except Exception:
         h.update(b"models-schema:unreadable")
-    queries_dir = Path(__file__).parent / "queries"
     try:
-        for scm in sorted(queries_dir.glob("*.scm")):
-            h.update(scm.name.encode())
-            h.update(scm.read_bytes())
+        from .parser.grammars import parser_dependency_versions
+
+        h.update(f"grammars:{parser_dependency_versions()}".encode())
+    except Exception:
+        h.update(b"grammars:unreadable")
+    here = Path(__file__).parent
+    try:
+        for source in sorted((here / "queries").glob("*.scm")):
+            h.update(source.name.encode())
+            h.update(source.read_bytes())
     except Exception:
         h.update(b"queries:unreadable")
+    # The lowerings, the shapes they fill and their limits change what a parse stores.
+    try:
+        h.update(
+            code_digest(
+                "ingestion/parser/flow",
+                "ingestion/type_engine/facts.py",
+                "ingestion/type_engine/limits.py",
+            ).encode()
+        )
+    except Exception:
+        h.update(b"lowering:unreadable")
     return h.hexdigest()
 
 
@@ -126,8 +145,36 @@ class ParseCache:
         self._fresh_unparsed: dict[tuple[str, str], bytes] = {}
         self._by_path: dict[str, list[tuple[str, str]]] | None = None
         self._loaded_paths: set[str] = set()
+        # Files whose parse also reads the repo's macro facts, and their digest.
+        self._facts_paths: frozenset[str] = frozenset()
+        self._facts_digest = ""
         self.hits = 0
         self.misses = 0
+
+    def key_on_macro_facts(self, paths: frozenset[str], digest: str) -> None:
+        """Key *paths* on the macro facts *digest* too: their parse picks a ``#define`` arm."""
+        self._facts_paths, self._facts_digest = paths, digest
+
+    def keyed_on_facts_before(self, path: str, content_hash: str) -> bool:
+        """Whether the last run parsed these bytes of *path* under some macro facts.
+
+        A file that left :meth:`key_on_macro_facts` (the database is gone) re-parses
+        on its plain key; this says its ``#define`` arm may have moved.
+        """
+        prefix = f"{content_hash}|macro:"
+        return any(key[1].startswith(prefix) for key in self._paths_index().get(path, ()))
+
+    def _paths_index(self) -> dict[str, list[tuple[str, str]]]:
+        if self._by_path is None:
+            self._by_path = {}
+            for key in (*self._entries, *self._unparsed):
+                self._by_path.setdefault(key[0], []).append(key)
+        return self._by_path
+
+    def _key(self, path: str, content_hash: str) -> tuple[str, str]:
+        if path in self._facts_paths:
+            return (path, f"{content_hash}|macro:{self._facts_digest}")
+        return (path, content_hash)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -173,7 +220,7 @@ class ParseCache:
         caller's source fingerprint, including extractor identity/version
         when the file is plugin-extracted.
         """
-        key = (file_info.path, content_hash)
+        key = self._key(file_info.path, content_hash)
         blob = self._entries.get(key)
         if blob is None:
             self.misses += 1
@@ -205,11 +252,8 @@ class ParseCache:
         ``None`` when there is no such entry or it is ambiguous (several old
         versions), so a caller never compares against the wrong one.
         """
-        if self._by_path is None:
-            self._by_path = {}
-            for key in (*self._entries, *self._unparsed):
-                self._by_path.setdefault(key[0], []).append(key)
-        keys = [key for key in self._by_path.get(path, ()) if key[1] != exclude_hash]
+        current = self._key(path, exclude_hash)
+        keys = [key for key in self._paths_index().get(path, ()) if key != current]
         if len(keys) != 1:
             return None
         try:
@@ -227,7 +271,7 @@ class ParseCache:
         Such a file re-parses every run in case its grammar has loaded; when it
         has not, the fresh parse is the one the last run made.
         """
-        return (path, content_hash) in self._unparsed
+        return self._key(path, content_hash) in self._unparsed
 
     def put(self, parsed: ParsedFile, content_hash: str) -> None:
         """Snapshot *parsed* (call before any graph build mutates it)."""
@@ -236,7 +280,7 @@ class ParseCache:
         except Exception as exc:
             log.debug("parse_cache_put_failed", path=parsed.file_info.path, error=str(exc))
             return
-        key = (parsed.file_info.path, content_hash)
+        key = self._key(parsed.file_info.path, content_hash)
         if parsed.grammar_missing:
             # Not a hit next run, when the grammar may have loaded.
             self._fresh_unparsed[key] = blob

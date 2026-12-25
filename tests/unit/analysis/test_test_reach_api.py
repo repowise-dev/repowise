@@ -431,10 +431,7 @@ def test_unreached_needs_the_whole_import_closure_to_miss() -> None:
     maps = build_walk_maps(g)
     assert "src/c/leaf.py" not in reaching_by_tier(maps, ["src/c/leaf.py"])
     rows = reach_states(maps, ["src/c/leaf.py", "src/d/alone.py"])
-    assert rows["src/c/leaf.py"].state == "reached"
-    assert rows["src/c/leaf.py"].reached.entries == {
-        "tests/test_top.py": frozenset({"src/a/top.py"})
-    }
+    assert rows["src/c/leaf.py"].state == "cannot_tell"
     assert rows["src/d/alone.py"].state == "unreached"
 
 
@@ -839,3 +836,18 @@ def test_a_perl_helper_under_t_is_walked_through_not_a_test_leaf() -> None:
     assert is_runnable_test("t/basic.t")
     assert not is_runnable_test("t/lib/Helper.pm")
     assert not is_runnable_test("t/run.pl")
+
+
+def test_a_tcl_helper_under_tests_is_walked_through_to_the_dot_test() -> None:
+    g = _graph(
+        {"tests/parser.test": True, "tests/helpers.tcl": True, "lib/parser.tcl": False},
+        [
+            ("tests/parser.test", "tests/helpers.tcl", "imports"),
+            ("tests/helpers.tcl", "lib/parser.tcl", "imports"),
+        ],
+    )
+    maps = build_walk_maps(g)
+    assert maps.test_files == {"tests/parser.test"}
+    assert reaching_by_tier(maps, ["lib/parser.tcl"])["lib/parser.tcl"].tests == [
+        "tests/parser.test"
+    ]

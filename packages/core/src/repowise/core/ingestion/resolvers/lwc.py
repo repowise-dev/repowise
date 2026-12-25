@@ -12,10 +12,11 @@ share :func:`nearest`, :func:`lwc_namespaces` and :func:`lwc_bundles`.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
+
+from repowise.core.config_text import load_json
 
 from ...test_paths import is_test_related_path
 
@@ -80,7 +81,7 @@ def lwc_namespaces(ctx: ResolverContext) -> frozenset[str]:
         for rel in sorted(manifests):
             try:
                 text = (ctx.repo_path / rel).read_text(encoding="utf-8-sig")
-                namespace = json.loads(text).get("namespace")
+                namespace = load_json(text, rel).get("namespace")
             except (OSError, ValueError, AttributeError):
                 continue
             if isinstance(namespace, str) and namespace.strip():

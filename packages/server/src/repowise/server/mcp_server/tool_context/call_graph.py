@@ -2,27 +2,41 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.models import SYMBOL_USE_EDGE_TYPES
-from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
+from repowise.core.ingestion.resolution_basis import is_guess
+from repowise.core.ingestion.symbol_identity import (
+    constructs_label,
+    file_of_symbol,
+    id_segment_name,
+)
 from repowise.core.persistence.crud import (
+    construction_edges,
     get_graph_edges_for_node,
     get_graph_node,
     get_graph_nodes_by_ids,
+    get_links_into,
 )
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
-from repowise.server.mcp_server._basis import call_resolution_basis
+from repowise.server.mcp_server._basis import (
+    call_resolution_basis,
+    callers_basis,
+    go_variant_basis,
+)
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
 from repowise.server.mcp_server._graph_files import keep_projected_edge
 from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
-from repowise.server.mcp_server._symbol_facts import shows_call_origin
+from repowise.server.mcp_server._origin_rank import file_origins
+from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server._wrapper_callers import forwarding_wrapper_callers
 from repowise.server.schemas.intelligence import SYMBOL_RELATION_GROUP_OF
 
@@ -51,6 +65,14 @@ _SYMBOL_NEIGHBOR_LIMIT = 50
 #: ones; the rest are counted and banked. Kept small because each is a possible
 #: dispatch target, not a proven call, and Java rows are long.
 _INTERFACE_ROW_CAP = 10
+
+#: Test callers listed beside production ones; the rest are counted and banked. They
+#: rarely decide an edit, and a well-tested class has dozens.
+_TEST_ROW_CAP = 5
+
+#: Up to this many are all listed: the counts and the note that say rows were left out
+#: are as long as a few rows.
+_ALL_TEST_ROWS = 10
 
 #: Rows carried per relation kind, far below the call cap: the kind and the
 #: honest total answer "what else reaches this, and how".
@@ -115,6 +137,11 @@ class _CallGraphRun:
     #: Callers of the base methods this symbol implements, served after the
     #: direct callers under the same cap.
     interface_rows: list[dict[str, Any]] = field(default_factory=list)
+    #: Calls constructing a Python ``__init__``'s class, served right after
+    #: the direct callers: ``Foo(...)`` binds to the class, and runs this.
+    construction_rows: list[dict[str, Any]] = field(default_factory=list)
+    #: Test callers served, where the rest are only counted.
+    tests_listed: int = 0
 
     def wants(self, direction: str) -> bool:
         return self.want_callers if direction == "in" else self.want_callees
@@ -193,18 +220,12 @@ async def _resolve_call_graph(
     )
 
     # ``dispatches_to`` lands only on ``has_method`` members, which are all
-    # ``kind == "method"``; anything else skips the read.
+    # ``kind == "method"``, as is a constructor; anything else skips the read.
     if want_callers and node.kind == "method":
         run.interface_rows = await _interface_rows(run)
+        run.construction_rows = await _construction_rows(run)
 
-    relations: list[dict[str, Any]] = []
-    for edge_type, edges in edges_by_type.items():
-        inbound, outbound = _split_edges(run, edge_type, edges)
-        for direction, rows in (("in", inbound), ("out", outbound)):
-            await _place_rows(run, edge_type, direction, rows, relations)
-    # No direct call edge at all, so the calls block above never ran.
-    if run.interface_rows and "callers" not in result_data:
-        await _serve_call_rows(run, "in", [])
+    relations = await _serve_edges(run, edges_by_type)
 
     # An omitted key reads as "not asked for" rather than "none".
     if want_callers:
@@ -213,6 +234,21 @@ async def _resolve_call_graph(
         result_data.setdefault("callees", [])
     await _attach_empty_bases(run)
     _attach_relations(run, relations, row_counts_in)
+
+
+async def _serve_edges(
+    run: _CallGraphRun, edges_by_type: dict[str, list[GraphEdge]]
+) -> list[dict[str, Any]]:
+    """Serve the call rows of every edge type; return the other types' relation blocks."""
+    relations: list[dict[str, Any]] = []
+    for edge_type, edges in edges_by_type.items():
+        inbound, outbound = _split_edges(run, edge_type, edges)
+        for direction, rows in (("in", inbound), ("out", outbound)):
+            await _place_rows(run, edge_type, direction, rows, relations)
+    # No direct call edge at all, so the calls block above never ran.
+    if (run.interface_rows or run.construction_rows) and "callers" not in run.result_data:
+        await _serve_call_rows(run, "in", [])
+    return relations
 
 
 async def _call_graph_node(session: AsyncSession, repo_id: str, target: str) -> GraphNode | None:
@@ -306,9 +342,7 @@ def _neighbor_entry(
         if other_node
         else (other_id.split("::")[-1] if "::" in other_id else other_id),
         "kind": other_node.kind if other_node else None,
-        "file": other_node.file_path
-        if other_node
-        else file_of_symbol(other_id),
+        "file": other_node.file_path if other_node else file_of_symbol(other_id),
         # Definition line of the other symbol.
         "line": other_node.start_line if other_node else None,
         "confidence": edge.confidence,
@@ -319,6 +353,8 @@ def _neighbor_entry(
     # Absent on an index built before origins were stamped.
     if edge.resolution_origin:
         entry["via"] = edge.resolution_origin
+    if is_guess(edge.resolution_origin, edge.source_node_id):
+        entry["guess"] = True
     return entry
 
 
@@ -373,17 +409,44 @@ async def _place_rows(
 
 async def _interface_rows(run: _CallGraphRun) -> list[dict[str, Any]]:
     """Caller rows reaching this symbol through a base method it implements."""
-    pairs = await interface_call_edges(run.session, run.repository.id, [run.node.node_id])
+    pairs = await interface_call_edges(
+        run.session, run.repository.id, [run.node.node_id], run.exclude_spec
+    )
     if not pairs:
         return []
     nodes = await get_graph_nodes_by_ids(
         run.session, run.repository.id, sorted({e.source_node_id for e, _ in pairs})
     )
     rows: list[dict[str, Any]] = []
-    for edge, base_id in sorted(pairs, key=lambda p: (-(p[0].confidence or 0), p[0].source_node_id)):
+    for edge, base_id in sorted(
+        pairs, key=lambda p: (-(p[0].confidence or 0), p[0].source_node_id)
+    ):
         row = _neighbor_entry(edge, edge.source_node_id, nodes, with_edge_type=True)
         row["via"] = VIA_INTERFACE
         row["via_base"] = base_id
+        if call_line := first_call_line(edge.call_lines_json):
+            row["call_line"] = call_line
+        rows.append(row)
+    return _unique_by_symbol(filter_dicts_by_key(rows, "file", run.exclude_spec))
+
+
+async def _construction_rows(run: _CallGraphRun) -> list[dict[str, Any]]:
+    """Caller rows constructing the class this ``__init__`` belongs to (``via: constructs Foo``)."""
+    edges = (await construction_edges(run.session, run.repository.id, [run.node.node_id])).get(
+        run.node.node_id, []
+    )
+    edges = [e for e in edges if (e.confidence or 0) >= _MIN_CALL_CONFIDENCE]
+    if not edges:
+        return []
+    nodes = await get_graph_nodes_by_ids(
+        run.session, run.repository.id, sorted({e.source_node_id for e in edges})
+    )
+    rows: list[dict[str, Any]] = []
+    for edge in edges:
+        row = _neighbor_entry(edge, edge.source_node_id, nodes, with_edge_type=True)
+        row["via"] = constructs_label(edge.target_node_id)
+        # The call line names the class, so its live text is checked against it.
+        row["target"] = edge.target_node_id
         if call_line := first_call_line(edge.call_lines_json):
             row["call_line"] = call_line
         rows.append(row)
@@ -400,15 +463,16 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     result_data = run.result_data
     # Nearly every symbol fits under the cap; a hub gets explicit truncation counts.
     limit = _SYMBOL_NEIGHBOR_LIMIT
-    emitted = rows[:limit]
-    if direction == "in" and run.interface_rows:
-        direct = {str(r.get("symbol_id")) for r in rows}
-        extra = [r for r in run.interface_rows if r["symbol_id"] not in direct]
-        if extra:
-            result_data["callers_via_interface"] = len(extra)
-            emitted = (rows + extra[:_INTERFACE_ROW_CAP])[:limit]
-            rows = rows + extra
+    if direction == "in" and len(rows) > limit:
+        rows = await _production_first(run, rows)
+    rows, emitted = (
+        _with_indirect_callers(run, rows, limit) if direction == "in" else (rows, rows[:limit])
+    )
     total = len(rows)
+    direct = [r["symbol_id"] for r in emitted]
+    cut = total > len(emitted)
+    if direction == "in":
+        emitted = await _few_tests(run, rows, emitted, limit)
     visible = cap_collection(
         result_data,
         key,
@@ -421,29 +485,25 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     if direction != "in":
         return
     if total > len(visible):
-        order = (
-            f"{len(visible)} of {total} callers: direct callers by confidence, then up "
-            f"to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
-            if "callers_via_interface" in result_data
-            else f"top {len(visible)} of {total} callers by confidence"
-        )
         result_data["_callers_note"] = (
-            f"Showing {order}. "
+            f"Showing {_callers_order(run, len(visible), total)}. "
             "Recover the omitted rows with get_symbol on the response's "
             "repowise omission reference; grep remains useful when graph "
             "coverage itself may be incomplete."
         )
-    else:
-        # Appended only under the cap, so the callers_* counts never include
-        # wrapper hops.
+    if not cut:
+        # The callers_* counts never include wrapper hops; the note names them.
         hop = await forwarding_wrapper_callers(
             run.session,
             run.repository.id,
             run.node,
-            [r["symbol_id"] for r in visible],
+            direct,
             known_nodes=run.node_map,
+            exclude_spec=run.exclude_spec,
         )
         hop = filter_dicts_by_key(hop, "file", run.exclude_spec)
+        if "callers_in_tests" in result_data:
+            hop = await _wrapper_rows_beside_few_tests(run, hop)
         if hop:
             result_data[key] = visible + hop
     await attach_call_text(run.repo_root, result_data[key], run.node.node_id)
@@ -452,6 +512,110 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     for row in rows:
         if id(row) not in served:
             row.pop("call_line", None)
+
+
+async def _production_first(run: _CallGraphRun, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* with production callers ahead of tests, docs examples and the rest.
+
+    Only a list the cap cuts is reordered, so the rows served are the ones a
+    change breaks first; confidence order holds within each group.
+    """
+    origins = await _row_origins(run, rows)
+    return sorted(rows, key=lambda r: origins[r.get("file") or ""] != "production")
+
+
+async def _row_origins(run: _CallGraphRun, rows: list[dict[str, Any]]) -> dict[str, str]:
+    """The code origin of each file in *rows*."""
+    files = {r.get("file") or "" for r in rows}
+    stored = await file_origins(run.session, run.repository.id, files)
+    return {file: stored.get(file) or path_origin(file) for file in files}
+
+
+async def _wrapper_rows_beside_few_tests(
+    run: _CallGraphRun, hop: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The *hop* rows outside tests, where the list holds few tests; the rest are banked."""
+    origins = await _row_origins(run, hop)
+    kept = [h for h in hop if origins[h.get("file") or ""] != "test"]
+    dropped = [h for h in hop if origins[h.get("file") or ""] == "test"]
+    # Never checked against the live file.
+    for row in dropped:
+        row.pop("call_line", None)
+    said = [f"Rows added after them, through a wrapper (via_wrapper): {len(kept)}."] if kept else []
+    if dropped:
+        said.append(f"Callers of a wrapper, in tests, not shown: {len(dropped)}.")
+        if run.collector is not None:
+            run.collector.add(f"{run.target} :: callers of a wrapper, in tests", dropped)
+    run.result_data["_callers_note"] = " ".join([run.result_data["_callers_note"], *said])
+    return kept
+
+
+async def _few_tests(
+    run: _CallGraphRun, rows: list[dict[str, Any]], emitted: list[dict[str, Any]], limit: int
+) -> list[dict[str, Any]]:
+    """*emitted* with at most ``_TEST_ROW_CAP`` test callers, last, where production code
+    calls the symbol too. ``callers_in_tests`` then counts every one in *rows*, and rows
+    outside tests that the cap had cut take the room (interface rows keep theirs)."""
+    if len(emitted) <= _ALL_TEST_ROWS + 1:
+        return emitted
+    origins = await _row_origins(run, rows)
+    tests = [r for r in emitted if origins[r.get("file") or ""] == "test"]
+    if len(tests) <= _ALL_TEST_ROWS or "production" not in {
+        origins[r.get("file") or ""] for r in emitted
+    }:
+        return emitted
+    run.result_data["callers_in_tests"] = sum(origins[r.get("file") or ""] == "test" for r in rows)
+    listed = {id(r) for r in emitted}
+    others = [
+        r
+        for r in rows
+        if origins[r.get("file") or ""] != "test"
+        and (id(r) in listed or r.get("via") != VIA_INTERFACE)
+    ]
+    # Callers outside tests fill the list first, even where that leaves no room for a test.
+    run.tests_listed = max(0, min(_TEST_ROW_CAP, limit - len(others)))
+    return others[:limit] + tests[: run.tests_listed]
+
+
+def _with_indirect_callers(
+    run: _CallGraphRun, rows: list[dict[str, Any]], limit: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(every caller row, the rows to serve)``: direct rows, then construction
+    rows, then up to ``_INTERFACE_ROW_CAP`` interface rows, none twice."""
+    if run.construction_rows:
+        direct = {str(r.get("symbol_id")) for r in rows}
+        rows = rows + [r for r in run.construction_rows if r["symbol_id"] not in direct]
+    emitted = rows[:limit]
+    if run.interface_rows:
+        direct = {str(r.get("symbol_id")) for r in rows}
+        extra = [r for r in run.interface_rows if r["symbol_id"] not in direct]
+        if extra:
+            run.result_data["callers_via_interface"] = len(extra)
+            emitted = (rows + extra[:_INTERFACE_ROW_CAP])[:limit]
+            rows = rows + extra
+    return rows, emitted
+
+
+def _callers_order(run: _CallGraphRun, shown: int, total: int) -> str:
+    """How a cut ``callers`` list is ordered, for its note."""
+    parts = []
+    if run.construction_rows:
+        parts.append(f"then those constructing its class (via: {run.construction_rows[0]['via']})")
+    if "callers_via_interface" in run.result_data:
+        parts.append(
+            f"then up to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
+        )
+    if in_tests := run.result_data.get("callers_in_tests"):
+        parts.append(
+            f"tests last ({in_tests} in all)"
+            if run.tests_listed
+            else f"{in_tests} callers in tests not shown"
+        )
+        if len(parts) == 1:
+            return f"{shown} of {total} callers: those outside tests by confidence, {parts[0]}"
+    if not parts:
+        return f"top {shown} of {total} callers, production code first, by confidence"
+    return f"{shown} of {total} callers: direct callers by confidence, " + ", ".join(parts)
 
 
 def _relation_block(
@@ -481,14 +645,25 @@ def _relation_block(
 async def _attach_empty_bases(run: _CallGraphRun) -> None:
     """An empty ``callers``/``callees`` list earns a basis; a populated one is its own evidence."""
     result_data = run.result_data
-    for key in ("callers", "callees"):
-        if key in result_data and not result_data[key]:
-            result_data[f"{key}_basis"] = await call_resolution_basis(
-                run.session,
-                run.repository.id,
-                run.node.language,
-                cache_key=index_state_key(run.repository),
-            )
+    key = index_state_key(run.repository)
+    if result_data.get("callers") == []:
+        result_data["callers_basis"] = await callers_basis(
+            run.session, run.repository.id, run.node, cache_key=key
+        )
+    if result_data.get("callees") == []:
+        result_data["callees_basis"] = await call_resolution_basis(
+            run.session, run.repository.id, run.node.language, cache_key=key
+        )
+    if (
+        result_data.get("callers") == []
+        and run.node.language == "go"
+        and run.node.kind in ("function", "method")
+    ):
+        variant = await go_variant_basis(
+            run.session, run.repository.id, run.node.node_id, run.repo_root
+        )
+        if variant is not None:
+            result_data["callers_basis"]["build_variant"] = variant
 
 
 def _attach_relations(
@@ -508,6 +683,7 @@ def _attach_relations(
         run.want_callers
         and not row_counts_in.get("calls")
         and not run.interface_rows
+        and not run.construction_rows
         and inbound_kinds
     ):
         reached = ", ".join(f"{r['total']} {r['edge_type']}" for r in inbound_kinds)
@@ -533,10 +709,13 @@ async def _resolve_file_level_callers(
     file imports this one, ``inbound_calls`` counting cross-file call edges
     into any symbol defined here, and ``interface_calls`` counting calls into
     a base method that a symbol here implements. A file reached only that
-    way is marked ``via: "interface"``.
+    way is marked ``via: "interface"``. ``guessed_calls`` says how many of a
+    file's calls are guesses.
     """
     importer_files = await _file_importers(session, repo_id, node)
-    calls_by_file, interface_by_file = await _file_inbound_calls(session, repo_id, node)
+    calls_by_file, interface_by_file, guessed_by_file = await _file_inbound_calls(
+        session, repo_id, node, exclude_spec
+    )
 
     entries: list[dict[str, Any]] = []
     for f in sorted(importer_files | set(calls_by_file) | set(interface_by_file)):
@@ -549,6 +728,8 @@ async def _resolve_file_level_callers(
             entry["interface_calls"] = interface_by_file[f]
             if f not in importer_files and not calls_by_file.get(f):
                 entry["via"] = VIA_INTERFACE
+        if guessed_by_file[f]:
+            entry["guessed_calls"] = guessed_by_file[f]
         entries.append(entry)
     entries = filter_dicts_by_key(entries, "file", exclude_spec)
     # Every direct entry, importers included, before any interface-only one:
@@ -577,13 +758,17 @@ async def _resolve_file_level_callers(
     via_interface = sum(1 for e in entries if e.get("via") == VIA_INTERFACE)
     if via_interface:
         result_data["callers_via_interface"] = via_interface
-        # The gap a reader sees next to get_risk: dependents are file-level
-        # edges, these are calls, and neither is a subset of the other.
         note += (
             f" {via_interface} files reach it only through a base method it "
-            "implements (via: interface). get_risk's dependents_count counts "
-            "file-level edges (import, type use, injection), not calls."
+            "implements (via: interface)."
         )
+        if tool_listed("get_risk"):
+            # The gap a reader sees next to get_risk: dependents are file-level
+            # edges, these are calls, and neither is a subset of the other.
+            note += (
+                " get_risk's dependents_count counts file-level edges (import, "
+                "type use, injection), not calls."
+            )
     result_data["_call_graph_note"] = note
     if repository is not None and not result_data.get("callers"):
         result_data["callers_basis"] = await call_resolution_basis(
@@ -612,9 +797,10 @@ async def _file_importers(session: AsyncSession, repo_id: str, node: GraphNode) 
 
 
 async def _file_inbound_calls(
-    session: AsyncSession, repo_id: str, node: GraphNode
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Cross-file calls per calling file: direct, and through a base method implemented here."""
+    session: AsyncSession, repo_id: str, node: GraphNode, exclude_spec: Any = None
+) -> tuple[dict[str, int], dict[str, int], Counter[str]]:
+    """Cross-file calls per calling file: direct, through a base method implemented here,
+    and how many of the two are guesses."""
     target_file = node.file_path or node.node_id
     sym_res = await session.execute(
         select(GraphNode.node_id).where(
@@ -625,29 +811,23 @@ async def _file_inbound_calls(
     )
     sym_ids = [row[0] for row in sym_res.all()]
     calls_by_file: dict[str, int] = {}
+    guessed_by_file: Counter[str] = Counter()
     if not sym_ids:
-        return calls_by_file, {}
-    edge_res = await session.execute(
-        select(
-            GraphEdge.source_node_id, GraphEdge.confidence, GraphEdge.resolution_origin
-        ).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.target_node_id.in_(sym_ids),
-            GraphEdge.edge_type == "calls",
-        )
-    )
+        return calls_by_file, {}, guessed_by_file
     # The shared projection rule every calls-onto-files surface uses. Its
     # same-extension guard drops genuine cross-language calls: a known ceiling.
-    for src_id, confidence, origin in edge_res.all():
-        src_file = file_of_symbol(src_id)
-        if not shows_call_origin(origin, target_file):
-            continue
-        if not keep_projected_edge(src_file, target_file, "calls", confidence):
+    for link in await get_links_into(session, repo_id, sym_ids):
+        src_file = file_of_symbol(link.source)
+        if not keep_projected_edge(src_file, target_file, "calls", link.confidence, link.origin):
             continue
         calls_by_file[src_file] = calls_by_file.get(src_file, 0) + 1
+        guessed_by_file[src_file] += is_guess(link.origin, src_file)
     interface_by_file: dict[str, int] = {}
-    for edge, _base in await interface_call_edges(session, repo_id, sym_ids):
+    for edge, _base in await interface_call_edges(session, repo_id, sym_ids, exclude_spec):
         src_file = file_of_symbol(edge.source_node_id)
-        if keep_projected_edge(src_file, target_file, "calls", edge.confidence):
+        if keep_projected_edge(
+            src_file, target_file, "calls", edge.confidence, edge.resolution_origin
+        ):
             interface_by_file[src_file] = interface_by_file.get(src_file, 0) + 1
-    return calls_by_file, interface_by_file
+            guessed_by_file[src_file] += is_guess(edge.resolution_origin, src_file)
+    return calls_by_file, interface_by_file, guessed_by_file

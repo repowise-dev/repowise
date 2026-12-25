@@ -32,7 +32,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -57,7 +60,10 @@
         "parent_name": "Conditionals",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -82,7 +88,10 @@
         "parent_name": "Conditionals",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -107,7 +116,10 @@
         "parent_name": "Conditionals",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [
@@ -128,11 +140,13 @@
     "parse_errors": [],
     "content_hash": "21989f12c405009c50be95e88413ebabdd3232a3f34406c94ebb58150ddadb7c",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "java"
   },
   "java/Nested.java": {
     "file_info": {
@@ -167,7 +181,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -190,7 +207,10 @@
         "parent_name": "Nested",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -213,7 +233,10 @@
         "parent_name": "Nested",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -230,11 +253,20 @@
     "parse_errors": [],
     "content_hash": "1e49a56330aee24458ed326e8a9838d4e193f42584202407ffc9907b7bb4c419",
     "type_refs": [],
+    "type_mentions": [
+      {
+        "name": "Exception",
+        "line": 11,
+        "kind": "type",
+        "header_of": null
+      }
+    ],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "java"
   },
   "java/PerfIoInLoop.java": {
     "file_info": {
@@ -269,7 +301,10 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -292,7 +327,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -315,7 +353,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -338,7 +379,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -361,7 +405,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -384,7 +431,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -407,7 +457,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -430,7 +483,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -453,7 +509,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -476,7 +535,10 @@
         "parent_name": "PerfIoInLoop",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
+        "explicit_interface": null,
+        "template_parameters": null,
         "extension_receiver": null,
         "written_receiver": null,
         "modifiers": [],
@@ -510,8 +572,8 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 7
       },
       {
         "raw_statement": "import java.util.List;",
@@ -539,8 +601,8 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 8
       },
       {
         "raw_statement": "import java.util.regex.Pattern;",
@@ -568,8 +630,8 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 9
       },
       {
         "raw_statement": "import org.springframework.data.jpa.repository.JpaRepository;",
@@ -597,8 +659,8 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
-        "scopes": null
+        "scopes": null,
+        "line": 10
       }
     ],
     "exports": [],
@@ -622,7 +684,8 @@
         "argument_types": null,
         "argument_names": [
           "id"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "executeQuery",
@@ -641,7 +704,8 @@
         "argument_types": null,
         "argument_names": [
           "id"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "readString",
@@ -658,11 +722,14 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": [
+          "call:java.nio.file.Path:of:1"
+        ],
+        "is_construction": false
       },
       {
         "target_name": "of",
-        "receiver_name": null,
+        "receiver_name": "java.nio.file.Path",
         "caller_symbol_id": "lang_samples/java/PerfIoInLoop.java::PerfIoInLoop::filesInLoop",
         "line": 30,
         "argument_count": 1,
@@ -677,7 +744,8 @@
         "argument_types": null,
         "argument_names": [
           "p"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "compile",
@@ -696,7 +764,8 @@
         "argument_types": null,
         "argument_names": [
           "id"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "length",
@@ -713,7 +782,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "executeQuery",
@@ -732,7 +802,8 @@
         "argument_types": [
           "String"
         ],
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "compile",
@@ -751,7 +822,8 @@
         "argument_types": [
           "String"
         ],
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       },
       {
         "target_name": "matcher",
@@ -770,7 +842,8 @@
         "argument_types": null,
         "argument_names": [
           "id"
-        ]
+        ],
+        "is_construction": false
       },
       {
         "target_name": "matches",
@@ -781,7 +854,8 @@
         "receiver_call": {
           "target_name": "matcher",
           "receiver_name": "p",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 2421,
         "scope_name": null,
@@ -791,7 +865,8 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": null
+        "argument_names": null,
+        "is_construction": false
       }
     ],
     "heritage": [],
@@ -820,10 +895,187 @@
         "origin": "field_type"
       }
     ],
+    "type_mentions": [
+      {
+        "name": "List",
+        "line": 16,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 16,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 17,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "List",
+        "line": 22,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 22,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "java.sql.Statement",
+        "line": 22,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 23,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "List",
+        "line": 28,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 28,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 29,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "List",
+        "line": 34,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 34,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 35,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "java.io.FileInputStream",
+        "line": 36,
+        "kind": "new",
+        "header_of": null
+      },
+      {
+        "name": "List",
+        "line": 40,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 40,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 41,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 46,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "List",
+        "line": 46,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 47,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 48,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "List",
+        "line": 56,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 56,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 58,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "java.sql.Statement",
+        "line": 63,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "List",
+        "line": 67,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 67,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "Pattern",
+        "line": 68,
+        "kind": "type",
+        "header_of": null
+      },
+      {
+        "name": "String",
+        "line": 69,
+        "kind": "type",
+        "header_of": null
+      }
+    ],
     "local_refs": [],
     "registrars": [],
     "references": [],
     "schema_refs": [],
-    "grammar_missing": false
+    "grammar_missing": false,
+    "grammar_tag": "java"
   }
 }

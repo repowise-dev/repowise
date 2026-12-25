@@ -103,7 +103,7 @@ async def session(engine):
 
 @pytest.fixture
 async def fts(engine):
-    f = FullTextSearch(engine)
+    f = FullTextSearch(engine, repository_id="repo1")
     await f.ensure_index()
     return f
 
@@ -845,12 +845,14 @@ def _no_omission_writes_outside_a_test_repo(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _fresh_change_risk_cache(monkeypatch):
-    """Each test scores its ranges itself; a cached payload would hide its patches."""
+    """Each test scores its ranges and scans its branches itself; a cached
+    payload or scan would hide its patches."""
     from collections import OrderedDict
 
     from repowise.server.mcp_server.tool_change_risk import cache
 
     monkeypatch.setattr(cache, "_SCORED", OrderedDict())
+    monkeypatch.setattr(cache, "_SCANS", OrderedDict())
 
 
 @pytest.fixture(autouse=True)
@@ -864,6 +866,16 @@ def _fresh_keyless_replies(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_origin_walks(monkeypatch):
+    """Each test walks git itself; a kept origin walk would hide it."""
+    from collections import OrderedDict
+
+    from repowise.server.mcp_server.tool_answer import origin
+
+    monkeypatch.setattr(origin, "_WALKS", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
 def _fresh_episode_verdicts(monkeypatch):
     """Each test asks git itself; a remembered verdict would hide the query."""
     from collections import OrderedDict
@@ -871,3 +883,12 @@ def _fresh_episode_verdicts(monkeypatch):
     from repowise.server.mcp_server.tool_answer import episodes
 
     monkeypatch.setattr(episodes, "_VERDICTS", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
+def _lexical_legs_run_to_the_end(monkeypatch):
+    """A busy machine can hold every lexical leg past its limit at once, and the
+    reply then rightly lacks their rows. A test of those rows waits for the legs."""
+    from repowise.server.mcp_server import _answer_pipeline
+
+    monkeypatch.setattr(_answer_pipeline, "_LEG_TIMEOUT_S", None)

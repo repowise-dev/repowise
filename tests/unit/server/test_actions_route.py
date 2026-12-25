@@ -6,8 +6,9 @@ import pytest
 from httpx import AsyncClient
 
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import SecurityFinding
-from repowise.server.routers import actions
+from repowise.core.persistence.models import GitMetadata, SecurityFinding
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+from repowise.server.routers import actions, workspace
 from repowise.server.schemas.actions import ActionsResponse
 from tests.unit.server.conftest import create_test_repo
 
@@ -24,7 +25,7 @@ async def _seed_secret(session_factory, repo_id: str) -> None:
             SecurityFinding(
                 repository_id=repo_id,
                 file_path="src/settings.py",
-                kind="hardcoded_secret",
+                kind="stripe_key",
                 severity="high",
                 snippet='TOKEN = "sk_live_123"',
                 line_number=4,
@@ -45,7 +46,7 @@ async def test_get_returns_the_actions_shape(actions_client: AsyncClient, sessio
     assert ", 1 of them now" in body.summary["quarter"]
     (secret,) = [a for a in body.horizons["quarter"].actions if a.rule == "live_secret"]
     assert secret.tier == "act_now"
-    assert len(body.rules) == 21  # 13 stored rules and 8 live setup steps
+    assert len(body.rules) == 25  # 13 stored rules and 12 live setup steps
 
 
 @pytest.mark.anyio
@@ -129,3 +130,34 @@ async def test_prompt_rejects_bad_flavor_and_unknown_ids(actions_client: AsyncCl
     assert (await actions_client.get(url)).status_code == 404
     missing_repo = "/api/repos/nope/actions/act_0123456789abcdef/prompt"
     assert (await actions_client.get(missing_repo)).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_the_workspace_list_names_each_listed_files_owner(
+    app, actions_client: AsyncClient, session_factory, monkeypatch, tmp_path
+) -> None:
+    repo = await create_test_repo(actions_client)
+    await _seed_secret(session_factory, repo["id"])
+    async with get_session(session_factory) as session:
+        for path, owner in (("src/settings.py", "Ada"), ("src/other.py", "Bob")):
+            session.add(
+                GitMetadata(repository_id=repo["id"], file_path=path, primary_owner_name=owner)
+            )
+    app.include_router(workspace.router)
+    app.state.workspace_config = WorkspaceConfig(repos=[RepoEntry(path="api", alias="api")])
+    app.state.workspace_root = str(tmp_path)
+    monkeypatch.setattr(workspace, "_member_stats", lambda *_: {"api": {"repo_id": repo["id"]}})
+
+    [entry] = (await actions_client.get("/api/workspace/actions")).json()["repos"]
+    assert entry["horizons"]["week"]["actions"][0]["target"]["path"] == "src/settings.py"
+    assert entry["owners"] == {"src/settings.py": "Ada"}
+
+    # A failed owner read costs the owners, not the steps.
+    async def broken(*_args):
+        raise RuntimeError("git_metadata")
+
+    monkeypatch.setattr("repowise.core.persistence.crud.git.get_git_metadata_bulk", broken)
+    [entry] = (await actions_client.get("/api/workspace/actions")).json()["repos"]
+    assert entry["status"] == "available"
+    assert entry["horizons"]["week"]["actions"]
+    assert entry["owners"] == {}

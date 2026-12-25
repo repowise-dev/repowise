@@ -4,7 +4,7 @@
 after the core schema, in its own transaction under the writer lock. A changed
 checksum fails every open; a store that cannot take the write leaves the plugin
 ``pending`` until a later open applies the revision there or finds it applied.
-The contract for plugin authors is in ``docs/reference/PLUGINS.md`` under
+The contract for plugin authors is in ``docs/reference/PLUGINS_REFERENCE.md`` under
 "Storage revisions".
 """
 
@@ -20,8 +20,10 @@ from operator import attrgetter
 from typing import TYPE_CHECKING
 
 from sqlalchemy import Column, MetaData, String, Table, inspect, select, text
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError
 
+from repowise.core.persistence.sql import begin_immediate, file_is_read_only
 from repowise.core.registry.plugins import PluginRecord, note_registration
 
 if TYPE_CHECKING:
@@ -58,23 +60,21 @@ class StorageMigration:
 
 def _write_refused(exc: DBAPIError) -> str | None:
     """Why the store could not take the write, matched by error code; None otherwise."""
-    orig = exc.orig
-    code = getattr(orig, "sqlite_errorcode", None)
-    if code is not None:
-        primary = code & 0xFF
-        if primary == sqlite3.SQLITE_READONLY:
-            return "the store is read-only"
-        if primary == sqlite3.SQLITE_BUSY:
-            return "another writer holds the store"
-        return None
-    if getattr(orig, "sqlstate", None) == "25006":  # PostgreSQL read-only transaction
+    # 25006 is PostgreSQL's read-only transaction.
+    if file_is_read_only(exc) or getattr(exc.orig, "sqlstate", None) == "25006":
         return "the store is read-only"
+    if getattr(exc.orig, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+        return "another writer holds the store"
     return None
 
 
+def _store_name(url: URL) -> str:
+    """A store's URL with any password hidden."""
+    return url.render_as_string(hide_password=True)
+
+
 def _store(conn: AsyncConnection) -> str:
-    """The store behind *conn*, as its URL with any password hidden."""
-    return conn.engine.url.render_as_string(hide_password=True)
+    return _store_name(conn.engine.url)
 
 
 async def applied_revisions(conn: AsyncConnection) -> dict[tuple[str, str], str]:
@@ -125,6 +125,12 @@ class StorageMigrationRegistry:
     def signature(self) -> str:
         """The registered revisions as text, the same whatever order plugins loaded in."""
         return ";".join(f"{m.namespace}:{m.revision}:{m.checksum}" for m in self.revisions())
+
+    def pending_on(self, url: str) -> bool:
+        """Whether an open in this process left the store at *url* a revision to apply."""
+        store = _store_name(make_url(url))
+        # A copy: this runs in a worker thread while other opens change the marks.
+        return any(name == store for name, _namespace in list(self._pending))
 
     async def behind(self, conn: AsyncConnection) -> bool:
         """Whether a revision changed after it applied, or is unapplied and not known pending."""
@@ -192,7 +198,7 @@ class StorageMigrationRegistry:
         key = (migration.namespace, migration.revision)
         async with conn.begin():
             if dialect == "sqlite":
-                await conn.exec_driver_sql("BEGIN IMMEDIATE")
+                await conn.run_sync(begin_immediate)
             elif dialect == "postgresql":
                 await conn.execute(
                     text("SELECT pg_advisory_xact_lock(:key)"), {"key": _PG_LOCK_KEY}

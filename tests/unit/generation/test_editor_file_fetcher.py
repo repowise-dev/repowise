@@ -193,6 +193,59 @@ async def test_fetch_empty_db_returns_defaults(session, repo, tmp_path):
     assert data.hotspots == []
     assert data.decisions == []
     assert data.avg_confidence == 0.0
+    assert data.measured_evidence is False
+
+
+async def test_a_ranked_run_earns_the_speed_line(session, repo, tmp_path, monkeypatch):
+    async def ranked(_session, _repo_id, *, limit):
+        assert limit == 1
+        return {"measured": {"rows": [{}], "runs": [], "total": 1}}
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", ranked)
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+
+async def test_unit_test_runs_alone_earn_no_speed_line(session, repo, tmp_path, monkeypatch):
+    async def in_tests(_session, _repo_id, *, limit):
+        return {"measured_in_tests": {"rows": [{}], "runs": [], "total": 1}}
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", in_tests)
+    assert not (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+
+async def test_a_program_run_that_ranks_nothing_and_says_why_earns_the_speed_line(
+    session, repo, tmp_path, monkeypatch
+):
+    # get_answer leads a speed question with the note of a run whose time is
+    # outside repo code, so the line points there too; without a note, or while
+    # another reason (stale, say) keeps rows out, it does not.
+    stored = {"reason": "not_ranked", "note": "w: most time is outside repo code"}
+    asked: list[dict] = []
+
+    async def nothing(_session, _repo_id, *, limit):
+        return None
+
+    async def reason(_session, _repo_id):
+        return stored["reason"]
+
+    async def note(_session, _repo_id, **kw):
+        asked.append(kw)
+        return stored["note"]
+
+    monkeypatch.setattr(fetcher_mod.crud, "measured_costs", nothing)
+    monkeypatch.setattr(fetcher_mod.crud, "unranked_reason", reason)
+    monkeypatch.setattr(fetcher_mod.crud, "newest_unranked_note", note)
+
+    async def line() -> bool:
+        return (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).measured_evidence
+
+    assert await line()
+    # Only a run of a class that leads a speed answer speaks for the program.
+    assert asked == [{"lead_only": True}]
+    stored["note"] = None
+    assert not await line()
+    stored["reason"], stored["note"] = "stale", "w: most time is outside repo code"
+    assert not await line()
 
 
 async def test_fetch_reads_the_mcp_tool_setting(session, repo, tmp_path):
@@ -357,7 +410,9 @@ async def test_fetch_hotspots_admits_bug_magnets_that_are_not_churn_hotspots(
     assert paths == ["src/broken.py", "src/busy.py"]  # fix evidence leads
     assert data.hotspots[0].fix_count == 4
     assert data.hotspots[0].bug_magnet is True
-    assert data.hotspots[0].last_fix_date == (datetime.now(UTC) - timedelta(days=14)).strftime("%Y-%m-%d")
+    assert data.hotspots[0].last_fix_date == (datetime.now(UTC) - timedelta(days=14)).strftime(
+        "%Y-%m-%d"
+    )
 
 
 async def test_fetch_hotspots_falls_back_to_churn_order_without_fix_data(session, repo, tmp_path):
@@ -402,9 +457,7 @@ def pin_everything(monkeypatch):
     monkeypatch.setattr(fetcher_mod, "_pinned", lambda records, _ids: records)
 
 
-async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(
-    session, repo, tmp_path
-):
+async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(session, repo, tmp_path):
     """The block is a pointer plus pinned decisions, and nothing is pinned today."""
     await _add_decision(session, repo.id, "Use JWT", status="active")
     await session.commit()
@@ -413,6 +466,41 @@ async def test_decisions_in_force_earn_the_pointer_and_list_none_by_name(
 
     assert data.decisions_in_force is True
     assert data.decisions == []
+
+
+async def test_a_window_of_excluded_records_does_not_hide_one_in_force(
+    session, repo, tmp_path, monkeypatch
+):
+    """"None in force" turns on the seed offer, so the flag reads past the window."""
+    import repowise.core.exclusion as exclusion
+
+    monkeypatch.setattr(
+        exclusion, "decision_is_excluded", lambda rec, _spec: rec.title.startswith("vendored")
+    )
+    for i in range(fetcher_mod._MAX_PINNED_DECISIONS * 3):
+        await _add_decision(session, repo.id, f"vendored {i}")
+    real = await _add_decision(session, repo.id, "Real rule")
+    real.staleness_score = 0.9  # ordered after every excluded record
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert data.decisions_in_force is True
+    assert data.decisions == []
+
+
+async def test_a_declined_seed_offer_is_read_only_while_none_is_in_force(session, repo, tmp_path):
+    from repowise.core.persistence.crud.analysis.setup_facts import dismiss_decisions_seed
+
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is False
+    await dismiss_decisions_seed(session, repo.id)
+    await session.commit()
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is True
+
+    # With a decision in force there is no offer to decline, so nothing is read.
+    await _add_decision(session, repo.id, "Use JWT")
+    await session.commit()
+    assert (await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()).seed_declined is False
 
 
 async def test_fetch_active_decisions_only(session, repo, tmp_path, pin_everything):
@@ -541,6 +629,84 @@ async def test_an_accepted_agreement_stays_out_of_the_generated_block(
     titles = [d.title for d in data.decisions]
     assert "Keep the store local" in titles
     assert "Never use em dashes" not in titles
+
+
+async def test_an_agreement_alone_is_in_force_but_not_listed(session, repo, tmp_path):
+    """In force is the count every surface quotes, agreements included."""
+    from repowise.core.persistence.crud.authority import (
+        accept_decision,
+        accepted_decision_ids,
+        count_decisions_by_lane,
+    )
+
+    agreement = DecisionRecord(
+        repository_id=repo.id,
+        title="Never use em dashes",
+        status="active",
+        kind=AGREEMENT_KIND,
+        rationale="they read as machine-written",
+        decision="never use em dashes in any output",
+        source="session",
+        affected_files_json="[]",
+        evidence_file="agreement",
+        staleness_score=0.0,
+    )
+    session.add(agreement)
+    await session.flush()
+    await accept_decision(session, agreement, accepter="tester")
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert data.decisions_in_force is True
+    assert data.decisions == []
+    in_force = (await count_decisions_by_lane(session, repo.id))["in_force"]
+    ids = await accepted_decision_ids(session, repo.id, governing_only=True)
+    assert in_force == len(ids) == 1
+
+
+async def test_agreements_never_crowd_a_named_decision_out_of_the_window(
+    session, repo, tmp_path, pin_everything
+):
+    from repowise.core.persistence.crud.authority import accept_decision
+
+    records = [
+        DecisionRecord(
+            repository_id=repo.id,
+            title=f"Agreement {i}",
+            status="active",
+            kind=AGREEMENT_KIND,
+            decision=f"agreement {i}",
+            rationale="the team agreed",
+            source="session",
+            affected_files_json="[]",
+            evidence_file=f"agreement-{i}",
+            staleness_score=0.0,
+        )
+        for i in range(fetcher_mod._MAX_PINNED_DECISIONS * 3)
+    ]
+    records.append(
+        DecisionRecord(
+            repository_id=repo.id,
+            title="Keep the store local",
+            status="active",
+            decision="the store is a local SQLite file",
+            rationale="no network on the hook path",
+            source="cli",
+            affected_files_json='["src/store.py"]',
+            evidence_file="control",
+            staleness_score=0.4,  # ordered after every agreement by staleness alone
+        )
+    )
+    session.add_all(records)
+    await session.flush()
+    for rec in records:
+        await accept_decision(session, rec, accepter="tester")
+    await session.commit()
+
+    data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
+
+    assert [d.title for d in data.decisions] == ["Keep the store local"]
 
 
 async def test_fetch_avg_confidence(session, repo, tmp_path):
@@ -691,7 +857,14 @@ async def test_code_health_names_production_files_only(session, repo, tmp_path):
                 "function_name": "f",
                 "line_start": 1,
                 "line_end": 130,
-                "details": {"ccn": 30, "nloc": 120, "max_nesting": 4, "deepest_block": {"start": 40, "end": 52}},
+                "details": {
+                    # Past CCN 40, so the item is due: the agent files list the
+                    # queue, never the backlog.
+                    "ccn": 45,
+                    "nloc": 120,
+                    "max_nesting": 4,
+                    "deepest_block": {"start": 40, "end": 52},
+                },
                 "health_impact": 2.0,
                 "reason": "complex method",
             }
@@ -704,7 +877,36 @@ async def test_code_health_names_production_files_only(session, repo, tmp_path):
 
     assert data.code_health.worst_path == "src/a.py"
     assert [f["where"] for f in data.code_health.fix_first] == ["src/a.py:1"]
-    assert data.code_health.fix_first[0]["title"] == "Reduce the branching in f"
+    assert data.code_health.fix_first[0]["title"] == "Break up f (CCN 45, 120 lines)"
+
+
+@pytest.mark.asyncio
+async def test_agent_files_leave_the_fix_first_backlog_out(session, repo, tmp_path):
+    """A later item is backlog: the agent files list only the due queue."""
+    from repowise.core.persistence.crud import save_health_findings
+
+    await _add_metric(session, repo.id, "src/a.py", 4.0)
+    await save_health_findings(
+        session,
+        repo.id,
+        [
+            {
+                "file_path": "src/a.py",
+                "biomarker_type": "complex_method",
+                "severity": "high",
+                "function_name": "f",
+                "line_start": 1,
+                "line_end": 130,
+                # Past the bar but under CCN 40, 200 lines and nesting 6: later.
+                "details": {"ccn": 30, "nloc": 120, "max_nesting": 4},
+                "health_impact": 2.0,
+                "reason": "complex method",
+            }
+        ],
+    )
+
+    fetcher = EditorFileDataFetcher(session, repo.id, tmp_path, sections=["+fix_first"])
+    assert (await fetcher.fetch()).code_health.fix_first == []
 
 
 # ---------------------------------------------------------------------------
@@ -777,8 +979,13 @@ async def test_structure_only_module_purpose_has_no_metadata_and_no_newline(
         "billing covers 6 python files, exposing 5 public symbols.\n"
     )
     await _add_page(
-        session, repo.id, "module_page:billing", "module_page", "billing",
-        content, provider_name="template",
+        session,
+        repo.id,
+        "module_page:billing",
+        "module_page",
+        "billing",
+        content,
+        provider_name="template",
     )
     await session.commit()
 

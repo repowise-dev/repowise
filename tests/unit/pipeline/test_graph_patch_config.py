@@ -19,6 +19,7 @@ import pytest
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.config_inputs import (
     _digest,
+    _presence_inert,
     _unread_unindexed,
     presence_read,
 )
@@ -27,6 +28,9 @@ from repowise.core.pipeline.incremental.resolution_cache import (
     load_resolutions,
     save_resolutions,
 )
+from tests.unit._graph_parity import graph_of as _graph
+from tests.unit._graph_parity import snapshot as _snapshot
+from tests.unit._graph_parity import write_files as _write
 
 _PACKAGE = {
     "name": "web",
@@ -80,40 +84,6 @@ _TREE = {
 }
 
 
-def _write(root: Path, files: dict[str, str | None]) -> None:
-    for rel, text in files.items():
-        path = root / rel
-        if text is None:
-            path.unlink()
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-
-def _norm(value: Any) -> Any:
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_norm(v) for v in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(sorted((k, _norm(v)) for k, v in value.items()))
-    return value
-
-
-def _graph(graph_builder: Any) -> tuple[dict, dict]:
-    g = graph_builder.graph()
-    return (
-        {n: _norm(d) for n, d in g.nodes(data=True)},
-        {(u, v): _norm(d) for u, v, d in g.edges(data=True)},
-    )
-
-
-def _snapshot(graph_builder: Any) -> dict[str, list]:
-    g = graph_builder.graph()
-    return {
-        "nodes": [(n, dict(d)) for n, d in g.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in g.edges(data=True)],
-    }
-
-
 @pytest.fixture
 def indexed(tmp_path: Path) -> tuple[Path, dict[str, list]]:
     tree = tmp_path / "repo"
@@ -148,6 +118,37 @@ def _assert_equals_full(tree: Path, patched: Any, dest: Path) -> None:
 
 def _package(**changes: Any) -> str:
     return json.dumps({**_PACKAGE, **changes}, indent=2) + "\n"
+
+
+_REGISTRARS = {
+    "tool/registry.py": "_HANDLERS = []\ndef register(fn):\n    _HANDLERS.append(fn)\n    return fn\n",
+    "tool/handlers.py": "from tool.registry import register\n\n@register\ndef handle():\n    return 1\n",
+}
+
+
+@pytest.mark.parametrize("registrars", [False, True], ids=["no-registrar", "registrar"])
+def test_a_config_edit_builds_the_call_resolver_only_for_registrations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registrars: bool
+) -> None:
+    """A cleared config edit re-resolves no file; only registrations need the resolver then."""
+    import repowise.core.ingestion.call_resolver as call_resolver
+
+    tree = tmp_path / "repo"
+    _write(tree, {**_TREE, **(_REGISTRARS if registrars else {})})
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+    built: list[bool] = []
+    real = call_resolver.CallResolver
+    monkeypatch.setattr(
+        call_resolver, "CallResolver", lambda *a, **k: built.append(True) or real(*a, **k)
+    )
+
+    patched = _update(tree, seed, {"requirements.txt": "httpx==0.2\n"})
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == ()
+    assert patched.patch_plan.refresh
+    assert bool(built) is registrars
+    _assert_equals_full(tree, patched, tmp_path / "full")
 
 
 @pytest.mark.parametrize(
@@ -209,10 +210,11 @@ def test_edits_no_graph_step_reads_are_patched(
         pytest.param(
             {"package.json": _package(exports={".": "./src/fmt.ts"})}, "package.json: a field", id="package-exports"
         ),
-        # A framework dependency changes the tech stack and so the framework edges.
+        # A new dependency name can mark a framework that loads files by
+        # convention, so the digest moves before the tech stack is compared.
         pytest.param(
             {"package.json": _package(dependencies={"express": "^4.0.0"})},
-            "tech stack changed",
+            "package.json: a field",
             id="framework-dependency",
         ),
         pytest.param(
@@ -233,11 +235,6 @@ def test_edits_no_graph_step_reads_are_patched(
         ),
         pytest.param({"requirements-dev.txt": "pytest\n"}, "added or removed", id="unindexed-added"),
         pytest.param({"requirements.txt": None}, "added or removed", id="unindexed-removed"),
-        pytest.param(
-            {"cmd/testdata/eval.test": None, "cmd/testdata/eval2.test": "eval instant at 1m up\n"},
-            "added or removed",
-            id="test-data-renamed",
-        ),
         pytest.param(
             {".github/workflows/ci.yml": None, ".github/workflows/test.yml": "on: push\n"},
             "file removed",
@@ -315,6 +312,9 @@ def test_chained_updates_keep_the_record_current(
         ("native/CMakeLists.txt", True),
         ("app/Package.swift", True),
         ("src/Shop/Shop.CSPROJ", True),
+        # Framework configs framework_facts reads (Nuxt srcDir, SvelteKit kit.files).
+        ("web/nuxt.config.mjs", True),
+        ("svelte.config.ts", True),
         (".github/workflows/ci.yml", False),
         ("src/locales/en.json", False),
         (".gitattributes", False),
@@ -324,6 +324,9 @@ def test_chained_updates_keep_the_record_current(
         ("docs/openapi.json", True),
         # The package-root scan looks for it; an edit in place still patches (test_unread_unindexed).
         ("requirements.txt", True),
+        # The traverser reads pytest configs for the test roots.
+        ("pkg/pytest.toml", True),
+        (".pytest.toml", True),
         ("yarn.lock", False),
         ("docs/logo.png", False),
     ],
@@ -379,6 +382,24 @@ def test_digest_tracks_only_what_readers_read(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text(_package(scripts={"build": "tsc"}))
     assert _digest(tmp_path, "package.json") != before
     assert _digest(tmp_path, "missing/package.json") is None
+
+
+def test_digest_tracks_dependency_names_not_versions(tmp_path: Path) -> None:
+    """A dependency's name says which JS framework loads files by convention."""
+    (tmp_path / "package.json").write_text(_package())
+    before = _digest(tmp_path, "package.json")
+    (tmp_path / "package.json").write_text(_package(dependencies={"left-pad": "^2.0.0"}))
+    assert _digest(tmp_path, "package.json") == before
+    (tmp_path / "package.json").write_text(_package(devDependencies={"react-email": "6.0.0"}))
+    assert _digest(tmp_path, "package.json") != before
+
+
+def test_digest_tracks_the_nuxt_version(tmp_path: Path) -> None:
+    """Nuxt's major version says whether its default source directory is ``app/``."""
+    (tmp_path / "package.json").write_text(_package(devDependencies={"nuxt": "^3.12.0"}))
+    before = _digest(tmp_path, "package.json")
+    (tmp_path / "package.json").write_text(_package(devDependencies={"nuxt": "^4.1.0"}))
+    assert _digest(tmp_path, "package.json") != before
 
 
 def test_manifest_edit_the_diff_missed_falls_back(
@@ -835,3 +856,157 @@ def test_edited_file_without_its_grammar_falls_back(
     assert not patched.patch_plan.eligible
     assert "grammar unavailable" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+# Files a commit adds or removes that no walk indexes: images, fonts, repo
+# metadata, tool configs, gitignored files.
+_ASSET_TREE = {
+    **_TREE,
+    "public/logo.png": "PNG\n",
+    "public/fonts/a.woff2": "wOF2\n",
+    ".editorconfig": "root = true\n",
+    "dist/tool.toml": 'model = "x"\n',
+    "app/res/drawable/a.png": "PNG\n",
+    "dist/keep.txt": "kept\n",
+}
+
+
+@pytest.fixture
+def assets(tmp_path: Path) -> tuple[Path, dict[str, list]]:
+    tree = tmp_path / "repo"
+    _write(tree, _ASSET_TREE)
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    assert not {"public/logo.png", ".editorconfig", "dist/tool.toml"} & set(first._parsed_files)
+    return tree, _snapshot(first)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        pytest.param({"public/icon.webp": "RIFF\n"}, id="image-added"),
+        pytest.param({"public/logo.png": None}, id="image-removed"),
+        pytest.param({"public/fonts/a.woff2": None, "public/fonts/b.woff2": "wOF2\n"}, id="font-renamed"),
+        pytest.param({".github/CODEOWNERS": "* @team\n"}, id="codeowners-added"),
+        pytest.param({".editorconfig": None, ".env.example": "KEY=\n"}, id="repo-metadata"),
+        pytest.param({"dist/agents.toml": "x = 1\n"}, id="unindexed-toml-added"),
+        pytest.param(
+            {"cmd/testdata/eval.test": None, "cmd/testdata/eval2.test": "eval instant at 1m up\n"},
+            id="test-data-renamed",
+        ),
+        pytest.param(
+            {"public/banner.gif": "GIF\n", "src/fmt.ts": "export function fmt(s: string) { return s.trim(); }\n"},
+            id="asset-with-body-edit",
+        ),
+    ],
+)
+def test_unindexed_files_no_step_looks_for_are_added_and_removed_by_patch(
+    assets: tuple[Path, dict[str, list]], tmp_path: Path, edits: dict[str, str | None]
+) -> None:
+    tree, seed = assets
+
+    patched = _update(tree, seed, edits)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.refresh
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+@pytest.mark.parametrize(
+    ("edits", "path"),
+    [
+        # Resolvers decide from which directories exist.
+        pytest.param({"public/img/new.png": "PNG\n"}, "public/img/new.png", id="creates-its-directory"),
+        pytest.param({"public/fonts/a.woff2": None}, "public/fonts/a.woff2", id="empties-its-directory"),
+        # Android resource readers list res/ directories.
+        pytest.param({"app/res/drawable/b.png": "PNG\n"}, "app/res/drawable/b.png", id="under-res"),
+        pytest.param({"Cargo.lock": "# lock\n"}, "Cargo.lock", id="lockfile"),
+        # tsconfig extends and package.json entries probe JSON by path.
+        pytest.param({"dist/data.json": "{}\n"}, "dist/data.json", id="unindexed-json"),
+        pytest.param({"dist/gen.py": "def made():\n    return 1\n"}, "dist/gen.py", id="unindexed-source"),
+    ],
+)
+def test_unindexed_files_a_step_may_look_for_fall_back_when_added_or_removed(
+    assets: tuple[Path, dict[str, list]], tmp_path: Path, edits: dict[str, str | None], path: str
+) -> None:
+    tree, seed = assets
+
+    patched = _update(tree, seed, edits)
+
+    assert not patched.patch_plan.eligible
+    assert f"{path}: an unindexed file was added or removed" in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+@pytest.mark.parametrize(
+    ("path", "inert"),
+    [
+        ("public/logo.png", True),
+        ("CODEOWNERS", True),
+        (".env.example", True),
+        (".git-blame-ignore-revs", True),
+        (".codex/config.toml", True),
+        ("requirements-dev.txt", False),
+        # The Pascal resolver globs Lazarus packages.
+        ("pkg/core.lpk", False),
+        ("yarn.lock", False),
+        ("app/res/drawable/a.png", False),
+        ("tsconfig.base.json", False),
+        ("configs/base.json", False),
+        ("dist/gen.py", False),
+        (".gitignore", False),
+    ],
+)
+def test_presence_inert(path: str, inert: bool) -> None:
+    assert _presence_inert(path) is inert
+
+
+_ALIASES = '{"compilerOptions": {"baseUrl": "..", "paths": {"@lib/*": ["src/*"]}}}\n'
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["added", "removed"])
+def test_a_tsconfig_parent_of_any_suffix_falls_back_when_added_or_removed(
+    tmp_path: Path, present: bool
+) -> None:
+    """``extends`` takes an explicit suffix, so a ``.conf`` parent is config, not an asset."""
+    tree = tmp_path / "repo"
+    files = {**_ASSET_TREE, "tsconfig.json": '{"extends": "./configs/aliases.conf"}\n'}
+    if present:
+        files["configs/aliases.conf"] = _ALIASES
+    _write(tree, files)
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+
+    patched = _update(tree, seed, {"configs/aliases.conf": None if present else _ALIASES})
+
+    assert not patched.patch_plan.eligible
+    assert "configs/aliases.conf: an unindexed file was added or removed" in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+_EXTRA_BY = "kotlin { sourceSets { val extraMain by creating {}\n val jvmMain by getting { %s } } }\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "after"),
+    [
+        ("build.gradle.kts", _EXTRA_BY % "dependsOn(extraMain)", _EXTRA_BY % ""),
+        ("build.gradle.kts", _EXTRA_BY % "", _EXTRA_BY % "dependsOn(extraMain)"),
+        ("settings.gradle.kts", 'includeBuild("b")\n', ""),
+    ],
+)
+def test_a_gradle_script_that_decides_what_a_file_sees_refuses_the_patch(
+    tmp_path: Path, path: str, before: str, after: str
+) -> None:
+    tree = tmp_path / "repo"
+    _write(
+        tree,
+        {
+            path: before,
+            "src/extraMain/kotlin/e.kt": "package p\nfun e() {}\n",
+            "src/jvmMain/kotlin/j.kt": "package p\nfun j() { e() }\n",
+        },
+    )
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+    same = _update(tree, seed, {path: before + "// a comment\n"})
+    assert same.patch_plan.eligible
+    moved = _update(tree, _snapshot(same), {path: after})
+    assert "the graph build reads changed" in moved.patch_plan.reason

@@ -28,10 +28,13 @@ from repowise.core.analysis.execution_graph import (
     is_walkable_execution_edge,
 )
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.models import GraphEdge, GraphNode, Page
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._answer_pipeline import is_subsystem_query
-from repowise.server.mcp_server._helpers import is_excluded
+from repowise.server.mcp_server._graph_files import graph_file_tests
+from repowise.server.mcp_server._helpers import edge_is_excluded, is_excluded, node_is_excluded
 from repowise.server.mcp_server._page_paths import FILE_ROW_TYPES
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server.tool_search_symbols import _tokens
@@ -130,24 +133,49 @@ def _name_score(name: str, weights: dict[str, float]) -> float:
 
 
 async def _callees(
-    session: Any, repo_id: str, sources: list[str]
+    session: Any,
+    repo_id: str,
+    sources: list[str],
+    exclude_spec: Any = None,
+    guessed: set[tuple[str, str]] | None = None,
 ) -> dict[str, list[tuple[int, str]]]:
     """``{source: [(first call line, target), ...]}`` over walkable execution edges."""
-    return await _calls(session, repo_id, sources, upstream=False)
+    return await _calls(
+        session, repo_id, sources, upstream=False, exclude_spec=exclude_spec, guessed=guessed
+    )
 
 
 async def _callers(
-    session: Any, repo_id: str, targets: list[str]
+    session: Any,
+    repo_id: str,
+    targets: list[str],
+    exclude_spec: Any = None,
+    guessed: set[tuple[str, str]] | None = None,
 ) -> dict[str, list[tuple[int, str]]]:
     """``{target: [(first call line in the caller, caller), ...]}``, as :func:`_callees`."""
-    return await _calls(session, repo_id, targets, upstream=True)
+    return await _calls(
+        session, repo_id, targets, upstream=True, exclude_spec=exclude_spec, guessed=guessed
+    )
 
 
 async def _calls(
-    session: Any, repo_id: str, nodes: list[str], *, upstream: bool
+    session: Any,
+    repo_id: str,
+    nodes: list[str],
+    *,
+    upstream: bool,
+    exclude_spec: Any = None,
+    guessed: set[tuple[str, str]] | None = None,
 ) -> dict[str, list[tuple[int, str]]]:
+    """Walkable execution edges out of (or into) *nodes*.
+
+    An edge with an end in a file the user excluded is dropped here, so no
+    step, substep, fan-out count or route hop is ever built from one.
+    *guessed*, when given, gets the ``(caller, callee)`` pairs only a guess joins.
+    """
     if not nodes:
         return {}
+    flags = await graph_file_tests(session, repo_id)
     keyed = GraphEdge.target_node_id if upstream else GraphEdge.source_node_id
     res = await session.execute(
         select(
@@ -164,13 +192,24 @@ async def _calls(
         )
     )
     out: dict[str, dict[str, int]] = {}
+    known: set[tuple[str, str]] = set()
     for src, tgt, etype, origin, conf, lines_json in res.all():
+        pair = (src, tgt)
+        if edge_is_excluded(src, tgt, exclude_spec):
+            continue
         if upstream:
             src, tgt = tgt, src
-        if not tgt or tgt == src or is_excluded_execution_path(file_of_symbol(tgt)):
+        if not tgt or tgt == src:
+            continue
+        path = file_of_symbol(tgt)
+        if is_excluded_execution_path(path, is_test=flags.get(path)):
             continue
         if not is_walkable_execution_edge(etype, origin, conf):
             continue
+        if not is_guess(origin, pair[0]):
+            known.add(pair)
+        elif guessed is not None:
+            guessed.add(pair)
         try:
             lines = [int(n) for n in json.loads(lines_json or "[]")]
         except (TypeError, ValueError):
@@ -178,14 +217,18 @@ async def _calls(
         first = min(lines) if lines else _NO_LINE
         seen = out.setdefault(src, {})
         seen[tgt] = min(first, seen.get(tgt, first))
+    if guessed is not None:
+        guessed -= known
     return {
         src: sorted((line, tgt) for tgt, line in targets.items()) for src, targets in out.items()
     }
 
 
-async def _fanout(session: Any, repo_id: str, node_ids: list[str]) -> dict[str, int]:
+async def _fanout(
+    session: Any, repo_id: str, node_ids: list[str], exclude_spec: Any = None
+) -> dict[str, int]:
     """Walkable calls per node: the same edges the trace would show."""
-    calls = await _callees(session, repo_id, node_ids)
+    calls = await _callees(session, repo_id, node_ids, exclude_spec)
     return {node: len(targets) for node, targets in calls.items()}
 
 
@@ -200,7 +243,12 @@ def _heaviest_in_order(calls: list[tuple[int, str]], fanout: dict[str, int], cap
 
 
 async def _choose_entry(
-    session: Any, repo_id: str, seed_files: list[str], words: dict[str, float]
+    session: Any,
+    repo_id: str,
+    seed_files: list[str],
+    words: dict[str, float],
+    exclude_spec: Any = None,
+    guessed: set[tuple[str, str]] | None = None,
 ) -> tuple[str, dict[str, list[tuple[int, str]]]] | None:
     res = await session.execute(
         select(GraphNode.node_id, GraphNode.name, GraphNode.file_path).where(
@@ -221,7 +269,7 @@ async def _choose_entry(
     }
     if not matches:
         return None
-    calls = await _callees(session, repo_id, sorted(matches))
+    calls = await _callees(session, repo_id, sorted(matches), exclude_spec, guessed)
 
     def rank(node_id: str) -> tuple:
         score, file_pos = matches[node_id]
@@ -233,6 +281,10 @@ async def _choose_entry(
     if len(calls.get(entry, [])) < _MIN_CALLS:
         return None
     return entry, calls
+
+
+def _guess_note(caller: str, callee: str, guessed: set[tuple[str, str]]) -> str:
+    return f" ({GUESS_PHRASE})" if (caller, callee) in guessed else ""
 
 
 def _label(node_id: str) -> str:
@@ -254,32 +306,34 @@ async def expand_via_entry_trace(
     seed_files: list[str] = []
     for h in hits[:_SEED_HITS]:
         path = file_of_symbol(h.get("target_path") or "")
-        if path and path not in seed_files:
+        if path and path not in seed_files and not is_excluded(path, exclude_spec):
             seed_files.append(path)
     if not words or not seed_files:
         return hits, []
 
-    chosen = await _choose_entry(session, repo_id, seed_files, words)
+    guessed: set[tuple[str, str]] = set()
+    chosen = await _choose_entry(session, repo_id, seed_files, words, exclude_spec, guessed)
     if chosen is None:
         return hits, []
     entry, calls = chosen
 
     direct = calls[entry]
-    fanout = await _fanout(session, repo_id, [tgt for _line, tgt in direct])
+    fanout = await _fanout(session, repo_id, [tgt for _line, tgt in direct], exclude_spec)
     steps = _heaviest_in_order(direct, fanout, _MAX_STEPS)
     heavy = sorted(steps, key=lambda s: -fanout.get(s, 0))[:_EXPAND_STEPS]
     heavy = [s for s in heavy if fanout.get(s, 0) >= _MIN_CALLS]
-    sub_calls = await _callees(session, repo_id, heavy)
+    sub_calls = await _callees(session, repo_id, heavy, exclude_spec, guessed)
     sub_fanout = await _fanout(
-        session, repo_id, [tgt for s in heavy for _line, tgt in sub_calls.get(s, [])]
+        session, repo_id, [tgt for s in heavy for _line, tgt in sub_calls.get(s, [])], exclude_spec
     )
 
     parts = []
     for step in steps:
-        label = _label(step)
+        label = _label(step) + _guess_note(entry, step, guessed)
         subs = _heaviest_in_order(sub_calls.get(step, []), sub_fanout, _MAX_SUBSTEPS)
         if subs:
-            label += " [calls, in order: " + ", ".join(_leaf(s) for s in subs) + "]"
+            called = ", ".join(_leaf(s) + _guess_note(step, s, guessed) for s in subs)
+            label += f" [calls, in order: {called}]"
         parts.append(label)
     sequence = (
         f"Calls made by {_label(entry)}, in source order (a call may sit on a branch "
@@ -300,7 +354,7 @@ async def expand_via_entry_trace(
         # No readable page for the entry: nothing to carry the order to synthesis.
         return hits, []
     entry_hit["_call_sequence"] = sequence
-    return hits, [[entry, *steps]]
+    return hits, [[entry, *(step + _guess_note(entry, step, guessed) for step in steps)]]
 
 
 async def _place_files(
@@ -397,9 +451,12 @@ async def symbol_at(session: Any, repo_id: str, path: str, line: int) -> str | N
     return (callable_ or [node_id for node_id, _kind in rows] or [None])[0]
 
 
-def _hop_row(caller: str, call_line: int, callee: str, start: int) -> str:
+def _hop_row(
+    caller: str, call_line: int, callee: str, start: int, guessed: set[tuple[str, str]]
+) -> str:
     at = f":{call_line}" if call_line < _NO_LINE else ""
-    return f"{_leaf(caller)} {file_of_symbol(caller)}{at} -> {_leaf(callee)} {file_of_symbol(callee)}:{start}"
+    hop = f"{_leaf(caller)} {file_of_symbol(caller)}{at} -> {_leaf(callee)} {file_of_symbol(callee)}:{start}"
+    return hop + _guess_note(caller, callee, guessed)
 
 
 def _mention(question: str, name: str) -> re.Match | None:
@@ -438,16 +495,23 @@ def _picked(
 
 
 def _shipped_steps(
-    calls: list[tuple[int, str]], starts: dict[str, int], seen: set[str], exclude_spec: Any
+    calls: list[tuple[int, str]],
+    starts: dict[str, int],
+    seen: set[str],
+    exclude_spec: Any,
+    flags: FileTestFlags,
 ) -> list[tuple[int, str]]:
     """The calls into indexed, shipped code (``code_origin``) not yet in the path."""
     from repowise.core.code_origin import path_origin
+
+    def ships(path: str) -> bool:
+        return path_origin(path, is_test=flags.get(path)) == "production"
 
     return [
         (line, t)
         for line, t in calls
         if t in starts and t not in seen
-        and path_origin(file_of_symbol(t)) == "production"
+        and ships(file_of_symbol(t))
         and not is_excluded(file_of_symbol(t), exclude_spec)
     ]
 
@@ -463,24 +527,32 @@ async def call_path(
     take the rows a chain needs. Each level keeps the neighbours the
     question's words name, then the heaviest, and walks on from the heaviest.
     """
+    if node_is_excluded(root, exclude_spec):
+        return []
+    flags = await graph_file_tests(session, repo_id)
     words = _question_words(question) if question else {}
     rows: list[str] = []
     seen = {root}
+    guessed: set[tuple[str, str]] = set()
     frontier = [root]
     for _depth in range(_PATH_DEPTH):
-        calls = await (_callers if upstream else _callees)(session, repo_id, frontier)
+        calls = await (_callers if upstream else _callees)(
+            session, repo_id, frontier, exclude_spec, guessed
+        )
         targets = [t for src in frontier for _line, t in calls.get(src, []) if t not in seen]
         starts = await _symbol_starts(session, repo_id, [*targets, *frontier])
-        fanout = await _fanout(session, repo_id, list(starts))
+        fanout = await _fanout(session, repo_id, list(starts), exclude_spec)
         walked: list[str] = []
         for src in frontier:
-            steps = _shipped_steps(calls.get(src, []), starts, seen, exclude_spec)
+            steps = _shipped_steps(calls.get(src, []), starts, seen, exclude_spec, flags)
             line_of = {t: line for line, t in steps}
             for target in _picked(steps, fanout, words):
                 seen.add(target)
                 walked.append(target)
                 ends = (target, src) if upstream else (src, target)
-                rows.append(_hop_row(ends[0], line_of[target], ends[1], starts.get(ends[1], 0)))
+                rows.append(
+                    _hop_row(ends[0], line_of[target], ends[1], starts.get(ends[1], 0), guessed)
+                )
         if len(rows) >= _PATH_MAX_ROWS:
             return rows[:_PATH_MAX_ROWS]
         frontier = sorted((t for t in walked if fanout.get(t)), key=lambda t: -fanout[t])
@@ -541,6 +613,7 @@ async def symbols_named(session: Any, repo_id: str, name: str) -> list[str]:
     from every homonym at once, so it is not told which one the question means."""
     from repowise.core.code_origin import path_origin
 
+    flags = await graph_file_tests(session, repo_id)
     leaf = name.rsplit(".", 1)[-1]
     res = await session.execute(
         select(GraphNode.node_id).where(
@@ -553,7 +626,11 @@ async def symbols_named(session: Any, repo_id: str, name: str) -> list[str]:
     if "." in name:
         owned = [n for n in found if n.endswith("::" + name.replace(".", "::"))]
         found = owned or found
-    shipped = [n for n in found if path_origin(file_of_symbol(n)) == "production"]
+    shipped = [
+        n
+        for n in found
+        if path_origin(path := file_of_symbol(n), is_test=flags.get(path)) == "production"
+    ]
     return shipped or found
 
 
@@ -578,21 +655,26 @@ def _route_rows(
 
 async def _route_level(
     session: Any, repo_id: str, front: list[str], mine: dict, other: dict, upstream: bool,
-    exclude_spec: Any,
+    exclude_spec: Any, guessed: set[tuple[str, str]],
 ) -> dict[str, None] | None:
     """Reach one level out of *front*, recording each new symbol's parent hop in *mine*.
 
     Returns the symbols reached (between the ends, only indexed shipped code),
     or ``None`` when the level is too wide to query.
     """
-    calls = await _calls(session, repo_id, front, upstream=upstream)
+    calls = await _calls(
+        session, repo_id, front, upstream=upstream, exclude_spec=exclude_spec, guessed=guessed
+    )
     found = {t: None for src in front for _line, t in calls.get(src, []) if t not in mine}
     if len(found) > _ROUTE_MAX_FOUND:
         return None
     defined = await _symbol_starts(session, repo_id, list(found))
     seen = set(mine)
+    flags = await graph_file_tests(session, repo_id)
     walkable = {
-        t for src in front for _line, t in _shipped_steps(calls.get(src, []), defined, seen, exclude_spec)
+        t
+        for src in front
+        for _line, t in _shipped_steps(calls.get(src, []), defined, seen, exclude_spec, flags)
     }
     new: dict[str, None] = {}
     steps = [(src, line, t) for src in sorted(front) for line, t in calls.get(src, [])]
@@ -609,13 +691,16 @@ async def _route_level(
 
 
 async def _best_route(
-    session: Any, repo_id: str, meets: list[str], fwd: dict, bwd: dict
+    session: Any, repo_id: str, meets: list[str], fwd: dict, bwd: dict, guessed: set[tuple[str, str]]
 ) -> list[str]:
     """Rows of the shortest route through one of *meets*, fewest hops without a call line first."""
     routes = [_route_rows(t, fwd, bwd) for t in meets]
     best = min(routes, key=lambda r: (len(r), sum(1 for hop in r if hop[1] >= _NO_LINE)))
     defined = await _symbol_starts(session, repo_id, [hop[2] for hop in best])
-    return [_hop_row(caller, line, callee, defined.get(callee, 0)) for caller, line, callee in best]
+    return [
+        _hop_row(caller, line, callee, defined.get(callee, 0), guessed)
+        for caller, line, callee in best
+    ]
 
 
 async def call_route(
@@ -629,22 +714,28 @@ async def call_route(
     one length, the one with the most call lines wins. Empty when none is found
     within :data:`_ROUTE_DEPTH` calls.
     """
-    fwd: dict[str, tuple[str, int] | None] = dict.fromkeys(starts)
-    bwd: dict[str, tuple[str, int] | None] = dict.fromkeys(ends)
+    # An excluded end never seeds a frontier, so no route starts or stops in one.
+    fwd: dict[str, tuple[str, int] | None] = dict.fromkeys(
+        s for s in starts if not node_is_excluded(s, exclude_spec)
+    )
+    bwd: dict[str, tuple[str, int] | None] = dict.fromkeys(
+        e for e in ends if not node_is_excluded(e, exclude_spec)
+    )
     if set(fwd) & set(bwd):
         return []
     fwd_front, bwd_front = list(fwd), list(bwd)
+    guessed: set[tuple[str, str]] = set()
     for _level in range(_ROUTE_DEPTH):
         if not fwd_front or not bwd_front or len(fwd) + len(bwd) > _ROUTE_MAX_VISITED:
             break
         upstream = len(bwd_front) < len(fwd_front)
         front, mine, other = (bwd_front, bwd, fwd) if upstream else (fwd_front, fwd, bwd)
-        new = await _route_level(session, repo_id, front, mine, other, upstream, exclude_spec)
+        new = await _route_level(session, repo_id, front, mine, other, upstream, exclude_spec, guessed)
         if new is None:
             break
         meets = [t for t in new if t in other]
         if meets:
-            return await _best_route(session, repo_id, meets, fwd, bwd)
+            return await _best_route(session, repo_id, meets, fwd, bwd, guessed)
         if upstream:
             bwd_front = list(new)
         else:

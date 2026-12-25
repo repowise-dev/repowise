@@ -15,6 +15,7 @@ Callers:
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from repowise.core.pipeline.modes import OrchestratorMode
 from repowise.core.pipeline.progress import ProgressCallback
 
 from ._run.state import PipelineRun, attach_cost_tracker, hooked_progress, start_checkpointer
+from .phase_timing import timed
 
 # The ``_run`` stage modules call these phase functions through this module
 # (``_orch.<name>``), so imports and patches on the orchestrator keep reaching them.
@@ -114,15 +116,26 @@ class PipelineResult:
     doc_drift_report: Any | None = None
     """``DocDriftReport`` or None — populated by ``_run_doc_drift_analysis``."""
 
+    dead_code_failed: bool = False
+    """The dead-code pass raised, so ``dead_code_report`` is None and the store records it."""
+
     # Traversal stats
     traversal_stats: Any | None = None
     """``TraversalStats`` from the file traverser, or None."""
+
+    walk_excludes: list[str] | None = None
+    """Exclude patterns of a walk that left nothing else out and took in no
+    submodule or nested repo; None for any other walk (:mod:`.held_files`)."""
 
     # Detected tech stack (languages, frameworks, databases, infra).
     # Stored as plain dicts (``{"name", "version", "category"}``) so the
     # persistence layer can serialise without importing the editor_files
     # data module. Populated post-traversal during the graph build phase.
     tech_stack: list[dict] = field(default_factory=list)
+
+    document_section_pages: list[Any] = field(default_factory=list)
+    """Section rows persistence wrote this run (``SectionRow``), for the caller
+    to add to the full-text index and vector store after its session closes."""
 
     repo_path: str = ""
     """Working tree this run walked. Empty when the caller did not set it;
@@ -150,6 +163,12 @@ class PipelineResult:
     it is already on disk — and writes only analysis + generation. False for
     every non-resume caller, which persist the full result as before."""
 
+    analysis_persisted_incrementally: bool = False
+    """True when this run's ANALYSIS checkpoint wrote the analysis rows. The
+    final persist then skips writing them again. False when the checkpoint
+    failed or did not run (a resumed run that reused the persisted analysis
+    included), so the final persist writes them as before."""
+
     authoritative_page_types: set[str] = field(default_factory=set)
     """Structural page types this run fully decided — i.e. its emitted set is
     "exactly these, possibly none". The stale-page sweep retires prior rows of
@@ -159,6 +178,11 @@ class PipelineResult:
     curated run with a real KG; left empty on degraded/community fallback and
     on incremental no-KG paths, which preserves degradation honesty (a fallback
     run never wipes curated pages it could not reproduce)."""
+
+    issue_links: tuple[Any, ...] = ()
+    """``FetchedIssueLinks`` passed to ``run_pipeline`` and counted in its git
+    walk; ``persist_pipeline_result`` stores them. Empty for every caller that
+    passed none."""
 
     preserved_page_ids: set[str] = field(default_factory=set)
     """Page ids a ``--resume`` run skipped because a prior run already wrote
@@ -208,6 +232,7 @@ async def run_pipeline(
     resume_controller: ResumeController | None = None,
     coverage_report_paths: list[Path] | None = None,
     derive_environment_facts: bool = False,
+    issue_links: Sequence[Any] = (),
 ) -> PipelineResult:
     """Run the repowise indexing/analysis/generation pipeline.
 
@@ -234,7 +259,7 @@ async def run_pipeline(
         A configured embedder instance for vector embeddings. Falls back to
         ``MockEmbedder`` when None.
     vector_store:
-        A pre-constructed vector store (e.g. ``LanceDBVectorStore``). Falls
+        A pre-constructed vector store (e.g. ``NumpyVectorStore``). Falls
         back to ``InMemoryVectorStore`` when None and *generate_docs* is True.
     concurrency:
         Maximum concurrent LLM calls during generation.
@@ -255,6 +280,17 @@ async def run_pipeline(
         store the answer as a fact about the user's repository. The facts read
         off the walk itself are unconditional and unaffected by this flag.
 
+    issue_links:
+        ``FetchedIssueLinks`` from :func:`repowise.core.issues.sync.fetch_issue_links`,
+        for a host indexing a checkout that has no index yet. Their bug and
+        incident links count as fixes in the git walk, and persisting the
+        result stores them. Empty by default: the walk reads the links the
+        store already holds. One entry per source, since storing a complete
+        fetch drops that source's other links on the commits it covers.
+        Ceiling: a ``resume_controller`` run writes its git rows at the index
+        checkpoint and never stores these links, so pass them only to a run
+        without one, as a host indexing a fresh checkout does.
+
     Returns
     -------
     PipelineResult
@@ -263,7 +299,6 @@ async def run_pipeline(
     repo_path = Path(repo_path).resolve()
     start = time.monotonic()
     progress = hooked_progress(progress)
-    checkpointer = await start_checkpointer(job_store, repo_path)
     attach_cost_tracker(llm_client, cost_tracker)
     run = PipelineRun(
         repo_path=repo_path,
@@ -275,7 +310,6 @@ async def run_pipeline(
         generate_docs=generate_docs and mode.allows_doc_generation,
         git_tier=mode.git_tier,
         progress=progress,
-        checkpointer=checkpointer,
         commit_depth=max(1, commit_depth),
         follow_renames=follow_renames,
         skip_tests=skip_tests,
@@ -296,6 +330,7 @@ async def run_pipeline(
         on_page_ready=on_page_ready,
         resume_controller=resume_controller,
         coverage_report_paths=coverage_report_paths,
+        issue_links=tuple(issue_links),
     )
 
     # The stage modules import this module, so they load here, at the call:
@@ -303,15 +338,19 @@ async def run_pipeline(
     from ._run.analysis import run_analysis_phase
     from ._run.generation import run_generation_phase, trace_execution_flows
     from ._run.index import run_index_phase
+    from .held_routes import hold_routes_of_run
 
-    await run_index_phase(run)
-    await run_analysis_phase(run)
-    await run_generation_phase(run)
-    await trace_execution_flows(run)
-    # Close only on success: after an exception the checkpointer stays open so
-    # interrupted phases stay RUNNING for a resumable re-run.
-    if checkpointer is not None:
-        await checkpointer.aclose()
+    checkpointer = await start_checkpointer(job_store, repo_path)
+    try:
+        await run_index_phase(run)
+        await run_analysis_phase(run)
+        with timed(getattr(run.progress, "table", None), "routes"):
+            await hold_routes_of_run(run)
+        await run_generation_phase(run)
+        await trace_execution_flows(run)
+    finally:
+        if checkpointer is not None:
+            await checkpointer.aclose()
     return _build_result(run)
 
 
@@ -334,6 +373,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         git_meta_map=run.git_meta_map,
         git_summary=run.git_summary,
         dead_code_report=run.dead_code_report,
+        dead_code_failed=run.dead_code_failed,
         decision_report=run.decision_report,
         health_report=run.health_report,
         doc_drift_report=run.doc_drift_report,
@@ -341,6 +381,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         knowledge_graph_result=run.knowledge_graph_result,
         generated_pages=run.generated_pages,
         traversal_stats=run.traversal_stats,
+        walk_excludes=run.walk_excludes,
         repo_name=run.repo_path.name,
         file_count=len(parsed_files),
         symbol_count=symbol_count,
@@ -354,7 +395,11 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         index_persisted_incrementally=(
             resume_controller.index_persisted if resume_controller is not None else False
         ),
+        analysis_persisted_incrementally=(
+            resume_controller.analysis_persisted if resume_controller is not None else False
+        ),
         authoritative_page_types=run.authoritative_page_types,
         preserved_page_ids=run.preserved_page_ids,
+        issue_links=run.issue_links,
     )
 

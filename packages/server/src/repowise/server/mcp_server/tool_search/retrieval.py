@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Sequence
+from types import SimpleNamespace
 from typing import Any
 
 from repowise.core.persistence.database import get_session
@@ -17,6 +17,7 @@ from repowise.server.mcp_server._answer_pipeline import (
     _RRF_K,
     _RRF_SCORE_SCALE,
     _SYMBOL_LEG_RRF_K,
+    _safe_fts_search,
     leg_ranks,
 )
 from repowise.server.mcp_server._answer_pipeline.leg_record import _record_leg, vector_leg_within
@@ -31,7 +32,6 @@ from repowise.server.mcp_server._helpers import (
     vector_search_timeout_s,
 )
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._page_paths import (
     PAGELESS_FILE,
     file_candidates,
@@ -43,13 +43,17 @@ from repowise.server.mcp_server._query_shape import (
     _fetch_limit_for,
 )
 from repowise.server.mcp_server._retrieval_rank import boost_named_paths
+from repowise.server.mcp_server._search_scope import search_scope, searched
 from repowise.server.mcp_server.tool_search_symbols import file_path_index
 
+from .concept_lift import definition_lifts, lift_named_rows
 from .ordering import _collapse_by_file
 from .ranking import (
+    _cap_and_order_document_hits,
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
+    _file_ranking_data,
     _filter_by_kind,
     _minor_spotlights,
     _rescue_all_decision_window,
@@ -58,6 +62,7 @@ from .ranking import (
 from .serve import (
     _assign_confidence,
     _attach_paths,
+    _drop_internal_ranking_fields,
     _load_page_info,
     _page_language,
     _serve_snippets,
@@ -68,12 +73,8 @@ _log = logging.getLogger("repowise.mcp.search")
 
 
 async def _safe_fts(ctx, query: str, limit: int) -> list:
-    """FTS search, bounded and failure-swallowing (returns [] on error/timeout)."""
-    if ctx.fts is None:
-        return []
-    with contextlib.suppress(Exception):
-        return await asyncio.wait_for(ctx.fts.search(query, limit=limit), timeout=5.0)
-    return []
+    """FTS search over the call's scope; [] on error or timeout, which is recorded."""
+    return await _safe_fts_search(ctx, query, search_scope(), limit=limit)
 
 
 async def _safe_vector(ctx, query: str, limit: int) -> list:
@@ -126,6 +127,24 @@ def _symbol_leg_target(fused: dict[str, dict], page_id: str) -> str:
     return best or page_id
 
 
+def _apply_lifts(fused: dict[str, dict], lifts: dict[str, float], entry_rows: list[dict]) -> None:
+    """Credit each concept lift to its file's best fused page, seeding one no leg made."""
+    for page_id, lift in lifts.items():
+        target = _symbol_leg_target(fused, page_id)
+        if target in fused:
+            fused[target]["_rrf"] += lift / _RRF_SCORE_SCALE
+            fused[target]["_named"] = True
+    for row in entry_rows:
+        target = _symbol_leg_target(fused, row["page_id"])
+        if target not in fused:
+            hit = SimpleNamespace(**row, snippet=(row.get("summary") or "")[:200])
+            fused[target] = _fused_entry(hit)
+            # No leg reached it: the index's curated entry points did.
+            fused[target]["_sources"].add("entry_point")
+        fused[target]["_rrf"] += row["lift"] / _RRF_SCORE_SCALE
+        fused[target]["_named"] = True
+
+
 def _fused_entry(r) -> dict:
     """Seed a fused-result dict from a retriever hit (RRF score added by caller)."""
     entry = {
@@ -171,10 +190,13 @@ async def _vector_leg(ctx, query: str, fetch_limit: int) -> list:
 
 
 async def _lexical_legs(ctx, query: str, fetch_limit: int) -> Sequence[list]:
+    # Each narrows inside its own search. The vector stores have no path filter,
+    # so a scope keeps only the rows of that leg's window it covers.
+    scoped = {"scope": scope} if (scope := search_scope()) else {}
     return await asyncio.gather(
         _pkg._safe_fts(ctx, query, fetch_limit),
-        _pkg._safe_symbol_search(ctx, query, pageless=True),
-        _pkg._safe_filename_search(ctx, query),
+        _pkg._safe_symbol_search(ctx, query, pageless=True, **scoped),
+        _pkg._safe_filename_search(ctx, query, **scoped),
     )
 
 
@@ -206,8 +228,8 @@ async def _fused_retrieve(
     ``semantic=False`` runs without the vector leg, for a caller whose
     question an exact identifier hit already answers.
     """
-    vec_results, fts_results, sym_results, name_results = await _run_legs(
-        ctx, query, fetch_limit, semantic=semantic
+    (vec_results, fts_results, sym_results, name_results), entry_rows = await asyncio.gather(
+        _run_legs(ctx, query, fetch_limit, semantic=semantic), _pkg.entry_point_rows(ctx, query)
     )
 
     fused: dict[str, dict] = {}
@@ -229,6 +251,8 @@ async def _fused_retrieve(
         entry = fused.setdefault(_symbol_leg_target(fused, r.page_id), _fused_entry(r))
         entry["_rrf"] += 1.0 / (rank + _SYMBOL_LEG_RRF_K)
         entry["_sources"].add("symbol")
+        # Coverage reranking judges the page on the names that earned it, as in get_answer.
+        entry["_symbol_names"] = getattr(r, "symbol_names", ())
     # Files whose file name the query's words spell, weighted as a name match.
     # It adds files the other legs missed and never reorders a page they found.
     # A name of three or more words the query spells in full weighs like a page hit.
@@ -239,6 +263,7 @@ async def _fused_retrieve(
         entry = fused.setdefault(target, _fused_entry(r))
         entry["_rrf"] += 1.0 / (rank + (_RRF_K if full else _FILENAME_LEG_RRF_K))
         entry["_sources"].add("filename")
+    _apply_lifts(fused, definition_lifts(query, sym_results), entry_rows)
 
     output: list[dict] = []
     for entry in fused.values():
@@ -285,16 +310,18 @@ async def _search_single_repo(
     # (test demotion needs target_path to classify a test file page).
     minor: set[str] = set()
     origins: dict[str, str] = {}
+    flags = None
     if output:
         async with get_session(ctx.session_factory) as session:
-            page_info, tombstoned, _ = await _load_page_info(session, output)
             repo_id = (await _get_repo(session)).id
+            page_info, tombstoned, _ = await _load_page_info(session, repo_id, output)
             path_index = await file_path_index(session, repo_id)
             minor = await _minor_spotlights(session, output, query, repo_id)
-            origins = await file_origins(session, repo_id, page_info.values())
+            _attach_paths(output, page_info)
+            flags, origins = await _file_ranking_data(session, repo_id, output)
         output = [item for item in output if item["page_id"] not in tombstoned]
-        _attach_paths(output, page_info)
         output = filter_dicts_by_key(output, "target_path", _pkg._get_exclude_spec(ctx.path))
+        output = [item for item in output if searched(item.get("target_path"))]
         boost_named_paths(
             output,
             query,
@@ -302,13 +329,18 @@ async def _search_single_repo(
             len(path_index.paths),
             score_key="relevance_score",
         )
+        lift_named_rows(output, score_key="relevance_score")
 
     _downweight_test_pages(output, query, origins)
     _sort_demoting_noise(output, query, minor, origins)
     output = _dedup_decisions(output)
 
-    output = _filter_by_kind(output, kind)
-    return _collapse_by_file(output)[:limit]
+    output = _filter_by_kind(output, kind, flags)
+    _drop_internal_ranking_fields(output)
+    # The concept pool hybrid mode and every workspace repo serve from: capped
+    # here, so no mode lets document sections crowd out code.
+    window, _ = _cap_and_order_document_hits(_collapse_by_file(output), kind, limit)
+    return window[:limit]
 
 
 def _neg_score(key: str):
@@ -333,7 +365,9 @@ async def _federated_search(
     all_results = merge_ranked(
         (rows for _, rows in answered), _neg_score("rrf_score"), per_repo_cap=limit
     )
-    output = all_results[:limit]
+    # Each repo's list is capped already; the merge can still stack them.
+    output, _ = _cap_and_order_document_hits(all_results, kind, limit)
+    output = output[:limit]
 
     # Derive confidence from RRF position
     _assign_confidence(output, "rrf_score", "confidence_score")

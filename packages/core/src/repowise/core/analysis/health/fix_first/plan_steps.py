@@ -6,10 +6,8 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from repowise.core.analysis.health.refactoring.recipe import ELSEWHERE_NOTE, plan_anchors
 from repowise.core.analysis.health.rows import field, json_field
 from repowise.core.analysis.health.worth import LowPriority
-from repowise.core.ci.markdown import code as md_code
 
 from . import text
 from ._parts import _helper_code, _open, object_code, shared_object
@@ -59,11 +57,16 @@ def _span(plan: Any) -> tuple[int | None, int | None]:
 
 
 def _refactor_step(
-    order: int, step: Mapping[str, Any], plan: Any, command: str | None = None
+    order: int,
+    step: Mapping[str, Any],
+    plan: Any,
+    command: str | None = None,
+    *,
+    shared_name: bool = False,
 ) -> FixStep:
     kind = step.get("refactoring_type") or ""
     path = step.get("file_path") or ""
-    sym = text.short_symbol(step.get("target_symbol")) or text.basename(path)
+    sym = _step_symbol(step, path, shared_name=shared_name)
     body = _plan_body(plan)
     phrase = _STEP_TEXT.get(kind)
     line_text = (
@@ -73,6 +76,14 @@ def _refactor_step(
     mechanical = (step.get("applicability") or {}).get("classification") == "mechanical"
     line = _span(plan)[0] or step.get("line_start")
     return FixStep(order, line_text, path, line, mechanical, **code, command=command)
+
+
+def _step_symbol(step: Mapping[str, Any], path: str, *, shared_name: bool) -> str:
+    """The symbol a step edits, with its start line when *shared_name*:
+    another step of the item edits a different method of this name."""
+    line = step.get("line_start")
+    sym = text.subject(step.get("target_symbol"), path, line)
+    return f"{sym} (line {line})" if shared_name and line else sym
 
 
 def _first_four(names: list[str]) -> str:
@@ -113,25 +124,23 @@ def _move_method_text(sym: str, path: str, plan: Any, body: Mapping[str, Any]) -
 
 
 def _extract_text(sym: str, body: Mapping[str, Any], start: Any, end: Any) -> str:
-    """An Extract Method step: its span by the text it starts and ends with
-    when the plan anchored it (line numbers move with every edit), else by
-    its lines; a staged plan's step is its first stage."""
+    """An Extract Method step in words: its span by its lines, the helper it
+    becomes; a staged plan's step is its first stage. The plan's text anchors
+    stay on the plan (``recipe._extract_step``) for an agent's string-matching
+    edit: quoted here they put raw, indented source lines in a one-line step."""
     into = text.signature(
         body.get("suggested_name"),
         list(body.get("params") or []),
         list(body.get("returns") or []),
         is_async=bool(body.get("needs_async", False)),
     )
-    anchors = plan_anchors(body.get("anchors"))
-    # Worded like the plan's own step (``recipe._extract_step``).
-    if anchors is not None:
-        where = f"{sym} from {md_code(anchors['first'])} to {md_code(anchors['last'])}"
-    else:
-        where = f"lines {start}-{end} of {sym}" if start and end else f"part of {sym}"
-    line_text = _stage_one(f"Extract {where} into {into}", body)
-    if anchors is not None and anchors["unique_in"] == "function":
-        line_text = f"{line_text}. {ELSEWHERE_NOTE}"
-    return line_text
+    where = f"lines {start}-{end} of {sym}" if start and end else f"part of {sym}"
+    symbol = body.get("new_symbol")
+    if isinstance(symbol, dict) and symbol.get("kind") == "paragraph":
+        # A COBOL paragraph takes nothing and returns nothing: it is PERFORMed.
+        name = body.get("suggested_name") or "a new paragraph"
+        return f"Extract {where} into paragraph {name} and PERFORM it in their place"
+    return _stage_one(f"Extract {where} into {into}", body)
 
 
 def _extract_ready(body: Mapping[str, Any]) -> bool:
@@ -196,22 +205,18 @@ def _stage_one(line_text: str, body: Mapping[str, Any]) -> str:
 
 
 def _uncut_cycle_text(path: str, plan: Any) -> str:
-    """A cycle step with no import line to cut, labelled when it is idiomatic."""
-    if _plan_body(plan).get("idiom"):
-        return (
-            f"Optional: {text.basename(path)} is in an import cycle within one "
-            "directory, which is idiomatic in this language"
-        )
+    """A cycle step with no import line to cut, optional inside one folder."""
+    if _plan_body(plan).get("inside_folder"):
+        return f"Optional: {text.basename(path)} is in an import cycle inside one folder"
     return f"Break the import cycle at {text.basename(path)}"
 
 
 def _cut_edge(plan: Any) -> dict[str, Any] | None:
     """The first cut edge whose import line is stored.
 
-    An idiomatic cycle (one directory of a language that compiles mutual
-    references in one pass) has no edge to cut, so it never reads as a must-do.
+    A cycle inside one folder has no edge to cut, so it never reads as a must-do.
     """
-    if _plan_body(plan).get("idiom"):
+    if _plan_body(plan).get("inside_folder"):
         return None
     for edge in _plan_body(plan).get("cut_edges") or ():
         if isinstance(edge, dict) and edge.get("line") and edge.get("from") and edge.get("to"):
@@ -247,6 +252,25 @@ def _concrete(step: Mapping[str, Any], plan: Any) -> bool:
 def _extraction_worth(plan: Any) -> tuple[int, int]:
     evidence = _evidence(plan)
     return int(evidence.get("ccn_removed") or 0), int(evidence.get("slice_nloc") or 0)
+
+
+#: A stored plan is a finding's first step only when it removes at least this
+#: share of the function's CCN, or ``MIN_STEP_DECISIONS``, whichever is smaller.
+MIN_STEP_SHARE = 0.10
+MIN_STEP_DECISIONS = 5
+
+
+def _meaningful_step(plan: Any, ccn: int) -> bool:
+    """Whether an Extract Method plan is worth naming as a finding's first step.
+
+    Lifting two decisions out of a CCN-90 function reads as a fix and leaves the
+    problem where it was, so the plan must remove a meaningful share of the
+    function's ``ccn`` (``MIN_STEP_SHARE`` / ``MIN_STEP_DECISIONS``; the floor
+    alone when no CCN is measured). A staged plan's ``ccn_removed`` is the whole
+    split, which its step names.
+    """
+    bar = min(MIN_STEP_SHARE * ccn, MIN_STEP_DECISIONS) if ccn else MIN_STEP_DECISIONS
+    return _extraction_worth(plan)[0] >= bar
 
 
 def _extractions(plans: Iterable[Any]) -> dict[tuple[str, str], list[Any]]:

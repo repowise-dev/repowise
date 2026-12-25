@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.exclusion import is_excluded, node_is_excluded
+from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -79,17 +81,22 @@ async def forwarding_wrapper_callers(
     *,
     limit: int = MAX_WRAPPER_CALLER_ROWS,
     known_nodes: dict[str, GraphNode] | None = None,
+    exclude_spec: Any = None,
 ) -> list[dict[str, Any]]:
     """Rows for the callers of every forwarding wrapper among ``caller_ids``.
 
     ``caller_ids`` are the target's direct callers, best first; wrappers are
     expanded in that order. A row has the direct-caller shape plus
-    ``via_wrapper`` (the wrapper's symbol id) and ``call_line`` when the edge
-    records one. A wrapper no call edge reaches
+    ``via_wrapper`` (the wrapper's symbol id), ``call_line`` when the edge
+    records one and ``guess`` when either call is one. A wrapper no call edge reaches
     falls back to the files importing it by name or wholesale, shaped like a
     file-level caller row (``imports: true``): a dynamic import consumed in a
     callback is the usual reason the call itself went unresolved.
     ``known_nodes`` saves the caller-node read when the caller already holds them.
+
+    With ``exclude_spec``, a wrapper in an excluded file is never followed, and
+    an excluded outer caller or importer neither takes a row nor stops the
+    importer fallback.
     """
     if not caller_ids or limit <= 0:
         return []
@@ -100,6 +107,7 @@ async def forwarding_wrapper_callers(
         cid
         for cid in caller_ids
         if (n := candidates.get(cid)) is not None
+        and not node_is_excluded(cid, exclude_spec)
         and n.kind in _WRAPPER_KINDS
         and (_span(n) or _MAX_SAME_NAME_SPAN + 1) <= _MAX_SAME_NAME_SPAN
     ]
@@ -107,15 +115,21 @@ async def forwarding_wrapper_callers(
         return []
 
     callees: dict[str, set[str]] = {cid: set() for cid in small}
+    # Wrappers whose own call of the target is a guess: every row through one rests on it.
+    guessed: set[str] = set()
     res = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+        select(
+            GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.resolution_origin
+        ).where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.source_node_id.in_(small),
             GraphEdge.edge_type == "calls",
         )
     )
-    for src, dst in res.all():
+    for src, dst, origin in res.all():
         callees[src].add(dst)
+        if dst == target.node_id and is_guess(origin, src):
+            guessed.add(src)
     wrappers = [cid for cid in small if _is_wrapper(candidates[cid], target, callees[cid])]
     if not wrappers:
         return []
@@ -130,22 +144,30 @@ async def forwarding_wrapper_callers(
     )
     inbound: dict[str, list[GraphEdge]] = {w: [] for w in wrappers}
     for edge in res.scalars().all():
-        inbound[edge.target_node_id].append(edge)
+        if not node_is_excluded(edge.source_node_id, exclude_spec):
+            inbound[edge.target_node_id].append(edge)
 
     # The target, its direct callers and the wrappers are already accounted
     # for; skipping them is also what keeps a wrapper cycle from re-entering.
     seen = {target.node_id, *caller_ids}
-    picked: list[tuple[GraphEdge, str]] = []
+    chains: list[tuple[GraphEdge, str]] = []
     unreached: list[str] = []
     for wrapper_id in wrappers:
         edges = sorted(inbound[wrapper_id], key=lambda e: (-(e.confidence or 0), e.source_node_id))
         if not edges:
             unreached.append(wrapper_id)
-        for edge in edges:
-            if edge.source_node_id in seen:
-                continue
-            seen.add(edge.source_node_id)
-            picked.append((edge, wrapper_id))
+        chains += [(edge, wrapper_id) for edge in edges]
+
+    def rests_on_guess(chain: tuple[GraphEdge, str]) -> bool:
+        edge, wrapper_id = chain
+        return wrapper_id in guessed or is_guess(edge.resolution_origin, edge.source_node_id)
+
+    # Guesses last, so a caller with a known chain is shown by that one.
+    picked: list[tuple[GraphEdge, str]] = []
+    for chain in sorted(chains, key=rests_on_guess):
+        if chain[0].source_node_id not in seen:
+            seen.add(chain[0].source_node_id)
+            picked.append(chain)
 
     nodes = await get_graph_nodes_by_ids(session, repo_id, [e.source_node_id for e, _ in picked])
     rows: list[dict[str, Any]] = []
@@ -162,6 +184,8 @@ async def forwarding_wrapper_callers(
         }
         if edge.resolution_origin:
             row["via"] = edge.resolution_origin
+        if rests_on_guess((edge, wrapper_id)):
+            row["guess"] = True
         if call_line := first_call_line(edge.call_lines_json):
             row["call_line"] = call_line
         row["via_wrapper"] = wrapper_id
@@ -170,13 +194,15 @@ async def forwarding_wrapper_callers(
     if unreached and len(rows) < limit:
         seen_files = {file_of_symbol(sid) for sid in seen}
         imported = await files_importing(
-            session, repo_id, [candidates[w] for w in unreached], seen_files
+            session, repo_id, [candidates[w] for w in unreached], seen_files, exclude_spec
         )
         for importer, confidence, wrapper_id, named in imported[: limit - len(rows)]:
             row = {"file": importer, "imports": True, "confidence": confidence}
             # A wholesale (``*``) import names no symbol: the file is a lead, not a proven caller.
             if not named:
                 row["wholesale"] = True
+            if wrapper_id in guessed:
+                row["guess"] = True
             row["via_wrapper"] = wrapper_id
             rows.append(row)
     return rows
@@ -187,6 +213,7 @@ async def files_importing(
     repo_id: str,
     symbols: list[GraphNode],
     skip_files: set[str],
+    exclude_spec: Any = None,
 ) -> list[tuple[str, float | None, str, bool]]:
     """``(importer, confidence, symbol_id, named)`` for files importing a symbol.
 
@@ -195,7 +222,8 @@ async def files_importing(
 
     One row per importing file, outside ``skip_files``, in a stable order. The
     file-level edge is all the graph has when the symbol is passed by
-    reference or loaded dynamically rather than called.
+    reference or loaded dynamically rather than called. An importer in an
+    excluded file is skipped here, before the caller's row cap.
     """
     by_file: dict[str, list[GraphNode]] = {}
     for node in symbols:
@@ -213,7 +241,7 @@ async def files_importing(
     out: list[tuple[str, float | None, str, bool]] = []
     for edge in sorted(res.scalars().all(), key=lambda e: (e.target_node_id, e.source_node_id)):
         importer = edge.source_node_id
-        if importer in seen:
+        if importer in seen or is_excluded(importer, exclude_spec):
             continue
         names = imported_names(edge)
         candidates = by_file[edge.target_node_id]

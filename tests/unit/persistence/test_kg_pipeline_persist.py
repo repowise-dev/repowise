@@ -34,7 +34,6 @@ async def test_persists_entry_points_from_project(async_session, repo):
         project={
             "name": "demo",
             "entry_points": ["src/main.py"],
-            "entry_candidates": ["src/main.py", "src/app.py"],
         }
     )
     await persist_generation(result, async_session, repo.id)
@@ -42,7 +41,6 @@ async def test_persists_entry_points_from_project(async_session, repo):
     meta = await get_kg_project_meta(async_session, repo.id)
     assert meta is not None
     assert json.loads(meta.entry_points_json) == ["src/main.py"]
-    assert json.loads(meta.entry_candidates_json) == ["src/main.py", "src/app.py"]
 
 
 async def test_persists_file_node_meta_with_prefix_stripped(async_session, repo):

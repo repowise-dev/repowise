@@ -9,7 +9,9 @@ rows.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import logging
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
@@ -23,7 +25,12 @@ from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES, FILE_DEPENDENCY
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.index_cache import IndexStampCache, index_stamp
 from repowise.core.persistence.models import GraphNode, HealthFileMetric, Repository
-from repowise.core.persistence.read_snapshots import read_snapshot, refresh_snapshot, snapshot_key
+from repowise.core.persistence.read_snapshots import (
+    build_and_store,
+    read_snapshot,
+    refresh_snapshot,
+    snapshot_key,
+)
 from repowise.core.test_paths import is_test_support_module
 
 from .forward import CallGraphView, files_reached_by_tests
@@ -37,10 +44,13 @@ from .model import (
     ReachDistance,
     ReachedBy,
     ReachRow,
+    ReachState,
+    tests_named_for,
 )
 from .walk import call_walk, helper_walk, states_walk, tier_walk
 
 _T = TypeVar("_T")
+_log = logging.getLogger(__name__)
 
 
 async def drive(
@@ -79,6 +89,8 @@ async def _answer(
         return await _edges_into(
             session, repo_id, keys, sorted(FILE_DEPENDENCY_EDGE_TYPES), frozenset()
         )
+    if need.kind == "chained":
+        return (await _cached_chained_files(session, repo_id)).intersection(keys)
     return await _known_files(session, repo_id, keys)
 
 
@@ -163,6 +175,29 @@ async def cached_file_paths(session: AsyncSession, repo_id: str) -> frozenset[st
     return _cache.remember(key, frozenset(row[0] for row in res.all()))
 
 
+async def _cached_chained_files(session: AsyncSession, repo_id: str) -> frozenset[str]:
+    """Every file a chain of imports leads to from a test, read once per index state."""
+    key = await _cache.key(session, repo_id, "chained_files")
+    if key in _cache:
+        return _cache.get(key)
+    graph, _wide = await cached_import_graphs(session, repo_id)
+    return _cache.remember(key, graph.loaded_by(await cached_test_files(session, repo_id)))
+
+
+async def warm_test_reach(session: AsyncSession, repo_id: str) -> None:
+    """Read what every :func:`any_tests_reaching` shares, before several run on *session* at once.
+
+    The first read of the masks opens a savepoint, which a second task using
+    the same session at that moment breaks. Never raises: a read that fails
+    here fails again where it is needed, and is answered there.
+    """
+    try:
+        await cached_test_masks(session, repo_id)
+        await _cached_chained_files(session, repo_id)
+    except Exception:
+        _log.debug("warming the test reach of %s failed", repo_id, exc_info=True)
+
+
 async def cached_hub_files(session: AsyncSession, repo_id: str) -> frozenset[str]:
     """:func:`~.hubs.call_hub_files` by the stored call edges, read once per index state."""
     key = await _cache.key(session, repo_id, "hubs")
@@ -207,52 +242,98 @@ def _masks_snapshot_key(stamp: tuple[Any, ...]) -> str:
     return snapshot_key(MASKS_SNAPSHOT_KIND, stamp)
 
 
-async def cached_test_masks(session: AsyncSession, repo_id: str) -> dict[str, frozenset[str]]:
+async def cached_test_masks(
+    session: AsyncSession, repo_id: str, *, store: bool = True
+) -> dict[str, frozenset[str]]:
     """:func:`~.mocks.replaced_files` for the stored test files, read from the checkout.
 
     Read once per index state, like the graph it pairs with: from this
-    process's cache, else the copy the last index run stored
-    (:func:`write_test_masks_snapshot`), else built here. Building reads and
-    parses every test file, which is most of a first call's cost on a large
-    repository. A test edited since the index is read as indexed, like the
-    import edges the masks are applied to; the next update reads the edit.
-    No checkout on disk means no masks, so every test keeps its reach.
+    process's cache, else the stored copy (:func:`write_test_masks_snapshot`
+    at index time), else built here and stored for the next process
+    (:func:`~repowise.core.persistence.read_snapshots.build_and_store`), so a
+    store whose copy predates this version pays the build once, not on every
+    server start. Building reads and parses every test file, which is most of
+    a first call's cost on a large repository. A test edited since the index
+    is read as indexed, like the import edges the masks are applied to; the
+    next update reads the edit. No checkout on disk means no masks, so every
+    test keeps its reach.
+
+    Not stored: a build with no checkout to read (a later reader may have
+    one), and a build
+    for a writer: ``store=False``, or a session inside a savepoint, which is
+    an index run writing its own views (a second connection committing under
+    its open read would fail its later flush).
     """
     key = await _cache.key(session, repo_id, "masks")
     if key in _cache:
         return _cache.get(key)
-    stored = await read_snapshot(session, repo_id, MASKS_SNAPSHOT_KIND, _masks_snapshot_key(key[2]))
+    snap_key = _masks_snapshot_key(key[2])
+    stored = await read_snapshot(session, repo_id, MASKS_SNAPSHOT_KIND, snap_key)
     if isinstance(stored, dict):
-        return _cache.remember(key, {test: frozenset(hits) for test, hits in stored.items()})
-    return _cache.remember(key, await _build_test_masks(session, repo_id))
+        return _cache.remember(key, _masks_from_json(stored))
+    if not store or session.in_nested_transaction():
+        masks, _complete = await _build_test_masks(session, repo_id)
+        return _cache.remember(key, masks)
+
+    built: list[dict[str, frozenset[str]]] = []
+
+    async def build(on: AsyncSession) -> dict[str, list[str]] | None:
+        masks, complete = await _build_test_masks(on, repo_id)
+        built.append(masks)
+        # A null payload reads as a miss, so the next reader builds again.
+        return _masks_to_json(masks) if complete else None
+
+    await build_and_store(session, repo_id, MASKS_SNAPSHOT_KIND, snap_key, build)
+    return _cache.remember(key, built[-1])
+
+
+def _masks_to_json(masks: Mapping[str, frozenset[str]]) -> dict[str, list[str]]:
+    return {test: sorted(hits) for test, hits in sorted(masks.items())}
+
+
+def _masks_from_json(stored: Mapping[str, list[str]]) -> dict[str, frozenset[str]]:
+    return {test: frozenset(hits) for test, hits in stored.items()}
 
 
 async def write_test_masks_snapshot(session: AsyncSession, repo_id: str) -> bool:
     """Store :func:`cached_test_masks` under the index state it was built from."""
 
     async def build() -> dict[str, list[str]]:
-        masks = await cached_test_masks(session, repo_id)
-        return {test: sorted(hits) for test, hits in sorted(masks.items())}
+        return _masks_to_json(await cached_test_masks(session, repo_id, store=False))
 
     key = _masks_snapshot_key(await index_stamp(session, repo_id))
     return await refresh_snapshot(session, repo_id, MASKS_SNAPSHOT_KIND, key, build)
 
 
-async def _build_test_masks(session: AsyncSession, repo_id: str) -> dict[str, frozenset[str]]:
+async def _build_test_masks(
+    session: AsyncSession, repo_id: str
+) -> tuple[dict[str, frozenset[str]], bool]:
+    """The masks, and whether the checkout they are read from was there.
+
+    A test file missing from a checkout that is there was deleted since the
+    index, so a build without it is final. A checkout that is not there (a
+    drive not mounted, a moved clone) may be back for the next reader, and so
+    may one that reads none of the test files it should hold (an empty mount
+    point, a clone being made again).
+    """
     root = (
         await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
     ).scalar_one_or_none()
     tests = [t for t in await cached_test_files(session, repo_id) if t.endswith(MASKABLE_SUFFIXES)]
-    texts = await asyncio.to_thread(_read_texts, root, tests) if root else {}
-    files = await _file_paths(session, repo_id) if texts else set()
-    return replaced_files(texts, files)
+    texts = await asyncio.to_thread(_read_texts, root, tests) if root else None
+    if not texts:
+        return {}, texts is not None and not tests
+    files = await _file_paths(session, repo_id)
+    # Parsing every test file is seconds of CPU on a large repository: off the
+    # event loop, so a server keeps answering other requests meanwhile.
+    return await asyncio.to_thread(replaced_files, texts, files), True
 
 
-def _read_texts(root: str, paths: list[str]) -> dict[str, str]:
-    """``{path: text}`` for the files under *root* that read; none when *root* is gone."""
+def _read_texts(root: str, paths: list[str]) -> dict[str, str] | None:
+    """``{path: text}`` for the files under *root* that read; ``None`` when *root* is gone."""
     base = Path(root)
     if not base.is_dir():
-        return {}
+        return None
     out: dict[str, str] = {}
     for path in paths:
         try:
@@ -271,6 +352,10 @@ async def _file_paths(session: AsyncSession, repo_id: str) -> set[str]:
     return {row[0] for row in res.all()}
 
 
+#: The states of a path some test leads to, by whatever route.
+_KNOWN_STATES = frozenset({"reached", "cannot_tell", "mocked_only"})
+
+
 async def any_tests_reaching(
     session: AsyncSession,
     repo_id: str,
@@ -278,13 +363,16 @@ async def any_tests_reaching(
     *,
     rank: bool = True,
 ) -> dict[str, ReachRow]:
-    """The targets some test reaches, or only tests replacing them reach; others are unreached.
+    """What is known about each target's tests; a target left out is ``unreached``.
 
-    The ``reached`` and ``mocked_only`` rows of :func:`reach_states_from_db`,
+    The one rule every surface reads: the ``reached``, ``cannot_tell`` and
+    ``mocked_only`` rows of :func:`reach_states_from_db`,
     masked by :func:`cached_test_masks`: the call and import tiers
     :func:`tests_reaching_by_tier` runs at its defaults (so the two never
-    disagree about a file it answers), the helper and barrel hop, then the
-    whole import closure, so absence is a claim. Cached per index state.
+    disagree about a file it answers), the helper and barrel hop, and a test
+    named for the file. The whole import closure then only says ``cannot_tell``,
+    so absence is a claim.
+    Cached per index state.
     """
     seeds = tuple(sorted(set(targets)))
     cache_tag = "any_reach" if rank else "any_reach_rankfree"
@@ -293,18 +381,91 @@ async def any_tests_reaching(
         return _cache.get(key)
     test_files = set(await cached_test_files(session, repo_id))
     masks = await cached_test_masks(session, repo_id)
+    files = await cached_file_paths(session, repo_id)
+
+    def named(left: list[str]) -> dict[str, ReachedBy]:
+        return tests_named_for(left, test_files, files)
+
     rows = await drive(
-        states_walk(list(seeds), test_files, masks=masks, rank=rank), session, repo_id
+        states_walk(list(seeds), test_files, masks=masks, rank=rank, named=named), session, repo_id
     )
-    found = {path: row for path, row in rows.items() if row.state in ("reached", "mocked_only")}
+    found = {path: row for path, row in rows.items() if row.state in _KNOWN_STATES}
     return _cache.remember(key, found)
 
 
 async def any_reached(
     session: AsyncSession, repo_id: str, targets: Collection[str]
 ) -> dict[str, ReachRow]:
-    """Rank-free reached-ness for tab-level views that only need which files are reached."""
+    """:func:`any_tests_reaching` without the ranking, for views that only need the states."""
     return await any_tests_reaching(session, repo_id, targets, rank=False)
+
+
+#: The ``read_snapshots`` kind that keeps :func:`stored_reach_states` across
+#: processes. Not self-keyed: any write to a store it may read (graph edges
+#: among them, which the index stamp does not count) drops the row, and the
+#: key's index stamp is checked as well.
+REACH_STATES_SNAPSHOT_KIND = "test_reach_states"
+
+
+async def stored_reach_states(
+    session: AsyncSession, repo_id: str, targets: Collection[str]
+) -> dict[str, ReachState]:
+    """The state of each target :func:`any_tests_reaching` answers, kept across processes.
+
+    For a question seeded with most of the repository, as the Tests page asks:
+    the walk runs one query per level over the whole edge table, seconds on a
+    large graph, and this process's cache alone made every new process pay it.
+    The first reader stores the answer for the next
+    (:func:`~repowise.core.persistence.read_snapshots.build_and_store`), keyed
+    by the index state and the seeds asked about, under the same guards as
+    :func:`cached_test_masks`: nothing is stored without a checkout (the walk
+    then runs without masks) or from a session inside a writer's savepoint.
+    One row per repository: another seed set replaces it.
+    """
+    seeds = tuple(sorted(set(targets)))
+    key = await _cache.key(session, repo_id, "reach_states", seeds)
+    if key in _cache:
+        return dict(_cache.get(key))
+    digest = hashlib.sha256(json.dumps(seeds).encode("utf-8")).hexdigest()
+    snap_key = snapshot_key(REACH_STATES_SNAPSHOT_KIND, key[2], digest)
+    stored = await read_snapshot(session, repo_id, REACH_STATES_SNAPSHOT_KIND, snap_key)
+    if isinstance(stored, dict):
+        return dict(_cache.remember(key, stored))
+
+    async def walk(on: AsyncSession) -> dict[str, ReachState]:
+        # Rank-free: ranking orders a file's tests, never whether it has one.
+        rows = await any_tests_reaching(on, repo_id, seeds, rank=False)
+        return {path: rows[path].state for path in sorted(rows)}
+
+    if session.in_nested_transaction():
+        # A writer's own, possibly uncommitted, graph: kept out of the shared cache.
+        return await walk(session)
+    if not await _checkout_present(session, repo_id):
+        return dict(_cache.remember(key, await walk(session)))
+    built: list[dict[str, ReachState]] = []
+
+    async def build(on: AsyncSession) -> dict[str, ReachState]:
+        built.append(await walk(on))
+        return built[-1]
+
+    await build_and_store(session, repo_id, REACH_STATES_SNAPSHOT_KIND, snap_key, build)
+    return dict(_cache.remember(key, built[-1]))
+
+
+async def _checkout_present(session: AsyncSession, repo_id: str) -> bool:
+    """Whether the checkout is there to read: a directory holding something,
+    since a drive not mounted can leave an empty mount point behind."""
+    root = (
+        await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
+    ).scalar_one_or_none()
+    return bool(root) and await asyncio.to_thread(_non_empty_dir, Path(root))
+
+
+def _non_empty_dir(path: Path) -> bool:
+    try:
+        return path.is_dir() and next(path.iterdir(), None) is not None
+    except OSError:
+        return False
 
 
 async def reach_states_from_db(
@@ -323,6 +484,7 @@ async def reach_states_from_db(
     ``not_applicable``.
     """
     test_files = set(await cached_test_files(session, repo_id))
+    files = await cached_file_paths(session, repo_id)
     walk = states_walk(
         list(paths),
         test_files,
@@ -330,15 +492,26 @@ async def reach_states_from_db(
         contents=contents,
         masks=masks,
         origins=await stored_origins(session, repo_id, list(paths)),
+        named=lambda left: tests_named_for(left, test_files, files),
     )
     return await drive(walk, session, repo_id)
 
 
 async def stored_origins(
-    session: AsyncSession, repo_id: str, paths: list[str]
+    session: AsyncSession, repo_id: str, paths: list[str] | None
 ) -> dict[str, str | None]:
-    """The stored ``health_file_metrics.code_origin`` of *paths*, one read per batch; unscored paths are absent."""
+    """The stored ``health_file_metrics.code_origin`` of *paths*, one read per batch; unscored paths are absent.
+
+    ``None`` reads every scored file in one read.
+    """
     out: dict[str, str | None] = {}
+    if paths is None:
+        res = await session.execute(
+            select(HealthFileMetric.file_path, HealthFileMetric.code_origin).where(
+                HealthFileMetric.repository_id == repo_id
+            )
+        )
+        return dict(res.tuples().all())
     paths = list(dict.fromkeys(paths))
     for start in range(0, len(paths), _IN_BATCH):
         res = await session.execute(
@@ -618,7 +791,7 @@ async def imported_names_by_test(
         return {}
     out: dict[str, dict[str, frozenset[str]]] = {}
     barrels: dict[str, dict[str, frozenset[str]]] = {}
-    for source, target, names in await _imported_names(session, repo_id, targets):
+    for source, target, names in await imported_names(session, repo_id, targets):
         if source in test_files:
             _add_names(out, target, source, names)
         elif PurePosixPath(source).name in BARREL_FILENAMES:
@@ -636,7 +809,7 @@ async def _add_barrel_imports(
     out: dict[str, dict[str, frozenset[str]]],
 ) -> None:
     """Credit each test importing a barrel with the names the barrel passes on from each file."""
-    for source, barrel, names in await _imported_names(session, repo_id, sorted(barrels)):
+    for source, barrel, names in await imported_names(session, repo_id, sorted(barrels)):
         if source not in test_files:
             continue
         for target, exported in barrels[barrel].items():
@@ -653,7 +826,7 @@ def _add_names(
     by_test[test] = by_test.get(test, frozenset()) | names
 
 
-async def _imported_names(
+async def imported_names(
     session: AsyncSession, repo_id: str, targets: list[str]
 ) -> list[tuple[str, str, frozenset[str]]]:
     """``(importer, imported file, names)`` for every import edge into *targets*."""
@@ -701,6 +874,23 @@ async def load_import_graph(session: AsyncSession, repo_id: str) -> ImportGraph:
     for source, target in rows:
         importers.setdefault(target, []).append(source)
     # Sorted, so a bounded walk does not depend on the order rows come back in.
+    return ImportGraph({t: tuple(sorted(s)) for t, s in importers.items()})
+
+
+async def load_time_importers(session: AsyncSession, repo_id: str) -> ImportGraph:
+    """The import edges that run when a module loads, reversed: type-only and deferred
+    (function-body) imports left out, as cycle detection leaves them out."""
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
+            "WHERE repository_id = :repo_id AND edge_type = 'imports' "
+            "AND type_only = :no AND deferred = :no"
+        ),
+        {"repo_id": repo_id, "no": False},
+    )
+    importers: dict[str, list[str]] = {}
+    for source, target in rows:
+        importers.setdefault(target, []).append(source)
     return ImportGraph({t: tuple(sorted(s)) for t, s in importers.items()})
 
 
@@ -787,10 +977,15 @@ def _runs_filter(params: dict[str, Any]) -> str:
 _AUTHORED_EDGE_TYPES = sorted(FILE_DEPENDENCY_EDGE_TYPES - {"framework"})
 
 
-async def direct_importers(session: AsyncSession, repo_id: str, files: list[str]) -> set[str]:
-    """Files whose own code imports or references one of *files*, one hop."""
+async def direct_importers(
+    session: AsyncSession, repo_id: str, files: list[str]
+) -> dict[str, set[str]]:
+    """Per file of *files*, the files whose own code imports or references it, one hop."""
     rows = await _edges_into(session, repo_id, files, _AUTHORED_EDGE_TYPES, frozenset())
-    return {source for source, _ in rows}
+    out: dict[str, set[str]] = {}
+    for source, target in rows:
+        out.setdefault(target, set()).add(source)
+    return out
 
 
 async def _known_files(session: AsyncSession, repo_id: str, paths: list[str]) -> set[str]:

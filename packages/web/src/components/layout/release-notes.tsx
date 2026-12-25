@@ -60,11 +60,14 @@ const OPEN_UP_TO = 5;
  *  summary, the numbers, then every change. */
 export function ReleaseNotes({
   entry,
+  installed = true,
   repoId,
   fresh,
   onNavigate,
 }: {
   entry: ChangelogEntry;
+  /** False for a release newer than the running one: its highlights link nowhere. */
+  installed?: boolean;
   /** The repository the reader is in, for repo-scoped highlight routes. */
   repoId: string | null;
   /** Marks the highlights "New": the reader just upgraded to this release. */
@@ -83,8 +86,8 @@ export function ReleaseNotes({
             {highlights.map((h, i) => (
               <li key={h.id}>
                 <HighlightItem
-                  highlight={h}
-                  href={resolveHighlightHref(h.href, repoId)}
+                  highlight={installed ? h : { ...h, href: null }}
+                  href={installed ? resolveHighlightHref(h.href, repoId) : null}
                   color={seriesColor(i)}
                   fresh={fresh}
                   onNavigate={onNavigate}

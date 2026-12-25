@@ -96,10 +96,10 @@ from repowise.server.mcp_server._symbol_lookup import (
 )
 from repowise.server.mcp_server._verify import (
     check_symbol_bounds,
-    heal_symbol_row,
     parse_live_symbols,
 )
 from repowise.server.mcp_server._workspace_routing import (
+    default_repo_in_scope,
     hint_misses,
     needs_routing,
     other_repo_roots,

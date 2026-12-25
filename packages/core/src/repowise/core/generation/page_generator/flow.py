@@ -20,17 +20,20 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from repowise.core.entries.model import KIND_LABELS
+from repowise.core.entries.source import line_reader
+
 from ..architecture_mermaid import _clean
-from ..flow_entries import doc_sections, line_reader
+from ..flow_entries import doc_sections
 from ..flow_pages import FLOW_PAGE_TYPE, FlowPlan, FlowStep
+from ..flow_trace import MAX_STEPS, Implementation, reached_by_calls
 from ..models import GENERATION_LEVELS, compute_source_hash
 from ..page_sources import (
-    _SPAN_CITE_RE,
     Span,
-    _unique_file,
-    ground_span_citations,
+    ground_flow_citations,
     source_entry,
 )
+from .file_facts import first_sentence
 from .flow_material import CODE_TOKEN_CAP, FlowMaterial, build_material
 from .pertype import _stub_fallback
 from .reuse import files_digest, model_reuse_key
@@ -48,7 +51,36 @@ _WORD_BUDGET = (800, 1000)
 ModuleIndex = Mapping[str, tuple[str, str]]
 
 
-def _cite(step: FlowStep) -> str:
+#: How a step's context reads after "called by step N".
+_HOW = {
+    "loop": "in a loop",
+    "conditional": "under a condition",
+    "early_exit": "as an early return",
+    "handler": "in an error handler",
+    "cleanup": "as cleanup",
+}
+_ONE_OF_SHOWN = 4
+#: How a step's relation reads before the number of the step it hangs from. A function
+#: handed over is never said to be called: whoever receives it decides that.
+_REACHED = {
+    "calls": "called by step",
+    "passes_to": "handed over as a value by step",
+    "has_method": "a method of the class in step",
+}
+_ARROW = {"calls": "-->", "passes_to": "-.->", "has_method": "---"}
+
+
+def _choice(step: FlowStep) -> str:
+    """How the list of a step's alternatives starts; "" when there are none."""
+    if not step.one_of:
+        return ""
+    if not step.has_body:
+        return "One of these runs"
+    many = len(step.one_of) > 1
+    return "One of these overrides can run instead" if many else "An override can run instead"
+
+
+def _cite(step: FlowStep | Implementation) -> str:
     if step.start_line is None:
         return step.path
     return f"{step.path}:{step.start_line}-{step.end_line or step.start_line}"
@@ -59,6 +91,7 @@ def _step_rows(plan: FlowPlan, graph: Any, modules: ModuleIndex) -> list[dict[st
     rows: list[dict[str, Any]] = []
     for number, step in enumerate(plan.steps, start=1):
         attrs = graph.nodes.get(step.symbol_id, {}) if step.symbol_id in graph else {}
+        answers = [{"name": m.name, "cite": _cite(m)} for m in step.one_of]
         module = modules.get(step.path)
         rows.append(
             {
@@ -66,9 +99,18 @@ def _step_rows(plan: FlowPlan, graph: Any, modules: ModuleIndex) -> list[dict[st
                 "name": step.name,
                 "path": step.path,
                 "cite": _cite(step),
-                "called_by": step.parent + 1 if step.parent >= 0 else None,
+                "parent": step.parent + 1 if step.parent >= 0 else None,
+                "relation": step.relation,
+                "reached": _REACHED[step.relation],
                 "how_called": step.context,
+                "how": _HOW.get(step.context, ""),
+                "via": step.via.name if step.via else "",
+                "choice": _choice(step),
+                "one_of": answers[:_ONE_OF_SHOWN],
+                "one_of_more": len(answers[_ONE_OF_SHOWN:]),
                 "module": module[1] if module else "",
+                "summary": first_sentence(attrs.get("docstring")),
+                # The model reads more of it than the keyless page shows.
                 "doc": re.sub(r"\s+", " ", str(attrs.get("docstring") or "")).strip()[:600],
             }
         )
@@ -105,12 +147,20 @@ def flow_context(
             row["code"] = code
         if rows:
             rows[0]["cite"] = material.root_cite
+    runs = reached_by_calls(plan.steps)
     return {
         "title": plan.title,
-        "kind": plan.kind,
+        "kind": KIND_LABELS[plan.kind],
         "public": plan.public or (rows[0]["name"] if rows else ""),
         "steps": rows,
-        "exits": [r for r in rows if r["how_called"] in ("early_exit", "handler")],
+        "at_step_limit": len(rows) >= MAX_STEPS,
+        "enters_class": any(r["relation"] == "has_method" for r in rows),
+        "hands_over": any(r["relation"] == "passes_to" for r in rows),
+        "exits": [
+            r
+            for at, r in enumerate(rows)
+            if at in runs and r["how_called"] in ("early_exit", "handler")
+        ],
         "surface": material.surface if material else "",
         "docs": material.docs if material else (),
         "skipped": list(plan.skipped),
@@ -125,10 +175,13 @@ def flow_diagram(plan: FlowPlan, modules: ModuleIndex) -> str:
     for number, step in enumerate(plan.steps, start=1):
         name = _clean(step.name, 3)
         file = _clean(step.path.rsplit("/", 1)[-1], 3)
+        if step.one_of:
+            kind = "override" if step.has_body else "implementation"
+            file += f", {len(step.one_of)} {kind}{'s' if len(step.one_of) > 1 else ''}"
         lines.append(f'  S{number}["<b>{name}</b><br/><small>{file}</small>"]')
     for number, step in enumerate(plan.steps, start=1):
         if step.parent >= 0:
-            lines.append(f"  S{step.parent + 1} --> S{number}")
+            lines.append(f"  S{step.parent + 1} {_ARROW[step.relation]} S{number}")
     for number, step in enumerate(plan.steps, start=1):
         module = modules.get(step.path)
         if module:
@@ -160,31 +213,14 @@ def _citable_spans(plan: FlowPlan, material: FlowMaterial) -> dict[str, list[Spa
             spans.setdefault(step.path, []).append(
                 (step.start_line, step.end_line or step.start_line, step.name)
             )
+        for m in step.one_of:
+            if m.start_line is not None:
+                spans.setdefault(m.path, []).append(
+                    (m.start_line, m.end_line or m.start_line, m.name)
+                )
     for path, start, end, label in material.extra_spans:
         spans.setdefault(path, []).append((start, end, label))
     return spans
-
-
-def ground_flow_citations(content: str, spans_by_file: Mapping[str, list[Span]]) -> str:
-    """Keep a citation that sits inside a step or doc span as written; ground the rest.
-
-    The excerpts number the lines a step calls from, so a narrow citation
-    (``command.py:532-564``) points at the lines that carry a paragraph's
-    claim. Snapping it out to the whole function, as the shared grounding
-    does for spans it cannot place, would make every paragraph on a long
-    step cite the same range.
-    """
-
-    def ground(match: re.Match[str]) -> str:
-        path = _unique_file(match.group(1).removeprefix("./"), spans_by_file)
-        start = int(match.group(2))
-        end = int(match.group(3) or start)
-        spans = spans_by_file.get(path or "", ())
-        if any(a <= start <= end <= b for a, b, _ in spans):
-            return f"`{path}:{start}-{end}`"
-        return ground_span_citations(match.group(0), spans_by_file)[0]
-
-    return _SPAN_CITE_RE.sub(ground, content)
 
 
 def _step_sources(plan: FlowPlan) -> list[dict[str, object]]:
@@ -209,7 +245,9 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
     otherwise rewrite every flow page for the sake of a "read next" link.
     """
     steps = "|".join(
-        f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.context}" for s in plan.steps
+        f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.parent}:{s.relation}:{s.context}"
+        f":{s.has_body}:{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id + _cite(m) for m in s.one_of)}"
+        for s in plan.steps
     )
     extra = "\x00".join([material.surface, *(d.text for d in material.docs)])
     digest = hashlib.sha256(extra.encode()).hexdigest()[:16]

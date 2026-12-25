@@ -390,7 +390,7 @@ def _generate_with_model(run: InitRun) -> bool:
         wiki_style=opts.wiki_style,
         max_file_pages=run.max_file_pages,
         folder_coverage_rules=opts.folder_coverage_rules,
-        yes=opts.yes,
+        yes=opts.approve_spend,
         dry_run=opts.dry_run,
         skip_tests=opts.skip_tests,
         skip_infra=opts.skip_infra,
@@ -415,7 +415,7 @@ def _generate_with_model(run: InitRun) -> bool:
 def _after_cost_declined(run: InitRun) -> None:
     """Keep model-written pages, or build from code; a gap when nobody could say no."""
     kept = run.prior_docs_mode == "llm"
-    if not sys.stdin.isatty():
+    if not sys.stdin.isatty() or run.opts.progress == "json":
         run.gaps.append(COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT)
     if kept:
         # Declining new pages is no request to replace the written ones.

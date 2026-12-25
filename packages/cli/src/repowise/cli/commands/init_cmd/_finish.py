@@ -286,6 +286,11 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     head = get_head_commit(repo_path)
     prior_state = load_state(repo_path)
     base_state = load_state(repo_path)
+    from repowise.core.pipeline.incremental.prune import clear_prune_refusal
+    from repowise.core.pipeline.index_ahead import clear_index_ahead
+
+    clear_prune_refusal(base_state)
+    clear_index_ahead(base_state)
     base_state["last_sync_commit"] = head
     docs_mode = _docs_mode(run)
     base_state.update(docs_mode_state_fields(docs_mode))
@@ -370,6 +375,12 @@ def write_run_state(run: InitRun) -> None:
             save_key=opts.save_key,
         )
         _stamp_test_run(run)
+    from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
+
+    if run.content_snapshot is None:
+        drop_baseline(run.repo_path)
+    else:
+        save_baseline(run.repo_path, run.content_snapshot)
 
 
 def _stamp_test_run(run: InitRun) -> None:
@@ -434,7 +445,7 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
-    # Opt-in; off, it reads one setting and writes nothing.
+    # No step row of its own: a repo without contracts would show one for nothing.
     refresh_repo_contracts(repo_path)
     if not editor_setup:
         return write_editor_project_files(
@@ -493,6 +504,7 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
     from repowise.cli.commands.serve_cmd._lock import live_web_url
     from repowise.cli.helpers import repo_index_session
     from repowise.cli.ui.finish_panel import FirstLook
+    from repowise.core.report.first_look.context import repository_scope
     from repowise.core.report.first_look.marks import item_statuses
     from repowise.core.report.first_look.store import read_report_file
     from repowise.core.report.first_look.write import rendered_path, write_files, write_first_look
@@ -503,7 +515,7 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
             return None
         session, repo_id = opened
         web = live_web_url(root)
-        report = read_report_file(root)
+        report = read_report_file(root, await repository_scope(session, repo_id, root))
         if report is not None and not rendered_path(root, ".html").exists():
             await write_files(session, repo_id, root, report, app_url=web)
         provider = first_look_provider(run)
@@ -540,6 +552,19 @@ def _keep_out_of_git(run: InitRun) -> None:
         console.print(f"  [dim]Kept out of git (.git/info/exclude): {', '.join(added)}[/dim]")
 
 
+def _record_setup_answer(repo_path: Path) -> None:
+    """Store the first setup answer in ``.repowise/setup.json``. Best-effort.
+
+    An agent's first MCP call marks that answer called and offering
+    (``setup_state.record_agent_call``) with no index read, so its next
+    session is offered the pass even when the first one ended at once. With
+    no answer stored there is nothing to mark until a full read runs.
+    """
+    from repowise.cli.commands.next_cmd import load_view
+
+    load_view(repo_path)
+
+
 def complete_setup(run: InitRun) -> None:
     """State, read views and editor files, hook offers, then the completion panel."""
     opts = run.opts
@@ -552,6 +577,7 @@ def complete_setup(run: InitRun) -> None:
         first_look = _write_first_look(run, steps)
     _keep_out_of_git(run)
     _record_init_outcome(run)
+    _record_setup_answer(repo_path)
 
     offer_hook_install(
         console,
@@ -599,7 +625,11 @@ def complete_setup(run: InitRun) -> None:
     run.next_steps = completion.steps
     run.stood_out = completion.stood_out
     run.first_prompt = completion.first_prompt or None
+    run.onboarding = completion.onboarding
     run.first_look = first_look
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    warn_truncated_embed_pages()
 
 
 def _gaps(run: InitRun) -> list[str]:
@@ -614,6 +644,7 @@ def _gaps(run: InitRun) -> list[str]:
         embed_error=embed_failure_message(
             run.scope_embedder, getattr(result, "embed_failed_pages", 0)
         ),
+        from_code=run.effective_index_only,
     )
 
 

@@ -28,12 +28,14 @@ SETTINGS: tuple[Setting, ...] = (
         "str",
         None,
         "Custom http(s) endpoint for a provider (openai.base_url and the like), "
-        "such as a proxy or a local server.",
+        "such as a proxy or a local server. A non-local one is used once confirmed "
+        "on this machine, and setting it with repowise config set confirms it.",
         members="repowise.core.settings.areas.providers:base_url_providers",
         on_invalid="error",
         # Where requests go, not what a page says, so update rebuilds nothing.
         reload="immediate",
-        # Written as one key; trusting the endpoint stays a separate, deliberate step.
+        # Written as one key. The CLI's `config set` confirms the endpoint
+        # (config_cmd._confirm_endpoint); the settings API does not.
         parser="repowise.core.providers.llm.resolve:validate_base_url",
     ),
     *(
@@ -73,5 +75,11 @@ SETTINGS: tuple[Setting, ...] = (
         "Refresh the model price list in the background; 0 turns it off.",
         env_false=frozenset({"0"}),
         internal=True,
+    ),
+    _e(
+        "REPOWISE_ALLOW_PRIVATE_BASE_URL",
+        "bool",
+        False,
+        "Allow authenticated callers to set provider base URLs on private or loopback networks (local keyless callers always may).",
     ),
 )

@@ -1,8 +1,9 @@
 "use client";
 
-import { Fragment, useCallback, useMemo, useState, type ElementType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
 import { BellOff, Check, PanelRight, X } from "lucide-react";
 import { toast } from "sonner";
+import { withInlineCode } from "../shared/inline-code";
 import {
   ACTION_TIER_LABELS,
   ACTION_TIER_ORDER,
@@ -54,6 +55,29 @@ export interface NextActionsProps {
    * would push everything else below the fold. Defaults to open.
    */
   defaultOpen?: boolean;
+  /** Rows shown before "Show all". Defaults to 5. */
+  preview?: number;
+  /**
+   * When set, a view with no work in either time frame renders only the title
+   * and one quiet line, instead of the time frames and an empty list. The
+   * line says how much was checked, from `copy`: every check ran
+   * (`emptyComplete`), some could not run (`emptyPartial`, naming them), or
+   * only setup steps are open (`emptySetup`, linking `setupHref`). A clean
+   * result is never claimed for checks that did not run. The string itself is
+   * no longer shown: "nothing to do" is only true when every check ran.
+   */
+  emptyLine?: string | undefined;
+  /** The host's Setup page, linked from the setup-only empty line. */
+  setupHref?: string | undefined;
+  /**
+   * The time frame to open on, and whether to list every row, for a deep link
+   * that promised "all N" of a time frame (`?horizon=quarter&actions=all`).
+   * Defaults to the week unless only the quarter has work, previewed.
+   */
+  initialHorizon?: ActionHorizonKey | undefined;
+  initialExpanded?: boolean | undefined;
+  /** Anchor for deep links (`#do-next`). Landing on it focuses the heading. */
+  id?: string | undefined;
   LinkComponent?: ElementType | undefined;
   /** The list's own words. English by default; the actions' text is the server's. */
   copy?: Partial<NextActionsCopy> | undefined;
@@ -77,6 +101,15 @@ export interface NextActionsCopy {
   /** `checks` is the comma-joined list of checks that did not run. */
   notChecked: (checks: string) => string;
   emptyChecks: (count: number) => string;
+  /** No work in either time frame, and every check ran. */
+  emptyComplete: (checks: number) => string;
+  /** No work in the checks that ran; `missing` names the ones that did not. */
+  emptyPartial: (checks: number, missing: string) => string;
+  /** No check ran over this index, so nothing can be said about the code. */
+  emptyUnchecked: string;
+  /** No work, with setup steps open that would widen what is checked. */
+  emptySetup: (checks: number, steps: number) => string;
+  openSetup: string;
   undo: string;
   undoFailed: string;
   saveFailed: string;
@@ -101,10 +134,12 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   titleCount: (count, setup) =>
     `Do next · ${formatNumber(count)}${setup ? ` · ${plural(setup, "setup step")}` : ""}`,
   timeFrame: "Time frame",
-  week: "This week",
-  weekHint: "What the last 7 days of commits changed",
-  quarter: "This quarter",
-  quarterHint: "What the last 90 days say is worth planning",
+  // Not "This week": the window ends at the last indexed commit, which on a
+  // quiet repository is weeks back. The summary under the title names its day.
+  week: "7 days",
+  weekHint: "What the 7 days of commits up to the last indexed commit changed",
+  quarter: "90 days",
+  quarterHint: "What the 90 days up to the last indexed commit say is worth planning",
   tier: (tier) => ACTION_TIER_LABELS[tier] ?? tier,
   allAnswered: "You have answered everything listed here. Answers are kept until the facts change.",
   showFewer: "Show fewer",
@@ -114,6 +149,13 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   notChecked: (checks) => `Not checked: ${checks}.`,
   emptyChecks: (count) =>
     `Repowise ran ${plural(count, "check")} over this index and none of them produced work for this time frame.`,
+  emptyComplete: (checks) => `No priority fixes found. Repowise ran ${plural(checks, "check")} over this index.`,
+  emptyPartial: (checks, missing) =>
+    `No priority fixes in the ${plural(checks, "check")} that ran. Not checked: ${missing}.`,
+  emptySetup: (checks, steps) =>
+    `No priority fixes in the ${plural(checks, "check")} that ran. ${plural(steps, "setup step")} would let Repowise check more.`,
+  emptyUnchecked: "Repowise has not run its checks over this index yet.",
+  openSetup: "Open setup",
   undo: "Undo",
   undoFailed: "Could not undo",
   saveFailed: "Could not save that; the action is back in the list",
@@ -155,18 +197,7 @@ export function useActionPrompt(): {
   return { openActionPrompt, promptModal };
 }
 
-/** Split a title on backticks so paths and symbols set in mono. */
-export function renderActionTitle(title: string): ReactNode {
-  return title.split("`").map((part, i) =>
-    i % 2 === 1 ? (
-      <code key={i} className="font-mono text-[0.85em] [overflow-wrap:anywhere]">
-        {part}
-      </code>
-    ) : (
-      <Fragment key={i}>{part}</Fragment>
-    ),
-  );
-}
+export { withInlineCode as renderActionTitle };
 
 // en-US grouping, as the server writes `{n:,}`, so a local sentence reads the same.
 function plural(n: number, noun: string): string {
@@ -195,12 +226,11 @@ const setupIn = (h: ActionsResponse["horizons"][ActionHorizonKey]) => h.by_tier.
  */
 function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): string {
   const until = anchorDay(data.anchor);
-  const window =
-    horizon === "week"
-      ? until
-        ? `in the week to ${until}, the last indexed commit`
-        : "this week"
-      : "this quarter";
+  // Named as the tabs read, ending at the last indexed commit, as the server words it.
+  const span = (days: number) => (until ? `in the ${days} days to ${until}` : `in the last ${days} days`);
+  const week = span(7);
+  const quarter = span(90);
+  const window = `${horizon === "week" ? week : quarter}${until ? ", the last indexed commit" : ""}`;
   const work = workIn(data.horizons[horizon]);
   const steps = setupIn(data.horizons[horizon]);
   if (work === 0) {
@@ -209,13 +239,140 @@ function fallbackSummary(data: ActionsResponse, horizon: ActionHorizonKey): stri
     if (other === 0) return `Nothing stands out ${window}.${setup}`;
     const tail =
       horizon === "week"
-        ? `${other === 1 ? "is" : "are"} worth planning this quarter`
-        : "came up this week";
+        ? `${other === 1 ? "is" : "are"} worth planning over 90 days`
+        : `came up ${week}`;
     return `Nothing needs you ${window}. ${plural(other, "thing")} ${tail}.${setup}`;
   }
   const now = data.horizons[horizon].by_tier.act_now ?? 0;
   const setup = steps ? ` · ${plural(steps, "setup step")}` : "";
   return `${plural(work, "thing")} worth doing ${window}${now ? `, ${now} of them now` : ""}${setup}.`;
+}
+
+/**
+ * What an empty view may honestly say. `partial` when a check could not run
+ * (it wins: a clean result over missing checks is a statement about the tool,
+ * not the code), `unchecked` when no check ran, `setup` when only setup steps
+ * are open, else `complete`.
+ */
+export type ActionsEmptyState =
+  | { kind: "unchecked"; missing: string[] }
+  | { kind: "complete"; checks: number; answered: number }
+  | { kind: "partial"; checks: number; missing: string[] }
+  | { kind: "setup"; checks: number; steps: number };
+
+export function emptyState(data: ActionsResponse): ActionsEmptyState {
+  const checks = data.rules.filter((r) => r.status === "evaluated").length;
+  // A store that could not be read, or a rule that reported itself unavailable.
+  const missing = [
+    ...new Set([
+      ...Object.keys(data.unavailable),
+      ...data.rules.filter((r) => r.status === "unavailable").map((r) => r.rule),
+    ]),
+  ];
+  // No check ran at all: an empty list then says nothing about the code.
+  if (checks === 0) return { kind: "unchecked", missing };
+  if (missing.length > 0) return { kind: "partial", checks, missing };
+  // The server's setup count when it read the setup facts, as the tab and sentence count.
+  const steps = data.setup?.open ?? Math.max(setupIn(data.horizons.week), setupIn(data.horizons.quarter));
+  if (steps > 0) return { kind: "setup", checks, steps };
+  // Work the reader answered (done, snoozed, dismissed) is said beside the clean line.
+  const answered = Math.max(data.horizons.week.hidden, data.horizons.quarter.hidden);
+  return { kind: "complete", checks, answered };
+}
+
+/** The one quiet line for a view with no work, worded by what was checked. */
+function EmptyLine({
+  data,
+  id,
+  unavailableHint,
+  setupHref,
+  LinkComponent,
+  copy: c,
+}: {
+  data: ActionsResponse;
+  id?: string | undefined;
+  unavailableHint?: ReactNode | null;
+  setupHref?: string | undefined;
+  LinkComponent?: ElementType | undefined;
+  copy: NextActionsCopy;
+}) {
+  const empty = emptyState(data);
+  let line: ReactNode;
+  if (empty.kind === "partial") {
+    line = (
+      <>
+        {c.emptyPartial(empty.checks, empty.missing.join(", ").replace(/_/g, " "))}
+        {unavailableHint == null ? null : <> {unavailableHint}</>}
+      </>
+    );
+  } else if (empty.kind === "setup") {
+    line = (
+      <>
+        {c.emptySetup(empty.checks, empty.steps)}
+        {setupHref ? (
+          <>
+            {" "}
+            <SetupLink href={setupHref} LinkComponent={LinkComponent}>
+              {c.openSetup}
+            </SetupLink>
+          </>
+        ) : null}
+      </>
+    );
+  } else if (empty.kind === "unchecked") {
+    line = (
+      <>
+        {c.emptyUnchecked}
+        {empty.missing.length > 0 ? ` ${c.notChecked(empty.missing.join(", ").replace(/_/g, " "))}` : null}
+      </>
+    );
+  } else {
+    line = empty.answered
+      ? `${c.emptyComplete(empty.checks)} ${c.answered(empty.answered)}`
+      : c.emptyComplete(empty.checks);
+  }
+  return (
+    <OverviewSection title={c.title} {...(id ? { id } : {})}>
+      <p className="m-0 text-sm text-[var(--color-text-secondary)]">{line}</p>
+    </OverviewSection>
+  );
+}
+
+function SetupLink({
+  href,
+  LinkComponent,
+  children,
+}: {
+  href: string;
+  LinkComponent?: ElementType | undefined;
+  children: ReactNode;
+}) {
+  const A = LinkComponent ?? "a";
+  return (
+    <A
+      href={href}
+      className="rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+    >
+      {children} <span aria-hidden>→</span>
+    </A>
+  );
+}
+
+/**
+ * Landing on `#id` (an "All N" link from the workspace) puts focus on the
+ * section heading's toggle, so keyboard and screen-reader users start at the
+ * list. The compact (empty) form has no toggle, so its heading takes focus.
+ */
+function useLandOnAnchor(id: string | undefined) {
+  useEffect(() => {
+    if (!id || typeof window === "undefined" || window.location.hash !== `#${id}`) return;
+    const section = document.getElementById(id);
+    const heading = section?.querySelector<HTMLElement>("h2");
+    const toggle = heading?.querySelector<HTMLElement>("button");
+    if (heading && !toggle) heading.tabIndex = -1;
+    (toggle ?? heading)?.focus({ preventScroll: true });
+    section?.scrollIntoView?.({ block: "start" });
+  }, [id]);
 }
 
 export function NextActions({
@@ -227,6 +384,12 @@ export function NextActions({
   unavailableHint,
   showCliCommands,
   defaultOpen = true,
+  preview = PREVIEW,
+  emptyLine,
+  setupHref,
+  initialHorizon,
+  initialExpanded = false,
+  id,
   LinkComponent,
   copy,
 }: NextActionsProps) {
@@ -240,9 +403,11 @@ export function NextActions({
   // A tab's figure is the work, then "+ N" setup steps, so it matches the list under it.
   const tabCount = (key: ActionHorizonKey) =>
     setup(key) ? `${work(key)} + ${setup(key)}` : String(work(key));
-  const initial: ActionHorizonKey = work("week") === 0 && work("quarter") > 0 ? "quarter" : "week";
+  const initial: ActionHorizonKey =
+    initialHorizon ?? (work("week") === 0 && work("quarter") > 0 ? "quarter" : "week");
   const [horizon, setHorizon] = useState<ActionHorizonKey>(initial);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initialExpanded);
+  useLandOnAnchor(id);
   // Optimistic: a row the person answered leaves at once and comes back if the
   // write fails. Kept by id with the action, so "answered everything" still
   // knows its time frame once a re-read drops the row.
@@ -255,9 +420,21 @@ export function NextActions({
     [data, horizon, answered],
   );
   if (!data) return null;
+  if (emptyLine !== undefined && work("week") === 0 && work("quarter") === 0) {
+    return (
+      <EmptyLine
+        data={data}
+        id={id}
+        unavailableHint={unavailableHint}
+        setupHref={setupHref}
+        LinkComponent={LinkComponent}
+        copy={c}
+      />
+    );
+  }
 
   const h = data.horizons[horizon];
-  const shown = expanded ? rows : rows.slice(0, PREVIEW);
+  const shown = expanded ? rows : rows.slice(0, preview);
   const total = h.total - (h.actions.length - rows.length);
   const unavailable = Object.keys(data.unavailable);
 
@@ -307,14 +484,15 @@ export function NextActions({
     <OverviewSection
       title={defaultOpen ? c.title : c.titleCount(work(horizon), setup(horizon))}
       description={data.summary?.[horizon] ?? fallbackSummary(data, horizon)}
-      // A folded section has no header action slot, so the time frame sits
-      // under the summary, above the list it filters, and the toggle carries
-      // the count.
-      action={defaultOpen ? timeFrame : undefined}
-      collapsible={!defaultOpen}
+      // Always foldable, open unless the host says otherwise. A folding
+      // heading has no action slot (a control inside <summary> would toggle
+      // it), so the time frame sits under the summary, above the list it
+      // filters; folded, the title carries the count.
+      collapsible
       defaultOpen={defaultOpen}
+      {...(id ? { id } : {})}
     >
-      {!defaultOpen && timeFrame}
+      {timeFrame}
       {shown.length === 0 && [...answered.values()].some((a) => a.horizons.includes(horizon)) ? (
         <p className="py-2 text-sm text-[var(--color-text-secondary)]">
           {c.allAnswered}
@@ -347,7 +525,7 @@ export function NextActions({
       )}
 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-        {rows.length > PREVIEW && (
+        {rows.length > preview && (
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
@@ -395,7 +573,7 @@ export function NextActions({
         loadPrompt={loadPrompt}
         showCliCommands={showCliCommands}
         LinkComponent={LinkComponent}
-        renderTitle={renderActionTitle}
+        renderTitle={withInlineCode}
       />
       {promptModal}
     </OverviewSection>
@@ -476,12 +654,14 @@ export function ActionRow({
       aria-label={c.openRow(plainTitle)}
       aria-current={selected ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
-      className={`${CLICKABLE_ROW_CLS} group group/row flex items-start gap-3 px-1 py-3.5 sm:gap-4 ${
+      // On a phone the controls take a second line under the title, so a
+      // long path never competes with buttons for the same 390px.
+      className={`${CLICKABLE_ROW_CLS} group group/row flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 py-2.5 sm:flex-nowrap sm:gap-4 ${
         selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
       }`}
       {...clickableRowProps(onOpen)}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-full sm:basis-0">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
           {action.tier === "act_now" && (
             <SeverityMark
@@ -491,7 +671,7 @@ export function ActionRow({
             />
           )}
           <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:text-[var(--color-accent-primary)]">
-            {renderActionTitle(action.title)}
+            {withInlineCode(action.title)}
           </p>
         </div>
         {location ? (
@@ -499,38 +679,16 @@ export function ActionRow({
             {location}
           </p>
         ) : null}
-        <p className="mt-1 max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-          {renderActionTitle(action.impact)}
+        {/* One line of impact; the figures behind it (gain, finding, size,
+            severity) live in the drawer the row opens, so the list stays a scan. */}
+        <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
+          {withInlineCode(action.impact)}
         </p>
-        <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
-          {action.why.map((w) => (
-            <div key={w.label} className="flex min-w-0 items-baseline gap-1.5">
-              <dt>{w.label}</dt>
-              <dd
-                className={`min-w-0 font-mono tabular-nums [overflow-wrap:anywhere] ${
-                  w.basis === "unknown"
-                    ? "text-[var(--color-text-tertiary)]"
-                    : "text-[var(--color-text-secondary)]"
-                }`}
-              >
-                {w.value}
-                {w.basis === "inferred" && (
-                  <span className="ml-1 font-sans text-[var(--color-text-tertiary)]">{c.inferred}</span>
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-2">
         <span className="text-xs text-[var(--color-text-tertiary)]">
-          <span className="hidden sm:inline">{c.effort(action.effort)}</span>
-          {action.confidence === "medium" && (
-            <>
-              <span className="hidden sm:inline">, </span>
-              <span>{c.worthCheck}</span>
-            </>
-          )}
+          {c.effort(action.effort)}
+          {action.confidence === "medium" && <>, {c.worthCheck}</>}
         </span>
         {onPrompt && <RowPromptAction subject={plainTitle} onClick={onPrompt} />}
         <RowOverflow label={c.moreFor(plainTitle)} items={items} />

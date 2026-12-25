@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ExtractionDiagnostics, UnmatchedConsumer } from "@repowise-dev/types/workspace";
 import {
   inServiceConsumers,
-  unmatchedOutsideService,
-  unmatchedReasonsOutsideService,
 } from "@repowise-dev/ui/workspace/contract-facts";
 import { httpLinkCoverage, httpLinkedStat, percentOf, unmatchedHint } from "./http-link-coverage";
 
@@ -98,16 +96,6 @@ describe("in-service calls on an older artifact", () => {
 
   it("are counted as in-service", () => {
     expect(inServiceConsumers(old)).toHaveLength(1);
-  });
-
-  it("are never counted as unmatched", () => {
-    expect(unmatchedOutsideService(old).map((u) => u.reason)).toEqual(["no_provider"]);
-  });
-
-  it("are dropped from the reason counts", () => {
-    expect(unmatchedReasonsOutsideService({ no_provider: 2, internal_only: 5, unlinked: 0 })).toEqual({
-      no_provider: 2,
-    });
   });
 });
 

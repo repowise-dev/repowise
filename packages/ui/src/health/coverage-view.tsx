@@ -29,7 +29,7 @@ import type {
   ReachedFileRow,
 } from "@repowise-dev/types/health";
 
-import { Skeleton } from "../ui/skeleton";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { EmptyState } from "../shared/empty-state";
 import { CleanState } from "../shared/clean-state";
 import { formatNumber } from "../lib/format";
@@ -50,7 +50,7 @@ import {
   type UntestedHotspotEntry,
 } from "./untested-hotspot-warning";
 import { RiskCoverageScatter } from "./risk-coverage-scatter";
-import { InferredTestsView } from "./inferred-tests-view";
+import { InferredTestsView, isGap } from "./inferred-tests-view";
 import {
   buildCoverageBatchAiPrompt,
   type CoverageFilePromptInput,
@@ -82,6 +82,8 @@ export interface CoverageViewCopy {
   /** Shown when the server could not compute which files tests reach. */
   unavailableTitle?: string;
   unavailableBody?: string;
+  /** Printed over the skeleton while the coverage read runs. */
+  loading?: string;
 }
 
 /** The prompt input for one file row. */
@@ -101,9 +103,15 @@ function promptInputFor(f: CoverageFileRow): CoverageFilePromptInput {
 export function CoverageView({
   adapter,
   copy,
+  coverageCommand,
+  setupStepShown = false,
 }: {
   adapter: CodeHealthAdapter;
   copy?: CoverageViewCopy | undefined;
+  coverageCommand?: string | undefined;
+  /** The host shows the coverage setup step above the view, so the view does
+   *  not ask for a report a second time. */
+  setupStepShown?: boolean | undefined;
 }) {
   const { openPrompt, promptModal } = useAiPromptAction();
   // One file from a row, or every file a list shows, through the shared modal.
@@ -140,7 +148,7 @@ export function CoverageView({
   return (
     <div className="flex flex-col gap-6 sm:gap-8">
       {isLoading ? (
-        <CoverageSkeleton />
+        <CoverageSkeleton label={copy?.loading ?? "Reading which code your tests reach…"} />
       ) : error ? (
         <ApiError
           title="Couldn't load coverage data"
@@ -168,9 +176,11 @@ export function CoverageView({
           untestedFindings={untestedFindings ?? []}
           onOpenFile={openFilePage}
           unreachedTitle={copy?.unreachedTitle}
+          coverageCommand={coverageCommand}
+          addReportShown={!setupStepShown}
         />
       ) : !data || data.summary.file_count === 0 ? (
-        <NoCoverageState />
+        <NoCoverageState coverageCommand={setupStepShown ? undefined : coverageCommand} />
       ) : (
         // A report was ingested. `data.inferred` may also be present: when the
         // report never mentioned some files, the graph answers for exactly
@@ -577,7 +587,9 @@ function CoverageGap({
 }) {
   const map = data.inferred as InferredTestMap;
   const measured = map.measured_file_count ?? 0;
-  const unreached = map.files.filter((f) => !f.reached);
+  const unreached = map.files.filter(isGap);
+  const unknown = map.files_cannot_tell ?? 0;
+  const allReached = map.files_reached === map.files_total;
   const paths = data.summary.report_paths;
   const missed = paths ? paths.unmatched + paths.ambiguous : 0;
 
@@ -586,7 +598,7 @@ function CoverageGap({
       title="Files the report didn't cover"
       description={
         map.files_total > 0
-          ? `Your coverage report named ${formatNumber(measured)} files. The dependency graph answers for the other ${formatNumber(map.files_total)}: ${formatNumber(map.files_reached)} are reached by a test, and it finds no test for ${formatNumber(map.files_not_reached)}. Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
+          ? `Your coverage report named ${formatNumber(measured)} files. The dependency graph answers for the other ${formatNumber(map.files_total)}: ${formatNumber(map.files_reached)} are reached by a test, and it finds no test for ${formatNumber(map.files_not_reached)}.${unknown > 0 ? ` For ${formatNumber(unknown)} it cannot tell.` : ""} Treat that as a floor, not a measurement: it misses code a framework invokes, such as routes, CLI commands and plugin registries.`
           : "The dependency graph could not answer for the files the coverage report left out."
       }
     >
@@ -627,8 +639,20 @@ function CoverageGap({
             map.files_total > 0 ? (
               <EmptyState
                 tone="positive"
-                title="Every file is reached"
-                description="The graph found a test that reaches every file the coverage report didn't name."
+                title={
+                  allReached
+                    ? "Every file is reached"
+                    : map.files_not_reached > 0
+                      ? "No gap in this list"
+                      : "No gap found"
+                }
+                description={
+                  allReached
+                    ? "The graph found a test that reaches every file the coverage report didn't name."
+                    : map.files_not_reached > 0
+                      ? "None among the files listed here."
+                      : "The graph found no file it can say has no test."
+                }
               />
             ) : (
               <EmptyState size="compact" title="No other files to check" />
@@ -702,7 +726,13 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
  * What is left is the honest version: this is genuinely unknown, and here is
  * what would fill it.
  */
-function NoCoverageState() {
+function NoCoverageState({
+  coverageCommand,
+}: {
+  /** The command that adds a report here. Absent or empty shows none, for a
+   *  reader who cannot add one (a hosted non-owner). */
+  coverageCommand?: string | undefined;
+}) {
   return (
     <div className="flex max-w-[62ch] flex-col gap-3">
       <h2 className="text-base font-semibold text-[var(--color-text-primary)]">
@@ -715,22 +745,29 @@ function NoCoverageState() {
         which files with no setup at all. Run your suite with coverage on and hand
         us the report.
       </p>
-      <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
-        pytest --cov --cov-report=lcov{"\n"}
-        repowise coverage add coverage.lcov
-      </pre>
-      <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {COVERAGE_REPORT_FORMATS_LABEL}
-      </p>
+      {coverageCommand ? (
+        <>
+          <pre className="w-fit overflow-x-auto rounded-md bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-primary)]">
+            {coverageCommand}
+          </pre>
+          <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+            {COVERAGE_REPORT_FORMATS_LABEL}
+          </p>
+        </>
+      ) : null}
       <CiHint command="repowise coverage check" checks="the lines each change touched" />
     </div>
   );
 }
 
-/** Shapes and widths match the real layout, so nothing reflows when data lands. */
-function CoverageSkeleton() {
+/**
+ * Shapes and widths match the real layout, so nothing reflows when data lands.
+ * The label is printed too: on a large index this read is long enough that
+ * still shapes alone look like a page that stopped.
+ */
+function CoverageSkeleton({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-6 sm:gap-8">
+    <SkeletonRegion className="flex flex-col gap-6 sm:gap-8" label={label} showLabel>
       <div className="flex flex-col gap-5 lg:flex-row lg:gap-12">
         <Skeleton className="h-[92px] w-full rounded-lg lg:w-[220px]" />
         <Skeleton className="h-[92px] w-full max-w-[62ch] rounded-lg" />
@@ -738,6 +775,6 @@ function CoverageSkeleton() {
       <Skeleton className="h-[74px] w-full" />
       <Skeleton className="h-[340px] w-full rounded-lg" />
       <Skeleton className="h-48 w-full rounded-lg" />
-    </div>
+    </SkeletonRegion>
   );
 }

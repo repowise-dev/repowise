@@ -7,8 +7,10 @@ with no LLM; body selection matches the question's identifiers, not prose.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from collections.abc import Collection
 
 from repowise.core.persistence.database import get_session
 from repowise.server.mcp_server._code_rationale import can_lead_answer
@@ -26,6 +28,8 @@ from repowise.server.mcp_server._meta import _normalize_target_path, served_root
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import keyless_note_meta as _keyless_note_meta
+from repowise.server.mcp_server._query_shape import asks_about_name
+from repowise.server.mcp_server._savings.interaction import note_grade_reason
 from repowise.server.mcp_server.tool_answer.bodies import (
     _build_symbol_bodies,
     _gather_body_candidates,
@@ -36,12 +40,13 @@ from repowise.server.mcp_server.tool_answer.callers import (
     attach_graph_callers,
 )
 from repowise.server.mcp_server.tool_answer.confidence import (
-    _degraded_confidence,
+    _degraded_grade,
     _retrieval_quality,
     body_leaves_out,
     file_hybrid_rank,
     hit_stems,
     lead_leaves_retrieval,
+    names_without_evidence,
 )
 from repowise.server.mcp_server.tool_answer.config import _BODY_NOTE, _RATIONALE_NOTE
 from repowise.server.mcp_server.tool_answer.evidence import (
@@ -56,6 +61,12 @@ from repowise.server.mcp_server.tool_answer.payload import (
 )
 from repowise.server.mcp_server.tool_answer.retrieval import (
     serialize_hits as _serialize_hits,
+)
+from repowise.server.mcp_server.tool_answer.symbols import names_no_file_mentions
+from repowise.server.mcp_server.tool_answer.withheld import (
+    cut_body_step,
+    whole_body_step,
+    withheld_range,
 )
 
 _log = logging.getLogger("repowise.mcp.answer")
@@ -129,6 +140,7 @@ async def _degraded_payload(
     agreement_dominant: bool = False,
     resolved_pool: list[dict] | None = None,
     graph_callers: CallerEvidence = NO_EVIDENCE,
+    absent_names: Collection[str] = (),
 ) -> dict:
     """Shape a synthesis-less get_answer response.
 
@@ -187,13 +199,20 @@ async def _degraded_payload(
         and not lead_outside_top
         and _lead_answers_by_name(question, question_ids, symbol_bodies, body_candidates, hits)
     )
-    confidence = _degraded_confidence(
+    absent = names_without_evidence(
+        [n for n in absent_names if asks_about_name(question, n)], hits, symbol_bodies
+    )
+    if absent:
+        absent = await asyncio.to_thread(names_no_file_mentions, repo_root, absent)
+    confidence, grade_reason = _degraded_grade(
         reason,
         retrieval_quality,
+        name_absent=bool(absent),
         lead_outside_top=lead_outside_top,
         graph_answered=graph_callers.graph_answered,
         body_answered=body_answered,
     )
+    note_grade_reason(grade_reason)
 
     payload: dict = {
         "answer": summary,
@@ -208,6 +227,10 @@ async def _degraded_payload(
     if best_guesses:
         payload["best_guesses"] = best_guesses
     attach_graph_callers(payload, graph_callers)
+    if absent:
+        payload["_absent_names_answer"] = (
+            f"Not found in the index or in the code searched: {', '.join(f'`{n}`' for n in absent)}."
+        )
     if code_rationale:
         payload["code_rationale"] = code_rationale
         payload["note"] += _RATIONALE_NOTE
@@ -275,6 +298,7 @@ async def _attach_call_path(
     _serve_call_path(payload, start, hops)
     if lifted_by_body:
         payload["confidence"] = "low"
+        note_grade_reason("weak_retrieval")
     meta = payload["_meta"]
     meta["hint"] = _answer_hint(
         payload["confidence"],
@@ -434,10 +458,7 @@ async def _degraded_next_action(symbol_bodies: list[dict], ctx, repository, excl
     """
     cut = next((b for b in symbol_bodies if b.get("continuation")), None)
     if cut is None:
-        return (
-            f"Read the {symbol_bodies[0]['name']} body in symbol_bodies: it is the "
-            "full live source, so no follow-up call is needed."
-        )
+        return whole_body_step(symbol_bodies[0])
     hint_id = await _first_resolvable_id(
         [
             s["symbol_id"]
@@ -448,11 +469,9 @@ async def _degraded_next_action(symbol_bodies: list[dict], ctx, repository, excl
         repository,
         exclude_spec,
     )
-    return (
-        f"{cut['name']} was served through line {cut['lines'][1]}; call get_symbol "
-        + (
-            f"id='{hint_id}' for the withheld body."
-            if hint_id
-            else f"id='{cut['continuation']}' for the rest of it."
-        )
-    )
+    at = withheld_range(cut, hint_id) if hint_id else None
+    if hint_id:
+        # A symbol outside the cut has no range here; it keeps its lookup.
+        step = f"read {at}" if at else f"call get_symbol id='{hint_id}'"
+        return f"{cut['name']} was served through line {cut['lines'][1]}; {step} for the withheld body."
+    return cut_body_step(cut)

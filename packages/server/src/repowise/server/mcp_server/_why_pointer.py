@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.crud.authority import (
+    accepted_predicate,
+    count_decisions_by_lane,
     decision_currencies,
     governing_decisions_by_file,
 )
@@ -31,7 +33,8 @@ from repowise.core.persistence.database import (
     get_session,
     resolve_db_url,
 )
-from repowise.core.persistence.models import DecisionAcceptance, DecisionRecord, Repository
+from repowise.core.persistence.models import DecisionRecord, Repository
+from repowise.core.repo_config import has_repo_index
 from repowise.server.mcp_server._helpers import (
     LIKE_ESCAPE,
     _get_repo,
@@ -103,10 +106,7 @@ async def _named_by_an_accepted_record(session: Any, files: list[str]) -> bool:
             for f in files
         )
     )
-    accepted = select(DecisionAcceptance.decision_id).where(
-        DecisionAcceptance.decision_id == DecisionRecord.id
-    )
-    query = select(DecisionRecord.id).where(named, accepted.exists()).limit(1)
+    query = select(DecisionRecord.id).where(named, accepted_predicate()).limit(1)
     return (await session.execute(query)).first() is not None
 
 
@@ -147,7 +147,11 @@ def decisions_line(repo_path: str | None) -> str | None:
 
     if not repo_path or get_configured_db_url() is not None:
         return None
-    if layer_mode(repo_path) == "off" or not get_repo_db_path(repo_path).exists():
+    if (
+        not has_repo_index(repo_path)
+        or layer_mode(repo_path) == "off"
+        or not get_repo_db_path(repo_path).exists()
+    ):
         return None
     if _loop_running():
         return None  # built from async code: no blocking read on its loop
@@ -185,11 +189,15 @@ async def governed_areas_line(session_factory: Any) -> str | None:
         async with get_session(session_factory) as session:
             repository = await _get_repo(session)
             by_file = await governing_decisions_by_file(session, repository.id)
+            # The count every surface quotes; the areas come from the files.
+            in_force = (await count_decisions_by_lane(session, repository.id))["in_force"]
     except (SQLAlchemyError, LookupError, OSError):
         return None
-    decisions = {did for rows in by_file.values() for did, _ in rows}
-    if not decisions:
+    if not in_force:
         return "- No decisions recorded yet: get_why reads git history and code comments."
+    if not by_file:
+        # None names a file, so a path lookup finds none: the dashboard lists them.
+        return f"- {in_force} decisions in force, none scoped to a file: get_why() lists them."
     per_dir: Counter[str] = Counter()
     for path, rows in by_file.items():
         per_dir[posixpath.dirname(path) or "."] += len(rows)
@@ -197,9 +205,9 @@ async def governed_areas_line(session_factory: Any) -> str | None:
     # Fewer areas until the line fits; none when one name alone is too long.
     for n in range(len(names), 0, -1):
         line = (
-            f"- {len(decisions)} decisions govern files, most in {', '.join(names[:n])}: "
+            f"- {in_force} decisions in force, most in {', '.join(names[:n])}: "
             "get_why(targets=[file]) first."
         )
         if len(line) <= _MAX_LINE_CHARS:
             return line
-    return f"- {len(decisions)} decisions govern files here: get_why(targets=[file]) first."
+    return f"- {in_force} decisions in force here: get_why(targets=[file]) first."

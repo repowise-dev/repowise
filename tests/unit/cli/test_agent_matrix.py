@@ -33,6 +33,7 @@ condemn those, and a test that cries wolf gets its assertion deleted.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import re
 import sys
@@ -122,72 +123,12 @@ def test_no_paste_config_host_is_secretly_a_registered_target() -> None:
     )
 
 
-def _readme_badge_rows() -> dict[str, set[str]]:
-    """Tier label to the set of badge alt texts under it, from README.md.
-
-    Scoped to the ``## Supported agents`` section, which is load-bearing rather
-    than tidy. A plain search of the whole README is satisfied by a badge
-    sitting anywhere at all, so it passes on a VS Code badge moved into the
-    Full-tier row, and it collides with the language block below (``alt="Go"``,
-    ``alt="Java"``), which would pre-satisfy any future agent sharing a name
-    with a language.
-    """
-    readme = _on_disk(ROOT / "README.md")
-    start = readme.index("## Supported agents")
-    section = readme[start : readme.index("\n## ", start + 1)]
-    rows: dict[str, set[str]] = {}
-    for block in re.findall(r"<p>(.*?)</p>", section, re.S):
-        label = re.search(r"<strong>(.*?)\s*(?:tier)?\s*&nbsp;</strong>", block)
-        if label is None:
-            continue
-        rows[label.group(1).strip()] = set(re.findall(r'alt="([^"]+)"', block))
-    return rows
-
-
-def test_the_readme_badge_rows_match_the_registry() -> None:
-    """The README badges are hand-maintained, so something has to check them.
-
-    Everything else about the tiers is derived, which makes the badges the one
-    place a fourth agent can be silently missing, or an old one can sit under
-    the wrong tier. They cannot be generated: a brand colour and a logo slug
-    per agent are editorial, and the README is not a generated file.
-    """
+def test_the_readme_agent_count_matches_the_registry() -> None:
+    """The README says how many agents we wire, and that number drifts."""
     from repowise.cli.agent_targets import registry
-    from repowise.cli.agent_targets.types import derive_tier
 
-    expected: dict[str, set[str]] = {}
-    for target in registry.all_targets():
-        label = GEN.TIER_BLURBS[derive_tier(target).value][0]
-        expected.setdefault(label, set()).add(target.display_name)
-
-    found = _readme_badge_rows()
-    assert found == expected, (
-        f"README.md's agent badge rows are {found}, the registry says {expected}. "
-        "Every registered agent needs exactly one badge, under its own tier row, "
-        "in the '## Supported agents' section."
-    )
-
-
-def test_the_readme_agent_headline_counts_the_registry() -> None:
-    """The sentence above the badges is a count, and counts drift.
-
-    This is the same failure the tool count spent twenty-four releases in. A
-    headline that says three while the registry holds four is the version of it
-    that a reader meets first.
-    """
-    from repowise.cli.agent_targets import registry
-    from repowise.cli.agent_targets.types import Tier, derive_tier
-
-    targets = registry.all_targets()
-    full = [t for t in targets if derive_tier(t) is Tier.FULL]
-    expected = (
-        f"**{GEN.spell(len(targets)).capitalize()} agents wired end to end · "
-        f"{GEN.spell(len(full))} at the Full tier"
-    )
-    assert expected in _on_disk(ROOT / "README.md"), (
-        f"README.md does not open the agent section with {expected!r}. "
-        f"The registry holds {len(targets)} targets, {len(full)} of them Full tier."
-    )
+    expected = f"{GEN.spell(len(registry.all_targets()))} agents wired end to end"
+    assert expected in _on_disk(ROOT / "README.md"), f"README.md does not say {expected!r}."
 
 
 def test_the_indexing_column_matches_the_identities() -> None:
@@ -239,11 +180,8 @@ def test_the_hooks_column_cannot_lie() -> None:
 #: say "the ten flagship tools" are describing a documented subset rather than
 #: the default surface.
 COUNT_CLAIMS: tuple[tuple[str, str, str], ...] = (
-    # The README and the image at the top of it count the canonical tier.
-    ("README.md", "flagship", "**{w} task-shaped MCP tools**"),
-    ("README.md", "flagship", "## The {w} MCP tools"),
-    ("README.md", "flagship", "{W} is a deliberate ceiling"),
-    ("docs/README.md", "flagship", "decisions, and {w} MCP tools"),
+    # The README counts the canonical tier.
+    ("README.md", "flagship", "**{w} MCP tools**"),
     ("docs/README.md", "flagship", "The {w} task-shaped tools,"),
     ("docs/agent/MCP_TOOLS.md", "total", "{n} tools are registered in total"),
     ("docs/agent/MCP_TOOLS.md", "single_repo", "advertises {n} by default"),
@@ -286,12 +224,6 @@ COUNT_CLAIMS: tuple[tuple[str, str, str], ...] = (
         "lean",
         "--tools lean        # {w}-tool agent-lean profile",
     ),
-    ("scripts/gen_readme_hero.py", "flagship", '"{n} MCP tools"'),
-    ("scripts/gen_readme_hero.py", "flagship", "decisions, and {w} MCP tools"),
-    (".github/assets/one-index.svg", "flagship", "{n} MCP tools"),
-    (".github/assets/one-index.svg", "flagship", "decisions, and {w} MCP tools"),
-    (".github/assets/one-index-dark.svg", "flagship", "{n} MCP tools"),
-    (".github/assets/one-index-dark.svg", "flagship", "decisions, and {w} MCP tools"),
 )
 
 
@@ -309,46 +241,19 @@ def test_the_flagship_set_is_a_real_subset_of_the_default_surface() -> None:
     assert COUNTS["flagship"] == len(canonical)
 
 
-def test_the_readme_tool_table_lists_exactly_the_flagship_tools() -> None:
-    """The count above the table and the rows in it are one claim, not two.
-
-    This is how the README drifted: a row was added for `list_repos` and the
-    heading followed it to eleven while the pitch above stayed at ten. A phrase
-    guard on the heading alone would have called that consistent.
-    """
-    readme = _on_disk(ROOT / "README.md")
-    heading = f"## The {GEN.spell(COUNTS['flagship'])} MCP tools"
-    start = readme.index(heading)
-    section = readme[start : readme.index("\n## ", start + 1)]
-    listed = re.findall(r"^\| `([a-z_]+)\(", section, re.M)
-    assert len(listed) == COUNTS["flagship"], (
-        f"README.md's tool table lists {len(listed)} tools ({listed}) but the "
-        f"flagship count is {COUNTS['flagship']}."
-    )
+def test_the_tool_reference_lists_exactly_the_flagship_tools() -> None:
+    """The README sends readers to this list, so it names every canonical tool."""
     from repowise.core.registry import mcp_tool_registry
     from repowise.server.mcp_server import ensure_full_surface
 
+    lines = _on_disk(ROOT / "docs" / "agent" / "MCP_TOOLS.md").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("**Canonical tools"))
+    listed = re.findall(r"\[([a-z_]+)\]\(#", lines[start + 1])
+
     ensure_full_surface()
     canonical = {entry.name for entry in mcp_tool_registry.entries() if entry.tier == "canonical"}
+    assert len(listed) == COUNTS["flagship"]
     assert set(listed) == canonical
-
-
-@pytest.mark.parametrize(
-    "relpath", [".github/assets/one-index.svg", ".github/assets/one-index-dark.svg"]
-)
-def test_the_hero_image_draws_as_many_tools_as_it_claims(relpath: str) -> None:
-    """The card headline and the chips under it are the same claim.
-
-    They came apart once already: the headline moved and the chip list did not,
-    so the first image in the README said eleven over ten chips.
-    """
-    svg = _on_disk(ROOT / relpath)
-    chips = re.findall(r'<text[^>]*class="mono"[^>]*>([^<]+)</text>', svg)
-    assert len(chips) == COUNTS["flagship"], (
-        f"{relpath} draws {len(chips)} tool chips ({chips}) against a headline of "
-        f"{COUNTS['flagship']}. Fix the list in scripts/gen_readme_hero.py and "
-        "regenerate both themes."
-    )
 
 
 def _phrase(template: str, count: int) -> str:
@@ -379,7 +284,7 @@ def test_a_published_tool_count_matches_the_registry(relpath: str, key: str, tem
         f"{relpath} does not say {expected!r}. The live MCP surface is "
         f"{COUNTS['total']} tools registered, {COUNTS['single_repo']} advertised in "
         f"single-repo mode, {COUNTS['workspace']} in workspace mode. Update the file, "
-        "then regenerate docs/agent/INTEGRATIONS.md and the README hero SVGs."
+        "then regenerate docs/agent/INTEGRATIONS.md."
     )
 
 
@@ -406,3 +311,87 @@ def test_no_artifact_still_carries_a_superseded_tool_count(
         if other != COUNTS[key] and _appears(_phrase(template, other), text)
     ]
     assert not stale, f"{relpath} still carries a superseded count: {stale}"
+
+
+# ---------------------------------------------------------------------------
+# Published product counts beyond the MCP surface
+# ---------------------------------------------------------------------------
+
+
+@functools.cache
+def _fact_counts() -> dict[str, int]:
+    """Counts the docs publish, each read from the code that owns it.
+
+    Cached and called from the test, not at import, so a renamed table fails
+    these cases instead of the whole module's collection.
+    """
+    from repowise.cli.agent_targets import registry as agent_registry
+    from repowise.core.analysis.health import scoring
+    from repowise.core.analysis.health.biomarkers.registry import registered_biomarkers
+    from repowise.core.analysis.security import patterns
+    from repowise.core.ingestion.languages.registry import REGISTRY
+    from repowise.core.ingestion.models import RESOLUTION_ORIGIN_VALUES
+
+    names = [b.name for b in registered_biomarkers()]
+    # Shell has a grammar but sits outside the support ladder
+    # (docs/layers/LANGUAGE_SUPPORT.md), so it is not one of the parsed tiers.
+    parsed = {s.tag for s in REGISTRY.all_specs() if s.scm_file} - {"shell"}
+    return {
+        "detectors": len(names),
+        "score_movers": sum(1 for n in names if "defect" in scoring.dimensions_for(n)),
+        "origins": len(RESOLUTION_ORIGIN_VALUES),
+        "security_kinds": len(patterns.RULE_KINDS),
+        "parsed_languages": len(parsed),
+        "agent_targets": len(list(agent_registry.all_targets())),
+    }
+
+
+#: Pages that publish one of :func:`_fact_counts`, and the exact phrase. Same
+#: placeholders as ``COUNT_CLAIMS``. Each of these drifted once while the code
+#: moved on, so a stale copy fails here and names the file.
+FACT_CLAIMS: tuple[tuple[str, str, str], ...] = (
+    ("README.md", "parsed_languages", "{n} parsed in full"),
+    ("docs/business/COMMERCIAL.md", "detectors", "({n} deterministic detectors"),
+    ("docs/business/COMMERCIAL.md", "parsed_languages", "parses **{n} languages to a full AST**"),
+    ("docs/LINEAGE.md", "detectors", "of the {n} detectors do"),
+    ("docs/BENCHMARKS_METHODS.md", "detectors", "Of the {n} detectors"),
+    ("docs/BENCHMARKS_METHODS.md", "score_movers", "detectors, {n} move the defect score"),
+    ("docs/LINEAGE.md", "score_movers", "the defect score; {n} of the"),
+    ("docs/layers/CODE_HEALTH.md", "detectors", "Repowise registers {n} detectors."),
+    ("docs/layers/INTELLIGENCE_LAYERS.md", "detectors", "{n} deterministic detectors"),
+    ("docs/layers/INTELLIGENCE_LAYERS.md", "parsed_languages", "to an AST in {n} languages"),
+    ("docs/layers/INTELLIGENCE_LAYERS.md", "origins", "(one of {n} resolution origins)"),
+    ("docs/architecture/README.md", "detectors", "the {n} registered detectors"),
+    ("docs/architecture/code-health.md", "detectors", "registers **{n} detectors**"),
+    ("docs/reference/CLI_REFERENCE.md", "detectors", "Per-file scores from {n} deterministic"),
+    ("docs/layers/GRAPH.md", "parsed_languages", "badge/{n}-full--AST_languages-"),
+    ("docs/layers/LANGUAGE_SUPPORT.md", "parsed_languages", "**{n} languages parsed to a full AST"),
+    ("docs/README.md", "parsed_languages", "{n} parsed to a full AST"),
+    ("docs/README.md", "security_kinds", "{n} pattern kinds plus a symbol-name scan"),
+    ("docs/README.md", "agent_targets", "The {w} supported agent hosts"),
+    ("docs/layers/SECURITY.md", "security_kinds", "{n} pattern kinds plus the symbol-name scan"),
+    ("docs/start/QUICKSTART.md", "agent_targets", "{w} supported hosts"),
+)
+
+
+def _slot_pattern(template: str) -> re.Pattern[str]:
+    """*template* as a regex whose one group captures the count, digits or word."""
+    head, slot, tail = re.split(r"(\{[nwW]\})", template, maxsplit=1)
+    group = r"(\d+)" if slot == "{n}" else r"([A-Za-z]+)"
+    return re.compile(r"(?<![0-9A-Za-z])" + re.escape(head) + group + re.escape(tail))
+
+
+@pytest.mark.parametrize(
+    ("relpath", "key", "template"),
+    FACT_CLAIMS,
+    ids=[f"{rel}:{tmpl}" for rel, _, tmpl in FACT_CLAIMS],
+)
+def test_a_published_product_count_matches_the_code(relpath: str, key: str, template: str) -> None:
+    """Every copy of the phrase carries the live count, and at least one exists."""
+    text = _on_disk(ROOT / relpath)
+    found = _slot_pattern(template).findall(text)
+    assert found, f"{relpath} no longer says {template!r}; update FACT_CLAIMS or the page."
+    count = _fact_counts()[key]
+    want = str(count) if "{n}" in template else GEN.spell(count)
+    stale = [v for v in found if v.lower() != want.lower()]
+    assert not stale, f"{relpath}: {template!r} says {stale}, the code says {want}."

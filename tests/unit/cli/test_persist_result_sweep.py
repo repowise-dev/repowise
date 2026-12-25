@@ -66,6 +66,7 @@ def _result(
     return SimpleNamespace(
         repo_name=repo_name,
         index_persisted_incrementally=True,
+        graph_builder=None,
         parsed_files=[],
         file_infos=[],
         generated_pages=generated_pages,
@@ -145,8 +146,8 @@ async def test_persist_result_index_done_sweeps_fts_and_vector(tmp_path):
 
     # Seed the FTS index for the stale page through the same engine
     # persist_result will reuse.
-    engine, _sf, _ = await open_repo_db(repo_path, repo_name="r")
-    fts = FullTextSearch(engine)
+    engine, _sf, repo_id = await open_repo_db(repo_path, repo_name="r")
+    fts = FullTextSearch(engine, repository_id=repo_id)
     await fts.ensure_index()
     await fts.index(stale_id, "stale", "stale body about widgets")
     await engine.dispose()
@@ -214,10 +215,10 @@ async def test_persist_result_curated_zero_modules_sweeps_stale(tmp_path):
     stale_id = "module_page:community-0"
     await _seed_stale_module_page(repo_path, stale_id)
 
-    # Run emits only a cycle page but is authoritative for module_page too.
-    current = _generated_page("scc_page", "scc-Data")
+    # Run emits only a flow page but is authoritative for module_page too.
+    current = _generated_page("flow_page", "a.py::run")
     await persist_result(
-        _result("r", [current], authoritative_page_types={"module_page", "scc_page"}),
+        _result("r", [current], authoritative_page_types={"module_page", "flow_page"}),
         repo_path,
     )
 
@@ -226,7 +227,7 @@ async def test_persist_result_curated_zero_modules_sweeps_stale(tmp_path):
         async with get_session(sf) as session:
             ids = (await session.execute(select(Page.id))).scalars().all()
         assert stale_id not in ids
-        assert "scc_page:scc-Data" in ids
+        assert "flow_page:a.py::run" in ids
     finally:
         await engine.dispose()
 

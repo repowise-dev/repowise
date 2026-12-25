@@ -9,7 +9,7 @@ from .resolved_call import ResolvedCall
 from .symbol_identity import outer_scope
 
 # The graph's prefix for an import target outside the repository. Also marks a
-# Python base class the repository does not declare, in an MRO walk.
+# base class the repository does not declare, in an MRO walk.
 _EXTERNAL_PREFIX = "external:"
 
 
@@ -17,26 +17,17 @@ _EXTERNAL_PREFIX = "external:"
 # reach, so 3 reaches 4.
 _MAX_ANCESTOR_EXPAND_DEPTH = 3
 
-
 def _is_super_call(call: CallSite, language: str) -> bool:
-    """Python's ``super().m()`` (a chained call), or Java's, Apex's and Kotlin's ``super.m()``.
+    """Java's and Apex's ``super.m()``.
 
     Pascal's ``inherited m`` arrives with ``super`` as its receiver
     (languages/pascal_names.py).
     """
-    if language in ("java", "apex", "kotlin", "pascal"):
-        return call.receiver_name == "super"
-    receiver = call.receiver_call
-    return (
-        language == "python"
-        and receiver is not None
-        and receiver.target_name == "super"
-        and receiver.receiver_name is None
-    )
+    return language in ("java", "apex", "pascal") and call.receiver_name == "super"
 
 
 def _c3_merge(sequences: list[tuple[str, ...]]) -> list[str] | None:
-    """The C3 merge step of Python's MRO; None when no consistent order exists."""
+    """The merge step of a C3 linearization; None when no consistent order exists."""
     pending = [list(seq) for seq in sequences if seq]
     merged: list[str] = []
     while pending:
@@ -72,19 +63,11 @@ class InheritanceMixin:
     """Ancestor, superclass-chain and MRO lookups over the resolved heritage."""
 
     def _super_call(self, call: CallSite, caller_id: str) -> ResolvedCall | None:
-        """``super().m()``: the first class after the caller's own in its MRO to declare ``m``.
-
-        Java's and Kotlin's ``super.m()`` arrive here too, with ``super`` as
-        their receiver.
+        """``super.m()``: the first class after the caller's own in its MRO to declare ``m``.
 
         Never handed to the bare-name tiers, which answered with whichever
         same-named method the file declared last. A base outside the
         repository ends the walk unresolved: it may declare ``m`` itself.
-
-        Ceiling: ``super(C, self)`` is read as the caller's own class, since
-        the call site keeps no argument text. A ``C`` naming another class
-        starts the walk in the wrong place; reading the first argument would
-        close it.
         """
         class_id = _extract_class_id(caller_id)
         skip = 1
@@ -100,18 +83,16 @@ class InheritanceMixin:
         return None
 
     def _qualified_super(self, caller_id: str, qualifier: str) -> tuple[str | None, int]:
-        """Where ``S.super.m()`` (Java) or ``super<S>.m()`` (Kotlin) starts its walk.
+        """Where ``S.super.m()`` starts its walk, and how many classes it skips.
 
-        Also how many classes it skips. Java's ``S`` names an enclosing class,
-        whose superclass is meant, or a direct superinterface of the caller's
-        class, whose own ``m`` is. Kotlin's ``S`` is always a direct supertype.
+        ``S`` names an enclosing class, whose superclass is meant, or a direct
+        superinterface of the caller's class, whose own ``m`` is.
         """
         def named(type_id: str) -> bool:
             return getattr(self._symbols_by_id.get(type_id), "name", None) == qualifier
 
         class_id = self._caller_class_id(caller_id)
-        kotlin = getattr(self._symbols_by_id.get(caller_id), "language", None) == "kotlin"
-        node = "" if kotlin else class_id
+        node = class_id
         while "::" in node:
             if named(node):
                 return node, 1
@@ -120,7 +101,7 @@ class InheritanceMixin:
         return (interfaces[0], 0) if len(interfaces) == 1 else (None, 0)
 
     def _mro(self, class_id: str, visiting: frozenset[str] = frozenset()) -> tuple[str, ...] | None:
-        """Python's C3 linearization of *class_id*, or None when it cannot be built.
+        """The C3 linearization of *class_id*, or None when it cannot be built.
 
         A base outside the repository is kept as an opaque leaf, so the walk
         can tell where in the order it sits without knowing its own bases.
@@ -231,7 +212,7 @@ class InheritanceMixin:
         while True:
             parents = [
                 p
-                for p in self._heritage_parents.get(node, ())
+                for p in self._followed_parents(node)
                 if _is_class(self._symbols_by_id.get(p))
             ]
             if len(parents) != 1 or parents[0] in seen:
@@ -243,13 +224,19 @@ class InheritanceMixin:
     def _declares(self, class_id: str, method_name: str) -> str | None:
         """The symbol a type node declares under *method_name*, or None.
 
-        Splitting on the *first* separator, not the last: a nested class is
-        ``path::Outer::Inner`` and ``_file_methods`` keys it under ``Inner``
-        in ``path``. A missed lookup would hide an ancestor from
+        A nested class is ``path::Outer::Inner`` and ``_file_methods`` keys it
+        under ``Inner`` in ``path``. A missed lookup would hide an ancestor from
         ``_ancestor_method``'s ambiguity check and let a wrong single candidate through.
         """
-        file_path, _, name = class_id.partition("::")
-        return self._file_methods.get(file_path, {}).get((name.rpartition("::")[2], method_name))
+        # The first separator ends the path, whatever the class is nested in.
+        file_path, _, scope = class_id.partition("::")
+        methods = self._file_methods.get(file_path, {})
+        if class_id in self._namesakes and (own := methods.get((scope, method_name))):
+            return own
+        found = methods.get((scope.rpartition("::")[2], method_name))
+        # Of a class's namesake, unless no class is known to declare it.
+        other = class_id in self._namesakes and found in self._namesake_scopes
+        return None if other else found
 
     def _followed_parents(self, type_id: str) -> list[str]:
         """*type_id*'s resolved parents a walk follows, sorted."""

@@ -98,6 +98,39 @@
   ]
 ) @symbol.def
 
+; A function kept in an object: ``const routes = { home: () => "/" }``. The parser
+; keeps those of an object that the module holds.
+(pair
+  key: (property_identifier) @symbol.name
+  value: [
+    (arrow_function parameters: (formal_parameters) @symbol.params)
+    (arrow_function parameter: (identifier) @symbol.params)
+    (function_expression parameters: (formal_parameters) @symbol.params)
+  ]
+) @symbol.def
+
+; ``export default function () {}`` and ``export default () => {}`` have no name but
+; the one others import them by.
+(export_statement
+  "default" @symbol.name
+  value: [
+    (arrow_function parameters: (formal_parameters) @symbol.params)
+    (arrow_function parameter: (identifier) @symbol.params)
+    (function_expression !name parameters: (formal_parameters) @symbol.params)
+  ]
+) @symbol.def
+
+; ``const save = useCallback(() => {...})``. The parser keeps it where the function
+; around it hands ``save`` out.
+(variable_declarator
+  name: (identifier) @symbol.name
+  value: (call_expression
+    arguments: (arguments . [
+      (arrow_function parameters: (formal_parameters) @symbol.params)
+      (function_expression parameters: (formal_parameters) @symbol.params)
+    ] @symbol.def))
+)
+
 ; Function assigned to a property, named by the property: ``obj.a = function
 ; a() {}``, ``exports.d = ...``, ``module.exports.x = ...``,
 ; ``Foo.prototype.e = ...``, function or arrow. See javascript.scm.
@@ -183,6 +216,20 @@
   )
 )
 
+; Ambient typed export const/let declarations without an initialiser value
+; (e.g. ``export const render: (buf: ArrayBuffer) => ArrayBuffer;`` in N-API .d.ts).
+(program
+  (export_statement
+    (lexical_declaration
+      (variable_declarator
+        name: (identifier) @symbol.name
+        type: (type_annotation)
+        !value
+      ) @symbol.def
+    )
+  )
+)
+
 ; Overload signatures: ``function f(a: string): string;`` and a class body's
 ; ``m(a: string): void;``. Bodiless, so the parser marks them declarations; the
 ; implementation under the same id is the symbol that is served, and one with
@@ -238,6 +285,30 @@
   arguments: (arguments (string) @import.module)
 ) @import.statement
 
+; Vite glob import: import.meta.glob('./dir/*.ts') or (['./a/*.ts', '!./a/x.ts'], {...}).
+; The bundler loads every file the patterns match, so each gets an edge from
+; the caller (extractors/imports/ts_js.py expands the patterns).
+(call_expression
+  function: (member_expression
+    object: (meta_property)
+    property: (property_identifier) @_glob)
+  arguments: (arguments . [(string) (template_string) (array)] @import.module)
+  (#eq? @_glob "glob")
+) @import.statement
+
+; new URL('./worker.js', import.meta.url): a file the bundler emits beside the
+; caller and the caller loads (a worker, a plugin, an asset).
+(new_expression
+  constructor: (identifier) @_url
+  arguments: (arguments
+    . (string) @import.module
+    . (member_expression
+        object: (meta_property)
+        property: (property_identifier) @_meta_url))
+  (#eq? @_url "URL")
+  (#eq? @_meta_url "url")
+) @import.statement
+
 ; CommonJS: const svc = require('./svc')  /  const { a, b } = require('./svc')
 ; Tag the individual declarator so multi-declarator statements aren't deduped.
 (variable_declarator
@@ -289,10 +360,10 @@
 ; Calls
 ; ---------------------------------------------------------------------------
 
-; Simple function call: foo(arg1, arg2)
+; Simple function call: foo(arg1, arg2), super(arg1), tag`text`
 (call_expression
-  function: (identifier) @call.target
-  arguments: (arguments) @call.arguments
+  function: [(identifier) (super)] @call.target
+  arguments: [(arguments) (template_string)] @call.arguments
 ) @call.site
 
 ; Method call: obj.method(args) — and self-dispatch: this.method(args).
@@ -310,21 +381,55 @@
     object: [(identifier) (this) (member_expression)] @call.receiver
     property: [(property_identifier) (private_property_identifier)] @call.target
   )
-  arguments: (arguments) @call.arguments
+  arguments: [(arguments) (template_string)] @call.arguments
 ) @call.site
 
 ; Chained call: obj.method1().method2(args)
 (call_expression
   function: (member_expression
     object: (call_expression) @call.receiver_call
-    property: (property_identifier) @call.target
+    property: [(property_identifier) (private_property_identifier)] @call.target
   )
-  arguments: (arguments) @call.arguments
+  arguments: [(arguments) (template_string)] @call.arguments
 ) @call.site
 
-; new expression: new Foo(args)
+; A call on something without a name: ``(await a).m()``, ``list[0].m()``. A literal
+; (``[a, b].map()``) is left out, for what it runs is the library's.
+(call_expression
+  function: (member_expression
+    object: [(super) (subscript_expression) (parenthesized_expression)
+             (new_expression) (non_null_expression)] @call.object
+    property: [(property_identifier) (private_property_identifier)] @call.target
+  )
+  arguments: [(arguments) (template_string)] @call.arguments
+) @call.site
+
+; new expression: new Foo(args), new Foo, new space.Foo(args)
 (new_expression
   constructor: (identifier) @call.target
+  arguments: (arguments)? @call.arguments
+) @call.site
+
+(new_expression
+  constructor: (member_expression
+    object: (_) @call.object
+    property: (property_identifier) @call.target
+  )
+  arguments: (arguments)? @call.arguments
+) @call.site
+
+; ``await a.b<T>(x)``, which the grammar reads as ``(await a.b)<T>(x)``, and ``a.b!(x)``
+(call_expression
+  function: [
+    (await_expression (identifier) @call.target)
+    (non_null_expression (identifier) @call.target)
+    (await_expression (member_expression
+      object: (_) @call.object
+      property: (_) @call.target))
+    (non_null_expression (member_expression
+      object: (_) @call.object
+      property: (_) @call.target))
+  ]
   arguments: (arguments) @call.arguments
 ) @call.site
 
@@ -359,6 +464,43 @@
   (assignment_expression right: (member_expression
     object: [(identifier) (this)] @reference.receiver
     property: (property_identifier) @reference.name))
+]
+
+; A name read in place: an operand, a member or index base (``OP.equals``,
+; ``s3.send()``), a spread, a computed key, a template hole, a condition, an
+; arrow body. Same captures, so the same shadow scan and resolution floor
+; apply; what differs is that a module-level ``const``/``let`` may be the
+; target, which is how a binding used only inside its own file reads as used.
+; A write (``x = 1``, ``x++``) is no read and is not captured.
+[
+  (member_expression object: (identifier) @reference.name)
+  (subscript_expression object: (identifier) @reference.name)
+  (subscript_expression index: (identifier) @reference.name)
+  (binary_expression left: (identifier) @reference.name)
+  (binary_expression right: (identifier) @reference.name)
+  (unary_expression argument: (identifier) @reference.name)
+  (spread_element (identifier) @reference.name)
+  (computed_property_name (identifier) @reference.name)
+  (template_substitution (identifier) @reference.name)
+  (ternary_expression condition: (identifier) @reference.name)
+  (ternary_expression consequence: (identifier) @reference.name)
+  (ternary_expression alternative: (identifier) @reference.name)
+  (arrow_function body: (identifier) @reference.name)
+  (parenthesized_expression (identifier) @reference.name)
+  (await_expression (identifier) @reference.name)
+  (yield_expression (identifier) @reference.name)
+  (switch_case value: (identifier) @reference.name)
+  (for_in_statement right: (identifier) @reference.name)
+  (throw_statement (identifier) @reference.name)
+  (augmented_assignment_expression right: (identifier) @reference.name)
+  (assignment_pattern right: (identifier) @reference.name)
+  (object_assignment_pattern right: (identifier) @reference.name)
+  (as_expression (identifier) @reference.name)
+  (satisfies_expression (identifier) @reference.name)
+  (non_null_expression (identifier) @reference.name)
+  (required_parameter value: (identifier) @reference.name)
+  (optional_parameter value: (identifier) @reference.name)
+  (type_query (identifier) @reference.name)
 ]
 
 ; ---------------------------------------------------------------------------

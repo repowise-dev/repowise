@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
+from repowise.core.workspace.contract_places import add_place
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import line_at
@@ -118,8 +119,30 @@ _SERVER_ENGINE_TOKENS: tuple[str, ...] = (
 )
 
 
+class _CompactSql(str):
+    """DDL text with the original file's database-engine evidence."""
+
+    def __new__(cls, content: str, dialect: str | None) -> _CompactSql:
+        from .ddl import ddl_only
+
+        obj = super().__new__(cls, ddl_only(content, dialect=dialect))
+        lowered = content.lower()
+        obj.server = any(token in lowered for token in _SERVER_ENGINE_TOKENS)
+        obj.embedded = next(
+            (e for e, tokens in _EMBEDDED_ENGINES if any(t in content for t in tokens)), None
+        )
+        return obj
+
+
+def compact_sql_source(content: str, dialect: str | None) -> str:
+    """Keep SQL engine evidence while discarding data statements."""
+    return _CompactSql(content, dialect)
+
+
 def embedded_engine(ctx: ScanContext) -> str | None:
     """The embedded engine *ctx*'s file opens (``sqlite``), or ``None``."""
+    if isinstance(ctx.content, _CompactSql):
+        return ctx.content.embedded
     for engine, tokens in _EMBEDDED_ENGINES:
         if ctx.has_any(tokens):
             return engine
@@ -138,14 +161,19 @@ def repo_embedded_engine(contents: Iterable[str]) -> str | None:
     """
     found = None
     for content in contents:
-        lowered = content.lower()
-        if any(token in lowered for token in _SERVER_ENGINE_TOKENS):
-            return None
-        if found is None:
-            found = next(
-                (e for e, tokens in _EMBEDDED_ENGINES if any(t in content for t in tokens)),
-                None,
-            )
+        if isinstance(content, _CompactSql):
+            if content.server:
+                return None
+            found = found or content.embedded
+        else:
+            lowered = content.lower()
+            if any(token in lowered for token in _SERVER_ENGINE_TOKENS):
+                return None
+            if found is None:
+                found = next(
+                    (e for e, tokens in _EMBEDDED_ENGINES if any(t in content for t in tokens)),
+                    None,
+                )
     return found
 
 
@@ -192,17 +220,32 @@ def build_table_consumer(
 
 
 def dedup_consumers(
-    ctx: ScanContext, client: str, found: list[tuple[str, str, int]]
+    ctx: ScanContext,
+    client: str,
+    found: Iterable[tuple[str, str, int]],
+    *,
+    origin: ContractOrigin = ContractOrigin.CLIENT_CALL,
+    per_verb: bool = True,
 ) -> list[Contract]:
-    """One consumer per table and verb in *found*, ``(raw_table, verb, line)``."""
+    """One consumer per table in *found*, ``(raw_table, verb, line)``, and per verb.
+
+    A later use is a place of the first one's row. A use on a commented-out line is
+    neither, so it can't stand in for a real one after it.
+    """
     out: list[Contract] = []
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], Contract | None] = {}
     for raw, verb, line in found:
-        key = (raw.lower(), verb)
-        if key in seen:
+        if ctx.comment_only_line(line):
             continue
-        seen.add(key)
-        contract = build_table_consumer(ctx, table_raw=raw, verb=verb, client=client, line=line)
+        key = (raw.lower(), verb if per_verb else "")
+        if key in seen:
+            if (first := seen[key]) is not None:
+                add_place(first, verb, line)
+            continue
+        contract = build_table_consumer(
+            ctx, table_raw=raw, verb=verb, client=client, line=line, origin=origin
+        )
+        seen[key] = contract
         if contract is not None:
             out.append(contract)
     return out

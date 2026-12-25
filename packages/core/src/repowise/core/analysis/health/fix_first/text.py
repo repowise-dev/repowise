@@ -10,6 +10,7 @@ sentence, never a percentile.
 from __future__ import annotations
 
 import posixpath
+import re
 
 from ..perf.actionability import BOUNDARY_NOUN
 from ..refactoring.render import brief
@@ -95,9 +96,9 @@ PERF_SHAPE: dict[str, tuple[str, str, str]] = {
         "rows the database could have reduced, read on every call",
     ),
     "measured_hotspot": (
-        "Cut the measured cost of {name}",
+        "Speed up {name}",
         "a measured run spends a large share of its own time in {name}",
-        "self time a measured run spent here",
+        "self time a measured run spent here, with the libraries it calls",
     ),
 }
 
@@ -153,6 +154,41 @@ def held_back(n: int) -> str:
 def short_symbol(symbol: str | None) -> str | None:
     """``path/to/x.py::Cls.method`` reads as ``Cls.method``."""
     return symbol.rsplit("::", 1)[-1] if symbol else None
+
+
+#: The names the complexity walk gives a function with none of its own:
+#: ``<anonymous>`` and ``<anonymous@118>`` (``complexity.ast_utils``).
+_ANONYMOUS = re.compile(r"<anonymous(?:@(\d+))?>")
+
+
+def subject(symbol: str | None, path: str, line: int | None = None) -> str:
+    """The function a reader is pointed at: its short name, an unnamed one by
+    where it starts (``the function at SlotEntry.ts:169``), else the file."""
+    short = short_symbol(symbol)
+    if not short:
+        return basename(path)
+    anonymous = _ANONYMOUS.fullmatch(short.rsplit(".", 1)[-1])
+    if anonymous is None:
+        return short
+    if anonymous.group(1):
+        return f"{UNNAMED[0]}{basename(path)}:{anonymous.group(1)}"
+    # A bare ``<anonymous>`` carries no start line: a finding's own line may sit
+    # inside the function (a condition, a loop), so it is only "near".
+    if line:
+        return f"{UNNAMED[1]}{basename(path)}:{line}"
+    return f"{UNNAMED[2]}{basename(path)}"
+
+
+#: How :func:`subject` opens for an unnamed function, so a sentence that
+#: starts with one can capitalise it (a real name keeps its own case).
+UNNAMED = ("the function at ", "the function near ", "a function in ")
+
+
+def sentence(subject_first: str) -> str:
+    """*subject_first* with an unnamed function's article capitalised."""
+    if subject_first.startswith(UNNAMED):
+        return subject_first[:1].upper() + subject_first[1:]
+    return subject_first
 
 
 def basename(path: str) -> str:

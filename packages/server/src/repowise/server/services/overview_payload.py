@@ -7,6 +7,7 @@ payload field for field, so a builder's keys and their order are its contract.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from typing import Any
@@ -20,18 +21,21 @@ from repowise.core.analysis.health.aggregation import (
 from repowise.core.analysis.health.grading import headline_band
 from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
+from repowise.core.entries.model import KINDS, PROGRAM, EntryList
+from repowise.core.entries.store import load_entries
 from repowise.core.persistence import crud
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.crud.analysis.health.snapshots import HEALTH_SNAPSHOT_RETENTION
 from repowise.core.persistence.crud.analysis.queue_counts import unit_counts
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.tombstoned_pages import live_page
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GenerationJob,
     GitMetadata,
     GraphNode,
     Page,
 )
 from repowise.core.stats_highlights import file_mix
+from repowise.core.utc import as_utc
 from repowise.server.services.attention import build_attention
 from repowise.server.services.hotspots import count_hotspots
 from repowise.server.services.knowledge_map import (
@@ -46,15 +50,18 @@ async def _count(session: AsyncSession, stmt: Any) -> int:
 
 
 async def docs_split(session: AsyncSession, repo_id: str) -> dict:
-    """Page counts, model-written share, coverage and freshness."""
+    """Page counts, model-written share, coverage and freshness.
+
+    Every figure is over the pages the wiki holds (:func:`live_page`): the
+    Docs tree lists those, so a tombstone kept for stale-path tracking must
+    not add to the page count or dilute the share of fresh pages.
+    """
+    live = (Page.repository_id == repo_id, live_page())
     avg_confidence = float(
-        await session.scalar(select(func.avg(Page.confidence)).where(Page.repository_id == repo_id))
-        or 0.0
+        await session.scalar(select(func.avg(Page.confidence)).where(*live)) or 0.0
     )
     doc_coverage_pct = avg_confidence * 100
-    total_pages = await _count(
-        session, select(func.count(Page.id)).where(Page.repository_id == repo_id)
-    )
+    total_pages = await _count(session, select(func.count(Page.id)).where(*live))
     # Pages a model actually wrote, as opposed to the ones assembled from the
     # index alone. The discriminator is the provider: "template" is the stub
     # writer, so anything else means a real generation call produced the prose.
@@ -69,16 +76,14 @@ async def docs_split(session: AsyncSession, repo_id: str) -> dict:
     prose_pages = await _count(
         session,
         select(func.count(Page.id)).where(
-            Page.repository_id == repo_id,
+            *live,
             Page.provider_name.is_not(None),
             Page.provider_name != "template",
         ),
     )
     fresh_pages = await _count(
         session,
-        select(func.count(Page.id)).where(
-            Page.repository_id == repo_id, Page.freshness_status == "fresh"
-        ),
+        select(func.count(Page.id)).where(*live, Page.freshness_status == "fresh"),
     )
     return {
         "doc_page_count": total_pages,
@@ -102,15 +107,11 @@ async def stat_strip(session: AsyncSession, repo_id: str) -> dict:
         ),
     )
     docs = await docs_split(session, repo_id)
-    dead_export_count = await _count(
-        session,
-        select(func.count(DeadCodeFinding.id)).where(
-            DeadCodeFinding.repository_id == repo_id,
-            DeadCodeFinding.kind == "unused_export",
-            DeadCodeFinding.status == "open",
-            ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-        ),
+    # The Dead code page's count: open findings in production code.
+    unused_exports, _outside = await shown_production_findings(
+        session, repo_id, kinds=("unused_export",)
     )
+    dead_export_count = len(unused_exports)
     # The hotspot list's own count, so "All N hotspots" opens N rows.
     hotspot_count = await count_hotspots(session, repo_id)
     return {
@@ -256,9 +257,20 @@ def snapshot_history(snapshot: Any) -> list[dict]:
             "taken_at": s.taken_at.isoformat() if s.taken_at else None,
             "average_health": round(s.average_health, 2),
             "hotspot_health": (round(s.hotspot_health, 2) if s.hotspot_health is not None else None),
+            # Which scoring wrote the point, so a move across a scoring change is not read as news.
+            "analyzer_version": s.analyzer_version,
         }
         for s in latest_per_day(snapshot.recent)[-HEALTH_HISTORY_POINTS:]
     ]
+
+
+def _headline_analyzer(repo: Any) -> int | None:
+    from pathlib import Path
+
+    from repowise.server.job_state import stored_health_analyzer
+
+    path = getattr(repo, "local_path", None)
+    return stored_health_analyzer(Path(path)) if path else None
 
 
 async def health_block(
@@ -313,6 +325,10 @@ async def health_block(
         # The true total, not the length of the windowed read.
         "snapshot_count": snapshot.snapshot_count,
         "history": snapshot_history(snapshot),
+        # The scoring that wrote the rows behind the headline scores above (not
+        # this process's: an upgraded server has not rescored them yet), to
+        # compare with each history point's. None when the index did not record it.
+        "analyzer_version": _headline_analyzer(repo),
     }
 
 
@@ -362,6 +378,44 @@ def decision_slim(d: Any) -> dict:
     }
 
 
+async def how_it_works(session: AsyncSession, repo_id: str) -> dict | None:
+    """The How It Works page and what starts the code; None without that page.
+
+    ``starts`` is None when this index holds no entry list, or an empty one:
+    neither says that nothing starts the code.
+    """
+    # Importing the page generator is slow; the web app starts without it.
+    from repowise.core.generation.models import compute_page_id
+    from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
+
+    page_id = compute_page_id("onboarding", target_path(SLOT_HOW_IT_WORKS))
+    found = await session.scalar(
+        select(Page.id).where(Page.repository_id == repo_id, Page.id == page_id, live_page())
+    )
+    if found is None:
+        return None
+    return {"page_id": page_id, "starts": first_starts(await load_entries(session, repo_id))}
+
+
+# With more programs than this their names say little: numbers do.
+_NAMED_PROGRAMS = 3
+
+
+def first_starts(listed: EntryList | None) -> dict | None:
+    """The names of up to three programs, and the two largest kinds of entry with their numbers."""
+    counts = {k: listed.counts[k] for k in KINDS if listed and listed.counts.get(k)}
+    if listed is None or not counts:
+        return None
+    names = {e.name: None for e in listed.entries if e.kind == PROGRAM}
+    # Two programs of one name are not told apart by it.
+    named = len(names) == counts.get(PROGRAM, 0) <= _NAMED_PROGRAMS
+    largest = sorted(counts, key=lambda k: -counts[k])[:2]
+    return {
+        "programs": list(names) if named else [],
+        "kinds": [{"kind": k, "count": n} for k, n in counts.items() if k in largest],
+    }
+
+
 async def recent_decisions(session: AsyncSession, repo_id: str) -> list[dict]:
     return [decision_slim(d) for d in await crud.list_decisions(session, repo_id, limit=8)]
 
@@ -384,7 +438,10 @@ async def savings_block(repo_local_path: str | None) -> dict:
 
     from repowise.core.savings.service import load_report
 
-    report = load_report(repo_local_path)
+    # The ledger is its own SQLite file, read with blocking calls that take
+    # seconds on a busy ledger; a worker thread keeps them off the event loop,
+    # so the index reads beside it and every other request keep running.
+    report = await asyncio.to_thread(load_report, repo_local_path)
     if report is None:
         return {"available": False}
     return {
@@ -432,12 +489,12 @@ def sync_times(job_rows: list[Any], repo_updated_at: Any) -> dict:
     completed sync job is the last sync.
     """
     sync_job, resync_job, active_job_id = _scan_jobs(job_rows)
-    job_times = [crud.as_utc(j.finished_at) for j in (sync_job, resync_job) if j is not None]
+    job_times = [as_utc(j.finished_at) for j in (sync_job, resync_job) if j is not None]
     # A job stamps the row before it finishes, so the stamp wins only for a
     # sync made outside the server, and only when newer than the last full
     # re-index so a re-index is not relabelled as a sync. That sync's model
     # is unknown, so the job's model is not carried over to it.
-    stamp = crud.as_utc(repo_updated_at)
+    stamp = as_utc(repo_updated_at)
     if stamp is not None and all(stamp > t for t in job_times):
         last_sync_at, last_sync_model = repo_updated_at.isoformat(), None
     elif sync_job is not None:

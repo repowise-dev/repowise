@@ -16,14 +16,18 @@ have one, so a new rule is a visible gap rather than a silent placeholder.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from repowise.core.analysis.actions.rules._text import code, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
+from repowise.core.analysis.health.fix_first.text import basename, imports_it
+from repowise.core.analysis.health.grading import format_score
+from repowise.core.analysis.security.paths import is_provider_key
 
-from .model import FirstLookReport, Item, SectionBlock
+from .model import FirstLookReport, Item, SectionBlock, section_cap
 
 WRITER = "template"
 
@@ -41,6 +45,11 @@ TITLES: dict[str, str] = {
 }
 
 _ROTATE = "Deleting the line is not enough: it stays in git history. Rotate {it} with its provider first."
+_CHECK = (
+    "Check whether {it} is a private credential first: a public app key is shipped on "
+    "purpose. Rotate a private one with its provider, since deleting the line leaves it "
+    "in git history."
+)
 
 
 def _num(value: Any) -> str:
@@ -75,6 +84,17 @@ def _secret(item: Item) -> str:
     rules = item.rules or (item.rule,)
     label = SECRET_KINDS.get(item.rule, "credential") if len(rules) == 1 else "hard-coded credential"
     count = int(f.get("locations") or len(item.locations) or 1)
+    if not any(is_provider_key(r) for r in rules):
+        # A keyword match: a public app key reads the same, so check before rotating.
+        if count == 1:
+            return (
+                f"Check whether the {label} (value redacted) is a private credential; if it "
+                "is, rotate it and read it from an environment variable."
+            )
+        return (
+            f"Check whether the {_num(count)} {label}s (values redacted) are private "
+            "credentials; rotate any that are and read them from environment variables."
+        )
     if count == 1:
         return (
             f"Rotate the {label} (value redacted), then read it from an environment variable."
@@ -113,10 +133,11 @@ def _perf(item: Item) -> str:
     return " ".join([head, *tail])
 
 
-#: Fix-first counts quoted after the title: the fact's label, and the noun it counts.
+#: Fix-first counts quoted after the title: the fact's label, and how a count reads.
+#: An item is a function or class, so importers count its file's.
 _FIX_FACTS = (
-    ("files that import its file", "file", " import{s} it"),
-    ("changes in 90 days", "change", " in 90 days"),
+    ("files that import its file", lambda n: imports_it(n, function=True)),
+    ("changes in 90 days", lambda n: f"{plural(n, 'change')} in 90 days"),
 )
 
 
@@ -137,10 +158,10 @@ def _fix(item: Item) -> str:
         size = str(facts["size"])
         # A title that already states the size keeps only the finding's name.
         detail.append(str(facts["finding"]) + ("" if size.split(",")[0] in head else f", {size}"))
-    for key, noun, tail in _FIX_FACTS:
+    for key, reads in _FIX_FACTS:
         n = _count(facts.get(key))
         if n:
-            detail.append(plural(n, noun) + tail.format(s="" if n != 1 else "s"))
+            detail.append(reads(n))
     if detail:
         parts.append("; ".join(detail) + ".")
     return " ".join(parts)
@@ -149,18 +170,27 @@ def _fix(item: Item) -> str:
 def _lowest(item: Item) -> str:
     f = item.title_facts
     lines = f" over {plural(int(f['nloc']), 'line')}" if f.get("nloc") else ""
-    return (
-        f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files. "
-        "Open its health page for the findings behind the score."
-    )
+    head = f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files."
+    if not item.locations:
+        return head
+    command = code(f"repowise health --file {shlex.quote(item.locations[0].path)}")
+    return f"{head} {command} lists the findings behind the score."
+
+
+def _file_name(item: Item) -> str | None:
+    """*item*'s first file by its base name, set in mono; ``None`` without one."""
+    return code(basename(item.locations[0].path)) if item.locations else None
 
 
 def _fragile(item: Item) -> str:
     f = item.title_facts
+    name = _file_name(item)
+    covered = f"{_pct(f.get('line_pct') or 0)} covered"
+    head = f"{name} is {covered}, yet" if name else f"{covered}, yet"
     return (
-        f"{_pct(f.get('line_pct') or 0)} of lines covered, and "
-        f"{_num(f.get('fix_commits_90d'))} of its {plural(int(f.get('commits_90d') or 0), 'commit')} "
-        "in 90 days were bug fixes. Add tests before the next change."
+        f"{head} {_num(f.get('fix_commits_90d'))} of its "
+        f"{plural(int(f.get('commits_90d') or 0), 'commit')} in 90 days were bug fixes. "
+        "Add tests before the next change."
     )
 
 
@@ -209,13 +239,30 @@ def _stale_decision(item: Item) -> str:
 
 def _cycle(item: Item) -> str:
     n = int(item.title_facts.get("files") or item.locations_total or 2)
-    static = (
-        ", static only: unlikely to fail at import" if item.title_facts.get("static_only") else ""
-    )
-    return (
-        f"Import cycle between {_num(n)} files{static}. Move what they share into a module "
-        "neither imports back."
-    )
+    return f"{_num(n)} files in a loop. {_cut(item.title_facts)}"
+
+
+def _cut(f: Mapping[str, Any]) -> str:
+    """The link that opens the loop, where one is enough."""
+    if not f.get("cut_in"):
+        return "To open it: move what they share into a module none of them imports back."
+    names = ", ".join(code(n) for n in f.get("imports_only") or ())
+    lead = "One way to open it" if f.get("other_cuts_as_light") else "To open it"
+    return f"{lead}: {_link(f['cut_in'], f['cut_import_of'], f'only {names} from ' if names else '')}."
+
+
+def _link(importer: str, imported: str, only: str = "") -> str:
+    return f"{code(_short(importer, imported))} imports {only}{code(_short(imported, importer))}"
+
+
+def _short(path: str, other: str) -> str:
+    """*path*'s name, with as many folders as tell it from *other* (two ``index.ts``)."""
+    parts = path.split("/")
+    for n in range(1, len(parts)):
+        tail = "/".join(parts[-n:])
+        if not f"/{other}".endswith(f"/{tail}"):
+            return tail
+    return path
 
 
 def _vendored(item: Item) -> str:
@@ -230,8 +277,9 @@ def _vendored(item: Item) -> str:
 def _bus_factor(item: Item) -> str:
     f = item.title_facts
     return (
-        f"{_num(f.get('bus_factor_1'))} of {plural(int(f.get('components') or 0), 'component')} "
-        "rest on one person. Pair a second reviewer on them."
+        f"In {_num(f.get('bus_factor_1'))} of "
+        f"{plural(int(f.get('components') or 0), 'component')}, one person is the primary "
+        "owner of over half the owned files. Pair a second reviewer on them."
     )
 
 
@@ -293,12 +341,15 @@ def _security_intro(block: SectionBlock) -> str:
         return "No live secrets in tracked files." + also
     kinds = {r for i in block.items for r in (i.rules or (i.rule,))}
     if len(kinds) == 1 and next(iter(kinds)) in SECRET_KINDS:
-        held = f"a {SECRET_KINDS[next(iter(kinds))]}"
+        label = SECRET_KINDS[next(iter(kinds))]
+        held = f"{'an' if label[0] in 'AEIOU' else 'a'} {label}"
     else:
         held = "a credential"
     files = len(_secret_files(block))
     verb = "holds" if files == 1 else "hold"
-    rotate = _ROTATE.format(it="it" if files == 1 else "each one")
+    # One keyword match in the block and the intro checks first; each item says its own step.
+    step = _ROTATE if all(is_provider_key(k) for k in kinds) else _CHECK
+    rotate = step.format(it="it" if files == 1 else "each one")
     return f"{plural(files, 'tracked file')} {verb} {held}. {rotate}{also}"
 
 
@@ -326,7 +377,9 @@ def _defect_line(stat: Mapping[str, Any]) -> str:
         f"in the last {_months(stat.get('window_days'))}"
     )
     if stat.get("lift") is not None and stat.get("base_rate") is not None:
-        line += f", {stat['lift']}x the {round(float(stat['base_rate']) * 100)}% baseline"
+        # One decimal, as every surface shows the multiplier.
+        lift = float(stat["lift"])
+        line += f", {lift:.1f}x the {round(float(stat['base_rate']) * 100)}% baseline"
     return line + "."
 
 
@@ -339,15 +392,17 @@ def _tests_intro(block: SectionBlock) -> str:
         parts.append(f"{_pct(f['line_pct'])} of lines")
     if f.get("branch_pct") is not None:
         parts.append(f"{_pct(f['branch_pct'])} of branches")
-    covered = ", ".join(parts) or "coverage"
-    text = f"Measured coverage: {covered}, {plural(int(f['files_measured']), 'file')} measured."
+    measured = plural(int(f["files_measured"]), "measured file")
+    text = (
+        f"{' and '.join(parts)} covered across {measured}."
+        if parts
+        else f"Coverage from {measured}."
+    )
     if f.get("partial"):
         text += " Some report paths did not map to files in the index."
     if block.items:
-        text += (
-            f" {plural(len(block.items), 'file')} where bug fixes keep landing "
-            "and measured coverage is lowest:"
-        )
+        where = "this file" if len(block.items) == 1 else "these files"
+        text += f" Bug fixes keep landing where coverage is lowest: add tests to {where} first."
     return text
 
 
@@ -382,22 +437,35 @@ def _docs_intro(block: SectionBlock) -> str:
 def _decisions_intro(block: SectionBlock) -> str:
     n = len(block.items)
     accepted = int(block.facts.get("accepted") or 0)
-    of = f" (of {_num(accepted)} accepted)" if accepted >= n else ""
-    return f"{plural(n, 'accepted decision')}{of} govern files that changed since. Check each still holds."
+    head = (
+        f"{_num(n)} of the {_num(accepted)} accepted decisions"
+        if accepted >= n
+        else plural(n, "accepted decision")
+    )
+    text = f"{head} to review: the files they govern changed after they were accepted."
+    cap = section_cap(block.key)
+    if n > cap:
+        text += f" Check that each still holds, these {_num(cap)} first."
+    return text
 
 
 def _hygiene_intro(block: SectionBlock) -> str:
     cycles = sum(1 for i in block.items if i.rule == "import_cycle")
-    static_only = sum(
-        1 for i in block.items if i.rule == "import_cycle" and i.title_facts.get("static_only")
-    )
+    inside = int(block.facts.get("cycles_inside_folder") or 0)
     vendored = sum(
         int(i.title_facts.get("files") or 0) for i in block.items if i.rule == "vendored_in_tree"
     )
     parts = []
     if cycles:
-        of_them = f", {_num(static_only)} of them static only" if static_only else ""
-        parts.append(f"{plural(cycles, 'static import cycle')}{of_them}.")
+        runs = "runs" if cycles == 1 else "run"
+        parts.append(
+            f"{plural(cycles, 'static import cycle')} {runs} between folders. The files in such a "
+            "loop depend on each other, so they are harder to move or change one at a time."
+        )
+    if inside:
+        # Said beside another finding only: a loop inside one folder is no item.
+        named = f"{_num(inside)} more" if cycles else plural(inside, "static import cycle")
+        parts.append(f"{named} {'stays' if inside == 1 else 'stay'} inside one folder.")
     if vendored:
         parts.append(f"{plural(vendored, 'vendored file')} inside the code tree.")
     return " ".join(parts)
@@ -405,7 +473,17 @@ def _hygiene_intro(block: SectionBlock) -> str:
 
 def _ownership_intro(block: SectionBlock) -> str:
     n = int(block.facts.get("components") or 0)
-    return f"Counted across {plural(n, 'component')}; owners are counted, never named."
+    single = sum(int(i.title_facts.get("bus_factor_1") or 0) for i in block.items)
+    if not single:
+        return (
+            f"In none of {plural(n, 'component')} is one person the primary owner of over "
+            "half the owned files. Owners are counted, never named."
+        )
+    return (
+        f"In {_num(single)} of {plural(n, 'component')}, one person is the primary owner of "
+        "over half the owned files: a standing risk to plan around, not a task to finish. Owners "
+        "are counted, never named."
+    )
 
 
 SECTION_WRITERS: dict[str, Callable[[SectionBlock], str]] = {
@@ -432,52 +510,92 @@ def section_text(block: SectionBlock) -> str:
 # The summary and the headline
 # ---------------------------------------------------------------------------
 
-#: How the summary counts a section: noun for one item, from its items or facts.
-_FOUND: dict[str, Callable[[SectionBlock], str | None]] = {
-    "security": lambda b: (
-        plural(sum(max(i.locations_total, 1) for i in b.items), "live secret") if b.items else None
-    ),
-    "performance": lambda b: plural(len(b.items), "performance cause") + " worth fixing now",
-    "health": lambda b: plural(len(b.items), "refactor-first item"),
-    "tests": lambda b: (
-        f"{_pct(b.facts['line_pct'])} line coverage" if b.facts.get("line_pct") is not None else None
-    ),
-    "dead_code": lambda b: _dead_count(b),
-    "docs": lambda b: plural(len(b.items), "document") + " with broken references",
-    "decisions": lambda b: plural(len(b.items), "stale decision"),
-    "hygiene": lambda b: plural(len(b.items), "hygiene item"),
-    "ownership": lambda b: plural(len(b.items), "ownership item"),
+#: What the summary says about the first item to do, by section: the clause
+#: after its name.
+_START_WHY: dict[str, str] = {
+    "security": "which holds a live secret",
+    "performance": "where a performance cause is worth fixing now",
+    "health": "the first refactor to do",
+    "tests": "where bug fixes keep landing",
+    "dead_code": "which nothing reaches",
+    "docs": "where references are broken",
+    "hygiene": "part of an import cycle",
 }
 
 
-def _dead_count(block: SectionBlock) -> str | None:
-    safe = int(block.facts.get("safe_exports") or 0)
-    unreachable = int(block.facts.get("unreachable_files") or 0)
-    parts = []
-    if safe:
-        parts.append(f"{plural(safe, 'export')} safe to delete")
-    if unreachable:
-        parts.append(f"{plural(unreachable, 'file')} nothing reaches")
-    return " and ".join(parts) or None
+def _is_provider_item(item: Item) -> bool:
+    """Whether every rule of *item* is a provider's key format (rotate, not check)."""
+    return all(is_provider_key(r) for r in (item.rules or (item.rule,)))
+
+
+def _start_with(item: Item) -> str:
+    """The summary's last sentence: the first item to do, by name and why."""
+    symbol = item.title_facts.get("symbol") if item.section == "health" else None
+    name = code(str(symbol)) if symbol else _file_name(item)
+    why = _START_WHY.get(item.section)
+    if item.section == "security" and not _is_provider_item(item):
+        why = "which holds a hard-coded credential to check"
+    if name is None:
+        return f"Start with {title(item.section).split(':')[0]}."
+    return f"Start with {name}, {why}." if why else f"Start with {name}."
+
+
+def _need(n: int) -> str:
+    return "needs" if n == 1 else "need"
+
+
+def _secret_risk(report: FirstLookReport) -> str:
+    """The security half of the risk line. A provider key format is rotated; a
+    keyword match is checked first, as its section says, so the two are
+    counted apart."""
+    security = next((b for b in report.sections if b.key == "security"), None)
+    counts = {True: 0, False: 0}
+    for i in security.items if security else ():
+        counts[_is_provider_item(i)] += max(i.locations_total, 1)
+    keys, matches = counts[True], counts[False]
+    check = f"{plural(matches, 'hard-coded credential')}"
+    if not keys:
+        return f"{check} in tracked files {_need(matches)} checking first." if matches else ""
+    line = f"{plural(keys, 'live secret')} in tracked files {_need(keys)} rotating first"
+    return line + (f", and {check} {_need(matches)} checking." if matches else ".")
+
+
+def _defect_risk(report: FirstLookReport) -> str:
+    """The measured defect half of the risk line."""
+    for fact in report.repo.get("headline_facts") or ():
+        if fact.get("id") == "defect_accuracy" and fact.get("k"):
+            hits, k = int(fact["hits"]), int(fact["k"])
+            share = "every one" if hits == k else _num(hits)
+            return (
+                f"The risk is concentrated: {share} of the {_num(k)} lowest-scoring files "
+                f"needed a bug fix in the last {_months(fact.get('window_days'))}."
+            )
+    return ""
+
+
+def _risk_line(report: FirstLookReport) -> str:
+    """Where the risk sits: secrets first, else the measured defect line."""
+    return _secret_risk(report) or _defect_risk(report)
 
 
 def _summary(report: FirstLookReport) -> str:
+    """A conclusion in two or three sentences: how the code is, where the risk
+    sits, and the one thing to start with."""
     health = report.repo.get("health") or {}
-    lead = ""
+    parts = []
     if health.get("score") is not None:
-        band = f" ({health['band_label']})" if health.get("band_label") else ""
-        lead = f"Health is {float(health['score']):.1f}/10{band}. "
-    found = [
-        text
-        for block in report.sections
-        if (block.items or block.key == "tests")
-        and (text := _FOUND.get(block.key, lambda b: plural(len(b.items), "item"))(block))
-    ]
-    if not found:
-        return lead + "Nothing to act on was found at the precision this report lists."
+        band = f", {health['band_label']}" if health.get("band_label") else ""
+        # Floored as every page shows the score, so the sentence and the figure agree.
+        parts.append(f"Health is {format_score(float(health['score']))} out of 10{band}.")
     first = report.item(report.top[0]) if report.top else None
-    then = f" {title(first.section).split(':')[0]} comes first." if first else ""
-    return f"{lead}Found: {', '.join(found)}.{then}"
+    if first is None:
+        parts.append("Nothing to act on was found at the precision this report lists.")
+        return " ".join(parts)
+    risk = _risk_line(report)
+    if risk:
+        parts.append(risk)
+    parts.append(_start_with(first))
+    return " ".join(parts)
 
 
 def _headline(report: FirstLookReport) -> str:

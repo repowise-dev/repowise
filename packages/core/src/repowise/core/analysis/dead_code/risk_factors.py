@@ -65,9 +65,10 @@ RISK_CAP_CONFIDENCE: float = 0.4
 # (files read by build scripts, manifests and runtime loaders by path), so it
 # is a review candidate until path mentions and entry-shape evidence exist. A
 # whole package and a private symbol the graph saw no call to are the same kind
-# of claim, so neither may be issued as a deletion.
+# of claim, so neither may be issued as a deletion. An unused method stays here
+# until a language's hand-read sample on unseen repositories clears the bar.
 REVIEW_ONLY_KINDS: frozenset[str] = frozenset(
-    {"unreachable_file", "zombie_package", "unused_internal"}
+    {"unreachable_file", "zombie_package", "unused_internal", "unused_method"}
 )
 
 # Filename-stem tokens → risk-factor tag. Matched against the basename split on
@@ -148,7 +149,20 @@ _DIRECTORY_RISK_TOKENS: dict[str, str] = {
     "public": "asset",
     "static": "asset",
     "www": "asset",
+    "wwwroot": "asset",
+    "webcontent": "asset",
+    "_static": "asset",
+    "staticresources": "asset",
 }
+
+# A script the browser runs as written, so a page or server can load it by URL.
+# TypeScript and JSX need a build first, and that build reads their imports.
+BROWSER_SCRIPT_SUFFIXES: tuple[str, ...] = (".js", ".mjs")
+
+# Folders a JVM build copies as they are into the jar or war (``src/main/...``,
+# and ``src/jsMain/...`` in Kotlin Multiplatform). What is inside is loaded by
+# name from the classpath or the web root.
+_JVM_PACKAGED_RE = re.compile(r"(?:^|/)src/(?:main|\w+Main)/(?:resources|webapp)/")
 
 # Human-readable one-liners per factor, used to build evidence strings.
 _FACTOR_BLURB: dict[str, str] = {
@@ -198,6 +212,9 @@ def path_risk_factors(file_path: str) -> tuple[str, ...]:
         tag = _DIRECTORY_RISK_TOKENS.get(segment.lower())
         if tag:
             factors.add(tag)
+
+    if norm.lower().endswith(BROWSER_SCRIPT_SUFFIXES) and _JVM_PACKAGED_RE.search(norm):
+        factors.add("asset")
 
     # The Lightning runtime loads a whole Aura bundle, so an uncalled function may be load-bearing.
     if aura_bundle(norm) is not None:

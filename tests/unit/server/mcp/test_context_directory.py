@@ -178,7 +178,7 @@ async def test_files_lists_every_file_with_its_tests(setup_mcp):
     # middleware.py has a graph node and no git row; it is listed all the same.
     assert files["total"] == 3 and files["complete"] is True
     assert "omitted" not in files and "note" not in files
-    assert files["counts"] == {"tested": 1, "untested": 2}
+    assert files["listed_counts"] == {"tested": 1, "cannot_tell": 1, "untested": 1}
     assert files["rows"] == [
         {"path": "src/auth/middleware.py", "has_test": False},
         {
@@ -186,8 +186,19 @@ async def test_files_lists_every_file_with_its_tests(setup_mcp):
             "has_test": True,
             "named_tests": ["tests/test_service.py"],
         },
-        {"path": "src/db/models.py", "has_test": False},
+        {"path": "src/db/models.py", "cannot_tell": True},
     ]
+
+
+@pytest.mark.asyncio
+async def test_two_directories_at_once_read_the_tests_from_a_cold_start(setup_mcp):
+    """Both cards ask on one session at the same time."""
+    from repowise.core.analysis.test_reachability import clear_test_map_cache
+    from repowise.server.mcp_server import get_context
+
+    clear_test_map_cache()
+    targets = (await get_context(["src/auth/", "src/db/"], include=["files"]))["targets"]
+    assert [targets[t]["files"]["total"] for t in ("src/auth/", "src/db/")] == [2, 1]
 
 
 @pytest.mark.asyncio
@@ -247,7 +258,7 @@ async def test_files_rows_stop_at_the_size_budget(setup_mcp, monkeypatch):
     block = (await get_context(["src/"], include=["files"]))["targets"]["src/"]["files"]
     assert [r["path"] for r in block["rows"]] == ["src/auth/middleware.py"]
     assert block["complete"] is False and block["omitted"] == 2
-    assert block["counts"] == {"untested": 1}
+    assert block["listed_counts"] == {"untested": 1}
 
 
 def test_files_list_code_before_other_files_and_tests():
@@ -269,3 +280,25 @@ def test_files_list_code_before_other_files_and_tests():
         "app/tests/helpers.py",
         "app/tests/test_models.py",
     ]
+
+
+@pytest.mark.asyncio
+async def test_directory_hotspot_count_leaves_out_held_origins(setup_mcp, session):
+    # The one hotspot under src/ is generated code: the hotspot list holds it
+    # out, so the directory card names no hotspot files (#6266).
+    from repowise.core.persistence.models import HealthFileMetric
+    from repowise.server.mcp_server import get_context
+
+    session.add(
+        HealthFileMetric(
+            repository_id=setup_mcp,
+            file_path="src/auth/service.py",
+            score=7.0,
+            nloc=10,
+            code_origin="generated",
+        )
+    )
+    await session.flush()
+
+    card = (await get_context(["src/"]))["targets"]["src/"]
+    assert "hotspot_files" not in card

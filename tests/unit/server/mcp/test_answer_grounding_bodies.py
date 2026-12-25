@@ -11,13 +11,22 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from repowise.core.persistence.models import WikiSymbol
 from repowise.server.mcp_server._answer_context import build_context_block
-from repowise.server.mcp_server.tool_answer.confidence import _retrieval_corpus
-from repowise.server.mcp_server.tool_answer.config import _GROUNDING_MAX_BODIES
+from repowise.server.mcp_server._verify import verify_and_heal
+from repowise.server.mcp_server.tool_answer import grounding
+from repowise.server.mcp_server.tool_answer.confidence import _retrieval_corpus, hit_stems
+from repowise.server.mcp_server.tool_answer.config import (
+    _GROUNDING_MAX_BODIES,
+    _RELATED_CHAR_BUDGET,
+    _RELATED_MAX_BODIES,
+)
 from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
 from repowise.server.mcp_server.tool_answer.hydration import _hydrate_symbols_for_hits
 from repowise.server.mcp_server.tool_answer.retrieval import serialize_hits
+from repowise.server.mcp_server.tool_answer.synthesis import has_small_window
 
 _HEADER = """\
 namespace Envoy {
@@ -221,7 +230,9 @@ async def test_unenriched_file_hit_gets_its_question_named_body_within_the_cap(
         rows.append(_row(repo_id, f"u{i}", f"f{i}.cc", "unrelated", "function", 1, 8))
         hits.append({"target_path": f"f{i}.cc", "page_type": "file_page"})
     ctx = await _seed(session, repo_id, tmp_path, rows, files)
-    await attach_grounding_bodies(session, repo_id, hits, ctx, "how does decodeHeaders work")
+    await attach_grounding_bodies(
+        session, repo_id, hits, ctx, "how does decodeHeaders work", related=False
+    )
 
     bodies = [g for h in hits for g in h.get("_grounding") or []]
     assert len(bodies) == _GROUNDING_MAX_BODIES
@@ -335,5 +346,159 @@ async def test_one_name_word_plus_signature_words_is_not_enough(session, repo_id
     )
     ctx = await _seed(session, repo_id, tmp_path, [row], {"f.cc": _IMPL})
     hits = [{"target_path": "f.cc", "page_type": "file_page"}]
-    await attach_grounding_bodies(session, repo_id, hits, ctx, "decode headers stream")
+    await attach_grounding_bodies(
+        session, repo_id, hits, ctx, "decode headers stream", related=False
+    )
     assert "_grounding" not in hits[0]
+
+
+_ERRORS = """\
+def summarize(run):
+    return len(run)
+
+
+def record_error_groups(run):
+    # MARKER_DECIDES
+    return [g for g in run if g.first_seen]
+
+
+def unrelated(run):
+    return run
+"""
+
+
+async def _seed_errors(session, repo_id, tmp_path):
+    rows = [
+        _py(repo_id, "a", "e.py", "summarize", 1, 2),
+        _py(repo_id, "b", "e.py", "record_error_groups", 5, 7),
+        _py(repo_id, "c", "e.py", "unrelated", 10, 11),
+    ]
+    ctx = await _seed(session, repo_id, tmp_path, rows, {"e.py": _ERRORS})
+    return ctx, [{"target_path": "e.py", "page_type": "file_page"}]
+
+
+# One shared word is enough: the page group asks for two.
+_ERROR_QUESTION = "where is a new production error detected"
+
+
+async def test_a_definition_sharing_a_question_word_is_shown(session, repo_id, tmp_path) -> None:
+    ctx, hits = await _seed_errors(session, repo_id, tmp_path)
+    await attach_grounding_bodies(session, repo_id, hits, ctx, _ERROR_QUESTION)
+    assert [g["name"] for g in hits[0]["_grounding"]] == ["record_error_groups"]
+    assert "MARKER_DECIDES" in build_context_block(hits)
+
+
+async def test_related_bodies_do_not_vouch_for_the_hit(session, repo_id, tmp_path) -> None:
+    """They are in the material an answer is checked against, not in its coverage."""
+    ctx, hits = await _seed_errors(session, repo_id, tmp_path)
+    before = hit_stems(hits)
+    await attach_grounding_bodies(session, repo_id, hits, ctx, _ERROR_QUESTION)
+    assert hit_stems(hits) == before
+    assert "MARKER_DECIDES" in _retrieval_corpus(hits)
+
+
+async def test_related_bodies_can_be_left_out(session, repo_id, tmp_path) -> None:
+    ctx, hits = await _seed_errors(session, repo_id, tmp_path)
+    await attach_grounding_bodies(session, repo_id, hits, ctx, _ERROR_QUESTION, related=False)
+    assert "_grounding" not in hits[0]
+
+
+async def test_related_bodies_stay_inside_their_budget(session, repo_id, tmp_path) -> None:
+    body = "\n".join(["def error_N(run):", *["    x = 'padding padding padding'"] * 30])
+    count = _RELATED_CHAR_BUDGET // len(body) + 3
+    text = "\n".join(body.replace("N", str(i)) for i in range(count))
+    rows = [
+        _py(repo_id, f"r{i}", "big.py", f"error_{i}", i * 31 + 1, i * 31 + 31) for i in range(count)
+    ]
+    ctx = await _seed(session, repo_id, tmp_path, rows, {"big.py": text})
+    hits = [{"target_path": "big.py", "page_type": "file_page"}]
+    await attach_grounding_bodies(session, repo_id, hits, ctx, "where is an error raised")
+    shown = hits[0]["_grounding"]
+    assert 1 < len(shown) < count
+    assert sum(len(g["source"]) for g in shown) <= _RELATED_CHAR_BUDGET
+
+
+@pytest.mark.parametrize(
+    ("question", "first"),
+    [("when does the cache change", "Cache"), ("which file does load read", "load")],
+)
+async def test_a_class_and_its_method_are_not_both_shown(
+    session, repo_id, tmp_path, question, first
+) -> None:
+    cls = _row(repo_id, "k", "m.py", "Cache", "class", 5, 9)
+    cls.language = "python"
+    cls.docstring = "Holds what load read."
+    rows = [cls, _py(repo_id, "m", "m.py", "load", 6, 9, "Cache")]
+    ctx = await _seed(session, repo_id, tmp_path, rows, {"m.py": _PY})
+    hits = [{"target_path": "m.py", "page_type": "file_page"}]
+    await attach_grounding_bodies(session, repo_id, hits, ctx, question)
+    assert [g["name"] for g in hits[0]["_grounding"]] == [first]
+
+
+@pytest.mark.parametrize(
+    ("about", "beside"), [("Cache", ("load", 6, 1)), ("Cache::load", ("Cache", 5, 5))]
+)
+async def test_a_page_keeps_its_body_beside_another_hit_of_the_class(
+    session, repo_id, tmp_path, about, beside
+) -> None:
+    cls = _row(repo_id, "k", "m.py", "Cache", "class", 5, 9)
+    cls.language = "python"
+    rows = [cls, _py(repo_id, "m", "m.py", "load", 6, 9, "Cache")]
+    ctx = await _seed(session, repo_id, tmp_path, rows, {"m.py": _PY})
+    name, start, count = beside
+    source = "\n".join(_PY.splitlines()[start - 1 : start - 1 + count])
+    symbol = {"name": name, "start_line": start, "source_excerpt": source}
+    hits = [
+        {"target_path": "m.py", "page_type": "file_page", "symbols": [symbol]},
+        {"target_path": f"m.py::{about}", "page_type": "symbol_spotlight"},
+    ]
+    await attach_grounding_bodies(session, repo_id, hits, ctx, "what is the cache for")
+    (body,) = hits[1]["_grounding"]
+    assert body["name"] == about.split("::")[-1]
+
+
+async def test_a_spent_budget_stops_the_reads(session, repo_id, tmp_path, monkeypatch) -> None:
+    """Hundreds of candidates in one file are not each checked once the room is gone."""
+    count = 1000
+    text = "\n".join(f"def error_{i}(run):\n    return run[{i}]" for i in range(count))
+    rows = [
+        _py(repo_id, f"r{i}", "big.py", f"error_{i}", i * 2 + 1, i * 2 + 2) for i in range(count)
+    ]
+    ctx = await _seed(session, repo_id, tmp_path, rows, {"big.py": text})
+    checked = 0
+
+    async def counting(*args):
+        nonlocal checked
+        checked += 1
+        return await verify_and_heal(*args)
+
+    monkeypatch.setattr(grounding, "verify_and_heal", counting)
+    hits = [{"target_path": "big.py", "page_type": "file_page"}]
+    await attach_grounding_bodies(session, repo_id, hits, ctx, "where is an error raised")
+    assert checked <= _RELATED_MAX_BODIES + 10
+
+
+async def test_an_unreadable_file_costs_only_its_own_bodies(session, repo_id, tmp_path) -> None:
+    gone = [_py(repo_id, f"g{i}", "gone.py", f"error_{i}", i + 1, i + 1) for i in range(30)]
+    kept = _py(repo_id, "b", "e.py", "record_error_groups", 5, 7)
+    ctx = await _seed(session, repo_id, tmp_path, [*gone, kept], {"e.py": _ERRORS})
+    hits = [{"target_path": p, "page_type": "file_page"} for p in ("gone.py", "e.py")]
+    await attach_grounding_bodies(session, repo_id, hits, ctx, _ERROR_QUESTION)
+    assert "_grounding" not in hits[0]
+    assert [g["name"] for g in hits[1]["_grounding"]] == ["record_error_groups"]
+
+
+def test_only_a_model_that_names_its_window_counts_as_small() -> None:
+    assert has_small_window(SimpleNamespace(context_window=lambda: 16_384))
+    assert not has_small_window(SimpleNamespace(context_window=lambda: None))
+    assert not has_small_window(SimpleNamespace())
+
+
+@pytest.mark.parametrize("error", [ConnectionError, AttributeError])
+def test_a_window_that_cannot_be_read_counts_as_small(error) -> None:
+    class _Provider:
+        @property
+        def context_window(self):
+            raise error("no answer")
+
+    assert has_small_window(_Provider())

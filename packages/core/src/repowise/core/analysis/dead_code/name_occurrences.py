@@ -57,13 +57,23 @@ from ...ingestion.extractors.visibility import (
     _TS_EXPORT_DEFAULT_NAME_RE,
     _TS_EXPORT_LIST_SOURCE_RE,
 )
-from ...ingestion.languages.js_config_values import plugin_path_arguments, value_spans
+from ...ingestion.languages.js_config_values import (
+    object_literals,
+    plugin_path_arguments,
+    split_top_level,
+    string_literals,
+    value_spans,
+)
 from ...ingestion.languages.registry import REGISTRY
+from ...ingestion.models import TS_JS_LANGUAGES
 from ...ingestion.source_mask import can_mask, mask_source
+from ...ingestion.ts_declarations import declaration_stem
 from .constants import (
     _BARE_NAME_USE_LANGUAGES,
     _NON_CODE_LANGUAGES,
     _TOOL_CONFIG_LOAD_KEYS,
+    VIEW_COMMENT,
+    VIEW_SUFFIXES,
     is_runner_file,
     is_tool_config,
 )
@@ -79,12 +89,27 @@ from .token_cache import scanned
 #: only under-suppress, which is the safe direction.
 IDENTIFIER_RE = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,}")
 
+#: Identifier shape for JavaScript / TypeScript family (.js, .ts, .jsx, .tsx, .mjs, .cjs, .svelte, .vue, .astro).
+#: Admits `$` anywhere in the identifier and allows length >= 1.
+JS_IDENTIFIER_RE = re.compile(rb"[A-Za-z_$][A-Za-z0-9_$]*")
+
 #: Shortest name this check can answer for. :data:`IDENTIFIER_RE` needs three
 #: characters, so a two-character name matches nowhere — including on its own
 #: declaration. Reading that as "the name appears nowhere" would turn the
 #: strongest verdict into the least reliable one, so a name this short is
 #: treated as a question we cannot ask rather than as an answer.
 MIN_ANSWERABLE_NAME_LEN = 3
+MIN_ANSWERABLE_NAME_LEN_JS = 1
+
+_JS_TS_EXTENSIONS: frozenset[str] = frozenset(
+    {".astro", ".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".svelte", ".ts", ".tsx", ".vue"}
+)
+
+
+def _is_js_ts(path: str | None) -> bool:
+    if not path:
+        return False
+    return PurePosixPath(path).suffix.lower() in _JS_TS_EXTENSIONS
 
 #: Where an unused internal lands when its own file could not be searched for
 #: it: the declaration's extent is unknown, or the name is one the scan cannot
@@ -122,9 +147,12 @@ _SPAN_UNKNOWN = _Verdict(_Answer.SPAN_UNKNOWN)
 _ABSENT = _Verdict(_Answer.ABSENT)
 
 
-def file_identifiers(blob: bytes) -> frozenset[bytes]:
-    """The distinct :data:`IDENTIFIER_RE` tokens of *blob*, scanned once per bytes."""
-    return scanned("identifiers", blob, lambda: IDENTIFIER_RE.findall(blob))
+def file_identifiers(blob: bytes, path: str = "") -> frozenset[bytes]:
+    """The distinct identifier tokens of *blob*, scanned once per bytes."""
+    is_js = _is_js_ts(path)
+    regex = JS_IDENTIFIER_RE if is_js else IDENTIFIER_RE
+    key = "js_identifiers" if is_js else "identifiers"
+    return scanned(key, blob, lambda: regex.findall(blob))
 
 
 def occurrence_files(
@@ -146,7 +174,7 @@ def occurrence_files(
     if not names:
         return found
     for path in source_map:
-        tokens = identifiers(path) if identifiers else file_identifiers(source_map[path])
+        tokens = identifiers(path) if identifiers else file_identifiers(source_map[path], path)
         # The intersection runs in C over the smaller of the two sets.
         for token in names.intersection(tokens):
             found.setdefault(token, set()).add(path)
@@ -190,15 +218,21 @@ def _uses_in_own_file(
     if blob is None or not spanned:
         return out
 
+    is_js = _is_js_ts(path)
+    regex = JS_IDENTIFIER_RE if is_js else IDENTIFIER_RE
+
     wanted: dict[bytes, list[DeadCodeFindingData]] = {}
     headers: dict[bytes, set[int]] = {}
     for finding in spanned:
-        token = searchable_token(finding.symbol_name)
+        token = searchable_token(finding.symbol_name, path=path)
+        if not token:
+            out[id(finding)] = _NOT_SEARCHABLE
+            continue
         wanted.setdefault(token, []).append(finding)
         headers.setdefault(token, set()).add(finding.start_line)
 
     for lineno, line in enumerate(blob.split(b"\n"), start=1):
-        for match in IDENTIFIER_RE.finditer(line):
+        for match in regex.finditer(line):
             token = match.group()
             for finding in wanted.get(token, ()):
                 if out[id(finding)].answer is _Answer.USED:
@@ -294,10 +328,14 @@ def _blank(match: re.Match[str]) -> str:
 _NOT_NEWLINE = re.compile(r"[^\n]")
 
 
-def searchable_token(name: str) -> bytes:
+def searchable_token(
+    name: str,
+    path: str | None = None,
+    language: str | None = None,
+) -> bytes:
     """The searchable form of *name*, or empty when the scan cannot find it.
 
-    The one rule is that the result must be something :data:`IDENTIFIER_RE`
+    The one rule is that the result must be something the identifier scan
     would actually match, because a token the scan cannot produce is absent
     from every file including the one that declares it — and reading that as
     "the name appears nowhere" would turn the strongest verdict into the least
@@ -307,12 +345,21 @@ def searchable_token(name: str) -> bytes:
       rather than failing and would search for ``caf`` on behalf of ``café``,
       letting an unrelated ``caf`` elsewhere read as a use;
     * a name carrying a character the identifier shape does not admit, such as
-      the ``$`` in a JVM or JavaScript synthetic name, which the scan would
-      only ever see as two shorter tokens.
+      the ``$`` in a JVM synthetic name, which the scan would only ever see as
+      two shorter tokens (JavaScript and TypeScript admit ``$``).
     """
     encoded = name.encode("ascii", "ignore")
     if encoded.decode("ascii") != name:
         return b""
+    is_js = (
+        _is_js_ts(path)
+        if path is not None
+        else (language in TS_JS_LANGUAGES if language is not None else False)
+    )
+    if is_js:
+        if len(encoded) < MIN_ANSWERABLE_NAME_LEN_JS or not JS_IDENTIFIER_RE.fullmatch(encoded):
+            return b""
+        return encoded
     if len(encoded) < MIN_ANSWERABLE_NAME_LEN or not IDENTIFIER_RE.fullmatch(encoded):
         return b""
     return encoded
@@ -321,7 +368,7 @@ def searchable_token(name: str) -> bytes:
 def _is_own_type_sibling(occurrence: str, declaring: str) -> bool:
     """True when *occurrence* is *declaring*'s own generated declaration file.
 
-    A ``.d.ts`` beside ``runtime.js`` restates that module's exports as types.
+    A ``.d.ts`` beside ``runtime.js`` (or ``.d.mts`` beside ``runtime.mjs``) restates that module's exports as types.
     It declares the same names a second time and calls none of them, so
     counting it as a use makes every symbol in a generated binding module look
     alive — measured as the single largest source of lost true positives on
@@ -330,9 +377,9 @@ def _is_own_type_sibling(occurrence: str, declaring: str) -> bool:
     Deliberately narrow: only the same directory and the same stem. A ``.d.ts``
     naming a symbol from *elsewhere* really is referring to it, and stays a use.
     """
-    if not occurrence.endswith(".d.ts"):
+    stem = declaration_stem(occurrence)
+    if stem is None:
         return False
-    stem = occurrence[: -len(".d.ts")]
     base = declaring.rsplit(".", 1)[0]
     return stem == base
 
@@ -374,7 +421,9 @@ def _verdicts(
     """
     # Built from the candidates alone, which is what keeps a whole-repo scan
     # affordable: the index only ever holds the names some finding asks about.
-    answerable = {searchable_token(f.symbol_name) for f in candidates} - {b""}
+    answerable = {
+        searchable_token(f.symbol_name, path=f.file_path) for f in candidates
+    } - {b""}
     occurrences = occurrence_files(source_map, answerable)
 
     out: dict[int, _Verdict] = {}
@@ -385,7 +434,7 @@ def _verdicts(
     same_file_only: dict[str, list[DeadCodeFindingData]] = {}
 
     for finding in candidates:
-        token = searchable_token(finding.symbol_name)
+        token = searchable_token(finding.symbol_name, path=finding.file_path)
         if not token:
             out[id(finding)] = _NOT_SEARCHABLE
             continue
@@ -548,7 +597,9 @@ def drop_internals_used_in_own_file(
         if verdict is not None:
             if verdict.answer is _Answer.USED:
                 continue
-            if verdict.answer is _Answer.SPAN_UNKNOWN or not searchable_token(finding.symbol_name):
+            if verdict.answer is _Answer.SPAN_UNKNOWN or not searchable_token(
+                finding.symbol_name, path=finding.file_path
+            ):
                 finding.confidence = min(finding.confidence, UNVERIFIED_INTERNAL_CONFIDENCE)
                 finding.evidence.append(
                     f"'{finding.symbol_name}' could not be checked against the rest of "
@@ -706,6 +757,11 @@ def clamp_path_mentions(
     module a tool config names are dropped too; a setup file the config runs
     for its side effects keeps them.
 
+    A component registry in the shadcn shape lists its files by a path relative
+    to the registry folder and a build script reads each one, so a file such a
+    registry lists is dropped with its default export (see
+    ``_registry_listed``).
+
     One scan over the indexed source. That already holds JSON, YAML, Markdown,
     shell and ``package.json``: each has a language spec, so ingestion reads
     it. A file's mention of itself is not a use. Returns a new list; never
@@ -716,13 +772,28 @@ def clamp_path_mentions(
         return findings
 
     named_in = _files_naming({f.file_path for f in in_scope}, source_map)
-    loads = _ConfigLoads(source_map)
-    run = {id(f) for f in in_scope if _loaded(f, named_in.get(f.file_path, ()), loads)}
+    run = _loaded_findings(in_scope, named_in, source_map)
     kept = [f for f in findings if id(f) not in run]
     for finding in kept:
         if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
             _cap_named_by_path(finding, named_in.get(finding.file_path))
     return kept
+
+
+def _loaded_findings(
+    in_scope: list[DeadCodeFindingData],
+    named_in: dict[str, list[str]],
+    source_map: dict[str, bytes],
+) -> set[int]:
+    """The ``id`` of each finding whose file a runner, tool config or registry loads."""
+    loads = _ConfigLoads(source_map)
+    listed = _registry_listed(source_map, {f.file_path for f in in_scope} | set(source_map))
+    return {
+        id(f)
+        for f in in_scope
+        if _loaded(f, named_in.get(f.file_path, ()), loads)
+        or _registry_loaded(f, listed, source_map)
+    }
 
 
 def _loaded(finding: DeadCodeFindingData, namers: Iterable[str], loads: _ConfigLoads) -> bool:
@@ -738,9 +809,22 @@ def _loaded(finding: DeadCodeFindingData, namers: Iterable[str], loads: _ConfigL
     loaders = [n for n in configs if loads.loads(n, path)]
     if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
         others = (n for n in namers if n not in configs)
-        return bool(loaders) or any(map(is_runner_file, others))
+        return bool(loaders) or any(
+            is_runner_file(n) and _names_outside_comments(n, path, loads.source_map) for n in others
+        )
     source = loads.source_map.get(path)
     return bool(loaders) and "default" in export_shape(path, frozenset(), source)
+
+
+def _names_outside_comments(namer: str, path: str, source_map: dict[str, bytes]) -> bool:
+    """Whether *namer*, known to name *path*, does so in what it runs.
+
+    Read for Razor views, where a commented-out ``<script>`` tag is common.
+    Ceiling: a path in a shell or workflow comment still counts.
+    """
+    if not namer.endswith(VIEW_SUFFIXES):
+        return True
+    return path in _files_naming({path}, {namer: VIEW_COMMENT.sub(b" ", source_map[namer])})
 
 
 @dataclass
@@ -766,6 +850,113 @@ class _ConfigLoads:
             spans = value_spans(text, _TOOL_CONFIG_LOAD_KEYS)
             self._values[config] = b"\n".join([*spans, *paths])
         return self._values[config]
+
+
+#: Modules a component registry is written in.
+_REGISTRY_MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_REGISTRY_TYPE_PREFIX = "registry:"
+
+
+def _object_value(parts: list[bytes], key: bytes) -> bytes | None:
+    """The value *key* has among an object's top-level ``key: value`` *parts*."""
+    pattern = re.compile(rb"""\s*["']?""" + re.escape(key) + rb"""["']?\s*:""")
+    for part in parts:
+        match = pattern.match(part)
+        if match:
+            return part[match.end() :]
+    return None
+
+
+def _wrapped(text: bytes, opening: bytes, closing: bytes) -> bytes | None:
+    """What *text* holds between *opening* and *closing*, or None when it is not so wrapped."""
+    text = text.strip()
+    if text.startswith(opening) and text.endswith(closing):
+        return text[1:-1]
+    return None
+
+
+def _is_registry_type(value: bytes | None) -> bool:
+    kinds = string_literals(value) if value is not None else []
+    return bool(kinds) and kinds[0].startswith(_REGISTRY_TYPE_PREFIX)
+
+
+def _listed_paths(files: bytes | None) -> list[str]:
+    """The one-literal ``path`` of each ``{ ... }`` entry of a ``files`` array."""
+    entries = _wrapped(files, b"[", b"]") if files is not None else None
+    if entries is None:
+        return []
+    paths: list[str] = []
+    for entry in split_top_level(entries):
+        body = _wrapped(entry, b"{", b"}")
+        path = _object_value(split_top_level(body), b"path") if body is not None else None
+        names = string_literals(path) if path is not None else []
+        if len(names) == 1:
+            paths.append(names[0])
+    return paths
+
+
+def _registry_paths(blob: bytes) -> list[str]:
+    """The ``path`` of every file a registry item of *blob* lists.
+
+    A registry item is an object with its own ``type: "registry:<kind>"`` and
+    ``files: [{ path: "..." }]``. An object with ``files`` and no such ``type``
+    is somebody else's shape and names nothing here.
+    """
+    if _REGISTRY_TYPE_PREFIX.encode() not in blob or b"files" not in blob:
+        return []
+    paths: list[str] = []
+    for item in object_literals(blob):
+        parts = split_top_level(item[1:-1])
+        if _is_registry_type(_object_value(parts, b"type")):
+            paths.extend(_listed_paths(_object_value(parts, b"files")))
+    return paths
+
+
+def _registry_listed(source_map: dict[str, bytes], known: set[str]) -> set[str]:
+    """Files a component registry lists and its build script therefore reads.
+
+    A registry writes each path relative to the registry root, which is the
+    module's own folder or one above it (``registry/new-york/internal/
+    _registry.ts`` lists ``internal/sidebar-demo.tsx``). The path is tried
+    against the module's folder and every ancestor up to the repository root,
+    and counts only when exactly one of them holds such a file in *known*: a
+    path that resolves nowhere, or in two folders, is not guessed.
+    """
+    listed: set[str] = set()
+    for module, blob in source_map.items():
+        if not module.endswith(_REGISTRY_MODULE_SUFFIXES):
+            continue
+        folders = [""]
+        for segment in module.split("/")[:-1]:
+            folders.append(f"{folders[-1]}/{segment}".lstrip("/"))
+        for path in _registry_paths(blob):
+            if path.startswith("/") or ".." in path.split("/"):
+                continue
+            hits = {posixpath.normpath(posixpath.join(folder, path)) for folder in folders}
+            hits &= known
+            if len(hits) == 1:
+                listed.update(hits)
+    return listed
+
+
+def _registry_loaded(
+    finding: DeadCodeFindingData, listed: set[str], source_map: dict[str, bytes]
+) -> bool:
+    """Whether a registry lists the file of *finding* in the way the finding denies.
+
+    The build reads the file, and what it ships is the component the file
+    exports by default. Any other unused export of that file stays reported.
+    """
+    path = finding.file_path
+    if path not in listed:
+        return False
+    if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
+        return True
+    name = finding.symbol_name
+    if not name:
+        return False
+    shape = export_shape(path, frozenset({name}), source_map.get(path))
+    return "default" in shape and name not in shape
 
 
 def _cap_named_by_path(finding: DeadCodeFindingData, namers: list[str] | None) -> None:

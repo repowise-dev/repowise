@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
+from repowise.core.config_text import load_json
 from repowise.core.ingestion.special_handlers import iter_make_targets
 
 from .constants import ORIGIN_CONFIDENCE
@@ -31,6 +32,44 @@ _READER_PROJECT_RE = re.compile(
     r"|\byour\b[^.!?]{0,40}'s\b",
     re.I,
 )
+
+def _is_tool_config_path(target: str) -> bool:
+    """Whether *target* is a well-known agent/editor config path.
+
+    Docs that reference these almost always tell the reader to create them in
+    their own repository (``.github/copilot-instructions.md``,
+    ``.vscode/settings.json``), not a file that exists in the scanned repo.
+    A non-existent path of this kind is a reader-project reference, not drift
+    about this repository (#3175). The set is deliberately small and explicit:
+    whole-directory exemptions only for ``.cursor/`` and ``.kiro/`` (which hold
+    nothing but tooling), plus the specific files the issue names.
+
+    A path in this set that DOES exist in the repo still resolves normally,
+    because the exact/relative checks above run first. Each file exemption
+    also matches at its exact documented depth: a same-named file nested
+    deeper is an ordinary repository path, so its deletion is still reported.
+    """
+    parts = target.split("/")
+    first = parts[0]
+    base = parts[-1]
+
+    if first in (".cursor", ".kiro"):
+        return True
+    if len(parts) == 1 and base in ("AGENTS.md", "CLAUDE.md"):
+        return True
+    if first == ".vscode" and len(parts) == 2 and base in ("mcp.json", "settings.json"):
+        return True
+    if first == ".github":
+        if len(parts) == 2 and base == "copilot-instructions.md":
+            return True
+        # `.github/instructions/<name>.instructions.md`
+        if (
+            len(parts) == 3
+            and parts[1] == "instructions"
+            and base.endswith(".instructions.md")
+        ):
+            return True
+    return False
 
 # The same kind of phrase for a path in another repository: "run that
 # repository's `tools/validate.py`", "the upstream repo keeps `src/x.py`", "in
@@ -73,6 +112,13 @@ _HTML_ANCHOR_RE = re.compile(
     r"<[a-z][a-z0-9]*\s[^>]*?\b(?:id|name)\s*=\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s>]+))",
     re.I,
 )
+
+# A heading attribute block, ``### Format Strings {#format-strings}``
+# (VitePress, VuePress, markdown-it-attrs, kramdown, Pandoc, Hugo). The ``#id``
+# is the anchor those renderers give the heading; GitHub renders the braces as
+# text. The id is registered on every renderer, so it resolves wherever it is
+# written, beside the heading slug the document's renderer really produces.
+_HEADING_ATTRS_RE = re.compile(r"\s*\{[^{}]*?#([^\s{}]+)[^{}]*\}\s*$")
 
 
 @dataclass
@@ -181,7 +227,10 @@ class RepoIndex:
         )
 
     def doc_anchors(self, rel: str) -> frozenset[str]:
-        """Every anchor *rel* declares: heading slugs plus explicit HTML ids.
+        """Every anchor *rel* declares: heading slugs plus explicit ids.
+
+        Slugged by the renderer that publishes *rel*; ``{#id}`` heading
+        attributes and HTML ``id``/``name`` attributes count as declared ids.
 
         Read through :func:`~.extractor.prose_lines`, the same filter the
         extraction side uses. Scanning the raw text instead made the two halves
@@ -203,13 +252,25 @@ class RepoIndex:
         # heading (``## Usage 1`` already took ``usage-1``) skips to the next
         # free number rather than registering a slug GitHub never renders.
         occurrences: dict[str, int] = {}
+        slug = self.renderers.slugger(rel)
+        # GitHub slugs the braces in; an attribute-reading renderer drops them.
+        keeps_attrs = slug is github_slug
+
+        def heading(text: str) -> None:
+            attrs = _HEADING_ATTRS_RE.search(text)
+            if attrs:
+                found.add(attrs.group(1).lower())
+                if not keeps_attrs:
+                    text = text[: attrs.start()]
+            found.add(_unique_slug(slug(text), occurrences))
+
         previous = ""
         for _lineno, line in prose_lines(self._doc_text.get(rel, "")):
             m = _HEADING_RE.match(line)
             if m:
-                found.add(_unique_slug(github_slug(m.group(1)), occurrences))
+                heading(m.group(1))
             elif previous.strip() and _SETEXT_UNDERLINE_RE.match(line):
-                found.add(_unique_slug(github_slug(previous), occurrences))
+                heading(previous)
             for groups in _HTML_ANCHOR_RE.findall(line):
                 value = next((g for g in groups if g), "")
                 found.add(value.strip().lower())
@@ -256,7 +317,7 @@ def _scan_manifests(manifest_text: dict[str, str]) -> tuple[frozenset[str], froz
             make_targets.update(target for target, _ in iter_make_targets(text))
         elif name == "package.json":
             try:
-                scripts = json.loads(text).get("scripts") or {}
+                scripts = load_json(text, rel).get("scripts") or {}
             except (json.JSONDecodeError, AttributeError, TypeError):
                 continue
             if isinstance(scripts, dict):
@@ -398,6 +459,14 @@ def _resolve_path(idx: RepoIndex, ref: DocReference, is_guide: bool) -> Resoluti
     if foreign := _foreign_project(ref):
         return Resolution(ref, DriftVerdict.UNCHECKABLE, foreign)
 
+    # A well-known agent/editor config path is a reader-project reference, not a
+    # claim about this repository (see #3175). It is checked before anchoring
+    # because repositories almost always have `.github/` (and sometimes
+    # `.vscode/`), which would otherwise let the anchoring rule promote a
+    # non-existent `.github/copilot-instructions.md` to a false MISSING.
+    if _is_tool_config_path(ref.target):
+        return Resolution(ref, DriftVerdict.UNCHECKABLE, "tool-config")
+
     # Anchoring. A reference is evidence about THIS repository only when it
     # carries a separator and its first segment names a directory the
     # repository actually has. Everything else is a file Repowise writes into
@@ -470,7 +539,8 @@ def _resolve_anchor(idx: RepoIndex, ref: DocReference) -> Resolution:
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "host-doc-unresolved")
     if target not in idx._doc_text:
         return Resolution(ref, DriftVerdict.UNCHECKABLE, "host-doc-unread")
-    if github_slug(frag) in idx.doc_anchors(target):
+    anchors = idx.doc_anchors(target)
+    if github_slug(frag) in anchors or frag.lower() in anchors:
         return Resolution(ref, DriftVerdict.RESOLVED, "heading", resolved_target=target)
     return Resolution(ref, DriftVerdict.MISSING, "no-heading", "anchor_no_heading")
 

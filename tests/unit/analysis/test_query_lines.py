@@ -5,12 +5,13 @@ Real git repositories: the map's commit *M*, the change's base *B* and head *H*.
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
 
 from repowise.core.analysis.changed_lines import change_set
-from repowise.core.analysis.test_collection import query_lines
+from repowise.core.analysis.test_collection import indexed_lines, query_lines
 
 TEN = "".join(f"v{i} = {i}\n" for i in range(1, 11))
 
@@ -117,3 +118,61 @@ def test_a_bracketed_path_moves_its_lines_too(repo) -> None:
     _commit(repo, {path: _edit(base_text, 6, "v5 = 50\n")}, "change")
     change = change_set(str(repo), "HEAD~1..HEAD")
     assert query_lines(change, measured, repo) == {path: {5}}
+
+
+FUNCTIONS = "def f():\n    return 1\n\n\ndef g():\n    return 2\n"
+
+
+def test_indexed_lines_are_numbered_as_the_index_has_them(repo) -> None:
+    indexed = _commit(repo, {"mod.py": FUNCTIONS}, "index")
+    grown = "import os\n" * 7 + FUNCTIONS
+    base = _commit(repo, {"mod.py": grown}, "imports")
+    edited = "import re\n" * 5 + grown.replace("return 2", "return 22")
+    _commit(repo, {"mod.py": edited}, "edit g")
+    change = change_set(str(repo), "HEAD")
+
+    # Line 6 of the indexed file, 13 at the base and 18 now.
+    assert indexed_lines(change, indexed, repo) == {"mod.py": {6}}
+    assert indexed_lines(change, base, repo) == {"mod.py": {13}}
+    # An index whose commit is unknown: the change's own numbers.
+    assert indexed_lines(change, None, repo) == {"mod.py": {1, 2, 3, 4, 5, 18}}
+
+    # So for a line the index has not seen.
+    _commit(repo, {"mod.py": edited.replace("import re", "import sys", 1)}, "unseen line")
+    assert indexed_lines(change_set(str(repo), "HEAD"), indexed, repo) == {"mod.py": {1}}
+
+
+def test_code_added_between_two_functions_does_not_edit_the_second(repo) -> None:
+    base = _commit(repo, {"mod.py": FUNCTIONS}, "index")
+    added = FUNCTIONS.replace("def g", "def h():\n    return 3\n\n\ndef g")
+    _commit(repo, {"mod.py": added}, "add h")
+
+    # g starts on line 5.
+    assert indexed_lines(change_set(str(repo), "HEAD"), base, repo) == {"mod.py": {4}}
+
+
+def test_a_file_indexed_from_the_working_tree_keeps_the_changes_numbers(repo) -> None:
+    base = _commit(repo, {"mod.py": FUNCTIONS, ".gitignore": ".repowise/\n"}, "index")
+    shifted = "import os\n" * 5 + FUNCTIONS.replace("return 2", "return 22")
+    (repo / "mod.py").write_text(shifted, encoding="utf-8")
+    (repo / "new.py").write_text("def n():\n    return 1\n", encoding="utf-8")
+    change = change_set(str(repo), working_tree=True)
+    assert indexed_lines(change, base, repo) == {"mod.py": {6}, "new.py": {1, 2}}
+
+    (repo / ".repowise").mkdir()
+    (repo / ".repowise" / "state.json").write_text(json.dumps({"working_tree_paths": ["mod.py"]}))
+    assert indexed_lines(change, base, repo)["mod.py"] == {1, 2, 3, 4, 5, 11}
+
+
+def test_indexed_lines_survive_a_failed_move(repo, monkeypatch) -> None:
+    from repowise.core.analysis import test_collection
+
+    base = _commit(repo, {"mod.py": TEN}, "index")
+    _commit(repo, {"mod.py": _edit(TEN, 3, "x\n")}, "change")
+    change = change_set(str(repo), "HEAD")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no git")
+
+    monkeypatch.setattr(test_collection, "query_lines", broken)
+    assert indexed_lines(change, base, repo) == {"mod.py": {3}}

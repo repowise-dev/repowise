@@ -86,7 +86,7 @@ function report(over: Partial<FirstLookLivingReport> = {}): FirstLookLivingRepor
       { key: "performance", source_layer: "performance", items: [perf], facts: { production_causes: 40 } },
       { key: "health", source_layer: "code_health", items: fns, facts: {} },
       { key: "tests", source_layer: "test_intelligence", items: [], facts: { line_pct: 52.1, branch_pct: 42.7 } },
-      { key: "dead_code", source_layer: "dead_code", items: [unreachable, exports_], facts: { safe_exports: 10, unreachable_files: 1 } },
+      { key: "dead_code", source_layer: "dead_code", items: [unreachable, exports_], facts: { safe: 10, safe_exports: 10, unreachable_files: 1 } },
       { key: "docs", source_layer: "doc_drift", items: [doc], facts: {} },
       { key: "hygiene", source_layer: "graph", items: [cycle], facts: {} },
     ],
@@ -176,7 +176,8 @@ describe("FirstLookReport", () => {
       "#docs",
       "#hygiene",
     ]);
-    expect(within(strip).getByRole("link", { name: /Dead code/ })).toHaveTextContent("11");
+    // The deletion-ready count every dead-code surface quotes; the check-first file is not in it.
+    expect(within(strip).getByRole("link", { name: /Dead code/ })).toHaveTextContent("10");
     const order = [...container.querySelectorAll("[data-section]")].map((s) => s.getAttribute("data-section"));
     expect(order).toEqual(["security", "performance", "health", "dead_code", "docs", "tests", "hygiene"]);
     expect(screen.getByRole("heading", { name: "Start here" })).toBeInTheDocument();
@@ -221,7 +222,8 @@ describe("FirstLookReport", () => {
     expect(within(health as HTMLElement).getByRole("link", { name: "2 more in the app" })).toHaveAttribute("href", "/r/health_file");
     const dead = document.querySelector('[data-section="dead_code"]') as HTMLElement;
     expect(within(dead).getByText("429")).toBeInTheDocument();
-    expect(within(dead).getByText("10")).toBeInTheDocument();
+    // The row's 10 symbols, and the header's deletion-ready count of 10.
+    expect(within(dead).getAllByText("10")).toHaveLength(2);
     const docs = document.querySelector('[data-section="docs"]') as HTMLElement;
     expect(within(docs).getByRole("columnheader", { name: "Broken" })).toBeInTheDocument();
   });
@@ -278,7 +280,7 @@ describe("FirstLookReport", () => {
   it("says who wrote the wording, and offers a rewrite only when the host can, with its price", () => {
     const onRewrite = vi.fn();
     const { rerender, loadPrompt } = renderReport();
-    expect(screen.queryByRole("button", { name: /Rewrite/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Write it/ })).toBeNull();
     rerender(
       <FirstLookReport
         report={report()}
@@ -290,8 +292,8 @@ describe("FirstLookReport", () => {
         rewriteCost={0.25}
       />,
     );
-    expect(screen.getByText("Template wording")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Rewrite with your model (~$0.25)" }));
+    expect(screen.getByText("Wording built from the index")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Write it with your model (about $0.25)" }));
     expect(onRewrite).toHaveBeenCalledOnce();
   });
 
@@ -300,7 +302,7 @@ describe("FirstLookReport", () => {
     const orange = [...container.querySelectorAll("[class*='accent-primary'], [class*='accent-muted']")];
     expect(orange.map((el) => el.textContent)).toEqual(["8.3×"]);
     expect(screen.getByText("measured").className).toContain("text-tertiary");
-    expect(screen.getByRole("button", { name: /Rewrite/ }).className).toContain("color-model");
+    expect(screen.getByRole("button", { name: /Write it/ }).className).toContain("color-model");
   });
 
   it("draws the header contours from the commit, the same every time", () => {
@@ -381,9 +383,60 @@ describe("Prose source and mark reasons", () => {
     const wording = screen.getByText(/^Wording by your model, Nov 20, 2026/);
     expect(wording).toHaveAttribute("title", "claude-haiku-5-5");
     expect(wording).toHaveTextContent("(claude-haiku-5-5)");
-    expect(screen.getByRole("button", { name: "Rewrite" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Write it again" })).toBeInTheDocument();
     const pill = within(document.getElementById("fl_perf")!).getByText(/^acknowledged/);
     expect(pill).toHaveAttribute("title", "batched later");
     expect(pill).toHaveTextContent("acknowledged: batched later");
+  });
+});
+
+describe("Report fixes: names, lists and the ribbon", () => {
+  it("leads the ribbon with the health score and band, and calls the refactor count what it is", () => {
+    renderReport();
+    const strip = screen.getByRole("navigation", { name: "Repo report" });
+    expect(strip.firstElementChild).toHaveTextContent("Health7.7Good");
+    expect(within(strip).getByRole("link", { name: /Refactor first/ })).toHaveTextContent("8");
+  });
+
+  it("quotes Fix first's due count for the refactor tile, not the rows listed beside it", () => {
+    const base = report();
+    renderReport({
+      report: {
+        ...base,
+        sections: base.sections.map((s) => (s.key === "health" ? { ...s, facts: { due: 2 } } : s)),
+      },
+    });
+    const strip = screen.getByRole("navigation", { name: "Repo report" });
+    expect(within(strip).getByRole("link", { name: /Refactor first/ })).toHaveTextContent("2");
+  });
+
+  it("lists the files the coverage section names", () => {
+    const fragile = item("fl_fragile", "tests", { rule: "fragile_measured_coverage" });
+    const r = report();
+    renderReport({
+      report: {
+        ...r,
+        sections: r.sections.map((s) => (s.key === "tests" ? { ...s, items: [fragile] } : s)),
+        prose: { ...r.prose, items: { ...r.prose.items, fl_fragile: "`fragile.py` is 12.0% covered." } },
+      },
+    });
+    expect(within(document.getElementById("tests")!).getByText("fragile.py")).toBeInTheDocument();
+  });
+
+  it("shows five decisions, links the rest and says the scope where print drops the link", () => {
+    const decisions = Array.from({ length: 8 }, (_, n) => item(`fl_d${n}`, "decisions", { rule: "stale_decision" }));
+    const r = report();
+    renderReport({
+      report: { ...r, sections: [...r.sections, { key: "decisions", source_layer: "decisions", items: decisions, facts: {} }] },
+    });
+    const section = document.getElementById("decisions")!;
+    expect(section.querySelectorAll("li")).toHaveLength(5);
+    expect(within(section).getByRole("link", { name: /3 more in the app/ })).toHaveAttribute("href", "/r/decision");
+    expect(within(section).getByText("Showing 5 of 8")).toHaveClass("print:block");
+  });
+
+  it("prints where the copy came from", () => {
+    renderReport();
+    expect(screen.getByText(/acme-web · main @ c120332 · generated/)).toHaveClass("print:block");
   });
 });

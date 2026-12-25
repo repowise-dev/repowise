@@ -7,16 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from repowise.core.analysis.execution_graph import is_walkable_execution_edge
+from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
+from repowise.core.exclusion import build_exclude_spec, node_is_excluded
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES
-from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.persistence import crud
-from repowise.core.persistence.models import GraphEdge, GraphNode
+from repowise.core.persistence.models import GraphNode, Repository
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session
-from repowise.server.mcp_server._graph_utils import _node_id_is_excluded
+from repowise.server.mcp_server._helpers import filter_edge_rows
 from repowise.server.routers.graph._common import with_repo
 from repowise.server.schemas import GraphExportResponse, NodeSearchResult
+from repowise.server.services.file_edges import load_file_edges
 from repowise.server.services.graph_views import edge_response
 from repowise.server.services.node_signals import (
     EMPTY_SIGNALS,
@@ -30,64 +30,13 @@ from repowise.server.services.node_signals import (
 _FULL_GRAPH_NODE_CAP = 1500
 
 # When truncating, reserve up to this many slots per signal class (dead-code
-# files, hotspots, execution-flow members) so flagged nodes survive selection
-# even though their PageRank is low — dead code in particular is
-# anti-correlated with PageRank, so a pure top-N cut would drop nearly all of
-# it and overlays would silently render nothing. The remaining budget fills
-# by PageRank as before.
+# files, hotspots) so flagged nodes survive selection even though their
+# PageRank is low — dead code in particular is anti-correlated with PageRank,
+# so a pure top-N cut would drop nearly all of it and overlays would silently
+# render nothing. The remaining budget fills by PageRank as before.
 _RESERVED_CLASS_CAP = 150
 
-# Mirror the /execution-flows defaults the web client requests, so the
-# reserved flow members match the traces the flows panel highlights.
-_FLOW_ENTRY_POINTS = 10
-_FLOW_MAX_DEPTH = 6
-
 router = APIRouter()
-
-
-def _flow_member_ids(
-    edges: list[GraphEdge],
-    entry_ids: list[str],
-    max_depth: int = _FLOW_MAX_DEPTH,
-) -> set[str]:
-    """Files on the primary execution path from each entry point.
-
-    In-memory mirror of ``mcp_server._graph_utils.bfs_trace`` (same rules:
-    ``calls`` edges only, highest-confidence unvisited successor, confidence
-    >= 0.5, test/demo paths excluded) over the already-fetched edge list, so
-    the export doesn't re-query edges per hop.
-
-    ``calls`` edges only ever join symbol nodes, so the trace itself is a list
-    of ``path/to/file.py::symbol`` ids. The export carries files, so each step
-    is reduced to its containing file — the reservation is for "the files this
-    flow runs through", which is what the canvas can actually highlight.
-    """
-    adjacency: dict[str, list[GraphEdge]] = {}
-    for e in edges:
-        if is_walkable_execution_edge(e.edge_type, e.resolution_origin, e.confidence):
-            adjacency.setdefault(e.source_node_id, []).append(e)
-
-    members: set[str] = set()
-    for entry_id in entry_ids:
-        visited: set[str] = {entry_id}
-        current = entry_id
-        for _ in range(max_depth):
-            best_id: str | None = None
-            best_conf = -1.0
-            for e in adjacency.get(current, ()):
-                tid = e.target_node_id
-                conf = e.confidence if e.confidence is not None else 0.0
-                if tid in visited or _node_id_is_excluded(tid):
-                    continue
-                if conf > best_conf:
-                    best_conf = conf
-                    best_id = tid
-            if best_id is None:
-                break
-            visited.add(best_id)
-            current = best_id
-        members |= visited
-    return {file_of_symbol(node_id) for node_id in members}
 
 
 @router.get("/{repo_id}/nodes/search", response_model=list[NodeSearchResult])
@@ -126,7 +75,7 @@ async def export_graph(
         description="Maximum nodes to return. Stepped up by the client.",
     ),
     session: AsyncSession = Depends(get_db_session),
-    _repo: object = Depends(with_repo),
+    repo: Repository = Depends(with_repo),
 ) -> GraphExportResponse:
     """Export the full dependency graph in D3 force-directed format.
 
@@ -136,15 +85,21 @@ async def export_graph(
     circles, labelled ``path/file.py::Symbol`` and carrying a ``fullPath`` that
     is not a path. Nothing downstream reads ``node_type`` (checked: packages/ui
     and the VS Code webview), so the client cannot tell them apart. Excluding
-    them buys back those 1,500 slots for real files and makes
-    ``total_node_count`` a count of files, which is what every caller labels it.
+    them buys back those 1,500 slots for real files. ``total_node_count`` is
+    the cap's unit and still counts the third-party and import-target nodes
+    the payload carries; ``total_file_count`` and ``files_in_view`` are the
+    files among them, the figures a "files" label reads.
 
     Large repos are capped with ``truncated=True``. Selection reserves slots
-    for dead-code files, hotspots, and execution-flow members (up to
-    ``_RESERVED_CLASS_CAP`` each, highest PageRank first within a class) and
-    fills the rest by PageRank, so signal overlays always have their nodes in
-    view. ``dead_total``/``hot_total`` vs ``*_in_view`` let clients say
-    "showing 12 of 37" instead of rendering silently-empty overlays.
+    for dead-code files and hotspots (up to ``_RESERVED_CLASS_CAP`` each,
+    highest PageRank first within a class) and fills the rest by PageRank, so
+    signal overlays always have their nodes in view. ``dead_total``/
+    ``hot_total`` vs ``*_in_view`` let clients say "showing 12 of 37" instead
+    of rendering silently-empty overlays.
+
+
+    Files the repo rules exclude are left out before anything is counted or
+    capped, and so is every edge with an end in one.
     """
     # Load only the columns this endpoint actually serializes. The row carries
     # several large text columns (signature, qualified_name, file_path,
@@ -154,12 +109,6 @@ async def export_graph(
     # superset of what `node_to_response` reads plus `node_id`: a deferred
     # column accessed under asyncio raises MissingGreenlet rather than lazily
     # loading, so adding a field there means adding it here.
-    #
-    # Caveat worth knowing before trusting the saving: on the truncated path
-    # `crud.get_top_entry_points` runs its own unnarrowed query over every
-    # symbol node to read `community_meta_json`. Those rows are already in the
-    # identity map, so SQLAlchemy back-fills their deferred columns and the
-    # saving applies only to file nodes there. Correctness is unaffected.
     node_result = await session.execute(
         select(GraphNode)
         .options(
@@ -178,18 +127,25 @@ async def export_graph(
         .where(GraphNode.repository_id == repo_id, GraphNode.node_type == "file")
         .order_by(GraphNode.pagerank.desc())
     )
-    all_nodes = node_result.scalars().all()
+    exclude_spec = build_exclude_spec(repo.local_path)
+    all_nodes = [
+        n for n in node_result.scalars().all() if not node_is_excluded(n.node_id, exclude_spec)
+    ]
     total_node_count = len(all_nodes)
     truncated = total_node_count > limit
 
-    # The canvas has no doc-link edge kind yet.
-    edge_result = await session.execute(
-        select(GraphEdge).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.edge_type.notin_(DOCUMENTATION_EDGE_TYPES),
-        )
+    # The canvas draws file nodes and has no doc-link edge kind yet, so its
+    # links come from the file layer, read once per index state and shared
+    # with the other graph views (not the whole edge table, ~400k rows on a
+    # 7k-file repo, three quarters of them symbol edges no link can use).
+    file_edges = filter_edge_rows(
+        [
+            e
+            for e in await load_file_edges(session, repo_id)
+            if e.edge_type not in DOCUMENTATION_EDGE_TYPES
+        ],
+        exclude_spec,
     )
-    edges = list(edge_result.scalars().all())
 
     # Repo-wide signals: needed for the *_total counts and, when truncating,
     # for reserved-slot selection (flagged nodes are known before the cut).
@@ -201,19 +157,13 @@ async def export_graph(
         return signals.get(n.node_id, EMPTY_SIGNALS)
 
     dead_total = sum(1 for n in all_nodes if _sig(n).is_dead)
-    hot_total = sum(1 for n in all_nodes if _sig(n).is_hotspot)
+    hot_total = sum(1 for n in all_nodes if _sig(n).shown_hotspot)
 
     if truncated:
-        entry_nodes = await crud.get_top_entry_points(
-            session, repo_id, min_score=0.0, limit=_FLOW_ENTRY_POINTS
-        )
-        flow_ids = _flow_member_ids(edges, [n.node_id for n in entry_nodes])
-
         kept_ids: set[str] = set()
         flagged_classes = (
             lambda n: _sig(n).is_dead,
-            lambda n: _sig(n).is_hotspot,
-            lambda n: n.node_id in flow_ids,
+            lambda n: _sig(n).shown_hotspot,
         )
         for flagged in flagged_classes:
             picked = 0
@@ -233,10 +183,15 @@ async def export_graph(
         kept_ids = {n.node_id for n in nodes}
 
     node_responses = [to_graph_node(n, _sig(n)) for n in nodes]
+    # The cap counts nodes, but a banner counts files: a third-party package or
+    # an import target the index never read is a node, not a file
+    # (``crud.indexed_file``, the population the Overview's file count uses).
+    total_file_count = sum(1 for n in all_nodes if n.language not in IMPORT_TARGET_LANGUAGES)
+    files_in_view = sum(1 for n in nodes if n.language not in IMPORT_TARGET_LANGUAGES)
 
     link_responses = [
         edge_response(e)
-        for e in edges
+        for e in file_edges
         if e.source_node_id in kept_ids and e.target_node_id in kept_ids
     ]
 
@@ -245,8 +200,10 @@ async def export_graph(
         links=link_responses,
         truncated=truncated,
         total_node_count=total_node_count,
+        total_file_count=total_file_count,
+        files_in_view=files_in_view,
         dead_total=dead_total,
         dead_in_view=sum(1 for n in nodes if _sig(n).is_dead),
         hot_total=hot_total,
-        hot_in_view=sum(1 for n in nodes if _sig(n).is_hotspot),
+        hot_in_view=sum(1 for n in nodes if _sig(n).shown_hotspot),
     )

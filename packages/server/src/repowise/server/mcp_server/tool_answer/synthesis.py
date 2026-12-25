@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import inspect
 import json as _json
 import logging
 import math
@@ -25,7 +26,12 @@ from repowise.core.providers.llm.error_hints import describe_provider_error
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.core.reasoning import ReasoningMode, resolve_reasoning
 from repowise.core.repo_config import load_repo_config
-from repowise.server.mcp_server._savings.interaction import note_provider_kind, timed_stage
+from repowise.server.mcp_server import _state
+from repowise.server.mcp_server._savings.interaction import (
+    note_provider_kind,
+    note_synthesis_failure,
+    timed_stage,
+)
 from repowise.server.mcp_server.tool_answer.config import (
     _SYNTHESIS_MAX_TOKENS,
     _SYNTHESIS_MAX_TOKENS_ENV,
@@ -68,13 +74,26 @@ def _normalize_scope(scope: str | None) -> str | None:
     return normalized if normalized and normalized != "." else None
 
 
-def _hash_answer_identity(question: str, normalized_scope: str | None) -> str:
-    """Versioned answer-cache identity for one normalized question and scope."""
+def _hash_answer_identity(
+    question: str, normalized_scope: str | None, identifiers: tuple[str, ...] = ()
+) -> str:
+    """Versioned answer-cache identity for one normalized question, scope and names.
+
+    Without *identifiers* the identity is the one a call without them always had.
+    """
     normalized_question = " ".join(question.lower().strip().split())
     # JSON preserves the distinction between null and every possible scope
     # string (including a literal "<unscoped>") without a sentinel collision.
+    # A reply can quote every repository its first caller could read, so a
+    # caller who may read fewer has an identity of its own.
+    visibility = _state.caller_visibility()
+    parts = ["v2", normalized_question, normalized_scope]
+    if identifiers:
+        # The names rank as a set, so their order is not identity. Case is:
+        # ``FooBar`` ranks as two words, ``foobar`` as one.
+        parts.append(sorted(set(identifiers)))
     identity = _json.dumps(
-        ["v2", normalized_question, normalized_scope],
+        parts if visibility is None else [*parts, visibility],
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -144,7 +163,13 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     returning None there made get_answer drop silently to retrieval-only mode
     while another provider's key sat in the environment. It falls through to
     auto-detection instead.
+
+    A host that injected a provider with ``serving(ctx, answer_provider=...)``
+    gets that one, and the repo's config is not read.
     """
+    injected = _state.answer_provider()
+    if injected is not None:
+        return injected
     try:
         from repowise.core.providers.llm.registry import (
             PROVIDER_AUTODETECT_ORDER,
@@ -210,6 +235,20 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
         if provider is not None:
             return provider
     return None
+
+
+def has_small_window(provider) -> bool:
+    """Whether *provider* names a context window, which only a local model does.
+
+    There a longer prompt can overflow the window, and on a CPU reading it
+    takes most of the call. May ask the local server, so call it off the loop.
+    """
+    try:
+        return isinstance(provider.context_window(), int)
+    except Exception:
+        # A runtime-registered provider need not have one. One that has a window
+        # but can't read it keeps the shorter prompt.
+        return "context_window" in dir(provider)
 
 
 def _usable_seconds(value: object) -> float | None:
@@ -364,6 +403,10 @@ async def _record_synthesis_cost(
     that did not normalise ``usage`` — it is *not* a free call, so it warns and
     writes nothing; a zero row would total up as free forever.
 
+    A host that set ``serving(ctx, on_usage=...)`` gets the counts instead of
+    the ledger row: it bills the call itself, so a local row would count it
+    twice. A call with no usage does not reach the hook either.
+
     Never raises: metering a call must not be able to fail an answer that
     already succeeded.
     """
@@ -380,6 +423,29 @@ async def _record_synthesis_cost(
             name,
             model,
         )
+        return
+
+    on_usage = _state.usage_hook()
+    if on_usage is not None:
+        try:
+            billed = on_usage(
+                {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cached_tokens": cached_tokens,
+                    "model": model,
+                    "provider": name,
+                }
+            )
+            if inspect.isawaitable(billed):
+                await billed
+        except Exception:
+            _log.warning(
+                "get_answer synthesis usage hook failed (provider=%s, model=%s)",
+                name,
+                model,
+                exc_info=True,
+            )
         return
 
     try:
@@ -584,6 +650,7 @@ async def synthesize(
         text = _text_of(response)
         if text:
             return Synthesis(text, None, getattr(response, "stop_reason", None))
+        note_synthesis_failure("empty")
         return Synthesis("", _empty_completion_note(provider, response, max_tokens))
 
     _log.warning(
@@ -594,4 +661,18 @@ async def synthesize(
         timed_out,
         failure,
     )
+    note_synthesis_failure(_failure_kind(failure, timed_out))
     return Synthesis("", _synthesis_failure_note(failure, provider, timeout_s, timed_out))
+
+
+def _failure_kind(exc: BaseException, timed_out: bool) -> str:
+    """The fixed label telemetry files a failed synthesis call under."""
+    if timed_out:
+        return "timeout"
+    if isinstance(exc, RateLimitError):
+        return "rate_limited"
+    # The hints read a bare ProviderError's status too: an agent CLI reports a
+    # 429 or a refused login that way, not as the subclass.
+    hint = describe_provider_error(exc)
+    kind = hint.kind if hint is not None else None
+    return {"auth": "key_rejected", "rate_limit": "rate_limited"}.get(kind, "error")

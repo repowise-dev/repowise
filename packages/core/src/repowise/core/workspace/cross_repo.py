@@ -78,6 +78,13 @@ MAX_EDGES_PER_REPO_PAIR: int = 50
 # Per-session cap on files paired per side, guarding the O(N*M) cross-product
 # against sprawling release/codemod sessions.
 _MAX_FILES_PER_SESSION_SIDE: int = 20
+# A session touching more repos than this is a sweep (a template sync, a licence
+# header, a version bump) and says nothing about which files belong together.
+# Absolute, so a workspace this small or smaller has no sweeps; ordinary days
+# rarely reach it. Known limit: a sweep longer than the time window is judged one
+# session at a time, so its smaller pieces are kept. Judging an author across days
+# would also drop people whose normal work spans many repos.
+_MAX_REPOS_PER_SESSION: int = 10
 # Evidence capture (#483): how many example matched commit pairs survive per
 # co-change pair, and how many distinct authors are recorded. Bounded so a
 # pair backed by hundreds of commit pairs cannot bloat the persisted overlay.
@@ -322,6 +329,7 @@ def _parse_git_log(
             ],
             cwd=str(repo_path),
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             text=True,
             timeout=60,
             encoding="utf-8",
@@ -460,9 +468,10 @@ def detect_cross_repo_co_changes(
     2. Drop noise files (CI, lockfiles, generated, localization, assets),
        then files present in an outsized share of a repo's commits
     3. Chain each author's commits into work sessions (gap > window starts
-       a new session); a session touching >=2 repos is a co-session
+       a new session) and drop sweeps, sessions touching more than
+       ``_MAX_REPOS_PER_SESSION`` repos; one touching >=2 is a co-session
     4. Each co-session credits every cross-repo file pair once with the
-       session's recency decay weight; every session (co- or not) credits
+       session's recency decay weight; every kept session (co- or not) credits
        each of its files' activity totals with the same weight
     5. strength = co-session weight / (less-active file's session weight
        + smoothing) — a bounded [0, 1) "share of the less-active file's
@@ -525,6 +534,10 @@ def detect_cross_repo_co_changes(
         tagged_commits.sort(key=lambda x: x[1].timestamp)
 
         for session in _build_sessions(tagged_commits, window_seconds):
+            # Not activity either: like an ambient file, a sweep must not dilute
+            # the pairs that ordinary work couples.
+            if len({alias for alias, _ in session}) > _MAX_REPOS_PER_SESSION:
+                continue
             last_ts = max(c.timestamp for _, c in session)
             age_days = max((now_ts - last_ts) / 86400.0, 0.0)
             weight = math.exp(-age_days / CO_CHANGE_DECAY_TAU)
@@ -536,7 +549,7 @@ def detect_cross_repo_co_changes(
                 for f in commit.files:
                     session_files[alias][f] += 1
 
-            # Every session counts toward its files' activity totals, so a
+            # Every kept session counts toward its files' activity totals, so a
             # file's denominator reflects all its work — including sessions
             # confined to one repo. This is what bounds strength below 1.
             for alias, files in session_files.items():

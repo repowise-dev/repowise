@@ -173,3 +173,51 @@ def test_a_dirty_file_in_a_subdirectory_root_is_not_stored(tmp_path):
     rh.refresh_rationale_store(sub)
 
     assert _store(sub)["files"] == {}
+
+
+def test_a_vendored_library_serves_no_row_in_either_mode(tmp_path):
+    repo = _repo(tmp_path)
+    # A C library copied under a contrib/ shelf with its own license file.
+    lib = repo / "demo" / "contrib" / "zlite"
+    lib.mkdir(parents=True)
+    (lib / "LICENSE.txt").write_text("zlite license\n", encoding="utf-8")
+    (lib / "zlite.c").write_text(
+        "int pack(void) {\n"
+        "    // Unrolled because the compiler does not vectorize this loop otherwise.\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "third_party").mkdir()
+    (repo / "third_party" / "lib.py").write_text(
+        "# Cached because the lookup is slow, otherwise every call pays it.\nx = 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "vendor")
+    live = _both_modes(repo)
+
+    rh.refresh_rationale_store(repo)
+
+    assert _both_modes(repo) == live
+    for rows in live:
+        paths = {r["path"] for r in rows}
+        assert "demo/contrib/zlite/zlite.c" not in paths
+        assert "third_party/lib.py" not in paths
+    assert _store(repo)["files"]["demo/contrib/zlite/zlite.c"][2] == []
+
+
+def test_a_copied_single_header_library_is_read_with_the_project_name(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "src").mkdir()
+    (repo / "src" / "widget.hpp").write_text(
+        "/*! widget v2.1 | Copyright (c) 2024 Widget Inc. | MIT License */\n"
+        "// Inlined because the call costs more than the body otherwise.\n"
+        "inline int f() { return 1; }\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "copy")
+
+    for rows in _both_modes(repo):
+        assert "src/widget.hpp" not in {r["path"] for r in rows}

@@ -104,6 +104,16 @@ export const DEFAULT_DOCS_READER_COPY: DocsReaderCopy = {
   moreRelated: (n) => `+ ${n} more`,
 };
 
+const DIAGRAM_LINK_RE = /^[ \t]*click \S+ "\?(page=[^"]+)".*\n?/gm;
+
+// A diagram carries its own links to pages. Drop the ones to removed pages.
+export function dropRemovedDiagramLinks(content: string, removed: ReadonlySet<string>): string {
+  if (removed.size === 0) return content;
+  return content.replace(DIAGRAM_LINK_RE, (line, query: string) =>
+    removed.has(new URLSearchParams(query).get("page") ?? "") ? "" : line,
+  );
+}
+
 // Remove the level-1 heading a body opens with. The reader renders the page
 // title as the H1 above the body, so a second H1 is the same page named twice,
 // and when the writer worded it differently ("repowise: overview" under
@@ -183,6 +193,11 @@ interface DocsReaderProps {
    * on AI-written pages so only auto pages advertise the upgrade.
    */
   upgradeSlot?: React.ReactNode;
+  /**
+   * Above the page, in the reading column and aligned to it: the host's step
+   * band for this view (a setup step whose payoff lands here).
+   */
+  topSlot?: React.ReactNode;
   /**
    * The page's own model action ("Write this page with AI" / "Rewrite with
    * AI"), rendered at the end of the metadata row under the title. Host owns
@@ -275,6 +290,7 @@ export function DocsReader({
   versionHistorySlot,
   upgradeSlot,
   pageActionSlot,
+  topSlot,
   freshnessHref,
   freshnessLabels,
   copy,
@@ -308,6 +324,8 @@ export function DocsReader({
     const requested = missingPageId ? describePageId(missingPageId) : null;
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
+        {/* The host's step band stays in reach when no page is open. */}
+        <div className="w-full max-w-[720px] text-left">{topSlot}</div>
         <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
           <FileText className="h-8 w-8 text-[var(--color-text-tertiary)]" />
         </div>
@@ -347,6 +365,7 @@ export function DocsReader({
       versionHistorySlot={versionHistorySlot}
       upgradeSlot={upgradeSlot}
       pageActionSlot={pageActionSlot}
+      topSlot={topSlot}
       freshnessHref={freshnessHref}
       freshnessLabels={freshnessLabels}
       c={c}
@@ -394,7 +413,7 @@ function ReaderSkeleton() {
 
 function DocsReaderBody({
   page,
-  pages,
+  pages: allPages,
   repoId,
   sidebarOpen,
   scrollRef,
@@ -407,6 +426,7 @@ function DocsReaderBody({
   versionHistorySlot,
   upgradeSlot,
   pageActionSlot,
+  topSlot,
   freshnessHref,
   freshnessLabels,
   c,
@@ -425,12 +445,26 @@ function DocsReaderBody({
   versionHistorySlot?: React.ReactNode;
   upgradeSlot?: React.ReactNode;
   pageActionSlot?: React.ReactNode;
+  topSlot?: React.ReactNode;
   freshnessHref?: string | undefined;
   freshnessLabels?: FreshnessLabels | undefined;
   c: DocsReaderCopy;
 }) {
+  // A removed page keeps its row in the listing. Nothing here may lead to one,
+  // and a page that names it was written before it went.
+  const removed = useMemo(
+    () => new Set(allPages.filter((p) => p.freshness_status === "tombstone").map((p) => p.id)),
+    [allPages],
+  );
+  const pages = useMemo(
+    () => allPages.filter((p) => p.id === page.id || !removed.has(p.id)),
+    [allPages, removed, page.id],
+  );
   const nav = useMemo(() => computeDocNav(page, pages), [page, pages]);
-  const wikiLinks = useMemo(() => getWikiLinks(page.metadata), [page.metadata]);
+  const wikiLinks = useMemo(
+    () => getWikiLinks(page.metadata).filter((link) => !removed.has(link.target_page_id)),
+    [page.metadata, removed],
+  );
 
   // A page with no model behind it. Structural pages are templates by design
   // and always will be; a model-written page that is still a template has
@@ -448,8 +482,8 @@ function DocsReaderBody({
   // templates do), so the page is named twice. Drop the body's opening H1
   // before anything else reads the content.
   const bodyContent = useMemo(
-    () => stripLeadingTitleHeading(page.content),
-    [page.content],
+    () => dropRemovedDiagramLinks(stripLeadingTitleHeading(page.content), removed),
+    [page.content, removed],
   );
 
   const visibleContent = useMemo(
@@ -610,6 +644,7 @@ function DocsReaderBody({
               here makes the gap to the rail equal the gap to the tree, so both
               read as margins rather than as a gap. */}
           <div className="mx-auto w-full max-w-[720px] px-4 py-8 sm:px-6">
+            {topSlot}
             {/* Hierarchical breadcrumb */}
             <div className="mb-3 overflow-hidden">
               <Breadcrumb
@@ -727,7 +762,7 @@ function DocsReaderBody({
                 <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2 text-xs text-[var(--color-text-secondary)]">
                   <ChevronRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)] transition-transform group-open/toc:rotate-90" />
                   <span>
-                    {c.builtFromSources(sources.length)}
+                    {c.builtFromSources(new Set(sources.map((s) => s.path)).size)}
                   </span>
                   <span className="ml-auto truncate font-mono text-[10px] text-[var(--color-text-tertiary)]">
                     {sources
@@ -940,7 +975,7 @@ function DocsReaderBody({
             <RelatedList links={relatedLinks} goToPageId={goToPageId} c={c} />
 
             <BacklinksPanel
-              backlinks={getBacklinks(page.metadata)}
+              backlinks={getBacklinks(page.metadata).filter((b) => !removed.has(b.source_page_id))}
               repoId={repoId}
               buildHref={(_rid, pid) => buildPageHref(pid)}
               renderLink={({ href, className, title, children }) => (

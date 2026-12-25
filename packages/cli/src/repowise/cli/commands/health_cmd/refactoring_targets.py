@@ -113,11 +113,13 @@ def _render_stored_refactoring_targets(
     and the file table all come from rows the last ``init`` or ``update``
     wrote.
     """
-    from repowise.cli.helpers import repo_index_session, run_async
+    from repowise.cli.helpers import repo_index_session
     from repowise.core.analysis.health.refactoring.serving import parse_query
     from repowise.core.analysis.health.scoring import ZERO_IMPACT_DIMENSIONS
     from repowise.core.persistence import crud
     from repowise.server.services.refactoring_health import RefactoringHealthService
+
+    from .persist import _read_store
 
     def keep(path: str) -> bool:
         if file_filter and path != file_filter:
@@ -167,7 +169,7 @@ def _render_stored_refactoring_targets(
                 "findings": findings,
             }
 
-    stored = run_async(_read())
+    stored = _read_store(_read())
     if stored is None:
         return False
 
@@ -217,10 +219,12 @@ def _render_stored_refactoring_targets(
 def _render_plan_recipe(repo_path: Path, plan_id: str, *, fmt: str) -> bool:
     """One stored plan: its recipe as JSON, else the prompt an agent starts
     from. False when no index or no plan answers *plan_id*."""
-    from repowise.cli.helpers import repo_index_session, run_async
+    from repowise.cli.helpers import repo_index_session
     from repowise.core.agent_prompts import render_plan
     from repowise.core.analysis.health.refactoring.recipe import build_recipe
     from repowise.server.services.refactoring_health import RefactoringHealthService
+
+    from .persist import _read_store
 
     async def _read() -> dict[str, Any] | None:
         async with repo_index_session(Path(repo_path)) as opened:
@@ -230,7 +234,7 @@ def _render_plan_recipe(repo_path: Path, plan_id: str, *, fmt: str) -> bool:
             service = RefactoringHealthService(session, repo_id, Path(repo_path).name)
             return (await service.plan_detail(plan_id)).get("plan")
 
-    plan = run_async(_read())
+    plan = _read_store(_read())
     if plan is None:
         return False
     if fmt == "json":
@@ -707,7 +711,7 @@ def _plan_detail_console(p: dict) -> list[str]:
         out.append(
             f"    [dim]import cycle of {ev.get('cycle_size')} files "
             f"({ev.get('edge_count')} edges), cut {len(cuts)} edge(s)"
-            f"{_idiom_note(pl)}[/dim]"
+            f"{_inside_note(pl)}[/dim]"
         )
         for e in cuts:
             out.append(f"    [dim]-[/dim] invert {e['from']} -> {e['to']}")
@@ -779,7 +783,7 @@ def _plan_detail_md(p: dict) -> list[str]:
         cuts = pl.get("cut_edges", [])
         out.append(
             f"    - import cycle of {ev.get('cycle_size')} files, cut {len(cuts)} edge(s)"
-            f"{_idiom_note(pl)}:"
+            f"{_inside_note(pl)}:"
         )
         for e in cuts:
             out.append(f"      - invert {e['from']} -> {e['to']}")
@@ -798,9 +802,9 @@ def _plan_detail_md(p: dict) -> list[str]:
     return out
 
 
-def _idiom_note(pl: dict) -> str:
-    """Marks a cycle the detector judged idiomatic, so its cut reads as optional."""
-    return " (same directory, idiomatic; optional)" if pl.get("idiom") else ""
+def _inside_note(pl: dict) -> str:
+    """Marks a cycle that stays inside one folder, so its cut reads as optional."""
+    return " (inside one folder; optional)" if pl.get("inside_folder") else ""
 
 
 def _helper_site(pl: dict) -> str:

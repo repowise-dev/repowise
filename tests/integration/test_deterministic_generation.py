@@ -229,7 +229,6 @@ class TestFilePagesOnly:
 
     def test_no_repo_wide_pages(self, scoped_pages):
         repo_wide = {
-            "scc_page",
             "module_page",
             "layer_page",
             "repo_overview",

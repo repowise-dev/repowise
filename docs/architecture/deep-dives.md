@@ -61,7 +61,7 @@ Repowise handles this with multiple layers of filtering, including **dynamic imp
 | Test files | Tests import production code, not the other way around |
 | `__init__.py` | Package initializers, loaded by Python automatically |
 | Config files (`setup.py`, `next.config.js`, `vite.config.ts`) | Loaded by frameworks |
-| Migrations (`*migrations*`) | Run by migration tools, not imported |
+| Migrations (`*migrations*`, `alembic/versions/`, `db/migrate/`, numbered entries of `migration/`) | Run by migration tools, not imported |
 | Schema/seed files | Data definitions, not code |
 | Fixture directories (`fixtures/`, `testdata/`, `sample_repo/`) | Test data, not production code |
 | Non-code languages (JSON, YAML, Markdown, SQL, Terraform) | No import semantics |
@@ -140,9 +140,10 @@ are `SAFE_CONFIDENCE_THRESHOLD` and `RISK_CAP_CONFIDENCE` in
 safe_to_delete = (confidence >= SAFE_CONFIDENCE_THRESHOLD)   # 0.7
                  AND (not matches_dynamic_patterns)
                  AND (no runtime-load risk factors on the path)
+                 AND (kind not in REVIEW_ONLY_KINDS)   # whole files, packages, private symbols, methods
 ```
 
-A file is only marked safe to delete if we're confident it's dead, it doesn't look like a plugin/handler/adapter that might be dynamically loaded, and its path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `effective_safe_to_delete`, so a finding persisted before the risk factors existed is still evaluated against them.
+An unreachable file is always a review candidate, never marked safe to delete, whatever its confidence. A symbol is only marked safe to delete if we're confident it's dead, its name doesn't match a dynamic-loading pattern (plugin, handler, adapter), and its file's path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `effective_safe_to_delete`, so a finding persisted before the risk factors existed is still evaluated against them.
 
 #### Strategy 2: Unused Exports
 
@@ -296,7 +297,7 @@ DeadCodeAnalyzer.analyze()
 
 Scoping the detectors to the changed files is not available here, because dead code is a cross-file property: removing the last import of a module makes *that module* dead, and the module is not in the change set. An earlier `analyze_partial()` filtered the repo-wide report down to the changed files before persisting it, and the effect was that any file a change had made dead — or brought back to life — kept its previous verdict until someone re-indexed from scratch.
 
-What the update path does have to be careful about is confidence, which is scored per file from git metadata. An update re-indexes git metadata for the changed files only, and a file with no metadata is indistinguishable from a file with no commits, so it would score 0.7 with `safe_to_delete=True` however actively it is committed to. The analyzer is therefore also handed the persisted per-file git fields, and the report carries `authoritative_paths`: the set of files it was actually able to score. Persistence replaces findings for those files and leaves every other file's stored verdict alone, so a partial or failed metadata read narrows what gets written rather than overwriting the index with guesses.
+What the update path does have to be careful about is confidence, which is scored per file from git metadata. An update re-indexes git metadata for the changed files only, and a file with no metadata is indistinguishable from a file with no commits, so it would score 0.7 however actively it is committed to. The analyzer is therefore also handed the persisted per-file git fields, and the report carries `authoritative_paths`: the set of files it was actually able to score. Persistence replaces findings for those files and leaves every other file's stored verdict alone, so a partial or failed metadata read narrows what gets written rather than overwriting the index with guesses.
 
 ---
 
@@ -639,38 +640,27 @@ def _cosine(a, b):
 
 **Time complexity:** O(N × D) per search, where N = number of pages, D = vector dimensions.
 
-For 55 pages with 1536 dimensions, this is ~84,000 multiplications per search — trivial. For 100,000 pages, you'd want something smarter. That's where LanceDB comes in.
+For 55 pages with 1536 dimensions, this is ~84,000 multiplications per search, which is trivial. Pure Python stops being enough well before 100,000 pages; the same exact scan in numpy does not.
 
-#### LanceDBVectorStore
+#### NumpyVectorStore
 
-Embedded vector database stored as local files in `.repowise/lancedb/`. Uses Apache Arrow columnar format with an IVF-PQ (Inverted File Index with Product Quantization) index for fast approximate nearest neighbor search.
+The local store, kept in `.repowise/vectors/`. Search is the same exact cosine scan as above, done as one matrix product: `scores = (matrix @ query) / (row_norms * query_norm)`, then `argpartition` for the top-k. That is about a millisecond at 7.6k pages and under 40 ms p95 at 100k.
 
-**Schema:**
+**Layout:**
 
 ```
-page_id:         string
-vector:          list<float32>[dim]
-title:           string
-page_type:       string
-target_path:     string
-content_snippet: string (first 200 chars)
+manifest.json      format, store_id, dim, dtype, embedder, generation, rows, segments[]
+seg-<gen>.npy      float32 matrix, one row per page
+seg-<gen>.json     page_id, title, page_type, target_path, snippet offsets, deleted ids
+seg-<gen>.snip     snippets as one UTF-8 blob (up to 2,000 chars per row)
+.write.lock        writer lock (pid + creation token)
 ```
 
-**Upsert strategy:**
+**Upsert strategy:** every write adds one segment holding just the changed rows (and, for a delete, the ids it removes from earlier segments), then replaces `manifest.json` atomically. A page's newest row wins. Readers see the old manifest or the new one, never a half-written store, so there is no window where a page is missing. Segments merge when there are more than eight, or a quarter of the stored rows are superseded or deleted.
 
-```python
-# LanceDB 0.12+: atomic merge_insert
-table.merge_insert("page_id")
-    .when_matched_update_all()      # existing page → update vector + metadata
-    .when_not_matched_insert_all()  # new page → insert
-    .execute([row])
+**Readers** load the segments into RAM with `np.load` and keep no file open, which lets a writer on Windows replace the manifest and sweep old segments while an MCP server is running. Each search stats the manifest and reloads when its generation changed.
 
-# Fallback for older LanceDB: two operations
-table.delete(f"page_id = '{safe_id}'")    # delete old
-table.add([row])                           # insert new
-```
-
-**Why merge_insert matters:** Without it, there's a window between delete and add where the page doesn't exist. If a search runs during that window, it misses the page. merge_insert is atomic — the old and new versions are swapped in one operation.
+**An older LanceDB store:** a repository whose vectors sit only in `.repowise/lancedb/` cannot be read by this store. Opening it raises `VectorStoreUnreadableError` with the reason, so every surface reports semantic search as off with `repowise reindex` as the fix. A keyless store (8-wide mock vectors) needs nothing. `reindex` writes a fresh store beside the old directory, and `doctor --repair` removes the directory once the new store loads.
 
 #### PgVectorStore
 
@@ -678,13 +668,13 @@ Uses PostgreSQL's pgvector extension. Stores embeddings directly in the `wiki_pa
 
 ```sql
 -- Upsert
-UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE id = 'page_id';
+UPDATE wiki_pages SET embedding = CAST('[0.12,-0.45,...]' AS vector) WHERE repository_id = 'repo_id' AND id = 'page_id';
 
 -- Search (cosine distance operator <=>)
 SELECT id, title, content, page_type, target_path,
        1 - (embedding <=> CAST('[0.11,-0.43,...]' AS vector)) AS score
 FROM wiki_pages
-WHERE embedding IS NOT NULL
+WHERE repository_id = 'repo_id' AND embedding IS NOT NULL
 ORDER BY embedding <=> CAST('[0.11,-0.43,...]' AS vector)
 LIMIT 10;
 ```
@@ -704,10 +694,16 @@ Vector search is powerful but slow (needs embeddings, API calls). Full-text sear
 ```sql
 CREATE VIRTUAL TABLE page_fts USING fts5(
     page_id UNINDEXED,    -- stored but not searchable
-    title,                 -- searchable
-    content                -- searchable
+    title, content, summary, target_path, vocabulary, digest,  -- searchable
+    repository_id UNINDEXED -- keeps two repositories' pages apart
 );
 ```
+
+A page id repeats across repositories (every repository has a `README.md`), so
+writes, deletes and id listings go through a `FullTextSearch` bound to one
+repository and raise without one. An unbound search reads the whole store, and
+each hit carries its `repository_id`. An index on an older column set is
+rebuilt from `wiki_pages` the first time `init_db` opens the store.
 
 **Query construction:**
 
@@ -752,6 +748,8 @@ The MCP `search_codebase` tool applies additional ranking on top of raw search s
 **Step 1: Try semantic search** (vector store, 8-second timeout)
 
 **Step 2: Fallback to FTS** if semantic fails or returns empty
+
+**Name what a concept question asks for.** A "where is X computed" or "how is X built" question lifts the files that define a symbol named only by the question's words (`_bus_factor` for "where is bus factor computed", not `BusFactorPanel`). A question about the entry point lifts the repository's curated entry points, the list `get_overview` serves, and words past "entry point" narrow them by path.
 
 **Step 3: Freshness boost** — recently modified files rank higher:
 
@@ -1036,7 +1034,7 @@ decay_only = sorted_by_pagerank[cascade_budget:] ∪ two_hop ∪ co_change
 
 **Why sort by PageRank?** If the budget is 50 and there are 80 candidates, you want to regenerate the 50 most important files first. A high-PageRank file is imported by many others — if its documentation is wrong, the error propagates further. Low-PageRank leaf files can wait.
 
-**Adaptive budget:** The budget is no longer fixed. `compute_adaptive_budget()` scales it based on change magnitude:
+**Adaptive budget:** `compute_adaptive_budget()` scales the budget with change magnitude:
 
 | Files changed | Budget |
 |---------------|--------|

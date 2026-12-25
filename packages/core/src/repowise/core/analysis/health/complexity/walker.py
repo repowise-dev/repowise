@@ -48,10 +48,11 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ...symbol_body import body_digest, body_parts, rows_between
+from ...symbol_body import body_digest, body_parts, body_rows, crowded_long_lines, rows_between
 from ..asserts.lexicon import assert_dialect as _assert_dialect
-from ..duplication.tokenizer import tree_token_rows
 from ..mocks.lexicon import mock_dialect as _mock_dialect
+from ..perf.eager_defaults import eager_defaults
+from ..perf.unbounded_reduction import unbounded_reductions
 from .assertions import _collect_assertion_facts
 from .ast_utils import (
     _collect_function_nodes,
@@ -74,7 +75,7 @@ from .dispatch import (
 )
 from .file_scan import scan_file
 from .gating import is_gated_off, module_false_constants
-from .languages import get_language_map
+from .languages import LanguageNodeMap, get_language_map
 from .markup import markup_rows, rows_in_ranges, rows_within
 from .mock_walk import _count_mock_setup, file_may_contain_mocks
 
@@ -236,10 +237,16 @@ def walk_file(
         params = _parameter_list(fn_node)
         typed, scalar = typed_param_counts(params, lmap)
         dispatch = dispatch_points(body, lmap)
+        # One memo of each statement's decision points for both guard passes.
+        guard_points: dict[int, int] = {}
         fc = FunctionComplexity(
             name=name,
             start_line=function_start_line(fn_node),
-            end_line=fn_node.end_point[0] + 1,
+            end_line=(
+                scan.lines.last_code_line(fn_node) or fn_node.end_point[0] + 1
+                if language == "fsharp"
+                else fn_node.end_point[0] + 1
+            ),
             ccn=ccn,
             max_nesting=max_nest,
             cognitive=cognitive,
@@ -268,17 +275,24 @@ def walk_file(
             bare_called_names=bare_called,
             dispatch_share=dispatch_share(dispatch.points, ccn),
             dispatch_arm=dispatch.arm,
-            exit_guards=exit_guard_repeats(body, lmap),
-            copy_guards=copy_guard_repeats(body, lmap),
+            exit_guards=exit_guard_repeats(body, lmap, guard_points),
+            copy_guards=copy_guard_repeats(body, lmap, guard_points),
             terminal_share=terminal,
             deprecated=is_deprecated(fn_node, body, name, lmap, source),
             gated_off=body is not fn_node and is_gated_off(body, flags),
+            test_code=any(
+                start <= fn_node.start_point[0] + 1 <= end
+                for start, end in scan.rust_test_line_ranges
+            ),
             deepest_block=(deepest[0], deepest[1]) if deepest else None,
             facts=finish_facts(),
         )
         functions.append(fc)
         fc_by_node_id[fn_node.id] = fc
-    _stamp_bodies(functions, language, tree.root_node, prepared, source)
+    _stamp_bodies(functions, tree.root_node, prepared, source)
+    if language == "python":
+        for node_id, found in eager_defaults(tree.root_node, source, fc_by_node_id).items():
+            fc_by_node_id[node_id].eager_defaults = found
 
     classes = _collect_classes(
         scan.class_nodes,
@@ -297,12 +311,16 @@ def walk_file(
         from ..apex_markers import apex_marker_hits
 
         perf_hits = [*perf_hits, *apex_marker_hits(tree.root_node)]
+    named = [(fn_node, fc_by_node_id[fn_node.id].name) for fn_node in fn_nodes]
     return FileComplexity(
         functions=functions,
         classes=classes,
         file_nloc=scan.lines.file_nloc,
         error_handling_hits=scan.error_handling_hits,
         perf_hits=perf_hits,
+        unbounded_reductions=_unbounded_reductions(
+            abs_path, named, language, lmap, io_boundary_names
+        ),
         io_boundary_names=io_boundary_names,
         perf_fn_facts=perf_fn_facts,
         has_inline_tests=_detect_inline_tests(source, language),
@@ -310,18 +328,38 @@ def walk_file(
     )
 
 
+def _unbounded_reductions(
+    abs_path: str,
+    named: list[tuple[Node, str | None]],
+    language: str,
+    lmap: LanguageNodeMap,
+    io_names: dict[str, str],
+) -> list[PerfHit]:
+    """The file's ``unbounded_read_reduced_in_memory`` hits; a failure costs only them."""
+    try:
+        return unbounded_reductions(named, language, lmap, io_names)
+    except Exception as exc:
+        log.debug("unbounded_reduction_failed", path=abs_path, error=str(exc))
+        return []
+
+
 def _stamp_bodies(
-    functions: list[FunctionComplexity], language: str, root: Node, prepared: bytes, source: bytes
+    functions: list[FunctionComplexity], root: Node, prepared: bytes, source: bytes
 ) -> None:
     """Give each function its normalized body digest and token count (``analysis.symbol_body``).
 
-    One token pass over the tree already parsed, sliced per function by lines.
+    One pass over the tree already parsed, sliced per function by lines. Functions
+    wholly inside one over-long line they share get neither (:func:`crowded_long_lines`).
     """
-    if not functions:
+    crowded = crowded_long_lines(source, (fc.start_line for fc in functions))
+    readable = [
+        fc for fc in functions if fc.start_line not in crowded or fc.end_line > fc.start_line
+    ]
+    if not readable:
         return
-    rows = tree_token_rows(language, root, prepared)
-    starts = [row[1] for row in rows]
-    for fc in functions:
+    rows = body_rows(root, prepared)
+    starts = [row[0] for row in rows]
+    for fc in readable:
         span = rows_between(rows, starts, fc.start_line, fc.end_line)
         if span:
             parts = body_parts(span, source, fc.name)

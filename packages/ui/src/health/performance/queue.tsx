@@ -25,6 +25,7 @@ import {
   opportunitySubject,
   opportunityTitle,
   planPresentation,
+  shownActionability,
 } from "./presentation";
 import { OpportunityTags } from "./tags";
 import { formatNumber } from "../../lib/format";
@@ -78,7 +79,8 @@ export function OpportunityList({
 /** The change to make, and what it buys, in secondary ink. */
 function ActionLine({ opportunity }: { opportunity: PerformanceOpportunity }) {
   const { fix, gain_text: gain } = opportunity;
-  if (!fix) {
+  // A measured hotspot no rule names a fix for carries only the generic one.
+  if (!fix || opportunity.investigate) {
     return (
       <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">
         No supported fix yet: read the evidence before changing anything.
@@ -176,7 +178,7 @@ const OpportunityRow = memo(function OpportunityRow({
           {formatNumber(opportunity.rank_position + 1)}
         </span>
         <div className="min-w-0 flex-1">
-          <ActionabilityMark state={opportunity.actionability_state} />
+          <ActionabilityMark state={shownActionability(opportunity)} />
           <p className="mt-1 text-sm font-medium leading-snug text-[var(--color-text-primary)]">
             {opportunityCause(opportunity)} in{" "}
             <code className="font-mono text-[0.9em] [overflow-wrap:anywhere]">

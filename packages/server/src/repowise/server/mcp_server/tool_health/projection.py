@@ -56,7 +56,9 @@ _INCLUDE_OF_KEY = {
         ),
         "refactoring",
     ),
-    **{k: k for k in ("trend", "coverage", "doc_drift", "untested_complexity", "what_if")},
+    **{
+        k: k for k in ("trend", "coverage", "doc_drift", "untested_complexity", "what_if", "errors")
+    },
 }
 
 #: Which control accepts each value, to name the right one for a swapped value.
@@ -81,6 +83,8 @@ def _name_rejected_controls(
         )
         if raw is not None and raw != resolved
     }
+    if req.unread_limit is not None:
+        rejected["limit"] = req.unread_limit
     if rejected:
         result["ignored_arguments"] = {**result.get("ignored_arguments", {}), **rejected}
     swapped = [

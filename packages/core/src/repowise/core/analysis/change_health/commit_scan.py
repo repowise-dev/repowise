@@ -91,6 +91,7 @@ def changed_file_count(repo_path: str, sha: str) -> int | None:
                 "-z",
                 sha,
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=30,
             check=True,
@@ -112,6 +113,7 @@ class CommitHealthScan:
     skipped: int = 0
     #: Commits a strict budget left for later because they would not fit.
     deferred: int = 0
+    #: Whether the scan stopped, or passed a commit over, with commits left to scan.
     exhausted_budget: bool = False
 
 
@@ -229,7 +231,8 @@ def _compare_into(
     fingerprint: dict[str, Any],
     max_findings: int,
 ) -> None:
-    request = DeltaRequest(repo_path, sha)
+    # No stored row carries the clone pairs.
+    request = DeltaRequest(repo_path, sha, find_clones=False)
     try:
         delta = service.compare(request) if pair is None else service.compare(request, pair=pair)
     except Exception:
@@ -255,6 +258,7 @@ def scan_commits(
     budget_seconds: float = 0.0,
     max_findings: int = MAX_FINDINGS_PER_COMMIT,
     strict: bool = False,
+    enough: int | None = None,
 ) -> CommitHealthScan:
     """Compare each sha against its first parent and build the storable rows.
 
@@ -264,7 +268,9 @@ def scan_commits(
     :attr:`CommitHealthScan.exhausted_budget`. The budget is checked between
     commits, so one large commit can overrun it. With *strict*, a commit whose
     estimated cost exceeds the time left is passed over for a smaller one and
-    counted in :attr:`CommitHealthScan.deferred`.
+    counted in :attr:`CommitHealthScan.deferred`. *enough* also stops it, once that
+    many commits have a row or a marker: one that failed, and may fail every
+    time, does not keep the commits after it from being scanned.
 
     Every commit reached that stores no row gets a marker in
     :attr:`CommitHealthScan.mark_rows`. A commit's rows do not depend on
@@ -281,7 +287,8 @@ def scan_commits(
     file_cap = max_files_per_commit()
     fingerprint = current_fingerprint(repo_path)
     for sha in shas:
-        if clock.spent():
+        settled = len(scan.delta_rows) + len(scan.mark_rows)
+        if clock.spent() or (enough is not None and settled >= enough):
             scan.exhausted_budget = True
             break
         if _over_file_cap(repo_path, sha, file_cap):

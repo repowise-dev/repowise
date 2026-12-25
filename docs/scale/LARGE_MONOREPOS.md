@@ -1,39 +1,24 @@
 # Indexing a large monorepo
 
-repowise indexes a multi-million-line monorepo on a single machine, with its
-full git history. This page gives the exact commands for a repository of about
-4 million lines and 20,000+ commits in C, C++, Python and Scala, from the first
-clone to keeping the index current.
+repowise indexes a multi-million-line monorepo on one machine, with its full git
+history. On a clone with its history, this is the command:
 
-## What to expect
+```bash
+REPOWISE_PARSE_WORKERS=4 repowise init --yes --no-prose --no-editor-setup \
+  --commit-limit 25000
+```
 
-Measured end to end, keyless (`repowise init --no-prose`), 8 CPUs, 2 parse
-workers:
+It needs no model and no API key. The first index is a one-time cost. After it,
+`repowise update` re-analyses only what each commit changed.
 
-| Repository | Tracked files | Lines of code | First index | Peak memory | Index on disk |
-|---|---:|---:|---:|---:|---:|
-| elastic/elasticsearch | 34,315 | 4.0M | 52 min | 7.8 GiB | 4.2 GiB |
-| dotnet/runtime | 58,924 | 15.0M | 120 min | 11.7 GiB | 7.7 GiB |
-| ClickHouse/ClickHouse | 93,604 | 4.29M | 70 min | 10.6 GiB | 3.4 GiB |
+**What machine to use.** 8 vCPUs, 32 GB of RAM and 50 GB of free disk are enough for a
+4-million-line repository with its full history, with PostgreSQL on the same machine.
+The indexer and PostgreSQL together peak under 16 GiB.
+Measured peaks and index sizes for repositories of up to 15 million lines are in
+[How we measured](../BENCHMARKS_METHODS.md#method-build).
 
-ClickHouse ran on repowise 0.61 with PostgreSQL as the store, on a full clone
-with all 321,097 commits and `--commit-limit 22000`: 62,167 files indexed
-(C++, C, Python, SQL, shell), 249,188 symbols, a 756,434-edge graph.
-Peak memory is the whole indexer process tree, git included; git's own
-processes peak at 3.6 GiB, during the history pass. PostgreSQL, on the same
-machine, peaks at 5.1 GiB with a 2.0 GiB database (the index on disk is that
-database plus 1.3 GiB under `.repowise/`). With SQLite as the store the first
-index takes 95 min at 11.1 GiB. MCP answers on the finished index, p50:
-`get_context` 0.24 s, `get_symbol` 0.29 s, `search_codebase` 2.3 s,
-`get_answer` 6.3 s (PostgreSQL: 0.16, 0.09, 1.2 and 5.9 s).
-
-More rows and the method: [BENCHMARKS.md](../BENCHMARKS.md#scale).
-
-A machine with 8 vCPUs, 32 GB of RAM and 50 GB of free disk indexes a 4M-line
-repository with its full history, with PostgreSQL on the same machine: the
-indexer and PostgreSQL together peak under 16 GiB. The first index is a
-one-time cost; after it, `repowise update` re-analyses only what each commit
-changed.
+The rest of this page explains how to prepare the clone, choose a database and keep the
+index current.
 
 ## 1. Prepare the checkout
 
@@ -45,19 +30,23 @@ cd monorepo
 git rev-list --count HEAD        # how many commits you have
 ```
 
-Use a full clone and choose how much history to read with
-`--commit-limit` (below), not by trimming the clone. A shallow clone
-(`--depth` or `--shallow-since`) leaves cut-off commits at its boundary,
-and git reports each of them as adding every file in the repository. On a
-merge-heavy repository that is thousands of commits: a `--shallow-since`
-clone of ClickHouse kept 9,715 of them, each a 6 s full-tree diff, which
-added about an hour to the history pass. If you already have a shallow
-clone, run `git fetch --unshallow` before the first index.
+Use a full clone and choose how much history to read with `--commit-limit`
+(below), not by trimming the clone. A shallow clone (`--depth` or
+`--shallow-since`) leaves cut-off commits that git reports as adding every
+file, which slows the history pass a lot on a merge-heavy repository.
+If you already have a shallow clone, run `git fetch --unshallow` before the
+first index.
+
+**Commit graph.** `repowise init` writes a changed-path commit graph into the
+repository's `.git/objects/info/commit-graphs`, which makes blame several times
+faster. Your own `git log -- <path>` and `git blame` use it too. Set
+`commit_graph: false` in `.repowise/config.yaml` to keep `.git` untouched, and
+init writes the graph to a temporary directory instead.
 
 **C and C++ include paths.** repowise resolves `#include` lines through
 `compile_commands.json` when it finds one at the repo root or in `build/`,
 alongside the CMake and Bazel target files it reads on its own. A CMake
-configure step is enough to write it; nothing has to compile:
+configure step is enough to write it. Nothing has to compile:
 
 ```bash
 cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
@@ -65,6 +54,12 @@ cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
 For Bazel, generate it with a compile-commands extractor (for example
 `hedron_compile_commands`) and leave the file at the repo root.
+
+Databases written for MSVC `cl.exe` or `clang-cl` (Sharpmake, FASTBuild
+`-compdb`, Unreal's `GenerateClangDatabase`) work as well: `/I` and
+`/external:I` paths, Windows command lines and `@file` response files are
+read. If the file lives elsewhere, point `compile_commands` in
+`.repowise/config.yaml` at it or at its folder.
 
 Python and Scala need no setup: Python imports resolve from the tree, and
 Scala resolves through the shared JVM index, reading SBT and Mill build files
@@ -83,19 +78,16 @@ tests/fixtures/data/
 EOF
 ```
 
-**Rendered code and data files.** A file counts as generated, and stays out of
-the index, when a generator banner sits in its first two lines (`// Code
-generated by ... DO NOT EDIT.`, `@generated`, `AUTO-GENERATED`) or its name
-carries a generator suffix (`_pb2.py`, `.pb.rs`, `.g.cs`). Code rendered from
-templates without such a banner is indexed as hand-written: it is parsed,
-drawn in the graph, given file and symbol pages and scored for health. Where
-it outweighs the hand-written code it takes most of the first index, so list
-its directories in `.repowiseIgnore`, or add the banner to the template.
+**Rendered code and data files.** A file with a generator banner in its first
+two lines (`// Code generated by ... DO NOT EDIT.`, `@generated`,
+`AUTO-GENERATED`) or a generator suffix (`_pb2.py`, `.pb.rs`, `.g.cs`) stays
+out of the index. Code rendered from templates without a banner is indexed as
+hand-written, so list its directories in `.repowiseIgnore` or add the banner to
+the template.
 
-JSON and other files with no parser cost less. Over 500 KB they are left out
-on their size alone. Under it they are indexed as config files, with no pages
-and no health score, but each is read and scanned for secrets, about one
-second per 2 MB. Ignore directories that hold only data:
+JSON and other files with no parser are left out over 500 KB. Under that they
+are still read and scanned for secrets, so ignore directories that hold only
+data:
 
 ```bash
 cat >> .repowiseIgnore <<'EOF'
@@ -104,7 +96,7 @@ rendered/
 EOF
 ```
 
-Git submodules are skipped by default; `--include-submodules` indexes them.
+Git submodules are skipped by default. `--include-submodules` indexes them.
 
 ## 2. Choose the database
 
@@ -113,7 +105,10 @@ Git submodules are skipped by default; `--include-submodules` indexes them.
 | Best for | One machine, one user | A shared server, the web UI and MCP for a team |
 | Setup | Nothing: `.repowise/` in the repo | PostgreSQL with the `pgvector` extension available |
 
-For PostgreSQL:
+For PostgreSQL, the `repowise[postgres]` extra keeps the index itself in
+PostgreSQL. It is not the `repowise-postgres` plugin (`repowise plugins add
+postgres`), which reads your production database's statement statistics
+([Postgres](../reference/PLUGINS.md#postgres)).
 
 ```bash
 pip install "repowise[postgres]"
@@ -135,7 +130,7 @@ REPOWISE_PARSE_WORKERS=4 repowise init --yes --no-prose --no-editor-setup \
 |---|---|
 | `--no-prose` | Builds every page from code, with no model and no key. Add the model-written concept pages later with `repowise generate`. |
 | `--commit-limit 25000` | Reads the newest 25,000 commits for file history, ownership, co-change and the commit list. Set it above `git rev-list --count HEAD` to read the full history. Saved to config. |
-| `REPOWISE_PARSE_WORKERS=4` | Parse processes. Each holds its own parser, so this is the main memory lever; the default is the CPU count, at most 8. |
+| `REPOWISE_PARSE_WORKERS=4` | Parse processes, the main memory lever. The default is the CPU count, at most 8. |
 | `--no-editor-setup` | On a server, writes nothing outside `.repowise/`. Drop it on a developer machine to wire up editors and agents. |
 | `--yes` | Takes every default without asking. |
 
@@ -152,15 +147,14 @@ An interrupted first index continues where it stopped with
 
 ### Full history
 
-`commit_limit` sets how far back churn, ownership, co-change and the commit
-list see; change records cover the newest 10,000. The default is the newest 5,000 commits; there is no
-upper bound, and depth is cheap. On git/git (82,925 commits, 61,453 of them
-non-merge), the full history costs a few seconds and a few hundred MB:
+`commit_limit` sets how far back churn, ownership, co-change, change records and
+the commit list see. The default is 5,000 commits and there is no upper bound.
+Depth is cheap. On git/git (82,925 commits, 61,453 of them non-merge):
 
-| `--commit-limit` | Commits read | First index | Peak memory | Index on disk |
-|---:|---:|---:|---:|---:|
-| 5,000 (default) | 5,000 | 5m 09s | 1.47 GiB | 361 MB |
-| 100,000 (full) | 61,453 | 5m 12s | 1.67 GiB | 466 MB |
+| `--commit-limit` | Commits read | Peak memory | Index on disk |
+|---:|---:|---:|---:|
+| 5,000 (default) | 5,000 | 1.47 GiB | 361 MB |
+| 100,000 (full) | 61,453 | 1.67 GiB | 466 MB |
 
 To deepen an existing index without re-indexing:
 
@@ -172,8 +166,8 @@ repowise update --index-only --defer-docs --refresh-git
 ### Files left out
 
 Parsed source files over 8 MB, minified bundles, files with no parser over
-500 KB, and files with a generator banner or suffix are left out of the index. The console names the
-first few source files; every one of them, with its size and reason, is in
+500 KB, and files with a generator banner or suffix are left out of the index.
+The console names the first few source files. Every one, with its size and reason, is in
 `.repowise/skipped_files.txt`, rewritten on each `init` and `update`:
 
 ```text
@@ -208,11 +202,9 @@ repowise init -x 'third_party/' ...          # exclude what you never edit
 repowise init --max-file-pages 2000 ...      # cap file pages, highest importance first
 ```
 
-After the first index, `repowise config list --suggested` reads what it
-stored and names the settings that fit this repository, each with its numbers
-and the command: a deeper `commit_limit` when many files have no commit in the
-window, `exclude_patterns` for directories holding only vendored or generated
-code, and every file page when the automatic cap left production files out.
+After the first index, `repowise config list --suggested` names the settings
+that fit this repository, each with its command, such as a deeper
+`commit_limit` or `exclude_patterns` for vendored or generated directories.
 
 Related: [WORKSPACES.md](WORKSPACES.md) indexes the monorepo together with its
 smaller sibling repositories behind one MCP server.

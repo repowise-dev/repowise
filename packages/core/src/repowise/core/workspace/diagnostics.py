@@ -17,12 +17,13 @@ artifact (see :mod:`repowise.core.workspace.system_graph`) and surfaced through
 
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import asdict, dataclass, field
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from repowise.core.workspace.code_api import CODE_CONTRACT_TYPE
 from repowise.core.workspace.contracts import (
+    ROUTES_UNRESOLVED_STAT,
     TOPIC_KIND_BINDING,
     TOPIC_NAMES_UNRESOLVED_STAT,
     Contract,
@@ -30,13 +31,20 @@ from repowise.core.workspace.contracts import (
     normalize_contract_id,
     same_service,
 )
-from repowise.core.workspace.extractors.from_index import EXTRACTION_LAYER_KEY, LAYER_REGEX
-from repowise.core.workspace.matching.common import AMBIGUOUS_PROVIDER, shared_idl
+from repowise.core.workspace.matching import MATCHERS
+from repowise.core.workspace.matching.common import (
+    AMBIGUOUS_PROVIDER,
+    declared_grpc_names,
+    match_id,
+    shared_idl,
+)
+from repowise.core.workspace.matching.schemas import SchemaScripts
 from repowise.core.workspace.network_probe import (
     UNRECOGNISED_CALL_FILES_STAT,
     UNRECOGNISED_MESSAGE_FILES_STAT,
     outside_runtime,
 )
+from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_REGEX
 from repowise.core.workspace.signature_schema import SCHEMA_SOURCE
 
 # ---------------------------------------------------------------------------
@@ -110,6 +118,53 @@ class RepoDiagnostics:
         return asdict(self)
 
 
+class RouteCallerUsage:
+    """Who uses the function that makes a call with no route."""
+
+    #: No caller in the workspace, nor any sign that a framework runs it.
+    UNUSED = "unused"
+    #: Called or referenced from code outside tests.
+    USED = "used"
+    TESTS_ONLY = "tests_only"
+    #: None of these is proven, so nothing is said about its use.
+    UNKNOWN = "unknown"
+
+
+#: The closed set, for the wire copies that have to agree with it.
+ROUTE_CALLER_USAGE_VALUES = (
+    RouteCallerUsage.UNUSED,
+    RouteCallerUsage.USED,
+    RouteCallerUsage.TESTS_ONLY,
+    RouteCallerUsage.UNKNOWN,
+)
+
+
+@dataclass
+class MissingRoute:
+    """What is known of an HTTP call that surely has no route (:mod:`.missing_routes`)."""
+
+    #: The repo that should serve the call, and the commit its routes were read at.
+    repo: str
+    commit: str | None = None
+    line: int | None = None
+    #: The function that makes the call, when the index knows it.
+    function: str | None = None
+    usage: str = RouteCallerUsage.UNKNOWN
+    #: Files outside tests that use the function.
+    used_in: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> MissingRoute:
+        return cls(
+            repo=data["repo"],
+            commit=data.get("commit"),
+            line=data.get("line"),
+            function=data.get("function"),
+            usage=data.get("usage", RouteCallerUsage.UNKNOWN),
+            used_in=list(data.get("used_in", [])),
+        )
+
+
 @dataclass
 class UnmatchedConsumer:
     """A consumer contract that did not link to any provider, with the reason."""
@@ -119,9 +174,41 @@ class UnmatchedConsumer:
     contract_id: str
     contract_type: str
     reason: str  # one of UnmatchedReason
+    #: Places in the file that make this same call. One row, however many.
+    sites: int = 1
+    #: Set only when the call surely has no route. Absent, the call is no more
+    #: than unmatched, and no surface may say that its route is missing.
+    missing_route: MissingRoute | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        row = asdict(self)
+        if self.missing_route is None:
+            del row["missing_route"]
+        return row
+
+
+@dataclass
+class UnmatchedCounts:
+    """How many consumers matched no provider, the one count every surface shows.
+
+    A row is one contract id in one file for one reason. Calls to outside hosts are left out of
+    ``total``: nothing in the workspace was meant to serve them.
+    """
+
+    #: Rows per contract type: ``http`` calls, ``data`` table reads and so on.
+    by_type: dict[str, int] = field(default_factory=dict)
+    outside_hosts: int = 0
+
+    @property
+    def total(self) -> int:
+        return sum(self.by_type.values())
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "total": self.total,
+            "by_type": self.by_type,
+            "outside_hosts": self.outside_hosts,
+        }
 
 
 @dataclass
@@ -364,6 +451,13 @@ class ExtractionDiagnostics:
     #: Per repo, files using a messaging SDK that produced no topic contract
     #: (:data:`.network_probe.MESSAGE_PROBE_ROWS`). None when no repo was probed.
     unrecognised_message_files: dict[str, int] | None = None
+    #: Per repo, routes located whose full path the source does not settle (an
+    #: app prefix read from the environment), so left out. Absent when none.
+    http_routes_unresolved: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def unmatched_counts(self) -> UnmatchedCounts:
+        return count_unmatched(self.unmatched_consumers)
 
     @property
     def unrecognised_message_file_count(self) -> int | None:
@@ -428,7 +522,7 @@ class ExtractionDiagnostics:
         by_reason: dict[str, int] = defaultdict(int)
         for u in self.unmatched_consumers:
             if u.contract_type == "http" and repo in (None, u.repo):
-                by_reason[u.reason] += 1
+                by_reason[u.reason] += u.sites
         in_service = sum(
             1
             for u in self.in_service_consumers
@@ -458,6 +552,7 @@ class ExtractionDiagnostics:
             "repo_breakdown": [r.to_dict() for r in self.repo_breakdown],
             "unmatched_consumers": [u.to_dict() for u in self.unmatched_consumers],
             "unmatched_by_reason": self.unmatched_by_reason,
+            "unmatched_counts": self.unmatched_counts.to_dict(),
             "orphan_providers": [o.to_dict() for o in self.orphan_providers],
             "in_service_consumers": [u.to_dict() for u in self.in_service_consumers],
             "providers_by_layer": self.providers_by_layer,
@@ -475,6 +570,7 @@ class ExtractionDiagnostics:
             "topic_names_unresolved": self.topic_names_unresolved,
             "unrecognised_message_files": self.unrecognised_message_files,
             "unrecognised_message_file_count": self.unrecognised_message_file_count,
+            "http_routes_unresolved": self.http_routes_unresolved,
         }
 
     @classmethod
@@ -484,12 +580,12 @@ class ExtractionDiagnostics:
         openapi = data.get("openapi") or {}
         unmatched = [_unmatched_from_dict(u) for u in data.get("unmatched_consumers", [])]
         in_service = [_unmatched_from_dict(u) for u in data.get("in_service_consumers", [])]
-        by_reason = dict(data.get("unmatched_by_reason", {}))
         # An artifact written before in-service consumers were split out lists
         # them as unmatched; move them so every reader sees one shape.
         in_service += [u for u in unmatched if u.reason == UnmatchedReason.INTERNAL_ONLY]
-        unmatched = [u for u in unmatched if u.reason != UnmatchedReason.INTERNAL_ONLY]
-        by_reason.pop(UnmatchedReason.INTERNAL_ONLY, None)
+        unmatched = _fold_repeats(
+            [u for u in unmatched if u.reason != UnmatchedReason.INTERNAL_ONLY]
+        )
         return cls(
             total_providers=data.get("total_providers", 0),
             total_consumers=data.get("total_consumers", 0),
@@ -510,7 +606,7 @@ class ExtractionDiagnostics:
                 for r in data.get("repo_breakdown", [])
             ],
             unmatched_consumers=unmatched,
-            unmatched_by_reason=by_reason,
+            unmatched_by_reason=_count_by_reason(unmatched),
             orphan_providers=[
                 OrphanProvider(
                     repo=o.get("repo", ""),
@@ -554,6 +650,7 @@ class ExtractionDiagnostics:
             http_consumers_linked=data.get("http_consumers_linked"),
             topic_names_unresolved=data.get("topic_names_unresolved", 0),
             unrecognised_message_files=data.get("unrecognised_message_files"),
+            http_routes_unresolved=data.get("http_routes_unresolved") or {},
         )
 
 
@@ -564,6 +661,33 @@ def _unmatched_from_dict(u: dict[str, Any]) -> UnmatchedConsumer:
         contract_id=u.get("contract_id", ""),
         contract_type=u.get("contract_type", ""),
         reason=u.get("reason", UnmatchedReason.NO_PROVIDER),
+        sites=u.get("sites", 1),
+        missing_route=MissingRoute.from_dict(missing)
+        if (missing := u.get("missing_route"))
+        else None,
+    )
+
+
+def _fold_repeats(rows: list[UnmatchedConsumer]) -> list[UnmatchedConsumer]:
+    """*rows* with the same call of one file as one row that counts its sites."""
+    folded: dict[tuple[str, str, str, str], UnmatchedConsumer] = {}
+    for u in rows:
+        key = (u.repo, u.file_path, u.contract_id, u.reason)
+        first = folded.get(key)
+        folded[key] = replace(first, sites=first.sites + u.sites) if first else u
+    return list(folded.values())
+
+
+def _count_by_reason(rows: list[UnmatchedConsumer]) -> dict[str, int]:
+    return dict(sorted(Counter(u.reason for u in rows).items()))
+
+
+def count_unmatched(rows: list[UnmatchedConsumer]) -> UnmatchedCounts:
+    """The :class:`UnmatchedCounts` of *rows*, a whole workspace's or one repo's."""
+    inside = [u for u in rows if u.reason != UnmatchedReason.EXTERNAL_HOST]
+    return UnmatchedCounts(
+        by_type=dict(sorted(Counter(u.contract_type for u in inside).items())),
+        outside_hosts=len(rows) - len(inside),
     )
 
 
@@ -579,22 +703,29 @@ def _contract_key(repo: str, file_path: str, contract_id: str) -> tuple[str, str
 
 def _classify_unmatched(
     consumer: Contract,
-    providers_by_norm_id: dict[str, list[Contract]],
+    candidates: list[Contract],
+    scripts: SchemaScripts,
 ) -> str:
-    """Return the :class:`UnmatchedReason` for an unmatched *consumer*."""
+    """The :class:`UnmatchedReason` of a *consumer* with no link; *candidates* serve its id."""
     if consumer.meta.get("external"):
         return UnmatchedReason.EXTERNAL_HOST
     if consumer.meta.get(AMBIGUOUS_PROVIDER):
         return UnmatchedReason.AMBIGUOUS_PROVIDER
-    candidates = providers_by_norm_id.get(normalize_contract_id(consumer.contract_id))
     if not candidates:
         return UnmatchedReason.NO_PROVIDER
+    rules = MATCHERS.get(consumer.contract_type)
+    if rules is not None and rules.narrow is not None:
+        candidates = rules.narrow(candidates, consumer, scripts)
     # A matching provider exists. If every one shares this consumer's repo AND
-    # service boundary, the call is intra-service and was filtered on purpose.
-    all_internal = all(
+    # service boundary, the call is intra-service and was filtered on purpose;
+    # so is one its own service serves first (`TypeMatcher.own_service_first`).
+    internal = [
         same_service(p.repo, p.service, consumer.repo, consumer.service) for p in candidates
-    )
-    return UnmatchedReason.INTERNAL_ONLY if all_internal else UnmatchedReason.UNLINKED
+    ]
+    own_first = rules.own_service_first if rules is not None else None
+    if all(internal) or (own_first is not None and any(internal) and own_first(consumer)):
+        return UnmatchedReason.INTERNAL_ONLY
+    return UnmatchedReason.UNLINKED
 
 
 def build_diagnostics(
@@ -614,6 +745,7 @@ def build_diagnostics(
     """
     stats_by_repo = extraction_stats or {}
     matched_consumers, matched_providers, weak_links = _matched_endpoints(links)
+    scripts = SchemaScripts(contracts)  # every row matching read, tooling included
     contracts = _runtime_contracts(contracts, matched_consumers)
     # A vendored proto copy is counted with its repo's rows, never as an orphan.
     vendored = shared_idl(contracts)
@@ -660,16 +792,10 @@ def build_diagnostics(
             )
         )
 
-    providers_by_norm_id: dict[str, list[Contract]] = defaultdict(list)
-    for p in providers:
-        providers_by_norm_id[normalize_contract_id(p.contract_id)].append(p)
-
     unmatched, in_service = _unmatched_consumers(
-        consumers, matched_consumers, providers_by_norm_id
+        consumers, matched_consumers, providers, declared_grpc_names(contracts), scripts
     )
-    by_reason: dict[str, int] = defaultdict(int)
-    for u in unmatched:
-        by_reason[u.reason] += 1
+    unmatched = _fold_repeats(unmatched)
     orphans = _orphan_providers(providers, matched_providers)
 
     identity = {
@@ -725,7 +851,7 @@ def build_diagnostics(
         weak_link_count=weak_links,
         repo_breakdown=breakdown,
         unmatched_consumers=unmatched,
-        unmatched_by_reason=dict(sorted(by_reason.items())),
+        unmatched_by_reason=_count_by_reason(unmatched),
         orphan_providers=orphans,
         in_service_consumers=in_service,
         providers_by_layer=dict(sorted(prov_by_layer_all.items())),
@@ -751,6 +877,7 @@ def build_diagnostics(
             s.get(TOPIC_NAMES_UNRESOLVED_STAT, 0) for s in stats_by_repo.values()
         ),
         unrecognised_message_files=_probe_counts(stats_by_repo, UNRECOGNISED_MESSAGE_FILES_STAT),
+        http_routes_unresolved=_probe_counts(stats_by_repo, ROUTES_UNRESOLVED_STAT) or {},
     )
 
 
@@ -794,9 +921,15 @@ def _runtime_contracts(
 def _unmatched_consumers(
     consumers: list[Contract],
     matched_consumers: set[tuple[str, str, str]],
-    providers_by_norm_id: dict[str, list[Contract]],
+    providers: list[Contract],
+    grpc_names: dict[tuple[str, str], str],
+    scripts: SchemaScripts,
 ) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer]]:
     """Consumers that formed no link: (unmatched, served in their own service)."""
+    # On the ids matching reads, or a service of another repo would count as its server.
+    by_id: dict[str, list[Contract]] = defaultdict(list)
+    for p in providers:
+        by_id[match_id(p, grpc_names)].append(p)
     unmatched: list[UnmatchedConsumer] = []
     in_service: list[UnmatchedConsumer] = []
     for c in consumers:
@@ -804,7 +937,7 @@ def _unmatched_consumers(
         # A binding is wiring its queue's consumers are matched through, not a call.
         if key in matched_consumers or c.meta.get("kind") == TOPIC_KIND_BINDING:
             continue
-        reason = _classify_unmatched(c, providers_by_norm_id)
+        reason = _classify_unmatched(c, by_id.get(match_id(c, grpc_names), []), scripts)
         row = UnmatchedConsumer(
             repo=c.repo,
             file_path=c.file_path,
@@ -850,7 +983,7 @@ def _orphan_providers(
 
 
 def _probe_counts(stats_by_repo: dict[str, dict[str, int]], key: str) -> dict[str, int] | None:
-    """A probe's per-repo counts under *key*, or None when no repo carries one."""
+    """The per-repo counts under *key*, or None when no repo carries one."""
     counts = {
         repo: stats[key] for repo, stats in sorted(stats_by_repo.items()) if key in stats
     }

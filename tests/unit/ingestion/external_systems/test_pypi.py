@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import codecs
 from pathlib import Path
+
+import pytest
 
 from repowise.core.ingestion.external_systems import extract_external_systems, pypi
 
@@ -91,6 +94,64 @@ local = { path = "../local" }
     assert [(r.name, r.is_dev_dep) for r in records] == [("pytest", True)]
 
 
+def test_dependency_groups_are_dev_dependencies(tmp_path):
+    pyproject = _write(
+        tmp_path,
+        "pyproject.toml",
+        """
+[project]
+name = "demo"
+dependencies = ["httpx"]
+
+[dependency-groups]
+test = ["pytest>=8", "pytest-benchmark", "httpx"]
+dev = [{include-group = "test"}, "ruff"]
+""",
+    )
+    # The registry, build units and workspace matching leave groups out.
+    assert [r.name for r in pypi.parse(pyproject, tmp_path)] == ["httpx"]
+    records = pypi.parse(pyproject, tmp_path, dependency_groups=True)
+    # A package the project declares to run keeps that record; an include-group entry names none.
+    assert [(r.name, r.is_dev_dep) for r in records] == [
+        ("httpx", False),
+        ("pytest", True),
+        ("pytest-benchmark", True),
+        ("ruff", True),
+    ]
+
+
+def test_a_group_entry_spelled_otherwise_keeps_the_projects_record(tmp_path):
+    pyproject = _write(
+        tmp_path,
+        "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["my-package>=1"]\n'
+        '[dependency-groups]\ntest = ["My_Package>=2", "pytest_benchmark", "pytest-benchmark"]\n',
+    )
+    records = pypi.parse(pyproject, tmp_path, dependency_groups=True)
+    assert [(r.name, r.is_dev_dep) for r in records] == [("my-package", False), ("pytest_benchmark", True)]
+
+
+def test_requirements_txt_not_in_utf8_yields_nothing(tmp_path):
+    p = tmp_path / "requirements-dev.txt"
+    p.write_bytes(b"# caf\xe9\npytest-benchmark\n")
+    assert pypi.parse(p, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("bom", "encoding"),
+    [
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+    ],
+)
+def test_requirements_txt_with_a_bom_lists_every_package(tmp_path, bom, encoding):
+    p = tmp_path / "requirements.txt"
+    p.write_bytes(bom + "django==4.2\r\nrequests==2.31.0\r\n".encode(encoding))
+    records = pypi.parse(p, tmp_path)
+    assert [(r.name, r.version) for r in records] == [("django", "==4.2"), ("requests", "==2.31.0")]
+
+
 def test_requirements_txt(tmp_path):
     p = _write(
         tmp_path,
@@ -105,6 +166,15 @@ def test_requirements_txt(tmp_path):
 def test_malformed_pyproject_returns_empty(tmp_path):
     p = _write(tmp_path, "pyproject.toml", "not [ valid toml")
     assert pypi.parse(p, tmp_path) == []
+
+
+def test_npm_workspace_member_does_not_hide_a_pypi_dependency(tmp_path):
+    _write(tmp_path, "package.json", '{"workspaces": ["packages/*"]}')
+    _write(tmp_path, "packages/core/package.json", '{"name": "shared"}')
+    _write(tmp_path, "packages/app/package.json", '{"dependencies": {"shared": "1.0.0"}}')
+    _write(tmp_path, "requirements.txt", "shared==2.0.0\n")
+
+    assert [(r.ecosystem, r.name) for r in extract_external_systems(tmp_path)] == [("pypi", "shared")]
 
 
 def test_uv_workspace_members_not_external(tmp_path):

@@ -12,7 +12,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import select
 
+from repowise.core.analysis.execution_graph import UNRELIABLE_EXECUTION_ORIGINS
+from repowise.core.ingestion.resolution_basis import guessed_share
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server._basis import (
     NO_EDGES_NOTE,
@@ -167,6 +170,77 @@ async def test_get_context_empty_callers_carry_a_basis(setup_mcp, session):
     assert "callers_basis" not in called
 
 
+async def _callers_basis_of_lonely() -> dict:
+    from repowise.server.mcp_server import get_context
+    from repowise.server.mcp_server._graph_files import reset_cache
+
+    reset_cache()
+    card = (await get_context([_LONELY], include=["callers"], compact=False))["targets"][_LONELY]
+    assert card["callers"] == []
+    return card["callers_basis"]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_callers_list_counts_the_undecided_calls_of_its_name(setup_mcp, session):
+    import networkx as nx
+
+    from repowise.core.ingestion.open_calls import OpenCall, stamp_open_calls
+    from repowise.core.persistence.crud import replace_open_calls
+
+    await _seed(session, setup_mcp)
+    # An index that recorded no undecided call knows of none, which is not zero.
+    assert (await _callers_basis_of_lonely())["unresolved_call_sites"] is None
+
+    path, name = "src/other.py", _LONELY.rpartition("::")[2]
+    session.add(
+        GraphNode(
+            id="b_other", repository_id=setup_mcp, node_id=path, node_type="file",
+            language="python", created_at=_NOW,
+        )
+    )  # fmt: skip
+    graph = nx.DiGraph()
+    files = select(GraphNode.node_id).where(GraphNode.node_type == "file")
+    for file in {path, *(await session.scalars(files))}:
+        graph.add_node(file)
+        stamp_open_calls(graph, file, ())
+    await replace_open_calls(session, setup_mcp, graph)
+    await session.commit()
+    basis = await _callers_basis_of_lonely()
+    assert basis["unresolved_call_sites"] == 0
+    assert "No undecided call could run this symbol" in basis["note"]
+
+    # Two reasons in one function are one place that may call it.
+    rows = [
+        OpenCall(name, f"{path}::a", 3, "receiver"),
+        OpenCall(name, f"{path}::a", 5, "limit"),
+        OpenCall(name, f"{path}::b", 9, "receiver"),
+        OpenCall("unrelated", f"{path}::c", 12, "receiver"),
+        # Runs one of two other symbols of that name, and nothing else.
+        OpenCall(name, f"{path}::d", 15, "overload", (f"{path}::X", f"{path}::Y"), True),
+    ]
+    stamp_open_calls(graph, path, rows)
+    await replace_open_calls(session, setup_mcp, graph)
+    await session.commit()
+    basis = await _callers_basis_of_lonely()
+    assert basis["unresolved_call_sites"] == 2
+    assert "Could not decide the calls to this name in 2 places" in basis["note"]
+
+    # With a file whose calls were never read there is no zero to state.
+    session.add(
+        GraphNode(
+            id="b_unread", repository_id=setup_mcp, node_id="src/unread.py", node_type="file",
+            language="python", created_at=_NOW,
+        )
+    )  # fmt: skip
+    stamp_open_calls(graph, path, ())
+    await replace_open_calls(session, setup_mcp, graph)
+    await session.commit()
+    basis = await _callers_basis_of_lonely()
+    assert basis["unresolved_call_sites"] is None
+    assert basis["note"].startswith("Calls in 1 file were not read in full")
+    assert "No undecided call" not in basis["note"]
+
+
 @pytest.mark.asyncio
 async def test_dead_code_summary_carries_the_basis(setup_mcp, session):
     """Reachability findings say how much of the graph they rest on."""
@@ -175,10 +249,10 @@ async def test_dead_code_summary_carries_the_basis(setup_mcp, session):
     await _seed(session, setup_mcp)
 
     result = await get_dead_code()
-    bases = result["summary"]["call_resolution_basis"]
-    assert isinstance(bases, list)
-    assert {b["language"] for b in bases} == {"python"}
-    assert bases[0]["guessed_share"] == 0.5
+    assert result["summary"]["call_resolution_basis"] == [
+        {"language": "python", "resolved_call_edges": 4, "guessed_share": 0.5}
+    ]
+    assert "call_resolution_note" not in result["summary"]
 
 
 @pytest.mark.asyncio
@@ -197,3 +271,85 @@ async def test_symbol_card_empty_used_by_carries_a_basis(setup_mcp, session):
     assert docs["used_by"] == []
     assert docs["used_by_basis"]["language"] == "python"
     assert docs["used_by_basis"]["note"] == RESOLVED_NOTE
+
+
+@pytest.mark.asyncio
+async def test_go_build_variant_with_no_callers_says_why(setup_mcp, session, tmp_path):
+    """A Go copy no caller builds with names its sibling copies and its own constraint."""
+    from repowise.server.mcp_server._basis import go_variant_basis
+
+    repo_id = setup_mcp
+    linux, windows = "mon/mon_linux.go::start", "mon/mon_windows.go::start"
+    caller = "mon/use_linux.go::run"
+    session.add_all(
+        [
+            _sym(linux, "g_linux", repo_id, language="go"),
+            _sym(windows, "g_windows", repo_id, language="go"),
+            _sym(caller, "g_caller", repo_id, language="go"),
+            # Same name in another package is no copy.
+            _sym("other/mon_darwin.go::start", "g_other", repo_id, language="go"),
+            GraphEdge(
+                id="g_edge",
+                repository_id=repo_id,
+                source_node_id=caller,
+                target_node_id=linux,
+                edge_type="calls",
+                confidence=0.9,
+                resolution_origin="same_package",
+                created_at=_NOW,
+            ),
+        ]
+    )
+    await session.flush()
+    (tmp_path / "mon").mkdir()
+    (tmp_path / "mon/mon_windows.go").write_text("//go:build !arm64\n\npackage mon\n")
+
+    basis = await go_variant_basis(session, repo_id, windows, tmp_path)
+    assert basis is not None
+    assert basis["other_copies"] == [{"file": "mon/mon_linux.go", "callers": 1}]
+    assert basis["constraint"] == "windows && !arm64"
+    assert "no resolved caller builds together with this copy" in basis["note"]
+
+    assert await go_variant_basis(session, repo_id, caller, tmp_path) is None
+    assert await go_variant_basis(session, repo_id, _LONELY, tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_get_context_serves_the_build_variant_basis(setup_mcp, session):
+    from repowise.server.mcp_server import get_context
+
+    repo_id = setup_mcp
+    await _seed(session, repo_id)
+    linux, windows = "mon/mon_linux.go::start", "mon/mon_windows.go::start"
+    session.add_all(
+        [
+            _sym(linux, "h_linux", repo_id, language="go"),
+            _sym(windows, "h_windows", repo_id, language="go"),
+        ]
+    )
+    await session.flush()
+
+    card = (await get_context([windows], include=["callers"], compact=False))["targets"][windows]
+    assert card["callers"] == []
+    variant = card["callers_basis"]["build_variant"]
+    assert variant["other_copies"] == [{"file": "mon/mon_linux.go", "callers": 0}]
+    assert "no copy has a resolved caller" in variant["note"]
+
+    # ``init`` repeats per file by design: no variant basis.
+    session.add_all(
+        [
+            _sym("mon/a.go::init", "h_init_a", repo_id, language="go"),
+            _sym("mon/b.go::init", "h_init_b", repo_id, language="go"),
+        ]
+    )
+    await session.flush()
+    card = (await get_context(["mon/a.go::init"], include=["callers"], compact=False))["targets"][
+        "mon/a.go::init"
+    ]
+    assert "build_variant" not in card.get("callers_basis", {})
+
+
+@pytest.mark.parametrize("origin", ["import_elsewhere", "receiver_framework_global"])
+def test_a_guess_stored_by_an_older_version_still_counts_as_one(origin: str) -> None:
+    assert guessed_share({origin: 1, "same_file": 1}) == 0.5
+    assert origin in UNRELIABLE_EXECUTION_ORIGINS

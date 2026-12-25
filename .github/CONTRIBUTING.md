@@ -229,7 +229,6 @@ repowise/
     ui/          # Shared React UI components
     web/         # Next.js frontend
     vscode/      # VS Code extension (has its own CI job)
-    claude-mod/  # Repowise Lens, the Claude Code mod
   plugins/       # Agent plugins (Claude Code and others)
   tests/         # providers/, unit/ and integration/
   docs/          # Documentation
@@ -272,6 +271,9 @@ its own package: call `register_provider(name, factory)` from a plugin's
 
 Adding a new language has a dedicated recipe, see
 [docs/architecture/language-support.md](../docs/architecture/language-support.md).
+Joining a language's profile frames to functions, or giving its test runner test
+timings in `evidence setup`, has its own, see
+[docs/architecture/runtime-evidence-languages.md](../docs/architecture/runtime-evidence-languages.md).
 Adding an agent integration or an agent CLI indexing backend has its own recipe, see
 [docs/architecture/agent-platform.md](../docs/architecture/agent-platform.md).
 
@@ -346,6 +348,17 @@ MCP tools or retrieval. It checks each default tool's response size against
 `tests/fixtures/mcp/response_budgets.json`. If a size change is intended, re-bless
 with `REPOWISE_REWRITE_GOLDEN=1 uv run pytest tests/integration/mcp/test_response_gate.py`
 and commit the budget diff.
+
+### Graph accuracy gate
+
+A change under `packages/core/src/repowise/core/ingestion/` is graded against
+compiler answer keys for 22 pinned repositories in 11 languages. It fails when a
+repository loses 3 correct call edges or gains 3 wrong ones, or 0.3% of either.
+An intended change updates `scripts/graph_accuracy/baseline.json` in the same
+pull request.
+The keys are not public, so a maintainer runs it for a pull request from a fork.
+How to run it and read a failure:
+[scripts/graph_accuracy/README.md](../scripts/graph_accuracy/README.md).
 
 ## Pull Request Guidelines
 

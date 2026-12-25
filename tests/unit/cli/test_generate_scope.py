@@ -78,7 +78,6 @@ def test_resolve_scope_unwritten_with_cascade_none() -> None:
 
     deps = build_page_dependencies(
         module_groups=[_MG("src", ("src/a.py", "src/b.py"))],
-        scc_groups=[],
         repo_wide_ids=("repo_overview:demo",),
     )
     plan = resolve_scope(
@@ -111,7 +110,6 @@ class _FakeSelection:
     def __init__(self) -> None:
         self.file_page_paths = ["src/a.py", "src/b.py"]
         self.module_groups = [_FakeGroup("src")]
-        self.scc_groups = [("cycle-1", ["src/a.py", "src/b.py"])]
         self.api_contract_paths = ["openapi.yaml"]
         self.infra_paths = ["Dockerfile"]
         self.symbol_spotlights = [("src/a.py", "Widget")]
@@ -124,7 +122,6 @@ def test_selection_page_ids_mirrors_generation_id_assignment() -> None:
         compute_page_id("file_page", "src/a.py"),
         compute_page_id("file_page", "src/b.py"),
         compute_page_id("module_page", "src"),
-        compute_page_id("scc_page", "cycle-1"),
         compute_page_id("api_contract", "openapi.yaml"),
         compute_page_id("infra_page", "Dockerfile"),
         compute_page_id("symbol_spotlight", "src/a.py::Widget"),
@@ -171,7 +168,7 @@ def test_resolve_scope_uses_ranked_seed_verbatim() -> None:
         PageRecord("file_page:a.py", "file_page", "a.py", is_template=True),
         PageRecord("file_page:b.py", "file_page", "b.py", is_template=True),
     ]
-    deps = build_page_dependencies(module_groups=[], scc_groups=[], repo_wide_ids=())
+    deps = build_page_dependencies(module_groups=[], repo_wide_ids=())
     # An all-selecting intent would pick both; the ranked seed overrides it.
     plan = resolve_scope(
         records=records,
@@ -183,3 +180,45 @@ def test_resolve_scope_uses_ranked_seed_verbatim() -> None:
     assert plan.generate_ids == {"file_page:a.py"}
     assert plan.seed_count == 1
     assert plan.unknown_page_ids == ()
+
+
+def test_narrow_leaves_a_model_free_page_out_of_the_plan_and_the_price() -> None:
+    # Issue #6079: a stale model_free onboarding page was planned and priced.
+    from repowise.core.generation.scope import narrow_to_model_written
+
+    free = _Row(
+        "onboarding:onboarding/active_landscape",
+        "onboarding",
+        "onboarding/active_landscape",
+        "template",
+        freshness_status="stale",
+        metadata_json='{"model_free": true}',
+    )
+    module = _Row("module_page:src", "module_page", "src", "openai")
+    overview = _Row("repo_overview:demo", "repo_overview", "demo", "openai")
+    deps = build_page_dependencies(
+        module_groups=[], repo_wide_ids=(overview.id, free.id)
+    )
+
+    def plan(*rows: _Row):
+        records = load_page_records(list(rows))
+        scope = resolve_scope(
+            records=records,
+            intent=PageSelectionIntent(stale=True),
+            cascade_mode="full",
+            deps=deps,
+        )
+        return narrow_to_model_written(scope, records)
+
+    alone = plan(free, module, overview)
+    assert alone.generate_ids == set()
+    assert alone.cost_plans == []
+
+    # A stale model page pulls the repo-wide pages in; the model-free one stays out.
+    module.freshness_status = "stale"
+    pulled = plan(free, module, overview)
+    assert pulled.generate_ids == {module.id, overview.id}
+    assert {p.page_type: p.count for p in pulled.cost_plans} == {
+        "module_page": 1,
+        "repo_overview": 1,
+    }

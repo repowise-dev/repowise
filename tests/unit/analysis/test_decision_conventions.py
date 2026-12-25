@@ -14,6 +14,7 @@ from repowise.core.analysis.decisions.conventions import (
     MAX_PROPOSALS,
     MIN_RATIO,
     MIN_THROUGH,
+    _inbound_calls,
     scan_conventions,
 )
 from repowise.core.analysis.decisions.extractor import DecisionExtractor
@@ -367,3 +368,15 @@ class TestBoundInstance:
         assert len(out) == 1
         assert "Wrapper instance net/client.py::client" in out[0].context
         assert out[0].evidence_line == 3
+
+
+def test_a_name_match_from_typescript_is_no_use_of_the_wrapper():
+    import networkx as nx
+
+    graph = nx.DiGraph()
+    for source, origin in (("a.ts", "global_unique"), ("b.ts", "import_scoped")):
+        graph.add_node(f"{source}::f", file_path=source)
+        graph.add_edge(
+            f"{source}::f", "net.ts::get", edge_type="calls", resolution_origin=origin, call_lines=[3]
+        )
+    assert _inbound_calls(graph, "net.ts::get", "net.ts") == [("b.ts", 3)]

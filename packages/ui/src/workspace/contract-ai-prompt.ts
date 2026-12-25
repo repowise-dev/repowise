@@ -9,6 +9,8 @@
  * "no caller here" is not "dead".
  */
 
+import type { MissingRoute } from "@repowise-dev/types/workspace";
+
 import {
   bulletList,
   closingSections,
@@ -24,6 +26,8 @@ import {
   contractHeading,
   contractMetaEntries,
   contractMetaLabel,
+  MISSING_ROUTE,
+  missingRouteProse,
   unmatchedReasonCopy,
   type ContractEntry,
 } from "./contract-facts";
@@ -37,7 +41,7 @@ const PREAMBLE_PARTS: PreambleParts = {
   source: "The contract evidence below was extracted statically by repowise.",
   open: "the files it names in every repository involved",
   mcpTail:
-    "Pull what repowise already computed before re-reading by hand: `search_codebase` to find a route, table or symbol by name, `get_context([...])` for a file's skeleton, `get_symbol` for one body, `get_risk([...])` before editing, `get_why(...)` for the decision behind the current shape, and `get_blast_radius` for which services a change reaches.",
+    "Pull what repowise already computed before re-reading by hand: `search_codebase` to find a route, table or symbol by name, `get_context([...])` for a file's skeleton, a ranged read of the path:start-end it lists for one body, `get_risk([...])` before editing, `get_why(...)` for the decision behind the current shape, and `get_blast_radius` for which services a change reaches.",
 };
 
 function where(repo: string, file: string, line?: number | null): string {
@@ -69,6 +73,8 @@ export interface BuildContractPromptOptions {
   links: ContractPromptLink[];
   /** Why a consumer matched nothing; null for providers and linked consumers. */
   unmatchedReason?: string | null | undefined;
+  /** Set when the call surely has no route. */
+  missingRoute?: MissingRoute | null | undefined;
   /** Findings from the latest breaking-change report on this contract. */
   breakingChanges?: { severity: string; kind: string; detail: string }[];
   flavor?: AiPromptFlavor;
@@ -131,6 +137,12 @@ const UNCALLED_PROVIDER: ContractState = {
   ],
 };
 
+const MISSING_ROUTE_TASKS = [
+  "Confirm that the repository named above still has no such route, on its newest commit and on any branch that belongs to this work.",
+  "Where nothing uses the calling function, remove it with the call.",
+  "Where it is used, look in that repository's history for what replaced the route and fix the call. If the route has yet to be added, say so.",
+];
+
 /** What to do about a call that matched no provider, by the matcher's reason. */
 function unmatchedTasks(reason: string | null, host: string | null): string[] {
   if (reason === "external_host") {
@@ -164,10 +176,14 @@ function contractState(
   contract: ContractEntry,
   links: ContractPromptLink[],
   reason: string | null,
+  missingRoute: MissingRoute | null,
 ): ContractState {
   const isProvider = contract.role === "provider";
   if (links.length > 0) return linkedState(links.length, isProvider);
-  return isProvider ? UNCALLED_PROVIDER : unmatchedState(contract, reason);
+  if (isProvider) return UNCALLED_PROVIDER;
+  return missingRoute
+    ? { state: missingRouteProse(missingRoute), tasks: MISSING_ROUTE_TASKS }
+    : unmatchedState(contract, reason);
 }
 
 function breakingSection(changes: { severity: string; kind: string; detail: string }[]): string {
@@ -183,11 +199,12 @@ export function buildContractAiPrompt({
   contract,
   links,
   unmatchedReason = null,
+  missingRoute = null,
   breakingChanges = [],
   flavor = "generic",
 }: BuildContractPromptOptions): string {
   const isProvider = contract.role === "provider";
-  const { state, tasks } = contractState(contract, links, unmatchedReason);
+  const { state, tasks } = contractState(contract, links, unmatchedReason, missingRoute);
   const counterpartFiles = links.map((l) => (isProvider ? l.consumer_file : l.provider_file));
 
   return joinSections([
@@ -236,6 +253,9 @@ export interface UnmatchedConsumerPromptRow {
   file_path: string;
   contract_id: string;
   contract_type: string;
+  missing_route?: MissingRoute | null | undefined;
+  /** The path as the code writes it, when the id lost its letter case. */
+  path?: string | null | undefined;
 }
 
 export interface BuildUnmatchedConsumersPromptOptions {
@@ -264,7 +284,9 @@ export function buildUnmatchedConsumersAiPrompt({
         ? [
             "Spot-check that each call is served from the same service that makes it. Report any that are not; the rest need nothing.",
           ]
-        : [
+        : reason === MISSING_ROUTE
+          ? MISSING_ROUTE_TASKS
+          : [
             "For each call, find the intended endpoint: search the providers for the same path with a different prefix, version, method or spelling.",
             "Classify each as renamed (fix the call), removed (the call is dead and can go), served outside the workspace (name the service), or declared in a form extraction did not read (name the file and pattern).",
             "Group calls that share a cause; one mount prefix or base URL often explains many.",
@@ -276,7 +298,9 @@ export function buildUnmatchedConsumersAiPrompt({
     `## ${calls} that ${n === 1 ? "resolves" : "resolve"} to no provider: ${copy.title.toLowerCase()}`,
     "",
     bulletList([
-      `Reason recorded by the matcher: \`${reason}\`. ${copy.meaning}`,
+      reason === MISSING_ROUTE
+        ? copy.meaning
+        : `Reason recorded by the matcher: \`${reason}\`. ${copy.meaning}`,
       "Source: repowise workspace contract extraction and matching.",
     ]),
     "",
@@ -285,7 +309,7 @@ export function buildUnmatchedConsumersAiPrompt({
     shown
       .map(
         (r, i) =>
-          `${i + 1}. \`${r.contract_id}\` in ${where(r.repo, r.file_path)} (${contractTypeLabel(r.contract_type)})`,
+          `${i + 1}. \`${r.contract_id}\`${r.path ? ` (written \`${r.path}\`)` : ""} in ${where(r.repo, r.file_path)} (${contractTypeLabel(r.contract_type)})${r.missing_route ? `. ${missingRouteProse(r.missing_route)}` : ""}`,
       )
       .join("\n"),
     more(n - shown.length, n - shown.length === 1 ? "call" : "calls"),

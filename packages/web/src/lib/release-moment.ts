@@ -15,6 +15,8 @@
  */
 
 import type { ChangelogHighlight } from "@/lib/api/meta";
+import { SEEN_CHANGES_PREFIX } from "@/lib/since-marker";
+import { tourStart } from "@/lib/tour";
 
 const LAST_SEEN_KEY = "repowise:last-seen-server-version";
 const NEW_SURFACES_KEY = "repowise:new-surfaces";
@@ -36,7 +38,7 @@ function releaseParts(version: string): number[] | null {
   return /^\d+(\.\d+)*$/.test(version) ? version.split(".").map(Number) : null;
 }
 
-function isNewer(next: string, prev: string): boolean {
+export function isNewer(next: string, prev: string): boolean {
   const a = releaseParts(next);
   const b = releaseParts(prev);
   if (!a || !b) return false;
@@ -89,7 +91,9 @@ export function hasPriorUse(): boolean {
     const store = window.localStorage;
     for (let i = 0; i < store.length; i++) {
       const key = store.key(i);
-      if (key && /^repowise[:_]/.test(key) && !OWN_KEYS.has(key)) {
+      // The changes marker is written by the Overview itself, possibly on the
+      // very first visit, so it says nothing about earlier use either.
+      if (key && /^repowise[:_]/.test(key) && !OWN_KEYS.has(key) && !key.startsWith(SEEN_CHANGES_PREFIX)) {
         return true;
       }
     }
@@ -185,7 +189,7 @@ function segments(path: string): string[] {
 }
 
 /** `/repos/abc/chat/123` matches `/repos/:id/chat`. A route that names a query
- *  (`/repos/:id/code-health?tab=performance`) matches only a location that
+ *  (`/repos/:id/code-health?tab=dead-code`) matches only a location that
  *  carries it, so a highlighted tab is not cleared by opening another tab. */
 export function routeMatches(route: string, location: string): boolean {
   const [routePath = "", routeQuery = ""] = route.split("?");
@@ -200,7 +204,7 @@ export function routeMatches(route: string, location: string): boolean {
 
 /** Whether the nav entry at `href` is where a highlighted `route` lives: its
  *  own page, or a page or tab beneath it that has no entry of its own
- *  (`/settings/setup` under Settings, `?tab=performance` on Code Health). The
+ *  (`/settings/setup` under Settings, `?tab=dead-code` on Code Health). The
  *  root and `exact` entries own only their own page, so Dashboard never claims
  *  every route and the workspace overview never claims its siblings. A route
  *  above every entry (`/repos/:id/report`) marks none. */
@@ -291,9 +295,9 @@ export function decideMoment(
 ): { moment: UpgradeMoment; preview: boolean } {
   const replay = previewMoment(search);
   if (replay) return { moment: replay, preview: true };
-  // `?tour=1` opens the welcome on this load: one dialog at a time, and the
+  // A tour link opens the welcome on this load: one dialog at a time, and the
   // upgrade (left unstored) waits for the next session.
-  if (sessionMomentTaken() || new URLSearchParams(search).get("tour") === "1") {
+  if (sessionMomentTaken() || tourStart(search)) {
     return { moment: "none", preview: false };
   }
   const moment = takeUpgradeMoment(version, highlights.length > 0);

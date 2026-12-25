@@ -2,7 +2,8 @@
 
 Only the fields a CPU profile's stacks need are decoded: the sample types,
 each sample's location ids and values, each location's lines, each
-function's name, file and start line, and the string table. A location with
+function's name, file and start line, and the string table; and
+``time_nanos``, when the profile started (Go writes it, pprof-rs does not). A location with
 several lines is a call the compiler inlined: its lines run innermost first,
 and each becomes a frame of its own, so a function inlined into another
 still joins to its own span. The function's start line is the second signal
@@ -10,26 +11,33 @@ the resolver checks every Go frame on, which also catches a line the
 compiler labelled with the wrong function.
 
 The weight is the ``cpu`` (or ``wall``) sample value in its time unit, with
-the ``samples/count`` value as the sample count. Memory and other profiles
+the ``samples/count`` value as the sample count. ``perf_to_profile`` names its
+values after the perf event instead; for the ``cpu-clock`` and ``task-clock``
+events, whose periods are nanoseconds of CPU, ``<event>_event`` is the weight
+and ``<event>_sample`` the count. Memory, hardware-counter and other profiles
 are refused.
 """
 
 from __future__ import annotations
 
 import gzip
+import re
 import zlib
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from pathlib import PurePosixPath, PureWindowsPath
 
-from repowise.core.frame_resolver import ProfileFrame
+from repowise.core.frame_resolver import SHARED_LIBRARY_RE, ProfileFrame
 
 from ..format_v1 import EvidenceFormatError
-from .model import SNIFF_BYTES, ProfileRun, StackTally, frame_language
+from .model import SNIFF_BYTES, ProfileRun, StackTally, epoch_time, frame_language
 
 #: Sample type -> the clock it timed.
 _CLOCKS = {"cpu": "cpu", "wall": "wall"}
 #: pprof unit -> the evidence unit.
 _UNITS = {"nanoseconds": "ns", "microseconds": "us", "milliseconds": "ms", "seconds": "s"}
+# perf's software clocks as perf_to_profile names them, modifiers included
+# (``cpu-clock:u_event``). Every other perf event counts something but time.
+_PERF_CLOCK_RE = re.compile(r"(?P<event>(?:cpu|task)-clock(?::\w+)?)_event")
 _GZIP_MAGIC = b"\x1f\x8b"
 # Wire types each Profile field may use (profile.proto): 0 varint, 2 bytes. The
 # repeated int64 ``comment`` may be packed (2) or not (0); proto3 packs by default.
@@ -81,7 +89,14 @@ class _Profile:
         self.locations: dict[int, list[tuple[int, int]]] = {}
         #: Function id -> (name, file name, start line), as string-table indices.
         self.functions: dict[int, tuple[int, int, int]] = {}
+        #: Location id -> its mapping id; mapping id -> the mapped file, as a string-table index.
+        self.location_mappings: dict[int, int] = {}
+        self.mappings: dict[int, int] = {}
+        #: The first mapping's id: the profiled executable itself.
+        self.main_mapping: int | None = None
         self.strings: list[str] = []
+        #: ``time_nanos``: when the profile started, Unix nanoseconds; 0 when the writer left it out.
+        self.time_nanos = 0
         for field, wire, value, end in _fields(data, 0, len(data)):
             if wire not in _PROFILE_WIRE.get(field, ()):
                 continue  # a field this decoder does not read, or a newer one
@@ -90,6 +105,11 @@ class _Profile:
                 self.sample_types.append((vt.get(1, 0), vt.get(2, 0)))
             elif field == 2:
                 self.samples.append(_sample(data, value, end))
+            elif field == 3:
+                mapping = dict(_scalars(data, value, end))
+                self.mappings[mapping.get(1, 0)] = mapping.get(5, 0)
+                if self.main_mapping is None:
+                    self.main_mapping = mapping.get(1, 0)
             elif field == 4:
                 self._location(data, value, end)
             elif field == 5:
@@ -97,17 +117,37 @@ class _Profile:
                 self.functions[fn.get(1, 0)] = (fn.get(2, 0), fn.get(4, 0), fn.get(5, 0))
             elif field == 6:
                 self.strings.append(data[value:end].decode("utf-8", errors="replace"))
+            elif field == 9:
+                self.time_nanos = _int64(value)
 
     def _location(self, data: bytes, pos: int, end: int) -> None:
-        loc_id = 0
+        loc_id = mapping_id = 0
         lines: list[tuple[int, int]] = []
         for field, wire, value, sub_end in _fields(data, pos, end):
             if field == 1 and wire == 0:
                 loc_id = value
+            elif field == 2 and wire == 0:
+                mapping_id = value
             elif field == 4 and wire == 2:
                 line = dict(_scalars(data, value, sub_end))
                 lines.append((line.get(1, 0), _int64(line.get(2, 0))))
         self.locations[loc_id] = lines
+        if mapping_id:
+            self.location_mappings[loc_id] = mapping_id
+
+    def _shared_object(self, loc_id: int) -> str:
+        """The library file an unsymbolized address was mapped from (``libz.so.1``),
+        so the split counts its time as a library's, not as the repo caller's own;
+        empty for the profiled executable itself (the first mapping), for a
+        mapping with no file (``[vdso]``) and for any file that is not a shared
+        library by its name, so a converter that lists mappings in another
+        order never makes the executable a library."""
+        mapping = self.location_mappings.get(loc_id)
+        if mapping is None or mapping == self.main_mapping:
+            return ""
+        path = self._string(self.mappings.get(mapping, 0))
+        absolute = path.startswith("/") or re.match(r"[A-Za-z]:[\\/]", path)
+        return path if absolute and SHARED_LIBRARY_RE.search(path) else ""
 
     def _string(self, index: int) -> str:
         return self.strings[index] if 0 <= index < len(self.strings) else ""
@@ -118,18 +158,32 @@ class _Profile:
                 return i, self._string(unit)
         return None
 
-    def run(self) -> ProfileRun:
-        types = [f"{self._string(t)}/{self._string(u)}" for t, u in self.sample_types]
+    def _timed_values(self) -> tuple[int, str, str, str] | None:
+        """The weight's position, evidence unit and clock, and the count's type name."""
         timed = self._value_index(_CLOCKS)
-        if timed is None or timed[1] not in _UNITS:
+        if timed is not None:
+            value_at, unit = timed
+            if unit not in _UNITS:
+                return None
+            return value_at, _UNITS[unit], _CLOCKS[self._string(self.sample_types[value_at][0])], "samples"
+        for i, (kind, unit) in enumerate(self.sample_types):
+            event = _PERF_CLOCK_RE.fullmatch(self._string(kind))
+            if event and self._string(unit) == "count":
+                return i, "ns", "cpu", f"{event['event']}_sample"
+        return None
+
+    def run(self) -> ProfileRun:
+        timed = self._timed_values()
+        if timed is None:
+            types = [f"{self._string(t)}/{self._string(u)}" for t, u in self.sample_types]
             raise EvidenceFormatError(
                 f"the profile measures {', '.join(types) or 'nothing'}, not CPU or wall time",
-                "pass a CPU profile, e.g. go test -cpuprofile cpu.pprof; memory, block "
-                "and mutex profiles are not read",
+                "pass a CPU profile, e.g. go test -cpuprofile cpu.pprof, or for perf "
+                "record -e cpu-clock; memory, block, mutex and hardware-counter profiles "
+                "are not read",
             )
-        value_at, unit = timed
-        kind = _CLOCKS[self._string(self.sample_types[value_at][0])]
-        counted = self._value_index(("samples",))
+        value_at, unit, kind, count_name = timed
+        counted = self._value_index((count_name,))
         count_at = counted[0] if counted is not None and counted[1] == "count" else None
 
         frames: list[ProfileFrame] = []
@@ -149,12 +203,12 @@ class _Profile:
                 _int64(values[count_at]) if count_at is not None and count_at < len(values) else None
             )
             tally.add(tuple(stack), float(weight), samples)
-        _refuse_trimmed_paths(frames)
         return ProfileRun(
             frames=tuple(frames),
             stacks=tally.stacks(),
-            unit=_UNITS[unit],
+            unit=unit,
             value_kind=kind,
+            measured_at=epoch_time(self.time_nanos),
         )
 
     def _frames(
@@ -170,6 +224,8 @@ class _Profile:
         for function_id, line in reversed(lines or [(0, 0)]):
             name_at, file_at, start = self.functions.get(function_id, (0, 0, 0))
             name, path, start = self._string(name_at), self._string(file_at), _int64(start)
+            if not name and not path:
+                path = self._shared_object(loc_id)
             key = (name, path, line, start)
             if key not in index:
                 index[key] = len(frames)
@@ -177,7 +233,7 @@ class _Profile:
                     ProfileFrame(
                         path=path,
                         line=line,
-                        language=frame_language(path),
+                        language=frame_language(path, name),
                         function=name,
                         start_line=start if start > 0 else None,
                     )
@@ -186,16 +242,24 @@ class _Profile:
         return tuple(out)
 
 
-def _refuse_trimmed_paths(frames: list[ProfileFrame]) -> None:
-    """A Go build with ``-trimpath`` names files by import path, under no checkout."""
+def refuse_trimmed_paths(frames: Sequence[ProfileFrame]) -> None:
+    """Refuse a Go build with ``-trimpath`` whose files no ``go.mod`` here declares.
+
+    Such a build names its files by import path, under no checkout. Called at
+    conversion, after the paths of the repository's own modules are put under
+    the root (:func:`~repowise.core.frame_resolver.anchor_module_frames`): a
+    profile with no Go file left under any directory names none of them.
+    """
     go_paths = [f.path for f in frames if f.language == "go"]
     if go_paths and not any(
         PurePosixPath(p).is_absolute() or PureWindowsPath(p).is_absolute() for p in go_paths
     ):
         raise EvidenceFormatError(
             f"the profile's Go files are import paths (such as {go_paths[0]}), not files "
-            "of a checkout: the binary was built with -trimpath",
-            "profile a build without -trimpath so frames carry the checkout's paths",
+            "of a checkout: the binary was built with -trimpath, and no go.mod of this "
+            "repository declares that module",
+            "profile this repository's own binary, or a build without -trimpath so frames "
+            "carry the checkout's paths",
         )
 
 

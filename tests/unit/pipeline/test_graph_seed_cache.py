@@ -13,7 +13,8 @@ from sqlalchemy import select
 
 from repowise.core.cache_seal import dump_sealed_pickle
 from repowise.core.ingestion import GraphBuilder
-from repowise.core.ingestion.parse_cache import parser_fingerprint
+from repowise.core.ingestion.external_calls import EXTERNAL_CALL_SITES_VERSION
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.persistence import (
     batch_upsert_graph_edges,
     create_engine,
@@ -21,7 +22,7 @@ from repowise.core.persistence import (
     get_session,
     init_db,
 )
-from repowise.core.persistence.crud import upsert_repository
+from repowise.core.persistence.crud import stamp_external_call_sites, upsert_repository
 from repowise.core.persistence.database import resolve_db_url
 from repowise.core.persistence.models import Repository
 from repowise.core.pipeline.incremental.graph_seed import (
@@ -102,7 +103,8 @@ async def _repo_db(tmp_path: Path, monkeypatch):
             local_path=str(root.resolve()),
             head_commit="a" * 40,
         )
-        repo.graph_edges_parser_fingerprint = parser_fingerprint()
+        repo.graph_edges_parser_fingerprint = graph_fingerprint()
+        await stamp_external_call_sites(session, repo.id, EXTERNAL_CALL_SITES_VERSION)
         await batch_upsert_graph_edges(
             session,
             repo.id,
@@ -197,6 +199,24 @@ async def test_stale_edge_fingerprint_disables_patch_seed(tmp_path: Path, monkey
         await engine.dispose()
 
 
+@pytest.mark.parametrize("version", [None, EXTERNAL_CALL_SITES_VERSION - 1])
+async def test_stale_external_call_sites_disable_patch_seed(
+    tmp_path: Path, monkeypatch, version
+) -> None:
+    # A patch re-resolves only its scope, so a table no full build filled at
+    # this version must be refilled by one.
+    root, engine, sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        await save_seed_edge_cache(root, _gb())
+        assert await load_seed_edges(root) is not None
+        async with get_session(sf) as session:
+            repo = (await session.execute(select(Repository))).scalar_one()
+            await stamp_external_call_sites(session, repo.id, version)
+        assert await load_seed_edges(root) is None
+    finally:
+        await engine.dispose()
+
+
 async def test_stale_fingerprint_snapshot_remains_available_for_reconciliation(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -230,7 +250,7 @@ async def test_seed_save_restores_persisted_rows_omitted_from_full_graph(
 
         async with get_session(sf) as session:
             repo = (await session.execute(select(Repository))).scalar_one()
-            repo.graph_edges_parser_fingerprint = parser_fingerprint()
+            repo.graph_edges_parser_fingerprint = graph_fingerprint()
         builder = _gb()
         builder.graph().remove_edge("a.py", "b.py")
         builder.previous_seed_edges = previous
@@ -321,7 +341,7 @@ async def _write_snapshot(root: Path, sf, **overrides) -> None:
         "version": 2,
         "repo_id": repo_id,
         "edge_count": 4,
-        "parser_fingerprint": parser_fingerprint(),
+        "parser_fingerprint": graph_fingerprint(),
         "nodes": [(node, dict(attrs)) for node, attrs in graph.nodes(data=True)],
         "edges": [(s, t, dict(attrs)) for s, t, attrs in graph.edges(data=True)],
         **overrides,

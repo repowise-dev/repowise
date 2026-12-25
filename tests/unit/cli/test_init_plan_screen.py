@@ -228,6 +228,7 @@ def plan(monkeypatch: Any):
         "repowise.cli.editor_setup.is_editor_setup_disabled", lambda _flag=False: False
     )
     monkeypatch.setattr("repowise.cli.editor_setup.planned_agents", lambda *_a: ("Claude Code",))
+    monkeypatch.setattr("repowise.cli.editor_setup.unplanned_agents", lambda *_a: ())
 
     def drive(run: Any, *keys: str) -> None:
         it = iter(keys)
@@ -328,7 +329,7 @@ def test_yes_help_says_everything_it_skips() -> None:
         "used only with --provider",
         "cost confirmation is accepted",
         "advanced options keep their defaults",
-        "detected agents are connected",
+        "Claude Code and VS Code config is written (Codex with --codex",
         "user-level repowise MCP entry in ~/.claude.json",
         "never moved off another repo",
         "post-commit hook and the distill rewrite hook are installed",
@@ -524,3 +525,36 @@ def test_a_run_without_the_screen_still_says_what_it_builds(
     out = _announce(run, monkeypatch)
     assert "Built from code" in out
     assert "no model, no spend" in out
+
+
+def test_detected_agents_left_unconnected_get_their_own_row() -> None:
+    from repowise.cli.ui.plan_screen.render import _connect_rows
+    from repowise.cli.ui.plan_screen.state import PlanState
+
+    state = PlanState(
+        repo_name="r",
+        scan=_SCAN,
+        agents=("Claude Code", "VS Code"),
+        also_installed=({"id": "codex", "name": "Codex CLI"},),
+    )
+    rows = dict(_connect_rows(state))
+    assert rows["Connect"] == "Claude Code, VS Code"
+    assert rows["Also installed"].startswith("Codex CLI")
+    assert "--codex connects Codex now" in rows["Also installed"]
+    assert "repowise agents add --target=codex --yes" in rows["Also installed"]
+
+
+def test_end_of_input_takes_the_shown_default(monkeypatch: Any) -> None:
+    from repowise.cli.ui.plan_screen.keys import confirm_or_default
+
+    def eof(_prompt: str) -> str:
+        raise EOFError
+
+    def interrupt(_prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(click.termui, "visible_prompt_func", eof)
+    assert confirm_or_default("  Write it?", default=True) is True
+    assert confirm_or_default("  Write it?", default=False) is False
+    monkeypatch.setattr(click.termui, "visible_prompt_func", interrupt)
+    assert confirm_or_default("  Write it?", default=True) is None

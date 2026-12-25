@@ -50,7 +50,12 @@ class GraphExportResponse(BaseModel):
     # (PageRank fill + reserved slots for dead/hot/flow nodes). Clients should
     # surface a banner.
     truncated: bool = False
+    # Every node the cap ranks, third-party packages and import targets included.
     total_node_count: int | None = None
+    # Files the index read, repo-wide and in this payload: what a "files" label
+    # reads. ``nodes`` also holds the packages and import targets.
+    total_file_count: int | None = None
+    files_in_view: int | None = None
     # Signal-overlay counts: repo-wide totals vs how many made it into this
     # response. Lets clients render "12 of 37 dead files in view" and
     # distinguish "none in repo" from "none in view". None on endpoints that
@@ -201,10 +206,12 @@ class DependencyPathResponse(BaseModel):
 
     ``distance`` is ``-1`` and ``path`` empty when none exists; only then is
     ``visual_context`` present, carrying the nearest common ancestors and
-    bridge suggestions the UI falls back to.
+    bridge suggestions the UI falls back to. ``guessed_hops`` holds the position
+    of each hop whose link was matched by name only, and is absent without one.
     """
 
     path: list[str] = []
     distance: int
     explanation: str
+    guessed_hops: list[int] = []
     visual_context: dict[str, Any] | None = None

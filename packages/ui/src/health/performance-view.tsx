@@ -46,6 +46,7 @@ import {
 import { QUIET_LINK_CLS, type RowCallbacks } from "./performance/queue";
 import { ScopeControl, ScopeSentence, type ScopeCounts } from "./performance/scope";
 import {
+  asksForEvidence,
   ConnectEvidenceRow,
   ConnectEvidenceState,
   FilteredEmpty,
@@ -56,11 +57,13 @@ import {
   QueueSkeleton,
   StaleModelNotice,
   UnavailableQueue,
+  type StepAsks,
 } from "./performance/states";
 import { usePerformanceFilters } from "./performance/use-filters";
 import { usePerformanceQueue } from "./performance/use-queue";
 import { useRuntimeEvidenceView } from "./performance/runtime";
 import type { LowSignalPromptBuilder } from "./performance/run-overview";
+import type { ErrorsCopy } from "./performance/errors";
 import { PerformanceVerdict, verdictOf } from "./performance/verdict";
 import { formatNumber } from "../lib/format";
 
@@ -74,7 +77,7 @@ import { formatNumber } from "../lib/format";
  * pure derivation over the loaded page (`performance/grouping`).
  */
 
-export type { PerformanceViewAdapter, PerformanceFilterState };
+export type { PerformanceViewAdapter, PerformanceFilterState, StepAsks };
 export { readFilters as readPerformanceFilters, writeFilters as writePerformanceFilters };
 
 const OpportunityDrawer = lazy(() => import("./performance/drawer"));
@@ -96,6 +99,8 @@ export function PerformanceView({
   connectEvidencePrompt,
   connectEvidenceHint,
   lowSignalPrompt,
+  errorsCopy,
+  stepAsks,
 }: {
   adapter: PerformanceViewAdapter;
   /** The tab's URL parameters (or a pre-flat `perf` blob), so a shared link opens the same view. */
@@ -116,7 +121,15 @@ export function PerformanceView({
    * instead of reporting a clean result; `found` names files already on disk.
    * Omitted, the view never mentions runtime evidence.
    */
-  runtimeEvidence?: { connected: boolean; found?: readonly string[] | null } | null;
+  runtimeEvidence?: {
+    connected: boolean;
+    found?: readonly string[] | null;
+    /**
+     * The error tracker the code reports to while no error run is stored (the
+     * setup step's), which a quiet line in the Errors section asks to connect.
+     */
+    errorsTracker?: string | null;
+  } | null;
   /**
    * The prompt the no-evidence states and the tests-only notice copy, for a
    * host whose evidence arrives another way (a CI upload, say). Omitted, they
@@ -134,6 +147,15 @@ export function PerformanceView({
    * profiling step wherever it runs.
    */
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
+  /** The Production errors section's words, for a host that translates them. Omitted, English. */
+  errorsCopy?: ErrorsCopy | undefined;
+  /**
+   * Setup steps the host asks for on the page itself (a step band, say), so
+   * the view leaves out its own ask for them: `connect` drops the connect
+   * row, the no-evidence state and the tests-only prompt; `stale` drops the
+   * "measured at another commit" notice. Omitted, the view asks for both.
+   */
+  stepAsks?: StepAsks | undefined;
 }) {
   const { filters, current, apply } = usePerformanceFilters(initialFilters, onFiltersChange);
 
@@ -239,7 +261,28 @@ export function PerformanceView({
   if (!data) return null;
 
   const { summary, facets } = data;
-  if (summary.status === "unavailable") return <UnavailableQueue summary={summary} />;
+  if (summary.status === "unavailable") {
+    // No performance analysis leaves the queue empty, not the runtime
+    // evidence: what the stored runs measured still shows above the notice.
+    // With no queue there is no cause to open.
+    return (
+      <div className="space-y-8">
+        <RuntimeEvidenceSection
+          view={runtime}
+          adapter={adapter}
+          canOpenCause={false}
+          onPrompt={openPrompt}
+          connectPrompt={connectEvidencePrompt}
+          lowSignalPrompt={lowSignalPrompt}
+          errorsCopy={errorsCopy}
+          errorsTracker={runtimeEvidence?.errorsTracker}
+          stepAsks={stepAsks}
+        />
+        <UnavailableQueue summary={summary} />
+        {promptModal}
+      </div>
+    );
+  }
 
   // A server that predates context scoping sends no repository_total, and
   // one that predates scopes no scope sizes; both fall back to the summary.
@@ -248,6 +291,7 @@ export function PerformanceView({
     now: data.scopes?.now ?? summary.default_queue?.total ?? 0,
     production: data.scopes?.production ?? summary.context?.production ?? 0,
     all: data.scopes?.all ?? repositoryTotal,
+    investigate: data.scopes?.investigate ?? 0,
   };
   const reviews = excludedReviews(summary.default_queue?.excluded);
   const toScope = (scope: PerformanceScope) => apply(withScope(filters, scope));
@@ -320,6 +364,9 @@ export function PerformanceView({
         onPrompt={openPrompt}
         connectPrompt={connectEvidencePrompt}
         lowSignalPrompt={lowSignalPrompt}
+        errorsCopy={errorsCopy}
+        errorsTracker={runtimeEvidence?.errorsTracker}
+        stepAsks={stepAsks}
       />
 
       <section aria-label="Performance causes" className="space-y-4">
@@ -331,6 +378,7 @@ export function PerformanceView({
           runtimeEvidence={runtimeEvidence}
           hasCauses={items.length > 0}
           prompt={connectEvidencePrompt}
+          stepAsks={stepAsks}
         />
 
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -362,9 +410,9 @@ export function PerformanceView({
           // A scope with no causes is clean, not a failed filter.
           narrowingCount(filters) > 0 && repositoryTotal > 0 ? (
             <FilteredEmpty onClear={() => apply(clearNarrowing(filters))} />
-          ) : runtimeEvidence && !runtimeEvidence.connected ? (
+          ) : asksForEvidence(runtimeEvidence, stepAsks) ? (
             <ConnectEvidenceState
-              found={runtimeEvidence.found}
+              found={runtimeEvidence?.found}
               prompt={connectEvidencePrompt}
               hint={connectEvidenceHint}
             />

@@ -21,9 +21,9 @@ from repowise.server.mcp_server._budget import OmissionCollector
 # ---------------------------------------------------------------------------
 
 
-async def _score_raising(monkeypatch, exc: BaseException, revspec=None) -> dict:
+async def _score_raising(monkeypatch, exc: BaseException, revspec=None, path="/repo") -> dict:
     async def _context(_repo):
-        return SimpleNamespace(path="/repo")
+        return SimpleNamespace(path=str(path))
 
     def _raise(*_a, **_k):
         raise exc
@@ -33,20 +33,41 @@ async def _score_raising(monkeypatch, exc: BaseException, revspec=None) -> dict:
     return await tool.get_change_risk(revspec)
 
 
+@pytest.fixture
+def repo(tmp_path):
+    """A repository with one commit on ``main``."""
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "a.py")
+    git("-c", "user.email=a@b.c", "-c", "user.name=a", "commit", "-qm", "a")
+    return tmp_path
+
+
 @pytest.mark.asyncio
-async def test_git_failure_reports_the_revspec_and_git_stderr(monkeypatch):
+async def test_git_failure_reports_the_revspec_and_git_stderr(monkeypatch, repo):
+    exc = subprocess.CalledProcessError(128, ["git"], stderr="fatal: bad object HEAD\n")
+    result = await _score_raising(monkeypatch, exc, "HEAD", repo)
+    assert result == {"error": "Could not read change 'HEAD': fatal: bad object HEAD"}
+
+
+@pytest.mark.asyncio
+async def test_a_ref_that_names_no_commit_says_what_to_pass(monkeypatch, repo):
+    subprocess.run(["git", "-C", str(repo), "checkout", "-qb", "feat"], check=True)
     exc = subprocess.CalledProcessError(128, ["git"], stderr="fatal: bad object deadbeef\n")
-    result = await _score_raising(monkeypatch, exc, "deadbeef")
-    assert result == {"error": "Could not read change 'deadbeef': fatal: bad object deadbeef"}
+    result = await _score_raising(monkeypatch, exc, "deadbeef", repo)
+    assert result["error"] == "Could not read change 'deadbeef': 'deadbeef' names no commit here."
+    assert result["remedy"].startswith("Pass a commit sha, a ref, or a base..head range.")
+    assert "revspec='main...HEAD'" in result["remedy"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-async def test_unknown_ref_drops_git_command_line_advice(monkeypatch, newline):
-    fatal = (
-        "fatal: ambiguous argument 'not-a-ref': "
-        "unknown revision or path not in the working tree."
-    )
+async def test_git_failure_drops_git_command_line_advice(monkeypatch, repo, newline):
+    fatal = "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree."
     stderr = newline.join([
         fatal,
         "Use '--' to separate paths from revisions, like this:",
@@ -55,15 +76,15 @@ async def test_unknown_ref_drops_git_command_line_advice(monkeypatch, newline):
     ])
     exc = subprocess.CalledProcessError(128, ["git"], stderr=stderr)
 
-    result = await _score_raising(monkeypatch, exc, "not-a-ref")
+    result = await _score_raising(monkeypatch, exc, "HEAD", repo)
 
-    assert result == {"error": f"Could not read change 'not-a-ref': {fatal}"}
+    assert result == {"error": f"Could not read change 'HEAD': {fatal}"}
 
 
 @pytest.mark.asyncio
-async def test_git_failure_without_stderr_falls_back_to_the_exception_text(monkeypatch):
+async def test_git_failure_without_stderr_falls_back_to_the_exception_text(monkeypatch, repo):
     exc = subprocess.CalledProcessError(1, ["git", "diff"], stderr="")
-    result = await _score_raising(monkeypatch, exc)
+    result = await _score_raising(monkeypatch, exc, path=repo)
     assert result["error"].startswith("Could not read change 'HEAD': ")
     assert "returned non-zero exit status 1" in result["error"]
 
@@ -363,7 +384,7 @@ async def test_branch_scan_falls_back_to_git_only_when_the_index_will_not_open(
 ):
     """Branch overlap needs only git, so an index failure costs the ranking, not the block."""
     scan = SimpleNamespace(overlap="git-only overlap")
-    monkeypatch.setattr(tool, "_scan_from_trunk", lambda _path, _files, _current: scan)
+    monkeypatch.setattr(tool, "_scan_from_trunk", lambda _path, _files, _current, _branches=None: scan)
     _get_repo_raising(monkeypatch, LookupError("no repo"))
     ctx = SimpleNamespace(path="/repo", session_factory=factory)
     assert await tool._scan_overlap(ctx, ["a.py"]) == "git-only overlap"
@@ -431,10 +452,11 @@ async def test_patch_coverage_is_the_gate_computation_on_stored_coverage(
 ):
     from repowise.core import git_refs
     from repowise.core.analysis.health.coverage import file_coverage
-    from repowise.core.persistence.crud import save_coverage_files, upsert_repository
+    from repowise.core.persistence.crud import upsert_repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo.id,
         [file_coverage("a.py", [1], [1, 2])],
@@ -521,13 +543,14 @@ async def test_patch_coverage_compares_the_ingest_at_the_change_base(
 ):
     from repowise.core import git_refs
     from repowise.core.analysis.health.coverage import parse_lcov, resolve_reports
-    from repowise.core.persistence.crud import save_coverage_files, upsert_repository
+    from repowise.core.persistence.crud import upsert_repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
     for commit, hits in (("base0", "1"), ("abc", "0")):
         lcov = f"SF:a.py\nDA:1,1\nDA:2,{hits}\nend_of_record\n"
         resolved = resolve_reports([parse_lcov(lcov)], {"a.py"})
-        await save_coverage_files(
+        await save_indexed_coverage(
             session,
             repo.id,
             resolved.files,
@@ -573,13 +596,13 @@ async def test_patch_coverage_rows_carry_their_files_risk(monkeypatch, factory, 
     from repowise.core import git_refs
     from repowise.core.analysis.health.coverage import file_coverage
     from repowise.core.persistence.crud import (
-        save_coverage_files,
         upsert_git_metadata,
         upsert_repository,
     )
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo.id,
         [file_coverage("a.py", [], [1]), file_coverage("hot.py", [], [1])],
@@ -657,10 +680,11 @@ async def test_patch_coverage_files_are_capped_to_what_needs_attention(
 
 async def _stored_repo(monkeypatch, session, tmp_path, **save_kwargs):
     from repowise.core.analysis.health.coverage import file_coverage
-    from repowise.core.persistence.crud import save_coverage_files, upsert_repository
+    from repowise.core.persistence.crud import upsert_repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo.id,
         [file_coverage("a.py", [1], [1, 2])],
@@ -903,7 +927,7 @@ def test_the_patch_coverage_action_joins_the_directive(monkeypatch):
     )
 
 
-def test_a_degraded_selection_asks_for_every_test_with_its_summary(monkeypatch):
+def test_a_degraded_selection_asks_for_every_test_beside_its_summary(monkeypatch):
     def _broken(_path):
         raise RuntimeError("no comparison")
 
@@ -921,7 +945,10 @@ def test_a_degraded_selection_asks_for_every_test_with_its_summary(monkeypatch):
     }
 
     tool._attach_health(payload, delta, None, expand=False)
-    assert f"Run every test: {summary}" in payload["directive"]["next_actions"]
+    assert payload["directive"]["next_actions"] == [
+        "Run impacted_tests.tests_to_run first, then every other test, here or in CI."
+    ]
+    assert payload["impacted_tests"]["summary"] == summary
 
 
 def _full_patch(freshness: str, *, gate: str = "not_set", measured: int = 0) -> dict:
@@ -999,3 +1026,33 @@ async def test_index_dependents_are_read_once_per_index_state(setup_mcp, factory
     monkeypatch.setattr(_index_state, "index_state_key", lambda repository: "after-update")
     assert await health._index_dependents(ctx) == first
     assert len(reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_two_dot_range_is_reviewed_as_the_branch_once_main_moved(branch_repo, monkeypatch):
+    """``main..feat`` reads the branch's own change, and says so, once main has moved on."""
+
+    async def _context(_repo):
+        return SimpleNamespace(path=str(branch_repo), session_factory=None, alias="")
+
+    monkeypatch.setattr(tool, "_resolve_repo_context", _context)
+
+    before = await tool.get_change_risk("main..feat", baseline=0)
+    assert before["ref"] == "main..feat"
+    assert "range_note" not in before["scored_repo"]
+
+    _git(branch_repo, "switch", "-q", "main")
+    (branch_repo / "other.py").write_text("x = 1\n", encoding="utf-8")
+    _git(branch_repo, "add", "-A")
+    _git(branch_repo, "commit", "-qm", "main moves on")
+    _git(branch_repo, "switch", "-q", "feat")
+
+    after = await tool.get_change_risk("main..feat", baseline=0)
+    assert after["ref"] == "main...feat"
+    assert "main...feat" in after["scored_repo"]["range_note"]
+    assert [f["path"] for f in after["health_delta"]["files"]] == ["a.py"]
+
+    # Asked as three dots outright, the same change carries no note.
+    direct = await tool.get_change_risk("main...feat", baseline=0)
+    assert direct["ref"] == "main...feat"
+    assert "range_note" not in direct["scored_repo"]

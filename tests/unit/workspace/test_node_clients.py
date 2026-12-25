@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.matching import match_contracts
 
@@ -122,6 +124,64 @@ class TestInstances:
             ("axios", "POST", "/api/conversations/{param}/start", "VITE_BACKEND_HOST"),
         }
 
+    _CLIENT = (
+        "import axios from 'axios';\nimport { ENDPOINT as host } from './config';\n"
+        "const apiBase = host ? `${host}/shop/api` : '/shop/api';\n"
+        "const client = axios.create({ baseURL: apiBase });\nexport default client;\n"
+    )
+
+    def test_a_base_that_is_a_condition_on_an_imported_setting(self, tmp_path: Path) -> None:
+        files = {
+            "package.json": "{}",
+            "src/config/env.ts": "const ENDPOINT = process.env.API ?? '';\nexport { ENDPOINT };\n",
+            "src/config/index.ts": "export { ENDPOINT } from './env';\n",
+            "src/lib/client.ts": self._CLIENT.replace("'./", "'@/") + "client.get('/health');\n",
+            "src/orders.ts": "import client from '@/lib/client';\nclient.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/api/health", "API"),
+            ("axios", "GET", "/shop/api/orders", "API"),
+        }
+
+    def test_two_apps_with_one_client_module_each_read_their_own_setting(
+        self, tmp_path: Path
+    ) -> None:
+        files = {}
+        for app in "ab":
+            host = f"const host = process.env.{app.upper()}_URL;\n"
+            imported = "import { ENDPOINT as host } from './config';\n"
+            files[f"{app}/lib/client.ts"] = self._CLIENT.replace(imported, host)
+            files[f"{app}/orders.ts"] = "import c from './lib/client';\nc.get('/orders');\n"
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/api/orders", "A_URL"),
+            ("axios", "GET", "/shop/api/orders", "B_URL"),
+        }
+
+    def test_a_base_on_an_imported_setting_in_the_file_of_the_call(self, tmp_path: Path) -> None:
+        text = (
+            "import axios from 'axios';\nimport { ENDPOINT } from './config';\n"
+            "const shop = axios.create({ baseURL: `${ENDPOINT}/shop` });\nshop.get('/orders');\n"
+            "const carts = axios.create({ baseURL: ENDPOINT });\ncarts.get('/carts');\n"
+            "axios.get('/items', { baseURL: ENDPOINT ? `${ENDPOINT}/shop` : '/shop' });\n"
+        )
+        files = {"config.ts": "export const ENDPOINT = process.env.API_ENDPOINT;\n", "a.ts": text}
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/shop/orders", "API_ENDPOINT"),
+            ("axios", "GET", "/carts", "API_ENDPOINT"),
+            ("axios", "GET", "/shop/items", "API_ENDPOINT"),
+        }
+
+    def test_a_condition_on_an_imported_url_keeps_its_name(self, tmp_path: Path) -> None:
+        files = {
+            "config.ts": "export const ENDPOINT = 'https://h.example.com';\n",
+            "client.ts": self._CLIENT + "client.get('/own');\n",
+            "orders.ts": "import c from './client';\nc.get('/orders');\n",
+        }
+        assert _calls(_write(tmp_path, files)) == {
+            ("axios", "GET", "/orders", "apiBase"),
+            ("axios", "GET", "/own", "apiBase"),
+        }
+
     def test_got_extend_ofetch_create_and_class_fields(self, tmp_path: Path) -> None:
         text = (
             "import got from 'got';\nimport { ofetch } from 'ofetch';\n"
@@ -140,6 +200,22 @@ class TestInstances:
     def test_an_instance_call_is_not_also_a_wrapper_call(self, tmp_path: Path) -> None:
         text = "import axios from 'axios';\nconst apiClient = axios.create({ baseURL: '/api' });\napiClient('/users');\n"
         assert _calls(_write(tmp_path, {"a.ts": text})) == {("axios", "GET", "/api/users", "")}
+
+    def test_exported_function_returning_axios_instance(self, tmp_path: Path) -> None:
+        api_mod = (
+            "import axios from 'axios';\n"
+            "export default function api() { return axios.create({ baseURL: '/' }); }\n"
+        )
+        caller = (
+            "import api from './api';\n"
+            "api().get('/api/v1/accounts');\n"
+            "api().post('/api/v1/posts', body);\n"
+        )
+        repo = _write(tmp_path, {"src/api.ts": api_mod, "src/caller.ts": caller})
+        assert _calls(repo) == {
+            ("axios", "GET", "/api/v1/accounts", ""),
+            ("axios", "POST", "/api/v1/posts", ""),
+        }
 
     def test_two_instances_exported_under_one_name_are_neither(self, tmp_path: Path) -> None:
         make = "import axios from 'axios';\nexport const api = axios.create({{ baseURL: '{}' }});\n"
@@ -183,7 +259,10 @@ def test_an_instance_call_links_to_a_nest_controller(tmp_path: Path) -> None:
         },
     )
     contracts = HttpExtractor().extract(api, "api") + HttpExtractor().extract(web, "web")
-    links = {(link.provider_repo, link.consumer_repo, link.contract_id) for link in match_contracts(contracts)}
+    links = {
+        (link.provider_repo, link.consumer_repo, link.contract_id)
+        for link in match_contracts(contracts)
+    }
     assert links == {("api", "web", "http::GET::/api/users/{param}")}
 
 
@@ -274,7 +353,11 @@ def test_an_instance_verb_with_a_method_option_is_not_a_wrapper_row(tmp_path: Pa
         "import axios from 'axios';\nconst api = axios.create({ baseURL: '/api' });\n"
         "api.post('/pay', { method: 'card' });\n"
     )
-    rows = [c for c in HttpExtractor().extract(_write(tmp_path, {"a.ts": text}), "web") if c.role == "consumer"]
+    rows = [
+        c
+        for c in HttpExtractor().extract(_write(tmp_path, {"a.ts": text}), "web")
+        if c.role == "consumer"
+    ]
     assert [(c.meta["client"], c.contract_id) for c in rows] == [("axios", "http::POST::/api/pay")]
 
 
@@ -330,6 +413,69 @@ class TestRequestSuperagentNeedleAndHttp:
             ("request", "POST", "/orders", ""),
         }
 
+    _OF = "module.exports = {{ {} }};\n".format
+    _E = "api: process.env.BILLING"
+    _ENV, _NESTED, _LOCAL = _OF(_E), _OF("a: { " + _E + " }"), _OF("api: 'http://localhost:9'")
+
+    @pytest.mark.parametrize(
+        ("files", "member", "token"),
+        [
+            ({"cfg.js": _ENV}, "api", "BILLING"),
+            ({"cfg.js": _OF("api: process.env['BILLING']")}, "api", "BILLING"),
+            ({"cfg.js": _NESTED}, "a.api", "BILLING"),
+            ({"cfg.js": _OF(_E + " // prod\n")}, "api", "BILLING"),
+            ({"cfg.js": _OF(_E + ", // see ...\n")}, "api", "BILLING"),
+            ({"cfg.js": _OF(_E + ", a: { ...x }")}, "api", "BILLING"),
+            ({"cfg.js": _OF("...base, " + _E)}, "api", "BILLING"),
+            ({"cfg.js": _ENV + "// process.env.X = 1; exports.api = 2\n"}, "api", "BILLING"),
+            ({"cfg.js": _ENV + "const t = \"module['exports']\";\n"}, "api", "BILLING"),
+            ({"cfg.js": _ENV + "const myexports = 1, exports2 = 2;\n"}, "api", "BILLING"),
+            ({"cfg.js": _ENV, "prod.js": _ENV}, "api", "BILLING"),
+            ({"cfg/index.js": _ENV, "prod.js": _LOCAL}, "api", "BILLING"),
+            # Each form below may give the member another value: the token stays its name.
+            ({"cfg.js": _OF(_E + " || '/x'")}, "api", "api"),
+            ({"cfg.js": _OF("api: process.env.NODE_ENV")}, "api", "api"),
+            ({"cfg.js": _ENV + "process.env.BILLING = '/x';"}, "api", "api"),
+            ({"cfg.js": _ENV + "process['env'].BILLING = '/x';"}, "api", "api"),
+            ({"cfg.js": _ENV + "const s = module.exports;\ns.api = '/x';"}, "api", "api"),
+            ({"cfg.js": "if (dev) {\n" + _ENV + "// don't\n}\n"}, "api", "api"),
+            ({"cfg.js": "if (dev)\n  " + _ENV}, "api", "api"),
+            ({"cfg.js": "x = `" + _ENV + "`;\n"}, "api", "api"),
+            ({"cfg.js": _OF(_E + ", api")}, "api", "api"),
+            ({"cfg.js": _OF("api: '/x', " + _E)}, "api", "api"),
+            ({"cfg.js": _OF("a: { " + _E + " }, a: { b: '/y' }")}, "a.api", "api"),
+            ({"cfg.js": _OF("a: 1, a: { " + _E + " }, a: 2")}, "a.api", "api"),
+            ({"cfg.js": _OF(_E + " /* a */ || '/x' /* b */")}, "api", "api"),
+            ({"cfg.js": _ENV + "module['exports'].api = '/x';\n"}, "api", "api"),
+            ({"cfg.js": _ENV + "exports.api = '/x';\n"}, "api", "api"),
+            ({"cfg.js": "const m = module;\n" + _ENV + "m.exports.api = '/x';\n"}, "api", "api"),
+            ({"cfg.js": _ENV + "Object.defineProperty(module, 'exports', {});\n"}, "api", "api"),
+            ({"cfg.js": "if (\n  dev\n)\n" + _ENV}, "api", "api"),
+            ({"cfg.js": "dev && (" + _ENV.rstrip(";\n") + ");\n"}, "api", "api"),
+            ({"cfg.js": _NESTED, "prod.js": _OF("a: '{'")}, "a.api", "api"),
+            ({"cfg.js": _ENV, "cfg/index.js": _ENV, "None/x.js": _ENV}, "api", "api"),
+            ({"cfg.js": _ENV, "prod.js": _OF("api: LOCAL")}, "api", "api"),
+            ({"cfg/index.js": _ENV, "cfg/prod.js": _LOCAL}, "api", "api"),
+            ({"cfg.js": _ENV, "prod.js": _OF("...dev")}, "api", "api"),
+            ({"cfg.js": _NESTED, "prod.js": _OF("a: '/x'")}, "a.api", "api"),
+        ],
+    )
+    def test_a_member_read_from_the_environment_gives_its_variable(
+        self, tmp_path: Path, files: dict[str, str], member: str, token: str
+    ) -> None:
+        billing = (
+            "const axios = require('axios'), cfg = require('./cfg');\n"
+            f"const http = axios.create({{ baseURL: cfg.{member} }});\nhttp.post('/charges');\n"
+        )
+        repo = _write(tmp_path, {**files, "billing.js": billing})
+        assert _calls(repo) == {("axios", "POST", "/charges", token)}
+
+    def test_a_required_member_written_as_a_condition_on_a_setting(self, tmp_path: Path) -> None:
+        config = "module.exports = { base: process.env.H ? `${process.env.H}/api` : '/api' };\n"
+        text = "const cfg = require('./config');\nconst axios = require('axios');\n"
+        files = {"config.js": config, "a.js": text + "axios.get(`${cfg.base}/users`);\n"}
+        assert _calls(_write(tmp_path, files)) == {("axios", "GET", "/api/users", "H")}
+
     def test_superagent_and_needle(self, tmp_path: Path) -> None:
         text = (
             "import superagent from 'superagent';\nconst needle = require('needle');\n"
@@ -344,8 +490,12 @@ class TestRequestSuperagentNeedleAndHttp:
         }
 
     def test_request_needs_its_require(self, tmp_path: Path) -> None:
-        text = "app.get('/x', (request, res) => { request('/api/nope'); request.get('/api/no'); });\n"
-        assert {row for row in _calls(_write(tmp_path, {"a.js": text})) if row[0] == "request"} == set()
+        text = (
+            "app.get('/x', (request, res) => { request('/api/nope'); request.get('/api/no'); });\n"
+        )
+        assert {
+            row for row in _calls(_write(tmp_path, {"a.js": text})) if row[0] == "request"
+        } == set()
 
     def test_angularjs_http_by_config_and_verbs(self, tmp_path: Path) -> None:
         text = (
@@ -367,7 +517,9 @@ class TestRequestSuperagentNeedleAndHttp:
 def test_a_node_request_call_links_to_the_service_it_names(tmp_path: Path) -> None:
     catalogue = _write(
         tmp_path / "catalogue",
-        {"server.js": "const app = require('express')();\napp.get('/product/:sku', (req, res) => {});\n"},
+        {
+            "server.js": "const app = require('express')();\napp.get('/product/:sku', (req, res) => {});\n"
+        },
     )
     cart = _write(
         tmp_path / "cart",
@@ -379,8 +531,13 @@ def test_a_node_request_call_links_to_the_service_it_names(tmp_path: Path) -> No
             )
         },
     )
-    contracts = HttpExtractor().extract(catalogue, "catalogue") + HttpExtractor().extract(cart, "cart")
-    links = {(link.provider_repo, link.consumer_repo, link.contract_id) for link in match_contracts(contracts)}
+    contracts = HttpExtractor().extract(catalogue, "catalogue") + HttpExtractor().extract(
+        cart, "cart"
+    )
+    links = {
+        (link.provider_repo, link.consumer_repo, link.contract_id)
+        for link in match_contracts(contracts)
+    }
     assert links == {("catalogue", "cart", "http::GET::/product/{param}")}
 
 
@@ -395,3 +552,59 @@ def test_only_a_placeholder_host_after_a_scheme_placeholder_is_stripped() -> Non
     path, _ = strip_leading_base_expr("${s}//${tenant}.example.com/api/users")
     assert path.startswith("//${tenant}")
     assert strip_leading_base_expr("${a}//${b}") == ("/", "b")
+
+
+def test_a_trailing_hole_after_a_path_parameter_is_stripped() -> None:
+    from repowise.core.workspace.extractors.http.paths import strip_trailing_query_expr
+
+    assert strip_trailing_query_expr("${a}${b}") == "${a}"
+    path = "/api/repos/${id}/files/${encoded}"
+    assert strip_trailing_query_expr(path + "${qs}") == path
+    assert strip_trailing_query_expr("/x${path}") == "/x"
+    # A lone parameter segment, and one that is part of a composed value, stay.
+    assert strip_trailing_query_expr("/users/${id}") == "/users/${id}"
+    assert strip_trailing_query_expr("/users/user-${id}") == "/users/user-${id}"
+
+
+def test_a_hole_after_a_path_parameter_is_a_glued_name() -> None:
+    from repowise.core.workspace.extractors.http.paths import trailing_glued_name
+
+    assert trailing_glued_name("/api/v1${endpoint}") == "endpoint"
+    assert trailing_glued_name("/repos/${id}${endpoint}") == "endpoint"
+    assert trailing_glued_name("${a}${b}") == "b"
+    # A parameter segment, and two holes glued onto a literal segment, give None.
+    assert trailing_glued_name("/users/${id}") is None
+    assert trailing_glued_name("/a${x}${y}") is None
+
+
+def test_factory_return_func_rejects_parameterized_intervening_declaration(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "export function ping() { return 1; }\n"
+        "export function getApi(baseUrl: string) {\n"
+        "  return axios.create({ baseURL: baseUrl });\n"
+        "}\n"
+        "export const test = () => ping().get('/test');\n"
+    )
+    (tmp_path / "index.ts").write_text(text, encoding="utf-8")
+    paths = {
+        (c.meta.get("client"), c.meta.get("path"))
+        for c in HttpExtractor().extract(tmp_path, "web")
+        if c.role == "consumer"
+    }
+    assert not any(p == "/test" for _client, p in paths)
+
+
+def test_factory_return_func_rejects_defaulted_parameter(tmp_path: Path) -> None:
+    text = (
+        "import axios from 'axios';\n"
+        "export const getApi = (prefix = '/v1') => axios.create({ baseURL: prefix });\n"
+        "export const test = () => getApi().get('/users');\n"
+    )
+    (tmp_path / "index.ts").write_text(text, encoding="utf-8")
+    paths = {
+        (c.meta.get("client"), c.meta.get("path"))
+        for c in HttpExtractor().extract(tmp_path, "web")
+        if c.role == "consumer"
+    }
+    assert not any(p == "/users" for _client, p in paths)

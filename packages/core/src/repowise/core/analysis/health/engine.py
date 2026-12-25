@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ...code_origin import CodeOrigin, code_origin
-from ...git_refs import remote_name
+from ...git_refs import project_name
 from ...ingestion.git_indexer.enrich import count_active_contributors
 from ...ingestion.git_indexer.function_blame import (
     BlameIndex,
@@ -52,7 +52,7 @@ from .complexity import FileComplexity, FunctionComplexity, walk_file
 from .coverage_actions import paired_test_index
 from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
-from .duplication import ClonePair, DuplicationReport
+from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
 from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, run_extract_method_job
@@ -111,36 +111,30 @@ log = structlog.get_logger(__name__)
 # Not a licence to move a calibrated scoring weight — those are frozen
 # independently of this stamp.
 #
-# v45 (released in 0.61.0): Astro joins the TypeScript family in constant-flag
-# gating, Extract Method plans (render and helper naming) and the
-# move-destination language family. The Astro projection the walker parses
-# changed too: a string or comment in a markup ``{expr}`` (``{"<style>"}``) no
-# longer blanks a later ``<script>`` function. The walk cache keys on file bytes,
-# so unchanged ``.astro`` files re-score only on this stamp.
+# v48 (0.64): a file's health_impact is summed with ``math.fsum`` (#7116), a
+# COBOL handler's body nests one level like a WHEN arm (#4607), an F# function's
+# span and NLOC leave out trailing comments and xml docs (#6721), and a JSX
+# attribute on its own line is no assignment (#6554). A Python comprehension
+# that reads per item is an ``io_in_loop`` (#7024); a measured hotspot with no
+# next step is stored ``investigate`` (#6954, #6968); a production statement
+# row's N+1 step confirms its database loop (#6912). Same-symbol
+# ``canonical_order`` ties break by line (#7064). Code origin reads Go
+# build-ignore tools as tooling (#7178), BMS copybooks as generated (#4493) and
+# copied libraries as vendored (#7180). Perf ids name the same causes, so
+# ``PERFORMANCE_MODEL_VERSION`` stays.
 #
-# The same stamp carries the cycle's other scoring changes: markers advisory per
-# language from the blind precision review, ``low_cohesion`` advisory everywhere,
-# cold-path loop markers unscored (#5426, #5434, #5436, #5463); guard runs,
-# literal data and view trees counted once or as data, and per-language
-# parameter and god-class rules (#5427 to #5471); Fix first gains priced with the
-# hidden findings (#5453); and the contributor rules for Ruby, Swift, Dart and
-# Scala catches, C++ out-of-line methods, F#, Objective-C, Razor and Dart loops
-# (#4832, #5258, #5486, #5487, #5489, #5490, #5494, #5544, #5547).
+# v49 (0.65): code origin reads a copied library from its folder's README and
+# from notices checked against the repository's own, WSDL-generated Apex and
+# unminified bundles as generated, a build included for its Gradle plugins as
+# tooling, and shared JVM and Robot Framework test helpers as test.
 #
-# v46 (0.62): code a data folder holds for the product to read is ``data``, and
-# the queues, the health map and the security scan hold it like the other
-# non-production origins (#6009, #6086). A measured share stays inside its own
-# interval (#6058); measured runs, test runs included, admit causes to the perf
-# queue (#6066); a leading run that measured a cold role or name above the bar
-# may lead (#6093); and a measured hotspot with no static cause becomes a perf
-# work item (#6097). ``PERFORMANCE_MODEL_VERSION`` moved with it. The re-score
-# also writes each cause's ``static_cost`` beside ``cost_proof`` (#6112). A
-# third-party import no longer contradicts a test named for a file (#5958), and
-# coverage names the indexed production files a report leaves out (#5917).
+# v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
+# at any depth, and a component's ``demo`` folder, as examples, and a Rust
+# ``*_tests.rs`` file as test.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 46
+HEALTH_ANALYZER_VERSION = 50
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:
@@ -418,8 +412,11 @@ class HealthAnalyzer:
         # this pass never reads still count. ``clone_source`` says where the
         # last pass's clones came from: "index", "analyzed_files" (only among
         # the files it read), or None when duplication did not run.
+        # ``clone_coverage`` is the index's coverage when the source is
+        # "index" (``budget_cut.index_coverage``), else None.
         self.clone_index_dir = clone_index_dir
         self.clone_source: str | None = None
+        self.clone_coverage: dict[str, Any] | None = None
         # Dependents counts to gate centrality on instead of this graph's. A
         # revision comparison passes the other side's, so a file crossing a
         # centrality gate inside a partial graph is not read as a code change.
@@ -469,7 +466,7 @@ class HealthAnalyzer:
 
         Read off disk when a ``repo_root`` is known, because the analyzed file
         list only carries manifests the traverser could language-detect, and it
-        drops ``go.mod``, ``pom.xml``, ``build.gradle``, ``Gemfile``,
+        drops ``go.mod``, ``pom.xml``, ``build.gradle``,
         ``build.sbt`` and a dozen more. Falls back to the file list otherwise
         (in-memory callers and tests), which is the previous behaviour.
         """
@@ -582,7 +579,7 @@ class HealthAnalyzer:
         # would otherwise sit at zero.
         dup_task = (
             None
-            if "dry_violation" in run.disabled
+            if self._duplication_off(run)
             else asyncio.ensure_future(asyncio.to_thread(self._duplication, run, changed_set, None))
         )
         target_files = self._target_files(changed_set)
@@ -622,13 +619,15 @@ class HealthAnalyzer:
         from repowise.core.pipeline.phase_timing import timed
 
         self.clone_source = None
+        self.clone_coverage = None
         # An empty splice set: no file whose clone list a biomarker reads changed.
-        if "dry_violation" in run.disabled or changed == set():
+        if self._duplication_off(run) or changed == set():
             return DuplicationReport()
         if self.clone_index_dir is not None:
             report = self._clones_against_index()
             if report is not None:
                 self.clone_source = "index"
+                self.clone_coverage = report.coverage
                 return report
         self.clone_source = "analyzed_files"
         try:
@@ -643,8 +642,24 @@ class HealthAnalyzer:
             _log_duplication_diagnostics(report)
             return report
         except Exception as exc:
-            log.debug("health_duplication_failed", error=str(exc))
+            log.warning("health_duplication_failed", error=str(exc))
             return DuplicationReport()
+
+    def _duplication_off(self, run: _RunConfig) -> bool:
+        """Whether the pass skips clone detection, and with the switch off, drop its caches.
+
+        Clone detection runs only for ``dry_violation`` (the duplicated
+        assertion block marker and Extract Helper reuse its pairs). With
+        ``health.duplication.enabled: false`` the token, delta and pair caches
+        under ``.repowise`` are deleted so the disk is freed on the next pass;
+        turning it back on rebuilds them on the pass after. A biomarker
+        disabled in ``health-rules.json`` alone keeps them, as before.
+        """
+        if "dry_violation" not in run.disabled:
+            return False
+        if not run.duplication_enabled and self.duplication_cache_dir is not None:
+            drop_clone_caches(Path(self.duplication_cache_dir))
+        return True
 
     def _clones_against_index(self) -> DuplicationReport | None:
         # A missing, stale or truncated clone state is ``None`` without raising,
@@ -1016,17 +1031,19 @@ class HealthAnalyzer:
 
     def _refactoring_centrality(self, suggestions: list[RefactoringSuggestion]) -> dict[str, float]:
         """File-dependency centrality (importer in-degree) for each file a
-        suggestion targets — the cheap, deterministic proxy ``rank`` blends
-        with impact + blast radius. Empty when the health pass ran without a
-        graph (the ranking then degrades to impact + blast only)."""
+        suggestion targets or lists in its blast radius — the cheap,
+        deterministic proxy ``rank`` blends with impact + blast radius, and sums
+        into ``callers``. Read from the graph for every one of them, so a pass
+        over a few files gives a plan the same numbers as a full one. Empty when
+        the health pass ran without a graph (the ranking then degrades to
+        impact + blast only)."""
         if self.graph is None:
             return {}
         out: dict[str, float] = {}
         for s in suggestions:
-            path = s.file_path
-            if path in out or path not in self.graph:
-                continue
-            out[path] = float(self._dependents(path))
+            for path in (s.file_path, *(s.blast_radius.get("files") or ())):
+                if path not in out and path in self.graph:
+                    out[path] = float(self._dependents(path))
         return out
 
     def _apply_cross_file_oracles(self, walked: list[tuple[Any, FileComplexity]]) -> None:
@@ -1108,23 +1125,7 @@ class HealthAnalyzer:
                 symbol = index.resolve_function(path, fc.start_line, func_end=fc.end_line)
                 if symbol is None:
                     continue
-                facts = fc.facts
-                rows.append(
-                    {
-                        "symbol_id": symbol,
-                        "awaits": facts.awaits if facts else None,
-                        "is_generator": facts.is_generator if facts else None,
-                        "uses_receiver": facts.uses_receiver if facts else None,
-                        "receiver_assigns": facts.receiver_assigns if facts else None,
-                        "receiver_assigns_known": (
-                            facts.receiver_assigns is not None if facts else None
-                        ),
-                        "early_exits": facts.early_exits if facts else None,
-                        **fc.stored_metrics(),
-                        "body_digest": fc.body_digest,
-                        "body_tokens": fc.body_tokens,
-                    }
-                )
+                rows.append(fc.fact_row(symbol))
         return rows
 
     def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:
@@ -1151,13 +1152,9 @@ class HealthAnalyzer:
         return _cache_walk(self._walk_cache, key, run_walk_job(job))
 
     def _project(self) -> str | None:
-        """The repository's name, so its own release banner is never read as a
-        vendored library's. The ``origin`` remote names it even in a worktree;
-        the checkout folder is the fallback. One git call per pass, on first use.
-        """
+        """The repository's name (:func:`project_name`): one git call per pass, on first use."""
         if self._project_name is None and self.repo_root is not None:
-            root = str(self.repo_root)
-            self._project_name = remote_name(root) or Path(root).name
+            self._project_name = project_name(self.repo_root)
         return self._project_name
 
     def _origin(self, pf: Any, source: bytes | None = None) -> CodeOrigin:

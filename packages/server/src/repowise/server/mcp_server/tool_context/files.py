@@ -35,10 +35,13 @@ MAX_ROW_CHARS = 16_000
 _MAX_TESTS_PER_ROW = 2
 
 _BASIS = (
-    "has_test is true when a test file has its file name (named_tests, nearest "
-    "directory first, possibly elsewhere in the repo), a test reaches it through "
+    "has_test is true when a test file has its file name, or that name with a qualifier in its "
+    "folder or under a folder of the same name, its own folder only when that is src "
+    "(named_tests, nearest directory first; elsewhere only if no same-named file is nearer), "
+    "a test reaches it through "
     "calls or imports (reached_by), or a per-test coverage row exists "
-    "(covered_by); false when none does. type_only (only types or re-exports) and "
+    "(covered_by); false when none does. cannot_tell: only a chain of imports links a test to it, "
+    "so it may be tested. type_only (only types or re-exports) and "
     "test files need no test; test_owed false marks generated, vendored, build, tooling, "
     "docs example or migration code; new files are not indexed yet, so neither is claimed."
 )
@@ -58,7 +61,8 @@ async def files_section(card: CardState) -> None:
     block: dict[str, Any] = {
         "total": len(paths),
         "complete": len(rows) == len(paths),
-        "counts": _counts(found[row["path"]] for row in rows),
+        # Over the listed rows only: a capped listing names the rest in `omitted`.
+        "listed_counts": _counts(found[row["path"]] for row in rows),
         "rows": rows,
         "basis": _BASIS,
     }
@@ -121,6 +125,8 @@ def _row(path: str, tests: FileTests) -> dict[str, Any]:
         return {"path": path, "new": True}
     if tests.state == "not_applicable":
         return {"path": path, "test_owed": False}
+    if tests.state == "cannot_tell":
+        return {"path": path, "cannot_tell": True}
     row: dict[str, Any] = {"path": path, "has_test": tests.state == "tested"}
     if tests.state == "type_only":
         row["type_only"] = True

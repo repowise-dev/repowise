@@ -25,7 +25,7 @@ def no_tests(path, function, start, end) -> dict:
     """What the loader's test lookup answers for a finding no seeded test reaches."""
     return {
         "prerequisite": (
-            f"No test reaches `{function}`; add a characterization test before the edit."
+            f"Check whether a test runs `{function}`; if none does, add a characterization test before the edit."
         )
     }
 
@@ -257,7 +257,7 @@ async def test_loader_reads_extractions_for_a_finding_without_a_plan(async_sessi
     extraction = {
         "public_id": "refac2_walk", "refactoring_type": "extract_method",
         "file_path": "src/plain.py", "target_symbol": "walk",
-        "evidence": {"slice_nloc": 8, "ccn_removed": 2},
+        "evidence": {"slice_nloc": 8, "ccn_removed": 5},
         "plan": {"span": {"start": 12, "end": 20}, "suggested_name": "step"},
     }
     async_session.add(
@@ -315,6 +315,26 @@ async def test_every_limit_and_id_is_a_slice_of_one_build(async_session, monkeyp
     assert builds == 1
 
 
+async def test_the_queue_and_the_backlog_are_two_lists_of_one_build(async_session) -> None:
+    """``part`` keeps the due items or the rest, ranks kept; neither holds the
+    other's items, together they are the whole queue, and a backlog item never leads."""
+    from repowise.core.analysis.health.queue.order import DUE_TIERS
+    from repowise.core.persistence.crud.analysis import fix_first as loader
+
+    rid = await seed_fix_first(async_session)
+    loader.clear_fix_first_cache()
+    full = await load_fix_first(async_session, rid, limit=None)
+    due = await load_fix_first(async_session, rid, limit=None, part="queue")
+    backlog = await load_fix_first(async_session, rid, limit=None, part="backlog")
+    assert due.items and backlog.items
+    assert all(i.tier in DUE_TIERS for i in due.items)
+    assert all(i.tier not in DUE_TIERS for i in backlog.items)
+    assert sorted(i.rank for i in (*due.items, *backlog.items)) == [i.rank for i in full.items]
+    assert full.lead == due.items[0] and backlog.lead is None
+    head = await load_fix_first(async_session, rid, limit=1, part="backlog")
+    assert head.items == backlog.items[:1] and head.totals.shown == 1
+
+
 async def test_a_finding_item_verifies_with_measured_tests_of_its_lines(async_session) -> None:
     """A finding with no plan takes its tests from coverage of its own lines."""
     from repowise.core.analysis.health.coverage import TestCoverage
@@ -356,7 +376,7 @@ async def test_a_finding_item_with_no_tests_stays_unknown(async_session) -> None
     assert (walk.verify.tests, walk.verify.basis, walk.verify.command) == ((), "unknown", None)
     # The step to take before the edit, since no test pins today's behaviour.
     assert walk.verify.prerequisite == (
-        "No test reaches `walk`; add a characterization test before the edit."
+        "Check whether a test runs `walk`; if none does, add a characterization test before the edit."
     )
 
 

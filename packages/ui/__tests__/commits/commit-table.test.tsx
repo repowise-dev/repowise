@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { Commit } from "@repowise-dev/types/git";
-import { CommitTable } from "../../src/commits/commit-table";
+import { CommitKindControl, CommitList, CommitTable } from "../../src/commits/commit-table";
 
 const emptyCommitFeed: Commit[] = [];
 
@@ -51,5 +51,47 @@ describe("commit table empty states", () => {
     render(<CommitTable commits={[commitItem]} sort="risk" kind="all" />);
 
     expect(screen.getAllByText("Size and spread").length).toBeGreaterThan(0);
+  });
+});
+
+describe("commit list empty window", () => {
+  it("names the window and offers all time when only the window narrows", () => {
+    // The default past month on a repo whose last commit is older read
+    // "No matches. Try adjusting your search or filters" to a reader who had
+    // set neither.
+    const onAction = vi.fn();
+    render(
+      <CommitList
+        commits={[]}
+        narrowed
+        emptyWindow={{ title: "No commits in the past month", actionLabel: "Show all time", onAction }}
+      />,
+    );
+    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.getByText("No commits in the past month")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show all time" }));
+    expect(onAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the search message when a search is what emptied the list", () => {
+    render(
+      <CommitList
+        commits={[]}
+        narrowed
+        search="fix"
+        emptyWindow={{ title: "No commits in the past month", actionLabel: "Show all time", onAction: () => {} }}
+      />,
+    );
+    expect(screen.getByText("No matches")).toBeInTheDocument();
+  });
+});
+
+describe("commit kind control", () => {
+  it("shows no count on the size chip when the host leaves it out", () => {
+    render(<CommitKindControl value="all" onChange={() => {}} counts={{ all: 120, fixes: 9 }} />);
+    expect(screen.getByText("120")).toBeInTheDocument();
+    expect(screen.getByText("9")).toBeInTheDocument();
+    expect(screen.queryByText("40")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/undefined|NaN/);
   });
 });
