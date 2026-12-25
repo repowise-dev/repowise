@@ -804,6 +804,7 @@ A `requests`, `httpx` or `aiohttp` call is also resolved through the index (`ext
 - A URL that takes more than 16 values, or that only exists at run time, is not resolved this way. Neither is one that starts with the `url` of a record (`f"{repo['url']}/forks"`) when the code writes an address with a path into it, as that path would be missing. Such a call keeps only what its own line shows.
 - A call that can send several verbs has the method `*`, except a library function that is picked from a table by a key the caller writes: that call is not read.
 - A setting read with a default (`os.getenv("API_URL", "http://localhost:8000/api")`) takes the default's path, unless a deploy file sets another address on the program the call is in.
+- The work for one file is limited. When a file reaches the limit, no call of its repo is resolved this way, as a part of them could show a wrong path. The log names the file, and `library_calls_cut_short` in the extraction stats counts the library calls left out, one inside a shared helper once.
 
 ### Service-name sources and gateways
 
