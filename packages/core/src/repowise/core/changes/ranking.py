@@ -381,10 +381,10 @@ async def fill_shapes(
             if not done:
                 logger.debug("change_shapes_cut", kept=kept, wanted=len(reads))
                 break
-            for sha, shape in [task.result() for task in done]:
-                if not await _keep_shape(session, repo_id, repo_root, sha, shape):
-                    return kept  # the rest would wait on the same busy store
-                kept += 1
+            shapes = dict(task.result() for task in done)
+            if not await _keep_shapes(session, repo_id, repo_root, shapes):
+                break  # the rest would wait on the same busy store
+            kept += len(shapes)
     finally:
         # Ceiling: a parse already in a thread runs to its end, its result unused.
         for task in reads:
@@ -393,8 +393,8 @@ async def fill_shapes(
     return kept
 
 
-async def _keep_shape(
-    session: Any, repo_id: str, repo_root: Path | str, sha: str, shape: Shape
+async def _keep_shapes(
+    session: Any, repo_id: str, repo_root: Path | str, shapes: Mapping[str, Shape]
 ) -> bool:
     from repowise.core.persistence.crud import keep_change_shapes
     from repowise.core.pipeline.commit_health_drain import _run_active
@@ -402,10 +402,12 @@ async def _keep_shape(
     if _run_active(Path(repo_root)):
         return False
     try:
-        await keep_change_shapes(session, repo_id, {sha: shape_dict(shape)}, SHAPE_VERSION)
+        await keep_change_shapes(
+            session, repo_id, {sha: shape_dict(s) for sha, s in shapes.items()}, SHAPE_VERSION
+        )
         await session.commit()
     except Exception as exc:  # a busy store: the next request reads it again
-        logger.debug("change_shape_keep_failed", error=str(exc))
+        logger.debug("change_shapes_keep_failed", error=str(exc))
         await session.rollback()
         return False
     return True
