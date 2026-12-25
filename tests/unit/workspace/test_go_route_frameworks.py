@@ -352,3 +352,22 @@ func chiRoutes() {
         "http::GET::/api/a",
         "http::GET::/api/b",
     ]
+
+
+def test_chi_route_chained_after_a_route_closure_is_under_its_prefix() -> None:
+    src = """\
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.Route("/api", func(r chi.Router) {
+		r.Get("/a", h)
+	}).Get("/x", h)
+}
+"""
+    assert [cid for cid, _line, _handler in _provided(src)] == [
+        "http::GET::/api/a",
+        "http::GET::/api/x",
+    ]

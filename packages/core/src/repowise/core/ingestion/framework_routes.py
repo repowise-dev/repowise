@@ -519,7 +519,7 @@ def compose_chain(prefix: str, segment: str) -> str:
 
 def go_chains(content: str) -> dict[int, tuple[str, str | None]]:
     """``(receiver, prefix)`` of every call further along a router chain, keyed
-    by the offset of its ``(``."""
+    by the offset of its ``(``. ``Group`` and ``Route`` add to the prefix."""
     out: dict[int, tuple[str, str | None]] = {}
     for head in _GO_CHAIN_HEAD_RE.finditer(content):
         link: re.Match[str] | None = head
@@ -532,7 +532,7 @@ def go_chains(content: str) -> dict[int, tuple[str, str | None]]:
             if close < 0:
                 break
             following = _GO_CHAIN_LINK_RE.match(content, close + 1)
-            if following is not None and link.group("link") == "Group" and prefix is not None:
+            if following is not None and link.group("link") in ("Group", "Route") and prefix is not None:
                 arg = _GO_GROUP_ARG_RE.match(content, paren + 1)
                 prefix = None if arg is None else compose_chain(prefix, arg.group("prefix") or "")
             link = following
