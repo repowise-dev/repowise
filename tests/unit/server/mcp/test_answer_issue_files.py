@@ -247,7 +247,11 @@ def test_written_paths_are_whole_words():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("path", "stored_origin"),
-    [("tests/fixtures/app/setup.py", None), ("src/api/setup.py", "generated")],
+    [
+        ("tests/fixtures/app/setup.py", None),
+        ("tests/helpers/setup.py", None),
+        ("src/api/setup.py", "generated"),
+    ],
 )
 async def test_a_bare_file_name_places_only_a_production_file(
     setup_mcp, factory, monkeypatch, path, stored_origin
