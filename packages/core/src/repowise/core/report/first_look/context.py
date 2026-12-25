@@ -96,12 +96,14 @@ class FirstLookContext:
 
 
 async def load_context(
-    session: Any, repository_id: str, repo_root: Path | None = None
+    session: Any, repository_id: str, repo_root: Path | None = None, *, facts: Any | None = None
 ) -> FirstLookContext:
+    """The context at the index now; *facts* are :func:`load_repo_facts`, read here when not given."""
     from repowise.core.persistence.crud.analysis.actions import load_repo_facts
     from repowise.core.persistence.crud.analysis.health.metrics import get_health_metrics
 
-    facts = await load_repo_facts(session, repository_id)
+    if facts is None:
+        facts = await load_repo_facts(session, repository_id)
     metrics = await get_health_metrics(session, repository_id)
     scope = await repository_scope(session, repository_id, repo_root)
     places, order = await _do_next(session, repository_id, facts)
