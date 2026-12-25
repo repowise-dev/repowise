@@ -196,10 +196,11 @@ describe("OverviewBody", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
-  it("knows a work list that cannot wait by its Now tier, in either time frame", () => {
+  it("knows a work list that cannot wait by the Now tier of the week it opens on", () => {
     const view = (week: object, quarter: object) =>
       ({ horizons: { week: { by_tier: week }, quarter: { by_tier: quarter } } }) as unknown as ActionsResponse;
-    expect(hasActNow(view({ plan: 3 }, { act_now: 1 }))).toBe(true);
+    expect(hasActNow(view({ act_now: 1 }, {}))).toBe(true);
+    expect(hasActNow(view({ plan: 3 }, { act_now: 1 }))).toBe(false);
     expect(hasActNow(view({ plan: 3, act_now: 0 }, { plan: 9 }))).toBe(false);
     expect(hasActNow(null)).toBe(false);
   });

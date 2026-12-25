@@ -219,9 +219,10 @@ export const INVENTORY_COPY: InventoryCopy = {
   ownershipDetail: "One author, no second reader",
 };
 
-/** Whether "Do next" holds something in its "Now" tier, such as a live credential, in either time frame. */
+/** Whether "Do next" holds something in its "Now" tier, such as a live credential.
+ *  Read from the week, the frame the list opens on: the engine puts every "Now" item there. */
 export function hasActNow(data: ActionsResponse | null | undefined): boolean {
-  return Object.values(data?.horizons ?? {}).some((h) => (h.by_tier.act_now ?? 0) > 0);
+  return (data?.horizons.week.by_tier.act_now ?? 0) > 0;
 }
 
 /**
