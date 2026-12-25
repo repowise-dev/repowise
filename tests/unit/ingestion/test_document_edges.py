@@ -14,6 +14,7 @@ import pytest
 
 from repowise.core.analysis.dead_code.file_reachability import has_dependency_importer
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.cycles import cycle_graph
 from tests.unit.ingestion.test_document_extractors import _ingest, _register_spawn_extractor
 
 _CODE = {"src/app.py": "from src import util\n", "src/util.py": "X = 1\n"}
@@ -172,7 +173,7 @@ def test_code_metrics_ignore_documents_edges(tmp_path: Path) -> None:
     assert len(_doc_edges(linked)) == 2
     assert linked.pagerank() == plain.pagerank()
     assert linked.strongly_connected_components() == plain.strongly_connected_components()
-    assert set(linked.cycle_subgraph().edges) == set(plain.cycle_subgraph().edges)
+    assert set(cycle_graph(linked.graph()).edges) == set(cycle_graph(plain.graph()).edges)
     assert linked.community_detection() == plain.community_detection()
 
 
