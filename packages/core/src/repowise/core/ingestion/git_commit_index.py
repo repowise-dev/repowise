@@ -317,11 +317,7 @@ def _files_git_reads(repo: object, settings: str) -> str:
         # Git reads the staged one where the disk has none.
         git_reads = (".gitattributes", ".gitmodules")
         digests = [blob + path for blob, _, path in tracked if path.endswith(git_reads)]
-        folders = {path.rpartition("/")[0] for _, _, path in tracked}
-        for folder in list(folders):
-            while folder := folder.rpartition("/")[0]:
-                folders.add(folder)
-        names = [f"{folder}/.gitattributes" for folder in sorted(folders) if folder]
+        names = [f"{folder}/.gitattributes" for folder in _folders(path for *_, path in tracked)]
         for name in (".mailmap", ".gitmodules", ".gitattributes", *names):
             found[name] = Path(root, name)
     home = os.environ.get("HOME") or Path.home()  # as git: Windows may have both
@@ -334,6 +330,15 @@ def _files_git_reads(repo: object, settings: str) -> str:
         with contextlib.suppress(OSError):  # most folders have none
             digests.append(f"{name}\0{hashlib.sha256(path.read_bytes()).hexdigest()}")
     return "\0".join(digests)
+
+
+def _folders(paths: Iterable[str]) -> list[str]:
+    """Every folder above *paths*, the top one left out."""
+    folders = {path.rpartition("/")[0] for path in paths}
+    for folder in list(folders):
+        while folder := folder.rpartition("/")[0]:
+            folders.add(folder)
+    return sorted(folders - {""})
 
 
 def _git_or_empty(command: Callable[..., str], *args: str) -> str:
