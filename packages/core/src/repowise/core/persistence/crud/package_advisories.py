@@ -10,13 +10,13 @@ import json
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...inventory.advisories import Advisory, PackageAdvisories, StoredAdvisories
 from ...inventory.osv import AffectedImport
 from ..models import PackageAdvisory, _now_utc
-from ._shared import _BATCH_SIZE
+from ._shared import _bulk_insert
 
 
 def _advisory_columns(a: Advisory) -> dict:
@@ -75,8 +75,7 @@ async def replace_package_advisories(
     await session.execute(
         delete(PackageAdvisory).where(PackageAdvisory.repository_id == repository_id)
     )
-    for i in range(0, len(values), _BATCH_SIZE):
-        await session.execute(insert(PackageAdvisory), values[i : i + _BATCH_SIZE])
+    await _bulk_insert(session, PackageAdvisory, values)
     await session.flush()
     return len(values)
 
