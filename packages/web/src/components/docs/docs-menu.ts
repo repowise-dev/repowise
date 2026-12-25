@@ -1,6 +1,5 @@
 import { Download, FileText, FolderArchive, Presentation, Search, Sparkles } from "lucide-react";
 import type { DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
-import { READER_PERSONAS, type ReaderPersona } from "@repowise-dev/ui/docs/reader-persona";
 
 type Translate = (key: string, values?: Record<string, number>) => string;
 
@@ -19,8 +18,6 @@ export interface DocsMenuInput {
   zipHref: string;
   /** Present opens only when the deck has pages to draw on. */
   onPresent: (() => void) | null;
-  /** The reader-level choice, null where it changes nothing on the page. */
-  reader: { persona: ReaderPersona; setPersona: (next: ReaderPersona) => void } | null;
 }
 
 /**
@@ -30,7 +27,7 @@ export interface DocsMenuInput {
  * the header.
  */
 export function buildDocsMenuGroups(input: DocsMenuInput): DocsMenuGroup[] {
-  const { t, onPresent, reader, write } = input;
+  const { t, onPresent, write } = input;
   return [
     {
       key: "wiki",
@@ -55,18 +52,6 @@ export function buildDocsMenuGroups(input: DocsMenuInput): DocsMenuGroup[] {
       key: "present",
       items: onPresent
         ? [{ key: "present", label: t("explorer.menu.present"), icon: Presentation, onSelect: onPresent }]
-        : [],
-    },
-    {
-      key: "reader",
-      label: t("explorer.menu.readerLevel"),
-      items: reader
-        ? READER_PERSONAS.map((p) => ({
-            key: `reader-${p.value}`,
-            label: p.label,
-            checked: reader.persona === p.value,
-            onSelect: () => reader.setPersona(p.value),
-          }))
         : [],
     },
   ];

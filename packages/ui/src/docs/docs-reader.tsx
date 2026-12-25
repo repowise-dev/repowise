@@ -14,7 +14,7 @@ import { RelativeTime } from "../shared/relative-time";
 import { getPageLabel, isStubFallbackPage } from "../lib/page-types";
 import { citationKey, citationLabel, readCitations } from "./citations";
 import { computeDocNav } from "./doc-nav";
-import { filterMarkdownByPersona, type ReaderPersona } from "./reader-persona";
+import { DEFAULT_PERSONA, filterMarkdownByPersona, type ReaderPersona } from "./reader-persona";
 import { ModuleHistory } from "./module-history";
 import { type PageRef, PageName, RailLabel, SoftBreaks, pageHeading, pagePath, pageRefFromId } from "./page-name";
 import { WikiMarkdown } from "../wiki/wiki-markdown";
@@ -164,7 +164,8 @@ interface DocsReaderProps {
   onSelectPage?: (page: DocPageSummary) => void;
   /** Navigate by page id (resolved wiki links / backlinks fall through here). */
   onNavigatePageId?: (pageId: string) => void;
-  persona: ReaderPersona;
+  /** Which sections to leave out of the page. */
+  persona?: ReaderPersona;
   sidebarOpen: boolean;
   /** ``?page=`` href builder — host owns the route shape. */
   buildPageHref: (pageId: string) => string;
@@ -288,7 +289,7 @@ export function DocsReader({
   isLoading,
   onSelectPage,
   onNavigatePageId,
-  persona,
+  persona = DEFAULT_PERSONA,
   sidebarOpen,
   buildPageHref,
   buildFileHref,

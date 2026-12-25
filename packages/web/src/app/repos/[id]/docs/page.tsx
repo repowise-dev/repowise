@@ -5,8 +5,8 @@ import { DocsExplorer } from "@/components/docs/docs-explorer";
 import { DOCS_READER_SHELL_CLASS } from "./docs-reader-shell";
 
 // Thin shell — the DocsHeader, search palette, export menu, and per-page
-// controls all live in DocsExplorer, which owns the page selection and
-// reader-level state they depend on.
+// controls all live in DocsExplorer, which owns the page selection they
+// depend on.
 export default function DocsPage({
   params,
 }: {

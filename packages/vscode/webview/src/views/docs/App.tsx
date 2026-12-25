@@ -1,8 +1,7 @@
 /**
  * Docs panel: the web docs explorer composed from the same shared pieces (the
- * pages tree, the header bar, the search palette, the reader with its reader
- * level, and Present), over the same data shape: page summaries for the tree
- * and the palette, and one page fetched by id for the reader.
+ * pages tree, the header bar, the search palette, the reader, and
+ * Present), over the same data shape: page summaries for the tree and the palette, and one page fetched by id for the reader.
  *
  * The explorer's model writes, exports, chat and hosted nudges are left out:
  * the panel writes nothing with a model, and a webview cannot download. A
@@ -21,12 +20,6 @@ import { DocsHeader, type DocsHeaderTab } from "@repowise-dev/ui/docs/docs-heade
 import { DOCS_BAR_CONTROL, DocsMoreMenu, type DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
 import { DocsReader, type ReaderLinkComponent } from "@repowise-dev/ui/docs/docs-reader";
 import { SidebarToggle, TreeToggle } from "@repowise-dev/ui/docs/docs-page-actions";
-import {
-  DEFAULT_PERSONA,
-  READER_PERSONAS,
-  personaFilteringApplies,
-  type ReaderPersona,
-} from "@repowise-dev/ui/docs/reader-persona";
 import { PresentOverlay } from "@repowise-dev/ui/present";
 import type { ViewProps } from "../../runtime/mount";
 import type { WebviewHost } from "../../runtime/rpc";
@@ -43,7 +36,6 @@ const COPY = {
   pagesToggle: "Pages",
   more: "More",
   present: "Present",
-  readerLevel: "Reader level",
   explorer: "Explorer",
   search: "Search",
 } as const;
@@ -69,7 +61,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   const { pages, selectedPage, setSelectedPageId } = data;
   const present = usePresent(host, pages);
   const searchFn = useDocsSearch(host, pages);
-  const [persona, setPersona] = useState<ReaderPersona>(DEFAULT_PERSONA);
   const [searchOpen, setSearchOpen] = useState(false);
   // Both panels default to what the width affords, as on the web: the tree
   // from lg, the rail from the 2xl breakpoint the reader places it at.
@@ -89,10 +80,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
     [setSelectedPageId],
   );
   const LinkComponent = useMemo(() => makeLink(host, setSelectedPageId), [host, setSelectedPageId]);
-  const personaHasEffect = useMemo(
-    () => (selectedPage ? personaFilteringApplies(selectedPage.content) : false),
-    [selectedPage],
-  );
 
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] bg-[var(--color-bg-root)] lg:grid-cols-[auto_minmax(0,1fr)]">
@@ -118,7 +105,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
             label={COPY.more}
             groups={menuGroups({
               onPresent: present.presentable ? () => void present.open() : null,
-              reader: personaHasEffect ? { persona, setPersona } : null,
             })}
           />
         </DocsHeader>
@@ -143,7 +129,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
           host={host}
           repoId={repo.id}
           data={data}
-          persona={persona}
           sidebarOpen={sidebarOpen}
           LinkComponent={LinkComponent}
           onSelectPage={selectPage}
@@ -174,30 +159,12 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   );
 }
 
-/** The More menu: Present, and the reader level. */
-function menuGroups({
-  onPresent,
-  reader,
-}: {
-  onPresent: (() => void) | null;
-  reader: { persona: ReaderPersona; setPersona: (next: ReaderPersona) => void } | null;
-}): DocsMenuGroup[] {
+/** The More menu: Present. */
+function menuGroups({ onPresent }: { onPresent: (() => void) | null }): DocsMenuGroup[] {
   return [
     {
       key: "present",
       items: onPresent ? [{ key: "present", label: COPY.present, icon: Presentation, onSelect: onPresent }] : [],
-    },
-    {
-      key: "reader",
-      label: COPY.readerLevel,
-      items: reader
-        ? READER_PERSONAS.map((p) => ({
-            key: `reader-${p.value}`,
-            label: p.label,
-            checked: reader.persona === p.value,
-            onSelect: () => reader.setPersona(p.value),
-          }))
-        : [],
     },
   ];
 }
@@ -308,7 +275,6 @@ function ReaderPane({
   host,
   repoId,
   data,
-  persona,
   sidebarOpen,
   LinkComponent,
   onSelectPage,
@@ -316,7 +282,6 @@ function ReaderPane({
   host: WebviewHost;
   repoId: string;
   data: ReturnType<typeof useDocsData>;
-  persona: ReaderPersona;
   sidebarOpen: boolean;
   LinkComponent: ReaderLinkComponent;
   onSelectPage: (page: DocPageSummary) => void;
@@ -339,7 +304,6 @@ function ReaderPane({
         missingPageId={missing ? selectedPageId : undefined}
         onSelectPage={onSelectPage}
         onNavigatePageId={data.setSelectedPageId}
-        persona={persona}
         sidebarOpen={sidebarOpen}
         buildPageHref={buildPageHref}
         buildFileHref={buildFileHref}
