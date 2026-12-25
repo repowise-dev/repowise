@@ -12,18 +12,15 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .cohesion import cannot_close_cycle
-from .models import FILE_DEPENDENCY_EDGE_TYPES
+from .models import CYCLE_EDGE_TYPES
 
 if TYPE_CHECKING:
     import networkx as nx
 
 
 def closes_cycle(data: Any) -> bool:
-    """True if *data*, an edge's attributes, is a file edge a loop can run through.
-
-    An allowlist of edge types: a new type is no loop until it is added there.
-    """
-    return data.get("edge_type") in FILE_DEPENDENCY_EDGE_TYPES and not cannot_close_cycle(data)
+    """True if *data*, an edge's attributes, is a file edge a loop can run through."""
+    return data.get("edge_type") in CYCLE_EDGE_TYPES and not cannot_close_cycle(data)
 
 
 def cycle_graph(graph: nx.DiGraph) -> nx.DiGraph:

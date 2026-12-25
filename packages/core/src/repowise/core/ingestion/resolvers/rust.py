@@ -40,9 +40,13 @@ def resolve_rust_import(
     importer_path: str,
     ctx: ResolverContext,
     *,
+    add_external: bool = True,
     _reexport_depth: int = 0,
 ) -> str | None:
     """Resolve a Rust ``use`` path to a repo-relative file.
+
+    A path out of the repository gets an external node, or None without
+    *add_external*.
 
     ``_reexport_depth`` caps ``pub use`` hop-following at one level —
     re-export cycles between crate roots must not recurse.
@@ -170,7 +174,7 @@ def resolve_rust_import(
 
     # External crate. A re-export hop only looks for a file: its caller
     # drops any other answer, and a node made here would stay without an edge.
-    return None if _reexport_depth else ctx.add_external_node(module_path)
+    return ctx.add_external_node(module_path) if add_external and not _reexport_depth else None
 
 
 def _crate_root_file(crate_src_dir: str, files: Container[str]) -> str | None:

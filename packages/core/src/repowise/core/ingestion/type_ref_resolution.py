@@ -49,8 +49,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .cohesion import OWN_TYPE_NAME_HINT, withdraw_declaration_hint
-from .models import CONTAINMENT_EDGE_TYPES, TS_JS_LANGUAGES, ParsedFile
+from .cohesion import INFERRED_NAME_HINT, OWN_TYPE_NAME_HINT, withdraw_weak_hint
+from .models import CONTAINMENT_EDGE_TYPES, TS_JS_LANGUAGES, ParsedFile, TypeReference
 from .resolution_containment import Failure, resolve_contained
 from .symbol_identity import file_of_symbol
 from .ts_declarations import is_declaration_file
@@ -147,6 +147,11 @@ _TYPE_DECLARATION_KINDS: frozenset[str] = frozenset(
 )
 
 
+def _own_type_names(parsed: ParsedFile) -> set[str]:
+    """The type names *parsed* declares, nested ones included."""
+    return {s.name for s in parsed.symbols if s.name and s.kind in _TYPE_DECLARATION_KINDS}
+
+
 def _mark_own_name_edges(parsed: ParsedFile, graph: nx.DiGraph) -> None:
     """Stamp each ``type_use`` edge whose every type name *parsed* declares itself.
 
@@ -154,7 +159,7 @@ def _mark_own_name_edges(parsed: ParsedFile, graph: nx.DiGraph) -> None:
     so it cannot close a dependency cycle. An edge with one name the file does
     not declare is real evidence and is left alone.
     """
-    own = {s.name for s in parsed.symbols if s.name and s.kind in _TYPE_DECLARATION_KINDS}
+    own = _own_type_names(parsed)
     src = parsed.file_info.path
     if not own or not graph.has_node(src):
         return
@@ -267,6 +272,7 @@ def _resolve_rust_type_refs(
             import_targets.add(imp.resolved_file)
     # Sorted once: import_targets is a set; first-match must be deterministic.
     sorted_imports = sorted(import_targets)
+    own_types = _own_type_names(parsed)
 
     for ref in parsed.type_refs:
         type_name = ref.type_name
@@ -281,13 +287,38 @@ def _resolve_rust_type_refs(
         target, inferred = _find_rust_type_file(
             bare, from_path, sorted_imports, ctx, graph, defined_names
         )
-        if target is None:
+        if target is None or (inferred and ref.qualifier is None and bare in own_types):
             continue
+        named = not inferred or (
+            bare in defined_names.get(target, _EMPTY_NAMES)
+            and _rust_names_repo_item(ref, bare, parsed, ctx)
+        )
         _add_or_merge_type_use_edge(graph, src=from_path, dst=target,
                                     type_name=bare, origin=ref.origin,
+                                    hint_source=None if named else INFERRED_NAME_HINT,
                                     widens_scope=not inferred)
         emitted += 1
     return emitted
+
+
+def _rust_names_repo_item(
+    ref: TypeReference, bare: str, parsed: ParsedFile, ctx: ResolverContext
+) -> bool:
+    """Whether the file says that *ref* names something in this repository.
+
+    Read off the ``use`` that binds the first word of the reference, else off
+    the path written inline (``crate::a::B``). Either may stop at a module that
+    only re-exports the type.
+    """
+    from .resolvers.rust import resolve_rust_import
+
+    path = f"{ref.qualifier}::{bare}" if ref.qualifier else bare
+    first = path.split("::", 1)[0]
+    bound = {imp.resolved_file for imp in parsed.imports if first in imp.imported_names}
+    if not bound and ref.qualifier:
+        bound = {resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)}
+    bound -= {None, parsed.file_info.path}
+    return any(not target.startswith("external:") for target in bound if target)
 
 
 def _rust_unique_owner_index(
@@ -554,6 +585,7 @@ def _resolve_c_type_refs(
     # Sorted once: set iteration; first-match must be deterministic.
     sorted_imports = sorted(import_targets)
     sorted_siblings = sorted(sibling_files)
+    own_types = _own_type_names(parsed)
 
     emitted = 0
     seen_targets: set[tuple[str, str]] = set()
@@ -564,13 +596,14 @@ def _resolve_c_type_refs(
             continue
         if is_cpp and name in _CPP_STL_HEAD_NAMES:
             continue
-        target = _find_c_type_file(
-            name, from_path, sorted_imports, sorted_siblings, ctx, graph,
-            defined_names,
-        )
+        target = _first_defining(name, sorted_imports, defined_names)
+        included = target is not None
+        if target is None and name not in own_types:
+            target = _guess_c_type_file(
+                name, from_path, sorted_siblings, ctx, graph, defined_names
+            )
         # A type defined in this very translation unit has no cross-file edge
-        # to mint — ``_find_c_type_file`` returns ``None`` for it (the stem
-        # map excludes ``from_path``). It is still genuinely referenced, so
+        # to mint. It is still genuinely referenced, so
         # stamp it onto ``local_type_uses`` so the dead-code analyzer rescues
         # it, exactly as the Go and TS resolvers do for intra-module type
         # refs. Otherwise a struct/class used only inside its own .cpp reads
@@ -584,7 +617,8 @@ def _resolve_c_type_refs(
             continue
         seen_targets.add((name, target))
         _add_or_merge_type_use_edge(graph, src=from_path, dst=target,
-                                    type_name=name, origin=ref.origin)
+                                    type_name=name, origin=ref.origin,
+                                    hint_source=None if included else INFERRED_NAME_HINT)
         emitted += 1
 
     _stamp_local_type_uses(graph, from_path, same_file_refs)
@@ -592,29 +626,41 @@ def _resolve_c_type_refs(
     return emitted
 
 
-def _find_c_type_file(
+def _first_defining(
+    name: str, paths: list[str], defined_names: dict[str, set[str]]
+) -> str | None:
+    """The first of *paths* that defines *name*."""
+    return next((p for p in paths if name in defined_names.get(p, _EMPTY_NAMES)), None)
+
+
+def _declares_type(graph: nx.DiGraph, path: str, name: str) -> bool:
+    """Whether *path* declares a type called *name*, not a function or a value."""
+    return any(
+        node.get("name") == name and node.get("kind") in _TYPE_DECLARATION_KINDS
+        for node in (graph.nodes[s] for s in graph.successors(path))
+    )
+
+
+def _guess_c_type_file(
     type_name: str,
     from_path: str,
-    sorted_imports: list[str],
     sorted_siblings: list[str],
     ctx: ResolverContext,
     graph: nx.DiGraph,
     defined_names: dict[str, set[str]],
 ) -> str | None:
-    """Find the file defining *type_name*, preferring ``#include``d headers.
+    """A file that may define *type_name*, which no ``#include``d header does.
 
-    Falls back to *sorted_siblings* (same workspace target, usually a
-    sibling ``.cc`` declaring an internal class that another ``.cc`` in
-    the same target uses by value), then the global stem map.
+    One of *sorted_siblings* (same workspace target, usually a sibling ``.cc``
+    declaring an internal class that another ``.cc`` in the same target uses by
+    value) that declares such a type, else the one file named after it.
     """
-    for imp_file in sorted_imports:
-        if type_name in defined_names.get(imp_file, _EMPTY_NAMES):
-            return imp_file
-
     for sib in sorted_siblings:
-        if sib == from_path:
-            continue
-        if type_name in defined_names.get(sib, _EMPTY_NAMES):
+        if (
+            sib != from_path
+            and type_name in defined_names.get(sib, _EMPTY_NAMES)
+            and _declares_type(graph, sib, type_name)
+        ):
             return sib
 
     # Same language family only: the stem map spans every language.
@@ -715,6 +761,7 @@ def _resolve_ts_type_refs(
             target = _find_unique_ambient_declaration(
                 name, from_path, graph, defined_names, ctx
             )
+        guessed = target is None
         if target is None:
             target = _find_ts_type_in_stem_map(
                 name, from_path, ctx, graph, defined_names
@@ -727,7 +774,12 @@ def _resolve_ts_type_refs(
         if not graph.has_node(target):
             continue
         _add_or_merge_type_use_edge(
-            graph, src=from_path, dst=target, type_name=name, origin=ref.origin
+            graph,
+            src=from_path,
+            dst=target,
+            type_name=name,
+            origin=ref.origin,
+            hint_source=INFERRED_NAME_HINT if guessed else None,
         )
         emitted += 1
 
@@ -1122,7 +1174,8 @@ def _add_or_merge_type_use_edge(
     """Add a ``type_use`` edge between two files, merging on conflict.
 
     *hint_source* marks the edge's provenance when the two files belong to one
-    compilation unit (see :mod:`repowise.core.ingestion.cohesion`); it is
+    compilation unit or only the name led to *dst* (see
+    :mod:`repowise.core.ingestion.cohesion`); it is
     stamped on creation only, since an existing edge already carries whatever
     stronger evidence produced it.
 
@@ -1157,7 +1210,8 @@ def _add_or_merge_type_use_edge(
         # are genuinely import-linked however the earlier references were found.
         if widens_scope:
             data.pop("no_scope_widening", None)
-        withdraw_declaration_hint(data)
+        if hint_source != INFERRED_NAME_HINT:
+            withdraw_weak_hint(data)
         return
     attrs: dict[str, Any] = {
         "edge_type": "type_use",

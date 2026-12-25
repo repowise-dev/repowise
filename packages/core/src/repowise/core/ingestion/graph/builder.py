@@ -23,7 +23,7 @@ from ..cohesion import (
     MODULE_DECLARATION_HINT,
     SAME_PACKAGE_HINT,
     UNIT_FANOUT_LANGUAGES,
-    withdraw_declaration_hint,
+    withdraw_weak_hint,
 )
 from ..external_calls import ExternalCallSite
 from ..languages.apex_namespace import spell_apex_names
@@ -805,7 +805,7 @@ class GraphBuilder(
             merged = list(dict.fromkeys(existing + imp.imported_names))
             self._graph[path][target]["imported_names"] = merged
             if not imp.is_module_declaration:
-                withdraw_declaration_hint(self._graph[path][target])
+                withdraw_weak_hint(self._graph[path][target])
             _merge_load_kind(self._graph[path][target], imp)
             return
         edge_attrs: dict[str, Any] = {

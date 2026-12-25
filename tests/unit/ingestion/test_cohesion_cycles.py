@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.health.refactoring.graph_signals import build_file_scc_index
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -153,8 +154,8 @@ class TestCycleSubgraph:
         assert cycle_graph(b.graph()).number_of_edges() == 0
 
 
-class TestDynamicUsesIsNotACycle:
-    """A hint match is not a resolved dependency and must not close a cycle (#2886)."""
+class TestOnlyWrittenLinksCloseACycle:
+    """A name match (#2886), framework wiring and a file loaded while running do not."""
 
     def _graph_with(self, edge_type: str) -> GraphBuilder:
         import threading
@@ -171,8 +172,11 @@ class TestDynamicUsesIsNotACycle:
         b._graph.add_edge("b.cs", "a.cs", edge_type=edge_type)
         return b
 
-    def test_dynamic_uses_pair_is_not_a_cycle(self) -> None:
-        b = self._graph_with("dynamic_uses")
+    @pytest.mark.parametrize(
+        "edge_type", ["dynamic_uses", "framework", "dynamic_imports", "dynamic_url_route"]
+    )
+    def test_a_pair_the_source_does_not_write_is_not_a_cycle(self, edge_type: str) -> None:
+        b = self._graph_with(edge_type)
         assert _cycles(cycle_graph(b.graph())) == []
 
     def test_dynamic_uses_edge_stays_in_file_subgraph(self) -> None:
