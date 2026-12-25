@@ -636,7 +636,7 @@ interface ColumnContext {
 }
 
 
-const CHECKBOX_CLS = "h-3.5 w-3.5 cursor-pointer accent-[var(--color-accent-primary)]";
+const CHECKBOX_CLS = "h-3.5 w-3.5 cursor-pointer accent-[var(--color-control-selected)]";
 
 function buildColumns(ctx: ColumnContext): ResponsiveColumn<DecisionRecord>[] {
   const columns: ResponsiveColumn<DecisionRecord>[] = [];

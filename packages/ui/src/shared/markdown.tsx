@@ -47,6 +47,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
 import { CodeFrame, HighlightedCodeBlock } from "./code-block";
+import { INLINE_LINK } from "./link-styles";
 
 // Mermaid pulls a heavy renderer that is strictly client-side. Lazy-load it so
 // it never enters the chat bundle (or SSR pass) unless a reply actually contains
@@ -221,7 +222,7 @@ function buildComponents(s: Scale, measure: string, renderLink?: MarkdownLinkRen
     a: ({ href, children }) => renderLink && href ? renderLink(href, children) : (
       <a
         href={href}
-        className="text-[var(--color-accent-primary)] underline underline-offset-2 [overflow-wrap:anywhere]"
+        className={`[overflow-wrap:anywhere] ${INLINE_LINK}`}
         target="_blank"
         rel="noopener noreferrer"
       >

@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { cn } from "@repowise-dev/ui/lib/cn";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * The shared look of the dialogs that present instead of asking: What's new and
@@ -54,7 +55,7 @@ export const MOMENT_CARD =
 
 /** A quiet text action: links and copy buttons inside a moment. */
 export const MOMENT_LINK =
-  "rounded text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  `rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`;
 
 /** A micro-label with the series dot that keys a card. */
 export function MomentLabel({ color, children }: { color: string; children: ReactNode }) {

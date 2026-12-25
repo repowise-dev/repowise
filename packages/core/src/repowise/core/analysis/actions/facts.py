@@ -21,6 +21,8 @@ CoverageStatus = Literal["measured", "stale", "unknown"]
 #: ``via`` of a file only tests that replace it with a double reach: zero tests
 #: run it, which is not the claim that none reaches it.
 MOCKED_ONLY_VIA = "mocked-only"
+#: The graph cannot say whether a test reaches the file; ``tests_reaching`` is then ``None``.
+CANNOT_TELL_VIA = "cannot-tell"
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,12 +56,15 @@ class FileFacts:
     owner_name: str | None
     owner_pct: float | None
     dependents: int | None
+    #: The stored ``code_origin``; ``None`` when the file has no health row.
+    origin: str | None = None
     lead: LeadFinding | None = None
     #: Test files the code graph says reach this file; ``None`` when not looked
     #: up (only fragile files with no measured coverage are) or the map failed.
     tests_reaching: int | None = None
     #: Which walk found them (``call-graph`` or ``import-graph``), or
-    #: :data:`MOCKED_ONLY_VIA` when every test reaching it replaces it.
+    #: :data:`MOCKED_ONLY_VIA` when every test reaching it replaces it,
+    #: :data:`CANNOT_TELL_VIA` when the graph has no answer.
     tests_reaching_via: str | None = None
 
 
@@ -123,6 +128,9 @@ class DeadFacts:
 class DecisionFacts:
     id: str
     title: str
+    #: The files it governs that changed since, latest first; empty when the
+    #: caller did not look them up.
+    changed_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +183,7 @@ class RepoFacts:
     drift: tuple[DriftFacts, ...] = ()
     dead: tuple[DeadFacts, ...] = ()
     stale_decisions: tuple[DecisionFacts, ...] = ()
+    #: Decisions in force (``count_decisions_by_lane``'s ``in_force``).
     accepted_decisions: int = 0
     #: Last commit per author identity key, for "their main author has gone quiet".
     author_last_commit: Mapping[str, datetime] = field(default_factory=dict)

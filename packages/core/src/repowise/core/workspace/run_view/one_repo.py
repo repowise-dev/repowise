@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from ..extractors.masstransit import NAMED_HERE
+from ..extractors.masstransit import names_itself
 from ..service_names import ServiceNameMap
 
 if TYPE_CHECKING:
@@ -20,12 +20,7 @@ if TYPE_CHECKING:
 
     from repowise.core.build_units.services import RepoServices
 
-    from ..contracts import Contract, ContractStore
-
-
-def _own(contract: Contract) -> bool:
-    """Whether the repo of *contract* says itself what the contract is called."""
-    return contract.meta.get("broker") != "masstransit" or bool(contract.meta.get(NAMED_HERE))
+    from ..contracts import ContractStore
 
 
 def one_repo_store(
@@ -40,7 +35,8 @@ def one_repo_store(
 
     names = ServiceNameMap.from_dict(store.service_names).for_repo(repo)
     # Matching writes in ``meta``, also which other repo a call reaches.
-    contracts = [replace(c, meta=dict(c.meta)) for c in store.rows_for_repo(repo) if _own(c)]
+    rows = [c for c in store.rows_for_repo(repo) if names_itself(c)]
+    contracts = [replace(c, meta=dict(c.meta)) for c in rows]
     matched = link_contracts(contracts, {}, names, services_by_repo)
     return replace(
         store,

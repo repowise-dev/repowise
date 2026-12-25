@@ -20,6 +20,7 @@ import { QUIET_LINK_CLS } from "./queue";
 import { secondsText, truncatedCount } from "./run-signal";
 import { SLOW_TESTS_MORE, type TestsView } from "./runtime";
 import { EvidenceWordTag } from "./tags";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * Stored test timings on the Performance tab: the groups of tests that run the
@@ -336,7 +337,7 @@ export function TestsGroup({
           <button
             type="button"
             onClick={more}
-            className={`text-xs ${QUIET_LINK_CLS}`}
+            className={`text-xs ${ACTION_LINK}`}
           >
             Show {formatNumber(SLOW_TESTS_MORE)}
           </button>

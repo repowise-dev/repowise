@@ -8,6 +8,7 @@ import type {
 } from "@repowise-dev/types/cards";
 import { fileEntityPath, symbolEntityPath } from "../shared/entity/routes";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 const KIND_LABEL: Record<EvidenceCardKind, string> = {
   answer: "Answer",
@@ -85,7 +86,7 @@ export function RefView({ cardRef, buildRefHref }: { cardRef: CardRef; buildRefH
     <a
       href={href}
       title={cardRef.id}
-      className={`${className} text-[var(--color-accent-primary)] rounded-sm underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
+      className={`${className} text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] rounded-sm underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
     >
       {label}
     </a>
@@ -176,7 +177,7 @@ export function EvidenceCardView({ card, buildRefHref }: EvidenceCardViewProps) 
             return (
               <li key={i} className="text-xs">
                 {href ? (
-                  <a href={href} className="text-[var(--color-accent-primary)] rounded-sm underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
+                  <a href={href} className={`rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}>
                     {link.label}
                   </a>
                 ) : (

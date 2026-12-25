@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import func, select
 
 from repowise.core.analysis.risk_semantics import file_risk_scales
-from repowise.core.analysis.test_reachability import direct_importers
+from repowise.core.analysis.test_reachability import direct_importers, warm_test_reach
 from repowise.core.ids import framework_asset_path
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence.batches import chunked
@@ -26,6 +26,7 @@ from repowise.core.persistence.models import (
 from repowise.core.registry import ToolRecipe
 from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.core.support_paths import is_doc_or_config_path
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._changes import file_changes
 from repowise.server.mcp_server._episodes import enrich_episode_counts as _enrich_episodes
@@ -366,6 +367,8 @@ async def _gather_evidence(
                 _since_date(since, as_of_ts), frozenset(indexed.scalars().all())
             )
 
+        # The cards below share this session at the same time.
+        await warm_test_reach(session, repo_id)
         results = await asyncio.gather(
             *[
                 _assess_one_target(
@@ -456,13 +459,15 @@ async def _change_tests(ctx: Any, paths: list[str]) -> ChangeTests:
             ctx.path, ctx.session_factory, change
         )
         async with get_session(ctx.session_factory) as session:
-            importers = await direct_importers(session, (await _get_repo(session)).id, paths)
+            repo_id = (await _get_repo(session)).id
+            importers = await direct_importers(session, repo_id, paths)
+            flags = await file_test_flags(session, repo_id, set().union(*importers.values()))
     except SelectionUnavailableError as exc:
         return ChangeTests(status=exc.status, message=str(exc))
     except Exception as exc:  # the rest of the directive stands without its tests
         return ChangeTests(status="unknown", message=f"Could not select tests: {exc}")
     return ChangeTests(
-        result=result, selection=selection, importers=importers, roots=checkout.roots
+        result=result, selection=selection, importers=importers, roots=checkout.roots, flags=flags
     )
 
 

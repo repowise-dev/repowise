@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { formatTopPercentile, ordinal, parseDate } from "./format";
+import { formatTopPercentile, ordinal, parseDate, topPercent } from "./format";
+
+describe("topPercent", () => {
+  it.each([[100, 1], [99, 1], [98, 2], [0, 100]])("puts percentile %i in the top %i%%", (p, top) => {
+    expect(topPercent(p)).toBe(top);
+  });
+});
 
 describe("formatTopPercentile", () => {
   it.each([

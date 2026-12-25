@@ -32,6 +32,8 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_toml
+
 logger = logging.getLogger(__name__)
 
 CONFIG_FILENAME = ".gitleaks.toml"
@@ -82,7 +84,8 @@ def secret_path_allowlist(root: str | Path | None) -> Callable[[str], bool]:
     if root is None:
         return _no_path
     try:
-        config = tomllib.loads(Path(root, CONFIG_FILENAME).read_text(encoding="utf-8"))
+        path = Path(root, CONFIG_FILENAME)
+        config = load_toml(path.read_text(encoding="utf-8"), path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return _no_path
     patterns = [*_compiled(_allowed_paths(config))]

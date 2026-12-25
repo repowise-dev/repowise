@@ -194,7 +194,7 @@ function PairLink({
       <button
         type="button"
         onClick={() => onSelect(path)}
-        className="text-left text-[var(--color-accent-primary)] hover:underline truncate"
+        className="text-left text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline truncate"
       >
         {path}
       </button>

@@ -28,6 +28,7 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
     ensure_workspace_data_dir,
 )
+from repowise.core.workspace.contract_places import bind_places
 from repowise.core.workspace.contract_schema import ContractSchema
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
@@ -39,9 +40,10 @@ from repowise.core.workspace.route_handlers import RouteHandlers
 from repowise.core.workspace.signature_schema import attach_signature_schemas
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection
 
     from repowise.core.workspace.code_api import CodeSurface
+    from repowise.core.workspace.extractors.base import SourceFile
     from repowise.core.workspace.extractors.http.file_reads import CallReads, RouteReads
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
     from repowise.core.workspace.matching.common import MatchState
@@ -147,7 +149,11 @@ SERVICES_FP_KEY = "services_fp"
 # (:mod:`.route_handlers`), not to the one registering it. A ``CREATE TABLE`` sqlglot
 # cannot parse (ClickHouse, T-SQL) is named by its header, and the tables EF Core
 # migrations leave are read.
-# A string is a SQL consumer only when it has a statement's form.
+# A string is a SQL consumer only when it has a statement's form. A table's row also
+# lists the other functions of its file that use the table (:mod:`.contract_places`).
+# A Compose service's settings are filled from the ``.env`` beside its file.
+# In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
+# file's constant of its name, and a comment does not hide a call's verb.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
@@ -502,6 +508,7 @@ def bind_symbol_ids(
         _bind_routes(routes, index, RouteHandlers(index, root, texts))
         _bind_by_line(unbound, index)
     for contract in contracts:
+        bind_places(contract, index)
         if contract.symbol_id is None and (
             index is None or not index.symbols_for_file(contract.file_path)
         ):
@@ -1063,6 +1070,53 @@ def _extractor_kwargs(
     return {}
 
 
+def _run_extractor(
+    extractor: Any,
+    repo_path: Path,
+    alias: str,
+    exclude: Callable[[str], bool] | None,
+    files: list[SourceFile],
+    kwargs: dict[str, Any],
+) -> list[Contract]:
+    """What *extractor* reads in *files*, without the files it raises on.
+
+    The dialects skip such a file themselves. This holds for an extractor that reads
+    without them, which would else end the scan of every repo.
+    """
+
+    def read(some: list[SourceFile], **changed: Any) -> list[Contract]:
+        counts: dict[str, int] = {}
+        if "stats" in kwargs:
+            changed["stats"] = counts
+        found = extractor.extract(repo_path, alias, exclude, some, **{**kwargs, **changed})
+        for key, count in counts.items():
+            stats[key] = stats.get(key, 0) + count
+        return found
+
+    def readable(file: SourceFile) -> bool:
+        try:
+            extractor.extract(repo_path, alias, exclude, [file], **alone)
+        except Exception:
+            _log.warning("%s failed on %s; skipped that file", name, file[0], exc_info=True)
+            return False
+        return True
+
+    name = type(extractor).__name__
+    stats = kwargs.get("stats", {})
+    try:
+        return read(files)
+    except Exception:
+        _log.warning("%s failed on %s; looking for the file", name, alias, exc_info=True)
+    # Read alone, a file gives other answers: none are counted or kept.
+    unkept = {key: None for key in ("route_reads", "call_reads") if key in kwargs}
+    alone = {**kwargs, **unkept, **({"stats": {}} if "stats" in kwargs else {})}
+    try:
+        return read([file for file in files if readable(file)])
+    except Exception:
+        _log.warning("%s failed on %s; skipped that repo", name, alias, exc_info=True)
+        return []
+
+
 #: The ``extraction_stats`` key counting contract ends left out for their origin.
 NON_PRODUCTION_ENDS_STAT = "contract_ends_not_production"
 #: Code origins whose calls and routes are not the system's own contract ends: a
@@ -1097,10 +1151,30 @@ async def stored_origins(paths: Collection[str], repo_index: RepoIndex | None) -
     return origins or {p: path_origin(p) for p in paths}
 
 
+def _inline_test_lines(
+    paths: Collection[str], texts: Mapping[str, str]
+) -> dict[str, list[tuple[int, int]]]:
+    """The lines of test code in each of *paths* that holds its own tests."""
+    from repowise.core.rust_test_code import rust_test_line_ranges
+
+    from .extractors.langs import RUST
+
+    return {
+        p: rust_test_line_ranges(texts[p])
+        for p in paths
+        if p in texts and Path(p).suffix.lower() in RUST
+    }
+
+
 async def _production_ends(
-    contracts: list[Contract], repo_index: RepoIndex | None
+    contracts: list[Contract],
+    repo_index: RepoIndex | None,
+    texts: Mapping[str, str] | None = None,
 ) -> tuple[list[Contract], int]:
     """*contracts* without the ends in non-production code, and how many were left out.
+
+    Test code inside a production file (Rust's ``#[cfg(test)]``), read from *texts*,
+    is left out as a test file is.
 
     The origin is the stored ``code_origin`` when the repo's index has one
     (handed to :meth:`RepoIndex.from_symbols`, else read through its session),
@@ -1121,7 +1195,13 @@ async def _production_ends(
         return contracts, 0
     origins = await stored_origins(judged, repo_index)
     left_out = {p for p in judged if origins.get(p) in _NOT_CONTRACT_ORIGINS}
-    kept = [c for c in contracts if c.file_path not in left_out]
+    in_test = _inline_test_lines(judged - left_out, texts or {})
+    kept = [
+        c
+        for c in contracts
+        if c.file_path not in left_out
+        and not any(first <= (c.line or 0) <= last for first, last in in_test.get(c.file_path, ()))
+    ]
     return kept, len(contracts) - len(kept)
 
 
@@ -1135,7 +1215,11 @@ async def _extract_one_repo(
     """
     from .extractors import merge_openapi_providers
     from .extractors.base import held_source_files, iter_source_files
-    from .extractors.library_calls import resolve_library_calls, with_resolved_calls
+    from .extractors.library_calls import (
+        LIBRARY_CALLS_CUT_STAT,
+        resolve_library_calls,
+        with_resolved_calls,
+    )
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
@@ -1175,7 +1259,7 @@ async def _extract_one_repo(
     for extractor in extractors:
         kwargs = _extractor_kwargs(extractor, repo_index, stats, extraction)
         found = await asyncio.to_thread(
-            lambda e=extractor, kw=kwargs: e.extract(repo_path, alias, exclude, files, **kw)
+            _run_extractor, extractor, repo_path, alias, exclude, files, kwargs
         )
         for c in found:
             c.meta.setdefault(EXTRACTION_LAYER_KEY, LAYER_REGEX)
@@ -1186,6 +1270,8 @@ async def _extract_one_repo(
         sources = {path: content for path, _suffix, content in files}
         resolved = await resolve_library_calls(alias, repo_index, sources)
         contracts = with_resolved_calls(contracts, resolved)
+        if cut := sum(call.cut_short for call in resolved):
+            stats[LIBRARY_CALLS_CUT_STAT] = cut
 
     # Before binding, so a code provider's pre-set symbol id flows into
     # attach_signature_schemas and its parameter list becomes the schema.
@@ -1195,7 +1281,8 @@ async def _extract_one_repo(
     # The probe still sees every end a dialect read: a call left out for its
     # origin was recognised, not missed.
     read = contracts
-    contracts, dropped = await _production_ends(contracts, repo_index)
+    texts = {path: text for path, _suffix, text in files}
+    contracts, dropped = await _production_ends(contracts, repo_index, texts)
     if dropped:
         stats[NON_PRODUCTION_ENDS_STAT] = dropped
     # A route only a never-mounted copy of a register function declares is not served.
@@ -1211,7 +1298,6 @@ async def _extract_one_repo(
     # code-backed identity, enriched with the spec's wire shape.
     contracts = merge_openapi_providers(contracts, stats)
 
-    texts = {path: text for path, _suffix, text in files}
     stats.update(bind_symbol_ids(contracts, repo_index, root=repo_path, texts=texts))
     stats.update(attach_signature_schemas(contracts, repo_index))
 

@@ -10,15 +10,17 @@ A name is settled only when its scope binds it once, to an expression made of pl
 strings, and nothing writes to it. A value that depends on the environment or a call
 (``process.env.X || 'api'``, ``getPrefix()``) stays unread. Modules are read from their
 syntax tree: a value read wrongly would put every route of an app at the wrong path.
+Calls need the setting itself as their base, so :func:`.thin_wrappers.imported_constants`
+reads theirs.
 
 A member counts as declared only while the file that uses it and the file that declares it
 do nothing but read the object: one assigned, aliased or passed to an unknown call is not.
 Ceiling: a write in a third file (``config.API.prefix = process.env.X``) goes unseen;
 seeing it takes a search of the whole repository per name.
 
-Ceiling: only relative specifiers and ``src/...`` (TypeScript's ``baseUrl`` at the
-package) are followed. ``@/constants`` needs the ``paths`` of a tsconfig; reading those is
-the upgrade.
+A relative specifier and ``src/...`` (TypeScript's ``baseUrl`` at the package) are looked up
+here, any other (``@/constants``, a ``paths`` alias of a tsconfig) by the repo's own import
+resolver.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from functools import lru_cache, partial
 from typing import TYPE_CHECKING, NamedTuple
 
 from ..calls import FileStrings
+from ..js_scopes import binds_name, is_field, node_text, parse_js, walk
 from ..strings import JS_SYNTAX
 
 if TYPE_CHECKING:
@@ -74,22 +77,6 @@ _TRANSPARENT = {
     "non_null_expression",
 }
 _DECLARES_MEMBERS = ("enum_declaration", "class_declaration", "abstract_class_declaration")
-#: The parents under which an identifier in this field is a binding, not a use.
-_BINDS = {
-    "variable_declarator": "name",
-    "required_parameter": "pattern",
-    "optional_parameter": "pattern",
-    "arrow_function": "parameter",
-    "catch_clause": "parameter",
-    "pair_pattern": "value",
-    "object_assignment_pattern": "left",
-    "assignment_pattern": "left",
-    "for_in_statement": "left",
-    "function_declaration": "name",
-    "generator_function_declaration": "name",
-    "function_signature": "name",
-    "internal_module": "name",
-}
 #: The parents under which a member (``K.p``) is a target: ``[K.p] = ...``.
 _PATTERNS = (
     "array_pattern",
@@ -148,6 +135,11 @@ class ImportingStrings(FileStrings):
             return super().resolve(args, arg, normalize)
         return values, refused
 
+    def at(self, pos: int) -> FileStrings:
+        here = ImportingStrings(self._ctx)
+        here._whole, here._pos = self, pos
+        return here
+
     def _look_up(self, args: list[str]) -> bool:
         """Read the names *args* use from the syntax tree, through imports."""
         names = {name for raw in args for name in _NAME_RE.findall(raw)} - self._looked_up
@@ -193,48 +185,29 @@ class _Module(NamedTuple):
     unread: list[Node]  # exports of a shape this does not know: a name may be one of them
 
 
-def _text(node: Node | None) -> str:
-    return node.text.decode("utf-8", errors="replace") if node is not None and node.text else ""
-
-
 def _string(node: Node | None) -> str | None:
     """The text of a plain string literal, None for anything else."""
     if node is None or node.type != "string":
         return None
     if any(child.type != "string_fragment" for child in node.named_children):
         return None
-    return "".join(map(_text, node.named_children))
-
-
-def _walk(node: Node) -> Iterator[Node]:
-    pending = [node]
-    while pending:
-        current = pending.pop()
-        yield current
-        pending += current.named_children
+    return "".join(map(node_text, node.named_children))
 
 
 @lru_cache(maxsize=32)
 def _read_module(content: str, tsx: bool) -> _Module | None:
     """*content*'s bindings and exports, None when it does not parse cleanly."""
-    from tree_sitter import Parser
-
-    from repowise.core.ingestion.parser import _get_language
-
-    grammar = _get_language("tsx" if tsx else "typescript")
-    if grammar is None:
-        return None
-    root = Parser(grammar).parse(content.encode("utf-8")).root_node
-    if root.has_error:
+    root = parse_js(content, tsx)
+    if root is None:
         return None
     module = _Module(defaultdict(list), {}, [], defaultdict(set), [])
-    for node in _walk(root):
+    for node in walk(root):
         if node.type == "import_statement":
             _read_import(node, module)
         elif node.type in _DECLARES_MEMBERS:
-            module.bound[_text(node.child_by_field_name("name"))].append(_Binding(node))
+            module.bound[node_text(node.child_by_field_name("name"))].append(_Binding(node))
         elif node.type == "shorthand_property_identifier_pattern":
-            module.bound[_text(node)].append(_Binding())
+            module.bound[node_text(node)].append(_Binding())
         elif node.type in ("identifier", "shorthand_property_identifier"):
             _read_identifier(node, module)
         elif node.type == "this" and (opened := _opened(node)) is not None:
@@ -248,24 +221,20 @@ def _read_module(content: str, tsx: bool) -> _Module | None:
 
 def _read_import(node: Node, module: _Module) -> None:
     spec = _string(node.child_by_field_name("source"))
-    for part in _walk(node):
+    for part in walk(node):
         if part.type == "import_specifier":
             name = part.child_by_field_name("name")
             local = part.child_by_field_name("alias") or name
-            module.bound[_text(local)].append(
-                _Binding(imported=(spec, _text(name))) if spec else _Binding()
+            module.bound[node_text(local)].append(
+                _Binding(imported=(spec, node_text(name))) if spec else _Binding()
             )
         elif part.type == "identifier" and part.parent is not None:
             if part.parent.type == "import_clause":
-                module.bound[_text(part)].append(
+                module.bound[node_text(part)].append(
                     _Binding(imported=(spec, "default")) if spec else _Binding()
                 )
             elif part.parent.type != "import_specifier":  # `* as X`, `X = require()`
-                module.bound[_text(part)].append(_Binding())
-
-
-def _is_field(node: Node, parent: Node, field: str | None) -> bool:
-    return field is not None and parent.child_by_field_name(field) == node
+                module.bound[node_text(part)].append(_Binding())
 
 
 def _read_identifier(node: Node, module: _Module) -> None:
@@ -273,13 +242,11 @@ def _read_identifier(node: Node, module: _Module) -> None:
     parent = node.parent
     if parent is None:
         return
-    if parent.type in ("array_pattern", "rest_pattern", "formal_parameters") or _is_field(
-        node, parent, _BINDS.get(parent.type)
-    ):
-        module.bound[_text(node)].append(_Binding(_constant_value(parent)))
+    if binds_name(node, parent):
+        module.bound[node_text(node)].append(_Binding(_constant_value(parent)))
         return
     if (opened := _opened(node)) is not None:
-        module.open[_text(node)].add(opened)
+        module.open[node_text(node)].add(opened)
 
 
 def _opened(node: Node) -> _Open | None:
@@ -318,19 +285,19 @@ def _reach(node: Node) -> _Reach | None:
 
 def _step(reach: Node) -> str | None:
     """The member ``K.p`` or ``K['p']`` reaches, None when it is computed."""
-    named = _text(reach.child_by_field_name("property"))
+    named = node_text(reach.child_by_field_name("property"))
     return named or _string(reach.child_by_field_name("index"))
 
 
 def _is_assigned(node: Node, parent: Node) -> bool:
     if parent.type == "unary_expression":
-        return _text(parent.child_by_field_name("operator")) == "delete"
-    return parent.type in _PATTERNS or _is_field(node, parent, _WRITERS.get(parent.type))
+        return node_text(parent.child_by_field_name("operator")) == "delete"
+    return parent.type in _PATTERNS or is_field(node, parent, _WRITERS.get(parent.type))
 
 
 def _only_reads(node: Node, parent: Node) -> bool:
     if parent.type == "binary_expression":  # `K || other` may be K
-        return _text(parent.child_by_field_name("operator")) not in ("||", "&&", "??")
+        return node_text(parent.child_by_field_name("operator")) not in ("||", "&&", "??")
     if parent.type == "arguments":
         return _READING_CALL_RE.fullmatch(_callee(parent)) is not None
     return parent.type in _READERS
@@ -338,7 +305,7 @@ def _only_reads(node: Node, parent: Node) -> bool:
 
 def _callee(arguments: Node) -> str:
     call = arguments.parent
-    return _text(call.child_by_field_name("function")) if call is not None else ""
+    return node_text(call.child_by_field_name("function")) if call is not None else ""
 
 
 def _owners(this: Node, *, by_constructor: bool) -> Iterator[str]:
@@ -350,10 +317,10 @@ def _owners(this: Node, *, by_constructor: bool) -> Iterator[str]:
             on_instance = all(child.type != "static" for child in node.children)
         if node.type in _DECLARES_MEMBERS:
             if by_constructor or not on_instance:
-                yield _text(node.child_by_field_name("name"))
+                yield node_text(node.child_by_field_name("name"))
             return
         if node.type == "variable_declarator":
-            yield _text(node.child_by_field_name("name"))
+            yield node_text(node.child_by_field_name("name"))
         if node.type == "export_statement":
             yield "default"
         node = node.parent
@@ -363,7 +330,7 @@ def _constant_value(declarator: Node) -> Node | None:
     """The value of ``const X = value``, None for any other binding."""
     if declarator.type != "variable_declarator" or declarator.parent is None:
         return None
-    if _text(declarator.parent.child_by_field_name("kind")) != "const":
+    if node_text(declarator.parent.child_by_field_name("kind")) != "const":
         return None
     return declarator.child_by_field_name("value")
 
@@ -379,7 +346,7 @@ def _read_export(node: Node, module: _Module) -> None:
     elif source is not None:
         renamed, spec = _child(node, "namespace_export"), _string(source)
         if renamed is not None:
-            module.exports[_text(renamed.named_children[0])] = _Binding()
+            module.exports[node_text(renamed.named_children[0])] = _Binding()
         elif spec and all(child.type != "type" for child in node.children):
             module.stars.append(spec)
     elif (value := node.child_by_field_name("value")) is not None:
@@ -395,9 +362,9 @@ def _read_export_list(clause: Node, source: Node | None, module: _Module) -> Non
     """``export { a, b as c }``, of this module or ``from`` another."""
     spec = _string(source)
     for part in clause.named_children:
-        name = _text(part.child_by_field_name("name"))
+        name = node_text(part.child_by_field_name("name"))
         renamed_to = part.child_by_field_name("alias")
-        alias = _string(renamed_to) or _text(renamed_to) or name
+        alias = _string(renamed_to) or node_text(renamed_to) or name
         module.exports[alias] = (
             name if source is None else _Binding(imported=(spec, name) if spec else None)
         )
@@ -409,7 +376,7 @@ def _declared_names(declared: Node | None) -> list[str]:
         return []
     parts = [declared] if declared.child_by_field_name("name") else declared.named_children
     names = [name for part in parts if (name := part.child_by_field_name("name")) is not None]
-    return [_text(bound) for name in names for bound in _walk(name) if bound.type in _NAMES]
+    return [node_text(bound) for name in names for bound in walk(name) if bound.type in _NAMES]
 
 
 def _module_file(ctx: ScanContext, importer: str, spec: str) -> str | None:
@@ -421,7 +388,7 @@ def _module_file(ctx: ScanContext, importer: str, spec: str) -> str | None:
     elif spec.startswith("src/") and "/src/" in f"/{importer}":
         base = f"/{importer}".split("/src/", 1)[0][1:]
     else:
-        return None
+        return ctx.imports(importer, spec) if ctx.imports is not None else None
     path = posixpath.normpath(posixpath.join(base, spec))
     if path.startswith(".."):
         return None
@@ -528,10 +495,10 @@ def _value(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, str]
         text = _string(node)
         return {} if text is None else {"": text}
     if kind == "identifier":
-        return named(_text(node))
+        return named(node_text(node))
     if kind == "template_string":
         parts = [
-            {"": _text(c)}
+            {"": node_text(c)}
             if c.type == "string_fragment"
             else _value(c.named_children[0], named)
             if c.type == "template_substitution"
@@ -539,15 +506,18 @@ def _value(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, str]
             for c in node.named_children
         ]
         return _joined(parts)
-    if kind == "binary_expression" and _text(node.child_by_field_name("operator")) == "+":
+    if kind == "binary_expression" and node_text(node.child_by_field_name("operator")) == "+":
         sides = (node.child_by_field_name("left"), node.child_by_field_name("right"))
         return _joined([_value(side, named) if side is not None else {} for side in sides])
     if kind == "member_expression":
-        at = "." + _text(node.child_by_field_name("property"))
+        at = "." + node_text(node.child_by_field_name("property"))
         owner = node.child_by_field_name("object")
         of = _value(owner, named) if owner is not None else {}
         return {k[len(at) :]: v for k, v in of.items() if k == at or k.startswith(at + ".")}
-    if kind == "call_expression" and _text(node.child_by_field_name("function")) == "Object.freeze":
+    if (
+        kind == "call_expression"
+        and node_text(node.child_by_field_name("function")) == "Object.freeze"
+    ):
         frozen = node.child_by_field_name("arguments")
         return _value(frozen.named_children[0], named) if frozen and frozen.named_children else {}
     return _members(node, named)
@@ -597,7 +567,7 @@ def _entries(body: Node | None) -> Iterator[tuple[str | None, Node | None]]:
         if entry.type == "spread_element" or (key and key.type == "computed_property_name"):
             yield None, None
             continue
-        name = _string(key) or _text(key)
+        name = _string(key) or node_text(key)
         if name and "." not in name:  # `'a.b'` would read as a member of `a`
             yield name, entry.child_by_field_name("value")
 
@@ -611,7 +581,7 @@ def _beside(
 ) -> dict[str, str]:
     """*name* where a member's value stands: *node*'s class or enum itself, with its
     members so far, an enum's member, or what the module binds."""
-    if name == _text(node.child_by_field_name("name")):
+    if name == node_text(node.child_by_field_name("name")):
         return out
     member = "." + name
     if node.type == "enum_declaration" and member in taken:

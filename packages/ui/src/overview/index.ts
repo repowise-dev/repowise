@@ -30,6 +30,27 @@ export type { HealthLedeCopy, HealthLedeProps } from "./health-lede";
 export { ReadsColumn } from "./reads-column";
 export type { ReadItem, ReadBarSegment } from "./reads-column";
 
+export { BRIEFING_TOP, ChangeBriefing } from "./written-briefing";
+export type { BriefingSheetState, ChangeBriefingProps } from "./written-briefing";
+export { BreakRows, BriefingProvider, ChangeBriefingSkeleton, ChangeRows } from "./change-briefing";
+export type { BriefingLinks, BriefingView } from "./change-briefing";
+export {
+  BRIEFING_TEXT_KEYS,
+  breaksSummary,
+  briefingEnglish,
+  changesPending,
+  noBreaksText,
+  signalsText,
+} from "./change-briefing-model";
+export type {
+  BreakRow,
+  Briefing,
+  BriefingBreakGroup,
+  BriefingStory,
+  BriefingText,
+  BriefingTextKey,
+} from "./change-briefing-model";
+
 export { ChangeLine } from "./change-line";
 export type { ChangeLineCopy, ChangeLineProps, ChangeStat } from "./change-line";
 
@@ -73,6 +94,7 @@ export {
   buildRibbon,
   COVERAGE_ADD_COMMAND,
   docPageCount,
+  hasActNow,
   previousSnapshotAt,
   resolveOverviewRoutes,
 } from "./overview-model";

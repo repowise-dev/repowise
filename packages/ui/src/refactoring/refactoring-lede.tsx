@@ -19,6 +19,7 @@ import type {
   RefactoringOpportunityRollup,
 } from "@repowise-dev/types/refactoring";
 import type { QueueCounts } from "@repowise-dev/types/queue";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** The page's facet counts, by facet then value. */
 export type RefactoringFacets = RefactoringOpportunityPage["facets"];
@@ -81,7 +82,7 @@ function LedeChips({
         <button
           type="button"
           onClick={onSeeStructural}
-          className="rounded text-xs text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
         >
           See the{" "}
           <span className="font-mono tabular-nums">{formatNumber(structuralShown)}</span>{" "}

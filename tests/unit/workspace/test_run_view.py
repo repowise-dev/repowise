@@ -17,6 +17,7 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
 )
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.extractors.masstransit import NAMED_HERE
 from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 from repowise.core.workspace.repo_index import load_libraries_by_repo, load_services_by_repo
 from repowise.core.workspace.run_view import (
@@ -30,7 +31,11 @@ from repowise.core.workspace.run_view import (
     write_run_view,
 )
 from repowise.core.workspace.run_view.build import MAX_EVIDENCE, is_public_host
-from repowise.core.workspace.service_names import build_service_name_map
+from repowise.core.workspace.service_names import (
+    BasePath,
+    ServiceNameMap,
+    build_service_name_map,
+)
 from repowise.core.workspace.update import analysis_config_changed, run_cross_repo_hooks
 from repowise.core.workspace.update.phases import ANALYSIS_CONFIG_FILENAME
 
@@ -81,7 +86,7 @@ def _view(
 ) -> View:
     """The run view of a workspace holding *files* (``<repo>/<path>``, or a file at its root)."""
     _write(root, files)
-    names = build_service_name_map({r: root / r for r in services}, root)
+    names = build_service_name_map({r: root / r for r in services}, root, services)
     store = ContractStore(
         contracts=contracts or [], contract_links=links or [], service_names=names.to_dict()
     )
@@ -142,6 +147,7 @@ def test_deploy_files_give_programs_stores_and_outside_systems(tmp_path: Path) -
         "file": "compose.yml",
         "line": None,
         "says": "orders builds orders",
+        "says_own": None,
     }
     # An address in a CORS list is one that may call in, so orders calls no web.
     edges = _edges(view)
@@ -156,6 +162,7 @@ def test_deploy_files_give_programs_stores_and_outside_systems(tmp_path: Path) -
     assert [e["says"] for e in call["evidence"]] == ["web sets ORDERS_URL to orders"]
     assert view["services_first"] == {
         "show": True,
+        "offer": True,
         "why": "3 units in the deploy files, 1 known connection",
         "running": 3,
         "connections": 1,
@@ -181,8 +188,11 @@ def test_a_matched_contract_says_more_than_the_configuration(tmp_path: Path) -> 
     assert (call["basis"], call["protocol"], call["count"]) == ("contract", "http", 1)
     assert call["level"] == "unmeasured"  # the best of its links
     assert call["evidence"] == [
-        {"repo": "shop", "file": "web/main.go", "line": 7, "says": "calls GET /orders"},
-        {"repo": "shop", "file": "orders/main.go", "line": 7, "says": "serves GET /orders"},
+        {"repo": "shop", "file": file, "line": 7, "says": says, "says_own": None}
+        for file, says in (
+            ("web/main.go", "calls GET /orders"),
+            ("orders/main.go", "serves GET /orders"),
+        )
     ]
 
 
@@ -266,6 +276,23 @@ def test_a_gateway_routes_to_the_programs_it_names(tmp_path: Path) -> None:
         ("web", "routes", "orders"),
         ("web", "routes", "stock"),
     }
+
+
+def test_a_gateway_routes_to_the_program_of_the_service_on_a_localhost_port(tmp_path: Path) -> None:
+    clusters = {"o": {"Destinations": {"d": {"Address": "http://localhost:5001"}}}}
+    routes = {"o": {"ClusterId": "o", "Match": {"Path": "/orders/{**rest}"}}}
+    launch = {"profiles": {"http": {"applicationUrl": "http://localhost:5001"}}}
+    files = {
+        "shop/Proxy/Proxy.csproj": "<Project/>",
+        "shop/Proxy/appsettings.json": json.dumps(
+            {"ReverseProxy": {"Routes": routes, "Clusters": clusters}}
+        ),
+        "shop/Orders/Orders.csproj": "<Project/>",
+        "shop/Orders/Properties/launchSettings.json": json.dumps(launch),
+        "shop/compose.yml": "services:\n  edge: {build: Proxy}\n  orders-api: {build: Orders}\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(("Orders", "Proxy"))})
+    assert {k for k in _edges(view) if k[1] == "routes"} == {("Proxy", "routes", "Orders")}
 
 
 def test_code_nothing_deploys_can_run_when_it_serves(tmp_path: Path) -> None:
@@ -524,6 +551,32 @@ def test_a_link_with_one_end_left_out_leaves_no_program_behind(tmp_path: Path) -
     assert set(_nodes(view)) == {"a", "b"}
 
 
+@pytest.mark.parametrize("beside", ["", "  worker: {build: ., command: work, environment: *db}\n"])
+def test_a_migration_is_no_program_of_the_system(tmp_path: Path, beside: str) -> None:
+    files = {
+        "shop/app.py": "x = 1\n",
+        "shop/Dockerfile": "FROM python\nCMD serve\n",
+        "shop/compose.yml": (
+            "services:\n"
+            "  migrate: {build: ., command: migrate, environment: &db {DB_HOST: db}}\n"
+            "  api:\n"
+            "    build: .\n"
+            "    environment: *db\n"
+            "    depends_on: {migrate: {condition: service_completed_successfully}}\n"
+            "  db: {image: postgres}\n" + beside
+        ),
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices()})
+    names = {n["name"] for n in view["nodes"] if n["kind"] != "store"}
+    if beside:
+        assert names == {"api", "worker"}
+        assert view["services_first"]["show"] is True
+    else:
+        # The one program left goes by its service's name, and one program is no system.
+        assert names == {"shop"}
+        assert view["services_first"]["show"] is False
+
+
 @pytest.mark.parametrize(("command", "running"), [("serve", 1), ("", 2)])
 def test_copies_of_one_command_count_once(command: str, running: int) -> None:
     nodes = [
@@ -539,6 +592,30 @@ def test_copies_of_one_command_count_once(command: str, running: int) -> None:
         for name in ("a", "b")
     ]
     assert services_first(nodes, [])["running"] == running
+
+
+@pytest.mark.parametrize(
+    ("ends", "offer"),
+    [
+        (("app", "app"), True),
+        (("client", "app"), True),
+        (("app", "outside"), False),
+        (("app", "store"), False),
+        (("app", "unplaced"), False),
+    ],
+)
+def test_a_link_between_two_parts_of_the_code_offers_the_view(
+    ends: tuple[str, str], offer: bool
+) -> None:
+    """No deploy file starts them, so the view does not open first."""
+    nodes = [
+        {"id": str(i), "name": kind, "kind": kind, "basis": "runnable_code", "repo": "shop"}
+        for i, kind in enumerate(ends)
+    ]
+    nodes = [{**n, "path": n["id"], "detail": {}} for n in nodes]
+    kind = "uses" if ends[1] == "store" else "calls"
+    first = services_first(iter(nodes), [{"source": "0", "target": "1", "kind": kind}])
+    assert (first["show"], first["offer"]) == (False, offer)
 
 
 # -- a reader who may see some of the repos --------------------------------
@@ -587,7 +664,8 @@ def test_a_hidden_repo_leaves_no_trace(two_repos: View) -> None:
     # The compose file above the repos can name any of them, so no program or
     # store read from it is left, nor what is only listed for a link to one.
     assert view["nodes"] == [] and view["edges"] == []
-    assert view["services_first"]["running"] == 0
+    assert two_repos["services_first"]["offer"] is True
+    assert (view["services_first"]["running"], view["services_first"]["offer"]) == (0, False)
     assert repr(two_repos) == before
 
 
@@ -625,6 +703,137 @@ def test_a_shared_topic_says_only_what_the_visible_repo_wrote(tmp_path: Path) ->
     assert _nodes(view)["quiet"]["unwritten"] is True
     assert whole["detail"] == {"broker": "kafka"}
     assert not any("unwritten" in n or n["detail"] for n in seen.values())
+
+
+def _event(repo: str, role: str, *, named: bool, name: str = "Zz.My:OrderPlaced") -> Contract:
+    """A MassTransit end; *named* when *repo* writes or declares the full type name itself."""
+    mark = {NAMED_HERE: True} if named else {}
+    cid = f"topic::{name.lower()}"
+    return _contract(repo, None, cid, role, topic=name, broker="masstransit", **mark)
+
+
+def _view_of_events(root: Path, contracts: list[Contract]) -> View:
+    repos = {c.repo for c in contracts} | {"b"}
+    code = {f"{r}/main.go": "package main\n" for r in repos}
+    # It also calls out, so ``a`` is linked to more than the topic.
+    out = _contract("a", None, "http::GET::/x", "consumer", host="api.stripe.com", external=True)
+    return _view(root, code, {r: RepoServices() for r in sorted(repos)}, [*contracts, out])
+
+
+@pytest.mark.parametrize("role", ["provider", "consumer"])
+@pytest.mark.parametrize("both_ends", [False, True])
+def test_a_type_only_a_hidden_repo_declares_is_not_named(
+    tmp_path: Path, role: str, both_ends: bool
+) -> None:
+    other = "consumer" if role == "provider" else "provider"
+    rows = [_event("a", role, named=False)]
+    if both_ends:
+        rows.append(_event("b", other, named=True))
+    view = _view_of_events(tmp_path, rows)
+    assert "Zz.My:OrderPlaced" in _nodes(view)
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert "orderplaced" not in repr(seen).lower()
+    # Its own code is still what lists the program, and what it provides is what it names.
+    program = _nodes(seen)["a"]
+    says = "sends a message" if role == "provider" else "reads messages"
+    assert [e["says"] for e in program["evidence"]] == [says]
+    assert program["provides"] == {}
+    assert visible_run_view(view, ["a", "b"]) is view
+
+
+def test_a_type_a_visible_repo_names_is_shown(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    seen = visible_run_view(view, ["a", "c"])
+    assert ("a", "publishes", "Zz.My:OrderPlaced") in _edges(seen)
+    assert ("Zz.My:OrderPlaced", "delivers", "c") in _edges(seen)
+    assert set(_nodes(visible_run_view(view, ["c"]))) == {"c", "Zz.My:OrderPlaced"}
+
+
+def test_a_view_stored_without_the_marks_names_nothing_of_a_hidden_repo(tmp_path: Path) -> None:
+    call = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
+    )
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True), call]
+    )
+    for row in (*view["nodes"], *view["edges"]):
+        for key in ("named_by", "provides_own"):
+            row.pop(key, None)
+        for evidence in row["evidence"]:
+            del evidence["says_own"]
+    assert "Zz.My:OrderPlaced" in _nodes(visible_run_view(view, ["a", "b", "c"]))
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert {e["says"] for e in _nodes(seen)["a"]["evidence"]} == {""}
+    assert not any(word in repr(seen).lower() for word in ("orderplaced", "ledger"))
+
+
+def test_a_view_that_was_cut_down_can_be_cut_down_again(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    assert visible_run_view(visible_run_view(view, ["a", "c"]), ["a"]) == visible_run_view(
+        view, ["a"]
+    )
+
+
+def test_the_base_path_of_a_hidden_server_is_not_told(tmp_path: Path) -> None:
+    placed = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
+    )
+    view = _view_of_events(tmp_path, [placed, _event("a", "provider", named=True)])
+    assert [e["says"] for e in _nodes(view)["a"]["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a"])
+    assert [e["says"] for e in _nodes(seen)["a"]["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_base_path_is_told_when_a_visible_repo_gives_it(hidden: bool) -> None:
+    file = "cfg/auth.yml" if hidden else "a/svc/application.yml"
+    names = ServiceNameMap(
+        repos=frozenset({"a", "cfg"}),
+        base_paths=(BasePath("a", "", "/ledger", "spring_base_path", file),),
+    )
+    base = {"method": "GET", "path": "/ledger/x", "declared_path": "/x"}
+    contracts = [
+        _contract("a", "svc", "http::GET::/ledger/x", "provider", **base),
+        _contract("a", "web", "http::GET::/ledger/x", "consumer", **base),
+    ]
+    link = _link("http::GET::/ledger/x", ("a", "web"), ("a", "svc"))
+    store = ContractStore(contracts=contracts, contract_links=[link], service_names=names.to_dict())
+    services = {"a": RepoServices(("svc", "web")), "cfg": RepoServices()}
+    view = build_run_view(store, services, {}, services)
+    seen = visible_run_view(view, ["a"])
+    (edge,) = seen["edges"]
+    (whole,) = view["edges"]
+    assert {e["says"] for e in whole["evidence"]} == {"calls GET /ledger/x", "serves GET /ledger/x"}
+    if hidden:
+        assert "ledger" not in repr(seen)
+        assert {e["says"] for e in edge["evidence"]} == {"calls GET /x", "serves GET /x"}
+    else:
+        assert edge["evidence"] == whole["evidence"]
+
+
+def test_the_base_path_of_a_call_placed_by_its_host_is_not_told(tmp_path: Path) -> None:
+    code = {"a/main.go": "package main\n", "b/main.go": "package main\n"}
+    cid = "http::GET::/ledger/x"
+    contracts = [
+        _contract("a", None, cid, "consumer", method="GET", declared_path="/x"),
+        _contract("b", None, "http::GET::/other", "provider", method="GET"),
+    ]
+    link = _link(cid, ("a", None), ("b", None), provider_file="", strategy="host_only")
+    services = {"a": RepoServices(), "b": RepoServices(), "cfg": RepoServices()}
+    view = _view(tmp_path, code, services, contracts, [link])
+    (whole,) = view["edges"]
+    assert [e["says"] for e in whole["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a", "b"])
+    (edge,) = seen["edges"]
+    assert [e["says"] for e in edge["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
 
 
 def test_a_hidden_caller_is_not_told_by_the_code_it_calls(tmp_path: Path) -> None:
@@ -731,6 +940,111 @@ def test_a_program_needs_every_repo_it_was_read_from(tmp_path: Path) -> None:
     view = _view(tmp_path, files, {"cart": RepoServices(), "infra": RepoServices()})
     assert _nodes(view)["cart"]["repos"] == ["cart", "infra"]
     assert visible_run_view(view, ["cart"])["nodes"] == []
+
+
+@pytest.mark.parametrize(
+    ("db", "infra", "why"),
+    [
+        ("build: ../infra", {"Dockerfile": "FROM postgres:16\n"}, "builds on postgres:16"),
+        ("image: 'corp/infra:1'", {"Dockerfile": "FROM postgres:16\n"}, "builds on postgres:16"),
+        (
+            "image: '${DB_IMAGE}'",
+            {"compose.yml": "services:\n  db: {image: 'postgres:16'}\n"},
+            "db runs postgres:16",
+        ),
+    ],
+)
+def test_a_store_needs_every_repo_it_was_read_from(
+    tmp_path: Path, db: str, infra: dict[str, str], why: str
+) -> None:
+    files = {
+        "shop/main.go": "package main\n",
+        "shop/compose.yml": (
+            "services:\n"
+            "  web: {build: ., environment: {DB_HOST: db, CACHE_HOST: cache}}\n"
+            f"  db: {{{db}}}\n"
+            "  cache: {image: 'redis:7'}\n"
+        ),
+        **{f"infra/{name}": text for name, text in infra.items()},
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    [store] = [n for n in view["nodes"] if n["name"] == "db" and "shop" in n["repos"]]
+    assert store["repos"] == ["infra", "shop"] and store["detail"] == {"product": "postgres"}
+    assert ("infra", why) in {(e["repo"], e["says"]) for e in store["evidence"]}
+    seen = visible_run_view(view, ["shop"])
+    assert set(_nodes(seen)) == {"shop", "cache"}
+    assert set(_edges(seen)) == {("shop", "uses", "cache")}
+    assert "postgres" not in repr(seen) and "infra" not in repr(seen)
+
+
+@pytest.mark.parametrize("built", ["./postgres", "../infra/postgres"])
+def test_a_store_two_files_of_a_repo_start_is_one_store(tmp_path: Path, built: str) -> None:
+    folder = {"./postgres": "shop", "../infra/postgres": "infra"}[built]
+    files = {
+        "shop/compose.yml": f"services:\n  db: {{build: {built}}}\n",
+        "shop/compose.prod.yml": "services:\n  db: {image: 'postgres:16'}\n",
+        f"{folder}/postgres/Dockerfile": "FROM bitnami/postgresql:16\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    assert [n["repos"] for n in view["nodes"]] == [["shop"]]
+
+
+def test_a_store_known_from_several_repos_needs_one_of_them(tmp_path: Path) -> None:
+    says = "services:\n  db: {image: 'postgres:16'}\n"
+    files = {
+        "shop/compose.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+        "infra/compose.yml": says,
+        "ops/compose.yml": says,
+        "images/postgres/Dockerfile": "FROM postgres:16\n",
+    }
+    repos = ("shop", "infra", "ops", "images")
+    view = _view(tmp_path, files, {r: RepoServices() for r in repos})
+    [store] = [n for n in view["nodes"] if "shop" in n["repos"]]
+    assert store["repos"] == ["infra", "shop"]
+
+
+@pytest.mark.parametrize(
+    ("shop", "infra"),
+    [
+        (
+            {"compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n"},
+            {"compose.yml": "services:\n  postgres: {image: 'postgres:16'}\n"},
+        ),
+        (
+            {"compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n"},
+            {"postgres/Dockerfile": "FROM postgres:16\nCMD postgres\n"},
+        ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+            },
+            {"compose.yml": "services:\n  db: {image: 'postgres:16'}\n"},
+        ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+            },
+            {"postgres/Dockerfile": "FROM postgres:16\n"},
+        ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {build: ../infra}\n",
+            },
+            {"Dockerfile": "FROM postgres:16\n"},
+        ),
+    ],
+)
+def test_a_store_its_own_repo_names_needs_no_other(
+    tmp_path: Path, shop: dict[str, str], infra: dict[str, str]
+) -> None:
+    files = {f"shop/{name}": text for name, text in shop.items()}
+    files |= {f"infra/{name}": text for name, text in infra.items()}
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    [store] = visible_run_view(view, ["shop"])["nodes"]
+    assert store["repos"] == ["shop"] and store["detail"] == {"product": "postgres"}
 
 
 def test_a_repo_that_could_not_be_read_keeps_the_last_names_of_its_services(tmp_path: Path) -> None:

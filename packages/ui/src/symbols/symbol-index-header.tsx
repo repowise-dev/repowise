@@ -10,7 +10,7 @@ export function SymbolIndexHeader() {
   return (
     <div>
       <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold text-[var(--color-text-primary)]">
-        <Code2 className="h-5 w-5 text-[var(--color-accent-primary)]" />
+        <Code2 className="h-5 w-5 text-[var(--color-text-secondary)]" />
         Symbol Index
       </h1>
       <p className="text-sm text-[var(--color-text-secondary)]">

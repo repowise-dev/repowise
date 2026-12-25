@@ -28,6 +28,7 @@ _NOT_GRAPH_SOURCES = {
     "git_refs.py",
     "git_repo.py",
     "lazy_exports.py",
+    "one_file.py",
     "pipeline/__init__.py",
     "pipeline/parse_pool.py",
     "pipeline/phases/__init__.py",

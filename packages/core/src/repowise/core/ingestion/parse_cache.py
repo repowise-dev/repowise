@@ -69,7 +69,8 @@ def _models_schema_fingerprint(h: Any) -> None:
             continue
         if getattr(obj, "__module__", None) != models.__name__:
             continue  # skip re-exports; only fingerprint models.py's own types
-        h.update(f"dc:{name}".encode())
+        # A record with slots cannot be read from the pickle of one without.
+        h.update(f"dc:{name}:{'__slots__' in vars(obj)}".encode())
         for f in dataclasses.fields(obj):
             # ``str(f.type)`` is the annotation text (string under
             # ``from __future__ import annotations``); it changes whenever a
@@ -229,6 +230,10 @@ class ParseCache:
             parsed: Any = pickle.loads(blob)  # repowise-security-ignore: pickle_loads
         except Exception as exc:  # corrupt entry -> re-parse this file
             log.debug("parse_cache_entry_corrupt", path=file_info.path, error=str(exc))
+            self.misses += 1
+            return None
+        if parsed.file_info.language != file_info.language:
+            # Read as another language (a ``.h`` by its content): not this parse.
             self.misses += 1
             return None
         self.hits += 1

@@ -504,25 +504,40 @@ def render_context(
     return ContextText(declaration, f"const {var}: {name} = {{ {names} }};", notes)
 
 
+#: What an import to cut brings in, on plan detail only.
+_DETAIL_EDGE_KEYS = ("names", "name_count")
 #: What the renderer adds to a stored plan, served on plan detail only.
 _DETAIL_SYMBOL_KEYS = ("params", "returns", "signature_text", "return_text", "notes")
 #: Plan keys on detail only: Extract Method's call, span anchors and staged plan
-#: (stages, parameter object, residual), Extract Helper's calls to an existing function.
-_DETAIL_PLAN_KEYS = ("call_site", "anchors", "stages", "parameter_object", "orchestrator", "reuse")
+#: (stages, parameter object, residual), Extract Helper's calls to an existing function,
+#: Break Cycle's other links as good to cut.
+_DETAIL_PLAN_KEYS = (
+    "call_site",
+    "anchors",
+    "stages",
+    "parameter_object",
+    "orchestrator",
+    "reuse",
+    "equal_cuts",
+)
 
 
 def list_plan(plan: dict) -> dict:
     """*plan* without the rendered texts and typed slots, for a list row: a
     list serves every plan, and an agent reads the texts on one plan's
     detail."""
-    symbol = plan.get("new_symbol")
-    if not any(k in plan for k in _DETAIL_PLAN_KEYS) and not (
+    symbol, cuts = plan.get("new_symbol"), plan.get("cut_edges")
+    if not cuts and not any(k in plan for k in _DETAIL_PLAN_KEYS) and not (
         isinstance(symbol, dict) and any(k in symbol for k in _DETAIL_SYMBOL_KEYS)
     ):
         return plan
     out = {k: v for k, v in plan.items() if k not in _DETAIL_PLAN_KEYS}
     if isinstance(symbol, dict):
         out["new_symbol"] = {k: v for k, v in symbol.items() if k not in _DETAIL_SYMBOL_KEYS}
+    if cuts:
+        out["cut_edges"] = [
+            {k: v for k, v in edge.items() if k not in _DETAIL_EDGE_KEYS} for edge in cuts
+        ]
     return out
 
 

@@ -321,6 +321,34 @@ class BriefingTheme(BaseModel):
     more_changes: int = 0
 
 
+class BriefingBreakGroup(BaseModel):
+    component: str
+    title: str | None = None
+    count: int
+
+
+class BriefingStoryChange(BaseModel):
+    id: str
+    title: str
+    ref: str | None = None
+
+
+class BriefingStory(BaseModel):
+    """An area several changes worked on: the scope their titles declare, else
+    the folder."""
+
+    title: str
+    change_count: int
+    #: The first 10 of ``change_count``: those that share a phrase, then the
+    #: most production lines.
+    changes: list[BriefingStoryChange]
+    components: list[str]
+    #: Up to 3 folders.
+    paths: list[str]
+    #: Its share of the window and the phrase its changes share, in one line.
+    why: str
+
+
 class BriefingShape(BaseModel):
     """What the changes read for structure did to the code's shape, measured;
     each row names its change. Counts cover the ``read`` changes only."""
@@ -361,11 +389,17 @@ class BriefingCoverage(BaseModel):
     summaries: int
     #: Production changes: the ones an interface check is for.
     api_eligible: int = 0
-    #: Production changes whose interface comparison ran.
+    #: Production changes the compare of the window's two ends covered: all or none.
     api_checked: int = 0
-    #: Checked changes with a file parsed on one side only, so not compared.
+    #: Checked changes with a file parsed at one end only, so not compared.
     api_partial: int = 0
-    #: Every production change was checked, nothing pending or failed.
+    #: Breaks left out, as a commit that landed no change of the window made them.
+    api_outside: int = 0
+    #: The compare is still to make; ``structure_pending`` counts it too.
+    api_pending: bool = False
+    #: Why there is no compare, when there is none to wait for.
+    api_reason: str | None = None
+    #: Every production file the window changed was compared, and no break left out.
     complete: bool = False
 
 
@@ -375,6 +409,8 @@ class ChangeBriefingResponse(BaseModel):
 
     window: BriefingWindow
     depth: Literal["plain", "technical"]
+    #: Up to 3, largest first; empty when no area stands out.
+    stories: list[BriefingStory] = []
     themes: list[BriefingTheme]
     #: Public API the window removed or changed in a way not known to be safe,
     #: measured rows first. Each row adds ``ref`` (its change's forge ref),
@@ -383,6 +419,8 @@ class ChangeBriefingResponse(BaseModel):
     might_break: list[dict[str, Any]]
     #: Every breaking row in the window; ``might_break`` lists the first 20.
     might_break_total: int = 0
+    #: Every one of those rows by component, most first.
+    might_break_groups: list[BriefingBreakGroup] = []
     #: The rows whose certainty is ``measured``.
     might_break_measured: int = 0
     shape: BriefingShape

@@ -132,7 +132,6 @@ def _inputs(parsed, pagerank, betweenness, community, cfg):
         betweenness=betweenness,
         community=community,
         community_info=None,
-        sccs=[],
         git_meta_map=None,
         config=cfg,
     )

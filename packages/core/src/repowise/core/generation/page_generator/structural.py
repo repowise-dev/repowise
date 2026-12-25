@@ -2,10 +2,9 @@
 
 Two different jobs share this machinery, and telling them apart matters:
 
-**Sole renderers.** ``file_page``, ``symbol_spotlight``, ``api_contract``,
-``infra_page`` and ``scc_page`` state facts a parser knows
-exactly: symbols, signatures, imports, dependents, cycle membership, git
-history. A model adds nothing to that and introduces staleness, so these have
+**Sole renderers.** ``file_page``, ``symbol_spotlight``, ``api_contract`` and
+``infra_page`` state facts a parser knows exactly: symbols, signatures,
+imports, dependents, git history. A model adds nothing to that and introduces staleness, so these have
 one renderer and no model path at all. Their templates sit at
 ``templates/<name>.j2``.
 
@@ -37,6 +36,7 @@ from ..models import (
     compute_source_hash,
 )
 from ..onboarding.slots import slot_metadata
+from ..prose import rest_inline
 from ..public_api import is_public_api
 from .helpers import _extract_summary, _now_iso
 
@@ -73,17 +73,6 @@ def oneline(value: object, limit: int = _ONELINE_LIMIT) -> str:
     return text
 
 
-# reStructuredText roles (:meth:`x`, :class:`~pkg.X`) and the double-backtick
-# literal. Our docstrings are predominantly Sphinx flavoured, and markdown
-# renders none of it: ``:meth:`foo``` shows the role name as body text and the
-# double backticks come out as a stray empty code span.
-# Allow-listed rather than ``:[a-z:]+:`` so ordinary prose is left alone. A
-# permissive pattern eats any "word:word:" that happens to precede a backtick,
-# which turns "O(n:m:`k`)" into "O(n`k`)".
-_REST_ROLE_RE = re.compile(
-    r":(?:py:)?(?:(?:meth|class|func|attr|mod|data|exc|obj|const):`[~!]?\.?|(?:ref|term|doc|file|envvar):`~?)"
-    r"([^`]+?)(?:\s+<[^<>`]*>)?`"
-)
 # A directive owns its indented body, so dropping only the ``.. note::`` line
 # leaves the body dangling at +4 spaces, which markdown then renders as a code
 # block. Consume the body with it.
@@ -97,8 +86,6 @@ _REST_TITLE_RE = re.compile(
     r"^(?:([=\-~^\"'*+#])\1{2,}[ \t]*\n)?([^\n]*\S)[ \t]*\n([=\-~^\"'*+#])\3{2,}[ \t]*$",
     re.MULTILINE,
 )
-# Not preceded or followed by a third backtick, so a ``` fence is left intact.
-_DOUBLE_TICK_RE = re.compile(r"(?<!`)``([^`\n]+)``(?!`)")
 _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 
 
@@ -124,10 +111,7 @@ def as_markdown(value: object) -> str:
 
     text = _FENCE_RE.sub(_stash, text)
     text = _REST_DIRECTIVE_RE.sub("", text)
-    # ``:meth:`Store.get``` -> ``Store.get``, keeping the reference visible as
-    # code rather than dropping it.
-    text = _REST_ROLE_RE.sub(r"`\1`", text)
-    text = _DOUBLE_TICK_RE.sub(r"`\1`", text)
+    text = rest_inline(text)
     text = dedent_body(text).strip()
     text = _REST_TITLE_RE.sub(_rest_title, text)
     for i, fence in enumerate(fences):
@@ -596,7 +580,7 @@ def structural_fingerprint(
 def structural_content_hash(subject_hash: str, fingerprint: str) -> str:
     """Reuse key for a structural page: its subject folded with the salt.
 
-    Empty when the subject has no stable hash of its own (a layer, a cycle).
+    Empty when the subject has no stable hash of its own (a layer).
     Those pages are repo-wide, so an update leaves them to a full run rather
     than refreshing them per file, and an empty hash keeps them out of the
     fingerprint-staleness sweep instead of re-rendering every one of them on
@@ -856,25 +840,6 @@ class StructuralRenderMixin:
             ctx=ctx,
         )
 
-    def _structural_scc_page(self, ctx: Any, scc_id: str, title: str) -> GeneratedPage:
-        return self._structural_page(
-            page_type="scc_page",
-            target_path=scc_id,
-            title=title,
-            template="scc_page.j2",
-            ctx=ctx,
-            # The heading says where the cycle is. The page id stays the hash
-            # and the page still prints it, so a log line or a link naming one
-            # still resolves.
-            page_title=title,
-            # Ranked by how many cross-edges each file carries: the highest
-            # is the cheapest place to break the cycle. Computed here rather
-            # than in Jinja because the template language makes grouping
-            # painful and this is the one genuinely useful thing the page can
-            # say that the LLM page says in prose.
-            decouple_ranking=_rank_cycle_participants(ctx),
-        )
-
     def _structural_api_contract(
         self, ctx: Any, file_path: str, title: str, subject_hash: str = ""
     ) -> GeneratedPage:
@@ -918,7 +883,12 @@ class StructuralRenderMixin:
         )
 
     def _stub_repo_overview(
-        self, ctx: Any, repo_name: str, title: str, repo_git_summary: dict | None
+        self,
+        ctx: Any,
+        repo_name: str,
+        title: str,
+        repo_git_summary: dict | None,
+        introduction: Any = None,
     ) -> GeneratedPage:
         return self._stub_page(
             page_type="repo_overview",
@@ -927,6 +897,7 @@ class StructuralRenderMixin:
             template="repo_overview.j2",
             ctx=ctx,
             repo_git_summary=repo_git_summary,
+            introduction=introduction,
         )
 
     def _stub_onboarding_page(self, spec: Any, ctx: Any, target_path: str) -> GeneratedPage:
@@ -968,25 +939,3 @@ class StructuralRenderMixin:
         page.metadata.update(slot_metadata(spec.slot))
         page.metadata["model_free"] = True
         return page
-
-
-def _rank_cycle_participants(ctx: Any) -> list[dict]:
-    """Order a cycle's files by how many of its edges they carry.
-
-    A file that both imports and is imported by the rest of the cycle is
-    where the loop is tightest, so it is the first place to look when
-    breaking it. Returns ``[{"path", "out", "in", "total"}]``, highest first.
-    """
-    counts: dict[str, dict[str, int]] = {f: {"out": 0, "in": 0} for f in ctx.files}
-    for edge in ctx.cross_imports:
-        src, dst = edge.get("from", ""), edge.get("to", "")
-        if src in counts:
-            counts[src]["out"] += 1
-        if dst in counts:
-            counts[dst]["in"] += 1
-    ranked = [
-        {"path": path, "out": c["out"], "in": c["in"], "total": c["out"] + c["in"]}
-        for path, c in counts.items()
-    ]
-    ranked.sort(key=lambda r: (-r["total"], r["path"]))
-    return ranked

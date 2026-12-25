@@ -12,7 +12,7 @@ import { cn } from "../lib/cn";
  * - `link`: the card is itself the focusable control (an `<a>` or `<button>`),
  *   so it carries the focus ring.
  *
- * `highlighted` holds the strong hairline with a faint accent ring, for a card
+ * `highlighted` holds the strong hairline with a faint plum ring, for a card
  * the page just scrolled to.
  */
 export type HairlineCardVariant = "static" | "group" | "link";
@@ -33,6 +33,6 @@ export function hairlineCardClass(
 ): string {
   return cn(
     BASE,
-    highlighted ? `${STRONG} ring-1 ring-[var(--color-accent-primary)]/40` : VARIANT[variant],
+    highlighted ? `${STRONG} ring-1 ring-[var(--color-accent-secondary)]/40` : VARIANT[variant],
   );
 }

@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from repowise.core.config_text import load_toml
+
 from ..entry_candidacy import is_header
 from .extractors.synthetic_symbols.cpp_macros import _code_only
 from .languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
@@ -1071,7 +1073,7 @@ def _listed_path(literal: str, base_dir: str, top: str) -> str | None:
 def _pyproject_ext_sources(pyproject: Any) -> list[str]:
     """The ``sources`` of every setuptools extension a pyproject declares."""
     try:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="ignore"))
+        data = load_toml(pyproject.read_text(encoding="utf-8", errors="ignore"), pyproject)
     except (OSError, tomllib.TOMLDecodeError):
         return []
     tool = data.get("tool")

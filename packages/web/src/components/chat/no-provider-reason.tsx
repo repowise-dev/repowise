@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** The composer's no-provider state: "Add a model" opens the model sheet
  *  (mounted by the chat surface, so it outlives this reason), and the
@@ -34,7 +35,7 @@ export function NoProviderReason({
         link: (chunks) => (
           <Link
             href="/settings/models"
-            className="text-[var(--color-accent-primary)] hover:underline"
+            className={INLINE_LINK}
           >
             {chunks}
           </Link>

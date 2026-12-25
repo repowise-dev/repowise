@@ -31,7 +31,7 @@ describe("hairlineCardClass", () => {
   it("holds the strong hairline with a faint accent ring when highlighted", () => {
     const classes = tokens("group", true);
     expect(classes).toContain("border-[var(--color-border-hover)]");
-    expect(classes).toContain("ring-[var(--color-accent-primary)]/40");
+    expect(classes).toContain("ring-[var(--color-accent-secondary)]/40");
     expect(classes).not.toContain("border-[var(--color-border-default)]");
   });
 });

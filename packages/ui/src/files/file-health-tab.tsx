@@ -348,7 +348,7 @@ export function FileHealthTab({
                   {symbolHref ? (
                     <a
                       href={symbolHref(b.symbol_id)}
-                      className="hover:text-[var(--color-accent-primary)] hover:underline"
+                      className="hover:text-[var(--color-text-primary)] hover:underline"
                     >
                       {name}
                     </a>

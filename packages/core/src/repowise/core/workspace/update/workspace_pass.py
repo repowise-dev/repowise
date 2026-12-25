@@ -44,6 +44,7 @@ from ...pipeline.incremental.prune import (
     clear_prune_refusal,
     record_prune_refusal,
 )
+from ...pipeline.persist import graph_outdated
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
@@ -51,6 +52,7 @@ from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
     member_error,
+    owe_rescore,
     read_repo_state,
     reconcile_repo_head_commit,
     stamp_workspace_entry,
@@ -336,6 +338,14 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
             try:
                 update_started = time.monotonic()
                 repo_state = read_repo_state(path)
+                # A graph other code built is rebuilt, and moves every score.
+                rebuild = graph_outdated(path)
+                if rebuild:
+                    owe_rescore(path)
+                rescore = rebuild or health_analyzer_changed(repo_state)
+                # Rebuilt before, short of a file that did not parse: scored
+                # again once it is whole, not on every commit until then.
+                short = not rescore and graph_outdated(path, tried_counts=False)
                 result = await update_single_repo_index(
                     path,
                     commit_depth=update_pass.commit_depth,
@@ -343,7 +353,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                     include_working_tree=update_pass.include_working_tree,
                     # Rows an older analyzer or scanner wrote are redone whole,
                     # as the single-repo update does, even with no file changed.
-                    rescore_health=health_analyzer_changed(repo_state),
+                    rescore_health=rescore,
                     rescan_security=security_scanner_changed(repo_state),
                 )
                 if result.updated and result.phase_timings is None:
@@ -357,6 +367,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             if result.updated and new_head:
                 _write_repo_state(path, alias, new_head, first_time, result)
+                if short and not graph_outdated(path, tried_counts=False):
+                    owe_rescore(path)
                 # Keep the DB freshness stamp in lockstep with last_sync_commit.
                 # The no-relevant-changes incremental path returns updated=True
                 # without re-running DB persistence, so the row would otherwise
@@ -431,7 +443,11 @@ def _save_prune_hold(path: Path, failed_steps: list[str]) -> None:
 
 
 def _write_repo_state(
-    path: Path, alias: str, new_head: str, first_time: bool, result: RepoUpdateResult
+    path: Path,
+    alias: str,
+    new_head: str,
+    first_time: bool,
+    result: RepoUpdateResult,
 ) -> None:
     """Advance ``state.json`` to *new_head* after a successful repo update."""
     state_path = path / ".repowise" / "state.json"

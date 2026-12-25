@@ -12,7 +12,7 @@ import re
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
-from repowise.core.workspace.origins import ContractOrigin
+from repowise.core.workspace.origins import HANDLER_WRAPS_KEY, ContractOrigin
 
 from ..dialect import build_contract
 from ..langs import JS_TS
@@ -92,6 +92,7 @@ def build_provider_contract(
     origin: ContractOrigin = ContractOrigin.ROUTE_REGISTRATION,
     handler: str | None = None,
     handler_lines: tuple[int, int] | None = None,
+    handler_wraps: tuple[str, ...] = (),
 ) -> Contract | None:
     """Build a provider contract, or ``None`` if the path is unusable.
 
@@ -107,6 +108,9 @@ def build_provider_contract(
 
     *handler_lines* are the first and last line of a handler written inside the
     registration. It has no symbol, so its lines are what a reader joins calls on.
+
+    *handler_wraps* are the names handed to a handler that is a call
+    (``adminOnly(users.list)``), see :mod:`.wrapped`.
     """
     if not path_raw.strip():
         return None
@@ -126,8 +130,40 @@ def build_provider_contract(
             "framework": framework,
             **({"handler": handler} if handler else {}),
             **({"handler_lines": list(handler_lines)} if handler_lines else {}),
+            **({HANDLER_WRAPS_KEY: list(handler_wraps)} if handler_wraps else {}),
         },
     )
+
+
+#: What opens a route segment past itself, in any framework's spelling:
+#: ``{rest:path}``, ``<path:rest>``, ``[...slug]``, ``*rest``, ``.+``.
+_OPEN_SEGMENT_RE = re.compile(r"\*|\.\.\.|\.\+|:path\b|<path:|(?:^|/)\$(?:/|$)")
+
+
+def open_route_head(contract: Contract) -> list[str] | None:
+    """The fixed segments of a route that also serves paths below them, else ``None``.
+
+    The contract id reads a catch-all as one ``{param}``, so this asks the path as
+    its source writes it, which the contract keeps in its name. Next.js writes it
+    in the file's own path.
+    """
+    written = contract.symbol_name.partition(" ")[2]
+    whole = _route_segments(contract.contract_id.split("::", 2)[2])
+    found = _OPEN_SEGMENT_RE.search(written)
+    if found is None:
+        if "[..." in contract.file_path and whole[-1:] == ["{param}"]:
+            return whole[:-1]
+        # ``net/http`` serves everything below a path that ends in a slash.
+        return whole if contract.meta.get("framework") == "go" and written.endswith("/") else None
+    at = found.start() + found.group().startswith("/")
+    head = _route_segments(normalize_http_path(written[: written.rfind("/", 0, at) + 1]))
+    # A base path set elsewhere is in the id and not in the name.
+    base = max(0, len(whole) - len(_route_segments(normalize_http_path(written))))
+    return whole[: base + len(head)]
+
+
+def _route_segments(path: str) -> list[str]:
+    return [s for s in path.split("/") if s]
 
 
 def build_consumer_contract(

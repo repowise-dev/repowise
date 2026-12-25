@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import update
 
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
+from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _answer_pipeline
 from repowise.server.mcp_server._name_documents import (
     build_name_index,
@@ -83,6 +84,7 @@ async def _seed(session, rid: str) -> None:
                 repository_id=rid,
                 node_id=path,
                 node_type="file",
+                is_test=is_test_related_path(path, "python"),
                 language="python",
                 symbol_count=len(names),
                 created_at=_NOW,
@@ -257,3 +259,170 @@ async def test_hybrid_retrieve_fuses_the_leg(setup_mcp, session):
     row = next(h for h in hits if h["page_id"] == f"file:{_TARGET}")
     assert "names" in row["_sources"]
     assert _answer_pipeline.retrieval_legs().get("names") == "ok"
+
+
+class _Rows:
+    """A session whose every query finds no rows."""
+
+    async def execute(self, _query):
+        return SimpleNamespace(all=list)
+
+
+@pytest.fixture
+def sealed_dir(tmp_path, monkeypatch):
+    """Where the served index keeps its sealed copies, signed with a key of the test's own."""
+    from repowise.core import cache_seal
+
+    monkeypatch.setenv("REPOWISE_CACHE_HMAC_KEY", "ab" * 32)
+    cache_seal.reset_key_cache_for_tests()
+    (tmp_path / ".repowise").mkdir()
+    yield tmp_path / ".repowise" / "mcp_cache"
+    cache_seal.reset_key_cache_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(
+    ctx, repo_id, sealed_dir, monkeypatch
+):
+    import asyncio
+    import threading
+
+    from repowise.server.mcp_server import _graph_files, _name_documents
+
+    real = _name_documents.build_name_index
+    calls = []
+    started, may_finish = threading.Event(), threading.Event()
+
+    def held(paths, rows):
+        calls.append(1)
+        started.set()
+        may_finish.wait(10)
+        return real(paths, rows)
+
+    monkeypatch.setattr(_name_documents, "_BUILDS", {})
+    monkeypatch.setattr(_name_documents, "build_name_index", held)
+    question = asyncio.create_task(name_document_pages(ctx, _QUESTION, max_files=8))
+    assert await asyncio.to_thread(started.wait, 10)
+    question.cancel()  # what a timeout does to its caller
+    with pytest.raises(asyncio.CancelledError):
+        await question
+    sealed = sealed_dir / f"{repo_id}.name_documents"
+    assert not sealed.exists()
+    may_finish.set()
+    async with asyncio.timeout(10):
+        while not sealed.exists():
+            await asyncio.sleep(0.01)
+
+    # What a new process starts with: it loads the sealed copy, builds nothing.
+    _graph_files.reset_cache()
+    _name_documents._BUILDS.clear()
+    assert (await _paths(ctx))[0] == (_TARGET, "file")
+    assert calls == [1]
+
+
+def test_a_process_that_ends_before_its_build_still_seals_it(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    from repowise.server.mcp_server import _name_documents
+
+    stored = []
+    started = threading.Event()
+
+    def held(paths, rows):
+        started.set()
+        # Finish only once the ending loop has cancelled the build's future.
+        deadline = time.monotonic() + 10
+        while not _name_documents._BUILDS["r1"][1].cancelled():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        return "index"
+
+    async def no_index(session, repo_id, name, build):
+        return await build()
+
+    async def one_answer():
+        question = asyncio.create_task(_name_documents._name_doc_index(_Rows(), "r1"))
+        async with asyncio.timeout(10):
+            # Not only registered: a build no worker has picked up is cancelled too.
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+        question.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await question
+
+    async def repo(_session):
+        return None
+
+    async def paths(_session, _repo_id):
+        return ()
+
+    monkeypatch.setattr(_name_documents, "_BUILDS", {})
+    monkeypatch.setattr(_name_documents, "_get_repo", repo)
+    monkeypatch.setattr(_name_documents, "index_state_key", lambda _repo: "k")
+    monkeypatch.setattr(_name_documents, "graph_file_paths", paths)
+    monkeypatch.setattr(_name_documents, "per_index", no_index)
+    monkeypatch.setattr(_name_documents, "_stored_path", lambda *_: tmp_path / "sealed")
+    monkeypatch.setattr(_name_documents, "build_name_index", held)
+    monkeypatch.setattr(_name_documents, "_store", lambda *a: stored.append(a[-1]))
+    asyncio.run(one_answer())
+    assert stored == ["index"]
+
+
+@pytest.mark.asyncio
+async def test_a_normal_cold_build_is_sealed_once(ctx, repo_id, sealed_dir, monkeypatch):
+    import asyncio
+
+    from repowise.core import cache_seal
+    from repowise.server.mcp_server import _graph_files
+
+    stored = []
+    real = cache_seal.dump_sealed_pickle
+
+    def spy(path, value, **kw):
+        stored.append(path.name)
+        real(path, value, **kw)
+
+    monkeypatch.setattr(cache_seal, "dump_sealed_pickle", spy)
+    await name_document_pages(ctx, _QUESTION, max_files=8)
+    await asyncio.gather(*list(_graph_files._PENDING_STORES))
+
+    assert stored.count(f"{repo_id}.name_documents") == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_and_stamp_skips_cache_when_a_leg_timed_out(monkeypatch):
+    from repowise.server.mcp_server.tool_answer import answer
+
+    writes = []
+
+    async def fake_write(*args, **kwargs):
+        writes.append(1)
+
+    async def fake_episode(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(answer, "_write_answer_cache", fake_write)
+    monkeypatch.setattr(answer, "_attach_episode", fake_episode)
+    monkeypatch.setattr(answer, "_retrieval_legs", lambda: {"names": "timeout"})
+
+    ask = SimpleNamespace(
+        ctx=SimpleNamespace(path="."),
+        question=_QUESTION,
+        repository=SimpleNamespace(name="demo"),
+        repo_id="r1",
+        t0=0.0,
+    )
+    payload: dict = {}
+    await answer._cache_and_stamp(
+        payload,
+        ask,
+        write_cache=True,
+        qhash="q1",
+        provider=None,
+        confidence="low",
+        targets=[],
+    )
+    assert writes == []
+    assert payload["_meta"]["retrieval_degraded"] == ["names"]

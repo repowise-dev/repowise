@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { PeriodHealthSummaryResponse, WinsResponse } from "@repowise-dev/types/history";
+import type { ActionsResponse } from "@repowise-dev/types/actions";
 import type { OverviewSummaryResponse } from "@repowise-dev/types/overview";
 
 import { AttentionAreas } from "../../src/overview/attention-areas.js";
 import { HealthLede } from "../../src/overview/health-lede.js";
 import { OverviewBody } from "../../src/overview/overview-body.js";
-import { buildExplore, buildReads, inventoryRows } from "../../src/overview/overview-model.js";
+import { buildExplore, buildReads, hasActNow, inventoryRows } from "../../src/overview/overview-model.js";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
 
@@ -135,7 +136,10 @@ describe("OverviewBody", () => {
     expect(screen.getByRole("link", { name: /Decisions/ })).toHaveAttribute("href", "/r/decisions");
   });
 
-  it("orders the current change, the setup step, the snapshot, Do next, wins, the week, ask, the inventory, Explore, then optional setup", () => {
+  it.each([
+    ["what changed before Do next", false, ["Last 7 days", "DO NEXT", "WINS"]],
+    ["Do next before what changed when something cannot wait", true, ["DO NEXT", "WINS", "Last 7 days"]],
+  ])("puts %s, between the snapshot and the ask box", (_name, actNow, middle) => {
     const { container } = render(
       <OverviewBody
         summary={{
@@ -145,6 +149,7 @@ describe("OverviewBody", () => {
         } as unknown as OverviewSummaryResponse}
         routes={{ base: "/r" }}
         now={NOW}
+        actNow={actNow}
         slots={{
           startHere: <p>START HERE</p>,
           currentChange: <p>CURRENT CHANGE</p>,
@@ -161,9 +166,7 @@ describe("OverviewBody", () => {
       "CURRENT CHANGE",
       "NEXT STEP",
       "Code health",
-      "DO NEXT",
-      "WINS",
-      "Last 7 days",
+      ...middle,
       "ASK",
       "All findings by area",
       "Explore this codebase",
@@ -173,6 +176,33 @@ describe("OverviewBody", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     // The report's Start here stays on the report page.
     expect(text).not.toContain("START HERE");
+  });
+
+  it("keeps the attention areas before what changed for a host without actions", () => {
+    const { container } = render(
+      <OverviewBody
+        summary={{
+          ...summary(),
+          attention: [{ id: "health-a.py", type: "hotspot", title: "x", target: "a.py", severity: "high", score: 1 }],
+        } as unknown as OverviewSummaryResponse}
+        routes={{ base: "/r" }}
+        now={NOW}
+        slots={{ wins: <p>WINS</p> }}
+      />,
+    );
+    const text = container.textContent ?? "";
+    const order = ["Needs attention", "WINS", "Last 7 days"].map((s) => text.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("knows a work list that cannot wait by the Now tier of the week it opens on", () => {
+    const view = (week: object, quarter: object) =>
+      ({ horizons: { week: { by_tier: week }, quarter: { by_tier: quarter } } }) as unknown as ActionsResponse;
+    expect(hasActNow(view({ act_now: 1 }, {}))).toBe(true);
+    expect(hasActNow(view({ plan: 3 }, { act_now: 1 }))).toBe(false);
+    expect(hasActNow(view({ plan: 3, act_now: 0 }, { plan: 9 }))).toBe(false);
+    expect(hasActNow(null)).toBe(false);
   });
 
   it("shows each standing figure with its context and a door to its page, and leaves them out of Explore", () => {

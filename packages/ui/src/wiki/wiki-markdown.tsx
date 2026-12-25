@@ -4,7 +4,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
 import { MermaidDiagram } from "./mermaid-diagram";
-import { useState, useEffect, useMemo } from "react";
+import { Fragment, useState, useEffect, useMemo } from "react";
 import { Copy, Check } from "lucide-react";
 import { cn } from "../lib/cn";
 import {
@@ -19,6 +19,7 @@ import {
   type PathIndex,
   type PathIndexablePage,
 } from "./path-index";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /**
  * Resolves an inline backtick ref to an internal wiki page href, or null
@@ -38,6 +39,22 @@ type WikiLinkComponent = React.ElementType<{
   title?: string;
   children: React.ReactNode;
 }>;
+
+/** A path or signature that wraps where code reads on: after `/`, `<` or `(`, never inside `->`. */
+function CodeBreaks({ text }: { text: string }) {
+  return text.split(/(->)|(?<=[/<(])(?=[\w[.])/).map((part, i) =>
+    part === "->" ? (
+      <span key={i} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : part ? (
+      <Fragment key={i}>
+        {i > 0 ? <wbr /> : null}
+        {part}
+      </Fragment>
+    ) : null,
+  );
+}
 
 function slugify(text: string): string {
   return text
@@ -78,49 +95,46 @@ function ClientCodeBlock({ code, language }: { code: string; language: string })
   }
 
   return (
-    <div className="group relative my-4 rounded-lg border border-[var(--color-border-default)] overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-1.5 bg-[var(--color-bg-elevated)] border-b border-[var(--color-border-default)]">
-        {language && (
-          <span className="text-xs font-mono text-[var(--color-text-tertiary)]">
-            {language}
-          </span>
+    // The code well and nothing else: the copy button shows on hover or focus,
+    // and always where there is no hover (touch).
+    <div className="group relative my-5 rounded-md bg-[var(--color-bg-inset)]">
+      <button
+        type="button"
+        onClick={copy}
+        className={cn(
+          "absolute top-1.5 right-1.5 z-10 rounded bg-[var(--color-bg-inset)] p-1.5 text-[var(--color-text-tertiary)] opacity-0 transition-opacity",
+          "hover:text-[var(--color-text-primary)] group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
         )}
-        <button
-          onClick={copy}
-          className={cn(
-            "ml-auto flex items-center gap-1 text-xs text-[var(--color-text-tertiary)]",
-            "hover:text-[var(--color-text-secondary)] transition-colors",
-          )}
-          aria-label="Copy code"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3.5 w-3.5" />
-              Copied
-            </>
-          ) : (
-            <>
-              <Copy className="h-3.5 w-3.5" />
-              Copy
-            </>
-          )}
-        </button>
-      </div>
+        aria-label={copied ? "Copied" : "Copy code"}
+      >
+        {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      </button>
       {html ? (
         <div
-          className="overflow-x-auto text-sm [&>pre]:p-4 [&>pre]:m-0 [&>pre]:bg-transparent!"
+          className={cn(CODE_WELL, "[&>pre]:m-0 [&>pre]:bg-transparent!")}
           dangerouslySetInnerHTML={{ __html: html /* shiki output; repowise-security-ignore: unsafe_inner_html */ }}
         />
       ) : (
-        <pre className="overflow-x-auto p-4 bg-[var(--color-bg-inset)]">
-          <code className="text-xs font-mono text-[var(--color-text-primary)]">
-            {code}
-          </code>
+        <pre className={cn(CODE_WELL, "text-[var(--color-text-primary)]")}>
+          <code>{code}</code>
         </pre>
       )}
     </div>
   );
 }
+
+/**
+ * The one reading style: every wiki page, the file page's docs tab and
+ * rendered repository Markdown. Sizes are the design language's reading
+ * ladder (body 16, list 15.5, h2 24, h3 20), written out because the
+ * `text-base` / `text-2xl` utilities carry the denser product scale.
+ */
+const HEADING =
+  "font-serif font-semibold tracking-tight text-[var(--color-text-primary)] text-balance [overflow-wrap:anywhere] scroll-mt-16 first:mt-0";
+// A loose list wraps each item in a paragraph; the item sets the rhythm, not that paragraph.
+const LIST =
+  "mb-5 space-y-1.5 text-[0.96875rem] leading-[1.65] text-[var(--color-text-secondary)] marker:text-[var(--color-text-tertiary)] [&_ol]:mt-1.5 [&_ol]:mb-0 [&_ul]:mt-1.5 [&_ul]:mb-0 [&>li>p]:mb-2 [&>li>p]:text-[length:inherit] [&>li>p]:leading-[inherit] [&>li>p:last-child]:mb-0";
+const CODE_WELL = "overflow-x-auto p-4 font-mono text-[0.875rem] leading-[1.6]";
 
 function buildComponents(
   resolve: WikiLinkLookups | null,
@@ -135,7 +149,7 @@ function buildComponents(
     const text = typeof children === "string" ? children : extractText(children);
     const id = slugify(text);
     return (
-      <h1 id={id} className="mt-10 mb-4 font-serif text-3xl font-semibold tracking-tight text-[var(--color-text-primary)] first:mt-0 scroll-mt-16">
+      <h1 id={id} className={cn(HEADING, "mt-10 mb-4 text-[1.875rem] leading-tight")}>
         {children}
       </h1>
     );
@@ -144,7 +158,7 @@ function buildComponents(
     const text = typeof children === "string" ? children : extractText(children);
     const id = slugify(text);
     return (
-      <h2 id={id} className="mt-9 mb-3 font-serif text-2xl font-semibold tracking-tight text-[var(--color-text-primary)] scroll-mt-16">
+      <h2 id={id} className={cn(HEADING, "mt-10 mb-3 text-[1.5rem] leading-[1.3]")}>
         {children}
       </h2>
     );
@@ -153,27 +167,34 @@ function buildComponents(
     const text = typeof children === "string" ? children : extractText(children);
     const id = slugify(text);
     return (
-      <h3 id={id} className="mt-7 mb-2 font-serif text-xl font-semibold text-[var(--color-text-primary)] scroll-mt-16">
+      <h3 id={id} className={cn(HEADING, "mt-7 mb-2 text-[1.25rem] leading-[1.35]")}>
         {children}
       </h3>
     );
   },
+  // Below h3 the outline is done: plain weight in the body face, so a deep
+  // heading in a quoted document still reads as one.
+  h4: ({ children }) => (
+    <h4 className="mt-6 mb-1.5 text-[1rem] font-semibold text-[var(--color-text-primary)] scroll-mt-16">
+      {children}
+    </h4>
+  ),
   p: ({ children }) => (
-    <p className="mb-4 text-base leading-[1.75] text-[var(--color-text-secondary)]">
+    <p className="mb-4 text-[1rem] leading-[1.7] text-[var(--color-text-secondary)]">
       {children}
     </p>
   ),
   ul: ({ children }) => (
-    <ul className="mb-4 ml-4 space-y-1.5 list-disc text-base text-[var(--color-text-secondary)]">
+    <ul className={cn(LIST, "ml-4 list-disc")}>
       {children}
     </ul>
   ),
   ol: ({ children }) => (
-    <ol className="mb-4 ml-7 space-y-1.5 list-decimal text-base text-[var(--color-text-secondary)]">
+    <ol className={cn(LIST, "ml-6 list-decimal")}>
       {children}
     </ol>
   ),
-  li: ({ children }) => <li className="leading-7">{children}</li>,
+  li: ({ children }) => <li>{children}</li>,
   code: ({ className, children, ...props }) => {
     const langMatch = className?.match(/language-(\w+)/);
     const lang = langMatch?.[1];
@@ -184,7 +205,7 @@ function buildComponents(
       const trimmed = code.replace(/\n$/, "");
 
       if (lang === "mermaid") {
-        return <MermaidDiagram chart={trimmed} securityLevel={mermaidSecurity} />;
+        return <MermaidDiagram chart={trimmed} securityLevel={mermaidSecurity} flush />;
       }
 
       return <ClientCodeBlock code={trimmed} language={lang} />;
@@ -192,15 +213,12 @@ function buildComponents(
 
     // Inline code. Two states, and they have to look different:
     //
-    //   live — resolves to a page in this wiki. A faint ground, primary ink,
-    //          accent only on hover.
-    //   dead — nothing behind it. Plain mono in tertiary ink, no ground.
+    //   live: resolves to a page in this wiki. Primary ink and an underline,
+    //         the underline firms up on hover.
+    //   dead: nothing behind it. Plain mono in the ink of the text around it.
     //
-    // Previously both rendered in full-saturation accent, which turned a list
-    // of file paths into a wall of orange and made the clickable ones no more
-    // clickable-looking than the rest. Decorating only what you can follow
-    // inverts that: the loud thing on the page is the thing that does
-    // something.
+    // No ground on either: a paragraph that names six files read as a row of
+    // filled boxes.
     const text = typeof children === "string" ? children : extractText(children);
     const anchor = text.trim();
     // The interlinker's own resolutions win — it can resolve symbols and page
@@ -216,13 +234,18 @@ function buildComponents(
         <Link
           href={href}
           title={full}
-          className="rounded bg-[color-mix(in_srgb,var(--color-text-primary)_6%,transparent)] px-1.5 py-0.5 text-[0.85em] font-mono whitespace-nowrap text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-accent-muted)] hover:text-[var(--color-accent-primary)] hover:underline hover:underline-offset-2"
+          className={cn(INLINE_LINK, "text-[0.85em] font-mono [overflow-wrap:anywhere]")}
         >
           {head ? (
             <>
-              <span className="opacity-55">{head}</span>
-              {tail}
+              <span className="text-[var(--color-text-tertiary)]">
+                <CodeBreaks text={head} />
+              </span>
+              <wbr />
+              <CodeBreaks text={tail} />
             </>
+          ) : typeof children === "string" ? (
+            <CodeBreaks text={children} />
           ) : (
             children
           )}
@@ -232,41 +255,60 @@ function buildComponents(
 
     return (
       <code
-        className="text-[0.85em] font-mono text-[var(--color-text-tertiary)]"
+        className="text-[0.85em] font-mono [overflow-wrap:anywhere]"
         {...props}
       >
-        {children}
+        {typeof children === "string" ? <CodeBreaks text={children} /> : children}
       </code>
     );
   },
-  pre: ({ children }) => <>{children}</>,
+  pre: ({ node, children }) => {
+    const first = node?.children[0];
+    const classes = first?.type === "element" ? first.properties.className : undefined;
+    // Same test as `code`, so a fence `code` treats as inline (```{r}) still
+    // gets a pre. A fence without a language (ASCII diagrams, shell output)
+    // would otherwise lose its line breaks to the inline-code style.
+    const hasLanguage =
+      Array.isArray(classes) && classes.some((c) => /^language-\w/.test(String(c)));
+    if (hasLanguage) return <>{children}</>;
+    return (
+      <pre
+        className={cn(
+          "my-5 rounded-md bg-[var(--color-bg-inset)] text-[var(--color-text-primary)] [&>code]:text-[length:inherit] [&>code]:[overflow-wrap:normal]",
+          CODE_WELL,
+        )}
+      >
+        {children}
+      </pre>
+    );
+  },
   blockquote: ({ children }) => (
     <blockquote
-      className="my-4 border-l-2 border-[var(--color-text-tertiary)] pl-4 text-sm italic text-[var(--color-text-tertiary)]"
+      className="my-5 border-l border-[var(--color-border-hover)] pl-4 [&>:last-child]:mb-0"
     >
       {children}
     </blockquote>
   ),
   table: ({ children }) => (
-    <div className="my-4 overflow-x-auto overflow-hidden border border-[var(--color-border-default)]">
-      <table className="w-full text-sm">{children}</table>
+    <div className="my-5 overflow-x-auto">
+      <table className="w-full text-[0.875rem] leading-normal">{children}</table>
     </div>
   ),
   thead: ({ children }) => (
-    <thead className="bg-[var(--color-bg-surface)] border-b border-[var(--color-border-default)]">{children}</thead>
+    <thead className="border-b border-[var(--color-border-hover)]">{children}</thead>
   ),
   th: ({ children }) => (
-    <th className="px-3 py-2.5 text-left text-[11px] font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
+    <th className="py-2 pr-6 text-left align-bottom text-xs font-medium text-[var(--color-text-tertiary)] last:pr-0">
       {children}
     </th>
   ),
   tr: ({ children }) => (
-    <tr className="border-t border-[var(--color-table-divider)] transition-colors hover:bg-[var(--color-bg-elevated)]">
+    <tr className="border-t border-[var(--color-table-divider)] first:border-t-0">
       {children}
     </tr>
   ),
   td: ({ children }) => (
-    <td className="px-3 py-2.5 text-[var(--color-text-secondary)]">
+    <td className="py-2 pr-6 align-top text-[var(--color-text-secondary)] last:pr-0">
       {children}
     </td>
   ),
@@ -274,7 +316,7 @@ function buildComponents(
   a: ({ href, children }) => (
     <a
       href={href}
-      className="text-[var(--color-accent-primary)] underline underline-offset-2 hover:opacity-80 transition-opacity"
+      className={cn(INLINE_LINK, "[overflow-wrap:anywhere]")}
       target="_blank"
       rel="noopener noreferrer"
     >
@@ -290,7 +332,7 @@ function buildComponents(
           // The name as text: a code span in it could be a link of its own.
           <Link
             href={linked.href}
-            className="underline decoration-[var(--color-border-hover)] underline-offset-2 transition-colors hover:text-[var(--color-accent-primary)] hover:decoration-current"
+            className={INLINE_LINK}
           >
             {name}
           </Link>
@@ -317,7 +359,7 @@ interface WikiMarkdownProps {
   /**
    * The repository's own Markdown, not a generated page: diagrams render in
    * Mermaid's strict mode, images show their alt text (`/file-content` serves
-   * text only) and fences without a language stay preformatted.
+   * text only).
    */
   repositoryFile?: boolean;
   content: string;
@@ -375,24 +417,6 @@ export function WikiMarkdown({
       repositoryFile ? "strict" : "loose",
     );
     if (repositoryFile) {
-      // A fence with a language renders as a highlighted block through `code`.
-      // One without (ASCII diagrams, shell output) would otherwise lose its
-      // line breaks to the inline-code style.
-      renderers.pre = ({ node, children }) => {
-        const first = node?.children[0];
-        const classes = first?.type === "element" ? first.properties.className : undefined;
-        // Same test as `code`, so a fence `code` treats as inline (```{r})
-        // still gets a pre.
-        const hasLanguage =
-          Array.isArray(classes) && classes.some((c) => /^language-\w/.test(String(c)));
-        return hasLanguage ? (
-          <>{children}</>
-        ) : (
-          <pre className="my-4 overflow-x-auto rounded-lg bg-[var(--color-bg-inset)] p-4 text-sm [&>code]:text-[var(--color-text-primary)]">
-            {children}
-          </pre>
-        );
-      };
       renderers.img = ({ alt }) => <>{alt}</>;
       // A relative link or #anchor points into this repository, whose file
       // pages mirror its paths, so it opens in place. Only external links
@@ -402,7 +426,7 @@ export function WikiMarkdown({
         href && !/^[a-z][a-z\d+.-]*:|^\/\//i.test(href) ? (
           <a
             href={href}
-            className="text-[var(--color-accent-primary)] underline underline-offset-2 hover:opacity-80 transition-opacity"
+            className={cn(INLINE_LINK, "[overflow-wrap:anywhere]")}
           >
             {children}
           </a>

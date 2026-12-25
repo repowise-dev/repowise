@@ -99,7 +99,7 @@ describe("listPageTree", () => {
       .filter((p) => p.fields === "full")
       .map((p) => p.page_type)
       .sort();
-    expect(full).toEqual(["architecture_diagram", "onboarding", "repo_overview", "scc_page"]);
+    expect(full).toEqual(["architecture_diagram", "onboarding", "repo_overview"]);
   });
 
   it("asks for no full rows when the page type is not a hydrated one", async () => {

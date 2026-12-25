@@ -11,13 +11,23 @@ import symtable
 import warnings
 from typing import Any
 
+#: What the parser raises beside ``SyntaxError``: an expression nested or chained
+#: too deep, and text it cannot encode.
+_UNREADABLE = (ValueError, RecursionError, MemoryError)
+
 
 def parse_python(source: str | bytes, **kwargs: Any) -> ast.Module:
-    """``ast.parse`` that stays quiet about warnings in the analysed repo's own code."""
+    """``ast.parse`` that stays quiet about warnings in the analysed repo's own code.
+
+    Source it cannot parse raises ``SyntaxError``, whatever the reason.
+    """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         warnings.simplefilter("ignore", DeprecationWarning)
-        return ast.parse(source, **kwargs)
+        try:
+            return ast.parse(source, **kwargs)
+        except _UNREADABLE as exc:
+            raise SyntaxError(str(exc) or type(exc).__name__) from exc
 
 
 def symtable_python(source: str) -> symtable.SymbolTable:
@@ -25,4 +35,7 @@ def symtable_python(source: str) -> symtable.SymbolTable:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
         warnings.simplefilter("ignore", DeprecationWarning)
-        return symtable.symtable(source, "<module>", "exec")
+        try:
+            return symtable.symtable(source, "<module>", "exec")
+        except _UNREADABLE as exc:
+            raise SyntaxError(str(exc) or type(exc).__name__) from exc

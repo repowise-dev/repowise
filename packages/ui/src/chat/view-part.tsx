@@ -47,6 +47,7 @@ import {
 import { BasisNote, RefView, refLabel, type RefHref } from "../cards/evidence-card";
 import { cn } from "../lib/cn";
 import { SERIES, SERIES_TAIL, seriesColor } from "../shared/series";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * Series take the shared series palette in order. Lines also differ by dash
@@ -851,7 +852,7 @@ function SectionPart({
               key={id}
               href={`#${props.domId(id)}`}
               aria-label={`See ${parts.get(id)?.title ?? id}`}
-              className="ml-1 align-super text-[10px] text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+              className={`ml-1 align-super text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
             >
               {id}
             </a>

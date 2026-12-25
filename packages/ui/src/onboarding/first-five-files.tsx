@@ -47,7 +47,7 @@ export function FirstFiveFiles({
         ) : (
           <ChevronDown className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
         ))}
-      <Sparkles className="h-3.5 w-3.5 text-[var(--color-accent-primary)]" />
+      <Sparkles className="h-3.5 w-3.5 text-[var(--color-text-secondary)]" />
       {title}
       <span className="text-[10px] font-normal text-[var(--color-text-tertiary)] uppercase tracking-wider">
         the first {top.length} files to read
@@ -80,7 +80,7 @@ export function FirstFiveFiles({
               href ? (
                 <a
                   href={href}
-                  className="group flex items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2.5 py-1.5 hover:border-[var(--color-accent-primary)] transition-colors"
+                  className="group flex items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2.5 py-1.5 hover:border-[var(--color-border-hover)] transition-colors"
                 >
                   {props.children}
                 </a>
