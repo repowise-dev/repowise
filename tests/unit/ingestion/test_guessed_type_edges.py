@@ -133,6 +133,21 @@ def test_a_library_type_passed_on_by_a_module_is_still_a_guess(
     assert file_cycles(graph) == []
 
 
+@pytest.mark.parametrize(
+    ("use", "guess"),
+    [("use crate::models::User;", False), ("use crate::models::Name as User;", True)],
+)
+def test_a_reexport_inside_a_macro_still_leads_to_the_type(
+    tmp_path: Path, use: str, guess: bool
+) -> None:
+    files = {
+        "src/models/mod.rs": "mod user;\ncfg_rt! {\n    pub use user::User;\n}\n",
+        "src/api.rs": f"{use}\npub struct Api;\npub fn get(u: User) {{}}\n",
+    }
+    graph = _graph(tmp_path, {**_USER, **files})
+    assert ("hint_source" in graph["src/api.rs"]["src/models/user.rs"]) is guess
+
+
 def test_a_module_kept_under_another_file_name_is_a_written_link(tmp_path: Path) -> None:
     files = {
         "Cargo.toml": _cargo("app"),

@@ -43,7 +43,7 @@ language tag.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -298,7 +298,7 @@ def _resolve_rust_type_refs(
         if target is None or (inferred and ref.qualifier is None and bare in own_types):
             continue
         named = not inferred or _rust_writes_link(
-            ref, bare, target, parsed, ctx, bare in defined_names.get(target, _EMPTY_NAMES)
+            ref, bare, target, parsed, ctx, defined_names
         )
         _add_or_merge_type_use_edge(graph, src=from_path, dst=target,
                                     type_name=bare, origin=ref.origin,
@@ -314,34 +314,34 @@ def _rust_writes_link(
     target: str,
     parsed: ParsedFile,
     ctx: ResolverContext,
-    defines: bool,
+    defined_names: dict[str, set[str]],
 ) -> bool:
     """Whether the file itself says that *ref* leads to *target*.
 
     Read off the ``use`` that binds the first word of the reference, else off
     the path written inline (``crate::a::B``), else, for a bare name, off the
-    globs: ``std::path::Path`` comes through none of them. Any of them
-    may stop at a module that only passes the type on, so that counts when the
-    module's own ``use`` lines lead to *target* and *target* *defines* it.
+    globs: ``std::path::Path`` comes through none of them. Any of them may stop
+    at a module that only passes the type on: see :func:`_rust_reaches`.
     """
     from .resolvers.rust import resolve_rust_import
 
     path = f"{ref.qualifier}::{bare}" if ref.qualifier else bare
+    # Each file it leads to, and whether the type itself is imported from there.
     bound = {
-        imp.resolved_file
+        imp.resolved_file: imp.module_path.endswith(f"::{bare}")
         for imp in parsed.imports
         if any(f"{path}::".startswith(f"{name}::") for name in _rust_bound_names(imp))
     }
     if not bound and ref.qualifier:
         inline = resolve_rust_import(path, parsed.file_info.path, ctx, add_external=False)
-        bound = {inline} if inline else set()
+        bound = {inline: False} if inline else {}
     if target in bound:
         return True
-    if not defines:
+    if bare not in defined_names.get(target, _EMPTY_NAMES):
         return False
     if not bound and not ref.qualifier:
-        bound = {imp.resolved_file for imp in parsed.imports if "*" in _rust_bound_names(imp)}
-    return _rust_reaches(path, bound, target, ctx.parsed_files or {})
+        bound = {i.resolved_file: False for i in parsed.imports if "*" in _rust_bound_names(i)}
+    return _rust_reaches(path, bound, target, ctx.parsed_files or {}, defined_names)
 
 
 _RUST_MOD_NAME_RE = re.compile(r"\bmod\s+(?:r#)?(\w+)")
@@ -359,29 +359,46 @@ def _rust_bound_names(imp: Import) -> list[str]:
 
 
 def _rust_reaches(
-    path: str, start: Iterable[str | None], target: str, parsed_files: Mapping[str, ParsedFile]
+    path: str,
+    start: Mapping[str | None, bool],
+    target: str,
+    parsed_files: Mapping[str, ParsedFile],
+    defined_names: dict[str, set[str]],
 ) -> bool:
     """Whether the ``use`` and ``mod`` lines from *start* on carry a part of *path* to *target*.
 
     A private ``use`` counts too: a file that names the type through one is
-    allowed to, or it would not compile.
+    allowed to, or it would not compile. A module the type is imported from by
+    name (True in *start*) that says nothing of it counts as well: the
+    re-export sits in a macro (``cfg_rt! { pub use .. }``), out of the parser's
+    sight. One that takes the name from elsewhere does not.
     """
-    files = dict.fromkeys(f for f in start if f)
+    files = dict(start)
     todo = list(files)
     while todo:
         file = todo.pop()
         if file == target:
             return True
-        for imp in parsed_files[file].imports if file in parsed_files else ():
-            onward = imp.resolved_file
-            if (
-                onward
-                and onward not in files
-                and any(n == "*" or f"::{n}::" in f"::{path}::" for n in _rust_bound_names(imp))
-            ):
-                files[onward] = None
-                todo.append(onward)
+        if file not in parsed_files:
+            continue
+        onward = _rust_onward(path, parsed_files[file])
+        if files[file] and not onward and path not in defined_names.get(file, _EMPTY_NAMES):
+            return True
+        for next_file, by_name in onward:
+            if next_file not in files:
+                files[next_file] = by_name
+                todo.append(next_file)
     return False
+
+
+def _rust_onward(path: str, parsed: ParsedFile) -> list[tuple[str | None, bool]]:
+    """Where *parsed* takes a part of *path* from, and whether it names the type itself."""
+    onward = []
+    for imp in parsed.imports:
+        names = _rust_bound_names(imp)
+        if any(n == "*" or f"::{n}::" in f"::{path}::" for n in names):
+            onward.append((imp.resolved_file, imp.module_path.endswith(f"::{path}")))
+    return onward
 
 
 def _rust_unique_owner_index(
