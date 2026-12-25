@@ -17,6 +17,9 @@ from tests.unit.ingestion.test_cohesion_cycles import _builder
 from tests.unit.ingestion.test_rust_type_use import _file_info
 
 
+pytestmark = pytest.mark.usefixtures("loops_in_every_language")
+
+
 def _graph(repo: Path, files: dict[str, str]):
     for rel, text in files.items():
         path = repo / rel
