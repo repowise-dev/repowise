@@ -116,13 +116,15 @@ def answer_files(
     With nothing named, the top two fallback targets not ruled out are cited.
     """
     own, served = _targets(question_hits(hits)), _targets(hits)
-    known = own + _targets(pool)
+    # The pool lists placed files too: they stay in the last tier.
+    placed = set(served) - set(own)
+    known = own + [p for p in _targets(pool) if p not in placed]
     mentions = [
         (path, _is_ruled_out(answer_text, m.start(1), m.end(1)))
         for m in _PATH_RE.finditer(answer_text or "")
         if (path := _resolve(m.group(1), own, served, known, repo_root))
     ]
-    named = [p for p, _ in mentions] + [p for p in served if p in answer_text]
+    named = [p for p, _ in mentions] + [p for p in own + served if p in answer_text]
     ruled = {p for p, neg in mentions if neg} - {p for p, neg in mentions if not neg}
     citations = [p for p in dict.fromkeys(named) if p not in ruled]
     if citations:

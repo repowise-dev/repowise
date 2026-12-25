@@ -424,8 +424,18 @@ def test_a_placed_file_with_the_same_file_name_leaves_the_answers_files_as_they_
         beside = answer_files(text, placed, rows, [], None)
         assert beside == alone
         assert beside.drops_top_hit(placed, text) == alone.drops_top_hit(rows, text) is not None
+    # The pool lists the placed file too, and it may be new to the ranking.
+    text = "The work is in `pkg/util.py`."
+    rows = [_hit(p, "") for p in ("a/top.py", "b/pkg/util.py", "c.py", "d.py", "pkg/core")]
+    ranking = place_caller_files([dict(r) for r in rows], ["x/pkg/util.py"])
+    beside = answer_files(text, ranking[:5], ranking, [], None)
+    assert beside.citations == ["b/pkg/util.py"]
+    assert beside.drops_top_hit(ranking[:5], text) == "b/pkg/util.py"
+    # The question's fifth row, pushed out by the placed file, still counts as named.
+    assert "pkg/core" not in [h["target_path"] for h in ranking[:5]]
+    assert answer_files("See pkg/core.", ranking[:5], ranking, [], None).citations == ["pkg/core"]
     # Only the placed file carries the name: it is still the file meant.
-    other = place_caller_files([*rows[:5], _hit("x/only.py", "")], ["x/only.py"])[:5]
+    other = place_caller_files([*rows, _hit("x/only.py", "")], ["x/only.py"])[:5]
     assert answer_files("See `only.py`.", other, [], [], None).citations == ["x/only.py"]
 
 
