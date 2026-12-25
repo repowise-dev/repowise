@@ -71,7 +71,6 @@ def _build_inputs(payload: dict):
         betweenness=graph_builder.betweenness_centrality(),
         community=graph_builder.community_detection(),
         community_info=graph_builder.community_info(),
-        sccs=list(graph_builder.strongly_connected_components()),
         git_meta_map=None,
         config=cfg,
         kg_modules=None,

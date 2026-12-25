@@ -180,9 +180,6 @@ class ModulePageContext:
         return json.dumps(self.facts, indent=1, ensure_ascii=False)
 
 
-    # [{"from": str, "to": str}]
-
-
 @dataclass
 class _TopFile:
     """Helper for repo overview top-files list."""
