@@ -210,13 +210,52 @@ def test_a_whole_body_the_budget_cuts_is_no_longer_called_the_full_source(tmp_pa
     for row in raw["symbol_bodies"]:
         for key in ("truncated", "continuation"):
             row.pop(key)
-    raw["next_action_hint"] = whole_body_step(raw["symbol_bodies"][1])
+    # The step is always about the first body, which the budget then sorts second.
+    hinted = raw["symbol_bodies"][0]
+    raw["next_action_hint"] = whole_body_step(hinted)
 
     out = project_answer_payload(raw, question="which file resolves", repo_root=tmp_path)
-    top = out["symbol_bodies"][0]
+    cut = next(row for row in out["symbol_bodies"] if row["path"] == hinted["path"])
 
-    assert top["name"] == "Router"
-    end = top["lines"][1]
+    assert out["symbol_bodies"][0]["name"] == "Router"
+    end = cut["lines"][1]
     assert out["next_action_hint"] == (
-        f"Router was served through line {end}; read src/router.ts:{end + 1}-120 for the rest of it."
+        f"{cut['name']} was served through line {end}; "
+        f"read {cut['path']}:{end + 1}-120 for the rest of it."
     )
+
+
+@pytest.mark.parametrize("hinted_is_cut", [False, True])
+def test_the_hint_follows_its_own_body_not_one_of_the_same_name(
+    tmp_path: Path, hinted_is_cut: bool
+) -> None:
+    """``run`` in two files, one whole and one cut: the hint is about the first body."""
+    rows = []
+    for name, count in (("whole.ts", 10), ("cut.ts", 200)):
+        lines = [f"  step{i}();" for i in range(1, count + 1)]
+        (tmp_path / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        rows.append(
+            {
+                "symbol_id": f"{name}::run",
+                "path": name,
+                "name": "run",
+                "lines": [1, count],
+                "source": "\n".join(lines),
+            }
+        )
+    first = rows[hinted_is_cut]
+    raw = _raw(tmp_path)
+    raw["symbol_bodies"] = [first, rows[not hinted_is_cut]]
+    raw["next_action_hint"] = whole_body_step(first)
+    # The short body ranks first and fits; the long one is cut wherever it stood.
+    raw["best_guesses"] = [{"file": "whole.ts"}]
+
+    out = project_answer_payload(raw, question="which file runs", repo_root=tmp_path)
+    served = {row["path"]: row for row in out["symbol_bodies"]}
+
+    assert "continuation" not in served["whole.ts"]
+    assert "continuation" in served["cut.ts"]
+    if hinted_is_cut:
+        assert f"read {served['cut.ts']['continuation']} for" in out["next_action_hint"]
+    else:
+        assert out["next_action_hint"] == whole_body_step(first)

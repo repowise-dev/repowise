@@ -782,10 +782,13 @@ def _cut_body(entry: dict[str, Any], chars: int, root: Path | None) -> int:
     return used
 
 
-def _point_guidance_at_cuts(payload: dict[str, Any], cuts: list[tuple[dict, str, str]]) -> None:
+def _point_guidance_at_cuts(
+    payload: dict[str, Any], cuts: list[tuple[dict, str, str]], first: dict[str, Any]
+) -> None:
     """Keep the note and hint true for bodies this projection cut.
 
-    ``cuts`` holds ``(body, served-through phrase, continuation)`` from before the cut.
+    ``cuts`` holds ``(body, served-through phrase, continuation)`` from before the cut,
+    ``first`` the body a hint about a whole one was written for.
     """
     note = payload.get("note")
     if isinstance(note, str):
@@ -794,7 +797,7 @@ def _point_guidance_at_cuts(payload: dict[str, Any], cuts: list[tuple[dict, str,
     if not isinstance(hint, str):
         return
     for row, served, continuation in cuts:
-        if hint == whole_body_step(row) and row.get("continuation"):
+        if row is first and hint == whole_body_step(row) and row.get("continuation"):
             hint = cut_body_step(row)
             continue
         hint = hint.replace(served, f"{row['name']} was served through line {row['lines'][1]};")
@@ -830,6 +833,7 @@ def _budget_keyless_bodies(payload: dict[str, Any], root: Path | None) -> bool:
     guess = _first_guess(payload)
     citations = payload.get("citations") or []
     top = _nav_path(guess) if guess else (_nav_path(citations[0]) if citations else None)
+    first = bodies[0]
     bodies.sort(key=lambda row: _nav_path(row) != top)
     budget = _KEYLESS_BODY_CHARS
     cuts: list[tuple[dict, str, str]] = []
@@ -841,7 +845,7 @@ def _budget_keyless_bodies(payload: dict[str, Any], root: Path | None) -> bool:
         continuation = row.get("continuation") or ""
         budget = max(0, budget - _cut_body(row, budget, root))
         cuts.append((row, served, continuation))
-    _point_guidance_at_cuts(payload, cuts)
+    _point_guidance_at_cuts(payload, cuts, first)
     return True
 
 
