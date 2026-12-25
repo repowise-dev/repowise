@@ -10,6 +10,7 @@ import {
 } from "./time-zone";
 import en from "../../messages/en.json";
 import zhCN from "../../messages/zh-CN.json";
+import ko from "../../messages/ko.json";
 
 /**
  * next-intl request config — the no-prefix (cookie) strategy.
@@ -33,6 +34,7 @@ import zhCN from "../../messages/zh-CN.json";
 const MESSAGES: Record<Locale, Record<string, unknown>> = {
   en,
   "zh-CN": zhCN,
+  ko,
 };
 
 export default getRequestConfig(async ({ requestLocale }) => {

@@ -84,7 +84,12 @@ export function ProviderSettingsPanel({ repoId }: { repoId?: string }) {
 
   return (
     <ProviderSettings
-      providers={providers}
+      emptyHint={t("copy.general.noProviders")}
+      providers={providers.map((provider) => ({
+        ...provider,
+        name: provider.name.replace(/\(Local( CLI)?\)$/, (_, cli) =>
+          `(${cli ? t("copy.general.cli") : t("copy.general.local")})`),
+      }))}
       active={active}
       onAddKey={handleAddKey}
       onRemoveKey={handleRemoveKey}

@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "./settings-copy";
+
 /**
  * Which tools the MCP server lists to an agent, as one model: a profile
  * (or each client's own default) plus per-tool switches on top of it.
@@ -143,6 +145,7 @@ function AlwaysLoadRow({
   saveError?: string | null | undefined;
 }) {
   const id = React.useId();
+  const copy = useSettingsCopy();
   const on = setting.value === true;
   const readOnly = !onChange || setting.writable === false || setting.locked === true;
   return (
@@ -152,7 +155,7 @@ function AlwaysLoadRow({
       htmlFor={id}
       hint={
         <>
-          {setting.description}
+          {copy("fields.mcp__always_load.description", setting.description)}
           <CommandLine prefix={labels.sameAs} command={`repowise config set ${MCP_ALWAYS_LOAD_KEY} ${on}`} />
         </>
       }
@@ -178,6 +181,7 @@ export function McpToolSurfaceEditor({
 }: McpToolSurfaceEditorProps) {
   const labels = { ...DEFAULT_MCP_TOOL_SURFACE_LABELS, ...overrides };
   const selectId = React.useId();
+  const copy = useSettingsCopy();
   const core = new Set(surface.profiles?.core ?? []);
   const available = surface.tools.filter((t) => !(t.requires_workspace && !surface.is_workspace));
   const on = available.filter((t) => enabled.has(t.name));
@@ -229,6 +233,7 @@ export function McpToolSurfaceEditor({
       <SettingsRows>
         {surface.tools.map((tool) => {
           const locked = tool.requires_workspace && !surface.is_workspace;
+          const description = copy(`tools.${tool.name}`, tool.description);
           const facts = [
             ...(locked ? [labels.workspaceOnly] : []),
             ...(core.has(tool.name) ? [labels.coreBadge] : []),
@@ -239,7 +244,7 @@ export function McpToolSurfaceEditor({
               key={tool.name}
               inline
               label={<code className="font-mono">{tool.name}</code>}
-              hint={facts.length ? `${facts.join(" · ")} · ${tool.description}` : tool.description}
+              hint={facts.length ? `${facts.join(" · ")} · ${description}` : description}
               {...(savedTool === tool.name ? { saveState, saveError } : {})}
             >
               <Switch

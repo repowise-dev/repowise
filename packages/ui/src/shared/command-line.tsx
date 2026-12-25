@@ -1,10 +1,13 @@
 "use client";
 
+import { useSettingsCopy } from "../settings/settings-copy";
+
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 
 /** A shell command with a copy button; when the clipboard is blocked it stays selectable. */
 export function CommandLine({ command }: { command: string }) {
+  const text = useSettingsCopy();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -23,11 +26,11 @@ export function CommandLine({ command }: { command: string }) {
       <button
         type="button"
         onClick={() => void copy()}
-        aria-label={copied ? "Copied" : "Copy command"}
+        aria-label={copied ? text("general.copied", "Copied") : text("general.copyCommand", "Copy command")}
         className="inline-flex shrink-0 items-center gap-1 rounded text-xs text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
       >
         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-        <span aria-hidden>{copied ? "Copied" : "Copy"}</span>
+        <span aria-hidden>{copied ? text("general.copied", "Copied") : text("general.copyButton", "Copy")}</span>
       </button>
     </div>
   );

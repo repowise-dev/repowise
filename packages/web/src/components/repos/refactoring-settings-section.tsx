@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "@repowise-dev/ui/settings/settings-copy";
+
 import useSWR from "swr";
 import { RefactoringSettingsCard } from "@repowise-dev/ui/refactoring";
 import {
@@ -17,6 +19,7 @@ import { providerSetupHref } from "@/lib/utils/page-href";
  * renders a quiet unavailable note rather than an error.
  */
 export function RefactoringSettingsSection({ repoId }: { repoId: string }) {
+  const copy = useSettingsCopy();
   const { data, error, isLoading, mutate } = useSWR<RefactoringSettings>(
     `refactoring-settings:${repoId}`,
     () => getRefactoringSettings(repoId),
@@ -25,9 +28,9 @@ export function RefactoringSettingsSection({ repoId }: { repoId: string }) {
 
   const unavailable =
     error instanceof ApiClientError && error.status === 404
-      ? "Code generation is only available when the repository is served from a local checkout."
+      ? copy("general.localOnly", "Code generation is only available when the repository is served from a local checkout.")
       : error
-        ? "Could not load code-generation settings."
+        ? copy("general.loadError", "Could not load code-generation settings.")
         : null;
 
   const onToggle = async (enabled: boolean) => {

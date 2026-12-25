@@ -63,7 +63,7 @@ export function ConnectionSection() {
     try {
       setHealth(await getHealth());
     } catch (e) {
-      setError(toFriendlyMessage(e, "Connection failed"));
+      setError(toFriendlyMessage(e, t("providerForm.connectionFailed")));
     } finally {
       setTesting(false);
     }

@@ -32,6 +32,7 @@ function SetupSettingRow({
 }) {
   const text = useSetupText();
   const title = text(row.title);
+  const registry = useTranslations("settings.registry");
   return (
     <SettingsRow
       className="group/row"
@@ -48,7 +49,7 @@ function SetupSettingRow({
     >
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
         {row.action?.kind === "prompt" ? <SetupPrompt row={row} /> : action}
-        {row.action?.kind !== "prompt" && <RowPromptAction onClick={onOpenPrompt} subject={title} />}
+        {row.action?.kind !== "prompt" && <RowPromptAction label={registry("copyPrompt")} onClick={onOpenPrompt} subject={title} />}
       </div>
     </SettingsRow>
   );

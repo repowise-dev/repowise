@@ -24,6 +24,8 @@ export interface RegistrySettingState {
 }
 
 export interface RegistrySetting extends RegistrySettingState {
+  label?: string;
+  choiceLabels?: Record<string, string>;
   key: string;
   type: RegistrySettingType;
   description: string;

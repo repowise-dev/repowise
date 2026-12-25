@@ -62,6 +62,7 @@ type RepositoryChatValue = ReturnType<typeof useRepositoryChat>;
 
 function ConnectedRepositoryChatDock({ chat }: { chat: RepositoryChatValue }) {
   const t = useTranslations("chat");
+  const dock = useTranslations("settings.copy.general");
   const router = useRouter();
   const searchParams = useSearchParams();
   // Read after mount so SSR and the first client render agree.
@@ -84,6 +85,9 @@ function ConnectedRepositoryChatDock({ chat }: { chat: RepositoryChatValue }) {
   return (
     <>
     <ChatDock
+      askLabel={dock("ask")}
+      hideLabel={dock("hide")}
+      hideHint={dock("hideHint")}
       storageKey={`repowise:chat-dock:${chat.repoId}:${chat.conversationId ?? "new"}`}
       repoId={chat.repoId}
       repoName={chat.repoName}

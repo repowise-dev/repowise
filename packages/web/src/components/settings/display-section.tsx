@@ -208,7 +208,7 @@ export function DisplaySection({ initialRepoOrder = "default" }: { initialRepoOr
             <SelectContent>
               {WEEKEND_PRESETS.map((p) => (
                 <SelectItem key={p.id} value={p.id}>
-                  {p.label}
+                  {t(`copy.weekend.${p.id}`)}
                 </SelectItem>
               ))}
             </SelectContent>

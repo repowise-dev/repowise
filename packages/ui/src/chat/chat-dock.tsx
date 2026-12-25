@@ -157,6 +157,9 @@ export interface ChatDockCommand {
 }
 
 export interface ChatDockProps {
+  askLabel?: string;
+  hideLabel?: string;
+  hideHint?: string;
   storageKey: string;
   repoId: string;
   repoName?: string;
@@ -211,6 +214,9 @@ function contextIdentity(context: ChatContext) {
 
 /** Portable persistent dock. Hosts provide one existing chat controller. */
 export function ChatDock({
+  askLabel = "Ask Repowise",
+  hideLabel = "Hide Ask Repowise",
+  hideHint = "Hide Ask Repowise. Bring it back in Settings.",
   storageKey,
   repoId,
   repoName,
@@ -435,7 +441,7 @@ export function ChatDock({
             />
           </span>
           <span className="text-xs font-medium text-[var(--color-text-primary)]">
-            {statusText ?? "Ask Repowise"}
+            {statusText ?? askLabel}
           </span>
           {hintVisible && !statusText && (
             <span className="hidden border-l border-[var(--color-border-default)] pl-2 text-xs text-[var(--color-text-tertiary)] sm:inline">
@@ -459,8 +465,8 @@ export function ChatDock({
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="Hide Ask Repowise"
-            title="Hide Ask Repowise. Bring it back in Settings."
+            aria-label={hideLabel}
+            title={hideHint}
             className="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] text-[var(--color-text-tertiary)] shadow-[var(--shadow-md)] transition-opacity before:absolute before:-inset-1.5 before:content-[''] hover:text-[var(--color-text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] pointer-fine:opacity-0 pointer-fine:group-hover/dock:opacity-100 motion-reduce:transition-none"
           >
             <X className="h-3 w-3" />
@@ -515,8 +521,8 @@ export function ChatDock({
               size="icon"
               className="h-8 w-8"
               onClick={onDismiss}
-              aria-label="Hide Ask Repowise"
-              title="Hide Ask Repowise. Bring it back in Settings."
+              aria-label={hideLabel}
+              title={hideHint}
             >
               <X className="h-4 w-4" />
             </Button>
@@ -590,7 +596,7 @@ export function ChatDock({
             </span>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-[var(--color-text-primary)]">
-                Ask Repowise
+                {askLabel}
               </p>
               <p className="truncate text-xs text-[var(--color-text-tertiary)]">
                 {repoName ?? repoId}

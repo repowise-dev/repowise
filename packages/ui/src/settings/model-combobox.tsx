@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "./settings-copy";
+
 /**
  * Searchable model picker that also takes any typed id. Used by the provider
  * settings form (as a dropdown) and the chat model menu (inline, inside its
@@ -215,7 +217,15 @@ export function ModelCombobox({
   displayValue,
   className,
 }: ModelComboboxProps) {
-  const labels = { ...DEFAULT_LABELS, ...labelOverrides };
+  const copy = useSettingsCopy();
+  const labels: ModelComboboxLabels = {
+    placeholder: copy("general.searchModel", DEFAULT_LABELS.placeholder),
+    useTyped: (id) => copy("general.useModel", DEFAULT_LABELS.useTyped(id), { id }),
+    defaultTag: copy("general.defaultTag", DEFAULT_LABELS.defaultTag),
+    loading: copy("general.loadingModels", DEFAULT_LABELS.loading),
+    noMatch: copy("general.noModels", DEFAULT_LABELS.noMatch),
+    ...labelOverrides,
+  };
   const state = useComboboxState({ models, inline, allowTyped, onOpen, onSelect });
   const { active, options } = state;
 

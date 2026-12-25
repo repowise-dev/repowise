@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "./settings-copy";
+
 /**
  * The section-style settings vocabulary, shared by the global and per-repo
  * settings pages so the two surfaces stop being two design systems.
@@ -205,6 +207,7 @@ export function SaveIndicator({
   error?: string | null;
   className?: string;
 }) {
+  const copy = useSettingsCopy();
   if (state === "idle") return null;
 
   return (
@@ -221,16 +224,16 @@ export function SaveIndicator({
       {state === "saving" && (
         <>
           <Spinner size="xs" />
-          Saving…
+          {copy("general.saving", "Saving…")}
         </>
       )}
       {state === "saved" && (
         <>
           <Check className="h-3 w-3 text-[var(--color-success)]" aria-hidden />
-          Saved
+          {copy("general.saved", "Saved")}
         </>
       )}
-      {state === "error" && (error ?? "Could not save")}
+      {state === "error" && (error ?? copy("general.failed", "Could not save"))}
     </p>
   );
 }
@@ -260,6 +263,8 @@ export function CopyLine({
   plain?: boolean;
   className?: string;
 }) {
+  const text = useSettingsCopy();
+  const name = copyLabel ?? label ?? text("general.value", "value");
   const [copied, setCopied] = React.useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -298,7 +303,7 @@ export function CopyLine({
         <button
           type="button"
           onClick={copy}
-          aria-label={copied ? "Copied" : `Copy ${copyLabel ?? label ?? "value"}`}
+          aria-label={copied ? text("general.copied", "Copied") : text("general.copy", `Copy ${name}`, { name })}
           className="shrink-0 rounded-md p-2 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
         >
           {copied ? (

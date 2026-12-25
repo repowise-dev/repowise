@@ -1,5 +1,7 @@
 "use client";
 
+import { useSettingsCopy } from "../settings/settings-copy";
+
 import * as React from "react";
 import { TriangleAlert } from "lucide-react";
 import { Spinner } from "../ui/spinner";
@@ -29,6 +31,7 @@ export interface RefactoringModelToggleProps {
  */
 export function RefactoringModelToggle({ value, onToggle, setupHref }: RefactoringModelToggleProps) {
   const id = React.useId();
+  const copy = useSettingsCopy();
   const [enabled, setEnabled] = React.useState(value.enabled);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -43,7 +46,7 @@ export function RefactoringModelToggle({ value, onToggle, setupHref }: Refactori
       await onToggle(next);
     } catch (err) {
       setEnabled(!next);
-      setError(toFriendlyMessage(err, "Could not save the setting."));
+      setError(toFriendlyMessage(err, copy("general.failed", "Could not save the setting.")));
     } finally {
       setSaving(false);
     }
@@ -53,7 +56,7 @@ export function RefactoringModelToggle({ value, onToggle, setupHref }: Refactori
     <div className="space-y-1.5">
       <div className="flex items-start justify-between gap-4">
         <Label htmlFor={id} className="text-sm font-medium text-[var(--color-text-primary)]">
-          Use your configured model to name helpers and draft code
+          {copy("general.refactor", "Use your configured model to name helpers and draft code")}
         </Label>
         <Switch
           id={id}
@@ -72,17 +75,17 @@ export function RefactoringModelToggle({ value, onToggle, setupHref }: Refactori
                 <span className="font-mono text-[var(--color-text-secondary)]">{value.model}</span>
               </>
             ) : null}
-            , the same model as chat. Drafts are shown for review and never applied.
+            {copy("general.review", ", the same model as chat. Drafts are shown for review and never applied.")}
           </>
         ) : (
           <>
-            No model configured.{" "}
+            {copy("general.noModel", "No model configured.")}{" "}
             {setupHref ? (
               <a
                 href={setupHref}
                 className="text-[var(--color-accent-primary)] underline-offset-2 hover:underline"
               >
-                Set one up
+                {copy("general.setup", "Set one up")}
               </a>
             ) : null}
           </>
@@ -120,6 +123,7 @@ export function RefactoringSettingsCard({
   loading = false,
   unavailableReason = null,
 }: RefactoringSettingsCardProps) {
+  const copy = useSettingsCopy();
   if (unavailableReason) {
     return <p className="text-sm text-[var(--color-text-tertiary)]">{unavailableReason}</p>;
   }
@@ -127,7 +131,7 @@ export function RefactoringSettingsCard({
     return (
       <div className="flex items-center gap-2 text-sm text-[var(--color-text-secondary)]">
         <Spinner />
-        Loading settings…
+        {copy("general.loading", "Loading settings…")}…
       </div>
     );
   }
