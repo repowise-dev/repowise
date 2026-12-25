@@ -233,6 +233,79 @@ class TestHttpExtractor:
         providers = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider"]
         assert providers == []
 
+    def test_fastapi_api_route_one_contract_per_method(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            router = APIRouter(prefix="/auth")
+
+            @router.get("/logout")
+            def logout(): ...
+
+            @router.api_route("/login", methods=["GET", "POST"])
+            def login(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/auth/logout", "http::GET::/auth/login", "http::POST::/auth/login"}
+
+    def test_fastapi_api_route_without_methods_serves_get(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            @app.api_route("/health")
+            def health(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/health"}
+
+    def test_fastapi_api_route_multi_line_call(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            router = APIRouter(prefix="/oauth")
+
+            @router.api_route(
+                "/consent",
+                name="consent",  # shown in the docs
+                dependencies=[Depends(get_user)],
+                methods=("GET", "post", "HEAD"),
+            )
+            def consent(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/oauth/consent", "http::POST::/oauth/consent"}
+
+    def test_fastapi_api_route_unreadable_methods_or_path_is_skipped(self, tmp_path: Path) -> None:
+        # Verbs or a path spelled elsewhere: skip the route rather than guess.
+        self._write_file(tmp_path, "api.py", """
+            VERBS = ["GET", "POST"]
+
+            @app.api_route("/a", methods=VERBS)
+            def a(): ...
+
+            @app.api_route("/b", methods=["GET", verb()])
+            def b(): ...
+
+            @app.api_route(PATH, methods=["GET"])
+            def c(): ...
+
+            @app.api_route("/d", **route_options)
+            def d(): ...
+
+            @cache.api_route("/e")
+            def e(): ...
+        """)
+        assert [c for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"] == []
+
+    def test_fastapi_api_route_on_a_mounted_router(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "app/main.py", """
+            from .auth import router
+            app = FastAPI()
+            app.include_router(router, prefix="/api")
+        """)
+        self._write_file(tmp_path, "app/auth.py", """
+            router = APIRouter(prefix="/auth")
+
+            @router.api_route(path="/login", methods={"POST"})
+            def login(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::POST::/api/auth/login"}
+
     def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path) -> None:
         # include_router(items_router, prefix="/api") in main.py mounts a router
         # defined in another file under that prefix.
