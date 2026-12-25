@@ -342,7 +342,7 @@ import "github.com/go-chi/chi/v5"
 
 func chiRoutes() {
 	r := chi.NewRouter()
-	r.With(auth(cfg.Get("k")), mw).Route("/api", func(r chi.Router) {
+	r.With(auth(cfg.Get(key("k"))), mw).Route("/api", func(r chi.Router) {
 		r.Get("/a", h)
 		r.With(mw).Get("/b", h)
 	})

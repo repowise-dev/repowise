@@ -21,7 +21,14 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .framework_routes import RouteMatch, go_match_paren, go_route_matches, go_route_pattern
+from .framework_routes import (
+    RouteMatch,
+    compose_chain,
+    go_chains,
+    go_match_paren,
+    go_route_matches,
+    go_route_pattern,
+)
 
 # (import path, package name, router constructors, router types)
 _ROUTERS: tuple[tuple[str, str, str, str], ...] = (
@@ -156,13 +163,8 @@ def title_case_routes(content: str) -> Iterator[RouteMatch]:
             yield route
 
 
-# A call's argument list, parentheses nested up to two deep.
-_ARGS = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
-
 _ROUTE_SCOPE_RE = re.compile(
-    r"""(?<!\w)(?P<outer>\w+)"""
-    rf"(?:\s*\.\s*(?:With|Use)\s*{_ARGS})*"  # `r.With(mw).Route` serves under `r`
-    r"""\s*\.\s*Route\s*\(\s*["`](?P<prefix>[^"`]*)["`]\s*,\s*"""
+    r"""(?<!\w)(?P<outer>\w*)\s*\.\s*Route\s*(?P<paren>\()\s*["`](?P<prefix>[^"`]*)["`]\s*,\s*"""
     r"func\s*\(\s*(?P<inner>\w+)\s+\*?\w+\s*\.\s*Router\s*\)\s*(?:error\s*)?(?P<brace>\{)"
 )
 
@@ -182,11 +184,16 @@ def route_scopes(content: str) -> list[RouteScope]:
     """Every ``Route`` closure in a chi or fiber file, outermost first."""
     if not _imported(content):
         return []
+    chains = go_chains(content)
     out: list[RouteScope] = []
     for m in _ROUTE_SCOPE_RE.finditer(content):
+        outer, prefix = m.group("outer"), m.group("prefix")
+        if not outer:  # `r.With(mw).Route` serves under `r`
+            outer, before = chains.get(m.start("paren"), ("", ""))
+            if not outer or before is None:
+                continue
+            prefix = compose_chain(before, prefix)
         end = go_match_paren(content, m.start("brace"))
         if end > 0:
-            out.append(
-                RouteScope(m.group("outer"), m.group("inner"), m.group("prefix"), m.start("brace"), end)
-            )
+            out.append(RouteScope(outer, m.group("inner"), prefix, m.start("brace"), end))
     return out

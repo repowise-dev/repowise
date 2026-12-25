@@ -504,7 +504,7 @@ def _go_pattern(verb: str, path: str) -> tuple[str, str]:
 # The links a route chain is read through: what returns the router it is called
 # on (gin's `Use`, chi's `With`, a registration) or a `Group` under it.
 _GO_LINK = (
-    rf"\s*\.\s*(?P<link>Group|Use|With|{_GO_VERBS}|Get|Post|Put|Delete|Patch|Head|Options)"
+    rf"\s*\.\s*(?P<link>Group|Route|Use|With|{_GO_VERBS}|Get|Post|Put|Delete|Patch|Head|Options)"
     r"\s*(?P<paren>\()"
 )
 _GO_CHAIN_HEAD_RE = re.compile(rf"(?<!\w)(?P<root>\w+){_GO_LINK}")
@@ -512,7 +512,12 @@ _GO_CHAIN_LINK_RE = re.compile(_GO_LINK)
 _GO_GROUP_ARG_RE = re.compile(r"""\s*(?:(?P<q>["`])(?P<prefix>[^"`]*)(?P=q)\s*[,)]|func\b|\))""")
 
 
-def _go_chains(content: str) -> dict[int, tuple[str, str | None]]:
+def compose_chain(prefix: str, segment: str) -> str:
+    """*segment* under *prefix*; either may be empty."""
+    return prefix.rstrip("/") + "/" + segment.lstrip("/") if segment else prefix
+
+
+def go_chains(content: str) -> dict[int, tuple[str, str | None]]:
     """``(receiver, prefix)`` of every call further along a router chain, keyed
     by the offset of its ``(``."""
     out: dict[int, tuple[str, str | None]] = {}
@@ -529,10 +534,7 @@ def _go_chains(content: str) -> dict[int, tuple[str, str | None]]:
             following = _GO_CHAIN_LINK_RE.match(content, close + 1)
             if following is not None and link.group("link") == "Group" and prefix is not None:
                 arg = _GO_GROUP_ARG_RE.match(content, paren + 1)
-                if arg is None:
-                    prefix = None
-                elif segment := arg.group("prefix"):
-                    prefix = prefix.rstrip("/") + "/" + segment.lstrip("/")
+                prefix = None if arg is None else compose_chain(prefix, arg.group("prefix") or "")
             link = following
     return out
 
@@ -545,7 +547,7 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
     row per verb.
     """
     chained = "Methods(" in content
-    chains = _go_chains(content)
+    chains = go_chains(content)
     for m in pattern.finditer(content):
         verb, path = m.group("verb").upper(), m.group("path")
         verbs: tuple[str, ...] = (verb,)
