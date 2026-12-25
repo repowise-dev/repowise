@@ -278,6 +278,9 @@ async def test_a_bare_file_name_places_only_a_production_file(
     written, _ = await _pool(answer_mod, f"How does the parser read {path}?")
     windows = path.replace("/", "\\").upper()
     typed, _ = await _pool(answer_mod, f"How does the parser read {windows}?")
+    partial = path.split("/", 1)[1]
+    part, _ = await _pool(answer_mod, f"How does the parser read {partial}?")
     assert path not in bare
     assert path in written[:5]
     assert path in typed[:5]
+    assert path in part[:5]

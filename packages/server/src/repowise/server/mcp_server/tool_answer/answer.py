@@ -516,13 +516,18 @@ async def _run_retrieval_pipeline(
             written = await files_written_in(session, repo_id, question, exclude_spec)
             written_origins = await file_origins(session, repo_id, written)
         demoted = demoted_origins(question)
-        in_full = {t.lower() for t in written_paths(question)}
+        typed = [t.lower() for t in written_paths(question)]
+        with_folder = tuple(f"/{t}" for t in typed if "/" in t)
         written = [
             p
             for p in written
             if in_scope(p, scope)
             and p not in trace_files
-            and (p.lower() in in_full or not is_demoted_path(p, demoted, written_origins))
+            and (
+                p.lower() in typed
+                or p.lower().endswith(with_folder)
+                or not is_demoted_path(p, demoted, written_origins)
+            )
         ]
         if written:
             hits = place_named_files(hits, written)
