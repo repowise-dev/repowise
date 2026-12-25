@@ -151,11 +151,22 @@ def _snapshot_database(source: Path, target: Path) -> None:
         if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
             raise TimeoutError(f"Database busy while seeding {source}")
 
-    with (
-        closing(sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True)) as reader,
-        closing(sqlite3.connect(target)) as writer,
-    ):
-        reader.backup(writer, progress=check_busy)
+    def snapshot(mode: str) -> None:
+        uri = f"{source.absolute().as_uri()}?mode={mode}"
+        with (
+            closing(sqlite3.connect(uri, uri=True)) as reader,
+            closing(sqlite3.connect(target)) as writer,
+        ):
+            reader.backup(writer, progress=check_busy)
+
+    try:
+        snapshot("ro")
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
+            raise
+        # Only SQLite can safely roll back a crashed writer's hot journal.
+        # rw permits recovery without creating a missing source.
+        snapshot("rw")
     shutil.copymode(source, target)
 
 

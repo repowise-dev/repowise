@@ -231,6 +231,45 @@ def test_seed_snapshots_live_session_database(
             assert reader.execute("SELECT id FROM visits").fetchall() == [(42,)]
 
 
+def test_seed_recovers_a_hot_rollback_journal(base_repo: Path, tmp_path: Path) -> None:
+    """A crashed writer left uncommitted pages in the base database."""
+    import sqlite3
+    import sys
+    from contextlib import closing
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    db = base_repo / ".repowise" / "sessions.db"
+    # Spill the transaction to disk and exit without letting SQLite roll it back.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA journal_mode=DELETE")
+db.execute("PRAGMA cache_size=2")
+db.execute("CREATE TABLE visits (value BLOB)")
+db.execute("INSERT INTO visits VALUES ('committed')")
+db.commit()
+db.execute("UPDATE visits SET value=zeroblob(500000)")
+os._exit(0)
+""",
+            str(db),
+        ],
+        check=True,
+    )
+    assert db.with_suffix(".db-journal").stat().st_size > 0
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    with closing(sqlite3.connect(wt / ".repowise" / db.name)) as reader:
+        assert reader.execute("SELECT value FROM visits").fetchall() == [("committed",)]
+
+
 def test_failed_snapshot_preserves_existing_checkout(base_repo: Path, tmp_path: Path) -> None:
     from repowise.cli.worktree import seed_index_from_base
 
