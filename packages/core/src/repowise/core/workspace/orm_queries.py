@@ -549,11 +549,7 @@ def _listed(repo: _Repo, mod: _Module, name: ast.Name) -> tuple[_Module, list[as
 
 def _grown(mod: _Module, name: str) -> bool:
     """Whether *mod* reads an attribute of *name* (``COLUMNS.append``) or stores into it."""
-    return any(
-        (isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == name)
-        or (isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == name)
-        for n in ast.walk(mod.tree)
-    )
+    return name in mod.reached_into()
 
 
 def _constant_item(
