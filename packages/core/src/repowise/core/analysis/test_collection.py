@@ -497,7 +497,7 @@ async def collect(
     scope_groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
     project_dirs: Collection[str] | None = None,
-    known_tests: Collection[str] = (),
+    known_tests: Collection[str],
 ) -> dict:
     """Resolve the change's files to impacted tests + labelled fallbacks.
 
