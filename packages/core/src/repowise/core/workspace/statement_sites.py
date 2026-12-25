@@ -76,6 +76,9 @@ from repowise.core.pyparse import child_nodes, parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
+from .drizzle_queries import PREFILTER_RE as _DRIZZLE_PREFILTER_RE
+from .drizzle_queries import TABLE_RE as _DRIZZLE_TABLE_RE
+from .drizzle_queries import read_drizzle_sites
 from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
 from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
 from .go_queries import SENDS as _GO_SENDS
@@ -103,7 +106,7 @@ from .unread_files import UnreadFiles
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 15
+STATEMENT_SITES_VERSION = 16
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -2812,6 +2815,7 @@ def read_sites(
         "python": partial(_read_python, graph=graph, origins=origins),
         "prisma": read_prisma_sites,
         "typeorm": read_typeorm_sites,
+        "drizzle": read_drizzle_sites,
         "go": read_go_sites,
         "java": read_java_sites,
     }
@@ -2853,6 +2857,7 @@ _READER_SUFFIXES: dict[str, tuple[str, ...]] = {
     "python": (".py",),
     "prisma": (*_PRISMA_SUFFIXES, ".prisma"),
     "typeorm": (*_PRISMA_SUFFIXES, ".prisma"),
+    "drizzle": _PRISMA_SUFFIXES,
     "go": (_GO_SUFFIX, ".sql"),
     "java": (_JAVA_SUFFIX, ".sql"),
 }
@@ -2942,10 +2947,31 @@ def _touches_js(path: str, text: str, inputs: Mapping[str, Any], helpers: set[st
         return True
     if not path.lower().endswith(_PRISMA_SUFFIXES):
         return False
-    if _TYPEORM_ENTITY_RE.search(text) or (
-        inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text)
-    ):
-        return True
+    return (
+        _touches_typeorm(text, inputs)
+        or _touches_drizzle(text, inputs)
+        or _touches_prisma(text, inputs, helpers)
+    )
+
+
+def _touches_typeorm(text: str, inputs: Mapping[str, Any]) -> bool:
+    """A TypeORM entity, or a query once TypeORM was read."""
+    return bool(
+        _TYPEORM_ENTITY_RE.search(text)
+        or (inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text))
+    )
+
+
+def _touches_drizzle(text: str, inputs: Mapping[str, Any]) -> bool:
+    """A Drizzle table or schema, or a query once Drizzle was read."""
+    return bool(
+        _DRIZZLE_TABLE_RE.search(text)
+        or (inputs.get("drizzle") and _DRIZZLE_PREFILTER_RE.search(text))
+    )
+
+
+def _touches_prisma(text: str, inputs: Mapping[str, Any], helpers: set[str]) -> bool:
+    """A Prisma query or a helper once a schema was read."""
     return bool(
         inputs.get("prisma")
         and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
@@ -3090,6 +3116,24 @@ _READ_SUFFIXES = (
 )
 
 
+def _js_paths(read: Any, texts: Mapping[str, str]) -> dict[str, str]:
+    """The TypeScript and JavaScript files to read beside the Python and SQL ones.
+
+    With a Prisma schema holding a model, every script file; otherwise only
+    those declaring a TypeORM entity or a Drizzle table or schema.
+    """
+    js_files = list(read(_PRISMA_SUFFIXES))
+    if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
+        return {path: source for path, _, source in js_files}
+    if any(_DRIZZLE_TABLE_RE.search(source) for _, _, source in js_files):
+        return {path: source for path, _, source in js_files}
+    return {
+        path: source
+        for path, _, source in js_files
+        if _TYPEORM_ENTITY_RE.search(source) or _TYPEORM_PREFILTER_RE.search(source)
+    }
+
+
 def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None) -> dict[str, str]:
     """The files sites are read from: Python and SQL, TypeORM candidates,
     with a Prisma schema the remaining TypeScript and JavaScript too,
@@ -3116,10 +3160,7 @@ def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None)
         return read_source_files(walked, frozenset(extensions), exclude)
 
     texts = {p: c for p, _suffix, c in read(suffixes)}
-    prisma = any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items())
-    for path, _, source in read(_PRISMA_SUFFIXES):
-        if prisma or _TYPEORM_ENTITY_RE.search(source) or _TYPEORM_PREFILTER_RE.search(source):
-            texts[path] = source
+    texts.update(_js_paths(read, texts))
     mods = {p: c for p, _suffix, c in read({".mod"})}
     mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
     if mods:
