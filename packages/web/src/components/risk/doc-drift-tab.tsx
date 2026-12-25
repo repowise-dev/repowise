@@ -56,7 +56,7 @@ export function DocDriftTab({
 }
 
 const KINDS = ["path", "link", "anchor", "command", "symbol"] as const;
-const LOOKED = ["path", "link", "heading", "headingElsewhere", "command", "symbol"] as const;
+const LOOKED = ["path", "link", "heading", "headingElsewhere", "makeTarget", "script", "symbol"] as const;
 const BASES = ["package_split", "git_rename", "similar_heading", "similar_target", "symbol_rename"] as const;
 const CAUSES = ["not_computed", "index_predates_doc_drift", "drift_read_failed", "unknown"] as const;
 

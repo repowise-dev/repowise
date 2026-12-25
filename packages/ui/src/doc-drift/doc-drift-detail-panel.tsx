@@ -14,6 +14,7 @@ import {
   DEFAULT_DOC_DRIFT_LABELS,
   describeFinding,
   findingNotes,
+  lookedFor,
   type DescribedFinding,
   type DocDriftLabels,
 } from "./doc-drift-labels";
@@ -149,18 +150,18 @@ function Checked({
   labels: DocDriftLabels;
 }) {
   const restated = `${finding.file_path}:${finding.line_number} states `;
-  const known = described.sentence !== "other";
+  const looked = lookedFor(finding, described.sentence);
   const lines = finding.evidence.filter(
     (line) =>
       !line.startsWith(TRAIL_PREFIX) &&
       !line.startsWith(restated) &&
-      !(known && line.startsWith(VERDICT_PREFIX)),
+      !(looked && line.startsWith(VERDICT_PREFIX)),
   );
-  if (!known && lines.length === 0) return null;
+  if (!looked && lines.length === 0) return null;
 
   return (
     <Section title={l.checked}>
-      {described.sentence !== "other" && <p>{l.looked[described.sentence]}</p>}
+      {looked && <p>{l.looked[looked]}</p>}
       {lines.map((line) => {
         const defined = DEFINED_IN.exec(line);
         return (

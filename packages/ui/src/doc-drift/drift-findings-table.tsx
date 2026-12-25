@@ -90,7 +90,8 @@ export function DriftFindingsTable({
             <h3 className="min-w-0 text-[var(--color-text-primary)]">
               <FilePath path={group.document} mode="full" className="text-[13px]" />
             </h3>
-            <span className="shrink-0 text-xs tabular-nums text-[var(--color-text-tertiary)]">
+            {/* The list below already announces its length. */}
+            <span aria-hidden className="shrink-0 text-xs tabular-nums text-[var(--color-text-tertiary)]">
               {formatNumber(group.items.length)}
             </span>
           </header>

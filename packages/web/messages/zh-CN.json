@@ -1165,7 +1165,7 @@
       "fixOne": "用 AI 修复",
       "fixOneNamed": "用 AI 修复 {document}:{line}",
       "onlyDocument": "仅显示 <document></document>。",
-      "showAll": "显示全部文档",
+      "showAll": "显示全部",
       "nothingHere": "这里没有需要修复的内容",
       "loadError": "无法加载文档漂移",
       "refreshError": "无法刷新列表",
@@ -1179,7 +1179,8 @@
         "link": "链接指向的路径上没有文件。",
         "heading": "本文档中没有标题对应这个锚点。",
         "headingElsewhere": "链接的文档存在，但其中没有标题对应这个锚点。",
-        "command": "Makefile 目标和 package.json 脚本中都没有这个名称。",
+        "makeTarget": "Makefile 中没有这个名称的目标。",
+        "script": "package.json 中没有这个名称的脚本。",
         "symbol": "代码中现在没有这个名称。"
       },
       "definedIn": "写下这一行时，它定义在 <place></place>（提交 <commit></commit>）。",

@@ -484,7 +484,7 @@ describe("DocDriftView", () => {
     );
     await screen.findByRole("region", CLI_TABLE);
 
-    fireEvent.click(screen.getByRole("button", { name: "Show all documents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
     expect(await screen.findByRole("region", TABLE)).toBeTruthy();
   });
 
@@ -505,7 +505,7 @@ describe("DocDriftView", () => {
     expect(await screen.findByText("Nothing to fix here")).toBeTruthy();
     expect(screen.getByText(COVERAGE)).toBeTruthy();
     expect(screen.queryByText(/No documentation drift found/i)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show all documents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
     expect(await screen.findByRole("region", TABLE)).toBeTruthy();
   });
 
@@ -537,5 +537,59 @@ describe("DocDriftView", () => {
       "Line 55 names src/auth.py, which does not exist (less certain)",
       "Line 56 names src/auth.py, which could not be found",
     ]);
+  });
+
+  it("keeps to one document on a host whose server answers for the repository", async () => {
+    const listFindings = vi.fn(async (opts?: { kind?: string }) => {
+      if (opts?.kind) return new Promise<DocDriftResponse>(() => {});
+      return response({
+        findings: [...FINDINGS, { ...FINDINGS[1]!, id: "f3", kind: "path", target: "x.py" }],
+        findings_emitted: 3,
+        summary: { ...response().summary!, findings_total: 900, documents: 40 },
+      });
+    });
+    renderView(
+      <DocDriftView adapter={makeAdapter({ listFindings })} initialDocument="docs/cli.md" />,
+    );
+
+    // Its count, not the repository's, and the cap still said.
+    await screen.findByRole("heading", { name: /^2 references in 1 document/ });
+    expect(screen.getByText(/Showing the first 3 of 900/)).toBeTruthy();
+
+    // While the next answer loads, other documents' rows must not appear.
+    fireEvent.change(screen.getByLabelText(KIND), { target: { value: "path" } });
+    await waitFor(() => expect(listFindings).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("region", CLI_TABLE)).toBeTruthy();
+    expect(screen.queryByRole("region", TABLE)).toBeNull();
+  });
+
+  it("says the list was cut when a document has nothing in it", async () => {
+    const listFindings = vi.fn(async () =>
+      response({ summary: { ...response().summary!, findings_total: 900 } }),
+    );
+    renderView(
+      <DocDriftView adapter={makeAdapter({ listFindings })} initialDocument="README.md" />,
+    );
+    await screen.findByText("Nothing to fix here");
+    expect(screen.getByText(/Showing the first 2 of 900/)).toBeTruthy();
+  });
+
+  it("names the one place a command was looked up", async () => {
+    const command = (id: string, target: string, raw: string, line_number: number) => ({
+      ...FINDINGS[0]!, id, kind: "command", target, raw, line_number,
+    });
+    const findings = [
+      command("m", "make:build", "make build", 1),
+      command("n", "npm:build", "npm run build", 2),
+    ];
+    const adapter = makeAdapter({
+      listFindings: vi.fn(async () => response({ findings, findings_emitted: 2 })),
+    });
+    renderView(<DocDriftView adapter={adapter} />);
+
+    fireEvent.click(await screen.findByText("make build"));
+    expect(await screen.findByText("No Makefile has a target with this name.")).toBeTruthy();
+    fireEvent.click(screen.getAllByText("npm run build")[0]!);
+    expect(await screen.findByText("No package.json has a script with this name.")).toBeTruthy();
   });
 });

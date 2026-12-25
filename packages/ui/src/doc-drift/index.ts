@@ -5,6 +5,7 @@ export {
   type DocDriftLabels,
   type DocDriftSentence,
   type DocDriftSentenceParts,
+  type LookedFor,
 } from "./doc-drift-labels";
 export * from "./doc-drift-lede";
 export * from "./doc-drift-references";

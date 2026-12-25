@@ -16,6 +16,8 @@ export interface DocDriftLedeProps {
   /** Rows on screen, when fewer than the summary counts. */
   shownCount?: number;
   truncated?: boolean;
+  /** What `shownCount` is out of, when not the summary's own total. */
+  total?: number;
   labels?: Partial<DocDriftLabels> | undefined;
 }
 
@@ -23,6 +25,7 @@ export function DocDriftLede({
   summary,
   shownCount,
   truncated = false,
+  total = summary.findings_total,
   labels,
 }: DocDriftLedeProps) {
   const l = { ...DEFAULT_DOC_DRIFT_LABELS, ...labels };
@@ -30,7 +33,7 @@ export function DocDriftLede({
     l.coverage,
     l.caution,
     summary.new_since_last_update ? l.newSinceUpdate(summary.new_since_last_update) : null,
-    truncated && shownCount != null ? l.showing(shownCount, summary.findings_total) : null,
+    truncated && shownCount != null ? l.showing(shownCount, total) : null,
   ].filter(Boolean);
 
   return (

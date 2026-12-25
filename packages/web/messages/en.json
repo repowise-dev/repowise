@@ -1351,7 +1351,7 @@
       "fixOne": "Fix with AI",
       "fixOneNamed": "Fix {document}:{line} with AI",
       "onlyDocument": "Showing only <document></document>.",
-      "showAll": "Show all documents",
+      "showAll": "Show all",
       "nothingHere": "Nothing to fix here",
       "loadError": "Couldn't load documentation drift",
       "refreshError": "Couldn't refresh the list",
@@ -1365,7 +1365,8 @@
         "link": "No file exists at the path the link opens.",
         "heading": "No heading in this document has that anchor.",
         "headingElsewhere": "The linked document exists, but no heading in it has that anchor.",
-        "command": "No Makefile target or package.json script has this name.",
+        "makeTarget": "No Makefile has a target with this name.",
+        "script": "No package.json has a script with this name.",
         "symbol": "Nothing in the code has this name now."
       },
       "definedIn": "When the line was written it was defined in <place></place> (commit <commit></commit>).",

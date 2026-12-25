@@ -24,8 +24,8 @@
  * through a {@link DocDriftAdapter}, so web and hosted render one source.
  */
 
-import { useState } from "react";
-import useSWR, { useSWRConfig } from "swr";
+import { useRef, useState } from "react";
+import useSWR from "swr";
 import {
   DOC_DRIFT_CONFIDENCE,
   type DocDriftFinding,
@@ -58,17 +58,32 @@ import type { DocDriftAdapter } from "./doc-drift-adapter";
  */
 const FINDINGS_LIMIT = 500;
 
-/** Kinds with their counts, most first, over everything but the kind filter. */
-function countKinds(all: DocDriftResponse, document: string): [string, number][] {
-  // One document's rows are tallied here, since a host may ignore `document`
-  // and answer with a repo-wide summary.
-  const counts = document
-    ? all.findings.reduce<Record<string, number>>((acc, f) => {
-        if (f.file_path === document) acc[f.kind] = (acc[f.kind] ?? 0) + 1;
-        return acc;
-      }, {})
-    : (all.summary?.by_kind ?? {});
-  return Object.entries(counts)
+/**
+ * One document's slice, for a host whose server ignores `document` and answers
+ * for the whole repository. A server that honours it is passed through, so its
+ * own summary stands.
+ */
+function narrowTo(document: string, data: DocDriftResponse): DocDriftResponse {
+  const rows = data.findings.filter((f) => !document || f.file_path === document);
+  if (!data.summary || rows.length === data.findings.length) return data;
+  const byKind: Record<string, number> = {};
+  for (const f of rows) byKind[f.kind] = (byKind[f.kind] ?? 0) + 1;
+  return {
+    ...data,
+    findings: rows,
+    summary: {
+      ...data.summary,
+      findings_total: rows.length,
+      documents: rows.length > 0 ? 1 : 0,
+      by_kind: byKind,
+      new_since_last_update: rows.filter((f) => f.is_new).length,
+    },
+  };
+}
+
+/** Kinds with their counts, most first. */
+function countKinds(all: DocDriftResponse): [string, number][] {
+  return Object.entries(all.summary?.by_kind ?? {})
     .filter(([, count]) => count > 0)
     .sort((a, b) => b[1] - a[1]);
 }
@@ -98,6 +113,7 @@ export function DocDriftView({
    *  always describe one population. */
   const [kind, setKind] = useState<string>("");
   const [document, setDocument] = useState<string>(initialDocument ?? "");
+  const root = useRef<HTMLDivElement>(null);
   /** The finding the detail panel is describing. */
   const [selected, setSelected] = useState<DocDriftFinding | null>(null);
   /** The findings handed to the prompt modal; null when it is closed. */
@@ -113,7 +129,6 @@ export function DocDriftView({
   const keyFor = (k: string) =>
     `doc-drift:${adapter.cacheKey}:${DOC_DRIFT_CONFIDENCE.MEDIUM}:${k}${document ? `:${document}` : ""}`;
   const key = keyFor(kind);
-  const { cache } = useSWRConfig();
   const { data, isLoading, error, mutate } = useSWR<DocDriftResponse>(
     key,
     () => adapter.listFindings({ ...query, ...(kind ? { kind } : {}) }),
@@ -182,33 +197,31 @@ export function DocDriftView({
             "Everything the check could follow in the documents still exists. It runs again on each update."
           }
         />
-        <CiHint command="repowise doc-drift --check" checks="that every reference in the docs still resolves" />
+        <CiHint command="repowise doc-drift --check" checks="the references in the docs it can follow" />
       </div>
     );
   }
 
-  // Also narrowed here, for a host whose server ignores `document`: its rows
-  // still match the selection even though its summary stays repo-wide. Not
-  // while `data` is the previous key's (keepPreviousData): filtering another
-  // document's rows to this one would flash an empty list.
-  const current = cache.get(key)?.data !== undefined;
-  const findings = document && current
-    ? data.findings.filter((f) => f.file_path === document)
-    : data.findings;
+  const { findings, summary: shown } = narrowTo(document, data);
+  // Of the whole answer: past the cap, a host that ignores `document` may be
+  // holding back some of this document's rows, even all of them.
+  const truncated = data.findings_emitted < summary.findings_total;
   const showAll = () => {
     setKind("");
     setDocument("");
+    // The control that was pressed goes away; keep the keyboard on the page.
+    root.current?.focus();
   };
-
   const onlyDocument = document ? l.onlyDocument(<DriftName small>{document}</DriftName>) : null;
 
   return (
-    <div className="flex max-w-[60rem] flex-col gap-6">
+    <div ref={root} tabIndex={-1} className="flex max-w-[60rem] flex-col gap-6 outline-none">
       {findings.length > 0 && (
         <DocDriftLede
-          summary={summary}
+          summary={shown ?? summary}
           shownCount={data.findings_emitted}
-          truncated={data.findings_emitted < summary.findings_total}
+          total={summary.findings_total}
+          truncated={truncated}
           labels={l}
         />
       )}
@@ -230,7 +243,7 @@ export function DocDriftView({
             {document ? (
               <p className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
                 {onlyDocument}{" "}
-                <button type="button" onClick={() => setDocument("")} className={QUIET_LINK}>
+                <button type="button" onClick={showAll} className={QUIET_LINK}>
                   {l.showAll}
                 </button>
               </p>
@@ -238,7 +251,7 @@ export function DocDriftView({
             <KindFilter
               value={kind}
               onChange={setKind}
-              kinds={countKinds(allKinds ?? data, document)}
+              kinds={countKinds(narrowTo(document, allKinds ?? data))}
               labels={l}
             />
             <FixWithAi
@@ -254,7 +267,12 @@ export function DocDriftView({
           onPrompt={(finding) => setPromptFindings([finding])}
           selectedId={selected?.id ?? null}
           onClearFilters={showAll}
-          emptyScope={onlyDocument}
+          emptyScope={
+            <>
+              {onlyDocument}
+              {truncated ? ` ${l.showing(data.findings_emitted, summary.findings_total)}` : null}
+            </>
+          }
           labels={l}
         />
       </div>

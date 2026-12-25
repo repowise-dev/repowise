@@ -19,6 +19,9 @@ export type DocDriftSentence =
   | "symbol"
   | "other";
 
+/** A command is looked up in one place: `make x` in Makefiles, `npm run x` in package.json. */
+export type LookedFor = Exclude<DocDriftSentence, "command" | "other"> | "makeTarget" | "script";
+
 /** The two parts of a sentence that are names, already styled by the view. */
 export interface DocDriftSentenceParts {
   name: ReactNode;
@@ -61,8 +64,8 @@ export interface DocDriftLabels {
   asWritten: string;
   where: string;
   checked: string;
-  /** What the check looked for and did not find, by sentence. */
-  looked: Readonly<Record<Exclude<DocDriftSentence, "other">, string>>;
+  /** What the check looked for and did not find. */
+  looked: Readonly<Record<LookedFor, string>>;
   definedIn: (place: ReactNode, commit: ReactNode) => ReactNode;
   suggestionBasis: Readonly<Record<string, string>>;
   openDocument: string;
@@ -119,7 +122,7 @@ export const DEFAULT_DOC_DRIFT_LABELS: DocDriftLabels = {
   fixOne: "Fix with AI",
   fixOneNamed: (document, line) => `Fix ${document}:${line} with AI`,
   onlyDocument: (document) => <>Showing only {document}.</>,
-  showAll: "Show all documents",
+  showAll: "Show all",
   nothingHere: "Nothing to fix here",
   loadError: "Couldn't load documentation drift",
   refreshError: "Couldn't refresh the list",
@@ -133,7 +136,8 @@ export const DEFAULT_DOC_DRIFT_LABELS: DocDriftLabels = {
     link: "No file exists at the path the link opens.",
     heading: "No heading in this document has that anchor.",
     headingElsewhere: "The linked document exists, but no heading in it has that anchor.",
-    command: "No Makefile target or package.json script has this name.",
+    makeTarget: "No Makefile has a target with this name.",
+    script: "No package.json has a script with this name.",
     symbol: "Nothing in the code has this name now.",
   },
   definedIn: (place, commit) => (
@@ -168,6 +172,13 @@ export interface DescribedFinding {
   /** The document that should hold the heading; empty when it is this one. */
   document: string;
   suggestion: string | null;
+}
+
+/** Which lookup came back empty, or null for a class this build does not know. */
+export function lookedFor(finding: DocDriftFinding, sentence: DocDriftSentence): LookedFor | null {
+  if (sentence === "other") return null;
+  if (sentence !== "command") return sentence;
+  return finding.target.startsWith("make:") ? "makeTarget" : "script";
 }
 
 /** What a finding says, from its structure rather than the engine's English `reason`. */
