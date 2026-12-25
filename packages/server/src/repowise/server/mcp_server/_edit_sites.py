@@ -219,6 +219,8 @@ def _read_lines(root: Path, rel: str) -> list[str] | None:
     text = read_repo_file_text(root, rel, allow_extracted=False)
     if text is None:
         return None
+    # A byte order mark is no part of the first line: it hides an import there.
+    text = text.removeprefix("\ufeff")
     # Only a newline ends a line: splitlines() also splits on form feeds and
     # other separators, which would shift every line number after them.
     return [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")]
@@ -552,6 +554,11 @@ class _ProseLines:
             self._read_once = self._read()
         return self._read_once
 
+    @property
+    def unreadable(self) -> bool:
+        """Whether nothing can be told: the file does not tokenize or has no mask."""
+        return self._once()[1] is None
+
     def is_code(self, n: int, m: re.Match[str]) -> bool:
         """Whether hit *m* on line *n* is the name as code; false when nothing can be told."""
         how, read = self._once()
@@ -689,24 +696,20 @@ _SLOT_AFTER = re.compile(r"\s*:(?!:)")
 _OWN_RECEIVERS = frozenset({"self", "cls", "this"})
 
 
-def _declared_slots(lines: list[str], name: str) -> set[tuple[int, int]] | None:
-    """``(line, column)`` of each parameter and annotated variable called *name*;
-    ``None`` when the file does not parse. Every other ``NAME:`` of a Python file
-    is a use: a dict key, a slice bound, a format spec, the end of a header."""
+def _declared_slots(lines: list[str]) -> set[tuple[int, int]] | None:
+    """``(line, byte column)`` of each parameter and annotated variable; ``None`` when
+    the file does not parse. Every other ``NAME:`` of a Python file is a use: a dict
+    key, a slice bound, a format spec, the end of a header."""
     try:
         tree = ast.parse("\n".join(lines))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    slots: set[tuple[int, int]] = set()
-    for node in ast.walk(tree):
-        target = node.target if isinstance(node, ast.AnnAssign) else node
-        if (isinstance(target, ast.arg) and target.arg == name) or (
-            target is not node and isinstance(target, ast.Name) and target.id == name
-        ):
-            # The parser counts columns in UTF-8 bytes.
-            before = lines[target.lineno - 1].encode()[: target.col_offset]
-            slots.add((target.lineno, len(before.decode())))
-    return slots
+    declared = [
+        node.target if isinstance(node, ast.AnnAssign) else node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign | ast.arg)
+    ]
+    return {(node.lineno, node.col_offset) for node in declared}
 
 
 class _Foreign:
@@ -745,25 +748,25 @@ class _Foreign:
         )
         self._prose = prose
         self._lines = lines
-        self._name = name
         self.on_object = False
         self.undecided = False
 
     @cached_property
     def _slots(self) -> set[tuple[int, int]] | None:
-        return _declared_slots(self._lines, self._name)
+        return _declared_slots(self._lines)
 
-    def _declares(self, n: int, m: re.Match[str]) -> bool:
-        """Whether the ``name:`` at *m* on line *n* declares a field or parameter."""
+    def _declares(self, n: int, before: str) -> bool:
+        """Whether the ``name:`` after *before* on line *n* declares a field or parameter."""
         if not self._bare:
             return True  # no import names it, so it is a slot or a local's use
         if self._slots is None:
             self.undecided = True
             return False
-        return (n, m.start()) in self._slots
+        return (n, len(before.encode())) in self._slots
 
     def __call__(self, n: int, text: str, m: re.Match[str]) -> bool:
         if not self._prose.is_code(n, m):
+            self.undecided |= self._python and self._prose.unreadable
             return False
         before, after = text[: m.start()], text[m.end() :]
         if _ON_OBJECT.search(before):
@@ -776,8 +779,10 @@ class _Foreign:
             if root is None or root.group(1) not in _OWN_RECEIVERS:
                 self.on_object = True
             return True
+        if self._python and _SLOT_AFTER.match(after):
+            return self._declares(n, before)
         if _SLOT_BEFORE.search(before) and _SLOT_AFTER.match(after):
-            return self._python and self._declares(n, m)
+            return False
         if self._python and _ARGUMENT_BEFORE.search(before) and _KEYWORD_AFTER.match(after):
             return True
         return not self._bare

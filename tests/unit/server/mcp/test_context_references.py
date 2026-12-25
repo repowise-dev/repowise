@@ -1834,6 +1834,9 @@ async def test_uses_an_importing_file_binds_itself_are_not_sites(session, repo_i
         ("for x in MODELS, backend_of:\n    pass", True),
         ("ROW = {1: lambda: backend_of}", True),
         ("backend_of: str = ''", False),
+        ("k = 0; backend_of: int = 1", False),
+        ("def run(*backend_of: int):\n    pass", False),
+        ("def run(**backend_of: int):\n    pass", False),
         ("class Row:\n    backend_of: str", False),
         ("def run(a, backend_of: str):\n    pass", False),
         ("def run(\n    a,\n    backend_of: str,\n):\n    pass", False),
@@ -1863,8 +1866,31 @@ async def test_a_name_before_a_colon_is_a_use_unless_it_declares(
 
 
 @pytest.mark.asyncio
+async def test_a_byte_order_mark_hides_no_import_and_no_field(session, repo_id, tmp_path):
+    node = await _seed(
+        session,
+        repo_id,
+        tmp_path,
+        extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
+    )
+    (tmp_path / "app" / "api.py").write_text(
+        "from pkg.catalog import backend_of\nROW = {backend_of: 1}\nclass Row:\n    backend_of: str\n",
+        encoding="utf-8-sig",
+    )
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    sites = [s for s in _sites(out) if s[0] == "app/api.py"]
+    assert sites == [("app/api.py", 1, "import"), ("app/api.py", 2, "reference")]
+    assert out["complete"] is True, out.get("reasons")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body", ["print 'python 2'\nROW = {backend_of: 1}\n", "k = 1\nROW = {backend_of: 1\n"]
+)
 async def test_a_name_before_a_colon_in_a_file_that_does_not_parse_is_incomplete(
-    session, repo_id, tmp_path
+    session, repo_id, tmp_path, body
 ):
     node = await _seed(
         session,
@@ -1873,8 +1899,7 @@ async def test_a_name_before_a_colon_in_a_file_that_does_not_parse_is_incomplete
         extra=[("app/api.py", _DEF, "imports", {"imported_names_json": '["backend_of"]'})],
     )
     (tmp_path / "app" / "api.py").write_text(
-        "from pkg.catalog import backend_of\nprint 'python 2'\nROW = {backend_of: 1}\n",
-        encoding="utf-8",
+        f"from pkg.catalog import backend_of\n{body}", encoding="utf-8"
     )
 
     out = await reference_edit_set(session, repo_id, tmp_path, node)
