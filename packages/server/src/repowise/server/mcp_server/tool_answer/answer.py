@@ -1350,7 +1350,8 @@ async def get_answer(
     if grade.off_topic:
         # Nothing retrieved is worth reading for it either.
         fallback_targets = []
-    attach_graph_callers(payload, graph_callers)
+    # Prose states no unresolved calls, so its rows make no room for them.
+    attach_graph_callers(payload, graph_callers._replace(unresolved=NO_EVIDENCE.unresolved))
     await _neighbors(payload)
     if retrieved.flow_paths:
         payload["flow_path"] = [" -> ".join(p) for p in retrieved.flow_paths[:2]]
