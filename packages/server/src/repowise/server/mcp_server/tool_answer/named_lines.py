@@ -25,6 +25,7 @@ from repowise.server.mcp_server._line_hits import (
     _literal,
     _order_and_filter_files,
     _scan_rank,
+    _stopped_on_budget,
     _word_bounded,
     line_read_memo,
     scan_flags,
@@ -214,8 +215,12 @@ def _worth_naming(
 
 def _line_of(root: Path, name: str, files: list[str], defs: list[Any]) -> tuple[str, int] | None:
     """The path and line of *name* in *files*: its indexed definition where the
-    live line still names it, else a line that defines it, else a use."""
+    live line still names it, else a line that defines it, else a use. None when
+    the scan ran out of time."""
     rows = _definition_rows(root, [n for n in defs if n.file_path in files])
-    rows = rows or scan_literal(root, files, name, True)[0]
+    if not rows:
+        rows, reasons = scan_literal(root, files, name, True)
+        if _stopped_on_budget(reasons):
+            return None
     row = min(rows, key=lambda r: r["kind"] != "definition", default=None)
     return (row["path"], row["line"]) if row else None
