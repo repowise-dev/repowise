@@ -283,7 +283,7 @@ _ASKS_RE = re.compile(r"\b(?:what|how|where|when|why|who|which|does|do|is|are)\b
 #: What brings a name in, before it: the name is not expected to exist yet.
 _BRINGS_IN_RE = re.compile(
     r"\b(?:add(?:s|ed|ing)?|new|(?:chang|creat|declar|defin|expos|introduc|implement|mak|nam|"
-    r"replac|renam|support|writ|build)\w*)\b",
+    r"replac|renam|support|writ|build)(?:e?s|e?d|e|ing|ten)?)\b",
     re.IGNORECASE,
 )
 #: Says what the code should become, wherever it stands.

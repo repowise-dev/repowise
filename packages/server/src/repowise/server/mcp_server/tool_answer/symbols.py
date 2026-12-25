@@ -738,8 +738,10 @@ _MENTIONS_ARGS = ("grep", "-l", "-z", "-i", "-I", "-E", "--no-color", "--untrack
 def _any_spelling(name: str) -> str:
     """A pattern, for git and Python alike, for *name* up to its plural ending."""
     # Before the split, where the plural of an acronym (``userIDs``) is still whole.
-    singular = re.sub(r"(?<=\w{2})(?:ies|es|s)$", "", name)
-    return "[-_ ]?".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", singular))
+    singular = re.sub(r"(?<=\w{2})(?:ices|ies|es|s)$", "", name)
+    spelled = "[-_ ]?".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", singular))
+    # ``RowIndices`` of ``RowIndex``, ``Matrices`` of ``Matrix``, ``Services`` of ``Service``.
+    return f"{spelled}(ic|ex|ix)" if name == f"{singular}ices" else spelled
 
 
 async def _trusted_over_topic(
