@@ -400,10 +400,12 @@ async def test_a_question_named_only_in_a_records_background_is_not_answered(
     assert [d["id"] for d in result["decisions"]] == ["answer"]
 
 
-async def get_why_search(query: str, targets: list[str] | None = None) -> dict:
+async def get_why_search(
+    query: str, targets: list[str] | None = None, repo: str | None = None
+) -> dict:
     from repowise.server.mcp_server import get_why
 
-    return await get_why(query, targets=targets)
+    return await get_why(query, targets=targets, repo=repo)
 
 
 # --- Commit lanes on a target card -----------------------------------------
@@ -553,3 +555,85 @@ def test_topic_names_subject_reads_title_and_tags_as_plain_values():
     assert topic_names_subject("Persistence layer", ["SQLite"], ["sqlite"])
     assert not topic_names_subject("Dead code rules", ["lint"], ["sqlite"])
     assert topic_names_subject("Anything", [], [])
+
+
+@pytest.mark.asyncio
+async def test_recover_with_names_the_repository_only_when_asked_for_one(
+    session, setup_mcp, tmp_path
+):
+    """A workspace call for a non-default repository cannot recover from ``targets`` alone."""
+    await _seed(
+        session,
+        setup_mcp,
+        id_="candidate",
+        title="Keep invoice cache in memory",
+        decision="keep the invoice cache in memory",
+        rationale="a restart must start clean",
+        context="invoice cache",
+        files=["src/app/handler.py"],
+    )
+    await _seed(
+        session,
+        setup_mcp,
+        id_="answered",
+        title="Hash passwords with scrypt",
+        decision="hash passwords with scrypt",
+        rationale="scrypt is memory hard",
+        context="password hashing",
+        files=["src/app/passwords.py"],
+    )
+
+    unnamed = await get_why_search(
+        "why hash passwords with scrypt", targets=["src/app/handler.py"]
+    )
+    named = await get_why_search(
+        "why hash passwords with scrypt",
+        targets=["src/app/handler.py"],
+        repo="test-repo",
+    )
+
+    assert (
+        unnamed["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"])'
+    )
+    assert (
+        named["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"], repo="test-repo")'
+    )
+
+    handler = tmp_path / "src/app/handler.py"
+    handler.parent.mkdir(parents=True, exist_ok=True)
+    handler.write_text(
+        "# Rationale: entry-point candidacy is decided at ingestion so callers stay pure\n"
+        "x = 1\n",
+        encoding="utf-8",
+    )
+    miss_unnamed = await get_why_search(
+        "why is entry-point candidacy decided at ingestion",
+        targets=["src/app/handler.py"],
+    )
+    miss_named = await get_why_search(
+        "why is entry-point candidacy decided at ingestion",
+        targets=["src/app/handler.py"],
+        repo="test-repo",
+    )
+
+    assert (
+        miss_unnamed["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"])'
+    )
+    assert 'get_why(targets=["src/app/handler.py"])' in miss_unnamed["reason"]
+    assert "repo=" not in miss_unnamed["reason"]
+    assert (
+        miss_named["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"], repo="test-repo")'
+    )
+    assert 'get_why(targets=["src/app/handler.py"], repo="test-repo")' in miss_named["reason"]

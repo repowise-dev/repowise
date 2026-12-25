@@ -116,12 +116,20 @@ async def _semantic_lanes(ctx: Any, query: str) -> tuple[list, list]:
     return decision_hits, doc_hits
 
 
+def _target_recall(targets: list[str], repo: str | None = None) -> str:
+    args: dict[str, Any] = {"targets": targets}
+    if repo and repo != "all":
+        args["repo"] = repo
+    return render_call("get_why", args)
+
+
 def _focus_target_context(
     target_context: dict[str, Any],
     query: str,
     targets: list[str],
     all_decisions: list,
     served_ids: Collection[str] = (),
+    repo: str | None = None,
 ) -> None:
     """Drop from each target card whatever does not bear on *query*, in place.
 
@@ -131,7 +139,7 @@ def _focus_target_context(
     Each emptied block becomes a count plus the call that recovers it, so "no
     history mentions what you asked" reads apart from "no history".
     """
-    recall = f"get_why(targets={json.dumps(targets)})"
+    recall = _target_recall(targets, repo)
     # Term weights from the whole decision corpus: a card's few rows are too
     # small a sample for ``term_idf`` (see its warning).
     by_id = {d.id: d for d in all_decisions}
@@ -323,6 +331,7 @@ async def _why_no_match(
     all_decisions: list,
     target_git: dict[str, Any],
     authority: dict[str, str],
+    repo: str | None = None,
 ) -> dict[str, Any]:
     """The whole response when no record clears the relevance floor.
 
@@ -367,7 +376,11 @@ async def _why_no_match(
     )
     if collector is not None:
         _focus_target_context(
-            result["target_context"], query, list(targets or []), all_decisions
+            result["target_context"],
+            query,
+            list(targets or []),
+            all_decisions,
+            repo=repo,
         )
         _cap_supporting_lanes(result, collector, label=query)
         _cap_target_context(result["target_context"], collector)
@@ -376,7 +389,7 @@ async def _why_no_match(
     served = _served_lanes(result)
     if served:
         result.pop("try_instead", None)
-        recall = f"get_why(targets={json.dumps(targets)})" if targets else None
+        recall = _target_recall(targets, repo) if targets else None
         result.update(redirect_when_served(served, recall))
     elif rests_on_decision(result):
         result.pop("try_instead", None)
@@ -460,7 +473,14 @@ async def _why_search(query: str, targets: list[str] | None, repo: str | None) -
     scored = _score_keyword_matches(all_decisions, query, target_set)
     if not scored:
         return await _why_no_match(
-            query, targets, ctx, repository, all_decisions, target_git, authority
+            query,
+            targets,
+            ctx,
+            repository,
+            all_decisions,
+            target_git,
+            authority,
+            repo=repo,
         )
     ranked = _successors_first([d for _, d in scored], all_decisions)
     successors = {d.superseded_by for d in ranked if d.superseded_by}
@@ -524,6 +544,7 @@ async def _why_search(query: str, targets: list[str] | None, repo: str | None) -
             list(targets),
             all_decisions,
             {d["id"] for d in result_data["decisions"][:_MAX_SEARCH_DECISIONS] if "decision" in d},
+            repo=repo,
         )
     _cap_supporting_lanes(result_data, collector, label=query)
     if targets:
