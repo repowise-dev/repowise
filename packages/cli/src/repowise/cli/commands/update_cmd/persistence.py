@@ -1423,7 +1423,9 @@ def run_full_security_rescan(repo_path: Any, exclude_patterns: list[str]) -> boo
     this does its own full parse (``collect_sources=True``) rather than reusing
     the update's changed-files-only ``parsed_files``. Best-effort: returns True
     on success so the caller can stamp ``security_scanner_version``; a failure
-    is logged and leaves the stamp so the next update retries.
+    is logged and leaves the stamp so the next update retries. Files the scan
+    itself failed on do not count as one: the same text fails the same way, and
+    each later update would parse the whole repo again for them.
     """
     try:
         not_checked = run_async(_security_rescan_from_full_parse(repo_path, exclude_patterns))
