@@ -5455,6 +5455,7 @@ export interface RunViewResponse {
 
 export interface RunViewServicesFirst {
   show: boolean;
+  offer?: boolean;
   why: string;
   running: number;
   connections: number;
@@ -6688,6 +6689,10 @@ export interface WorkspaceConformanceResponse {
   violating_repos?: string[];
   cycles_determined?: boolean | null;
   evidence?: WorkspaceGraphEvidence | null;
+  empty_matchers?: WorkspaceEmptyMatcher[] | null;
+  matchers_not_checked?: string | null;
+  renamed_matchers?: WorkspaceRenamedMatcher[] | null;
+  pattern_changes?: string[];
 }
 
 export interface WorkspaceConformanceViolation {
@@ -6791,6 +6796,13 @@ export interface WorkspaceDependencyCycle {
   length?: number;
   leg_kinds?: string[][];
   async_legs?: number;
+}
+
+/** A name in a dependency rule that matches no service, so the rule has no effect. */
+export interface WorkspaceEmptyMatcher {
+  where: string;
+  matcher: string;
+  suggestion?: string | null;
 }
 
 /**
@@ -7051,6 +7063,15 @@ export interface WorkspacePackageDepEntry {
   requested_version?: string | null;
   scope?: string;
   resolution_basis?: string;
+}
+
+/** A name in a dependency rule that a service had before it was renamed. */
+export interface WorkspaceRenamedMatcher {
+  where: string;
+  matcher: string;
+  suggestion: string;
+  covers: "earlier" | "current" | "both" | "neither";
+  message: string;
 }
 
 export interface WorkspaceRepoActions {

@@ -71,10 +71,9 @@ _OTHER_GRAPHS: frozenset[str] = frozenset(
         "packages/core/src/repowise/core/workspace/system_graph.py",
         "packages/core/src/repowise/core/workspace/architecture_metrics.py",
         # Scratch networkx graphs built for one algorithm and discarded:
-        # community detection, cycle finding, split scoring, page levels.
+        # community detection, split scoring, page levels.
         # They carry no edge_type at all.
         "packages/core/src/repowise/core/analysis/communities.py",
-        "packages/core/src/repowise/core/analysis/health/refactoring/graph_signals.py",
         "packages/core/src/repowise/core/analysis/health/refactoring/split_file.py",
         "packages/core/src/repowise/core/generation/page_generator/levels.py",
         # Interface/passthrough declarations, not producers.

@@ -394,6 +394,10 @@ workspace member stores none of its own by default: `GET /api/repos/{repo_id}/ru
 then answers from what the workspace has stored of that repository alone, and names
 nothing of the other members.
 
+`services_first` (`run_view/access.py`) says how the repository's Knowledge Graph uses it.
+`show`: two programs of the deploy files are connected, so it opens first. `offer`: any two
+parts of the code are, so the page has a switch to it.
+
 ### Consumers
 
 | Consumer | Reads | Output |
@@ -773,7 +777,7 @@ A message is routed by its .NET type, so its contract id is `topic::<namespace>:
 - A Fastify, Koa or hapi plugin mounted at two different prefixes is left out. A Go group handed to a package-level register function (`articles.Register(v1.Group("/articles"))`) serves that function's routes under the group, at both prefixes when registered under two. A group from `g.Use(mw)` serves under `g`. Once indexed, a Go register function called only where another copy is imported (a duplicate router package nothing mounts) registers no routes.
 - An Express router handed to a module's exported function (`require('./routes/users')(api)`) serves that function's routes under the router's mount. A function handed routers at two prefixes keeps its in-function paths.
 - Laravel `routes/api.php` serves under `/api` unless `bootstrap/app.php` (`apiPrefix`) or a route provider says otherwise. `Route::resource` / `apiResource` expand into their routes.
-- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix. Each may be a constant of the file or one it imports by a relative path (`js_constants.py`). When one is not settled, such as a prefix read from the environment, the app's routes are left out and counted.
+- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix. Each may be a constant of the file or one it imports, by a relative path or an alias of the `tsconfig.json` (`js_constants.py`). When one is not settled, such as a prefix read from the environment, the app's routes are left out and counted.
 - ASP.NET: a controller with no `[Route]` serves under its nearest base class's (in any file), and `[controller]`, `[action]` and `[area]` are replaced per action. Azure Functions `[HttpTrigger]` routes default to the function name when no `Route` is set.
 - Javalin: `app.get`, v7 `config.routes` and `ApiBuilder` paths. Feign `@FeignClient` with Spring MVC annotations reads its `name` as the host.
 - Client bases: an axios, ky, got or ofetch instance's `baseURL` / `prefixUrl`, also from another file. Angular `HttpClient` on any receiver typed or injected as `HttpClient`, with `environment.apiUrl` folded from `src/environments/` (an interceptor's base is not read). Node `request` with a URL or options object in a local, and a base from a required `module.exports = { ... }` module, a member that reads one environment variable taking the variable (`commonjs.py` states when it does not). C# `HttpClient` takes the `BaseAddress` its typed (`AddHttpClient<T>`), named (`CreateClient("name")`) or Refit (`AddRefitClient<T>`, `RestService.For<T>`) registration sets in the same repo, none when a type is registered twice with different bases. C# also reads URLs in locals and `const` / `readonly` fields, `new Uri(base, path)` and `CombineUri`, and wrapper methods whose body sends a string parameter. Apache HttpClient reads a base passed to a helper's constructor in another file.
@@ -804,6 +808,7 @@ A `requests`, `httpx` or `aiohttp` call is also resolved through the index (`ext
 - A URL that takes more than 16 values, or that only exists at run time, is not resolved this way. Neither is one that starts with the `url` of a record (`f"{repo['url']}/forks"`) when the code writes an address with a path into it, as that path would be missing. Such a call keeps only what its own line shows.
 - A call that can send several verbs has the method `*`, except a library function that is picked from a table by a key the caller writes: that call is not read.
 - A setting read with a default (`os.getenv("API_URL", "http://localhost:8000/api")`) takes the default's path, unless a deploy file sets another address on the program the call is in.
+- The work for one file is limited. When a file reaches the limit, no call of its repo is resolved this way, as a part of them could show a wrong path. The log names the file, and `library_calls_cut_short` in the extraction stats counts the library calls left out, one inside a shared helper once.
 
 ### Service-name sources and gateways
 
