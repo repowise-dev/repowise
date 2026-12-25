@@ -386,7 +386,8 @@ def _git_files_holding(
 def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]], bool] | None:
     """The files writing each of *names* as a whole word, from one git grep for
     them all, and whether that read every file of the repository (it does not
-    read a submodule or a nested repository). ``None`` when it did not finish.
+    read a submodule, a nested repository or what a sparse checkout leaves out).
+    ``None`` when it did not finish.
     """
     args = ["-c", "grep.fullName=false", "grep", "-zowFa", "--no-color"]
     args += [x for n in names for x in ("-e", n)]
@@ -413,8 +414,13 @@ def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]
         if not _pruned(f):
             for n in spelled[m]:
                 held[n].add(f)
-    nested = (root / ".gitmodules").exists() or any(f.endswith("/") for f in untracked)
-    return held, not nested
+    unread = (root / ".gitmodules").exists() or any(f.endswith("/") for f in untracked)
+    if not unread and not all(held.values()):
+        # Asked only for a name no file holds: the one case it decides.
+        args = ["config", "--type=bool", "--get", "core.sparseCheckout"]
+        sparse = _git_output(root, args, _GIT_GREP_SECONDS, (0, 1))
+        unread = sparse is None or sparse.strip() == "true"
+    return held, not unread
 
 
 def _untracked_holding(

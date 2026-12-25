@@ -166,13 +166,39 @@ async def test_a_part_git_does_not_read_keeps_a_name_from_being_called_missing(r
     assert await _ask(["unfoldActs"]) == await _ask(None)
 
 
+async def test_a_sparse_checkout_calls_no_name_missing(repo):
+    subprocess.run(["git", "-C", str(repo), "config", "core.sparseCheckout", "true"], check=True)
+    out = await _ask(["unfoldActs", "foldActs"])
+    assert out["identifiers_elsewhere"] and "identifiers_not_found" not in out
+
+
+async def test_a_failed_symbol_lookup_costs_its_own_name_only(repo, monkeypatch):
+    real = named_lines._exact_symbols
+
+    async def lookup(session, repo_id, query, candidates):
+        if query == "renderActs":
+            raise OSError("broken")
+        return await real(session, repo_id, query, candidates)
+
+    monkeypatch.setattr(named_lines, "_exact_symbols", lookup)
+    out = await _ask(["renderActs", "foldActs"])
+    assert out["identifiers_elsewhere"] == {"foldActs": "web/client.js:3"}
+
+
+async def test_a_longer_path_or_name_in_the_reply_is_not_this_one(repo):
+    raw = {**_WRITTEN, "answer": "See web/client.js.map and foldActsLater."}
+    out = await _ask(["foldActs", "foldActsLat"], raw)
+    assert out["identifiers_elsewhere"] == {"foldActs": "web/client.js:3"}
+    assert out["identifiers_not_found"] == ["foldActsLat"]
+
+
 async def test_a_name_with_a_sign_or_a_space_is_not_looked_up(repo):
     assert await _ask(["max_lines=", "fold acts", "--fold_acts"]) == await _ask(None)
 
 
 async def test_a_file_the_answer_names_after_a_line_break_is_listed(repo):
-    raw = {**_WRITTEN, "answer": "Two files:\nweb/client.js folds."}
-    assert await _ask(["foldActs"], raw) == await _ask(None, raw)
+    raw = {**_WRITTEN, "answer": "No code has\nunfoldActs. The folding is in\nweb/client.js."}
+    assert await _ask(["foldActs", "unfoldActs"], raw) == await _ask(None, raw)
 
 
 async def test_each_name_of_a_dotted_one_is_found(repo):

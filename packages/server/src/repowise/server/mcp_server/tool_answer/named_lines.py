@@ -9,6 +9,7 @@ carries another call's names.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -24,6 +25,7 @@ from repowise.server.mcp_server._line_hits import (
     _order_and_filter_files,
     _scan_rank,
     _stopped_on_budget,
+    _word_bounded,
     files_holding_each,
     scan_flags,
     scan_literal,
@@ -130,7 +132,8 @@ async def _unlisted(
     from repowise.server.mcp_server._helpers import _get_repo, _resolve_repo_context
     from repowise.server.mcp_server.tool_answer.scope import resolve_scope
 
-    reply = json.dumps(payload, ensure_ascii=False)
+    # A line break in the dump is ``\n``, whose letter would join the next word.
+    reply = re.sub(r"\\[nrt]", " ", json.dumps(payload, ensure_ascii=False))
     held = {n: files for n, files in held.items() if not any(_names_file(reply, f) for f in files)}
     root = await _live_root(repo) if held else None
     if root is None:
@@ -138,9 +141,13 @@ async def _unlisted(
     ctx = await _resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         repo_id = (await _get_repo(session)).id
-        defs = {n: await _exact_symbols(session, repo_id, n, [n]) for n in held}
+        defs: dict[str, list[Any]] = {}
+        for n in held:
+            # A name whose lookup fails costs its own line only.
+            with contextlib.suppress(Exception):
+                defs[n] = await _exact_symbols(session, repo_id, n, [n])
         # ``Owner.member`` is written apart where it is defined.
-        held = {n: files | {d.file_path for d in defs[n]} for n, files in held.items()}
+        held = {n: held[n] | {d.file_path for d in found} for n, found in defs.items()}
         held = {
             n: files for n, files in held.items() if not any(_names_file(reply, f) for f in files)
         }
@@ -170,21 +177,23 @@ async def _unlisted(
 
 def _names_file(reply: str, path: str) -> bool:
     """Whether the serialized *reply* names *path*, not a longer path ending in it."""
-    # After a line break the dump holds a letter: ``\\n``.
-    head = r"(?:(?<![\w./-])|(?<=\\[nrt]))"
-    return re.search(rf"{head}{re.escape(path)}(?![\w/-])", reply) is not None
+    # The plain test first: a common name has many files. A closing full stop
+    # ends the path, ``.map`` continues it.
+    return path in reply and (
+        re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", reply) is not None
+    )
 
 
 def _is_missing(name: str, reply: str, indexed: Mapping[str, bool]) -> bool:
     """Whether the reply should say that no file holds *name*.
 
-    Not for a plain word, a dotted name (its parts may stand apart), or a name
-    the reply already speaks of or a path spells.
+    Not for a plain word, a dotted or hyphenated name (its parts may stand
+    apart), or a name the reply already speaks of or a path spells.
     """
     return (
-        "." not in name
+        re.fullmatch(r"[\w$]+", name) is not None
         and _unmistakably_code(name)
-        and name not in reply
+        and not re.search(_word_bounded(name), reply)
         and not any(name in path for path in indexed)
     )
 
