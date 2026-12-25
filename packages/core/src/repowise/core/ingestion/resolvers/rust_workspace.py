@@ -364,7 +364,10 @@ def _matches(root: Path, pattern: object) -> list[Path]:
 
 
 def _literal(root: Path, pattern: object) -> list[Path]:
-    return [(root / pattern).resolve()] if isinstance(pattern, str) else []
+    try:
+        return [(root / pattern).resolve()] if isinstance(pattern, str) else []
+    except ValueError:  # a NUL byte
+        return []
 
 
 def _relative(path: Path, repo: Path) -> str:

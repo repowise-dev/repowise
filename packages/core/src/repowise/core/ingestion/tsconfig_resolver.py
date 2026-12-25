@@ -39,7 +39,9 @@ from typing import Any
 
 import structlog
 
+from repowise.core.config_text import load_json
 from repowise.core.fs_walk import _is_reparse_point
+from repowise.core.one_file import only_this_file
 
 from .models import TS_JS_LANGUAGES
 from .vite_aliases import VITE_CONFIG_GLOBS, config_load_order, is_vite_config, vite_aliases
@@ -419,12 +421,13 @@ class TsconfigResolver:
         for directory, candidates in dir_candidates.items():
             candidates.sort(key=lambda x: x[0])
             _, config_file = candidates[0]
-            resolved = self._load_and_resolve(config_file.resolve(), visited=frozenset())
-            if resolved is not None:
-                self._dir_to_config[directory] = resolved
-                projects = self._load_references(resolved, visited=frozenset())
-                if projects:
-                    self._config_projects[resolved.config_path] = projects
+            with only_this_file("path aliases", config_file):
+                resolved = self._load_and_resolve(config_file.resolve(), visited=frozenset())
+                if resolved is not None:
+                    self._dir_to_config[directory] = resolved
+                    projects = self._load_references(resolved, visited=frozenset())
+                    if projects:
+                        self._config_projects[resolved.config_path] = projects
 
         # Per directory, the one ``vite.config.*`` Vite loads and the one
         # ``vitest.config.*`` Vitest loads, Vite's first; the first entry for an
@@ -736,8 +739,8 @@ class TsconfigResolver:
                     pkg_json = candidate / "package.json"
                     if pkg_json.exists():
                         try:
-                            pkg_data = json.loads(
-                                pkg_json.read_text(encoding="utf-8", errors="ignore")
+                            pkg_data = load_json(
+                                pkg_json.read_text(encoding="utf-8", errors="ignore"), pkg_json
                             )
                             tsconfig_field = pkg_data.get("tsconfig")
                             if isinstance(tsconfig_field, str):

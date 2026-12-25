@@ -112,12 +112,13 @@ def test_a_file_too_deep_for_the_jsx_scan_has_no_guarded_renders() -> None:
     "manifest",
     [
         '[workspace]\nmembers = ["good"]\nexclude = ["/target", ""]\n',
+        '[workspace]\nmembers = ["bad\\u0000dir", "good"]\n',
         'package = "x"\n[workspace]\nmembers = ["good"]\n',
         'dependencies = ["x"]\n[package]\nname = "x"\n[workspace]\nmembers = ["good"]\n',
         '[package]\nname = "x"\n[dependencies]\nx = {path = 1}\n[workspace]\nmembers = ["good"]\n',
         '[workspace]\nmembers = ["good"]\ndependencies = ["x"]\n',
     ],
-    ids=["exclude", "package", "dependencies", "path", "workspace-dependencies"],
+    ids=["exclude", "nul-member", "package", "dependencies", "path", "workspace-dependencies"],
 )
 def test_a_cargo_manifest_of_another_shape_keeps_the_other_crates(
     tmp_path: Path, manifest: str
@@ -130,7 +131,10 @@ def test_a_cargo_manifest_of_another_shape_keeps_the_other_crates(
     assert "good" in {crate.name for crate in index.crates}
 
 
-@pytest.mark.parametrize("bad", ['{"compilerOptions": {"baseUrl": 5}}', "[]"])
+@pytest.mark.parametrize(
+    "bad",
+    ['{"compilerOptions": {"baseUrl": 5}}', '{"compilerOptions": {"baseUrl": "a\\u0000"}}', "[]"],
+)
 def test_a_tsconfig_of_another_shape_keeps_the_other_aliases(tmp_path: Path, bad: str) -> None:
     good = '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]}}}'
     files = {"bad/tsconfig.json": bad, "web/tsconfig.json": good, "web/src/db.ts": "", "web/a.ts": ""}
@@ -155,6 +159,25 @@ def test_a_node_manifest_of_another_shape_keeps_the_other_hints(
     good = {"good/package.json": '{"main": "./index.js"}', "good/index.js": ""}
     edges = NodeDynamicHints().extract(_repo(tmp_path, {**bad, **good}))
     assert [(e.source, e.target) for e in edges] == [("good/package.json", "good/index.js")]
+
+
+def test_node_configs_saved_with_a_byte_order_mark_are_read(tmp_path: Path) -> None:
+    shared = "web/node_modules/shared"
+    paths = '{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]}}}'
+    files = {
+        "app/tsconfig.json": f"\ufeff{paths}",
+        "app/src/a.ts": "",
+        "web/tsconfig.json": '{"extends": "shared"}',
+        "web/a.ts": "",
+        f"{shared}/package.json": '\ufeff{"tsconfig": "./base.json"}',
+        f"{shared}/base.json": paths.replace("src/*", "../../src/*"),
+        "web/src/db.ts": "",
+    }
+    repo = _repo(tmp_path, files)
+    hints = NodeDynamicHints().extract(repo)
+    assert ("app/tsconfig.json", "app/src") in {(e.source, e.target) for e in hints}
+    resolver = TsconfigResolver(repo, {"web/a.ts", "web/src/db.ts"})
+    assert resolver.resolve("@/db", str(repo / "web" / "a.ts")) == "web/src/db.ts"
 
 
 def test_config_values_of_another_type_read_as_absent(tmp_path: Path) -> None:
