@@ -9,7 +9,10 @@ to 249 files and cost two thirds of the health pass.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.analysis.health.biomarkers import registered_biomarkers
+from repowise.core.analysis.health.function_blame_rollup import FunctionBlameRollup
 from repowise.core.analysis.health.scoring import dimensions_for
 from repowise.core.pipeline.incremental import _performance_only_config
 
@@ -201,3 +204,102 @@ def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) ->
     assert [f.file_path for f in health.findings] == ["owner.py"]
     # Facts only for the re-scored files: the writer replaces no others.
     assert [r["symbol_id"] for r in health.function_facts] == ["changed.py::f", "owner.py::f"]
+
+
+_BLAME = FunctionBlameRollup([{"file_path": "unchanged.py"}], frozenset({"unchanged.py"}))
+
+
+def _raise():
+    raise RuntimeError("boom")
+
+
+def _full_history_run(monkeypatch, *, health: bool, analyze, blame=lambda: _BLAME):
+    """``run_partial_analysis`` on one changed file after a full git walk."""
+    from types import SimpleNamespace
+
+    import networkx as nx
+
+    from repowise.core.pipeline.incremental import analysis
+
+    class FakeAnalyzer:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def analyze(self, config=None, **kwargs):
+            return analyze()
+
+        def analyze_function_blame(self, config=None):
+            return blame()
+
+    monkeypatch.setattr("repowise.core.analysis.health.HealthAnalyzer", FakeAnalyzer)
+    monkeypatch.setattr("repowise.core.analysis.communities.file_community_labels", lambda _b: {})
+    parsed = [SimpleNamespace(file_info=SimpleNamespace(path="a.py", language="python"))]
+    diffs = [SimpleNamespace(path="a.py", status="modified")]
+    builder = SimpleNamespace(graph=lambda: nx.DiGraph(), community_detection=lambda: {})
+    report, _ = analysis.run_partial_analysis(
+        ".", builder, {}, parsed, diffs, dead_code=False, health=health, full_git_history=True
+    )
+    return report
+
+
+def test_a_full_history_walk_does_not_revive_the_skipped_health_pass(monkeypatch) -> None:
+    """``health=False`` means a caller re-scores every file; only blame is refreshed."""
+
+    ran: list[bool] = []
+    report = _full_history_run(monkeypatch, health=False, analyze=lambda: ran.append(True))
+    assert not ran
+    assert report.full_function_blame is _BLAME
+
+
+@pytest.mark.parametrize("setup_fails", [False, True])
+def test_a_failed_health_pass_keeps_the_refreshed_blame(monkeypatch, setup_fails: bool) -> None:
+    if setup_fails:
+        monkeypatch.setattr(
+            "repowise.core.analysis.execution_graph.ExecutionGraphIndex", lambda _graph: _raise()
+        )
+    report = _full_history_run(monkeypatch, health=True, analyze=_raise)
+    assert report.full_function_blame is _BLAME
+
+
+def test_a_failed_blame_rollup_keeps_the_health_report(monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from repowise.core.analysis.health.models import HealthReport
+
+    passed = HealthReport(
+        repo_id="", analyzed_at=datetime.now(UTC), function_blame_rows=[{"file_path": "a.py"}]
+    )
+    report = _full_history_run(monkeypatch, health=True, analyze=lambda: passed, blame=_raise)
+    assert report is passed
+    assert report.function_blame_rows == [{"file_path": "a.py"}]
+    assert str(report.full_function_blame.error) == "boom"
+
+
+def test_only_a_file_that_could_not_be_read_is_left_out_of_the_blamed_ones(
+    monkeypatch, tmp_path
+) -> None:
+    """All three walks are empty, but an unread file must not lose its stored rows."""
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.health import HealthAnalyzer, engine, function_blame_rollup
+
+    (tmp_path / "emptied.py").write_text("VALUE = 1\n")
+    (tmp_path / "no_grammar.go").write_text("package main\n")
+    files = [
+        SimpleNamespace(
+            file_info=SimpleNamespace(
+                path=name, abs_path=str(tmp_path / name), language=language, is_test=False
+            )
+        )
+        for name, language in (
+            ("emptied.py", "python"),
+            ("missing.py", "python"),
+            ("no_grammar.go", "go"),
+        )
+    ]
+    monkeypatch.setattr(engine, "grammar_failed", lambda grammar: grammar == "go")
+    monkeypatch.setattr(function_blame_rollup, "has_blame_index", lambda _meta: True)
+    monkeypatch.setattr(HealthAnalyzer, "_target_files", lambda self, _changed: files)
+
+    blame = HealthAnalyzer(None, parsed_files=files).analyze_function_blame()
+    assert (blame.rows, blame.paths) == ([], {"emptied.py"})

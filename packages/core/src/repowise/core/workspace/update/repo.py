@@ -301,6 +301,7 @@ async def _incremental_repo_update(
         git_meta_map,
         health=not rescore_health,
         timings=timings,
+        full_git_history=bool(full_git_summaries),
     )
 
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
@@ -324,6 +325,7 @@ async def _incremental_repo_update(
 
     # A full walk is stamped only when its rows reached the store.
     from ...pipeline.incremental.graph import persisted_paths
+    from ...pipeline.incremental.persist_index import git_history_persisted
 
     failed_steps: list[str] = []
     await persist_incremental_index(
@@ -394,7 +396,7 @@ async def _incremental_repo_update(
         kg_state=kg_state,
         phase_timings=timings.totals,
         working_tree_paths=working_tree_paths,
-        git_history_refreshed=bool(full_git_summaries) and "Git persist" not in failed_steps,
+        git_history_refreshed=bool(full_git_summaries) and git_history_persisted(failed_steps),
         # The re-score reads git rows from the store: scored over rows that did
         # not land, it is not stamped, so the next run re-scores with the walk.
         health_rescored=rescored_report is not None and "Git persist" not in failed_steps,
@@ -533,6 +535,7 @@ async def _partial_analysis(
     *,
     health: bool = True,
     timings: Any = None,
+    full_git_history: bool = False,
 ) -> tuple[Any, Any, Any]:
     """Partial health, dead-code and doc-drift reports over the changed files.
 
@@ -581,6 +584,7 @@ async def _partial_analysis(
         health=health,
         timings=timings,
         base_ref=base_ref,
+        full_git_history=full_git_history,
     )
     doc_drift_report = run_doc_drift_partial(
         graph_builder,

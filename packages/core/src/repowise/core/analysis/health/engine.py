@@ -82,12 +82,14 @@ from .repo_tests import _has_paired_test_file as _has_paired_test_file
 from .repo_tests import _path_basenames as _path_basenames
 from .scope import scores_language
 from .scoring import compute_kpis
+from .source_fingerprint import grammar_failed
 from .source_reader import SourceReader, disk_source_reader
 from .sql_complexity import configured_sql_dialect, walks_statements
 from .walk_cache import HealthWalkCache
 
 if TYPE_CHECKING:
     from ..function_test_map import FunctionTests
+    from .function_blame_rollup import FunctionBlameRollup
 
 log = structlog.get_logger(__name__)
 
@@ -286,6 +288,18 @@ def run_walk_job(job: _WalkJob) -> FileComplexity:
     return walk_file(job.abs_path, job.language, job.source, job.assert_names)
 
 
+class _UnreadWalk(FileComplexity):
+    """The empty walk of a file that could not be read, not of one without functions."""
+
+
+def _was_read(pf: Any, fcx: FileComplexity) -> bool:
+    """Whether *fcx* tells what *pf* holds now; without its grammar a walk is empty too."""
+    from repowise.core.ingestion.parser import grammar_tag_for
+
+    grammar = grammar_tag_for(pf.file_info.language, pf.file_info.path)
+    return not isinstance(fcx, _UnreadWalk) and not grammar_failed(grammar)
+
+
 def _walk_request(
     analyzer: Any, pf: Any, vocab: AssertVocabulary
 ) -> FileComplexity | tuple[str | None, _WalkJob]:
@@ -297,7 +311,7 @@ def _walk_request(
     language = pf.file_info.language
     source = analyzer.read_source(path)
     if source is None:
-        return FileComplexity(functions=[], classes=[])
+        return _UnreadWalk(functions=[], classes=[])
     origin = analyzer._origins[pf.file_info.path] = analyzer._origin(pf, source)
     sql_dialect = configured_sql_dialect(pf.file_info)
     sql_statements = language != "sql" or walks_statements(origin)
@@ -327,7 +341,7 @@ def _walk_request_or_empty(
         return _walk_request(analyzer, pf, vocab)
     except Exception as exc:
         log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-        return FileComplexity(functions=[], classes=[])
+        return _UnreadWalk(functions=[], classes=[])
 
 
 def _cache_walk(
@@ -543,6 +557,35 @@ class HealthAnalyzer:
             repo_function_mod_p80=repo_function_mod_p80,
             on_step=on_step,
             timings=timings,
+        )
+
+    def analyze_function_blame(self, config: dict | None = None) -> FunctionBlameRollup:
+        """Roll up every live blame index without widening health scoring.
+
+        A complete Git-history refresh covers unchanged functions too. Reuse
+        the native walker/cache and configured vocabulary, but do not run
+        biomarkers, duplication or refactoring for that wider population.
+
+        Raises when the rollup fails: no rows must mean that there are none.
+        """
+        from .function_blame_rollup import (
+            FunctionBlameRollup,
+            build_function_blame_rows,
+            has_blame_index,
+        )
+
+        targets = [
+            pf
+            for pf in self._target_files(None)
+            if has_blame_index(self.git_meta_map.get(pf.file_info.path) or {})
+        ]
+        if not targets:
+            return FunctionBlameRollup([], frozenset())
+        walked = self._walk_files(targets, _RunConfig.read(config).vocab, None, partial=True)
+        return FunctionBlameRollup(
+            build_function_blame_rows(walked, self.git_meta_map),
+            # What an unread file holds now is unknown, so it keeps its rows.
+            frozenset(pf.file_info.path for pf, fcx in walked if _was_read(pf, fcx)),
         )
 
     async def analyze_async(
@@ -799,7 +842,7 @@ class HealthAnalyzer:
             if isinstance(result, BaseException):
                 # Like a failed walk in a thread: empty for this pass, never cached.
                 log.debug("health_walk_failed", path=pf.file_info.path, error=str(result))
-                results[i] = FileComplexity(functions=[], classes=[])
+                results[i] = _UnreadWalk(functions=[], classes=[])
             else:
                 results[i] = _cache_walk(self._walk_cache, requests[i][0], result)
             tick(pf)
@@ -825,7 +868,7 @@ class HealthAnalyzer:
             return _cache_walk(self._walk_cache, key, run_walk_job(job))
         except Exception as exc:
             log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-            return FileComplexity(functions=[], classes=[])
+            return _UnreadWalk(functions=[], classes=[])
 
     def _score(
         self,

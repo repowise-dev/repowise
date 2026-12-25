@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,35 @@ def _performance_only_config(config: dict | None, performance_only: set[str]) ->
     return out
 
 
+def _roll_up_full_history_blame(
+    repo_path: Any, graph_builder: Any, git_meta_map: dict, parsed_files: list
+) -> Any:
+    """Function blame for every file a full Git walk blamed, changed or not.
+
+    Separate from the health pass, so a failure of either keeps the other. The
+    persist step reports this one's.
+    """
+    from repowise.core.analysis.health import HealthAnalyzer
+    from repowise.core.analysis.health.config import HealthConfig
+    from repowise.core.analysis.health.function_blame_rollup import FunctionBlameRollup
+
+    try:
+        config = HealthConfig.load(repo_path)
+        return HealthAnalyzer(
+            graph_builder.graph(),
+            git_meta_map=git_meta_map,
+            parsed_files=parsed_files,
+            duplication_cache_dir=Path(repo_path) / ".repowise",
+            repo_root=repo_path,
+        ).analyze_function_blame(
+            config.to_analyzer_config([pf.file_info.path for pf in parsed_files])
+            if config.has_overrides()
+            else None
+        )
+    except Exception as exc:
+        return FunctionBlameRollup([], frozenset(), error=exc)
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -54,6 +84,7 @@ def run_partial_analysis(
     dead_code: bool = True,
     health: bool = True,
     base_ref: str | None = None,
+    full_git_history: bool = False,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
 
@@ -94,8 +125,20 @@ def run_partial_analysis(
     ``dead_code=False`` skips the dead-code pass and returns ``None`` for it,
     which keeps the stored findings. ``health=False`` skips the health pass
     the same way, for a caller that re-scores every file afterwards.
+
+    ``full_git_history`` says the run walked the full Git history. The report
+    then carries the function blame of every blamed file, and may carry nothing
+    else when no source file changed.
     """
     log = log or _noop_log
+
+    # Read before persistence drops the transient blame indexes.
+    full_function_blame = None
+    if full_git_history:
+        with timed(timings, "analysis.function_blame"):
+            full_function_blame = _roll_up_full_history_blame(
+                repo_path, graph_builder, git_meta_map, parsed_files
+            )
 
     # Run partial code-health analysis up front so both the index-only
     # and full paths can upsert findings/metrics for changed files only.
@@ -230,6 +273,12 @@ def run_partial_analysis(
         finally:
             if timings is not None:
                 timings.stop("analysis.health")
+    if full_function_blame is not None and (full_function_blame.paths or full_function_blame.error):
+        from repowise.core.analysis.health.models import HealthReport
+
+        if partial_health_report is None:
+            partial_health_report = HealthReport(repo_id="", analyzed_at=datetime.now(UTC))
+        partial_health_report.full_function_blame = full_function_blame
 
     # Run dead-code analysis up front so both branches can persist its
     # results. Previously this sat below the ``if index_only``
