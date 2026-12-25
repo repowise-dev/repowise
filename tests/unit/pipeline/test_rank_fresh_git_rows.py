@@ -15,6 +15,7 @@ from repowise.core.persistence.crud import (
     upsert_repository,
 )
 from repowise.core.persistence.database import init_db, resolve_db_url
+from repowise.core.pipeline.incremental import rebuild_graph_and_git
 from repowise.core.pipeline.incremental.loaders import gone_git_paths, rank_fresh_git_rows
 from repowise.core.pipeline.persist import persist_git_refresh
 
@@ -79,3 +80,18 @@ async def test_a_fresh_row_is_ranked_as_the_store_ranks_it(tmp_path, removed, ag
             assert ranked["is_hotspot"] is hot
     finally:
         await engine.dispose()
+
+
+async def test_an_unreadable_store_costs_the_ranks_and_not_the_rows(tmp_path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    who = ["-c", "user.name=Ann", "-c", "user.email=ann@example.invalid"]
+    for args in (["init", "-q"], ["add", "a.py"], [*who, "commit", "-qm", "feat: a"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    said: list[str] = []
+
+    *_, rows = await rebuild_graph_and_git(
+        tmp_path, [SimpleNamespace(path="a.py", status="modified")], {}, [], log=said.append
+    )
+
+    assert rows["a.py"]["commit_count_90d"] == 1
+    assert any("without their hotspot rank" in line for line in said)

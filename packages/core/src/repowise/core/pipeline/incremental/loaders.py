@@ -144,15 +144,13 @@ async def rank_fresh_git_rows(
     fresh: Mapping[str, dict],
     git_decay_map: Mapping[str, dict],
     file_diffs: Iterable[Any],
-    *,
-    log: LogFn | None = None,
 ) -> None:
     """Give the *fresh* rows the hotspot flag and percentiles the store will give them.
 
     An update reads the history of its changed files only, and a rank needs every
     file's: the others come from the store, aged by *git_decay_map*, without the
-    files *file_diffs* removed, as ``persist_git_refresh`` ranks them later. An
-    unreadable store leaves the rows unranked.
+    files *file_diffs* removed, as ``persist_git_refresh`` ranks them later. Raises
+    when the store cannot be read.
     """
     from repowise.core.ingestion.git_indexer import compute_percentiles
     from repowise.core.persistence.crud import get_ranked_git_fields
@@ -161,8 +159,7 @@ async def rank_fresh_git_rows(
         return
     stored = await _read_git(repo_path, get_ranked_git_fields)
     if stored is None:
-        (log or _noop_log)("[yellow]Changed files scored unranked: stored git unreadable[/yellow]")
-        return
+        raise LookupError("the stored git history is unreadable")
     idle = {
         path: {**row, **git_decay_map.get(path, {}), "file_path": path}
         for path, row in stored.items()

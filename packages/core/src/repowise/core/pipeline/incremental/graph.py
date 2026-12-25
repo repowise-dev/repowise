@@ -1104,9 +1104,12 @@ async def _index_changed_git_files(
     )
     git_meta_map = {meta["file_path"]: meta for meta in updated_meta}
     with timed(timings, "rebuild.git.ranks"):
-        await rank_fresh_git_rows(
-            git_indexer.repo_path, git_meta_map, idle_decay_sink or {}, file_diffs, log=log
-        )
+        try:
+            await rank_fresh_git_rows(
+                git_indexer.repo_path, git_meta_map, idle_decay_sink or {}, file_diffs
+            )
+        except Exception as exc:  # the rows are good without a rank, and persist ranks them
+            log(f"[yellow]Changed files scored without their hotspot rank: {exc}[/yellow]")
     label_co_change_structure(graph_builder, git_meta_map)
     if idle_decay_sink:
         # Idle rows carry the same column and are persisted on their own path.
