@@ -32,6 +32,7 @@ from ..calls import outside_comments
 from ..langs import PYTHON
 from .dialect import build_provider_contract
 from .django_views import DjangoViews, RouteVerb
+from .fastapi import _python_imports
 from .mounts import compose_prefix
 
 if TYPE_CHECKING:
@@ -73,15 +74,19 @@ class DjangoDialect:
         module at :data:`DJANGO_UNSERVED`, which refuses its routes.
         """
         lists = django_url_lists(ctx.content)
+        imports: dict[str, tuple[str, str | None]] | None = None
         out: dict[str, str] = {}
         for site in django_include_sites(ctx.content):
             if django_inert(ctx.content, site.offset):
                 continue
+            if imports is None:
+                imports = _python_imports(ctx.content)
+            module = _imported_module(ctx.rel_path, site.module, imports)
             nesting = django_nesting(lists, site.offset)
             if nesting is None or site.prefix is None:
-                out[_MOUNT_PREFIX + site.module] = DJANGO_UNSERVED
+                out[_MOUNT_PREFIX + module] = DJANGO_UNSERVED
             else:
-                out[_MOUNT_PREFIX + site.module] = join_prefixes(*nesting, site.prefix)
+                out[_MOUNT_PREFIX + module] = join_prefixes(*nesting, site.prefix)
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
@@ -125,6 +130,27 @@ def _route_contracts(
     if c is not None and sym is not None:
         c.symbol_id = sym.symbol_id
     return [c] if c is not None else []
+
+
+def _imported_module(rel_path: str, expr: str, imports: dict[str, tuple[str, str | None]]) -> str:
+    """The dotted module *expr* names through the file's imports.
+
+    ``include(shop_urls)`` after ``from shop import urls as shop_urls`` (or
+    ``import shop.urls as shop_urls``) includes ``shop.urls``; a relative
+    import is read against the file's own package. Anything not imported is
+    returned as written.
+    """
+    head, _, rest = expr.partition(".")
+    if head not in imports:
+        return expr
+    module, name = imports[head]
+    dots = len(module) - len(module.lstrip("."))
+    if dots:
+        package = rel_path.split("/")[:-1]
+        package = package[: len(package) - (dots - 1)] if dots > 1 else package
+        module = ".".join([*package, module[dots:]] if module[dots:] else package)
+    parts = [module, name, rest] if name else [module, rest]
+    return ".".join(p for p in parts if p)
 
 
 def file_mount(ctx: ScanContext) -> str | None:
