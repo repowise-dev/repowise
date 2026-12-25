@@ -121,16 +121,28 @@ def test_aliases_that_multiply_do_not_multiply_the_work() -> None:
     assert len(load_yaml("\n".join(lines), "f")) == 40
 
 
-@pytest.mark.parametrize(
-    "source",
-    ["x = q" + ".f(1)" * 3000, "x = " + "-" * 9000 + "1", "x = 1\0", "x = '\ud800'"],
-    ids=["chain", "nesting", "nul", "surrogate"],
-)
+@pytest.mark.parametrize("source", ["x = 1\0", "x = '\ud800'"], ids=["nul", "surrogate"])
 def test_python_no_parser_reads_is_a_syntax_error(source: str) -> None:
     for parse in (parse_python, symtable_python):
         with pytest.raises(SyntaxError):
             parse(source)
     assert isinstance(parse_python("x = 1"), ast.Module)
+
+
+@pytest.mark.parametrize("error", [ValueError, RecursionError, MemoryError])
+def test_python_nested_past_the_parser_is_a_syntax_error(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """How deep that is, and what is raised, depends on the platform and the Python version."""
+
+    def give_up(*_: object, **__: object) -> None:
+        raise error
+
+    monkeypatch.setattr("ast.parse", give_up)
+    monkeypatch.setattr("symtable.symtable", give_up)
+    for parse in (parse_python, symtable_python):
+        with pytest.raises(SyntaxError):
+            parse("x")
 
 
 def test_a_cmake_reply_no_library_loads_leaves_the_other_targets(tmp_path: Path) -> None:
