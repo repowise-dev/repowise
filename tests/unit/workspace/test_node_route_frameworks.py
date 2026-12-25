@@ -584,6 +584,19 @@ class TestNextPagesApi:
             "  const init = { method: 'DELETE' };\n  const { method } = init;\n"
             "  if (method === 'DELETE') await fetch(url, init);\n  res.end();\n}\n"
         )] == ["POST"]
+        # Nor one out of an object a call passes along with another argument.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  if (req.method !== 'GET') return res.status(405).end();\n"
+            "  send(init, done);\n  const { method } = init;\n"
+            "  if (method === 'DELETE') res.end();\n}\n"
+        )] == ["GET"]
+        # A typed arrow handler's own request parameter does count.
+        assert [v for v, _ in next_pages_api_verbs(
+            "const handler = async (rq: NextApiRequest, rs: NextApiResponse): Promise<void> => {\n"
+            "  const { method } = rq;\n  if (method === 'PATCH') rs.end();\n};\n"
+            "export default handler;\n"
+        )] == ["PATCH"]
         # Only the cases of the switch on the method count.
         assert [v for v, _ in next_pages_api_verbs(
             "export default function h(request, response) {\n"

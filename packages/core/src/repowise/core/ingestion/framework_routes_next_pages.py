@@ -44,8 +44,13 @@ _INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 # The object destructured: a bare name, so it can be checked to be the request.
 _ASSIGNED_RE = re.compile(r"\s*=(?!=)\s*(?P<source>[\w$]+)\s*(?:;|$)", re.MULTILINE)
 # A handler's `(req, res)` parameters, optionally typed: the first is the request.
+# Only a function's own parameter list counts, `function h(req, res)` or
+# `(req, res) =>`, not the arguments of a call such as `send(init, cb)`.
+_PARAM_TYPE = r"(?:\s*:\s*[\w$.<>\[\]]+)?"
 _HANDLER_PARAMS_RE = re.compile(
-    r"\(\s*(?P<req>[\w$]+)\s*(?::\s*[\w$.<>\[\]]+\s*)?,\s*[\w$]+\s*(?::\s*[\w$.<>\[\]]+\s*)?\)"
+    rf"\bfunction\b\s*[\w$]*\s*\(\s*(?P<fn>[\w$]+){_PARAM_TYPE}\s*,"
+    rf"|\(\s*(?P<arrow>[\w$]+){_PARAM_TYPE}\s*,\s*[\w$]+{_PARAM_TYPE}\s*\)"
+    r"\s*(?::\s*[\w$.<>\[\]]+\s*)?=>"
 )
 _REQUEST_NAMES = frozenset({"req", "request"})
 _DEFAULT_EXPORT_RE = re.compile(r"^[^\S\n]*(?:export\s+default\b|module\.exports\s*=)", re.MULTILINE)
@@ -120,7 +125,8 @@ def _method_locals(content: str) -> set[str]:
     to. Only a destructuring of the request counts: a handler's first parameter,
     or the conventional ``req`` / ``request``; ``const { method } = init`` on
     fetch options is not the request's."""
-    requests = _REQUEST_NAMES | {m.group("req") for m in _HANDLER_PARAMS_RE.finditer(content)}
+    params = _HANDLER_PARAMS_RE.finditer(content)
+    requests = _REQUEST_NAMES | {m.group("fn") or m.group("arrow") for m in params}
     names: set[str] = set()
     for m in _DESTRUCTURE_RE.finditer(content):
         close = match_paren(content, m.start("brace"))
