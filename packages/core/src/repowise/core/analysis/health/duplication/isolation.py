@@ -9,10 +9,15 @@ lets the operating system reclaim those pages before wiki generation starts.
 from __future__ import annotations
 
 import multiprocessing
+import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
+
+import structlog
 
 from repowise.core.cancellation import check_cancelled
 
@@ -27,6 +32,8 @@ from .detector import (
 )
 from .limits import DuplicationLimits
 from .token_cache import persisted_bytes
+
+log = structlog.get_logger(__name__)
 
 # Process startup is needless overhead for the small repositories common in
 # unit tests and editor workflows. Repositories above this size are where the
@@ -52,6 +59,31 @@ class _FileInfo:
 @dataclass(frozen=True, slots=True)
 class _ParsedFile:
     file_info: _FileInfo
+
+
+class ScanStop:
+    """Ends an isolated scan from another thread, whatever its worker is doing."""
+
+    def __init__(self) -> None:
+        self._asked = threading.Event()
+        self._process: Any = None
+
+    @property
+    def asked(self) -> bool:
+        return self._asked.is_set()
+
+    def watch(self, process: Any) -> None:
+        """Take the started worker *process*; kill it if the stop came first."""
+        self._process = process
+        if self.asked:
+            process.kill()
+
+    def __call__(self) -> None:
+        self._asked.set()
+        # The scan's thread may be blocked on a worker that stalled while it
+        # sent its report or exited, where it sees no flag.
+        if self._process is not None:
+            self._process.kill()
 
 
 def _worker(
@@ -115,6 +147,7 @@ def detect_clones_with_isolation(
     changed_files: set[str] | None = None,
     source_reader: Any | None = None,
     isolation_file_threshold: int = _ISOLATION_FILE_THRESHOLD,
+    stop: ScanStop | None = None,
 ) -> DuplicationReport:
     """Detect clones, isolating repository-scale transient allocations.
 
@@ -125,6 +158,9 @@ def detect_clones_with_isolation(
     Isolation is taken only for a working-tree read, which is the case it was
     measured on and the only one whose reader survives a spawn. Any other
     *source_reader* runs the detector in process; see the comment below.
+
+    Calling *stop* ends an isolated scan: its worker is killed and the call
+    raises.
     """
     # A reader that is not the working tree cannot cross the spawn boundary.
     # ``MappingSourceReader`` holds every file's bytes, so shipping it would
@@ -164,8 +200,67 @@ def detect_clones_with_isolation(
             return report
         splice = False  # the child would only repeat the miss
     return _detect_in_worker(
-        parsed_files, git_meta_map, window_tokens, min_lines, limits, cache_dir, changed_files, splice
+        parsed_files,
+        git_meta_map,
+        window_tokens,
+        min_lines,
+        limits,
+        cache_dir,
+        changed_files,
+        splice,
+        stop,
     )
+
+
+class CloneScanAhead:
+    """A full isolated scan already running, for a health pass that starts later.
+
+    Whoever starts one calls :meth:`stop` when the run ends, however it ends:
+    no worker outlives the run that asked for it.
+    """
+
+    def __init__(
+        self,
+        parsed_files: list[Any],
+        git_meta_map: dict[str, dict[str, Any]] | None,
+        cache_dir: Path | None,
+    ) -> None:
+        self._stop = ScanStop()
+        self._thread = ThreadPoolExecutor(1, thread_name_prefix="clone-scan")
+        self._scan = partial(
+            detect_clones_with_isolation,
+            parsed_files,
+            git_meta_map,
+            cache_dir=cache_dir,
+            isolation_file_threshold=0,
+            stop=self._stop,
+        )
+        self._report = self._thread.submit(self._scan)
+
+    @staticmethod
+    def runs_apart(file_count: int) -> bool:
+        """Whether a scan of *file_count* files gets a process of its own."""
+        return file_count >= _ISOLATION_FILE_THRESHOLD
+
+    def report(self) -> DuplicationReport:
+        """The scan's report once it is done.
+
+        One that failed is made again: beside the checkpoint a worker can run
+        out of memory that is free by now. :meth:`stop` ends that one too, or keeps
+        it from starting.
+        """
+        try:
+            return self._report.result()
+        except Exception as exc:
+            if self._stop.asked:
+                raise
+            log.warning("clone_scan_ahead_failed", error=str(exc))
+        return self._thread.submit(self._scan).result()
+
+    def stop(self) -> None:
+        """End the scan if it still runs, and wait until its worker is gone."""
+        self._stop()
+        self._thread.shutdown(wait=True)
 
 
 def _detect_in_worker(
@@ -177,6 +272,7 @@ def _detect_in_worker(
     cache_dir: Path | None,
     changed_files: set[str] | None,
     splice: bool,
+    stop: ScanStop | None = None,
 ) -> DuplicationReport:
     """Run :func:`detect_clones` in a spawned interpreter and return its report."""
     files = [
@@ -222,8 +318,12 @@ def _detect_in_worker(
     sender.close()
 
     try:
+        if stop is not None:
+            stop.watch(process)
         while not receiver.poll(0.1):
             check_cancelled()
+            if stop is not None and stop.asked:
+                raise RuntimeError("duplication scan stopped")
             if not process.is_alive():
                 process.join()
                 raise RuntimeError(
