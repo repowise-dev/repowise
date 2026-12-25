@@ -1003,7 +1003,7 @@ class CppFieldOwners:
         if not receiver.isidentifier():
             return ""
         written = _written_qualifiers(self._text_of(path), receiver, bare)
-        hosts = {scope.rpartition("::")[2] or None for scope in written}
+        hosts = {bare_type_name(scope) or None for scope in written}
         return hosts.pop() if len(hosts) == 1 else (None if not hosts else "")
 
     def _typed_callee(self, sym_id: str, caller_id: str) -> str | None:
