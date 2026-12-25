@@ -41,7 +41,13 @@ _DESTRUCTURE_RE = re.compile(r"\b(?:const|let|var)\s*(?P<brace>\{)")
 # A key, not a value: `{ query: method }` binds `query`, not the method.
 _METHOD_KEY_RE = re.compile(r"(?:^|,)\s*method\s*(?::\s*(?P<alias>[\w$]+)\s*)?(?=[,}])")
 _INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
-_ASSIGNED_RE = re.compile(r"\s*=(?!=)")
+# The object destructured: a bare name, so it can be checked to be the request.
+_ASSIGNED_RE = re.compile(r"\s*=(?!=)\s*(?P<source>[\w$]+)\s*(?:;|$)", re.MULTILINE)
+# A handler's `(req, res)` parameters, optionally typed: the first is the request.
+_HANDLER_PARAMS_RE = re.compile(
+    r"\(\s*(?P<req>[\w$]+)\s*(?::\s*[\w$.<>\[\]]+\s*)?,\s*[\w$]+\s*(?::\s*[\w$.<>\[\]]+\s*)?\)"
+)
+_REQUEST_NAMES = frozenset({"req", "request"})
 _DEFAULT_EXPORT_RE = re.compile(r"^[^\S\n]*(?:export\s+default\b|module\.exports\s*=)", re.MULTILINE)
 
 
@@ -80,14 +86,14 @@ def next_pages_api_verbs(content: str) -> list[tuple[str, int]] | None:
     if export is None or _HANDLER_RE.search(content) is None:
         return None
     found = [(m.group("verb"), m.start()) for m in _METHOD_COMPARE_RE.finditer(content)]
-    switched = _METHOD_SWITCH_RE.search(content) is not None
+    switches = list(_METHOD_SWITCH_RE.finditer(content))
     for name in _method_locals(content):
         local = re.escape(name)
         compare = rf"""(?<![\w$.]){local}\s*[!=]==?\s*['"`](?P<verb>{_VERBS})['"`]"""
         found += [(m.group("verb"), m.start()) for m in re.finditer(compare, content)]
-        switched = switched or re.search(rf"switch\s*\(\s*{local}\s*\)", content) is not None
-    if switched:
-        found += [(m.group("verb"), m.start()) for m in _METHOD_CASE_RE.finditer(content)]
+        switches += re.finditer(rf"switch\s*\(\s*{local}\s*\)", content)
+    for switch in switches:
+        found += _switch_cases(content, switch.end())
     if not found:
         return [("*", export.start())]
     first: dict[str, int] = {}
@@ -96,12 +102,32 @@ def next_pages_api_verbs(content: str) -> list[tuple[str, int]] | None:
     return list(first.items())
 
 
+def _switch_cases(content: str, after: int) -> list[tuple[str, int]]:
+    """``(verb, offset)`` per ``case 'VERB':`` in the body of the switch whose
+    discriminant ends at *after*; none from any other switch in the file."""
+    brace = re.compile(r"\s*\{").match(content, after)
+    if brace is None:
+        return []
+    close = match_paren(content, brace.end() - 1)
+    if close < 0:
+        return []
+    body = _METHOD_CASE_RE.finditer(content, brace.end(), close)
+    return [(m.group("verb"), m.start()) for m in body]
+
+
 def _method_locals(content: str) -> set[str]:
-    """Names a ``const { method } = x`` destructuring binds the request method to."""
+    """Names a ``const { method } = req`` destructuring binds the request method
+    to. Only a destructuring of the request counts: a handler's first parameter,
+    or the conventional ``req`` / ``request``; ``const { method } = init`` on
+    fetch options is not the request's."""
+    requests = _REQUEST_NAMES | {m.group("req") for m in _HANDLER_PARAMS_RE.finditer(content)}
     names: set[str] = set()
     for m in _DESTRUCTURE_RE.finditer(content):
         close = match_paren(content, m.start("brace"))
-        if close < 0 or not _ASSIGNED_RE.match(content, close + 1):
+        if close < 0:
+            continue
+        source = _ASSIGNED_RE.match(content, close + 1)
+        if source is None or source.group("source") not in requests:
             continue
         pattern = content[m.start("brace") + 1 : close]
         # Only the pattern's own keys: `query: { method }` is not the request's.

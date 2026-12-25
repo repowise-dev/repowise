@@ -577,6 +577,20 @@ class TestNextPagesApi:
             "  const { query: method } = req;\n"
             "  if (method === 'DELETE') return res.json({});\n  res.end();\n}\n"
         )] == ["*"]
+        # A `method` taken out of fetch options is not the request's.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default async function h(req, res) {\n"
+            "  if (req.method !== 'POST') return res.status(405).end();\n"
+            "  const init = { method: 'DELETE' };\n  const { method } = init;\n"
+            "  if (method === 'DELETE') await fetch(url, init);\n  res.end();\n}\n"
+        )] == ["POST"]
+        # Only the cases of the switch on the method count.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(request, response) {\n"
+            "  const { method } = request;\n"
+            "  switch (method) {\n    case 'GET': break;\n    default: response.status(405);\n  }\n"
+            "  switch (upstream.kind) {\n    case 'DELETE': break;\n  }\n}\n"
+        )] == ["GET"]
 
     def test_contracts(self, tmp_path: Path) -> None:
         root = _write(
