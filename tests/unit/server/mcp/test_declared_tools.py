@@ -88,8 +88,18 @@ def _surface(tools: str | None, repo: str | None, *, defer: bool) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("tools", [None, "core +get_execution_flows", "all"])
-@pytest.mark.parametrize("workspace", [False, True])
+@pytest.mark.parametrize(
+    ("tools", "workspace"),
+    [
+        (None, False),
+        (None, True),
+        ("core +get_execution_flows", False),
+        ("lean -get_why", True),
+        ("standard", False),
+        ("all", False),
+        ("all", True),
+    ],
+)
 def test_a_deferred_boot_lists_what_an_eager_one_lists(tools, workspace, tmp_path):
     repo = None
     if workspace:
@@ -183,6 +193,27 @@ async def test_stop_ends_the_load_after_the_import_in_flight(loading, monkeypatc
     release.set()
     await asyncio.wait_for(load, 30)
     assert loaded == ["get_answer"]
+
+
+async def test_a_session_that_ends_in_an_error_stops_the_load(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server import _server
+
+    stopped = []
+    monkeypatch.setattr(_tool_loading, "stop", lambda: stopped.append(True))
+
+    @asynccontextmanager
+    async def lifespan(app):
+        yield {}
+
+    server = SimpleNamespace(lifespan=lifespan)
+    _server._share_lifespan(server)
+    with pytest.raises(BrokenPipeError):
+        async with server.lifespan(server):
+            raise BrokenPipeError
+    assert stopped == [True]
 
 
 _SLOW_SERVER = f"""

@@ -271,6 +271,8 @@ def _share_lifespan(server: Any) -> None:
     while the state it publishes is process-wide. Share one underlying
     lifespan per event loop so one session cannot tear down another's state.
     """
+    from repowise.server.mcp_server import _tool_loading
+
     original = server.lifespan
     managers: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
 
@@ -311,6 +313,9 @@ def _share_lifespan(server: Any) -> None:
                 async with manager["lock"]:
                     manager["active"] -= 1
                     if manager["active"] == 0:
+                        # Here, not in the lifespan: that skips its own
+                        # teardown when a broken pipe ends the session.
+                        _tool_loading.stop()
                         context = manager["context"]
                         manager["context"] = None
                         manager["state"] = None
@@ -367,9 +372,8 @@ async def _cancel_task(task: asyncio.Task) -> None:
 
 async def _stop_index_warmup() -> None:
     """Cancel the idle cache warmup before the store it reads closes."""
-    from repowise.server.mcp_server import _tool_loading, _warmup
+    from repowise.server.mcp_server import _warmup
 
-    _tool_loading.stop()
     await _warmup.stop()
 
 
@@ -1451,7 +1455,7 @@ def run_mcp(
         _state._force_single_repo = not workspace_mode
         # Selection imports and attaches only the tools it can enable. A stdio
         # client may not wait for a slow start, so there the code that answers
-        # the default tools loads after the handshake.
+        # the default tools loads once the client is initialized.
         _select_surface(repo_path, tools, defer=transport not in ("sse", "streamable-http"))
     except BaseExceptionGroup as group:
         _raise_group_leaf(group, transport)

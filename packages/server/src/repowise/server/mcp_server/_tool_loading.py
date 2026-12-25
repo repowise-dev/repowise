@@ -1,9 +1,9 @@
 """Import the code that answers the declared tools, after the handshake on stdio.
 
 ``_declared`` lists the default tools cheaply; the code that answers them takes
-seconds to import. A stdio server lists first, then loads that code in one
-worker thread (:func:`start`), and a call waits for the load (:func:`ready`)
-without holding the event loop. Every other host loads it before it serves, as
+seconds to import. A stdio server answers ``initialize`` first, then loads that
+code in one worker thread (:func:`start`) while it lists the tools. A call waits
+for the load (:func:`ready`) without holding the event loop. Every other host loads it before it serves, as
 ``ensure_surface`` does unless told to defer.
 """
 
