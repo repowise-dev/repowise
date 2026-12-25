@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 
 from repowise.core.pyparse import parse_python
 
+from ..type_names import bare_type_name
 from .base import DynamicEdge, DynamicHintExtractor
 
 #: Reads a module's syntax tree and returns the class names Django uses there.
@@ -130,21 +131,23 @@ def _dotted_member(entry: str, repo_root: Path) -> tuple[str, str] | None:
     """The module a dotted path names and the member after it, or ``None``.
 
     ``app.middleware.TimingMiddleware`` names the class ``TimingMiddleware``
-    in ``app/middleware.py``; the path is shortened a segment at a time until
-    a module resolves, so ``app.middleware`` alone names that module and no
-    member. A third-party path (``django.middleware.security.SecurityMiddleware``)
-    resolves to nothing, as before.
+    in ``app/middleware.py``, and ``app.middleware`` alone names that module
+    with no member. A third-party path
+    (``django.middleware.security.SecurityMiddleware``) resolves to nothing,
+    as before.
     """
-    parts = entry.split(".")
-    for cut in range(len(parts), 0, -1):
-        module = _module_to_path(".".join(parts[:cut]), repo_root)
-        if module is not None:
-            member = ".".join(parts[cut:])
-            # Django names one member here, a class or a function. A longer
-            # remainder means the path fell back to a parent package that
-            # never held it, so the entry is left unresolved.
-            return (module, member) if len(parts) - cut <= 1 else None
-    return None
+    module = _module_to_path(entry, repo_root)
+    if module is not None:
+        return module, ""
+    # Django names one member here, a class or a function, so the module is
+    # the path without that last name. A path whose module is missing stays
+    # unresolved rather than falling back to a parent package that never held
+    # the member.
+    member = bare_type_name(entry)
+    if not member or member == entry:
+        return None
+    module = _module_to_path(entry[: len(entry) - len(member) - 1], repo_root)
+    return (module, member) if module is not None else None
 
 
 def _installed_app_init(entry: str, repo_root: Path) -> str | None:
