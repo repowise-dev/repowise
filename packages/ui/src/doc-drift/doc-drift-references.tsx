@@ -142,7 +142,7 @@ export function DocDriftReferences({ target, adapter, driftHref }: DocDriftRefer
 
 /** Drift is the document's, counted over the whole document. */
 function driftLabel(findings: number): string {
-  return `${findings} drifted ${findings === 1 ? "assertion" : "assertions"} in this document`;
+  return `${findings} ${findings === 1 ? "reference" : "references"} to check in this document`;
 }
 
 function Frame({ children }: { children: React.ReactNode }) {
