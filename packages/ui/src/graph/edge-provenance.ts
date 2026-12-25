@@ -226,8 +226,8 @@ const ORIGINS = {
 } as const satisfies Record<ResolutionOrigin, OriginDescriptor>;
 
 /** An index outlives the bundle reading it, so a newer indexer can stamp a
- *  word this build predates. We know it resolved and not how, so it never
- *  wears the name-match mark. */
+ *  word this build predates. We know it resolved and not how. Whether the link
+ *  is a guess is the server's to say (`guess`), so a row can still be marked. */
 const UNRECOGNISED: OriginDescriptor = {
   label: "Resolved",
   because: "this build does not recognise how it was resolved",

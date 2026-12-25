@@ -217,7 +217,8 @@ def _no_answer_payload(note: str, *, repository, t0: float) -> dict:
 # A whole question the list of definitions answers: where one name is defined, or
 # which definitions of it exist. Not what they do, nor where something else is:
 # the union can serve ``run`` for "run.caller", so a dotted name does not count.
-_ONE_NAME = r"(?:the )?[`'\"]?[\w$]+(?:\(\))?[`'\"]?(?: (?:class|constant|function|method|symbol|type)(?:s|es)?)?"
+_KIND = r"(?:class|constant|function|method|symbol|type)(?:s|es)?"
+_ONE_NAME = rf"(?:the )?(?:{_KIND} )?[`'\"]?[\w$]+(?:\(\))?[`'\"]?(?: {_KIND})?"
 _ASKS_DEFINITIONS_RE = re.compile(
     rf"(?:{_ONE_NAME}"
     rf"|where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
@@ -280,7 +281,7 @@ def _union_answer_payload(
         "source"
     )
     note += (
-        "; use them directly, no verification Read."
+        ("; use them directly, no verification Read." if asks_for_them else ".")
         if not union_truncated
         else ". At least one body was truncated: see "
              "symbol_bodies[].withheld_symbols for what was not served, "
