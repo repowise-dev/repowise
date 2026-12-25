@@ -591,3 +591,14 @@ async def test_a_hotspot_an_answer_brings_into_do_next_has_a_row() -> None:
     finally:
         health.CODE_RULES = was
     assert [(i.locations[0].path, i.place) for i in items] == [("src/a.py", None), ("src/b.py", 0)]
+
+
+def test_a_functions_size_is_never_another_classs() -> None:
+    from repowise.core.report.first_look.sections.health import _shape
+
+    a, b, load = {"ccn": 40}, {"ccn": 3}, {"ccn": 7}
+    shapes = {"x.py": {"A.run": a, "B.run": b, "load": load, "C.save": a}}
+    assert _shape(shapes, "x.py", "B::run") == b
+    assert _shape(shapes, "x.py", "run") == {}  # either could be meant
+    assert _shape(shapes, "x.py", "D.save") == {}  # another class's
+    assert _shape(shapes, "x.py", "save") == a and _shape(shapes, "x.py", "D.load") == load

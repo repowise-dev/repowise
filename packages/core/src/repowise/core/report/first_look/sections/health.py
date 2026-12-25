@@ -177,14 +177,18 @@ async def _shapes(
 
 
 def _shape(shapes: Mapping[str, Mapping[str, dict]], path: str, symbol: str) -> dict[str, int]:
-    """*symbol*'s size in *path*: its exact name, else the one function whose
-    last name part matches. Empty when two do, as either could be meant."""
-    named = shapes.get(path, {})
+    """*symbol*'s size in *path*: its exact name, else the one function of that
+    last name when either side leaves the class out. Empty when two match or the
+    classes differ, so a row never shows another function's numbers."""
+    named = {name.replace("::", "."): shape for name, shape in shapes.get(path, {}).items()}
+    symbol = symbol.replace("::", ".")
     if symbol in named:
         return named[symbol]
     tail = symbol.rsplit(".", 1)[-1]
-    same = [shape for name, shape in named.items() if name.rsplit(".", 1)[-1] == tail]
-    return same[0] if len(same) == 1 else {}
+    same = [name for name in named if name.rsplit(".", 1)[-1] == tail]
+    if len(same) == 1 and tail in (symbol, same[0]):
+        return named[same[0]]
+    return {}
 
 
 async def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
