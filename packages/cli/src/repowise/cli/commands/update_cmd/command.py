@@ -10,6 +10,7 @@ rendering (:mod:`.reporting`).
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 import time
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 import click
 import structlog
 
-from repowise.cli._helpers.paths import refuse_user_config_root
+from repowise.cli._helpers.paths import STATE_FILENAME, refuse_user_config_root
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import (
@@ -258,6 +259,22 @@ def _finish_outcome(
             refresh_repo_contracts(repo_path)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
+
+
+def _record_timings(repo_path: Any, timings: PhaseTimings) -> None:
+    """Store the run's final timings beside a state the persist already wrote.
+
+    ``state.json`` keeps its write time: readers take a working-tree file edited
+    after it as one the index has not seen, and the closing steps index nothing.
+    The update is done by now, so a failed write costs only the timings.
+    """
+    path = get_repowise_dir(repo_path) / STATE_FILENAME
+    try:
+        written = path.stat()
+        save_state(repo_path, {**load_state(repo_path), "phase_timings": timings.totals})
+        os.utime(path, ns=(written.st_atime_ns, written.st_mtime_ns))
+    except OSError as exc:
+        log.debug("update.timings_not_stored", error=str(exc))
 
 
 def _refresh_editor_stamp(
@@ -2311,7 +2328,11 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     with _errors_reported(run):
         _persist_index_only(run, pages)
     repo_path = run.repo_path
-    _finish_outcome(repo_path, opts.agents_md, run.degraded)
+    # The persist closed ``run`` at its state write; what follows counts as well.
+    run.timings.start("run")
+    _finish_outcome(repo_path, opts.agents_md, run.degraded, timings=run.timings)
+    run.timings.stop("run")
+    _record_timings(repo_path, run.timings)
     consume_update_pending(repo_path, run.head)
     _record_update_outcome(
         index_only=True,
