@@ -803,7 +803,7 @@ async def _pre_synthesis_reply(
         ask.repository,
         ask.t0,
         _retrieval_quality(hits, agreement_dominant, ask.question),
-        hits,
+        question_hits(hits),
     )
     if union_payload is not None:
         return await neighbors(attach_graph_callers(union_payload, graph_callers))
@@ -1018,7 +1018,10 @@ class _Graded(NamedTuple):
     cited: AnswerFiles
     symbol_bodies: list[dict]
     served_named_body: bool
+    # What the top hit leaves out of the question, among the question's own hits.
     uncovered: list[str]
+    # Said when the label was lowered to the one the answer gets without names.
+    cap_note: str = ""
 
 
 _LABEL_RANK = {"low": 0, "medium": 1, "high": 2}
@@ -1034,10 +1037,11 @@ def _grade_synthesized(
 ) -> _Graded:
     """Grade *answer_text* on the hits served, never above its grade without names.
 
-    A file the caller's names placed is shown, but it must not lift the label.
-    So the same answer is graded again on what the question alone retrieved,
-    exactly as if no name had been passed, and the lower label is kept. The rest
-    of the reading describes what is served.
+    The model writes from the hits served, so their grade says what the answer
+    states without support. A file the caller's names placed must not lift the
+    label, though: the same answer is graded again on what the question alone
+    retrieved, exactly as if no name had been passed, and only a lower label is
+    taken from there. Its findings are about hits the model did not write from.
     """
     grade_on = functools.partial(
         _grade_on, ask, retrieved, answer_text, dominance=dominance, stop_reason=stop_reason
@@ -1049,9 +1053,19 @@ def _grade_synthesized(
     if own_pool is None or own_pool == retrieved.resolved_pool:
         return served
     own = own_pool[:_SERVED_HITS]
-    alone = grade_on(own, own_pool, _fallback_targets(own)).grade
+    alone = grade_on(own, own_pool, _fallback_targets(own))
+    served = served._replace(uncovered=alone.uncovered)
+    label = alone.grade.confidence
+    if _LABEL_RANK[label] >= _LABEL_RANK[served.grade.confidence]:
+        return served
     return served._replace(
-        grade=min(served.grade, alone, key=lambda g: _LABEL_RANK[g.confidence])
+        grade=served.grade._replace(
+            confidence=label, high_reason=None, grade_reason="caller_names"
+        ),
+        cap_note=(
+            f"Lowered to {label}: a file was added for a name in `identifiers`, and what the "
+            "question itself found supports this answer less. Check the cited files."
+        ),
     )
 
 
@@ -1108,7 +1122,7 @@ async def _graded_payload(
 ) -> tuple[dict, _Grade, list[str]]:
     """Grade the synthesized answer and build its payload: ``(payload, grade, citations)``."""
     hits = retrieved.hits
-    grade, cited, symbol_bodies, served_named_body, uncovered = _grade_synthesized(
+    grade, cited, symbol_bodies, served_named_body, uncovered, cap_note = _grade_synthesized(
         ask, retrieved, answer_text, fallback_targets, dominance, stop_reason
     )
     citations = cited.citations
@@ -1134,6 +1148,8 @@ async def _graded_payload(
         repository=ask.repository,
         exclude_spec=ask.exclude_spec,
     )
+    if cap_note:
+        payload["note"] = " ".join(filter(None, (payload.get("note"), cap_note)))
     return payload, grade, citations
 
 

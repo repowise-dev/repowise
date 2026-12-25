@@ -268,18 +268,17 @@ def _hit(path: str, text: str, **extra) -> dict:
     }
 
 
-def test_a_placed_file_leaves_the_coverage_of_the_question_as_it_was():
-    from repowise.server.mcp_server.tool_answer.confidence import hit_stems, uncovered_terms
+def test_a_placed_file_leaves_the_retrieval_rating_as_it_was():
+    from repowise.server.mcp_server.tool_answer.confidence import _retrieval_quality
     from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
 
     texts = ["walrus", "tokenizer", "", "", "walrus", "tokenizer walrus flush"]
     hits = [_hit(f"f{i}.py", text) for i, text in enumerate(texts)]
     question = "walrus tokenizer"
-    plain, stems = uncovered_terms(question, hits[:5]), hit_stems(hits[:5])
     placed = place_caller_files(hits, ["f5.py"])[:5]
     assert [h["target_path"] for h in placed] == ["f0.py", "f1.py", "f2.py", "f5.py", "f3.py"]
-    assert plain and uncovered_terms(question, placed) == plain
-    assert sorted(map(sorted, hit_stems(placed))) == sorted(map(sorted, stems))
+    assert _retrieval_quality(hits[:5], True, question) == "weak"
+    assert _retrieval_quality(placed, True, question) == "weak"
 
 
 def test_a_clause_file_keeps_its_place_and_a_symbol_row_stands_for_its_file():
@@ -298,86 +297,88 @@ def test_a_clause_file_keeps_its_place_and_a_symbol_row_stands_for_its_file():
     ]
 
 
-def test_a_placed_file_never_changes_the_grade():
-    """Only the placed file holds the mechanism the answer names, so grading on
-    the files shown would call it grounded; graded without it, it is not."""
-    from repowise.server.mcp_server.tool_answer.confidence import (
-        _grade_answer,
-        placed_hits,
-        question_hits,
-    )
+def _graded(question: str, answer: str, own: list[dict], names: list[str]):
+    """*answer* graded with *names*' files placed, and without."""
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
     from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
 
-    def grade(hits: list[dict]):
-        return _grade_answer(
-            question="why do uploads stall",
-            question_ids=set(),
-            answer_text="Uploads stall because the `retry_scheduler` blocks them.",
-            hits=hits,
-            citations=["f0.py"],
-            symbol_bodies=[],
-            served_named_body=False,
-            dominance="ratio",
-        )
+    ask = answer_mod._Ask(question, SimpleNamespace(path=None), None, "r", None, 0.0)
 
-    def ranked_hits() -> list[dict]:
-        body = [{"name": "stall_uploads", "signature": "def stall_uploads()"}]
-        rows = [_hit(f"f{i}.py", "uploads stall", score=9.0 - i, symbols=body) for i in range(5)]
-        return [*rows, _hit("retry_scheduler.py", "retry_scheduler blocks uploads")]
+    def grade(pool: list[dict]):
+        got = answer_mod._Retrieved(pool[:5], pool, set(), {}, [], [], own_pool=own)
+        targets = answer_mod._fallback_targets(pool[:5])
+        return answer_mod._grade_synthesized(ask, got, answer, targets, "ratio")
 
-    placed = place_caller_files(ranked_hits(), ["retry_scheduler.py"])[:5]
-    assert "retry_scheduler.py" in [h["target_path"] for h in placed]
-    assert question_hits(placed) == ranked_hits()[:5]
-    assert grade(placed) == grade(ranked_hits()[:5])
-    # Counted as the question's own evidence, the same row would lift the grade.
-    counted = [{k: v for k, v in h.items() if k != "_question_hits"} for h in placed]
-    assert grade(counted).confidence == "high" != grade(placed).confidence
-    assert [h["target_path"] for h in placed_hits(placed)] == ["retry_scheduler.py"]
+    return grade(place_caller_files(own, names)), grade(own)
+
+
+def _stalling(text: str = "uploads stall") -> list[dict]:
+    body = [{"name": "stall_uploads", "signature": "def stall_uploads()"}]
+    return [_hit(f"f{i}.py", text, score=9.0 - i, symbols=list(body)) for i in range(5)]
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "label"),
+    [
+        (
+            "why do uploads stall",
+            "Uploads stall because the `retry_scheduler` in `f0.py` blocks them.",
+            "medium",
+        ),
+        (
+            "how many retries before uploads stall",
+            "Uploads stall in `f0.py` after 37 retries.",
+            "low",
+        ),
+    ],
+)
+def test_a_fact_only_the_placed_file_holds_lowers_the_label_and_is_not_called_unfounded(
+    question, answer, label
+):
+    """The model read it there, so only the label keeps what the question found."""
+    own = [*_stalling(), _hit("retry.py", "retry_scheduler blocks uploads after 37 retries")]
+    served, alone = _graded(question, answer, own, ["retry.py"])
+    assert alone.grade.confidence == served.grade.confidence == label
+    assert alone.grade.ungrounded_values or alone.grade.frame_unsupported
+    assert not served.grade.ungrounded_values and not served.grade.frame_unsupported
+    assert served.grade.grade_reason == "caller_names" and served.grade.high_reason is None
+    assert served.cap_note.startswith(f"Lowered to {label}: ") and not alone.cap_note
+
+
+def test_a_short_answer_resting_on_the_placed_file_is_not_replaced():
+    own = [*_stalling("uploads"), _hit("throttle.py", "throttle: waits for a token bucket")]
+    served, alone = _graded(
+        "how does the throttle work", "It waits for a token bucket.", own, ["throttle.py"]
+    )
+    assert alone.grade.off_topic == ("throttle",)
+    assert served.grade.off_topic == ()
+    assert served.grade.confidence == "low"
 
 
 @pytest.mark.asyncio
-async def test_a_function_shown_from_a_placed_file_does_not_raise_the_grade(
-    session, repo_id, tmp_path
-):
-    """Its related bodies reach the prompt, and one holds the answer's own word."""
-    from repowise.server.mcp_server.tool_answer.confidence import _grade_answer
-    from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+async def test_the_note_says_why_the_label_was_lowered(tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
     from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
-    from tests.unit.server.mcp.test_answer_grounding_bodies import _py
-    from tests.unit.server.mcp.test_answer_grounding_bodies import _seed as seed_files
 
-    source = "def stall_uploads(run):\n    retry_scheduler.block(run)\n    return run\n"
-    rows = [_py(repo_id, "s", "worker.py", "stall_uploads", 1, 3)]
-    ctx = await seed_files(session, repo_id, tmp_path, rows, {"worker.py": source})
-    question = "why do uploads stall"
+    own = [*_stalling(), _hit("retry.py", "blocks uploads after 37 retries")]
+    ctx = SimpleNamespace(path=str(tmp_path), session_factory=None)
+    ask = answer_mod._Ask("how many retries before uploads stall", ctx, None, "r", None, 0.0)
 
-    def own() -> list[dict]:
-        body = [{"name": "stall_uploads", "signature": "def stall_uploads()"}]
-        return [
-            _hit(f"f{i}.py", "uploads stall", score=9.0 - i, symbols=body, page_type="file_page")
-            for i in range(5)
-        ]
-
-    def grade(hits: list[dict]):
-        return _grade_answer(
-            question=question,
-            question_ids=set(),
-            answer_text="Uploads stall because the `retry_scheduler` blocks them.",
-            hits=hits,
-            citations=["f0.py"],
-            symbol_bodies=[],
-            served_named_body=False,
-            dominance="ratio",
+    async def note(pool: list[dict]) -> str:
+        got = answer_mod._Retrieved(pool[:5], pool, set(), {}, [], [], own_pool=own)
+        payload, _, _ = await answer_mod._graded_payload(
+            ask, got, "Uploads stall in `f0.py` after 37 retries.", ["f0.py"], False, "ratio"
         )
+        return payload["note"]
 
-    placed = place_caller_files(own(), ["worker.py"])[:5]
-    await attach_grounding_bodies(session, repo_id, placed, ctx, question)
-    (row,) = [h for h in placed if h["target_path"] == "worker.py"]
-    assert any("retry_scheduler" in g["source"] for g in row["_grounding"])
-    counted = [{k: v for k, v in h.items() if k != "_question_hits"} for h in placed]
-    assert grade(counted).confidence == "high"
-    assert grade(placed) == grade(own())
-    assert grade(placed).confidence == "medium"
+    with_names = await note(place_caller_files(own, ["retry.py"]))
+    assert "Lowered to low: a file was added for a name in `identifiers`" in with_names
+    assert "Value-grounding gate" not in with_names
+    assert "Value-grounding gate" in await note(own)
 
 
 @pytest.mark.asyncio

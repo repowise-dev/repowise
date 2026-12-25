@@ -251,6 +251,7 @@ GRADE_REASONS = frozenset(
         "coverage",
         "agreement_floor",
         "non_dominant_ceiling",
+        "caller_names",
         "synthesis_failed",
         "graph_answered",
         "lead_off_top",

@@ -724,8 +724,8 @@ def uncovered_terms(question: str, hits: list[dict]) -> list[str]:
 
 def question_hits(hits: list[dict]) -> list[dict]:
     """*hits* as the question alone retrieved them, before the caller's names
-    placed a file. Confidence is read from these, so nothing a placed file
-    shows, its related bodies included, can raise a label."""
+    placed a file. What rates that retrieval reads these, so nothing a placed
+    file shows can raise the rating."""
     return next((h["_question_hits"] for h in hits if "_question_hits" in h), hits)
 
 
@@ -741,8 +741,7 @@ def hit_stems(hits: list[dict]) -> list[set[str]]:
     words, so counting them would make any hit look on topic.
     """
     return [
-        _text_stems(_retrieval_corpus([h], include_paths=True, related=False))
-        for h in question_hits(hits)
+        _text_stems(_retrieval_corpus([h], include_paths=True, related=False)) for h in hits
     ]
 
 
@@ -1666,7 +1665,6 @@ def _grade_answer(
     defined in more than one. ``stop_reason`` is the synthesis stop reason, None
     when the provider does not report one.
     """
-    hits = question_hits(hits)
     dominant = dominance is not None
     top_score = _confidence_score(hits[0]) if hits else 0.0
     vouched, earned, earned_path = _high_routes(
