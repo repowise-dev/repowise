@@ -182,6 +182,63 @@ def test_seed_accepts_a_base_past_the_fork_point(base_repo: Path, tmp_path: Path
     assert not (seeded / ".update.queued").exists()
 
 
+@pytest.mark.parametrize("close_writer", [False, True])
+def test_seed_snapshots_live_session_database(
+    base_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_writer: bool
+) -> None:
+    """The last session may close between directory enumeration and the copy."""
+    import shutil
+    import sqlite3
+    from contextlib import closing
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    sessions = base_repo / ".repowise" / "sessions"
+    sessions.mkdir()
+    db = sessions / "sessions.db"
+    (sessions / "keep.db").write_text("keep", encoding="utf-8")
+    with closing(sqlite3.connect(db)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE visits (id INTEGER)")
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        writer.execute("INSERT INTO visits VALUES (42)")
+        writer.commit()
+        assert (sessions / "sessions.db-wal").stat().st_size > 0
+
+        copyfile = shutil.copyfile
+
+        def copy(src, dst, **kwargs):
+            if close_writer and Path(src) == sessions / "sessions.db-wal":
+                writer.close()
+            return copyfile(src, dst, **kwargs)
+
+        monkeypatch.setattr(shutil, "copyfile", copy)
+        assert seed_index_from_base(
+            root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+        )
+        copied = wt / ".repowise" / "sessions"
+        assert sorted(p.name for p in copied.iterdir()) == ["keep.db", "sessions.db"]
+        with closing(sqlite3.connect(copied / db.name)) as reader:
+            assert reader.execute("SELECT id FROM visits").fetchall() == [(42,)]
+
+
+def test_failed_snapshot_preserves_existing_checkout(base_repo: Path, tmp_path: Path) -> None:
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    target = wt / ".repowise"
+    target.mkdir()
+    (target / "keep").touch()
+    (base_repo / ".repowise" / "broken.db").write_bytes(b"SQLite format 3\x00" + bytes(1024))
+
+    assert not seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert list(target.iterdir()) == [target / "keep"]
+    assert not list(wt.glob(".repowise-seed-*"))
+
+
 def test_dry_run_seed_leaves_backups_and_seed_dirs(base_repo: Path, tmp_path: Path) -> None:
     import os
     import time
