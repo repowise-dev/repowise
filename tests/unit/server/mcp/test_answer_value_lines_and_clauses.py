@@ -83,11 +83,12 @@ def _one_line(value: str) -> str:
     return f"function f() {{ {_PAD} {value}; {_PAD} }}\n"
 
 
-async def _led(factory, session, repo_id, tmp_path, app, path, text) -> list[dict]:
+async def _led(factory, session, repo_id, tmp_path, app, path, text, name="f") -> list[dict]:
     from repowise.core.persistence.models import WikiSymbol
 
     _git_repo(tmp_path, {"pkg/app.py": app, path: text})
-    for file_path, name, end in (("pkg/app.py", "settings", 2), (path, "f", text.count("\n"))):
+    rows = (("pkg/app.py", "settings", 2), (path, name, text.count("\n")))
+    for file_path, name, end in rows:
         session.add(
             WikiSymbol(
                 repository_id=repo_id,
@@ -169,7 +170,7 @@ def test_tied_statements_are_all_shown_and_an_exponent_is_kept() -> None:
 
 
 @pytest.mark.parametrize(
-    ("chars", "lines", "continuation"), [(20, [1, 2], "f.js:2-4"), (500, [1, 4], "f.js:2-2")]
+    ("chars", "lines", "continuation"), [(20, [1, 2], "f.js:3-4"), (500, [1, 4], "f.js:2-2")]
 )
 def test_a_body_with_a_cut_line_stays_marked_when_the_reply_shortens_it(
     chars, lines, continuation
@@ -186,6 +187,40 @@ def test_the_words_beside_a_number_count_when_the_function_name_has_them_too() -
     text = f"editorFacet(){{maxDepth=1; {_PAD} maxFacetSize=9000}}"
     parts = value_lines._statements(["facet", "size"], ["max"], text, {"facet", "size"})
     assert [text[at].endswith("maxFacetSize=9000") for at in parts] == [True]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f'"maxFacetSize": {{"description": "{"x" * 300}", "default": 9000}}',
+        f"maxFacetSize{'_' * 90} = 9000",
+    ],
+    ids=["far-number", "long-name"],
+)
+async def test_a_minified_line_found_by_its_function_name_is_not_served_whole(
+    factory, session, repo_id, tmp_path, value
+) -> None:
+    text = _one_line(value).replace("function f(", "function editorFacetSize(")
+    hits = await _led(
+        factory, session, repo_id, tmp_path, _NO_VALUE, _GENERATED, text, name="editorFacetSize"
+    )
+    assert hits[0]["target_path"] == _GENERATED
+    bodies, _ = _build_symbol_bodies(_gather_body_candidates(hits, "`editorFacetSize`"), tmp_path)
+    for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
+        assert "maxFacetSize" in shown
+        assert "9000" in shown
+        assert len(shown) < 1500
+
+
+def test_a_line_capped_body_with_a_cut_line_resumes_after_the_served_lines(tmp_path) -> None:
+    lines = ["function f() {", f"  {_PAD} maxFacetSize = 9000;", *["  a();"] * 200, "}"]
+    (tmp_path / "f.js").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    symbol = {"name": "f", "start_line": 1, "end_line": len(lines)}
+    symbol["_statement"] = (2, "maxFacetSize = 9000;")
+    bodies, _ = _build_symbol_bodies([(0, 0, 1, "f.js", symbol)], tmp_path)
+    served = bodies[0]["lines"][1]
+    assert served < len(lines)
+    assert bodies[0]["continuation"] == f"f.js:{served + 1}-{len(lines)}"
 
 
 @pytest.mark.parametrize(

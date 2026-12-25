@@ -774,9 +774,8 @@ def _cut_body(entry: dict[str, Any], chars: int, root: Path | None) -> int:
         entry.pop(key, None)
     prior_withheld = entry.pop("withheld_symbols", None)
     attach_truncation_contract(entry, indexed_end=indexed_end, end_served=new_end, repo_root=root)
-    if span and span[1] <= new_end:
-        last = indexed_end if indexed_end > new_end else span[2]
-        entry |= {"truncated": True, "continuation": f"{span[0]}:{span[1]}-{last}"}
+    if prior and "continuation" not in entry:
+        entry |= {"truncated": True, "continuation": prior}
     # Without a readable root the prior list is still true: it covers a suffix of the new range.
     if prior_withheld and "withheld_symbols" not in entry:
         entry["withheld_symbols"] = prior_withheld

@@ -48,6 +48,7 @@ _GLOBS = [f"*.{ext}" for ext in sorted(CODE_EXTENSIONS - {"toml", "yaml", "yml",
 _MAX_LINES = 4000
 # A longer line is minified: many statements share it, so only the text this
 # close before a number tells what the number is.
+# Counted in characters, not bytes: up to this length every line is read whole.
 _MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
 _NEAR_CHARS = 200
 # Shown after the number, never counted: the next text can be another statement.
@@ -129,6 +130,16 @@ def _statements(
         if rank == top and len(best) < _MAX_SHOWN:
             best.append(at)
     return best
+
+
+def _far_statement(words: list[str], text: str) -> list[slice]:
+    """The name and the number of a minified line when they are too far apart for
+    :func:`_statements`: the first name that is set, and the next number after it."""
+    word = "|".join(words)
+    name = re.search(rf"(?:{word})[A-Za-z_]{{0,80}}['\"]?\s*:", text, re.IGNORECASE)
+    name = name or re.search(word, text, re.IGNORECASE)
+    number = name and re.compile(r"[:=]\s*-?[0-9]").search(text, name.end() - 1)
+    return [slice(max(0, m.start() - _NEAR_CHARS), m.end()) for m in (name, number) if m]
 
 
 async def _reach(
@@ -237,6 +248,7 @@ def _attach_statements(
         if ln is None or len(ln.text) <= _MINIFIED_LINE:
             continue
         best = _statements(nouns, words, ln.text, _evidence(nouns, holder.name or ""))
+        best = best or _far_statement(words, ln.text)
         parts = [ln.text[at.start : at.stop + _AFTER_CHARS] for at in best]
         for s in h.get("_anchor_symbols") or []:
             if parts and s["name"] == holder.name:

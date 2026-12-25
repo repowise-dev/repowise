@@ -173,7 +173,7 @@ def _build_symbol_bodies(
         if body != whole:
             line = s["_statement"][0]
             entry["truncated"] = True
-            entry["continuation"] = f"{path}:{line}-{sym_end if sym_end > end_served else line}"
+            entry.setdefault("continuation", f"{path}:{line}-{line}")
         symbol_bodies.append(entry)
         seen.add((path, name))
         if tier == 0 and not body_leaves_out(question, {**s, "source": body}, served_stems):
