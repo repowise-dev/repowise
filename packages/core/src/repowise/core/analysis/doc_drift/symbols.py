@@ -350,10 +350,7 @@ def _head_mentions(
     # Not repowise's own directory: its untracked artifacts are written from
     # this repository's code and documents, so a name in them is not a mention,
     # and they can outweigh the tree itself.
-    own = f"{_REPOWISE_DIR}/"
-    return tree_mentions(
-        root, names, lambda p: not _is_document(p) and not p.startswith(own), contents
-    )
+    return tree_mentions(root, names, lambda p: not _is_document(p), contents, _REPOWISE_DIR)
 
 
 def _commit_mentions(

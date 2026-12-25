@@ -11,6 +11,7 @@ import pytest
 from repowise.core.analysis.doc_drift import mentions
 from repowise.core.analysis.doc_drift.mentions import commit_mentions, tree_mentions
 
+_OWN = ".repowise"
 _NAMES = ["load_items", "loadItems", "tail_name", "Widget", "nowhere_at_all"]
 
 
@@ -93,26 +94,42 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.fixture
+def held_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Search the files at hand however few names there are."""
+    monkeypatch.setattr(mentions, "_MIN_HELD_NAMES", 1)
+
+
 def _anything(_path: str) -> bool:
     return True
 
 
-def test_the_working_tree_reads_as_git_grep_reads_it(repo: Path) -> None:
+def test_the_working_tree_reads_as_git_grep_reads_it(
+    repo: Path, held_first: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _commit(repo, _FILES)
     _write(repo, {".gitignore": b"*.log\n", "new.py": b"Widget\n", "out.log": b"nowhere_at_all\n"})
     for path in _FILES:
         for name in _NAMES:
             grepped = path in _grepped(repo, name, "--untracked", "--", ".")
-            found = tree_mentions(repo, [name], lambda p, path=path: p == path, {})
+            found = tree_mentions(repo, [name], lambda p, path=path: p == path, {}, _OWN)
             assert (found == {name}) == grepped, (path, name)
     expected = {n for n in _NAMES if _grepped(repo, n, "--untracked", "--", ".")}
     assert "nowhere_at_all" not in expected
-    assert tree_mentions(repo, _NAMES, _anything, {}) == expected
+    assert tree_mentions(repo, _NAMES, _anything, {}, _OWN) == expected
     held = {path: data for path, data in _FILES.items() if data is not None}
-    assert tree_mentions(repo, _NAMES, _anything, held) == expected
+    for path, data in held.items():
+        for name in _NAMES:
+            in_file = path in _grepped(repo, name, "--untracked", "--", ".")
+            found = mentions._held_mentions(repo, [name], _anything, {path: data})
+            assert (found == {name}) == in_file, (path, name)
+    monkeypatch.setattr(mentions, "_SLICE_BYTES", 3)
+    assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == expected
 
 
-def test_other_repositories_and_ignored_files_are_not_the_tree(repo: Path, tmp_path: Path) -> None:
+def test_other_repositories_and_ignored_files_are_not_the_tree(
+    repo: Path, tmp_path: Path, held_first: None
+) -> None:
     inner = tmp_path / "inner"
     inner.mkdir()
     _git(inner, "init", "-q")
@@ -122,7 +139,9 @@ def test_other_repositories_and_ignored_files_are_not_the_tree(repo: Path, tmp_p
     _git(repo, "add", "-f", "forced.log")
     sha = _commit(repo, {"b.py": b"tail_name\n"})
     expected = {n for n in _NAMES if _grepped(repo, n, "--untracked", "--", ".")}
-    assert tree_mentions(repo, _NAMES, _anything, {}) == expected == {"tail_name"}
+    assert tree_mentions(repo, _NAMES, _anything, {}, _OWN) == expected == {"tail_name"}
+    held = {"forced.log": b"Widget\n", "sub/a.py": b"load_items\n"}
+    assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == {"tail_name"}
     # The commit has the forced file, though not what the submodule holds.
     assert commit_mentions(repo, [sha], _NAMES, _anything) == {
         (sha, "tail_name"): {"b.py"},
@@ -130,11 +149,13 @@ def test_other_repositories_and_ignored_files_are_not_the_tree(repo: Path, tmp_p
     }
 
 
-@pytest.mark.parametrize("batch", [1, 16 << 20])
-def test_old_commits_read_as_git_grep_reads_them(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, batch: int
-) -> None:
-    monkeypatch.setattr(mentions, "_BATCH_BYTES", batch)
+@pytest.fixture(params=["each commit", "shared files"])
+def fewest_shared(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both ways of reading old commits, however few there are."""
+    monkeypatch.setattr(mentions, "_MIN_SHARED_COMMITS", 2 if "shared" in request.param else 99)
+
+
+def test_old_commits_read_as_git_grep_reads_them(repo: Path, fewest_shared: None) -> None:
     shas = [_commit(repo, _FILES)]
     shas.append(_commit(repo, {"bounds/dot.py": None, "kinds/empty.py": b"Widget\n"}))
     shas.append(_commit(repo, {"moved/dot.py": _FILES["bounds/dot.py"], "kinds/empty.py": b""}))
@@ -151,28 +172,74 @@ def test_old_commits_read_as_git_grep_reads_them(
     assert commit_mentions(repo, [], _NAMES, _anything) == {}
 
 
-def test_a_subdirectory_is_searched_by_its_own_paths(repo: Path) -> None:
+def test_a_file_many_commits_share_is_read_once(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mentions, "_MIN_SHARED_COMMITS", 2)
+    shas = [_commit(repo, {"a.py": b"Widget\n", "b.py": b"%d\n" % at}) for at in range(3)]
+    asked: list[tuple[str, ...]] = []
+    grep = mentions._grep
+
+    def recorded(root: Path, names: list[str], *where: str, **options):
+        asked.append(where)
+        return grep(root, names, *where, **options)
+
+    monkeypatch.setattr(mentions, "_grep", recorded)
+    objects = _git(repo, "count-objects", "-v")
+    found = commit_mentions(repo, shas, _NAMES, _anything)
+    assert found == {(sha, "Widget"): {"a.py"} for sha in shas}
+    assert len(asked) == 2  # one commit, then everything new in the others
+    assert _git(repo, "count-objects", "-v") == objects  # nothing written to the repository
+
+
+def test_a_subdirectory_is_searched_by_its_own_paths(repo: Path, fewest_shared: None) -> None:
     shas = [_commit(repo, _FILES), _commit(repo, {"kinds/empty.py": b"Widget\n"})]
     below = repo / "kinds"
-    assert tree_mentions(below, _NAMES, _anything, {}) == {"load_items", "tail_name", "Widget"}
+    assert tree_mentions(below, _NAMES, _anything, {}, _OWN) == {
+        "load_items",
+        "tail_name",
+        "Widget",
+    }
     found = commit_mentions(below, shas, ["Widget"], _anything)
     assert found == {(shas[1], "Widget"): {"empty.py"}}
 
 
-def test_a_link_is_not_searched(repo: Path, tmp_path: Path) -> None:
+def test_a_link_is_not_searched(repo: Path, tmp_path: Path, held_first: None) -> None:
     (tmp_path / "outside.py").write_bytes(b"load_items\n")
     try:
         (repo / "link.py").symlink_to(tmp_path / "outside.py")
     except OSError:
         pytest.skip("no links here")
-    assert tree_mentions(repo, _NAMES, _anything, {}) == set()
-    assert tree_mentions(repo, _NAMES, _anything, {"link.py": b"load_items\n"}) == set()
+    assert tree_mentions(repo, _NAMES, _anything, {}, _OWN) == set()
+    assert tree_mentions(repo, _NAMES, _anything, {"link.py": b"load_items\n"}, _OWN) == set()
 
 
-def test_a_partial_clone_fetches_nothing_and_says_it_cannot_tell(
-    repo: Path, tmp_path: Path
+def test_text_read_out_of_a_document_is_not_the_file(repo: Path, held_first: None) -> None:
+    _commit(repo, {"spec.docx": b"PK\0\0"})
+    held = {"spec.docx": b"load_items, as the document says\n"}
+    assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == set()
+
+
+def test_git_is_asked_only_for_the_names_left(
+    repo: Path, held_first: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    old = _commit(repo, {"a.py": b"load_items\n"})
+    _commit(repo, {"a.py": b"load_items\n", "b.txt": b"Widget\n", ".repowise/c.py": b"tail_name\n"})
+    asked: list[list[str]] = []
+    grep = mentions._grep
+    monkeypatch.setattr(
+        mentions,
+        "_grep",
+        lambda root, names, *a, **k: asked.append(names) or grep(root, names, *a, **k),
+    )
+    found = tree_mentions(repo, _NAMES, _anything, {"a.py": b"load_items\n"}, _OWN)
+    assert found == {"load_items", "Widget"}
+    assert asked == [sorted(set(_NAMES) - {"load_items"})]
+
+
+def test_a_partial_clone_fetches_nothing(
+    repo: Path, tmp_path: Path, fewest_shared: None
+) -> None:
+    old = [_commit(repo, {"a.py": body}) for body in (b"load_items\n", b"loadItems\n")]
     _commit(repo, {"a.py": b"Widget\n"})
     _git(repo, "config", "uploadpack.allowFilter", "true")
     _git(tmp_path, "clone", "-q", "--filter=blob:none", repo.as_uri(), "partial")
@@ -180,11 +247,11 @@ def test_a_partial_clone_fetches_nothing_and_says_it_cannot_tell(
     count = ("rev-list", "--objects", "--all", "--missing=print")
     before = _git(clone, *count)
     assert "?" in before
-    assert tree_mentions(clone, _NAMES, _anything, {}) == {"Widget"}
-    assert commit_mentions(clone, [old], _NAMES, _anything) is None
+    assert tree_mentions(clone, _NAMES, _anything, {}, _OWN) == {"Widget"}
+    assert commit_mentions(clone, old, _NAMES, _anything) == {}
     assert _git(clone, *count) == before
 
 
 def test_a_failing_git_is_not_an_absent_name(tmp_path: Path) -> None:
-    assert tree_mentions(tmp_path / "no-repo", _NAMES, _anything, {}) is None
+    assert tree_mentions(tmp_path / "no-repo", _NAMES, _anything, {}, _OWN) is None
     assert commit_mentions(tmp_path, ["0" * 40], _NAMES, _anything) is None
