@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 
 from repowise.core.analysis.kg_modules import GENERIC_ORG_SEGMENTS, dominant_segments
 from repowise.core.fts_query import STOP_WORDS
-from repowise.core.issues.sources import tracker_keys
 
 if TYPE_CHECKING:
     from repowise.core.changes.ranking import ChangeFacts
@@ -39,7 +38,7 @@ AREA_SHARE = 0.05
 #: Scopes are the areas when at least this share of the titles declare one.
 SCOPED_SHARE = 0.5
 #: A folder that holds more of the window than this says nothing about it.
-BROAD_SHARE = 0.4
+BROAD_SHARE = 0.5
 #: Changes that share a phrase, each in words of its own, and their share of
 #: the area, for it to be the area's main thread.
 THREAD_CHANGES = 3
@@ -55,12 +54,12 @@ QUIET_CATEGORIES = frozenset({"deps", "docs", "test", "chore"})
 #: What a title opens with that says the kind of change, or its state, not where it is.
 _KINDS = frozenset(
     """
-    add backport breaking bug bugfix build chore ci cleanup deps docs doc draft enhancement feat
-    feature fix fixes hotfix improvement maintenance major minor misc patch perf refactor release
-    revert security style test tests update wip
+    add added backport breaking bug bugfix build changed chore ci cleanup deprecated deps docs doc
+    draft enhancement feat feature fix fixed fixes hotfix improvement main maintenance major master
+    merge minor misc new note patch perf poc re refactor release removed revert security skip style
+    test tests todo update wip
     """.split()  # noqa: SIM905
 )
-
 #: Folders that say how a repository is laid out, not what is in them.
 _NO_NAME = GENERIC_ORG_SEGMENTS | {"features", "source"}
 
@@ -72,10 +71,16 @@ _DECLARED = re.compile(
     r"|(?P<name>[a-z][\w./+-]*(?:, ?[\w./+-]+)*)!?:(?=\s))\s*",
     re.IGNORECASE,
 )
-_CLOSES = re.compile(
-    r"^\s*(?:fix|close|resolve|ref)(?:e?[sd])?:?\s+(?:[#!]\d+[\s,]*)+(?::|--)?\s*", re.IGNORECASE
+#: "Fixes #12:", ``[ABC-12]``: an issue, ahead of the title proper.
+_ISSUE = re.compile(
+    r"^\s*(?:(?i:fix|close|resolve|ref)(?i:e?[sd])?:?\s+(?:[#!]\d+[\s,]*)+(?::|--)?\s*"
+    r"|[\[(]?\b[A-Z][A-Z0-9]+-\d+\b[\])]?:?\s*)+"
 )
-_NUMBER = re.compile(r"\(?(?:\bgh-|[#!])\d+\)?")
+#: ``v2``, ``5.2.x``, ``release/9.0``: where a change goes to, not what it is on.
+_VERSION = re.compile(r"^v?\d+$|\d\.[\dx]")
+#: What git or a person's name puts in a title: never part of a phrase.
+_NOT_SAID = re.compile(r"\(?(?:\bgh-|[#!])\d+\)?|@[\w-]+")
+_ROUTINE = re.compile(r"^\s*merge\s+(?:branch|commit|pull request|remote|tag)\b", re.IGNORECASE)
 _REVERT = re.compile(r"^\s*revert\b", re.IGNORECASE)
 _WORD = re.compile(r"[^\W_](?:[\w+#.'/-]*[\w+#])?")
 
@@ -85,7 +90,7 @@ class Story:
     title: str
     #: Every change of the story: its main thread first, then the most production lines.
     changes: list[str]
-    #: The area's folder, or for a declared scope the ones most of them work in.
+    #: The area's folder, or for a declared scope the ones its changes work in most.
     paths: list[str]
     #: Its share of the window and its main thread, in one line.
     why: str
@@ -109,20 +114,22 @@ def _code_suffixes() -> tuple[str, ...]:
     return tuple(REGISTRY.all_code_extensions())
 
 
+def _bare(title: str) -> str:
+    return _ISSUE.sub("", _MARK.sub("", title))
+
+
 def _split(title: str) -> tuple[str | None, str]:
-    """``(the area *title* declares, the title without what stands before it)``,
-    issue numbers left out of both."""
-    for key in tracker_keys(title):
-        title = re.sub(rf"[\[(]?\b{key}\b[\])]?:?", " ", title)
-    rest, area = _CLOSES.sub("", _MARK.sub("", title)), None
+    """``(the area *title* declares, the title without what stands before it)``."""
+    rest, area = _bare(title), None
     while found := _DECLARED.match(rest):
         said = found["scope"] or found["tag"] or found["name"] or ""
         # ``fix(web, server)`` is counted once, where its author put it first.
-        first = said.split(",")[0].strip().lower()
-        if area is None and first[:1].isalpha() and first not in _KINDS:
+        first = said.split(",")[0].strip().lower().lstrip("@")
+        named = first[:1].isalpha() and first.split()[0] not in _KINDS
+        if area is None and named and not _VERSION.search(first):
             area = first
-        rest = _CLOSES.sub("", _MARK.sub("", rest[found.end() :]))
-    return area, " ".join(_NUMBER.sub(" ", rest).split()).rstrip(" ,.;:")
+        rest = _bare(rest[found.end() :])
+    return area, "" if _ROUTINE.match(rest) else rest
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +184,7 @@ def _by_folder(told: Sequence[_Told], floor: float) -> dict[str, list[_Told]]:
     """The folders of *floor* changes or more, with a name of their own, that
     hold at most :data:`BROAD_SHARE` of the window. A folder gives way to those
     inside it that hold half of its changes: ``db/models`` says more than ``db``."""
-    placed = [c for c in told if c.folder and not c.quiet]
+    placed = [c for c in told if c.folder]
     no_name = _NO_NAME | dominant_segments([f"{c.folder}/_" for c in placed])
     areas: dict[str, list[_Told]] = defaultdict(list)
     for c in placed:
@@ -201,19 +208,29 @@ def _by_folder(told: Sequence[_Told], floor: float) -> dict[str, list[_Told]]:
 
 
 def _phrases(title: str) -> dict[tuple[str, ...], str]:
-    """Every run of 2 to :data:`PHRASE_WORDS` words of *title* that starts and
-    ends with a word that says something, as written. Language names are left
-    out, so one change per language reads as one phrase."""
-    skipped = _languages() | {"and"}
-    words = [w for w in _WORD.findall(title) if w.lower() not in skipped][:TITLE_WORDS]
-    low = [w.lower() for w in words]
+    """Every run of 2 to :data:`PHRASE_WORDS` words of *title*, inside one
+    sentence, that starts and ends with a word that says something, as the
+    title writes it. Each is read a second time without its language names, "…"
+    in their place, so one change per language reads as one phrase."""
+    title = _NOT_SAID.sub(";", title.replace("`", ""))
+    out: dict[tuple[str, ...], str] = {}
+    for part in re.split(r"[.:;!?()\[\]]+(?:\s+|$)|[;()\[\]]", title):
+        words = _WORD.findall(part)[:TITLE_WORDS]
+        for left_out in (frozenset(), _languages() | {"and"}):
+            _runs(words, left_out, out)
+    return out
+
+
+def _runs(words: Sequence[str], left_out: frozenset[str], out: dict[tuple[str, ...], str]) -> None:
+    kept = [i for i, w in enumerate(words) if w.lower() not in left_out]
+    low = [words[i].lower() for i in kept]
     ends = [len(w) > 2 and w not in STOP_WORDS for w in low]
-    return {
-        tuple(low[i:j]): " ".join(words[i:j])
-        for i in range(len(words))
-        for j in range(i + 2, min(i + PHRASE_WORDS, len(words)) + 1)
-        if ends[i] and ends[j - 1]
-    }
+    for i in range(len(kept)):
+        text = words[kept[i]]
+        for j in range(i + 1, min(i + PHRASE_WORDS, len(kept))):
+            text += (" " if kept[j] == kept[j - 1] + 1 else " … ") + words[kept[j]]
+            if ends[i] and ends[j]:
+                out.setdefault(tuple(low[i : j + 1]), text)
 
 
 def _thread(area: str, members: Sequence[_Told]) -> tuple[str, set[str]]:
@@ -262,13 +279,14 @@ def window_stories(changes: Sequence[ChangeFacts]) -> list[Story]:
     scoped = sum(c.scope is not None for c in told) >= SCOPED_SHARE * len(told)
     floor = max(AREA_CHANGES, AREA_SHARE * len(changes))
     found = _by_scope(told) if scoped else _by_folder(told, floor)
-    # By title: ``dead-code`` and ``dead_code`` are one area.
     areas: dict[str, list[str]] = defaultdict(list)
-    for name in found:
+    for name in sorted(found):
         title = recase(subject_title(name))
         areas[title.upper() if len(title) < 3 else title].append(name)
+    if not scoped:  # two folders of one name are two areas, each told by its path
+        areas = {t if len(n) == 1 else f: [f] for t, n in areas.items() for f in n}
     shown = []
-    for title, names in areas.items():
+    for title, names in areas.items():  # ``dead-code`` and ``dead_code`` are one
         members = [c for name in names for c in found[name]]
         if len(members) >= floor and 2 * sum(c.quiet for c in members) < len(members):
             shown.append((title, members, () if scoped else names))

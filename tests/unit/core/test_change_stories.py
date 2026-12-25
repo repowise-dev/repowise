@@ -40,7 +40,7 @@ def test_a_declared_scope_is_the_story_and_its_main_thread_leads():
     [story] = stories.window_stories([*_others(), big, *_calls()])
     assert (story.title, story.paths) == ("Ingestion", ["src/calls"])
     assert story.changes == ["pr-0", "pr-1", "pr-2", "pr-3", "big"]
-    assert story.why == "5 of 13 changes (38%), 4 of them on “resolve calls by type”."
+    assert story.why == "5 of 13 changes (38%), 4 of them on “resolve … calls by type”."
 
 
 def test_the_order_of_the_changes_does_not_matter():
@@ -60,6 +60,7 @@ def test_the_order_of_the_changes_does_not_matter():
         ":bug: Code-Health: {}",
         "feat(code-health, web)!: {}",
         "Fixes #12: ABC-3 code-health: {}",
+        "fix(@code-health): {}",
         "✨ fix: code-health: {}",
     ],
 )
@@ -70,7 +71,17 @@ def test_every_way_to_declare_an_area(title):
 
 
 @pytest.mark.parametrize(
-    "title", ["fix: {}", "[WIP] {}", "chore(deps): {}", "ENG-42: {}", "#7: {}"]
+    "title",
+    [
+        "fix: {}",
+        "[WIP] {}",
+        "chore(deps): {}",
+        "ENG-42: {}",
+        "#7: {}",
+        "[5.2.x] {}",
+        "release/9.0: {}",
+        "Added: {}",
+    ],
 )
 def test_a_kind_or_an_issue_is_no_area(title):
     category = "deps" if "deps" in title else "fix"
@@ -124,6 +135,46 @@ def test_a_branch_name_on_every_merge_is_no_thread():
     same = [_ch(f"m{i}", f"Develop jordan {i}", "src/billing/tax.py") for i in range(4)]
     [story] = stories.window_stories([*_others(scoped=False), *same])
     assert story.why == "4 of 12 changes (33%)."
+
+
+@pytest.mark.parametrize(
+    ("title", "said"),
+    [
+        ("support GPT-4 vision input {}", "support GPT-4 vision input"),
+        ("add drag and drop rows {}", "add drag and drop rows"),
+        ("jump to Go module cache {}", "jump to Go module cache"),
+        ("stop it. Retry the upload {}", "Retry the upload"),
+        ("sort rows, thanks @jsmith {}", "sort rows thanks"),
+    ],
+)
+def test_a_thread_is_quoted_as_the_titles_write_it(title, said):
+    three = [_ch(f"m{i}", f"fix(web): {title.format(w)}") for i, w in enumerate("abc")]
+    [story] = stories.window_stories([*_others(), *three])
+    assert story.why.endswith(f"3 of them on “{said}”.")
+
+
+def test_a_merge_title_names_no_branch():
+    merges = [
+        _ch(f"m{i}", f"Merge pull request #{i} from jo/x{i}", "src/tax/a.py") for i in range(3)
+    ]
+    [story] = stories.window_stories([*_others(scoped=False), *merges])
+    assert (story.title, story.why) == ("Tax", "3 of 11 changes (27%).")
+
+
+def test_two_folders_of_one_name_are_told_apart():
+    def at(folder: str) -> list[ChangeFacts]:
+        return [_ch(f"{folder}{i}", f"Seal {i}", f"{folder}/{i}.py") for i in range(4)]
+
+    changes = [*_others(scoped=False), *at("web/billing"), *at("api/billing")]
+    assert [s.title for s in stories.window_stories(changes)] == ["api/billing", "web/billing"]
+
+
+def test_a_folder_of_chores_is_no_story():
+    here = [
+        _ch(f"m{i}", f"Seal {i}", "src/tax/a.py", category="chore" if i else "fix")
+        for i in range(4)
+    ]
+    assert stories.window_stories([*_others(scoped=False), *here]) == []
 
 
 def test_a_phrase_that_repeats_the_area_is_no_thread():
