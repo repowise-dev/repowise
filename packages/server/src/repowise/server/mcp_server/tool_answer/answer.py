@@ -239,6 +239,7 @@ from repowise.server.mcp_server.tool_answer.scope import (
     scope_miss_note,
 )
 from repowise.server.mcp_server.tool_answer.symbols import (
+    _SERVED_HITS,
     _anchor_symbol_hits,
     _concept_anchor_hits,
     _extract_question_identifiers,
@@ -586,7 +587,7 @@ async def _run_retrieval_pipeline(
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
     # are still the best answer to "where do I look next".
     resolved_pool = list(hits)
-    hits = hits[:5]
+    hits = hits[:_SERVED_HITS]
 
     # Question-aware symbol hydration: matching symbols get a body excerpt.
     if hits:
@@ -931,7 +932,9 @@ async def _gated_reply(
     # No second gate on question shape: relational failures already show as low
     # dominance, and a shape gate over-fires on dominant relational questions.
     if _is_value_question(ask.question) and retrieved.question_ids:
-        extraction = _extract_value_answer(hits, retrieved.question_ids, ask.question)
+        extraction = _extract_value_answer(
+            question_hits(hits), retrieved.question_ids, ask.question
+        )
         if extraction is not None:
             return build_value_payload(
                 extraction=extraction,
@@ -1040,10 +1043,13 @@ def _grade_synthesized(
         _grade_on, ask, retrieved, answer_text, dominance=dominance, stop_reason=stop_reason
     )
     served = grade_on(retrieved.hits, retrieved.resolved_pool, fallback_targets)
-    if not placed_hits(retrieved.hits):
+    own_pool = retrieved.own_pool
+    # The whole ranking, not the rows served: a file placed below them still
+    # takes part in what a file name in the answer resolves to.
+    if own_pool is None or own_pool == retrieved.resolved_pool:
         return served
-    own = question_hits(retrieved.hits)
-    alone = grade_on(own, retrieved.own_pool or own, _fallback_targets(own)).grade
+    own = own_pool[:_SERVED_HITS]
+    alone = grade_on(own, own_pool, _fallback_targets(own)).grade
     return served._replace(
         grade=min(served.grade, alone, key=lambda g: _LABEL_RANK[g.confidence])
     )

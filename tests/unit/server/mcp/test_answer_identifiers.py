@@ -417,6 +417,7 @@ _OWN = ("a/top.py", "b/pkg/util.py", "c.py", "d.py", "pkg/core", "e.py")
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dominance", ["ratio", None])
+@pytest.mark.parametrize("asked", [(), ("pkg/core",)], ids=["served", "below the served"])
 @pytest.mark.parametrize("placed", ["x/pkg/util.py", "retry_scheduler.py", "e.py"])
 @pytest.mark.parametrize(
     "answer",
@@ -433,7 +434,9 @@ _OWN = ("a/top.py", "b/pkg/util.py", "c.py", "d.py", "pkg/core", "e.py")
         None,
     ],
 )
-async def test_the_label_is_never_higher_with_a_placed_file(tmp_path, answer, placed, dominance):
+async def test_the_label_is_never_higher_with_a_placed_file(
+    tmp_path, answer, placed, asked, dominance
+):
     """The same answer, or none at all, with and without the caller's names."""
     from types import SimpleNamespace
 
@@ -471,13 +474,43 @@ async def test_the_label_is_never_higher_with_a_placed_file(tmp_path, answer, pl
         return answer_mod._grade_synthesized(ask, got, answer, targets, dominance).grade.confidence
 
     own = ranking()
-    with_names = place_caller_files(own, [placed])
+    with_names = place_caller_files(own, [placed], asked)
     for h in with_names[:5]:
         if h["target_path"] == placed:
             h["snippet"] = "retry_scheduler blocks uploads, so uploads stall"
-    assert placed in [h["target_path"] for h in with_names[:5]]
+    # A file the question asks about in the fifth row keeps the placed one below it.
+    assert (placed in [h["target_path"] for h in with_names[:5]]) is not bool(asked)
     rank = answer_mod._LABEL_RANK
     assert rank[await label(with_names, own)] <= rank[await label(ranking(), ranking())]
+
+
+@pytest.mark.asyncio
+async def test_a_value_is_never_read_from_a_placed_file(tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+
+    question = "what is the value of RETRY_LIMIT"
+    ask = answer_mod._Ask(question, SimpleNamespace(path=str(tmp_path)), None, "r", None, 0.0)
+    constant = {
+        "name": "RETRY_LIMIT",
+        "_matched": True,
+        "kind": "constant",
+        "signature": "RETRY_LIMIT = 3",
+        "start_line": 1,
+        "end_line": 1,
+    }
+
+    async def reply(hits: list[dict]) -> dict | None:
+        got = answer_mod._Retrieved(hits, hits, {"RETRY_LIMIT"}, {}, [], [])
+        return await answer_mod._gated_reply(ask, got, "ratio", [], None, None)
+
+    own = [_hit("a.py", "retries")]
+    placed = place_caller_files(own, ["limits.py"])
+    placed[1]["symbols"] = [constant]
+    assert await reply(placed) is None
+    assert "RETRY_LIMIT = 3" in (await reply([_hit("a.py", "", symbols=[constant])]))["answer"]
 
 
 @pytest.mark.asyncio
