@@ -77,6 +77,8 @@ def test_an_import_of_the_whole_module_is_not_one_name():
     g.add_edge(app, config, edge_type="imports", imported_names=["config"])
     (s,) = _detect(g, app)
     assert s.plan["cut_edges"] == [{"from": config, "to": app, "names": ["run", "stop"]}]
+    # A list names the import only: what it brings in is on the plan's detail.
+    assert list_plan(s.plan)["cut_edges"] == [{"from": config, "to": app}]
 
 
 def test_a_name_an_index_file_passes_on_counts():
