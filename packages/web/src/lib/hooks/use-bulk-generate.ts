@@ -14,7 +14,7 @@ import type { GenerateEstimate, GenerateSelection } from "@/lib/api/types";
 const SELECTION: GenerateSelection = { kind: "unwritten" };
 
 /**
- * The bulk "write the subsystem pages" flow behind the docs-header action. Owns
+ * The bulk "write the subsystem pages" flow behind the Docs write action. Owns
  * the lazily-fetched estimate (heavy, so cached per cascade and never fetched
  * per render), the cascade choice, the launch, and the active job id. The
  * shared `GenerateConfirmDialog` and `GenerationProgressWrapper` stay

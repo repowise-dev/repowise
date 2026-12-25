@@ -716,6 +716,32 @@ def test_what_might_break_is_counted_by_component_over_every_row():
     ]
 
 
+def test_the_briefing_carries_its_stories_with_every_change_counted():
+    from repowise.core.changes.ranking import ChangeFacts, Coverage, WindowFacts
+
+    when = datetime(2026, 3, 1, tzinfo=UTC)
+    names = [f"Lang{chr(97 + i)}" for i in range(12)]
+    rows = [
+        SimpleNamespace(change_id=f"pr-{i}", forge_ref=f"#{i}", merged_at=when, files_json="[]")
+        for i in range(12)
+    ]
+    changes = [
+        ChangeFacts(
+            f"pr-{i}", f"feat(parser): {n} streams tokens", when, {"core": 50 - i, "web": 1},
+            category="feature", files={"core/tokens.py": 50 - i},
+        )
+        for i, n in enumerate(names)
+    ]
+    facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(12, 0, 0))
+    window = br.Window("7d", when, anchor=when)
+    [story] = br.build_briefing(window, facts, [], "plain")["stories"]
+    assert story["title"] == "Parser" and story["paths"] == []
+    assert story["why"] == "12 of 12 changes (100%), 12 of them on “streams tokens”."
+    assert story["change_count"] == 12 and len(story["changes"]) == br.STORY_CHANGES
+    assert story["changes"][0] == {"id": "pr-0", "title": changes[0].title, "ref": "#0"}
+    assert story["components"] == ["core", "web"]  # most lines first
+
+
 def test_the_upgrade_notes_a_change_added_are_read_for_the_model(tmp_path):
     root = tmp_path / "r"
     root.mkdir()

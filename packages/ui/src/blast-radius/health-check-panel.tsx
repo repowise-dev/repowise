@@ -39,7 +39,7 @@ function FindingRow({ f, fileHref }: { f: HealthCheckFinding; fileHref: ((path: 
       )}
       <span className="flex min-w-0 items-center">
         {href ? (
-          <a href={href} className="min-w-0 hover:underline">
+          <a href={href} className="min-w-0">
             {path}
           </a>
         ) : (

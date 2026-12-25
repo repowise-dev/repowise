@@ -14,7 +14,7 @@ import { formatLOC } from "../lib/format";
  * above these, painted on `bandForScore`, and rule 19 is exactly the case where
  * a second mark reaches for green/amber/red and teaches the reader a rule that
  * makes them confidently wrong about the first. Health owns the band colours
- * here; a role mark is one accent hue meaning "there is something here", and
+ * here; a role mark is neutral ink meaning "there is something here", and
  * the word carries which thing.
  */
 export function FileMark({
@@ -26,11 +26,11 @@ export function FileMark({
 }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-accent-primary)]"
+      className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-primary)]"
       {...(title ? { title } : {})}
     >
       <span
-        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent-primary)]"
+        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-text-tertiary)]"
         aria-hidden
       />
       {children}

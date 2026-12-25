@@ -32,6 +32,7 @@ from ..git_cli import split_revspec
 from .constants import MANIFEST_NAMES
 from .extractor import is_checkable_document
 from .resolver import readings
+from .site_links import any_site_readings
 
 #: Command runner (the part of a command target before ``:``) to the manifest
 #: basenames that declare its targets.
@@ -123,9 +124,17 @@ class ChangeScope:
 
 
 def _readings(finding: Mapping[str, Any], target: str) -> tuple[str, ...]:
-    """The paths the resolver reads *target* as, for *finding*'s reference."""
+    """The paths the resolver may read *target* as, for *finding*'s reference."""
     raw = str(finding.get("raw") or "")
-    return readings(str(finding["file_path"]), raw, target, is_link=finding["kind"] != "path")
+    doc = str(finding["file_path"])
+    is_link = finding["kind"] != "path"
+    paths = readings(doc, raw, target, is_link=is_link)
+    if not is_link or raw.startswith("#"):
+        return paths
+    # A finding does not say which docs tool publishes its document, so any
+    # tool's reading counts: a match is a path this very change removed.
+    written = readings("", raw, target, is_link=True)[0]
+    return (*paths, *any_site_readings(doc, paths[0], written))
 
 
 def scope_findings(

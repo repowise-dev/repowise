@@ -26,6 +26,8 @@ Href = Callable[[str, Mapping[str, Any]], str | None]
 
 #: Components named with their share of the breaking rows.
 GROUPS_NAMED = 5
+#: Changes named beside each story.
+STORY_REFS = 5
 
 
 def _link(text: str, kind: str, item: Mapping[str, Any], href: Href | None) -> str:
@@ -55,6 +57,16 @@ def theme_lines(themes: list[dict], plain: bool, href: Href | None = None) -> li
             text = (c["headline"] or c["title"]) if plain else c["title"]
             lines.append(f"     {_ref(c, href)}  {text}")
     return lines
+
+
+def story_lines(stories: list[dict], href: Href | None = None) -> list[str]:
+    lines = []
+    for s in stories:
+        refs = ", ".join(_ref(c, href) for c in s["changes"][:STORY_REFS])
+        more = s["change_count"] - STORY_REFS
+        rest = f" and {more} more" if more > 0 else ""
+        lines.append(f"  {s['title']}: {s['change_count']} changes ({refs}{rest})")
+    return ["Main stories:", *lines] if lines else []
 
 
 def break_lines(
@@ -126,6 +138,7 @@ def brief_lines(out: dict, href: Href | None = None) -> list[str]:
         lines.append(
             "History was rewritten since the last visit: this is the changes stored since."
         )
+    lines += story_lines(out.get("stories") or [], href)
     lines += theme_lines(out["themes"], out["depth"] == "plain", href)
     shape = out["shape"]
     # Scoped to the changes read for structure, as the web and the prose say it.
@@ -159,4 +172,4 @@ def show_refs(prose: str, refs: Mapping[str, str], href: Href | None = None) -> 
     return _CITATION.sub(one, prose)
 
 
-__all__ = ["Href", "break_lines", "brief_lines", "coverage_lines", "show_refs", "theme_lines"]
+__all__ = ["Href", "break_lines", "brief_lines", "coverage_lines", "show_refs", "story_lines", "theme_lines"]

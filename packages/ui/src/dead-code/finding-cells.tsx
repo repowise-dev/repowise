@@ -98,7 +98,7 @@ export function FindingIdentity({ finding, href, onNavigate, mark }: FindingIden
         <a
           href={href}
           onClick={onLinkClick}
-          className="flex min-w-0 text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+          className="flex min-w-0 text-[var(--color-text-primary)] hover:underline"
         >
           <FilePath path={finding.file_path} fold />
         </a>

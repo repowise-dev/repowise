@@ -18,6 +18,7 @@ import {
   reconcileSizeAndFixHistory,
 } from "./risk-copy";
 import type { CommitDetail } from "@repowise-dev/types/git";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Above this many files, the list starts collapsed. */
 const LONG_FILE_LIST = 10;
@@ -110,7 +111,7 @@ export function CommitDetailCard({
               fileHref ? (
                 <A
                   href={fileHref(g.path)}
-                  className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline focus-visible:text-[var(--color-accent-primary)]"
+                  className={`text-xs focus-visible:text-[var(--color-text-primary)] ${ACTION_LINK}`}
                 >
                   {openFileLabel}
                 </A>

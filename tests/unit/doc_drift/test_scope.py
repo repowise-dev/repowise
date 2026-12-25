@@ -190,3 +190,13 @@ def test_a_symbol_finding_is_owned_by_a_change_to_its_defining_file():
     assert _scope(_change("modified", "src/other.py", "src/other.py")).reason(finding) is None
     # A stored finding has no ``defined_in``: only an edit to its document owns it.
     assert _scope(_change("modified", "src/app.py", "src/app.py")).reason(_finding(kind="symbol")) is None
+
+
+def test_a_link_the_docs_tool_reads_from_its_root_is_in_scope_when_its_page_goes():
+    """``zh/x.md`` in ``docs/zh/`` is ``docs/zh/x.md`` to Docsify, ``x.html`` is ``x.md`` to Sphinx."""
+    scope = _scope(_change("deleted", "docs/zh/x.md", None))
+    sidebar = _finding(file_path="docs/zh/_sidebar.md", kind="link", target="zh/x.md")
+    page = _finding(file_path="docs/zh/a.md", kind="link", target="x.html")
+    assert scope.reason({**sidebar, "raw": "zh/x.md"}) == "removed"
+    assert scope.reason({**page, "raw": "x.html"}) == "removed"
+    assert scope.reason({**page, "raw": "y.html", "target": "y.html"}) is None

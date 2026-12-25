@@ -220,7 +220,7 @@ export function QuickActions({
                   <p className="text-[10px] text-[var(--color-text-tertiary)]">tokens</p>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-[var(--color-accent-primary)] tabular-nums">
+                  <p className="text-sm font-semibold text-[var(--color-text-primary)] tabular-nums">
                     ~{formatCost(estimate.cost)}
                   </p>
                   <p className="text-[10px] text-[var(--color-text-tertiary)]">

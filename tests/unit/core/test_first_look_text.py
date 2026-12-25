@@ -372,7 +372,7 @@ def test_decisions_list_five_and_count_the_rest() -> None:
     report = with_prose(_report(items, {"decisions": {"accepted": 20}}))
     assert section_cap("decisions") == 5 and section_cap("hygiene") == 10
     assert report.prose["sections"]["decisions"] == (
-        "8 of the 20 accepted decisions to review: the files they govern changed after they "
+        "8 of the 20 decisions in force to review: the files they govern changed after they "
         "were accepted. Check that each still holds, these 5 first."
     )
     md = render_first_look_markdown({**report.to_json(), "prompts": {}, "app_url": None})

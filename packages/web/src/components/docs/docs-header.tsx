@@ -17,8 +17,8 @@ import type { DocDriftResponse } from "@repowise-dev/types/doc-drift";
 import { getDocDrift } from "@/lib/api/doc-drift";
 
 const TABS = [
-  { labelKey: "explorer", segment: "", icon: "explorer" as const },
-  { labelKey: "drift", segment: "/drift", icon: "drift" as const },
+  { labelKey: "explorer", segment: "" },
+  { labelKey: "drift", segment: "/drift" },
 ];
 
 // "Doc freshness", not "Coverage": coverage means test coverage everywhere
@@ -67,10 +67,9 @@ export function DocsHeader({
     return {
       label: t(tab.labelKey),
       href,
-      icon: tab.icon,
       isActive:
         tab.segment === "" ? pathname === basePath : pathname.startsWith(href),
-      ...(tab.icon === "drift" && driftCount !== undefined ? { badge: driftCount } : {}),
+      ...(tab.labelKey === "drift" && driftCount !== undefined ? { badge: driftCount } : {}),
     };
   });
 

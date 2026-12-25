@@ -1,7 +1,8 @@
 """What changed since a report was written: fixed, changed and new items.
 
 The current items come from the same collector with the same filters, at no
-model cost. An item id gone from the current set is fixed; one whose
+model cost. An item id gone from the current set is fixed, unless its rule
+only lists the head of a ranking (``rank.RANKED_RULES``); one whose
 fingerprint moved is changed; a current id the report never had is new. New
 items are listed beside the report, never written into it. A section that
 cannot be read now says nothing: its items are neither fixed nor new.
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .model import FirstLookReport, Item
+from .rank import RANKED_RULES
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +66,7 @@ def compare(
     return Staleness(
         report_commit=report.stamp.commit,
         current_commit=current_commit,
-        fixed=tuple(i for i in was if i not in now),
+        fixed=tuple(i for i, item in was.items() if i not in now and item.rule not in RANKED_RULES),
         changed=changed,
         new=tuple(item for i, item in now.items() if i not in was and item.section not in unknown),
         unknown=unknown,

@@ -14,6 +14,7 @@ import {
   type AreaPairRef,
   type CouplingAreaFilters,
 } from "./area-view-state";
+import { ACTION_LINK } from "../shared/link-styles";
 
 type LinkLike = React.ElementType<{ href: string; className?: string; children: ReactNode }>;
 
@@ -44,7 +45,7 @@ function openedRow(
   );
 }
 
-const LINK = "text-xs text-[var(--color-accent-primary)] hover:underline";
+const LINK = `text-xs ${ACTION_LINK}`;
 
 /**
  * Change coupling, opened at area level: which directories change together

@@ -8,6 +8,7 @@ import { PaginationControls } from "../../shared/pagination-controls";
 import { Skeleton, SkeletonRegion } from "../../ui/skeleton";
 import type { PerformanceViewAdapter } from "./adapter";
 import { formatNumber } from "../../lib/format";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * Raw observations behind one cause, fetched only when asked for.
@@ -58,7 +59,7 @@ export function RawObservations({
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="rounded text-sm font-medium text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className={`rounded text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
       >
         {open ? "Hide" : "Read"} the raw observations
         <span className="tabular-nums"> ({formatNumber(reportedTotal)})</span>
@@ -82,7 +83,7 @@ export function RawObservations({
                 <li key={rowKey(row, index)} className="py-3">
                   <a
                     href={adapter.fileHref(row.file_path)}
-                    className="break-all font-mono text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                    className="break-all font-mono text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                   >
                     {row.file_path}
                     {row.line_start ? `:${row.line_start}` : ""}
