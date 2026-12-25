@@ -903,7 +903,11 @@ async def _gated_reply(
 
 
 async def _user_prompt(
-    ask: _Ask, hits: list[dict], graph_callers, other_repo_lines: list[dict], tests: str | None
+    ask: _Ask,
+    hits: list[dict],
+    graph_callers,
+    other_repo_lines: list[dict],
+    tests: str | None = None,
 ) -> str:
     """The synthesis prompt; decisions (why questions) and prelude drop out when empty."""
     # Prompt-only material, so it is fetched here and not in retrieval: a
