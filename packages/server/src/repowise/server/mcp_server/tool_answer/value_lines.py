@@ -50,6 +50,8 @@ _MAX_LINES = 4000
 # close before a number tells what the number is.
 _MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
 _NEAR_CHARS = 200
+# Statements of one minified line that tie are shown together, up to this many.
+_MAX_SHOWN = 3
 # A line must carry this many of the question's other words, counting its
 # enclosing function's name: one shared word is a coincidence in a large repo.
 _MIN_EVIDENCE = 2
@@ -97,23 +99,29 @@ def _possible(nouns: list[str], text: str) -> int:
     return sum(n[:4] in low for n in nouns)
 
 
-def _statement(nouns: list[str], words: list[str], text: str, holder: set[str]) -> str:
-    """The text around one number a minified line sets: the number whose
-    neighbourhood adds the most question words to *holder*, the first on a tie.
+def _statements(nouns: list[str], words: list[str], text: str, holder: set[str]) -> list[str]:
+    """The text around each number a minified line sets, best ones only: those
+    that add the most question words to *holder*, then carry the most themselves.
     Every repeat is bounded, so the search stays linear in the line."""
     assigns = re.compile(
-        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s{{0,8}}"
-        rf"(?::[^=]{{0,120}}?)?[:=]\s{{0,8}}-?[0-9][0-9A-Za-z_.]{{0,20}}",
+        rf"(?:{'|'.join(words)})[A-Za-z_]{{0,80}}['\"]?\s{{0,80}}"
+        rf"(?::[^=]{{0,120}}?)?[:=]\s{{0,80}}-?[0-9][0-9A-Za-z_.]{{0,20}}",
         re.IGNORECASE,
     )
     wanted = [n for n in nouns if n not in holder]
-    best, found = "", -1
+    best, top = [], (-1, -1)
     for m in assigns.finditer(text):
         part = text[max(0, m.start() - _NEAR_CHARS) : m.end()]
-        if _possible(wanted, part) > found:
-            count = len(_evidence(wanted, part))
-            if count > found:
-                best, found = part, count
+        # Most parts cannot better the best so far, and are never split.
+        ceiling = (len(holder) + _possible(wanted, part), _possible(nouns, part))
+        if ceiling < top or (ceiling == top and len(best) == _MAX_SHOWN):
+            continue
+        found = _evidence(nouns, part)
+        rank = (len(found | holder), len(found))
+        if rank > top:
+            best, top = [], rank
+        if rank == top and len(best) < _MAX_SHOWN:
+            best.append(part)
     return best
 
 
@@ -203,7 +211,7 @@ def _scored(
         text = ln.text
         if len(text) > _MINIFIED_LINE:
             enough = len(found) + _possible(nouns, text) >= _MIN_EVIDENCE
-            text = _statement(nouns, words, text, found) if enough else ""
+            text = next(iter(_statements(nouns, words, text, found)), "") if enough else ""
         found |= _evidence(nouns, text)
         if len(found) >= _MIN_EVIDENCE:
             out.append((len(found), len(_evidence(nouns, ln.path)), ln, holder))
@@ -221,10 +229,10 @@ def _attach_statements(
         ln, holder = lead.get(h.get("target_path") or "", (None, None))
         if ln is None or len(ln.text) <= _MINIFIED_LINE:
             continue
-        part = _statement(nouns, words, ln.text, _evidence(nouns, holder.name or ""))
+        parts = _statements(nouns, words, ln.text, _evidence(nouns, holder.name or ""))
         for s in h.get("_anchor_symbols") or []:
-            if part and s["name"] == holder.name:
-                s["_statement"] = (ln.line, part)
+            if parts and s["name"] == holder.name:
+                s["_statement"] = (ln.line, " ... ".join(parts))
 
 
 async def value_line_anchor_hits(

@@ -166,7 +166,8 @@ def _build_symbol_bodies(
             "source": body,
         }
         if body != whole:
-            entry["truncated"] = True
+            line = s["_statement"][0]
+            entry |= {"truncated": True, "continuation": f"{path}:{line}-{line}"}
         elif verified:
             entry["verified"] = True
         attach_truncation_contract(

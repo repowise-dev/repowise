@@ -137,8 +137,11 @@ async def test_a_minified_line_counts_the_words_beside_its_number(
         "maxFacetSize: number = 9000",
         '"maxFacetSize": {"type": "integer", "default": 9000}',
         f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
+        f"maxFacetSize = {' ' * 20}9000",
+        # Another number beside as many of the words does not hide this one.
+        f"maxFacetSize = 1; {_PAD} return {{maxFacetSize: 9000}}",
     ],
-    ids=["plain", "annotated", "nested", "name-before"],
+    ids=["plain", "annotated", "nested", "name-before", "aligned", "tie"],
 )
 async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
     factory, session, repo_id, tmp_path, value
@@ -149,9 +152,16 @@ async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
     for shown in (hits[0]["symbols"][0]["source_excerpt"], bodies[0]["source"]):
         assert "9000 ..." in shown
         assert "acet" in shown
-        assert len(shown) < 500
+        assert len(shown) < 700
     assert bodies[0]["truncated"] is True
+    assert bodies[0]["continuation"] == f"{_GENERATED}:1-1"
     assert "verified" not in bodies[0]
+
+
+def test_the_words_beside_a_number_count_when_the_function_name_has_them_too() -> None:
+    text = f"editorFacet(){{maxDepth=1; {_PAD} maxFacetSize=9000}}"
+    parts = value_lines._statements(["facet", "size"], ["max"], text, {"facet", "size"})
+    assert [p.endswith("maxFacetSize=9000") for p in parts] == [True]
 
 
 @pytest.mark.parametrize(
@@ -161,7 +171,7 @@ async def test_a_minified_line_is_served_as_the_part_that_sets_the_value(
 )
 def test_a_long_line_without_a_number_is_searched_in_linear_time(text) -> None:
     started = time.perf_counter()
-    assert value_lines._statement(["facet"], ["max"], text, set()) == ""
+    assert value_lines._statements(["facet"], ["max"], text, set()) == []
     assert time.perf_counter() - started < 5
 
 
