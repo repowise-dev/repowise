@@ -250,6 +250,7 @@ from repowise.server.mcp_server.tool_answer.synthesis import (
     _normalize_scope,
     _resolve_provider_for_answer,
     _resolve_reasoning_for_answer,
+    has_small_window,
     synthesize,
 )
 from repowise.server.mcp_server.tool_answer.value_lines import value_line_anchor_hits
@@ -908,13 +909,20 @@ async def _user_prompt(
     graph_callers,
     other_repo_lines: list[dict],
     tests: str | None = None,
+    *,
+    related: bool = True,
 ) -> str:
-    """The synthesis prompt; decisions (why questions) and prelude drop out when empty."""
+    """The synthesis prompt; decisions (why questions) and prelude drop out when empty.
+
+    *related* also shows the definitions that share words with the question.
+    """
     # Prompt-only material, so it is fetched here and not in retrieval: a
     # keyless reply never pays for it.
     try:
         async with get_session(ask.ctx.session_factory) as session:
-            await attach_grounding_bodies(session, ask.repo_id, hits, ask.ctx, ask.question)
+            await attach_grounding_bodies(
+                session, ask.repo_id, hits, ask.ctx, ask.question, related=related
+            )
     except Exception:
         _log.warning("get_answer: grounding body lookup failed", exc_info=True)
     top_paths = [h["target_path"] for h in hits if h.get("target_path")]
@@ -1353,7 +1361,12 @@ async def get_answer(
         )
 
     prompt = await _user_prompt(
-        ask, hits, graph_callers, retrieved.other_repo_lines, tests
+        ask,
+        hits,
+        graph_callers,
+        retrieved.other_repo_lines,
+        tests,
+        related=not await asyncio.to_thread(has_small_window, provider),
     )
     # The episode check's git queries run while the model writes.
     episode_verdicts = _prefetch_episodes(ask, hits, fallback_targets)
