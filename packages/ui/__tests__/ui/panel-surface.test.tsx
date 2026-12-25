@@ -26,7 +26,9 @@ describe("floating panels", () => {
 
   it("have one definition each", () => {
     expect(utility("panel-overlay")).toContain("--color-bg-inset: var(--color-bg-inset-on-overlay)");
+    expect(utility("panel-overlay")).toContain("--color-bg-elevated: var(--color-bg-elevated-on-overlay)");
     expect(utility("panel-surface")).toContain("--color-bg-inset: var(--color-bg-inset-on-surface)");
+    expect(utility("panel-surface")).toContain("--color-bg-elevated: var(--color-bg-elevated-on-surface)");
     expect(utility("panel-contents")).toContain("--color-field-bg: transparent");
   });
 });

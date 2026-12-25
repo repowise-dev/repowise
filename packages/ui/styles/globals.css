@@ -78,7 +78,8 @@
      the page's warm inset reads as a beige box. Set by the panel utilities. */
   --color-bg-inset-on-overlay: #f6f5f7;
   --color-bg-inset-on-surface: #f6f5f7;
-  --color-bg-elevated-on-panel: #f6f5f7;
+  --color-bg-elevated-on-overlay: #f6f5f7;
+  --color-bg-elevated-on-surface: #f6f5f7;
   /* Selected row / tab / chip ground. Neutral ink alpha: orange belongs on
      the indicator (bar, underline, dot), not on the whole ground. */
   --color-bg-selected: rgba(36, 27, 44, 0.06);
@@ -490,14 +491,15 @@
  */
 @utility panel-overlay {
   --color-bg-inset: var(--color-bg-inset-on-overlay);
+  --color-bg-elevated: var(--color-bg-elevated-on-overlay);
   @apply panel-contents;
 }
 @utility panel-surface {
   --color-bg-inset: var(--color-bg-inset-on-surface);
+  --color-bg-elevated: var(--color-bg-elevated-on-surface);
   @apply panel-contents;
 }
 @utility panel-contents {
-  --color-bg-elevated: var(--color-bg-elevated-on-panel);
   --color-field-bg: transparent;
   --color-field-bg-focus: transparent;
   --color-field-border: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
@@ -541,8 +543,11 @@
   --color-bg-overlay: #1f1f23;
   --color-bg-inset: #0a0a0b;
   --color-bg-inset-on-overlay: #141417;
-  --color-bg-inset-on-surface: #0a0a0b;
-  --color-bg-elevated-on-panel: #191a1c;
+  /* A sheet sits so near black that a darker well is a black box, so its wells
+     are a step lighter. Raised rows are lighter than either panel. */
+  --color-bg-inset-on-surface: #1c1c1f;
+  --color-bg-elevated-on-overlay: #27272b;
+  --color-bg-elevated-on-surface: #1c1c1f;
   --color-bg-selected: rgba(255, 255, 255, 0.06);
   --color-bg-selected-hover: rgba(255, 255, 255, 0.09);
 
