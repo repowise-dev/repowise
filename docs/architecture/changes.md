@@ -258,7 +258,12 @@ The repository's model writes the briefing over the stored summaries and the mea
 same switch and gate as the summaries. Spend is recorded under `change_briefing`.
 
 - It cites change ids, which every surface shows as the forge names them (`#12`, `!12` on GitLab,
-  `PR 12` on Azure DevOps).
+  `PR 12` on Azure DevOps). A bracket with several ids is split into one each, and an id outside the
+  window is dropped with any words beside it.
+- The window's stories are its outline, and each change is told once, under its story or component.
+- It counts nothing itself: a number of fixes or features the material does not give, or of changes the
+  material never names, is taken out of its sentence. A change with no summary is known by its title alone,
+  and the prompt says so.
 - "Shape of the code" and "Might break for you" are written from the measured facts and placed in the
   prose, so no wording can drop, understate or contradict a measured break. "Might break for you" lists
   the measured rows, then the possible ones as not confirmed, then how many production changes the
