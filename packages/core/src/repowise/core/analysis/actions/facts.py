@@ -56,6 +56,8 @@ class FileFacts:
     owner_name: str | None
     owner_pct: float | None
     dependents: int | None
+    #: The stored ``code_origin``; ``None`` when the file has no health row.
+    origin: str | None = None
     lead: LeadFinding | None = None
     #: Test files the code graph says reach this file; ``None`` when not looked
     #: up (only fragile files with no measured coverage are) or the map failed.

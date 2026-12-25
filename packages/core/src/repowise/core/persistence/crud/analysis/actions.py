@@ -149,6 +149,7 @@ async def _files(session: AsyncSession, repo_id: str, since: datetime | None) ->
                 HealthFileMetric.max_ccn,
                 HealthFileMetric.nloc,
                 HealthFileMetric.line_coverage_pct,
+                HealthFileMetric.code_origin,
             )
             .outerjoin(
                 HealthFileMetric,

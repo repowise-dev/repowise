@@ -1471,7 +1471,8 @@
         "linesCovered": "lines covered",
         "branchesCovered": "branches covered",
         "table": {
-          "function": "File",
+          "function": "Function or file",
+          "wholeFile": "Whole file",
           "ccn": "Max CCN",
           "lines": "Code lines",
           "importers": "Importers",
