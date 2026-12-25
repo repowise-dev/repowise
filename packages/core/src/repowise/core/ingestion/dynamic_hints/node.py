@@ -5,16 +5,18 @@ import re
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json
+
 from .base import DynamicEdge, DynamicHintExtractor
 
 
-def _json_loads_lenient(text: str) -> Any:
+def _json_loads_lenient(text: str, source: Path) -> Any:
     """Try json.loads; on failure, strip trailing commas and retry."""
     try:
-        return json.loads(text)
+        return load_json(text, source)
     except json.JSONDecodeError:
         cleaned = re.sub(r",\s*([}\]])", r"\1", text)
-        return json.loads(cleaned)
+        return load_json(cleaned, source)
 
 
 def _collect_export_strings(obj: Any) -> list[str]:
@@ -46,7 +48,7 @@ class NodeDynamicHints(DynamicHintExtractor):
         for pkg_file in self._rglob(repo_root, "package.json"):
             try:
                 text = pkg_file.read_text(encoding="utf-8", errors="ignore")
-                data = json.loads(text)
+                data = load_json(text, pkg_file)
                 rel_pkg = pkg_file.relative_to(repo_root).as_posix()
                 pkg_dir = pkg_file.parent
             except Exception:
@@ -90,7 +92,7 @@ class NodeDynamicHints(DynamicHintExtractor):
         for tsconfig in self._rglob(repo_root, "tsconfig*.json"):
             try:
                 text = tsconfig.read_text(encoding="utf-8", errors="ignore")
-                data = _json_loads_lenient(text)
+                data = _json_loads_lenient(text, tsconfig)
                 rel_tsconfig = tsconfig.relative_to(repo_root).as_posix()
                 tsconfig_dir = tsconfig.parent
             except Exception:

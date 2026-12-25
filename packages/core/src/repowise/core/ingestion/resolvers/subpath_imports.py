@@ -17,9 +17,10 @@ Only ``"imports"`` (``#`` keys, package-private) lives here. ``"exports"``
 
 from __future__ import annotations
 
-import json
 import posixpath
 from typing import TYPE_CHECKING
+
+from repowise.core.config_text import load_json
 
 from .ts_workspace import _get_repo_scan, _probe_path
 
@@ -68,7 +69,7 @@ def _build_index(ctx: ResolverContext) -> tuple[tuple[str, dict[str, tuple[str, 
     if ctx.repo_path is not None:
         for pkg_file in _get_repo_scan(ctx).package_jsons:
             try:
-                data = json.loads(pkg_file.read_text(encoding="utf-8"))
+                data = load_json(pkg_file.read_text(encoding="utf-8"), pkg_file)
             except Exception:
                 continue
             raw = data.get("imports")

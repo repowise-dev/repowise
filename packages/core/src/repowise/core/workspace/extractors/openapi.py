@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
+from repowise.core.config_text import load_json, load_yaml
 from repowise.core.workspace.contract_schema import (
     ContractSchema,
     SchemaField,
@@ -133,8 +134,8 @@ def _is_candidate(rel_path: str) -> bool:
 
 def _load_document(content: str, suffix: str, rel_path: str) -> Mapping[str, Any]:
     try:
-        value = json.loads(content) if suffix == ".json" else yaml.safe_load(content)
-    except (json.JSONDecodeError, yaml.YAMLError, RecursionError) as exc:
+        value = (load_json if suffix == ".json" else load_yaml)(content, rel_path)
+    except (json.JSONDecodeError, yaml.YAMLError) as exc:
         raise _Refusal("openapi_parse_error", "unresolved", rel_path, str(exc)) from exc
     if not isinstance(value, Mapping):
         raise _Refusal(

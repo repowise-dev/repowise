@@ -32,6 +32,7 @@ from pathlib import Path, PurePosixPath
 
 import structlog
 
+from repowise.core.config_text import load_json
 from repowise.core.fs_walk import WalkSnapshot
 
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
@@ -815,8 +816,10 @@ def parse_cmake_file_api_reply(repo_root: Path) -> list[CMakeTarget] | None:
     repo_root_resolved = repo_root.resolve()
     for entry in reply_root.glob("target-*.json"):
         try:
-            data = json.loads(entry.read_text(encoding="utf-8", errors="ignore"))
+            data = load_json(entry.read_text(encoding="utf-8", errors="ignore"), entry)
         except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
             continue
         name = data.get("name", "")
         type_str = str(data.get("type", "")).upper()

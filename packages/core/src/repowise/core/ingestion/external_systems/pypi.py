@@ -18,6 +18,8 @@ import codecs
 import re
 from pathlib import Path
 
+from repowise.core.config_text import load_toml
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
@@ -72,7 +74,7 @@ def _parse_pyproject(
     manifest_path: Path, repo_root: Path, *, dependency_groups: bool = False
 ) -> list[ExternalSystemRecord]:
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        data = load_toml(manifest_path.read_text(encoding="utf-8"), manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return []
     if not isinstance(data, dict):
@@ -235,7 +237,7 @@ def declared_requires_python(manifest_path: Path, repo_root: Path) -> DeclaredVe
     """
     try:
         text = manifest_path.read_text(encoding="utf-8")
-        data = tomllib.loads(text)
+        data = load_toml(text, manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     file = manifest_path.relative_to(repo_root).as_posix()

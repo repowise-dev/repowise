@@ -27,6 +27,7 @@ from repowise.core.analysis.decisions.lifecycle import (
     ARCHITECTURAL_KIND,
     DECISION_KINDS,
 )
+from repowise.core.config_text import load_yaml
 from repowise.core.fsutils import atomic_write_text
 
 __all__ = [
@@ -214,10 +215,10 @@ def load_manifest(repo_path: Path | str) -> tuple[list[ManifestDecision], str]:
     path = manifest_path(repo_path)
     if not path.exists():
         return [], ""
-    raw = path.read_text(encoding="utf-8")
     try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+        raw = path.read_text(encoding="utf-8")
+        data = load_yaml(raw, path)
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ManifestConflictError(f"{path} is not valid YAML: {exc}") from exc
     if data is None:
         return [], raw

@@ -38,12 +38,13 @@ in Python, JavaScript and TypeScript only; Java and Kotlin tests only for
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
+
+from repowise.core.config_text import load_json
 
 _PY = ".py"
 _JS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
@@ -211,7 +212,7 @@ def _module_names(paths: list[str]) -> frozenset[str]:
 def _add_package_bins(path: str, text: str, commands: set[str], bins: set[str]) -> None:
     """One ``package.json``'s ``bin`` names and the repo paths they point at."""
     try:
-        manifest = json.loads(text)
+        manifest = load_json(text, path)
     except ValueError:
         return
     if not isinstance(manifest, dict):

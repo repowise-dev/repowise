@@ -39,13 +39,14 @@ breaking-change rule.
 
 from __future__ import annotations
 
-import json
 import logging
+import posixpath
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.published_packages import BuildFacts, jvm_published
+from repowise.core.config_text import load_json, load_toml
 from repowise.core.fsutils import repo_relative
 from repowise.core.ids import SYMBOL_SEP
 from repowise.core.ingestion.symbol_identity import local_symbol_id, outer_scope
@@ -170,8 +171,8 @@ def _pypi(text: str, root: str) -> tuple[str, frozenset[str], frozenset[str]] | 
     import tomllib
 
     try:
-        data = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, ValueError):
+        data = load_toml(text, posixpath.join(root, "pyproject.toml"))
+    except tomllib.TOMLDecodeError:
         return None
     project = data.get("project")
     name = project.get("name") if isinstance(project, dict) else None
@@ -305,8 +306,8 @@ def _cargo(text: str, root: str, crate_dir: Path) -> tuple[str, frozenset[str]] 
     import tomllib
 
     try:
-        data = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, ValueError):
+        data = load_toml(text, posixpath.join(root, "Cargo.toml"))
+    except tomllib.TOMLDecodeError:
         return None
     package = data.get("package")
     name = package.get("name") if isinstance(package, dict) else None
@@ -440,7 +441,7 @@ def _read_manifest(
 ) -> tuple[str, frozenset[str], frozenset[str]] | None:
     if ecosystem == "npm":
         try:
-            data = json.loads(text)
+            data = load_json(text, posixpath.join(root, "package.json"))
         except ValueError:
             return None
         if not isinstance(data, dict):
