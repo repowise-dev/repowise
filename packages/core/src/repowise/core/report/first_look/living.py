@@ -150,16 +150,23 @@ def _kept_sections(
 
 
 def _repo_facts(report: FirstLookReport) -> tuple[Any, ...]:
-    """The repo-level facts a summary or headline may state.
+    """The repo-level and section facts a summary or headline may state.
 
-    Item fingerprints do not cover these, so a model's summary written at index
-    time is kept only while the health score, its band and the headline facts
-    are what it was written from; otherwise the template states the live ones.
+    The items do not cover these, so a model's summary written at index time is
+    kept only while the health score, its band, the file count, the headline
+    facts and every section's counts are what it was written from; otherwise the
+    template states the live ones.
     The raw score, not the printed one: a summary written before the model was
     kept off the score may have rounded it.
     """
     health = report.repo.get("health") or {}
-    return health.get("score"), health.get("band"), report.repo.get("headline_facts") or None
+    return (
+        health.get("score"),
+        health.get("band"),
+        report.repo.get("files"),
+        report.repo.get("headline_facts") or None,
+        {b.key: dict(b.facts) for b in report.sections},
+    )
 
 
 def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[str, Any]:

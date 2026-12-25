@@ -16,6 +16,7 @@ from repowise.core.persistence.models import (
     PerformanceOpportunity,
 )
 from repowise.core.report.first_look.living import build_living
+from repowise.core.report.first_look.llm import text_facts
 from repowise.core.report.first_look.marks import mark_item
 from repowise.core.report.first_look.render import render_first_look_markdown
 from repowise.core.report.first_look.store import read_report_file, write_report_file
@@ -204,17 +205,29 @@ async def test_text_kept_from_fewer_facts_gives_way_without_a_rewrite(async_sess
     assert now["summary"] == built["summary"]
 
 
-async def test_a_section_intro_goes_when_its_counts_moved(async_session, tmp_path) -> None:
+async def test_an_intro_and_the_summary_go_when_a_sections_counts_moved(async_session, tmp_path) -> None:
     rid = await _seed(async_session)
     report = (await build_living(async_session, rid, tmp_path, store_missing=True)).baseline
     block = report.sections[0]
     intro = "Every one of these needs a look today."
-    prose = {**report.prose, "writer": "model-x", "sections": {block.key: intro}}
+    prose = {
+        **report.prose, "writer": "model-x", "sections": {block.key: intro}, "summary": "Model summary.",
+    }
     for facts, kept in ((block.facts, True), ({**block.facts, "accepted": 999}, False)):
         sections = (dataclasses.replace(block, facts=facts), *report.sections[1:])
         write_report_file(tmp_path, dataclasses.replace(report, prose=prose, sections=sections))
-        now = (await build_living(async_session, rid, tmp_path)).report.prose["sections"]
-        assert (now[block.key] == intro) is kept
+        now = (await build_living(async_session, rid, tmp_path)).report.prose
+        assert (now["sections"][block.key] == intro) is kept
+        assert (now["summary"] == "Model summary.") is kept
+
+
+async def test_facts_that_differ_only_in_a_folder_are_different_facts(async_session, tmp_path) -> None:
+    rid = await _seed(async_session)
+    item = (await build_living(async_session, rid, tmp_path)).report.items()[0]
+    one, two = (
+        dataclasses.replace(item, title_facts={"files": [path]}) for path in ("a/git.py", "b/git.py")
+    )
+    assert text_facts(one) != text_facts(two)
 
 
 async def test_text_the_model_never_wrote_is_built_again(async_session, tmp_path, monkeypatch) -> None:
@@ -225,7 +238,7 @@ async def test_text_the_model_never_wrote_is_built_again(async_session, tmp_path
         **report.prose, "writer": "model-x", "items": {i.id: "Old wording." for i in report.items()},
     }
     write_report_file(tmp_path, dataclasses.replace(report, prose=prose))
-    monkeypatch.setattr("repowise.core.report.first_look.living.section_cap", lambda _key: 0)
+    monkeypatch.setattr("repowise.core.report.first_look.living.section_cap", lambda _key: 0, raising=False)
     now = (await build_living(async_session, rid, tmp_path)).report.prose["items"]
     assert now == report.prose["items"]
 
