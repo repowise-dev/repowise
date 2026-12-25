@@ -165,7 +165,7 @@ _TEMPLATED_RE = re.compile(r"[{}$<>*?|\\\[\]()]|\.\.\.|\u2026|\bTODO\b")
 _UNREGISTERED_EXTS = frozenset(
     {
         ".cfg", ".css", ".env", ".gif", ".ini", ".jpg", ".lock", ".png",
-        ".ps1", ".rst", ".scss", ".svg", ".txt", ".xml",
+        ".ps1", ".scss", ".svg", ".txt", ".xml",
     }
 )
 KNOWN_EXTS: frozenset[str] = frozenset(REGISTRY.all_extensions()) | _UNREGISTERED_EXTS

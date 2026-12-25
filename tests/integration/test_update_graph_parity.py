@@ -67,6 +67,7 @@ def _seed(repo: Path) -> None:
         ".github/workflows/ci.yaml": "name: ci\non: push\n",
         "pyproject.toml": "[project]\nname = 'demo'\n",
         "docs/guide.rst": "Guide\n=====\n",
+        "docs/notes.txt": "Unregistered co-change fixture.\n",
     }
     for rel, text in files.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +80,13 @@ def _seed(repo: Path) -> None:
     for n in range(3):
         _commit(
             repo,
-            ("src/a.py", "tests/test_a.py", ".github/workflows/ci.yaml", "docs/guide.rst"),
+            (
+                "src/a.py",
+                "tests/test_a.py",
+                ".github/workflows/ci.yaml",
+                "docs/guide.rst",
+                "docs/notes.txt",
+            ),
             f"a {n}",
         )
         _commit(repo, (".github/workflows/ci.yaml", "pyproject.toml"), f"ci {n}")
@@ -109,7 +116,11 @@ def test_update_graph_matches_init_at_the_same_commit(tmp_path: Path, monkeypatc
     _invoke(runner, incremental, *_INIT)
 
     for n in range(2):
-        _commit(incremental, ("src/b.py", ".github/workflows/ci.yaml", "docs/guide.rst"), f"b {n}")
+        _commit(
+            incremental,
+            ("src/b.py", ".github/workflows/ci.yaml", "docs/guide.rst", "docs/notes.txt"),
+            f"b {n}",
+        )
     _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
 
     control = tmp_path / "control" / "repo"
@@ -120,6 +131,8 @@ def test_update_graph_matches_init_at_the_same_commit(tmp_path: Path, monkeypatc
     _invoke(runner, control, *_INIT)
 
     expected = _graph(control)
-    assert "docs/guide.rst" not in {node for node, *_ in expected["nodes"]}
+    nodes = {node for node, *_ in expected["nodes"]}
+    assert "docs/guide.rst" in nodes
+    assert "docs/notes.txt" not in nodes
     assert expected["co_changes"], "fixture must produce co-change edges"
     assert _graph(incremental) == expected

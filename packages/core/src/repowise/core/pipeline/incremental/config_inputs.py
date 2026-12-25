@@ -119,7 +119,7 @@ _UNREAD_REPOWISE_NAMES = frozenset({"decisions.yaml"})
 # in place, is therefore not opened at all. Source languages stay out: live
 # walks open unindexed ``.py``, ``.cs``, ``.rb``, ``.go``, ``.ts`` files.
 # ``.mdx`` is matched by glob first (the TypeScript warmup reads it).
-_UNWALKED_LANGUAGES = frozenset({"markdown", "asciidoc", "json", "yaml", "toml"})
+_UNWALKED_LANGUAGES = frozenset({"markdown", "asciidoc", "rst", "json", "yaml", "toml"})
 
 # Languages whose files may be data no step reads: an edit to one is then
 # inert like prose, provided its parse is empty and it is not read by name.
@@ -458,7 +458,7 @@ def _unread_unindexed(path: str) -> bool:
 # of files the registry cannot name (images, fonts, ``CODEOWNERS``,
 # ``.editorconfig``). JSON stays out: ``tsconfig`` ``extends`` and
 # ``package.json`` entries probe JSON files by path.
-_PRESENCE_INERT_LANGUAGES = frozenset({"markdown", "asciidoc", "yaml", "toml"})
+_PRESENCE_INERT_LANGUAGES = frozenset({"markdown", "asciidoc", "rst", "yaml", "toml"})
 
 
 def _presence_inert(path: str) -> bool:

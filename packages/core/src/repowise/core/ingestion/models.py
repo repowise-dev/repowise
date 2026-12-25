@@ -83,6 +83,7 @@ LanguageTag = Literal[
     "makefile",
     "markdown",
     "asciidoc",
+    "rst",
     "sql",
     "openapi",
     "xaml",
