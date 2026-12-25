@@ -916,6 +916,51 @@ def test_a_program_needs_every_repo_it_was_read_from(tmp_path: Path) -> None:
     assert visible_run_view(view, ["cart"])["nodes"] == []
 
 
+@pytest.mark.parametrize(
+    ("db", "infra", "why"),
+    [
+        ("build: ../infra", {"Dockerfile": "FROM postgres:16\n"}, "builds on postgres:16"),
+        ("image: 'corp/infra:1'", {"Dockerfile": "FROM postgres:16\n"}, "builds on postgres:16"),
+        (
+            "image: '${DB_IMAGE}'",
+            {"compose.yml": "services:\n  db: {image: 'postgres:16'}\n"},
+            "db runs postgres:16",
+        ),
+    ],
+)
+def test_a_store_needs_every_repo_it_was_read_from(
+    tmp_path: Path, db: str, infra: dict[str, str], why: str
+) -> None:
+    files = {
+        "shop/main.go": "package main\n",
+        "shop/compose.yml": (
+            "services:\n"
+            "  web: {build: ., environment: {DB_HOST: db, CACHE_HOST: cache}}\n"
+            f"  db: {{{db}}}\n"
+            "  cache: {image: 'redis:7'}\n"
+        ),
+        **{f"infra/{name}": text for name, text in infra.items()},
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    [store] = [n for n in view["nodes"] if n["name"] == "db" and "shop" in n["repos"]]
+    assert store["repos"] == ["infra", "shop"] and store["detail"] == {"product": "postgres"}
+    assert ("infra", why) in {(e["repo"], e["says"]) for e in store["evidence"]}
+    seen = visible_run_view(view, ["shop"])
+    assert set(_nodes(seen)) == {"shop", "cache"}
+    assert set(_edges(seen)) == {("shop", "uses", "cache")}
+    assert "postgres" not in repr(seen) and "infra" not in repr(seen)
+
+
+def test_a_store_named_after_its_product_needs_only_its_own_repo(tmp_path: Path) -> None:
+    files = {
+        "shop/compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n",
+        "infra/compose.yml": "services:\n  postgres: {image: 'postgres:16'}\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    [store] = visible_run_view(view, ["shop"])["nodes"]
+    assert store["repos"] == ["shop"] and store["detail"] == {"product": "postgres"}
+
+
 def test_a_repo_that_could_not_be_read_keeps_the_last_names_of_its_services(tmp_path: Path) -> None:
     files = {
         "shop/cart/src/main.go": "package main\n",
