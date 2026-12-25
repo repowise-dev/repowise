@@ -756,6 +756,8 @@ _ALL = "import axios from 'axios';\nconst base = '/all';\n"
         "function f(cfg) {\n  const { base } = cfg;\n  return axios.get(base + '/orders');\n}",
         "function f(base) {\n  const api = axios.create({ baseURL: base });\n  return api.get('/orders');\n}",
         "class A { constructor(private base: string) { axios.get(base + '/orders'); } }",
+        "class A { constructor(@Inject(ROOT) base: string) { axios.get(base + '/orders'); } }",
+        "class A { f(@Root base: string) { axios.get(base + '/orders'); } }",
         "const f = (done: () => void, base: string) => axios.get(base + '/orders');",
         "function f(c) { if (c) { var base = c.x; } return axios.get(base + '/orders'); }",
         "function f(base) { return fetch(`${base}/orders`); }",

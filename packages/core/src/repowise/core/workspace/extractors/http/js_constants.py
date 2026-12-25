@@ -136,8 +136,9 @@ class ImportingStrings(FileStrings):
         return values, refused
 
     def at(self, pos: int) -> FileStrings:
-        """Itself: an argument of a decorator is read where no function hides a constant."""
-        return self
+        here = ImportingStrings(self._ctx)
+        here._whole, here._pos = self, pos
+        return here
 
     def _look_up(self, args: list[str]) -> bool:
         """Read the names *args* use from the syntax tree, through imports."""

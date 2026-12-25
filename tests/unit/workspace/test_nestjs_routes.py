@@ -354,6 +354,14 @@ class TestImportedConstants:
         assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
         assert _left_out(repo) == 0
 
+    @pytest.mark.parametrize("first", ["import { P } from './k';", "const P = 'api';"])
+    def test_a_parameter_of_its_name_hides_it(self, tmp_path: Path, first: str) -> None:
+        main = f"{first}\nfunction setup(app, P) {{\n  app.setGlobalPrefix(P);\n}}\n"
+        files = {"src/main.ts": main, "src/k.ts": "export const P = 'api';\n"}
+        repo = _write(tmp_path, {**files, "src/c.controller.ts": _GET})
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
     def test_a_package_of_the_same_name_is_not_the_file(self, tmp_path: Path) -> None:
         files = {
             "src/main.ts": "import { P } from 'config';\napp.setGlobalPrefix(P);\n",

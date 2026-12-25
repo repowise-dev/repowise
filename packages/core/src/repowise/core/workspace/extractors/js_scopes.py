@@ -71,8 +71,10 @@ _TYPES = frozenset(
     }
 )
 #: A name where a parameter, a pattern or a variable may stand. ``${base}`` is a use.
+#: Without ``const``: a second ``const`` of the name already retires the constant.
 _LIKE_A_BINDING_RE = re.compile(
-    r"(?:(?:(?<!\$)\{|[(,\[:]|\.\.\.|\*/|\b(?:let|var|private|public|protected|readonly))\s*"
+    r"(?:(?:(?<!\$)\{|[(),\[:]|\.\.\.|\*/|@[\w$.]+|"
+    r"\b(?:let|var|private|public|protected|readonly))\s*"
     r"(?P<name>[A-Za-z_$][\w$]*)(?=\s*(?:[,)}\]:=?;]|/[/*]|$))"
     r"|(?<![\w$.])(?P<arrow>[A-Za-z_$][\w$]*)\s*=>|\bfor\b[^(\n]{0,10}\(\s*\w+\s+(?P<each>[\w$]+))",
     re.MULTILINE,
@@ -124,6 +126,20 @@ class _Within(NamedTuple):
     declared: tuple[tuple[int, int], bool] | None = None
 
 
+def _inside(node: Node, within: _Within) -> _Within:
+    """What holds the children of *node*, which *within* holds."""
+    kind = node.type
+    if kind in _FUNCTIONS or kind in _BLOCKS:
+        span = (node.start_byte, node.end_byte)
+        return _Within(span, span if kind in _FUNCTIONS else within.function)
+    if kind == "variable_declaration":  # `var` holds in the whole function
+        return within._replace(declared=(within.function, False))
+    if kind == "lexical_declaration":
+        is_const = node_text(node.child_by_field_name("kind")) == "const"
+        return within._replace(declared=(within.block, is_const))
+    return within
+
+
 def _bindings(root: Node) -> Iterator[tuple[str, tuple[int, int], bool]]:
     """``(name, the span it holds in, whether it is no plain const)`` of each binding.
 
@@ -145,15 +161,7 @@ def _bindings(root: Node) -> Iterator[tuple[str, tuple[int, int], bool]]:
             span, is_const = within.declared or (within.block, False)
             yield node_text(node), span, not (is_const and parent.type == "variable_declarator")
             continue
-        inside = within
-        if kind in _FUNCTIONS or kind in _BLOCKS:
-            span = (node.start_byte, node.end_byte)
-            inside = _Within(span, span if kind in _FUNCTIONS else within.function)
-        elif kind == "variable_declaration":  # `var` holds in the whole function
-            inside = within._replace(declared=(within.function, False))
-        elif kind == "lexical_declaration":
-            is_const = node_text(node.child_by_field_name("kind")) == "const"
-            inside = within._replace(declared=(within.block, is_const))
+        inside = _inside(node, within)
         for child in node.named_children:
             named = kind in _FUNCTIONS and is_field(child, node, "name")
             pending.append((child, node, within if named else inside))
