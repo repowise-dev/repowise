@@ -466,4 +466,4 @@ def test_the_loop_whose_link_imports_least_leads() -> None:
         [(2, no_single_link), (2, whole_module), (9, one_name), (3, one_name)],
         key=lambda loop: -_weight(*loop),
     )
-    assert ranked == [(3, one_name), (9, one_name), (2, whole_module), (2, no_single_link)]
+    assert ranked == [(9, one_name), (3, one_name), (2, whole_module), (2, no_single_link)]

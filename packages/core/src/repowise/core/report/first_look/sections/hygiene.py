@@ -48,12 +48,13 @@ async def _cycles(ctx: FirstLookContext) -> tuple[list[Item], int]:
 
 
 def _weight(files: int, cut: dict[str, Any]) -> float:
-    """Ranks the loops: the one whose link imports the fewest names leads, then the smallest.
+    """Ranks the loops: the one whose link imports the fewest names leads, then the largest.
 
+    One name is the same work in any loop, and it opens more in a larger one.
     A link the plan lists no names for follows, and a loop no single link opens is last.
     """
     names = (len(cut.get("imports_only") or ()) or 100) if cut else 1_000
-    return -(names * 1_000.0 + files)
+    return min(files, 999) - names * 1_000.0
 
 
 async def _cuts(ctx: FirstLookContext) -> dict[tuple[str, ...], dict[str, Any]]:
