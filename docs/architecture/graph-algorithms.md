@@ -530,9 +530,8 @@ A cycle is one of two kinds, read from its paths (`between_folders` in `ingestio
 ### How Repowise uses SCCs
 
 1. **Repo report and Break Cycle plans**: The Repo report lists the cycles between folders with the import to cut, and a file's refactoring plans hold one for each cycle that is due. The wiki has no page per cycle.
-2. **Architecture diagram**: Static import cycles are highlighted in the generated architecture overview so the team can see coupling hotspots.
-3. **Codebase health signal**: Many or large SCCs indicate tightly coupled code. The repo overview includes a count of static import cycles.
-4. **SCC IDs in node metadata**: Each file is tagged with an `scc_id`. Files in the same SCC share the same ID, which helps the frontend visualize which groups of files are tangled together.
+2. **Codebase health signal**: Many or large SCCs indicate tightly coupled code. The overview of a wiki written without a model gives their number.
+3. **SCC IDs in node metadata**: Each file is tagged with an `scc_id`. Files in the same SCC share the same ID, which helps the frontend visualize which groups of files are tangled together.
 
 ---
 

@@ -315,3 +315,25 @@ async def test_authoritative_empty_type_still_keeps_preserved_pages(async_sessio
         .all()
     )
     assert set(remaining) == {"flow_page:a.py::Core"}
+
+
+async def test_upgrade_retires_pages_of_a_type_no_longer_written(async_session):
+    from repowise.cli.commands.upgrade_flow import _persist_authoritative_pages
+
+    repo = await insert_repo(async_session)
+    async_session.add(_page_row(repo.id, "scc_page", "scc-1"))
+    await async_session.flush()
+    deleted: list[str] = []
+
+    async def delete_many(ids):
+        deleted.extend(ids)
+
+    retired = await _persist_authoritative_pages(
+        session=async_session,
+        repository_id=repo.id,
+        generated_pages=[],
+        vector_store=SimpleNamespace(delete_many=delete_many),
+    )
+
+    assert retired == deleted == ["scc_page:scc-1"]
+    assert (await async_session.execute(select(Page.id))).scalars().all() == []
