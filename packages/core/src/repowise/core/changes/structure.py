@@ -28,7 +28,7 @@ import functools
 import re
 import tempfile
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -298,7 +298,10 @@ async def components_of(
 
 def parse_files(sources: Mapping[str, bytes], cache: Any = None) -> list[Any]:
     """The files the change-health pass would parse, parsed the same way, or
-    read from the parse *cache* where it holds these bytes. Never adds to it."""
+    read from the parse *cache* where it holds these bytes. Never adds to it.
+
+    SQL is always parsed: the index reads it in the repository's own
+    ``sql_dialect``, this in none, and both sides must be read alike."""
     from repowise.core.analysis.change_health.analyzer import (
         RevisionHealthAnalyzer,
         _file_info,
@@ -313,7 +316,8 @@ def parse_files(sources: Mapping[str, bytes], cache: Any = None) -> list[Any]:
             continue
         info = _file_info(path, language_for(path) or "", raw)
         try:
-            held = cache.get(info, compute_content_hash(raw)) if cache is not None else None
+            use = cache is not None and info.language != "sql"
+            held = cache.get(info, compute_content_hash(raw)) if use else None
             parsed.append(held or _parse_one(info, raw, None))
         except Exception:  # one unparseable file costs its own symbols only
             continue
@@ -411,7 +415,10 @@ async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> di
 
 
 def _parsed_sides(
-    source: Any, pair: Any, production: Sequence[str], cache: Any = None
+    source: Any,
+    pair: Any,
+    production: Sequence[str],
+    open_cache: Callable[[], Any] | None = None,
 ) -> tuple[list, list, list[str], dict[str, str]]:
     """``(base, head, unparsed, head text)`` for *production*; blocking (git
     reads and parsing)."""
@@ -425,6 +432,7 @@ def _parsed_sides(
     # file's base side is read under its new name, so its symbols pair.
     rename = pair.rename_map()
     base_raw = {rename.get(p, p): raw for p, raw in base_raw.items()}
+    cache = open_cache() if open_cache and (base_raw or head_raw) else None
     base, head = parse_files(base_raw, cache), parse_files(head_raw, cache)
     # A file read on one side only, because the other side failed to parse,
     # was rejected or its blob could not be read, would read every symbol as
@@ -651,10 +659,11 @@ async def api_inputs(
     production: Sequence[str],
     *,
     max_files: int = MAX_PARSED_FILES,
-    cache: Any = None,
+    open_cache: Callable[[], Any] | None = None,
 ) -> ApiInputs | str:
     """Both sides of the change's *production* files, parsed (or read from the
-    parse *cache*), with their callers; or why the comparison is not made."""
+    parse cache *open_cache* gives, held only while they are), with their
+    callers; or why the comparison is not made."""
     import asyncio
 
     from repowise.core.analysis.change_health.analyzer import language_for
@@ -664,7 +673,7 @@ async def api_inputs(
     if len(production) > max_files:
         return f"{len(production)} production code files changed, over the {max_files}-file ceiling"
     base_parsed, head_parsed, unparsed, head_text = await asyncio.to_thread(
-        _parsed_sides, source, pair, production, cache
+        _parsed_sides, source, pair, production, open_cache
     )
     was = _base_names(pair)
     at_base = {p: was.get(p, p) for p in production}

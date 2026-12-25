@@ -218,7 +218,7 @@ async def compare_window(
         pair,
         production,
         max_files=MAX_WINDOW_FILES,
-        cache=await asyncio.to_thread(_index_parses, root),
+        open_cache=lambda: _index_parses(root),
     )
     if isinstance(inputs, str):
         return Interface(reason=inputs)
