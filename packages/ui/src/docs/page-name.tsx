@@ -35,11 +35,11 @@ export function pageRefFromId(id: string, title: string): PageRef {
   return { title, page_type: id.slice(0, colon), target_path: id.slice(colon + 1) };
 }
 
-/** A name that may wrap after `/ . _ :` or between camelCase words, never cut. */
-export function SoftBreaks({ text }: { text: string }) {
+/** A name that may wrap after `/ . _ :` or between camelCase words, never cut. `className` can limit where that applies. */
+export function SoftBreaks({ text, className }: { text: string; className?: string }) {
   return text.split(/(?<=[/._:])(?=\w)|(?<=[a-z\d])(?=[A-Z])/).map((part, i) => (
     <Fragment key={i}>
-      {i > 0 ? <wbr /> : null}
+      {i > 0 ? <wbr className={className} /> : null}
       {part}
     </Fragment>
   ));

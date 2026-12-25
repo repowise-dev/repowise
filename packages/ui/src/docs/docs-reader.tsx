@@ -662,7 +662,8 @@ function DocsReaderBody({
                 prints the whole path under it: set as one serif line, the path
                 broke inside the name it exists to show. */}
             <h1 className="font-serif text-[1.625rem] sm:text-[2rem] leading-tight font-semibold tracking-tight text-[var(--color-text-primary)] mb-2 text-balance [overflow-wrap:anywhere]">
-              {file ? <SoftBreaks text={pageHeading(file)} /> : page.title}
+              {/* A written title only needs the extra breaks where a long name fills the line. */}
+              {file ? <SoftBreaks text={pageHeading(file)} /> : <SoftBreaks text={page.title} className="sm:hidden" />}
             </h1>
             {file && (file.symbol || file.path.includes("/")) && (
               <p className="mb-2 font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">

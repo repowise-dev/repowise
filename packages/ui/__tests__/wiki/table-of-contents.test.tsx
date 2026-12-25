@@ -41,4 +41,25 @@ describe("TableOfContents", () => {
       expect(marked()).toBe(index);
     }
   });
+
+  it("marks the last section at the end of the page", () => {
+    const pane = document.createElement("div");
+    pane.dataset.page = "";
+    ["one", "two"].forEach((id, i) => {
+      const el = document.createElement("h2");
+      el.id = id;
+      // Both stay low on the screen: the page is too short to lift them.
+      el.getBoundingClientRect = () => ({ top: 400 + i * 200 }) as DOMRect;
+      pane.append(el);
+    });
+    document.body.append(pane);
+    Object.defineProperties(pane, {
+      clientHeight: { value: 500 },
+      scrollHeight: { value: 900 },
+      scrollTop: { value: 400 },
+    });
+    render(<TableOfContents content={"## One\n## Two"} />);
+    act(() => void fireEvent.scroll(pane));
+    expect(screen.getByRole("link", { name: "Two" }).className).toContain("font-medium");
+  });
 });

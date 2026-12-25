@@ -57,17 +57,31 @@ export function TableOfContents({
     // The section being read is the last heading above a line near the top.
     // Read on every scroll, not by intersection: a jump passes headings that
     // never intersect.
-    const update = () => {
+    const update = (event?: Event) => {
       const line = window.innerHeight * 0.3;
       const seen = new Map<string, number>();
       let current = 0;
+      let last: Element | undefined;
       headings.forEach(({ id }, index) => {
         // Repeated headings share an id; the n-th entry is the n-th element.
         const nth = seen.get(id) ?? 0;
         seen.set(id, nth + 1);
         const el = document.querySelectorAll(`[id="${id}"]`)[nth];
-        if (el && el.getBoundingClientRect().top <= line) current = index;
+        if (!el) return;
+        last = el;
+        if (el.getBoundingClientRect().top <= line) current = index;
       });
+      // At the end of the page a short last section never reaches the line.
+      const pane = event?.target === document ? document.scrollingElement : event?.target;
+      if (
+        pane instanceof Element &&
+        last &&
+        pane.contains(last) &&
+        pane.scrollTop > 0 &&
+        pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4
+      ) {
+        current = headings.length - 1;
+      }
       setActive(current);
     };
     update();
