@@ -377,7 +377,7 @@ def ancestor_chain(pid: int | None = None, max_depth: int = 12) -> list[ProcInfo
 
 
 def available_memory_bytes() -> int | None:
-    """Best-effort available physical memory without an optional dependency."""
+    """Memory this process may still take, best effort: free on the machine, within its limits."""
     if os.name == "nt":
         try:
             import ctypes
@@ -401,12 +401,75 @@ def available_memory_bytes() -> int | None:
                 return int(status.available_physical)
         except (AttributeError, OSError, TypeError, ValueError):
             return None
+    known = [n for n in (_proc_mem_available(), _container_memory_left()) if n is not None]
+    if known:
+        return min(known)
     try:
-        pages = os.sysconf("SC_AVPHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        return int(pages) * int(page_size)
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, OSError, TypeError, ValueError):
         return None
+
+
+def _proc_mem_available(meminfo: Path = Path("/proc/meminfo")) -> int | None:
+    """Linux's own estimate, which counts the page cache it can drop; the free pages do not."""
+    try:
+        for line in meminfo.read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+# Mount folder, then limit, usage and the statistic for file cache not recently
+# used, of a memory control group: v2, then v1.
+_MEMORY_GROUPS = (
+    ("", "memory.max", "memory.current", "inactive_file"),
+    ("memory", "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"),
+)
+
+
+def _container_memory_left(
+    root: Path = Path("/sys/fs/cgroup"), membership: Path = Path("/proc/self/cgroup")
+) -> int | None:
+    """What this process may still take under its memory limits; None without one.
+
+    A limit on any group above the process's own holds too, so the smallest
+    remainder counts. Groups a container cannot see are not looked for.
+    """
+    paths = {"": "", "memory": ""}
+    with contextlib.suppress(OSError, ValueError):
+        for line in membership.read_text(encoding="utf-8").splitlines():
+            _, controllers, path = line.split(":", 2)
+            if not controllers or "memory" in controllers.split(","):
+                paths["memory" if controllers else ""] = path.strip("/")
+    left = []
+    for mount, *names in _MEMORY_GROUPS:
+        own = Path(paths[mount])
+        if ".." in own.parts:  # outside this container's view
+            own = Path()
+        for group in (own, *own.parents):
+            left.append(_group_memory_left(root / mount / group, *names))
+    return min((n for n in left if n is not None), default=None)
+
+
+def _group_memory_left(group: Path, limit: str, usage: str, cache_key: str) -> int | None:
+    """The limit of one group less its use, dropping cache first; None without a limit."""
+    # Cache before usage: what is read into the cache in between counts as used.
+    cache = 0
+    with contextlib.suppress(OSError, ValueError):
+        for line in (group / "memory.stat").read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(" ")
+            if key == cache_key:
+                cache = int(value)
+    try:
+        allowed = int((group / limit).read_text(encoding="ascii"))  # "max" is no limit
+        if allowed >= 1 << 60:  # v1 spells "no limit" as a huge number
+            return None
+        used = int((group / usage).read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return None
+    return max(0, allowed - max(0, used - cache))
 
 
 def try_lock_file(fh: Any) -> bool:
