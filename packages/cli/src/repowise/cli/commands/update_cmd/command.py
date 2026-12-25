@@ -550,6 +550,7 @@ def update_command(
     force single-repo mode and --workspace to force workspace mode.
     """
     options: dict[str, Any] = dict(
+        full=full,
         provider_name=provider_name,
         model=model,
         reasoning=reasoning,
@@ -582,7 +583,6 @@ def update_command(
             workspace=workspace,
             no_workspace=no_workspace,
             repo_alias=repo_alias,
-            full=full,
             progress=progress,
             refresh_git=refresh_git,
             **options,
