@@ -152,7 +152,7 @@ def _bullet(line: str, known: set[str], material: str | None = None) -> str:
         ("Faster [pr-7; pr-99 range noted above].", "Faster [pr-7]."),
         ("Faster [pr-7 and commit-ab12cd]", "Faster [pr-7] [commit-ab12cd]"),
         ("Faster [pr-98, pr-99], safer [pr-8]", "Faster, safer [pr-8]"),
-        ("Faster [pr-99 noted above].", "Faster."),
+        ("Faster [pr-99 noted above], safer [see pr-98, #7].", "Faster, safer."),
         ("The [opt-in only] mode and [pr-7](https://x.dev)", None),
     ],
 )
@@ -165,16 +165,24 @@ def test_each_citation_is_one_change_of_the_window(line, held):
     [
         ("40 fixes, with 8 features", "Fixes, with features"),
         ("Search got about 12 small fixes and 1,200 commits", "Search got small fixes and commits"),
+        ("The 40 changes", "The changes"),
         ("20 of the 58 changes touch search", "Some of the changes touch search"),
         # Given by the material, in its words or as the same count of changes.
         ("58 changes, and 32 of 58 changes went to search", None),
         ("58 PRs merged, 3 features in one", None),
+        ("5 changes on calls by type", None),
+        # A limit the product has, code, a link's text, a year.
+        ("Reads up to 500 commits, `3 fixes`, [the 4 fixes](https://x.dev), 2025 features", None),
+        ("Codes, e.g. 4 fixes, moved. 6 fixes too", "Codes, e.g. fixes, moved. Fixes too"),
         # Not a count of changes.
         ("Python 3 fixes land, #40 fixes a crash, 0.12 changes the default, 5 retries", None),
     ],
 )
 def test_a_count_of_changes_the_material_does_not_give_is_taken_out(line, held):
-    material = "Numbers: 58 changes\nSearch: 32 of 58 changes\n- [pr-7] feat: 3 features for Python 3"
+    material = (
+        "Numbers: 58 changes\nSearch: 32 of 58 changes, 5 of them on “calls”"
+        "\n- [pr-7] feat: 3 features for Python 3, limit 500 (#40)"
+    )
     assert _bullet(line, set(), material) == (held or line)
 
 
@@ -711,7 +719,7 @@ def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
     facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(3, 1, 0), interface=Interface([]))
     text = br.material(facts, [], "plain")
     assert "Numbers: 3 changes, 2 to production code" in text and "1 of the 2" in text
-    assert "Summaries: none of them has one." in text
+    assert "Summaries: 0 of 3 changes. A change without one" in text
     assert "Checked all 2 production changes" in text
     # The structural totals the model reads carry their scope.
     assert "totals: In the 1 of 3 changes read for structure:" in text
