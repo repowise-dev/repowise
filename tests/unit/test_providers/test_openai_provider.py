@@ -27,7 +27,7 @@ def test_provider_name():
 
 def test_default_model_is_luna():
     p = OpenAIProvider(api_key="sk-test")
-    assert p.model_name == "gpt-5.6-luna"
+    assert p.model_name == "gpt-6-luna"
 
 
 def test_api_key_from_env(monkeypatch):
@@ -185,7 +185,7 @@ def test_available_model_options_falls_back_to_configured_model(monkeypatch):
 
     options = OpenAIProvider(api_key="sk-test").available_model_options()
 
-    assert options[0].model == "gpt-5.6-luna"
+    assert options[0].model == "gpt-6-luna"
     assert options[0].recommended is True
     assert options[0].source == "fallback"
 

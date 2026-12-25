@@ -1155,7 +1155,7 @@ Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-6`
 
 ```bash
 export OPENAI_API_KEY="sk-..."
-repowise init --provider openai --model gpt-5.6-luna
+repowise init --provider openai --model gpt-6-luna
 ```
 
 An OpenAI-compatible Qwen3 endpoint on vLLM or SGLang:
