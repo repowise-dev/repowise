@@ -1216,6 +1216,52 @@ class TestLaravelData:
         verbs = {cid: meta["verb"] for (cid, _), meta in _data(tmp_path).items()}
         assert verbs == {"data::orders": "select", "data::ledger": "insert"}
 
+    @pytest.mark.parametrize(
+        ("chain", "expected"),
+        [
+            ("join('users', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            ("leftJoin('users', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            ("rightJoin('users', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            ("crossJoin('users')->get()", {("plays", "select"), ("users", "join")}),
+            ("join('users as u', 'a', '=', 'b')->get()", {("plays", "select"), ("users", "join")}),
+            (
+                "join('users', 'a', 'b')->leftJoin('songs', 'c', 'd')->count()",
+                {("plays", "select"), ("users", "join"), ("songs", "join")},
+            ),
+            (
+                "join('users', function ($j) { $j->on('a', 'b'); })->update(['n' => 1])",
+                {("plays", "update"), ("users", "join")},
+            ),
+            ("join('users', 'a', '=', 'b')->delete()", {("plays", "delete"), ("users", "join")}),
+            ("join($table, 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("join(\"users_$id\", 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("join('users_' . $id, 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("join(DB::raw('users'), 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("joinSub($rows, 'users', 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("leftJoinSub($rows, 'users', 'a', '=', 'b')->get()", {("plays", "select")}),
+            ("get()->join(', ')", {("plays", "select")}),
+            ("pluck('name')->join('users', 'songs')", {("plays", "select")}),
+            ("where('a', \"->join('users', 'b')\")->get()", {("plays", "select")}),
+            ("get(); $other->join('users', 'a', '=', 'b')", {("plays", "select")}),
+        ],
+    )
+    def test_query_builder_joins(
+        self, tmp_path: Path, chain: str, expected: set[tuple[str, str]]
+    ) -> None:
+        for i, head in enumerate(("DB::table('plays')", "DB::connection('x')->table('plays as p')")):
+            root = tmp_path / str(i)
+            _write(root, "app/Stats.php", f"<?php\nreturn {head}\n    ->{chain};\n")
+            found = DataExtractor().extract(root, "shop")
+            assert {(c.meta["table"], c.meta["verb"]) for c in found} == expected
+
+    def test_a_join_in_a_quoted_query_is_not_read(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/Stats.php",
+            "<?php\n$x = run(\"DB::table('plays')\")->join('users', 'a', '=', 'b');\n",
+        )
+        assert "data::users" not in {cid for cid, _ in _data(tmp_path)}
+
     def test_an_aliased_eloquent_base_is_missed_not_guessed(self, tmp_path: Path) -> None:
         # Deliberate ceiling: only the framework's own base-class names count.
         _write(

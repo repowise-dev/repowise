@@ -3,13 +3,15 @@
 A consumer of the model's table for every statement a file sends through a model class,
 through ``$this`` in a model, or through a variable, a parameter or a property that holds
 a model or a query of one. The table is read from the model as Eloquent names it: its own
-``$table`` or that of a class it extends, else the snake-case plural of its name.
+``$table`` or that of a class it extends, else the snake-case plural of its name. A table
+the query joins by name is a consumer of its own, with the verb ``join``.
 
 Ceilings: a relation (``$user->posts()->delete()``, ``with('posts')``) names no class and
 is not read, nor is a model of a package or code inside a string. A query a function only
 builds reads here. A record a parameter holds is taken for a stored one, and a new one that
 is saved twice is only inserted. A variable given a different model on each branch keeps
-at most the last one. A table named by a trait's ``getTable`` is not seen.
+at most the last one. A table named by a trait's ``getTable`` is not seen. A join is read
+on a model whose own table is, and only when a plain string names what it joins.
 """
 
 from __future__ import annotations
@@ -202,6 +204,9 @@ _LITERAL_RE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 
+_JOINED = r"\(\s*(?P<q>['\"])(?P<table>[\w.]+)(?:\s+as\s+\w+)?(?P=q)\s*"
+_JOIN_RE = re.compile(_JOINED + ",", re.IGNORECASE)
+
 GRAMMAR = ModelGrammar(
     link=re.compile(r"\s*(?:\?->|->|::)\s*(?P<name>[A-Za-z_]\w*)(?:\s*(?=\())?"),
     is_query=lambda name: (
@@ -234,6 +239,10 @@ GRAMMAR = ModelGrammar(
     ),
     literals=_LITERAL_RE,
     comments=("//", "#", "/*"),
+    joins={
+        **dict.fromkeys(("join", "leftJoin", "rightJoin"), _JOIN_RE),
+        "crossJoin": re.compile(_JOINED + "[,)]", re.IGNORECASE),
+    },
 )
 
 _CLASS_RE = re.compile(
@@ -492,7 +501,7 @@ def _read(ctx: ScanContext) -> tuple[dict[str, ModelClass], list[ModelUse]]:
     code = blanked(ctx.content, GRAMMAR)
     full = _qualifier(ctx, code)
     text = blanked(ctx.content, GRAMMAR, strings=False)
-    return _classes(text, code, full), _Reader(Uses(code, GRAMMAR), full).read()
+    return _classes(text, code, full), _Reader(Uses(code, text, GRAMMAR), full).read()
 
 
 class EloquentCallsDialect:

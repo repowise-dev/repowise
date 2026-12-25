@@ -7,7 +7,8 @@
   ``Schema::table('x', ...)`` evolves it. Both carry ``meta['schema']``, which
   is what marks the repo that owns the table's schema.
 * **Query builder** (consumer): ``DB::table('x')``, read as an insert, update
-  or delete when the statement chains one, else a select. Raw SQL through
+  or delete when the statement chains one, else a select. A table the query
+  joins by name is a ``join``, whatever the statement does. Raw SQL through
   ``DB::select(...)`` is already the SQL-strings dialect's.
 """
 
@@ -29,9 +30,11 @@ from .dialect import (
 )
 from .eloquent_calls import GRAMMAR, TABLE_ATTRIBUTE_RE
 from .laravel_names import conventional_table
-from .model_calls import blanked
+from .model_calls import Held, after_arguments, blanked, closing_brackets, read_chain
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from repowise.core.workspace.contracts import Contract
 
 
@@ -133,8 +136,27 @@ class LaravelQueryDialect:
         return "update"  # increment / decrement
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
+        tables = list(code_matches(ctx, self._TABLE_RE))
         found = [
             (m.group("table"), self._verb(ctx.content, m.end()), line_at(ctx.content, m.start()))
-            for m in code_matches(ctx, self._TABLE_RE)
+            for m in tables
         ]
+        if ctx.has_any(tuple(GRAMMAR.joins)):
+            found.extend(self._joins(ctx, tables))
         return dedup_consumers(ctx, self.name, found)
+
+    def _joins(
+        self, ctx: ScanContext, tables: list[re.Match[str]]
+    ) -> Iterator[tuple[str, str, int]]:
+        """The tables joined by the queries that open at *tables*."""
+        code = blanked(ctx.content, GRAMMAR)
+        text = blanked(ctx.content, GRAMMAR, strings=False)
+        closes = closing_brackets(code)
+        for m in tables:
+            opened = ctx.content.rfind("(", m.start(), m.start("q"))
+            if opened not in closes:
+                continue
+            start = after_arguments(code, opened, closes)
+            chain = read_chain(code, start, Held.QUERY, GRAMMAR, closes)
+            for table, at in chain.joined(text, GRAMMAR):
+                yield table, "join", line_at(ctx.content, at)
