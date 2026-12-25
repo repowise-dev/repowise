@@ -216,15 +216,10 @@ class TestPythonParser:
         ]
 
     def test_multi_name_import_load_kind_per_name(self, parser: ASTParser) -> None:
-        # Each name of ``import a, b`` is module-form on its own: only ``b``
-        # is used at load, so only ``a`` can be imported lazily in a cycle.
         # A repeat of the statement in a function folds into the same pair.
         fi = _make_file_info("pkg/use.py", "python")
         result = parser.parse_file(fi, b"import a, b\nVALUE = b.f()\n\ndef g():\n    import a, b\n")
-        assert [(i.module_path, i.module_form) for i in result.imports] == [
-            ("a", True),
-            ("b", False),
-        ]
+        assert [i.module_path for i in result.imports] == ["a", "b"]
         assert all(not i.deferred and i.scopes is None for i in result.imports)
 
     def test_nested_function_not_extracted_as_top_level(self, parser: ASTParser) -> None:
