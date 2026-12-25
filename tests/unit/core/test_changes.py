@@ -113,7 +113,7 @@ def history(tmp_path: Path) -> tuple[_Repo, dict[str, str]]:
 def _changes(r: _Repo, forge: str = "github", **kw):
     repo = gitpython.Repo(r.root)
     try:
-        return reconstruct_changes(repo, forge, limit=500, **kw)
+        return reconstruct_changes(repo, forge, **{"limit": 500, **kw})
     finally:
         repo.close()
 
@@ -885,6 +885,7 @@ def test_rows_the_index_holds_read_as_the_walks(history, tmp_path: Path, monkeyp
 
     monkeypatch.setattr(reconstruct, "_against_first_parent", recorded)
     assert _changes(r, cache_dir=cache_dir) == walked
+    assert _changes(r, cache_dir=cache_dir, limit=0) == _changes(r, limit=0) == []
     assert shas["anon_merge"] in asked
     assert (shas["lone"] in asked) == (window < 500)
 

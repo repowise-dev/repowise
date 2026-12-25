@@ -10,9 +10,11 @@ to survive.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
+from git.exc import GitCommandError
 
 from repowise.core.ingestion.git_commit_index import (
     _WINDOW_CACHE_NAME,
@@ -405,10 +407,12 @@ def test_an_attributes_change_is_not_served_from_the_cache(tmp_path: Path) -> No
     assert set(cached_records(repo, cache_dir, first, [first])) == {first}
 
     _commit(repo, "sub/.gitattributes", "gen.py -diff\n", "c1", base + 10)
-    assert cached_records(repo, cache_dir, repo.head.commit.hexsha, [first]) == {}
+    head = repo.head.commit.hexsha
+    assert cached_records(repo, cache_dir, head, [first]) == {}
     fresh = _walk(repo, {"sub/gen.py"}, None)
     assert fresh["sub/gen.py"][0][2] == 0
     assert _walk(repo, {"sub/gen.py"}, cache_dir) == fresh
+    assert set(cached_records(repo, cache_dir, head, [first, head])) == {first, head}
 
 
 def _untracked_attributes(repo, root: Path) -> None:
@@ -445,6 +449,11 @@ def _uncommitted_mailmap(repo, root: Path) -> None:
     (root / ".mailmap").write_text("Alicia <alice@example.com>\n", encoding="utf-8")
 
 
+def _letter_case(repo, root: Path) -> None:
+    now = repo.git.config("--type=bool", "--default=false", "--get", "core.ignoreCase")
+    repo.git.config("core.ignoreCase", "false" if now == "true" else "true")
+
+
 def _signatures(repo, root: Path) -> None:
     repo.git.config("log.showSignature", "true")
 
@@ -460,6 +469,7 @@ def _signatures(repo, root: Path) -> None:
         _mailmap_blob,
         _submodule_settings,
         _uncommitted_mailmap,
+        _letter_case,
         _signatures,
     ],
 )
@@ -481,6 +491,38 @@ def test_what_git_reads_beside_the_commits_drops_the_kept_records(tmp_path: Path
     head = repo.head.commit.hexsha
     assert cached_records(repo, cache_dir, head, [sha]) == {}
     assert _walk(repo, {"sub/gen.py"}, cache_dir) == _walk(repo, {"sub/gen.py"}, None)
+
+
+def test_a_failed_file_listing_keeps_nothing_and_loses_nothing(tmp_path: Path, monkeypatch) -> None:
+    repo = _init(tmp_path)
+    sha = _commit(repo, "a.py", "a\n", "c0", 1_700_000_000)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    fresh = _walk(repo, {"a.py"}, None)
+    _walk(repo, {"a.py"}, cache_dir)
+
+    def fail(*args, **kwargs):
+        raise GitCommandError("ls-files", 1)
+
+    monkeypatch.setattr(type(repo.git), "ls_files", fail, raising=False)
+    assert cached_records(repo, cache_dir, sha, [sha]) == {}
+    (cache_dir / _WINDOW_CACHE_NAME).unlink()
+    assert _walk(repo, {"a.py"}, cache_dir) == fresh != {}
+    assert cached_records(repo, cache_dir, sha, [sha]) == {}
+
+
+def test_a_folder_name_that_is_no_utf8_costs_nothing(tmp_path: Path) -> None:
+    repo = _init(tmp_path)
+    sha = _commit(repo, "a.py", "a\n", "c0", 1_700_000_000)
+    blob = repo.git.rev_parse(f"{sha}:a.py")
+    entry = f"100644 {blob}\tcaf".encode() + b"\xe9/.gitattributes\n"
+    subprocess.run(
+        ["git", "update-index", "--index-info"], cwd=repo.working_tree_dir, input=entry, check=True
+    )
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    assert _walk(repo, {"a.py"}, cache_dir) == _walk(repo, {"a.py"}, None) != {}
+    assert set(cached_records(repo, cache_dir, sha, [sha])) == {sha}
 
 
 def test_a_moved_checkout_keeps_its_records(tmp_path: Path) -> None:

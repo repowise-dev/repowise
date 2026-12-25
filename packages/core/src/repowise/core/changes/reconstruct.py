@@ -259,6 +259,8 @@ def _kept_records(repo: Any, cache_dir: Path | None, head: str, limit: int) -> d
     if cache_dir is None:
         return {}
     line = repo.git.rev_list(f"-{limit}", "--first-parent", head).split()
+    if not line:
+        return {}
     merged = repo.git.rev_list("--no-merges", head, f"^{line[-1]}").split()
     return cached_records(repo, cache_dir, head, [*line, *merged])
 

@@ -279,9 +279,9 @@ def _record_context(repo: object, head: str) -> str:
     """
     git = repo.git  # type: ignore[attr-defined]
     names = (
-        r"^(mailmap\.|core\.(quotepath|bigfilethreshold|attributesfile)$|log\.show(root|signature)$"
-        r"|diff\.(renamelimit|ignoresubmodules|orderfile)$|diff\.(.*\.)?(algorithm|binary)$"
-        r"|submodule\..*\.ignore$|i18n\.logoutputencoding$)"
+        r"^(mailmap\.|core\.(quotepath|bigfilethreshold|attributesfile|ignorecase)$"
+        r"|log\.show(root|signature)$|diff\.(renamelimit|ignoresubmodules|orderfile)$"
+        r"|diff\.(.*\.)?(algorithm|binary)$|submodule\..*\.ignore$|i18n\.logoutputencoding$)"
     )
     settings = _git_or_empty(git.config, "--get-regexp", names)
     parts = [
@@ -294,7 +294,7 @@ def _record_context(repo: object, head: str) -> str:
         parts.append(_git_or_empty(git.rev_parse, "-q", "--verify", blob))
     if files := _files_git_reads(repo, settings):
         parts.append(files)
-    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def _files_git_reads(repo: object, settings: str) -> str:
@@ -304,6 +304,8 @@ def _files_git_reads(repo: object, settings: str) -> str:
     file, tracked itself or not, and a ``.mailmap`` before it is committed. A
     ``.gitattributes`` never committed, in a folder that has only deleted files,
     is not seen: finding those means walking the whole disk tree.
+    Nor is the default attributes file on a Windows with no ``HOME`` whose
+    ``HOMEDRIVE`` is not the profile's.
     *settings* is git's own listing: it is asked for a path only where one is set.
     """
     git = repo.git  # type: ignore[attr-defined]
@@ -312,7 +314,7 @@ def _files_git_reads(repo: object, settings: str) -> str:
     found = {"info/attributes": Path(_git_dir(repo) or root, "info", "attributes")}
     digests = []
     if root:
-        listing = _git_or_empty(git.ls_files, "-s", "-z", "--full-name", "--", ":(top)")
+        listing = git.ls_files("-s", "-z", "--full-name", "--", ":(top)")
         tracked = [entry.partition("\t") for entry in listing.split("\0")]
         # Git reads the staged one where the disk has none.
         git_reads = (".gitattributes", ".gitmodules")
