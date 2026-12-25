@@ -148,7 +148,7 @@ from repowise.server.mcp_server.tool_answer.callers import (
     is_impact_question,
     may_ask_for_callers,
 )
-from repowise.server.mcp_server.tool_answer.citations import answer_files
+from repowise.server.mcp_server.tool_answer.citations import AnswerFiles, answer_files
 from repowise.server.mcp_server.tool_answer.clauses import cover_clauses
 from repowise.server.mcp_server.tool_answer.concept_names import (
     caller_named_files,
@@ -310,6 +310,8 @@ class _Retrieved(NamedTuple):
     other_repo_lines: list[dict]
     # The normalized ``scope`` the question was asked under.
     scope: str | None = None
+    # The ranking before the caller's names placed a file in it.
+    own_pool: list[dict] | None = None
 
 
 def _split_in_scope(split: dict[str, list[str]], scope: str) -> dict[str, list[str]]:
@@ -578,6 +580,7 @@ async def _run_retrieval_pipeline(
         hits = await cover_clauses(question, hits, ctx, scope=scope, exclude_spec=exclude_spec)
     hits, flow_paths = _keep_in_scope(hits, homonyms, flow_paths, scope)
     hits = _spread_document_sections(hits)
+    own_pool = hits
     if named_files := await pinned:
         hits = drop_ruled_out_files(place_caller_files(hits, named_files, asked), question)
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
@@ -599,7 +602,7 @@ async def _run_retrieval_pipeline(
                     session, repo_id, resolved_pool, question_ids=question_ids, question=question
                 )
     return _Retrieved(
-        hits, resolved_pool, question_ids, homonyms, flow_paths, docs.other_repo_lines, scope
+        hits, resolved_pool, question_ids, homonyms, flow_paths, docs.other_repo_lines, scope, own_pool
     )
 
 
@@ -1005,22 +1008,59 @@ def _prompt_block(title: str, lines: list[str]) -> str:
     return f"{title}:\n" + "\n".join(f"- {line}" for line in lines) if lines else ""
 
 
-async def _graded_payload(
+class _Graded(NamedTuple):
+    """A synthesized answer read against one list of hits."""
+
+    grade: _Grade
+    cited: AnswerFiles
+    symbol_bodies: list[dict]
+    served_named_body: bool
+    uncovered: list[str]
+
+
+_LABEL_RANK = {"low": 0, "medium": 1, "high": 2}
+
+
+def _grade_synthesized(
     ask: _Ask,
     retrieved: _Retrieved,
     answer_text: str,
     fallback_targets: list[str],
-    agreement_dominant: bool,
     dominance,
     stop_reason: str | None = None,
-) -> tuple[dict, _Grade, list[str]]:
-    """Grade the synthesized answer and build its payload: ``(payload, grade, citations)``."""
-    hits = retrieved.hits
-    cited = answer_files(
-        answer_text, hits, retrieved.resolved_pool, fallback_targets, _repo_root(ask.ctx)
+) -> _Graded:
+    """Grade *answer_text* on the hits served, never above its grade without names.
+
+    A file the caller's names placed is shown, but it must not lift the label.
+    So the same answer is graded again on what the question alone retrieved,
+    exactly as if no name had been passed, and the lower label is kept. The rest
+    of the reading describes what is served.
+    """
+    grade_on = functools.partial(
+        _grade_on, ask, retrieved, answer_text, dominance=dominance, stop_reason=stop_reason
     )
-    citations = cited.citations
-    quotes = [q for q in build_quotes(hits, answer_text) if q["path"] not in cited.ruled_out]
+    served = grade_on(retrieved.hits, retrieved.resolved_pool, fallback_targets)
+    if not placed_hits(retrieved.hits):
+        return served
+    own = question_hits(retrieved.hits)
+    alone = grade_on(own, retrieved.own_pool or own, _fallback_targets(own)).grade
+    return served._replace(
+        grade=min(served.grade, alone, key=lambda g: _LABEL_RANK[g.confidence])
+    )
+
+
+def _grade_on(
+    ask: _Ask,
+    retrieved: _Retrieved,
+    answer_text: str,
+    hits: list[dict],
+    pool: list[dict],
+    fallback_targets: list[str],
+    *,
+    dominance,
+    stop_reason: str | None,
+) -> _Graded:
+    cited = answer_files(answer_text, hits, pool, fallback_targets, _repo_root(ask.ctx))
     # ``served_named_body``: the question-named symbol's live body is inlined and
     # carries what was asked, so the response is content-grounded even when
     # synthesis hedges.
@@ -1037,7 +1077,7 @@ async def _graded_payload(
         question_ids=retrieved.question_ids,
         answer_text=answer_text,
         hits=hits,
-        citations=citations,
+        citations=cited.citations,
         symbol_bodies=symbol_bodies,
         served_named_body=served_named_body,
         dominance=dominance,
@@ -1048,6 +1088,25 @@ async def _graded_payload(
         split_names=retrieved.homonyms.get("split"),
         stop_reason=stop_reason,
     )
+    return _Graded(grade, cited, symbol_bodies, served_named_body, uncovered)
+
+
+async def _graded_payload(
+    ask: _Ask,
+    retrieved: _Retrieved,
+    answer_text: str,
+    fallback_targets: list[str],
+    agreement_dominant: bool,
+    dominance,
+    stop_reason: str | None = None,
+) -> tuple[dict, _Grade, list[str]]:
+    """Grade the synthesized answer and build its payload: ``(payload, grade, citations)``."""
+    hits = retrieved.hits
+    grade, cited, symbol_bodies, served_named_body, uncovered = _grade_synthesized(
+        ask, retrieved, answer_text, fallback_targets, dominance, stop_reason
+    )
+    citations = cited.citations
+    quotes = [q for q in build_quotes(hits, answer_text) if q["path"] not in cited.ruled_out]
     if retrieved.scope and grade.split_names:
         grade = grade._replace(split_names=_split_in_scope(grade.split_names, retrieved.scope))
     note_grade_reason(grade.grade_reason)

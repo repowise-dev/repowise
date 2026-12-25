@@ -412,31 +412,72 @@ def test_a_placed_file_under_module_rows_is_hydrated_too():
     assert len(_hydration_views(served("file_page"))) == 1
 
 
-def test_a_placed_file_with_the_same_file_name_leaves_the_answers_files_as_they_were():
-    from repowise.server.mcp_server.tool_answer.citations import answer_files
+_OWN = ("a/top.py", "b/pkg/util.py", "c.py", "d.py", "pkg/core", "e.py")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dominance", ["ratio", None])
+@pytest.mark.parametrize("placed", ["x/pkg/util.py", "retry_scheduler.py", "e.py"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Uploads stall in `util.py`.",
+        "Uploads stall in `pkg/util.py`.",
+        "Uploads stall, see pkg/core.",
+        "Uploads stall in `x/pkg/util.py`.",
+        "Uploads stall in `e.py`, not in `a/top.py`.",
+        "Uploads stall because the `retry_scheduler` blocks them.",
+        "Uploads stall in `a/top.py`.",
+        "Uploads stall.",
+        "The context does not show why uploads stall.",
+        None,
+    ],
+)
+async def test_the_label_is_never_higher_with_a_placed_file(tmp_path, answer, placed, dominance):
+    """The same answer, or none at all, with and without the caller's names."""
+    from types import SimpleNamespace
+
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+    from repowise.server.mcp_server.tool_answer.degraded import _degraded_payload
     from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
 
-    rows = [_hit(p, "") for p in ("a/top.py", "b/util.py", "c.py", "d.py", "e.py", "x/util.py")]
-    placed = place_caller_files([dict(r) for r in rows], ["x/util.py"])[:5]
-    assert "x/util.py" in [h["target_path"] for h in placed]
-    for text in ("The work is in `util.py`.", "The work is in `x/util.py`."):
-        alone = answer_files(text, rows[:5], rows, [], None)
-        beside = answer_files(text, placed, rows, [], None)
-        assert beside == alone
-        assert beside.drops_top_hit(placed, text) == alone.drops_top_hit(rows, text) is not None
-    # The pool lists the placed file too, and it may be new to the ranking.
-    text = "The work is in `pkg/util.py`."
-    rows = [_hit(p, "") for p in ("a/top.py", "b/pkg/util.py", "c.py", "d.py", "pkg/core")]
-    ranking = place_caller_files([dict(r) for r in rows], ["x/pkg/util.py"])
-    beside = answer_files(text, ranking[:5], ranking, [], None)
-    assert beside.citations == ["b/pkg/util.py"]
-    assert beside.drops_top_hit(ranking[:5], text) == "b/pkg/util.py"
-    # The question's fifth row, pushed out by the placed file, still counts as named.
-    assert "pkg/core" not in [h["target_path"] for h in ranking[:5]]
-    assert answer_files("See pkg/core.", ranking[:5], ranking, [], None).citations == ["pkg/core"]
-    # Only the placed file carries the name: it is still the file meant.
-    other = place_caller_files([*rows, _hit("x/only.py", "")], ["x/only.py"])[:5]
-    assert answer_files("See `only.py`.", other, [], [], None).citations == ["x/only.py"]
+    def ranking() -> list[dict]:
+        body = [{"name": "stall_uploads", "signature": "def stall_uploads()"}]
+        return [
+            _hit(p, "uploads stall", score=9.0 - i, symbols=list(body), page_type="file_page")
+            for i, p in enumerate(_OWN)
+        ]
+
+    question = "why do uploads stall"
+    ctx = SimpleNamespace(path=str(tmp_path), session_factory=None)
+
+    async def label(pool: list[dict], own_pool: list[dict]) -> str:
+        hits = pool[:5]
+        targets = answer_mod._fallback_targets(hits)
+        if answer is None:
+            payload = await _degraded_payload(
+                reason="no-llm-provider",
+                note="",
+                question=question,
+                hits=hits,
+                fallback_targets=targets,
+                repository=None,
+                t0=0.0,
+                ctx=ctx,
+            )
+            return payload["confidence"]
+        ask = answer_mod._Ask(question, ctx, None, "r", None, 0.0)
+        got = answer_mod._Retrieved(hits, pool, set(), {}, [], [], own_pool=own_pool)
+        return answer_mod._grade_synthesized(ask, got, answer, targets, dominance).grade.confidence
+
+    own = ranking()
+    with_names = place_caller_files(own, [placed])
+    for h in with_names[:5]:
+        if h["target_path"] == placed:
+            h["snippet"] = "retry_scheduler blocks uploads, so uploads stall"
+    assert placed in [h["target_path"] for h in with_names[:5]]
+    rank = answer_mod._LABEL_RANK
+    assert rank[await label(with_names, own)] <= rank[await label(ranking(), ranking())]
 
 
 @pytest.mark.asyncio
