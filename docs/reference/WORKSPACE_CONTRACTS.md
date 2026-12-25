@@ -144,7 +144,7 @@ The same files say which programs the workspace runs, what code each is built fr
 
 | Files read | A program is | Its code |
 |---|---|---|
-| Compose files | A service | The `build` folder and `dockerfile`, else its image |
+| Compose files | A service. One that another in the same file waits for with `condition: service_completed_successfully` (a migration) runs once | The `build` folder and `dockerfile`, else its image |
 | `*.yaml` under `k8s/`, `deploy/`, `charts/`, `helm/`, `config/`, ... | A Deployment, StatefulSet, DaemonSet, CronJob or Job, by its first container | Its image |
 | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder, or the nearest folder above with code of its own. For `src/main/docker` its Maven module |
 | An Aspire app host | An `AddProject` | The project's directory |

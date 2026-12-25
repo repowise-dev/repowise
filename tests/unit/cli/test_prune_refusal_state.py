@@ -15,7 +15,6 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.commands.update_cmd import command, persistence, reporting
-from repowise.cli.commands.update_cmd.options import DocsPass
 from repowise.cli.helpers import load_state
 from repowise.cli.main import cli
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -185,23 +184,23 @@ def test_same_pointer_with_changed_dead_paths_does_not_bypass_floor(repo):
     _assert_stale(root, old, {"f0.py", *(f"f{i}.py" for i in range(11, 40))})
 
 
-def test_docs_writer_refusal_keeps_both_pointers_and_other_repair_steps(repo):
+def test_docs_update_refusal_keeps_both_pointers_and_other_repair_steps(repo):
+    """The prune decides in the index write, so a refusal comes before any model call."""
     root, old = repo
     _delete(root)
     _seed_state(root, old, pending_repair={"from_commit": old, "steps": ["Symbol persist"]})
     builder, parsed = _graph(root)
     run = SimpleNamespace(
         repo_path=root, state=_state(root), config=SimpleNamespace(traversal_changed=False,
-        rebuild_required=False, git_changed=False), emitter=None, timings=PhaseTimings(),
+        rebuild_required=False, git_changed=False, curr_dependency_fps={"traversal": "t"}), emitter=None, timings=PhaseTimings(),
         file_diffs=[], persisted_git_meta={}, partial_health_report=None, dead_code_report=None,
         graph_builder=builder, knowledge_graph_result=None, degraded=[], doc_drift_report=None,
-        affected=SimpleNamespace(decay_only=[]), parsed_files=parsed, source_map={}, git_decay_map={},
+        affected=SimpleNamespace(decay_only=[], regenerate=[]), parsed_files=parsed, source_map={}, git_decay_map={},
         full_git_summaries=[], full_generation=False, dead_code_failed=False,
     )
-    docs = DocsPass(config=None, provider=None, cost_tracker=None)
     with pytest.raises(PruneHoldError) as raised:
-        command._persist_docs(run, docs)
-    assert not docs.failed_steps
+        command._save_index(run)
+    assert _state(root)["last_sync_commit"] == old
     persistence.save_prune_hold(root, _state(root), raised.value)
     state = _state(root)
     assert state["last_sync_commit"] == state["last_docs_commit"] == old
@@ -212,10 +211,8 @@ def test_docs_writer_refusal_keeps_both_pointers_and_other_repair_steps(repo):
     assert _sql_rows(root, "SELECT status FROM generation_jobs WHERE status = 'completed'") == []
 
 
-@pytest.mark.parametrize("writer", ["workspace", "docs"])
 @pytest.mark.parametrize("publish_fails", [True, False])
-def test_held_retry_stamps_only_after_publication(repo, monkeypatch, writer, publish_fails):
-    from repowise.cli.commands.update_cmd import full_persist
+def test_held_retry_stamps_only_after_publication(repo, monkeypatch, publish_fails):
     from repowise.core.pipeline.incremental import persist_index
     from repowise.core.update_lock import read_update_lock
 
@@ -228,34 +225,18 @@ def test_held_retry_stamps_only_after_publication(repo, monkeypatch, writer, pub
     at_publication = []
 
     async def publish(*args, **kwargs):
-        if writer == "workspace":
-            assert read_update_lock(root)["target_commit"] == head
+        assert read_update_lock(root)["target_commit"] == head
         at_publication.append((_freshness(root)[0][:2], _sql_rows(root, "SELECT status FROM generation_jobs")))
         if publish_fails:
             raise RuntimeError("injected held-retry publication failure")
 
-    if writer == "workspace":
-        monkeypatch.setattr(persist_index, "publish_index_persistence", publish)
-        entry = RepoEntry(alias="repo", path="repo", last_commit_at_index=old)
-        result, = asyncio.run(update_workspace(root.parent, WorkspaceConfig(repos=[entry]), run_hooks=False))
-        assert result.updated is not publish_fails
-        assert result.prune_refused is publish_fails
-        assert entry.last_commit_at_index == (old if publish_fails else head)
-        assert read_update_lock(root) is None
-    else:
-        monkeypatch.setattr(full_persist, "publish_index_persistence", publish)
-        builder, parsed = _graph(root)
-        write = persistence._persist_full_update_async(
-            repo_path=root, repo_name=root.name, generated_pages=[], file_diffs=[], git_meta_map={},
-            new_decision_markers=[], decision_vector_store=None, provider=None,
-            partial_health_report=None, dead_code_report=None, graph_builder=builder,
-            knowledge_graph_result=None, degraded=[], parsed_files=parsed, retry_prune=True,
-        )
-        if publish_fails:
-            with pytest.raises(RuntimeError, match="injected held-retry publication failure"):
-                asyncio.run(write)
-        else:
-            asyncio.run(write)
+    monkeypatch.setattr(persist_index, "publish_index_persistence", publish)
+    entry = RepoEntry(alias="repo", path="repo", last_commit_at_index=old)
+    result, = asyncio.run(update_workspace(root.parent, WorkspaceConfig(repos=[entry]), run_hooks=False))
+    assert result.updated is not publish_fails
+    assert result.prune_refused is publish_fails
+    assert entry.last_commit_at_index == (old if publish_fails else head)
+    assert read_update_lock(root) is None
 
     new_stamp = _freshness(root)[0][:2]
     jobs = _sql_rows(root, "SELECT status FROM generation_jobs")
@@ -265,12 +246,9 @@ def test_held_retry_stamps_only_after_publication(repo, monkeypatch, writer, pub
         assert jobs == []
     else:
         assert new_stamp[0] == head and new_stamp[1] != old_stamp[1]
-        assert jobs == ([("completed",)] if writer == "docs" else [])
-        if writer == "workspace":
-            assert _state(root)["last_sync_commit"] == head
-            assert "prune_refused_at" not in _state(root)
-        else:
-            assert _state(root) == prior  # The writer does not own state.json.
+        assert jobs == []
+        assert _state(root)["last_sync_commit"] == head
+        assert "prune_refused_at" not in _state(root)
     assert _rows(root)[1] == [{f"f{i}.py" for i in range(39)}] * 2
     assert at_publication == [(old_stamp, [])]
 

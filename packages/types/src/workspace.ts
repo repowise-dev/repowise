@@ -318,6 +318,32 @@ export interface SystemGraph {
   diagnostics?: ExtractionDiagnostics;
   /** Service groups; absent or empty when the estate is too small to group. */
   groups?: ServiceGroup[];
+  /**
+   * Dependencies between the packages inside each repo. They do not feed the score,
+   * cycles, dependency rules or blast radius. Absent or empty from an older server.
+   */
+  declared_packages?: PackageDeclaration[];
+}
+
+/**
+ * A package whose manifest declares a dependency on another package of its repo.
+ * Declared, not seen in use: for npm, shipped code also imports it.
+ */
+export interface PackageDeclaration {
+  repo: string;
+  /** Id of the package's node; null when the graph has none for it. */
+  source: string | null;
+  /** Service id, which a run view part has as its `service_id`. */
+  source_service: string;
+  source_package: string;
+  /** `""` for the repo root. */
+  source_folder: string;
+  target: string | null;
+  target_service: string;
+  target_package: string;
+  target_folder: string;
+  /** The file that declares it. */
+  manifest: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -349,12 +375,40 @@ export interface RepoDiagnostics {
   topic_names_unresolved?: number;
 }
 
+/** Who uses the function that makes a call with no route; `unknown` when none is proven. */
+export type RouteCallerUsage = "unused" | "used" | "tests_only" | "unknown";
+
+/** What is known of an HTTP call that surely has no route in the repo that should serve it. */
+export interface MissingRoute {
+  repo: string;
+  /** The commit that repo's routes were read at. */
+  commit: string | null;
+  line: number | null;
+  /** The function that makes the call. */
+  function: string | null;
+  usage: RouteCallerUsage;
+  /** Files outside tests that use the function. */
+  used_in: string[];
+}
+
 export interface UnmatchedConsumer {
   repo: string;
   file_path: string;
   contract_id: string;
   contract_type: string;
   reason: UnmatchedReason;
+  /** Places in the file that make this same call. */
+  sites?: number;
+  /** Set only when the call surely has no route; absent, it is only unmatched. */
+  missing_route?: MissingRoute | null;
+}
+
+/** Consumers that matched no provider; calls to outside hosts are counted apart. */
+export interface UnmatchedCounts {
+  total: number;
+  /** Per contract type: `http` calls, `data` table reads and so on. */
+  by_type: Record<string, number>;
+  outside_hosts: number;
 }
 
 export interface OrphanProvider {
@@ -374,6 +428,8 @@ export interface ExtractionDiagnostics {
   repo_breakdown: RepoDiagnostics[];
   unmatched_consumers: UnmatchedConsumer[];
   unmatched_by_reason: Record<string, number>;
+  /** The one count every surface shows; absent on an older artifact read as stored. */
+  unmatched_counts?: UnmatchedCounts | null;
   orphan_providers: OrphanProvider[];
   /** Consumers served by their own repo + service, kept out of `unmatched_consumers`. */
   in_service_consumers?: UnmatchedConsumer[];

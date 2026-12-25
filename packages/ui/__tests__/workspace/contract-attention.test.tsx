@@ -24,6 +24,7 @@ describe("ContractAttention", () => {
     render(
       <ContractAttention
         unmatched={[unmatched("external_host", 1), unmatched("no_provider", 2)]}
+        unmatchedTotal={1}
         orphanGroups={[]}
         onSelect={() => {}}
         browseHref={() => "#"}
@@ -31,6 +32,8 @@ describe("ContractAttention", () => {
     );
     const headings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
     expect(headings[0]).toContain("No provider found");
+    // The outside host is listed, and left out of the count in the heading.
+    expect(screen.getByText("1 consumer matches no provider")).toBeInTheDocument();
     expect(screen.getByText("/r/no_provider/2")).toBeInTheDocument();
     expect(screen.queryByText("/r/external_host/1")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show the 1 call" }));
@@ -42,6 +45,7 @@ describe("ContractAttention", () => {
     render(
       <ContractAttention
         unmatched={[unmatched("no_provider", 1)]}
+        unmatchedTotal={1}
         orphanGroups={[]}
         onSelect={onSelect}
         browseHref={() => "#"}
@@ -59,6 +63,7 @@ describe("ContractAttention", () => {
     render(
       <ContractAttention
         unmatched={[]}
+        unmatchedTotal={0}
         orphanGroups={groupOrphanProviders(
           [orphan("api", "http", 1), orphan("db", "data", 2), orphan("db", "data", 3)],
           1,

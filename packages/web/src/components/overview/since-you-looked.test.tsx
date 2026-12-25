@@ -270,6 +270,20 @@ describe("SinceYouLooked", () => {
     expect(screen.getByText(/· no breaks found in the changes checked ·/)).toBeTruthy();
   });
 
+  it("counts the breaks that came with commits outside the window's changes", async () => {
+    seen({
+      briefing: {
+        ...briefing({ might_break: [], might_break_total: 0 }),
+        coverage: { changes: 12, structure_read: 12, structure_pending: 0, structure_failed: 0, summaries: 4, api_checked: 8, api_eligible: 8, api_partial: 0, api_outside: 2, complete: false },
+      } as ChangeBriefingResponse,
+    });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(
+      await screen.findByText("Checked 8 of 8 changes for interface breaks. Not listed: 2 breaks made by commits outside this window's changes."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Nothing measured removes or breaks a public declaration.")).toBeNull();
+  });
+
   it("says breaks are not checked yet, and that it is refreshing, while nothing has been read", async () => {
     seen({
       briefing: {
@@ -402,6 +416,18 @@ describe("SinceYouLooked", () => {
     expect(screen.getByText(/The repository's model is writing a summary/)).toBeTruthy();
     // The measured briefing shows meanwhile.
     expect(screen.getByText("Might break for you")).toBeTruthy();
+  });
+
+  it("does not count the pending compare of the window's ends as a change", async () => {
+    const pending = { changes: 12, structure_read: 12, structure_failed: 0, summaries: 4, api_pending: true };
+    seen({ briefing: briefing({ coverage: { ...pending, structure_pending: 1 } }) });
+    const { unmount } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByText("Might break for you");
+    expect(screen.queryByText(/Still reading the structure/)).toBeNull();
+    unmount();
+    seen({ briefing: briefing({ coverage: { ...pending, structure_pending: 3 } }) });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/Still reading the structure of 2 larger changes/)).toBeTruthy();
   });
 
   it("opens a returning visit since the marker, in place of the seven-day line", async () => {

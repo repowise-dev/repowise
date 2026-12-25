@@ -527,6 +527,9 @@ export interface BriefingCoverage {
   api_eligible?: number;
   api_checked?: number;
   api_partial?: number;
+  api_outside?: number;
+  api_pending?: boolean;
+  api_reason?: string | null;
   complete?: boolean;
 }
 
@@ -664,6 +667,7 @@ export interface CallerCalleeEntry {
   edge_type: string;
   confidence: number;
   resolution_origin?: string | null;
+  guess?: boolean;
 }
 
 export interface CallersCalleesResponse {
@@ -3670,6 +3674,7 @@ export interface MeasuredRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -5351,6 +5356,7 @@ export interface RouteRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -5412,6 +5418,7 @@ export interface RunViewEvidence {
 export interface RunViewNode {
   id: string;
   kind: "app" | "worker" | "job" | "client" | "gateway" | "topic" | "store" | "outside" | "unplaced";
+  part_kind?: string;
   name: string;
   repo: string | null;
   repos: string[];
@@ -6070,6 +6077,7 @@ export interface StatementRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -6760,7 +6768,7 @@ export interface WorkspaceContractsResponse {
 }
 
 export interface WorkspaceCrossRepoAction {
-  kind: "breaking_contract";
+  kind: "breaking_contract" | "changed_contract";
   title: string;
   impact: string;
   count: number;
@@ -6868,6 +6876,7 @@ export interface WorkspaceExtractionDiagnostics {
   repo_breakdown?: WorkspaceRepoDiagnostics[];
   unmatched_consumers?: WorkspaceUnmatchedConsumer[];
   unmatched_by_reason?: Record<string, number>;
+  unmatched_counts?: WorkspaceUnmatchedCounts | null;
   orphan_providers?: WorkspaceOrphanProvider[];
   in_service_consumers?: WorkspaceUnmatchedConsumer[];
   providers_by_layer?: Record<string, number>;
@@ -6972,6 +6981,16 @@ export interface WorkspaceLinksBetweenResponse {
   totals: WorkspaceServiceLinksTotal[];
 }
 
+/** What is known of an HTTP call that surely has no route in the repo that should serve it. */
+export interface WorkspaceMissingRoute {
+  repo: string;
+  commit?: string | null;
+  line?: number | null;
+  function?: string | null;
+  usage?: string;
+  used_in?: string[];
+}
+
 export interface WorkspaceNodeArchitectureRole {
   id: string;
   repo?: string;
@@ -7002,6 +7021,24 @@ export interface WorkspaceOrphanProvider {
   other_files?: string[];
 }
 
+/**
+ * A package whose manifest declares a dependency on another package of its repo.
+ *
+ * Declared, not seen in use: for npm, shipped code also imports it.
+ */
+export interface WorkspacePackageDeclaration {
+  repo: string;
+  source: string | null;
+  source_service: string;
+  source_package: string;
+  source_folder: string;
+  target: string | null;
+  target_service: string;
+  target_package: string;
+  target_folder: string;
+  manifest: string;
+}
+
 /** One manifest dependency of one repo on another, as ``cross_repo_edges.json`` stores it. */
 export interface WorkspacePackageDepEntry {
   source_repo: string;
@@ -7021,6 +7058,7 @@ export interface WorkspaceRepoActions {
   status: "available" | "unavailable";
   reason?: string;
   horizons?: Record<string, ActionHorizon>;
+  owners?: Record<string, string>;
 }
 
 export interface WorkspaceRepoDiagnostics {
@@ -7043,12 +7081,15 @@ export interface WorkspaceRepoEntry {
   last_commit_at_index?: string | null;
   repo_id?: string | null;
   file_count?: number;
+  top_language?: string;
+  overview_written?: boolean | null;
   symbol_count?: number;
   page_count?: number;
   fresh_page_count?: number;
   doc_coverage_pct?: number;
   hotspot_count?: number;
   health_score?: number | null;
+  health_week_ago?: number | null;
   status?: string;
   docs_enabled?: boolean;
   docs_skip_reason?: string | null;
@@ -7189,6 +7230,7 @@ export interface WorkspaceSystemGraphMapResponse {
   nodes?: WorkspaceSystemNode[];
   edges?: WorkspaceSystemMapEdge[];
   groups?: WorkspaceServiceGroup[];
+  declared_packages?: WorkspacePackageDeclaration[];
 }
 
 export interface WorkspaceSystemGraphResponse {
@@ -7198,6 +7240,7 @@ export interface WorkspaceSystemGraphResponse {
   edges?: WorkspaceSystemEdge[];
   diagnostics?: WorkspaceExtractionDiagnostics;
   groups?: WorkspaceServiceGroup[];
+  declared_packages?: WorkspacePackageDeclaration[];
 }
 
 /** An edge of the map's lean view. Mirrors ``core.workspace.system_map_view``. */
@@ -7285,6 +7328,15 @@ export interface WorkspaceUnmatchedConsumer {
   contract_id: string;
   contract_type: string;
   reason: string;
+  sites?: number;
+  missing_route?: WorkspaceMissingRoute | null;
+}
+
+/** Consumers that matched no provider; calls to outside hosts are counted apart. */
+export interface WorkspaceUnmatchedCounts {
+  total?: number;
+  by_type?: Record<string, number>;
+  outside_hosts?: number;
 }
 
 /** A contract link the join could not follow, and why. */

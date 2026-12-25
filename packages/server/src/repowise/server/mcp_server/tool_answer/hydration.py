@@ -33,6 +33,7 @@ from repowise.server.mcp_server.tool_answer.config import (
     _STOPWORDS,
     _SYNTH_FULL_BODY_MAX_SYMBOLS,
     _SYNTH_FULL_SOURCE_LINES,
+    _WHOLE_CONSTANT_MAX_LINES,
 )
 from repowise.server.mcp_server.tool_answer.source import (
     _read_repo_text,
@@ -298,6 +299,7 @@ async def _hydrate_symbols_for_hits(
         text = text_cache.get(path)
         _attach_relevant_excerpts(kept, repo_root, path, text)
         _deepen_matched_excerpts(kept, repo_root, path, text)
+        _attach_whole_constants(kept, repo_root, path, text)
         # Sort final slice by start_line for natural reading order.
         kept.sort(key=lambda s: s["start_line"])
         h["symbols"] = kept
@@ -411,6 +413,22 @@ def _attach_relevant_excerpts(
         if src:
             s["source_excerpt"] = src
             bodied += 1
+
+
+def _attach_whole_constants(
+    kept: list[dict], repo_root: Path | None, path: str, text: str | None
+) -> None:
+    """Show each listed short multi-line constant whole, not its opening line."""
+    for s in kept:
+        if s.get("source_excerpt") or not s["_verified"]:
+            continue
+        if s["kind"] not in ("constant", "variable"):
+            continue
+        end = s.get("end_line") or 0
+        if 1 < end - s["start_line"] + 1 <= _WHOLE_CONSTANT_MAX_LINES and (
+            src := _read_symbol_source(repo_root, path, s["start_line"], end, text=text)
+        ):
+            s["source_excerpt"] = src
 
 
 def _deepen_matched_excerpts(

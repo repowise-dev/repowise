@@ -33,8 +33,10 @@ export type { WorkspaceBriefingResponse, WorkspaceSetupRepo, WorkspaceSetupRespo
 
 export async function getWorkspace(
   fetchOptions?: RequestInit,
+  /** `week_ago`: also read each repository's `health_week_ago`, which opens every index. */
+  opts?: { week_ago?: boolean },
 ): Promise<WorkspaceResponse> {
-  return apiGet<WorkspaceResponse>("/api/workspace", undefined, fetchOptions);
+  return apiGet<WorkspaceResponse>("/api/workspace", opts, fetchOptions);
 }
 
 export async function getWorkspaceContracts(opts?: {

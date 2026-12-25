@@ -155,7 +155,7 @@ describe("Fix first items", () => {
   });
 
   it("shows a due item's first step on the closed row, and the plan's own words when open", () => {
-    const first = "No test reaches this; add a characterization test for `run` before the edit.";
+    const first = "Check whether a test runs `run`; if none does, add a characterization test before the edit.";
     const step = {
       ...REFACTOR.action.steps[0]!,
       signature: "def _<name>(repo_path):",

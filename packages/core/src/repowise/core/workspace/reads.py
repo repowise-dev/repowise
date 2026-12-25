@@ -402,6 +402,29 @@ def breaking_changes_view(
     }
 
 
+def changes_between_repos(report: dict, severity: str) -> tuple[int, list[str]]:
+    """How many contract changes of *severity* reach a consumer in another
+    repository, and those repositories. ``impacted_consumers`` decides who is
+    reached: a change nobody is known to consume asks for no work, and naming a
+    table alike is not consuming it. Nor does a pair of schemas that could not
+    be compared, which is no known change."""
+    hit = [
+        reached
+        for c in report.get("changes", [])
+        if c.get("severity") == severity
+        and c.get("kind") != "schema_comparison_uncertain"
+        and (
+            reached := {
+                ic.get("repo")
+                for ic in c.get("impacted_consumers", [])
+                if not ic.get("same_name")
+            }
+            - {c.get("provider_repo"), None, ""}
+        )
+    ]
+    return len(hit), sorted(set().union(*hit))
+
+
 def _node_repo(node_id: str) -> str:
     """Repo alias for a system-graph node id (``repo`` or ``repo::service``)."""
     return node_id.split("::", 1)[0]

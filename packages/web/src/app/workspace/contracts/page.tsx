@@ -2,16 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Link2 } from "lucide-react";
 import { getTranslations } from "next-intl/server";
-import type { ExtractionDiagnostics } from "@repowise-dev/api-client/types";
+import type { ExtractionDiagnostics } from "@repowise-dev/types/workspace";
 import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede } from "@repowise-dev/ui/shared/page-lede";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
-import {
-  groupOrphanProviders,
-  unmatchedOutsideService,
-  unmatchedReasonsOutsideService,
-} from "@repowise-dev/ui/workspace/contract-facts";
+import { groupOrphanProviders } from "@repowise-dev/ui/workspace/contract-facts";
 import { MAX_PROMPT_ROWS } from "@repowise-dev/ui/workspace/contract-ai-prompt";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
 import {
@@ -136,7 +132,7 @@ export default async function ContractsPage({ searchParams }: Props) {
     },
     {
       label: t("ribbon.unmatched"),
-      value: diagnostics ? formatNumber(unmatchedOutsideService(diagnostics).length) : "",
+      value: diagnostics ? formatNumber(diagnostics.unmatched_counts?.total ?? 0) : "",
       sub: unmatchedReasonSub(t, diagnostics),
       hint: diagnostics ? unmatchedHint(tLinks, diagnostics) : undefined,
     },
@@ -192,6 +188,7 @@ export default async function ContractsPage({ searchParams }: Props) {
           <OverviewSection title={t("attention.title")}>
             <NeedsAttention
               unmatched={diagnostics.unmatched_consumers}
+              unmatchedTotal={diagnostics.unmatched_counts?.total ?? 0}
               // Counts plus a prompt's worth of rows per group, not all 1,000+.
               orphanGroups={groupOrphanProviders(diagnostics.orphan_providers, MAX_PROMPT_ROWS)}
             />
@@ -282,20 +279,21 @@ function listDescription(
 const REASON_KEYS: Record<string, string> = {
   no_provider: "reasons.no_provider",
   unlinked: "reasons.unlinked",
-  internal_only: "reasons.internal_only",
-  external_host: "reasons.external_host",
   ambiguous_provider: "reasons.ambiguous_provider",
 };
 
-/** Name why consumers went unmatched, since the count alone invites the wrong read. */
-function unmatchedReasonSub(
-  t: Translator,
-  diagnostics: ExtractionDiagnostics | null,
-): string {
-  if (!diagnostics) return "";
-  const reasons = Object.entries(unmatchedReasonsOutsideService(diagnostics.unmatched_by_reason))
+/**
+ * Name why consumers went unmatched, since the count alone invites the wrong read.
+ * Outside hosts are left out as they are from the count, so the parts add up to it.
+ */
+function unmatchedReasonSub(t: Translator, diagnostics: ExtractionDiagnostics | null): string {
+  if (!diagnostics?.unmatched_counts) return "";
+  const reasons = Object.entries(diagnostics.unmatched_by_reason)
+    .filter(([reason, n]) => n > 0 && reason !== "external_host")
     .sort((a, b) => b[1] - a[1]);
-  if (reasons.length === 0) return t("reasons.everyMatched");
+  if (reasons.length === 0) {
+    return diagnostics.unmatched_consumers.length === 0 ? t("reasons.everyMatched") : "";
+  }
   return reasons
     .map(([reason, n]) => `${n} ${t(REASON_KEYS[reason] ?? "reasons.unknown")}`)
     .join(", ");

@@ -38,7 +38,7 @@ from repowise.core.persistence.crud import (
 from repowise.core.persistence.crud.analysis.dead_code import dead_file_paths
 from repowise.core.persistence.models import GitMetadata
 from repowise.core.support_paths import is_support_path
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import file_test_flags
 
 from .components import detect_components
 from .containers import container_id, detect_containers
@@ -111,9 +111,11 @@ async def _external_views(
     result = await session.execute(query)
     rows = list(result.scalars())
     if context_only:
+        flags = await file_test_flags(session, repo_id, (r.declared_in for r in rows))
         rows = [
-            r for r in rows
-            if not (is_support_path(r.declared_in) or is_test_related_path(r.declared_in))
+            r
+            for r in rows
+            if not (is_support_path(r.declared_in) or flags.is_test_material(r.declared_in))
         ]
     priority = {"framework": 3, "service": 2, "tool": 1, "library": 0}
     by_name: dict[str, ExternalSystem] = {}

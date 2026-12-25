@@ -9,7 +9,7 @@ were no pages on that path to touch.
 Re-rendering costs nothing (no provider, no tokens), so the changed files'
 pages are re-rendered on every update, the same set the LLM path would
 regenerate. The work is deliberately narrow compared with
-``_persist_full_update``: no decision extraction, no decision evolution, no KG
+``full_persist.save_docs``: no decision extraction, no decision evolution, no KG
 enrichment. All three are prompting, and this path has no model.
 """
 

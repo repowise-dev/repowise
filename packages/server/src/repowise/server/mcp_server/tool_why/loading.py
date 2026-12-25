@@ -10,7 +10,7 @@ from repowise.core.analysis.decisions.adr_presence import removed_here
 from repowise.core.persistence.crud.authority import accepted_decision_ids, deprecation_notes
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionEvidence, GitMetadata, WikiSymbol
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -82,9 +82,9 @@ async def _defining_files(ctx: Any, repository_id: Any, query: str) -> list[dict
                 WikiSymbol.name.in_(names),
             )
         )
-        rows = [
-            r for r in res.all() if not is_excluded(r[1], spec) and not is_test_related_path(r[1])
-        ]
+        rows = [r for r in res.all() if not is_excluded(r[1], spec)]
+        flags = await file_test_flags(session, repository_id, (r[1] for r in rows))
+        rows = [r for r in rows if not flags.is_test_material(r[1])]
     out = _single_definitions(rows)
     return out if len({o["path"] for o in out}) <= _MAX_DEFINING_FILES else []
 

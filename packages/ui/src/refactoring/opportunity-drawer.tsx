@@ -411,8 +411,8 @@ function DrawerBody({
             </div>
           ) : (
             <p className="text-xs text-[var(--color-text-secondary)]">
-              No guarding tests found. Write one that pins the current behaviour before applying
-              these steps.
+              No guarding tests found. Check whether a test runs this code; if none does, write one that
+              pins the current behaviour before applying these steps.
             </p>
           )}
         </CollapsibleSection>

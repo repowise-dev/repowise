@@ -16,6 +16,9 @@ import type { FlowTermination, ResolutionOrigin } from "@repowise-dev/types/grap
  * `direct` and `scoped` differ in where the evidence came from, not in how
  * good it is: both required a real language rule to reach the target.
  * `name_match` had no such rule. That is the one line worth drawing on screen.
+ *
+ * The tier knows the origin and not the language, and some languages prove by a
+ * name what others guess. A row that carries `guess` is marked from that.
  */
 export type OriginTier = "direct" | "scoped" | "name_match";
 
