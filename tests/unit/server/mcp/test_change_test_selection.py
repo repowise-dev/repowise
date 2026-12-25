@@ -1190,7 +1190,6 @@ async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp
     """One-hop tests of the functions whose lines changed, in a run the selection makes."""
     import json
 
-    from repowise.core.analysis.changed_lines import ChangeSet, FileDiff
     from repowise.core.persistence.models import FunctionFact, WikiSymbol
     from repowise.server.mcp_server._test_selection import direct_test_selectors
 
@@ -1210,15 +1209,48 @@ async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp
             )
             s.add(FunctionFact(repository_id="repo1", symbol_id=sid, tests_json=json.dumps(tests)))
         await s.commit()
-    change = ChangeSet(
-        files={"src/a.py": FileDiff(path="src/a.py", new_lines={3, 21})},
-        deleted=set(), label="HEAD", base=None, head=None,
-    )
-
-    selectors = await direct_test_selectors(factory, change, _with_rule_tests())
+    selectors = await direct_test_selectors(factory, {"src/a.py": {3, 21}}, _with_rule_tests())
 
     # test_far is two hops out; test_other.py is not in the selection's run.
     assert selectors == ["tests/test_a.py::test_edited"]
+
+
+@pytest.mark.asyncio
+async def test_the_edited_functions_test_leads_when_the_change_shifts_lines(
+    engine, tmp_path, monkeypatch
+) -> None:
+    """The index has ``g`` on lines 5 and 6; the change edits it on line 10, where it has ``h``."""
+    import json
+
+    from repowise.core.persistence.models import FunctionFact, WikiSymbol
+
+    source = "".join(f"def {n}():\n    return {n!r}\n\n\n" for n in "fgh")
+    tests = {f"tests/test_{n}.py": f"from src.a import {n}\n" for n in "fgh"}
+    repo, base = _repo(tmp_path, {"src/a.py": source, **tests})
+    _commit(repo, {"src/a.py": "import os\n" * 4 + source.replace("'g'", "'gg'")}, "fix: g")
+    factory = await _index(
+        engine,
+        base,
+        {"src/a.py": False, **dict.fromkeys(tests, True)},
+        [(path, "src/a.py", "imports") for path in tests],
+    )
+    async with factory() as s:
+        for i, n in enumerate("fgh"):
+            sid = f"src/a.py::{n}"
+            s.add(
+                WikiSymbol(
+                    repository_id="repo1", file_path="src/a.py", symbol_id=sid, name=n,
+                    qualified_name=n, kind="function", start_line=1 + 4 * i, end_line=2 + 4 * i,
+                )
+            )
+            links = json.dumps([[f"tests/test_{n}.py::test_{n}", 1]])
+            s.add(FunctionFact(repository_id="repo1", symbol_id=sid, tests_json=links))
+        await s.commit()
+
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+
+    assert it["tests_to_run"][0] == "tests/test_g.py::test_g"
+    assert not {"tests/test_f.py::test_f", "tests/test_h.py::test_h"} & set(it["tests_to_run"])
 
 
 def test_a_test_the_change_edits_is_listed_whatever_rule_runs_it(tmp_path) -> None:

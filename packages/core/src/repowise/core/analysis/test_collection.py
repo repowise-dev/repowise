@@ -914,7 +914,9 @@ def _are_blobs(repo_path, specs: list[tuple[str, str]]) -> list[bool] | None:
     return [line == "blob" for line in lines]
 
 
-def query_lines(change, measured: str | None, repo_path=None) -> dict[str, set[int] | None]:
+def query_lines(
+    change, measured: str | None, repo_path=None, *, both_sides: bool = True
+) -> dict[str, set[int] | None]:
     """The lines to look up per file, in the line numbers of the commit the map was measured at.
 
     Coverage measured at the change's base is keyed in the old file's line
@@ -924,6 +926,10 @@ def query_lines(change, measured: str | None, repo_path=None) -> dict[str, set[i
     touched line in, or right beside, code edited between the two is matched
     by file. Measured anywhere else, or for a deleted or hunkless file, only
     the file can be matched (``None``).
+
+    A pure insertion has no old line: it counts as the lines on both sides of
+    it, or with *both_sides* off only as the line before, so code added
+    between two functions does not touch the second.
     """
     side = measured_side(change, measured)
     since = None if side else _diffs_since(repo_path, change, measured)
@@ -932,15 +938,40 @@ def query_lines(change, measured: str | None, repo_path=None) -> dict[str, set[i
         if not diff.hunks:
             lines[path] = None
         elif side:
-            lines[path] = _touched_lines(diff.hunks, side)
+            lines[path] = _touched_lines(diff.hunks, side, both_sides)
         elif since is not None:
             moved = since.get(path)
             lines[path] = _moved_back(
-                moved.hunks if moved else (), _touched_lines(diff.hunks, "old")
+                moved.hunks if moved else (), _touched_lines(diff.hunks, "old", both_sides)
             )
         else:
             lines[path] = None
     return lines
+
+
+def indexed_lines(change, indexed_commit: str | None, repo_path=None) -> dict[str, set[int]]:
+    """The lines *change* edits per file, numbered as the symbol index has them.
+
+    Code added right after a line counts as that line, so a function added
+    straight below another still names the one above. A file keeps its new-side
+    numbers when the index read it from the working tree, or when its lines
+    cannot be moved back (edited since the index in the same place, an index on
+    another branch). Never raises.
+    """
+    from ..workspace.state import read_repo_state
+
+    try:
+        moved = query_lines(change, indexed_commit, repo_path, both_sides=False)
+        state = read_repo_state(Path(repo_path)) if repo_path else {}
+        uncommitted = {*change.added, *(state.get("working_tree_paths") or ())}
+    except Exception as exc:  # what reads the lines stands without the move
+        log.debug("indexed_lines_failed", error=f"{type(exc).__name__}: {exc}")
+        moved, uncommitted = {}, set()
+    lines = {
+        path: diff.new_lines if path in uncommitted or moved.get(path) is None else moved[path]
+        for path, diff in change.files.items()
+    }
+    return {path: touched for path, touched in lines.items() if touched}
 
 
 def _diffs_since(repo_path, change, measured: str | None) -> dict | None:
@@ -998,12 +1029,13 @@ def measured_side(change, measured: str | None) -> str | None:
     return None
 
 
-def _touched_lines(hunks, side: str) -> set[int]:
-    """Lines the hunks touch on *side*; for a pure insertion or deletion, its two neighbours."""
+def _touched_lines(hunks, side: str, both_sides: bool = True) -> set[int]:
+    """Lines the hunks touch on *side*; for a pure insertion or deletion, its two
+    neighbours, or only the one before it with *both_sides* off."""
     lines: set[int] = set()
     for old_start, old_count, new_start, new_count in hunks:
         start, count = (old_start, old_count) if side == "old" else (new_start, new_count)
-        lines.update(range(start, start + count) if count else {start, start + 1} - {0})
+        lines.update(range(start, start + count) if count else {start, start + both_sides} - {0})
     return lines
 
 

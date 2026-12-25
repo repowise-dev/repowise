@@ -745,7 +745,14 @@ async def change_tests_block(
         result, selection, _ = await select_change_tests(repo_path, session_factory, change, repo)
     except Exception as exc:
         return degraded_block(exc), None
-    direct = await direct_test_selectors(session_factory, change, selection, repo) if agent else None
+    direct = None
+    if agent:
+        from repowise.core.analysis.test_collection import indexed_lines
+
+        lines = await asyncio.to_thread(
+            indexed_lines, change, result.get("indexed_commit"), repo_path
+        )
+        direct = await direct_test_selectors(session_factory, lines, selection, repo)
     block = selection_block(
         result, selection, collector, limit=limit, label=label, detail=detail, direct=direct
     )
@@ -753,24 +760,24 @@ async def change_tests_block(
 
 
 async def direct_test_selectors(
-    session_factory: Any, change: Any, selection: Selection, repo: str | None = None
+    session_factory: Any,
+    lines: dict[str, set[int]],
+    selection: Selection,
+    repo: str | None = None,
 ) -> list[str]:
-    """Runnable selectors of the tests that call a function the change edits,
-    one call away: the first per test file, then the rest, each in changed-file
-    and line order. Never raises: an empty list only means no such link is stored.
+    """Runnable selectors of the tests that call a function holding one of *lines*
+    (``indexed_lines``), one call away: the first per test file, then the rest,
+    each in changed-file and line order. Never raises: an empty list only means no
+    such link is stored.
 
     One-hop links from ``function_facts.tests_json`` were right on every
     hand-checked sample, where a file's test list mixes in import-only and
     rule-selected tests. A test file the selection does not run is left out.
-    Changed lines are the change's new side, read against the indexed spans;
-    a change far ahead of the index can miss a function that moved (the
-    upgrade is mapping lines through the diff since the indexed commit).
     """
     from repowise.core.analysis.function_test_map import decode_tests
     from repowise.core.persistence.database import get_session
     from repowise.server.mcp_server._helpers import _get_repo
 
-    lines = {path: diff.new_lines for path, diff in change.files.items() if diff.new_lines}
     if not lines:
         return []
     try:
