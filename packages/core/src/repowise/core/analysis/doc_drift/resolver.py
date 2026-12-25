@@ -77,7 +77,9 @@ def _is_tool_config_path(target: str) -> bool:
 # makes this file, so the tree not holding it is what the document says. Not
 # "Create a story following `docs/x.md`", which names a file to read.
 _READER_CREATES_RE = re.compile(
-    r"\bcreate:?\s+(?:(?:an?|the|new)\s+)*(?:[^.!?`,;:]{0,60}\b(?:at|named|called)\s+)?`\Z", re.I
+    r"\bcreate:?\s+(?:(?:an?|the|new)\s+)*"
+    r"(?:(?:(?!(?:to|that|which|and|then|by|from|with|for)\b)[\w-]+\s+){0,4}(?:at|named|called)\s+)?`\Z",
+    re.I,
 )
 
 # ``.claude/settings.local.json``: one person's copy of a tool's settings. A

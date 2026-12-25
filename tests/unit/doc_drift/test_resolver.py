@@ -802,6 +802,7 @@ def _verdicts(text: str, doc: str, tree: set[str], manifests: dict[str, str] | N
         ("Create a story following `src/mine.py`.", DriftVerdict.MISSING),
         ("Create one. See `src/mine.py`.", DriftVerdict.MISSING),
         ("To create a new config, look at `src/mine.py`.", DriftVerdict.MISSING),
+        ("Create a story to check the notes at `src/mine.py`.", DriftVerdict.MISSING),
         ("This creates `src/mine.py`.", DriftVerdict.MISSING),
         ("Private rules go in `src/.tool/config.local.json`.", DriftVerdict.UNCHECKABLE),
         ("Read `src/local.json`.", DriftVerdict.MISSING),
