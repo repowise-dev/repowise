@@ -8,6 +8,7 @@ import pytest
 
 from repowise.core.generation.api_contract_detector import detect_code_api_contracts
 from repowise.core.ingestion.models import FileInfo, HeritageRelation, Import, ParsedFile, Symbol
+from repowise.core.pipeline import run_pipeline
 
 
 def _file(path: str, language: str, is_test: bool = False) -> FileInfo:
@@ -194,3 +195,19 @@ def test_already_flagged_file_is_untouched():
 def test_unknown_language_skipped():
     pf = _parsed("main.rb", "ruby")
     assert detect_code_api_contracts([pf]) == 0
+
+
+async def test_an_index_tags_a_code_contract_in_the_knowledge_graph(tmp_path) -> None:
+    """An update flags these files before it builds the graph of them, so an init has to."""
+    (tmp_path / "api.py").write_text(
+        "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n"
+        "@router.get('/users')\ndef users():\n    return []\n",
+        encoding="utf-8",
+    )
+
+    result = await run_pipeline(tmp_path, generate_docs=False)
+
+    (node,) = [n for n in result.knowledge_graph_result.nodes if n["id"] == "file:api.py"]
+    assert "api_contract" in node["tags"]
+    # Reachability reads the graph's own node, which an update does not flag either.
+    assert not result.graph_builder.graph().nodes["api.py"].get("is_api_contract")
