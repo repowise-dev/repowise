@@ -352,14 +352,18 @@ class _Builder:
             if workload.once:  # a job that fills the store, with the store's image
                 self._not_drawn([workload])
                 continue
+            said = [w for w in workloads if w.name == workload.name and _says_image(w)]
+            own = [w for w in said if w.repo == workload.repo]
+            entries = [workload] if _says_image(workload) else own
+            if image := next(filter(None, map(_store_image, entries)), None):
+                # Its own repo says what it is, whatever another repo calls the same.
+                self._add_store(workload, IMAGE_KINDS[image], image)
+                continue
             node = self._add_store(workload, kind, product)
-            if not _says_image(workload):
-                if workload.name == product:
-                    continue  # its own name says what it is
-                named = [w for w in workloads if w.name == workload.name and _says_image(w)]
-                if named and all(w.repo != workload.repo for w in named):
-                    # Known from another repo, and one that says it is enough.
-                    self._started_by(node, min(named, key=lambda w: (w.repo is None, w.file)))
+            if not entries and workload.name == product:
+                continue
+            if said and not entries:  # known from another repo: one that says it is enough
+                self._started_by(node, min(said, key=lambda w: (w.repo is None, w.file)))
             if unit is not None:
                 self._built_from(node, unit)
 
@@ -840,6 +844,12 @@ def _around(units: list[tuple[DeployedUnit, _Node]], file: str) -> list[tuple[De
 def _says_image(workload: DeployedWorkload) -> bool:
     """Whether its own deploy file says what it runs: not for ``image: ${DB_IMAGE}``."""
     return workload.folder is not None or bool(known_image_name(workload.image))
+
+
+def _store_image(workload: DeployedWorkload) -> str:
+    """The known store or broker its deploy file runs as it is, else ``""``."""
+    image = known_image_name(workload.image) if workload.folder is None else ""
+    return image if IMAGE_KINDS.get(image) in (STORE, BROKER) else ""
 
 
 def _listens(unit: DeployedUnit) -> bool:
