@@ -557,8 +557,8 @@ export interface BriefingShape {
 }
 
 /**
- * Changes whose titles share words and that touch the same code, or that
- * work in one folder when their titles say nothing.
+ * An area several changes worked on: the scope their titles declare, else
+ * the folder.
  */
 export interface BriefingStory {
   title: string;

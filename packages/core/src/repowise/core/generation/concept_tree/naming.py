@@ -109,6 +109,10 @@ def _humanise(segment: str) -> str:
         if word in _WHOLE_WORDS or word[0].isupper() or _BRAND_SHAPE.fullmatch(word):
             out.append(word)
             continue
+        # ``k8s``, ``i18n``: a number between letters is part of one word.
+        if re.fullmatch(r"[a-z]\d+[a-z]", word):
+            out.append(word.capitalize())
+            continue
         parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+|\d+", word) or [word]
         cased = [p.capitalize() if p.islower() else p for p in parts]
         # A trailing number belongs to the word it was written against: the
@@ -141,7 +145,7 @@ _GENERIC_TAILS = frozenset(
 )
 
 
-def _subject_title(directory: str) -> str:
+def subject_title(directory: str) -> str:
     """The directory's own name, with its parent's when its own is generic.
 
     The last segment is what a reader calls the directory ("Dead Code", not
@@ -202,7 +206,7 @@ def deterministic_title(group: ConceptGroup, layer_label: str = "") -> str:
     if group.packages:
         return recase(_package_rollup_title(group.packages))
     runs = sibling_runs(group)
-    title = _subject_title(runs[0][0] if runs else group.target_path)
+    title = subject_title(runs[0][0] if runs else group.target_path)
     if not title:
         # The repository root has no path segments to name it by. It is a real
         # place and a common one — top-level entry points live there — so it

@@ -1,8 +1,10 @@
-"""Stories of a window: grouped only on shared words and a shared place."""
+"""Stories of a window: the areas its titles declare, else its folders."""
 
 from __future__ import annotations
 
 import random
+
+import pytest
 
 from repowise.core.changes import stories
 from repowise.core.changes.ranking import ChangeFacts
@@ -13,36 +15,32 @@ def _ch(cid: str, title: str, *paths: str, lines: int = 100, category: str = "fe
     return ChangeFacts(cid, title, None, {"c": lines}, category=category, files=files)
 
 
-def _others(n: int = 12) -> list[ChangeFacts]:
-    """Changes with nothing in common, so a shared word is worth something."""
+def _others(n: int = 8, scoped: bool = True) -> list[ChangeFacts]:
+    """Changes with an area each, too small to be a story."""
     nouns = (
-        "invoice ledger mailbox palette beacon turbine glacier walnut compass lantern harbor meadow"
+        *("invoice", "ledger", "mailbox", "palette", "beacon"),
+        *("turbine", "glacier", "walnut", "compass", "lantern"),
     )
-    verbs = "parses rotates paints greets weighs folds stacks sorts trims marks counts seals"
-    pairs = list(zip(nouns.split(), verbs.split(), strict=True))[:n]
-    return [_ch(f"x{i}", f"{a} {b} quickly", f"src/{a}/{b}.py") for i, (a, b) in enumerate(pairs)]
+    return [
+        _ch(f"x{i}", f"fix({a}): seal {a}" if scoped else f"Seal {a}", f"src/{a}/x.py")
+        for i, a in enumerate(nouns[:n])
+    ]
 
 
 def _calls() -> list[ChangeFacts]:
     langs = ("C#", "Python", "TypeScript and JavaScript", "Rust")
     return [
-        _ch(
-            f"pr-{i}",
-            f"feat(ingestion): resolve {n} calls by type (#{i})",
-            "src/calls/a.py",
-            f"src/calls/{i}.py",
-            lines=900 - i,
-        )
+        _ch(f"pr-{i}", f"feat(ingestion): resolve {n} calls by type (#{i})", "src/calls/a.py")
         for i, n in enumerate(langs)
     ]
 
 
-def test_one_change_per_language_is_one_story():
-    [story] = stories.window_stories([*_others(), *_calls()])
-    assert story.title == "Resolve calls by type"
-    assert story.changes == ["pr-0", "pr-1", "pr-2", "pr-3"]
-    assert story.paths == ["src/calls/a.py"]
-    assert "4 titles share “resolve calls by type”" in story.why
+def test_a_declared_scope_is_the_story_and_its_main_thread_leads():
+    big = _ch("big", "fix(ingestion): read archives", "src/calls/z.py", lines=9000)
+    [story] = stories.window_stories([*_others(), big, *_calls()])
+    assert (story.title, story.paths) == ("Ingestion", ["src/calls"])
+    assert story.changes == ["pr-0", "pr-1", "pr-2", "pr-3", "big"]
+    assert story.why == "5 of 13 changes (38%), 4 of them on “resolve calls by type”."
 
 
 def test_the_order_of_the_changes_does_not_matter():
@@ -52,133 +50,100 @@ def test_the_order_of_the_changes_does_not_matter():
     assert stories.window_stories(changes) == before
 
 
-def test_shared_words_in_unrelated_places_are_no_story():
-    apart = [_ch(f"p{i}", "cache eviction policy", f"src/area{i}/x.py") for i in range(4)]
-    assert stories.window_stories([*_others(), *apart]) == []
+@pytest.mark.parametrize(
+    "title",
+    [
+        "fix(code-health): {}",
+        "[code_health] {}",
+        "[3/n] [code-health] {}",
+        "code-health: {}",
+        ":bug: Code-Health: {}",
+        "feat(code-health, web)!: {}",
+        "Fixes #12: ABC-3 code-health: {}",
+        "✨ fix: code-health: {}",
+    ],
+)
+def test_every_way_to_declare_an_area(title):
+    three = [_ch(f"c{i}", title.format(w), "a.py") for i, w in enumerate(("one", "two", "six"))]
+    [story] = stories.window_stories([*_others(), *three])
+    assert (story.title, len(story.changes)) == ("Code Health", 3)
 
 
-def test_one_place_with_unrelated_titles_is_no_story():
-    here = [
-        _ch("a", "feat(core): colour picker", "src/core/a.py"),
-        _ch("b", "feat(core): retry webhook", "src/core/a.py"),
-        _ch("c", "feat(core): export archive", "src/core/a.py"),
+@pytest.mark.parametrize(
+    "title", ["fix: {}", "[WIP] {}", "chore(deps): {}", "ENG-42: {}", "#7: {}"]
+)
+def test_a_kind_or_an_issue_is_no_area(title):
+    category = "deps" if "deps" in title else "fix"
+    some = [
+        _ch(f"c{i}", title.format(w), "a.py", category=category)
+        for i, w in enumerate(("one", "two", "six"))
     ]
-    assert stories.window_stories([*_others(), *here]) == []
+    assert stories.window_stories([*_others(), *some]) == []
 
 
-def test_a_file_most_changes_touch_joins_nothing():
-    changes = [_ch(c.change_id, c.title, "main.py") for c in _others()]
-    changes += [_ch(f"p{i}", "cache eviction policy", "main.py") for i in range(2)]
+def test_an_area_of_docs_and_tests_and_a_revert_tell_no_story():
+    notes = [_ch(f"d{i}", f"docs(guide): page {i}", category="docs") for i in range(4)]
+    undone = [_ch(f"r{i}", 'Revert "feat(cache): warm it"', "src/c.py") for i in range(4)]
+    assert stories.window_stories([*_others(), *notes, *undone]) == []
+
+
+def test_a_few_changes_of_a_busy_window_are_no_story():
+    busy = [_ch(f"b{i}", f"fix(area{i}): seal", "a.py") for i in range(100)]
+    five = [_ch(f"w{i}", f"fix(web): part {i}", "a.py") for i in range(5)]
+    assert stories.window_stories([*busy, *five]) == []
+    assert stories.window_stories([*busy[:90], *five])[0].title == "Web"
+
+
+def test_without_scopes_the_folder_is_the_area():
+    views = [_ch(f"v{i}", f"Seal view {i}", f"src/shop/views/{i}.py") for i in range(4)]
+    data = [_ch(f"j{i}", f"Update data {i}", "src/lang/all.json") for i in range(4)]
+    [story] = stories.window_stories([*_others(scoped=False), *views, *data])
+    assert (story.title, story.paths) == ("Shop Views", ["src/shop/views"])
+    assert story.changes == ["v0", "v1", "v2", "v3"]
+
+
+def test_a_folder_gives_way_to_the_ones_inside_that_hold_half_of_it():
+    def at(folder: str, n: int) -> list[ChangeFacts]:
+        return [_ch(f"{folder}{i}", f"Seal {i}", f"{folder}/{i}.py".lstrip("/")) for i in range(n)]
+
+    rest = _others(10, scoped=False)
+    inner = stories.window_stories([*rest, *at("db/sql", 3), *at("db/orm", 1)])
+    assert [s.title for s in inner] == ["SQL"]
+    outer = stories.window_stories(
+        [*rest, *at("db/sql", 3), *at("db/orm", 2), *at("db/x", 2), *at("", 2)]
+    )
+    assert [(s.title, len(s.changes)) for s in outer] == [("DB", 7)]
+
+
+def test_a_folder_most_of_the_window_works_in_says_nothing():
+    changes = [_ch(f"c{i}", f"Seal {i}", f"shop/{'abcdefghijkl'[i]}/x.py") for i in range(12)]
     assert stories.window_stories(changes) == []
 
 
-def test_a_phrase_needs_three_changes_and_names_the_story():
-    titles = (
-        "graphite dark mode",
-        "readable avatars in dark mode",
-        "dark mode for charts and tables",
-    )
-    dark = [_ch(f"d{i}", f"feat: {t}", "ui/theme/a.ts") for i, t in enumerate(titles)]
-    [story] = stories.window_stories([*_others(), *dark])
-    assert (story.title, len(story.changes)) == ("Dark mode", 3)
-    assert stories.window_stories([*_others(), dark[1], dark[2]]) == []
+def test_a_branch_name_on_every_merge_is_no_thread():
+    same = [_ch(f"m{i}", f"Develop jordan {i}", "src/billing/tax.py") for i in range(4)]
+    [story] = stories.window_stories([*_others(scoped=False), *same])
+    assert story.why == "4 of 12 changes (33%)."
 
 
-def test_words_that_read_as_no_phrase_take_the_largest_changes_title():
-    pair = [
-        _ch("a", "walkthrough catalog pages", "ui/t/a.ts", lines=10),
-        _ch("b", "one catalog holds every walkthrough", "ui/t/a.ts", lines=500),
-    ]
-    [story] = stories.window_stories([*_others(), *pair])
-    assert story.title == "One catalog holds every walkthrough"
-    assert "the words “catalog walkthrough”" in story.why
-
-
-def test_titles_that_say_nothing_are_named_by_their_folder():
-    poor = [
-        _ch(f"w{i}", t, "src/billing/tax.py") for i, t in enumerate(("fix", "wip", "more fixes"))
-    ]
-    [story] = stories.window_stories([*_others(), *poor])
-    assert story.title == "Changes in src/billing"
-    assert stories.window_stories([*_others(), *poor[:2]]) == []
-
-
-def test_one_title_on_every_merge_names_no_story():
-    same = [_ch(f"m{i}", f"Develop jordan {i}", "src/billing/tax.py") for i in range(3)]
+def test_a_phrase_that_repeats_the_area_is_no_thread():
+    same = [_ch(f"m{i}", f"feat(dark-mode): dark mode {w}", "a.py") for i, w in enumerate("abc")]
     [story] = stories.window_stories([*_others(), *same])
-    assert story.title == "Changes in src/billing"
-
-
-def test_plain_title():
-    assert stories.plain_title("Fixes #24025: Validate items (#24026)") == "Validate items"
-    assert stories.plain_title("[ui][table] feat(a)!: sort rows") == "sort rows"
-    assert stories.plain_title("fix: closed ABC-12") == "closed"
-    assert stories.plain_title(":sparkles: web/ui: login page") == "login page"
-    assert stories.plain_title("Decode UTF-8 names (ENG-42)") == "Decode UTF-8 names"
-    assert stories.plain_title("std::vector use") == "std::vector use"
-
-
-def test_a_word_keeps_the_prefix_that_turns_it_round():
-    pair = [
-        _ch(f"u{i}", f"Un-ignore vendored {w}", "src/scan.py")
-        for i, w in enumerate(("folders", "paths"))
-    ]
-    [story] = stories.window_stories([*_others(), *pair])
-    assert story.title == "Un-ignore vendored"
-
-
-def test_a_number_that_names_a_thing_stays():
-    three = [
-        _ch(f"u{i}", f"Decode UTF-8 {w}", "src/scan.py")
-        for i, w in enumerate(("names", "bodies", "headers"))
-    ]
-    [story] = stories.window_stories([*_others(), *three])
-    assert story.title == "Decode UTF-8"
-
-
-def test_a_scope_or_a_revert_makes_no_story():
-    scoped = [
-        _ch(f"s{i}", f"web/ui: {w}", "web/a.ts")
-        for i, w in enumerate(("login", "logout", "avatars"))
-    ]
-    undone = [
-        _ch("a", "Cache archive reads", "src/c.py"),
-        _ch("b", 'Revert "Cache archive reads"', "src/c.py"),
-    ]
-    assert stories.window_stories([*_others(), *scoped, *undone]) == []
-
-
-def test_a_title_cut_inside_backticks_keeps_none():
-    assert stories._quoted("a `b c` d", 3, 4) == "b"
-    assert stories._quoted("a `b` d", 3, 4) == "`b`"
-    assert stories._quoted("retry (with backoff) uploads", 0, 19) is None
-
-
-def test_a_name_before_the_same_words_is_no_repeat():
-    sites = [_ch(f"s{i}", f"{n}: switch to torznab", "src/sites/a.cs") for i, n in enumerate("pq")]
-    [story] = stories.window_stories([*_others(), *sites])
-    assert story.title == "Switch to torznab"
-
-
-def test_bumps_docs_and_data_files_tell_no_story():
-    bumps = [_ch(f"b{i}", "bump lodash catalog", "src/a/x.ts", category="deps") for i in range(4)]
-    data = [_ch(f"j{i}", "third party licenses", "src/licenses.json") for i in range(4)]
-    assert stories.window_stories([*_others(), *bumps, *data]) == []
+    assert "of them" not in story.why
 
 
 def test_at_most_three_stories_and_no_change_twice():
-    topics = ("amber falcon", "cobalt heron", "crimson otter", "violet badger")
     many = [
-        _ch(f"{k}{i}", topic, f"src/{topic.split()[1]}/a.py")
-        for k, topic in enumerate(topics)
+        _ch(f"{k}{i}", f"fix({k}): part {i}", "a.py")
+        for k in ("amber", "cobalt", "crimson", "violet")
         for i in range(3)
     ]
-    found = stories.window_stories([*_others(), *many])
+    found = stories.window_stories(many)
     ids = [cid for s in found for cid in s.changes]
     assert len(found) == stories.STORIES_MAX and len(ids) == len(set(ids))
 
 
-def test_small_windows():
+def test_a_quiet_window_is_its_own_list():
     assert stories.window_stories([]) == []
-    assert stories.window_stories([_ch("a", "", "a.py")]) == []
-    assert stories.window_stories(_calls()[:1]) == []
+    assert stories.window_stories(_calls() * 2) == []
+    assert stories.window_stories([_ch(f"e{i}", "") for i in range(12)]) == []

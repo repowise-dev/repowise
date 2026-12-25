@@ -328,18 +328,18 @@ class BriefingStoryChange(BaseModel):
 
 
 class BriefingStory(BaseModel):
-    """Changes whose titles share words and that touch the same code, or that
-    work in one folder when their titles say nothing."""
+    """An area several changes worked on: the scope their titles declare, else
+    the folder."""
 
-    #: The words the titles share, the largest change's title, or the folder.
     title: str
     change_count: int
-    #: The first 10 of ``change_count``, most production lines first.
+    #: The first 10 of ``change_count``: those that share a phrase, then the
+    #: most production lines.
     changes: list[BriefingStoryChange]
     components: list[str]
-    #: Up to 3 files, or folders, that several of the changes touched.
+    #: Up to 3 folders.
     paths: list[str]
-    #: The evidence for the group, in one line.
+    #: Its share of the window and the phrase its changes share, in one line.
     why: str
 
 
@@ -403,7 +403,7 @@ class ChangeBriefingResponse(BaseModel):
 
     window: BriefingWindow
     depth: Literal["plain", "technical"]
-    #: Up to 3, best first; empty when no group of changes tells an honest one.
+    #: Up to 3, largest first; empty when no area stands out.
     stories: list[BriefingStory] = []
     themes: list[BriefingTheme]
     #: Public API the window removed or changed in a way not known to be safe,

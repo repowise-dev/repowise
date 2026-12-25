@@ -39,7 +39,7 @@ Four signals rank a component:
 - Public API removed or changed in a breaking way.
 - Changes a user would notice, when summaries exist.
 
-Above them come up to three **main stories**: changes whose titles share words and that touch the same code, such as five "resolve ... calls by type" changes. Changes with titles that say nothing ("fix") are grouped by their folder. When no group is clear, no story is shown.
+Above them come up to three **main stories**: the areas most of the changes worked on, such as "Workspace, 76 of 446 changes (17%)". An area is the scope the titles declare (`fix(workspace): ...`), or the folder when most titles declare none. When several changes in an area share a phrase, such as "resolve calls by type", the story names it. When no area stands out, or the window has fewer than 10 changes, no story is shown.
 
 After the top components come the shape of the code over the window and a **Might break for you** list of public functions, classes and other declarations that were removed or changed. Each row is `measured` or `uncertain`, and only measured rows are called breaking. The briefing also says how many changes it checked, so an empty list means nothing was found in those.
 

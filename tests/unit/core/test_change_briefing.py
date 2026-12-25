@@ -692,7 +692,7 @@ def test_the_briefing_carries_its_stories_with_every_change_counted():
     ]
     changes = [
         ChangeFacts(
-            f"pr-{i}", f"feat: {n} parser streams tokens", when, {"core": 50 - i, "web": 1},
+            f"pr-{i}", f"feat(parser): {n} streams tokens", when, {"core": 50 - i, "web": 1},
             category="feature", files={"core/tokens.py": 50 - i},
         )
         for i, n in enumerate(names)
@@ -700,7 +700,8 @@ def test_the_briefing_carries_its_stories_with_every_change_counted():
     facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(12, 0, 0))
     window = br.Window("7d", when, anchor=when)
     [story] = br.build_briefing(window, facts, [], "plain")["stories"]
-    assert story["title"] == "Parser streams tokens"
+    assert story["title"] == "Parser" and story["paths"] == []
+    assert story["why"] == "12 of 12 changes (100%), 12 of them on “streams tokens”."
     assert story["change_count"] == 12 and len(story["changes"]) == br.STORY_CHANGES
     assert story["changes"][0] == {"id": "pr-0", "title": changes[0].title, "ref": "#0"}
     assert story["components"] == ["core", "web"]  # most lines first

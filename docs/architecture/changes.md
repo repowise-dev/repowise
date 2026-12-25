@@ -22,7 +22,7 @@ All paths are under `packages/core/src/repowise/core/`.
 | `changes/period.py` | Every change of a period with its checklist, for `changes export` and `report changes` |
 | `changes/summary.py`, `summary_job.py` | The plain-words summary, and the detached process that writes it |
 | `changes/ranking.py` | Ranks the components a window touched |
-| `changes/stories.py` | Groups a window's changes into its main stories |
+| `changes/stories.py` | The areas a window worked on, and the main thread of each |
 | `changes/briefing.py`, `brief_text.py` | The briefing, and its plain-text form |
 | `suspects/` | The suspects ranking ([measurement](bug-history.md#suspects-ranking-measured)) |
 | `report/` | Reports over stored findings ([below](#reports)) |
@@ -196,21 +196,19 @@ drown the rest.
 
 ### Main stories
 
-`changes/stories.py` groups the window's changes with no model. A story needs both kinds of
-evidence:
+`changes/stories.py` says which areas of the code the window worked on, with no model.
 
-- **Words.** All its titles share them, once the type, scope, issue numbers, language names and
-  words that say nothing ("add", "fix") are left out. Words rare in the window weigh more. Two or more
-  words must be half of each title by weight, or three or more 70% of its words, a phrase of two adjacent words a quarter over three changes, and
-  a single word 40% over three changes (one more than a tenth of the titles hold does not count).
-- **Place.** Its changes are joined by code files or folders they share. A file or folder more than
-  a fifth of the window's changes touch joins nothing, unless half of those changes are the story's own.
+- **The area is the author's own word**, when at least half of the titles declare one: `fix(workspace):`,
+  `[material-ui]` or `parser:`. A type (`fix:`), a version bump or a revert is no area.
+- **Otherwise it is a folder**: the deepest one that holds most of a change's code. A folder is left out when it
+  holds more than 40% of the window, or when its name says nothing (`src`, `core`, a segment most of the
+  paths share). It gives way to the folders inside it when they hold half of its changes.
+- An area needs 3 changes and 5% of the window, and is left out when most of its changes are docs, tests, chores or
+  dependency bumps. The largest 3 are shown.
+- Its **main thread** is the phrase its titles share ("resolve calls by type"), over at least 3 titles
+  and 10% of the area. Language names are left out of titles first. The thread's changes come first in `changes`, and `why` names it.
 
-Titles that say nothing, or repeat word for word, are grouped by folder instead, from three changes.
-Version bumps, docs, tests, chores and reverts tell no story, nor does a change to data, markup or style files alone. The title is
-the words the titles share, as one of them writes them, or the largest change's title when they do not
-read as one phrase. At most 3 stories are shown, scored by changes, closeness of titles and the
-logarithm of production lines, and none when nothing passes.
+A window under 10 changes has no stories: its changes are the list.
 
 ### What is read for structure
 
@@ -360,7 +358,7 @@ counts.
 | Field | Holds |
 |---|---|
 | `window` | The window, with `cursor` and `history_reset` |
-| `stories` | Up to 3 groups of changes: `title`, `change_count`, `changes` (`{id, title, ref}`, the largest 10), `components`, `paths` and `why` |
+| `stories` | Up to 3 areas, largest first: `title`, `change_count`, `changes` (`{id, title, ref}`, 10 of them, main thread first), `components`, `paths` (folders) and `why` |
 | `themes` | The top components with their `signals` and changes |
 | `might_break`, `might_break_total` | Rows with `ref`, `qualified` (`Class.method`) and `certainty` |
 | `shape` | The shape of the code, with `links_total` |

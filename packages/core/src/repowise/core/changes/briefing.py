@@ -71,7 +71,7 @@ THEME_CHANGES = 5
 MATERIAL_CHANGES = 10
 #: Changes outside the themes the material still names, largest first.
 MATERIAL_OTHERS = 25
-#: Changes listed under each story, largest first; its count is of all of them.
+#: Changes listed under each story; its count is of all of them.
 STORY_CHANGES = 10
 #: Rows listed per measured fact.
 FACT_ROWS = 20
