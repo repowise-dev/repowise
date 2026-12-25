@@ -667,6 +667,7 @@ export interface CallerCalleeEntry {
   edge_type: string;
   confidence: number;
   resolution_origin?: string | null;
+  guess?: boolean;
 }
 
 export interface CallersCalleesResponse {
