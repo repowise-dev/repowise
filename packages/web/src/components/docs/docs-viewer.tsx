@@ -10,6 +10,7 @@ import { summarizeFixHistory } from "@repowise-dev/ui/lib/fix-history";
 import { DocsReader } from "@repowise-dev/ui/docs/docs-reader";
 import { RailLabel } from "@repowise-dev/ui/docs/page-name";
 import { docsPagePath, fileEntityPath } from "@repowise-dev/ui/shared/entity";
+import { topPercent } from "@repowise-dev/ui/lib/format";
 import { isModelWrittenType } from "@repowise-dev/ui/lib/page-types";
 import { PageGenerateButton } from "./page-generate-button";
 import { Badge } from "@repowise-dev/ui/ui/badge";
@@ -68,13 +69,13 @@ function DocsSidebar({ repoId, targetPath }: { repoId: string; targetPath: strin
           "Signals" label, so the rows speak for themselves. */}
       <div className="space-y-1.5">
         <Fact label="PageRank">
-          {t("viewer.topPercent", { pct: 100 - metrics.pagerank_percentile })}
+          {t("viewer.topPercent", { pct: topPercent(metrics.pagerank_percentile) })}
         </Fact>
         <Fact label={t("viewer.centrality")}>
           {/* Never measured is said, not ranked. */}
           {metrics.betweenness_scored === false
             ? t("viewer.notScored")
-            : t("viewer.topPercent", { pct: 100 - metrics.betweenness_percentile })}
+            : t("viewer.topPercent", { pct: topPercent(metrics.betweenness_percentile) })}
         </Fact>
         <Fact label={t("viewer.degree")}>
           {t("viewer.degreeValue", { inbound: metrics.in_degree, outbound: metrics.out_degree })}
