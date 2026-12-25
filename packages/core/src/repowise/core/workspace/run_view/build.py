@@ -353,13 +353,15 @@ class _Builder:
                 self._not_drawn([workload])
                 continue
             node = self._add_store(workload, kind, product)
+            if not _says_image(workload):
+                if workload.name == product:
+                    continue  # its own name says what it is
+                named = [w for w in workloads if w.name == workload.name and _says_image(w)]
+                if named and all(w.repo != workload.repo for w in named):
+                    # Known from another repo, and one that says it is enough.
+                    self._started_by(node, min(named, key=lambda w: (w.repo is None, w.file)))
             if unit is not None:
                 self._built_from(node, unit)
-            if not _says_image(workload) and workload.name != product:
-                # What runs here is known from the entries of that name that say it.
-                for other in workloads:
-                    if other.name == workload.name and _says_image(other):
-                        self._started_by(node, other)
 
     def _add_store(self, workload: DeployedWorkload, kind: str, product: str) -> _Node:
         key = "product" if kind == STORE else "broker"

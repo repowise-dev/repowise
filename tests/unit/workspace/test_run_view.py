@@ -951,11 +951,43 @@ def test_a_store_needs_every_repo_it_was_read_from(
     assert "postgres" not in repr(seen) and "infra" not in repr(seen)
 
 
-def test_a_store_named_after_its_product_needs_only_its_own_repo(tmp_path: Path) -> None:
+def test_a_store_known_from_several_repos_needs_one_of_them(tmp_path: Path) -> None:
+    says = "services:\n  db: {image: 'postgres:16'}\n"
     files = {
-        "shop/compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n",
-        "infra/compose.yml": "services:\n  postgres: {image: 'postgres:16'}\n",
+        "shop/compose.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+        "infra/compose.yml": says,
+        "ops/compose.yml": says,
     }
+    view = _view(tmp_path, files, {r: RepoServices() for r in ("shop", "infra", "ops")})
+    [store] = [n for n in view["nodes"] if "shop" in n["repos"]]
+    assert store["repos"] == ["infra", "shop"]
+
+
+@pytest.mark.parametrize(
+    ("shop", "infra"),
+    [
+        (
+            {"compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n"},
+            {"compose.yml": "services:\n  postgres: {image: 'postgres:16'}\n"},
+        ),
+        (
+            {"compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n"},
+            {"postgres/Dockerfile": "FROM postgres:16\nCMD postgres\n"},
+        ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+            },
+            {"compose.yml": "services:\n  db: {image: 'postgres:16'}\n"},
+        ),
+    ],
+)
+def test_a_store_its_own_repo_names_needs_no_other(
+    tmp_path: Path, shop: dict[str, str], infra: dict[str, str]
+) -> None:
+    files = {f"shop/{name}": text for name, text in shop.items()}
+    files |= {f"infra/{name}": text for name, text in infra.items()}
     view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
     [store] = visible_run_view(view, ["shop"])["nodes"]
     assert store["repos"] == ["shop"] and store["detail"] == {"product": "postgres"}
