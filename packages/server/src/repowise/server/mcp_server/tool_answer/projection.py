@@ -390,8 +390,8 @@ def _rewrite_degraded_answer(payload: dict[str, Any]) -> None:
 
 
 def _lead_with_findings(payload: dict[str, Any]) -> None:
-    """Open an answer no model wrote with the callers the graph found, or with
-    the names in the question that no code writes.
+    """Open an answer no model wrote with the callers the graph found, with the
+    tests the question asked for, or with the names in it that no code writes.
 
     Synthesised prose already had them as evidence; the keyless and union
     replies are assembled text, so a finding has to be stated. The
@@ -402,6 +402,8 @@ def _lead_with_findings(payload: dict[str, Any]) -> None:
     absent = payload.pop("_absent_names_answer", None)
     if not (payload.get("degraded") or payload.get("grounding") == "exact_symbol"):
         return
+    if tests := payload.pop("covering_tests", None):
+        sentence = f"{sentence} {tests}" if sentence else tests
     if sentence:
         payload["answer"] = f"{sentence} {payload.get('answer') or ''}".rstrip()
     if users:

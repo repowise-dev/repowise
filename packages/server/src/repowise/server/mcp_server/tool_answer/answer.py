@@ -172,6 +172,10 @@ from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
     _cache_disabled,
     _symbol_agreement_enabled,
 )
+from repowise.server.mcp_server.tool_answer.covering_tests import (
+    asks_for_tests,
+    covering_tests,
+)
 from repowise.server.mcp_server.tool_answer.cut_off import answer_cut_off
 from repowise.server.mcp_server.tool_answer.data_shape import (
     _is_data_shape_question,
@@ -701,6 +705,20 @@ async def _graph_callers(ask: _Ask, retrieved: _Retrieved):
         return NO_EVIDENCE
 
 
+async def _covering_tests(ask: _Ask, question_ids: set[str]) -> str | None:
+    """What the test map says for a question asking which tests cover a symbol."""
+    if not asks_for_tests(ask.question, question_ids):
+        return None
+    try:
+        async with get_session(ask.ctx.session_factory) as session:
+            return await covering_tests(
+                session, ask.repo_id, ask.question, question_ids, ask.exclude_spec
+            )
+    except Exception:
+        _log.warning("get_answer: test map lookup failed", exc_info=True)
+        return None
+
+
 def _agreement(hits: list[dict]) -> bool:
     """Symbol-agreement dominance, read from the leg status rather than the capped hits."""
     if not _agreement_confidence_enabled():
@@ -885,7 +903,11 @@ async def _gated_reply(
 
 
 async def _user_prompt(
-    ask: _Ask, hits: list[dict], graph_callers, other_repo_lines: list[dict]
+    ask: _Ask,
+    hits: list[dict],
+    graph_callers,
+    other_repo_lines: list[dict],
+    tests: str | None = None,
 ) -> str:
     """The synthesis prompt; decisions (why questions) and prelude drop out when empty."""
     # Prompt-only material, so it is fetched here and not in retrieval: a
@@ -912,6 +934,7 @@ async def _user_prompt(
     blocks = (
         prelude,
         _prompt_block("Callers from the call graph", caller_lines(graph_callers.rows)),
+        _prompt_block("Tests from the stored test map", [tests] if tests else []),
         _prompt_block(
             "Bug-fix history from the index",
             [line for h in hits for line in h.get("_fix_history") or ()],
@@ -1229,6 +1252,7 @@ async def get_answer(
     resolved_pool = retrieved.resolved_pool
     fix_history = await _named_fix_history(ask, hits)
     graph_callers = await _graph_callers(ask, retrieved)
+    tests = await _covering_tests(ask, retrieved.question_ids)
     # Impact questions the caller lookup left unanswered get the users of the
     # file the answer leads with, once that file is known.
     _neighbors = functools.partial(
@@ -1251,6 +1275,8 @@ async def get_answer(
         _with_scan_gaps(payload, retrieved.homonyms)
         if fix_history:
             payload["fix_history"] = fix_history
+        if tests:
+            payload["covering_tests"] = tests
         _with_scope_note(payload, scoped)
         if retrieved.other_repo_lines:
             payload["other_repo_lines"] = retrieved.other_repo_lines
@@ -1326,7 +1352,9 @@ async def get_answer(
             _NO_SYNTHESIS_NOTE,
         )
 
-    prompt = await _user_prompt(ask, hits, graph_callers, retrieved.other_repo_lines)
+    prompt = await _user_prompt(
+        ask, hits, graph_callers, retrieved.other_repo_lines, tests
+    )
     # The episode check's git queries run while the model writes.
     episode_verdicts = _prefetch_episodes(ask, hits, fallback_targets)
     clock.mark("prepare")
