@@ -73,7 +73,7 @@ def test_a_question_without_a_value_word_is_untouched() -> None:
 @pytest.mark.parametrize(
     ("bundle", "stored_origin", "question", "leads"),
     [
-        ("static/editor.bundle.js", "vendored", "What is the max facet size?", "pkg/app.py"),
+        ("static/editor.js", "vendored", "What is the max facet size of the editor?", "pkg/app.py"),
         ("static/editor.min.js", None, "What is the max facet size?", "pkg/app.py"),
         (
             "static/editor.bundle.js",
