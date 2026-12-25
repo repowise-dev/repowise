@@ -55,7 +55,7 @@ Tables named in SQL strings are less certain than those an ORM declares. Diesel 
 | Type | Providers | Consumers |
 |------|-----------|-----------|
 | gRPC | `.proto` service definitions, Go, Java and Python servers, C# (gRPC-dotnet), Node grpc-js `server.addService`, NestJS `@GrpcMethod` | Client stubs in the same languages. Go: `NewXServiceClient(...)`, or any `NewXClient(...)` in a file that imports gRPC, Connect or a generated package. C#: also `AddGrpcClient<T>` and the class the client is injected into |
-| Topics | Kafka (Spring, kafka-clients, kafkajs, kafka-python, aiokafka, confluent-kafka, sarama, kafka-go, franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib, Go amqp), NATS, Redis pub/sub and streams, BullMQ / Bull, Temporal task queues, SQS and SNS, Azure Service Bus (C#), NestJS `ClientProxy`, MassTransit, Laravel job dispatch | The matching workers, listeners and subscribers, plus RabbitMQ queue bindings |
+| Topics | Kafka (Spring, kafka-clients, kafkajs, kafka-python, aiokafka, confluent-kafka for Python and .NET, sarama, kafka-go, franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib, Go amqp), NATS, Redis pub/sub and streams (JS/TS, Python, PHP, Go, Java, C#), BullMQ / Bull, Temporal task queues, SQS and SNS, Azure Service Bus (C#), NestJS `ClientProxy`, MassTransit, Laravel job dispatch | The matching workers, listeners and subscribers, plus RabbitMQ queue bindings and Laravel `ShouldQueue` classes |
 | Topics: C# integration events | Publishing an `IntegrationEvent` subclass the repo declares | `AddSubscription<T, TH>()`, `Subscribe<T, TH>()`, `IIntegrationEventHandler<T>` |
 | Topics: JMS | Spring `JmsTemplate` / `JmsMessagingTemplate` sends | `@JmsListener`, `receive` / `receiveAndConvert`, `DefaultMessageListenerContainer` |
 | Topics: Dapr | `PublishEventAsync` (C#), `publishEvent` (Java), `pubsub.publish` (JS/TS), `publish_event` (Python), `PublishEvent` (Go) | `[Topic]` (C#), `@Topic` (Java), `pubsub.subscribe` (JS/TS), `@app.subscribe` (Python), `Subscription` literals (Go), `/dapr/subscribe` responses, `kind: Subscription` manifests |
@@ -69,7 +69,7 @@ In `.repowise-workspace.yaml`. Run `repowise update --workspace` after a change.
 |---|---|---|
 | `detect_http`, `detect_grpc`, `detect_socket`, `detect_topics`, `detect_data` | `true` | Read this kind of contract |
 | `detect_code_api` | `true` | Read what [Maven modules](#code-contracts-of-maven-modules) publish and import |
-| `service_bases` | none | Map a base token (`API_BASE`) or a host (`api.example.com`) to a repo alias. Wins over every detected name |
+| `service_bases` | none | Map a base token (`API_BASE`) or a host (`api.example.com`) of HTTP calls to a repo alias. Wins over every detected name |
 | `manual_links` | none | [Links you declare](../scale/WORKSPACES.md#manual-links) |
 | `exclude_globs` | none | Files to skip, added to the built-in test patterns |
 | `contract_project_pattern` | `(?:.+\.)?contracts` | Which .NET project folders hold [MassTransit](../architecture/workspace.md#masstransit) messages: a regex on the whole folder name, ignoring case. `(?:.+\.)?contracts?` also takes singular names |
@@ -229,6 +229,15 @@ Not read as programs: ECS and Terraform task definitions, Kubernetes manifests o
 
 `GET /api/workspace/contracts` lists contracts and links, filterable by `contract_type`, `repo` and `role`. Each contract carries its line, symbol id and the extractor's `meta`. Each link carries both symbol ids and the service of each end. The request/response `schema` is left off the list. Fetch it with `GET /api/workspace/contracts/detail?repo=<alias>&file=<path>&id=<contract-id>`, which returns one contract with its schema, links and unmatched reason. All three parameters are required, since a contract id alone is not unique across repos.
 
+The other workspace results have routes too:
+
+| Route | Returns |
+|---|---|
+| `GET /api/workspace/system-graph` | The [system graph](../scale/WORKSPACES.md#system-graph) |
+| `GET /api/workspace/conformance` | The latest rule violations and cycles, filterable by `repo` |
+| `GET /api/workspace/architecture` | The [architecture metrics](../scale/WORKSPACES.md#architecture-metrics) and each service's role |
+| `GET /api/repos/{repo_id}/external-systems/summary` | The third-party packages one repo declares |
+
 ## Reading the diagnostics
 
 `repowise workspace diagnostics`, `--format json`, `GET /api/workspace/diagnostics` and the `diagnostics` block of `system_graph.json` hold the same report.
@@ -303,4 +312,4 @@ The [test impact](../scale/WORKSPACES.md#cross-repo-test-impact) command, `GET /
 - `unresolved`: one row per link with its reason: no consumer index, the contract never bound to a symbol, the symbol left the index, or the lookup failed.
 - `files_analyzed` with each file's state, and the `summary` counts.
 
-An empty answer's `summary.reason` is `no_contract_data`, `no_contract_links` (nothing in the workspace is linked), `no_matching_links` (nothing links these files) or `lookup_failed`. Results are capped at 50 tests per consumer and provider pair, and the command prints how many it dropped. `--format list` writes explanations to stderr, so stdout holds only `repo:test-file` lines.
+An empty answer's `summary.reason` is `no_contract_data` over REST or `no_contract_store` from the command (no contracts saved yet), `no_changed_files`, `no_contract_links` (nothing in the workspace is linked), `no_matching_links` (nothing links these files) or `lookup_failed`. Results are capped at 50 tests per consumer and provider pair, and the command prints how many it dropped. `--format list` writes explanations to stderr, so stdout holds only `repo:test-file` lines.

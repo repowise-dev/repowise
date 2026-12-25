@@ -2,7 +2,12 @@
 
 A workspace joins several related repositories. It shows which service calls which, what a change breaks in another repo, and which tests to run there.
 
-Each repo keeps its own docs, graph and search. The workspace adds the links between them.
+Each repo keeps its own docs, graph and search. The workspace adds the links between them. Four words come up often:
+
+- **Service**: a part of a repo that runs or is packaged on its own. One repo can hold several.
+- **Contract**: something one service offers or uses, such as a route, a topic or a table.
+- **Link**: two contracts that match, one offering and one using.
+- **Base**: the start of a call's address, such as `${API_BASE}` or `https://api.example.com`.
 
 | You want to | Go to |
 |---|---|
@@ -35,14 +40,16 @@ repowise serve                              # open the web UI
 repowise search "authentication flow" --all # search every repo
 ```
 
-`init` finds git repos up to 3 levels deep, skips linked worktrees and opens a plan screen with every repo selected. Press `r` to choose the repos and the primary repo, or `m` to add a model. No model is needed. The **primary** repo is the one your agent's questions go to when they name no repo.
+`init` finds git repos up to 3 levels deep, skips linked worktrees and opens a plan screen with every repo selected. Press `r` to choose the repos and the primary repo, or `m` to add a model. No model is needed. The **primary** repo answers when nothing else says which repo is meant.
 
-To skip the screen:
+To skip the screen, pass `--yes`:
 
-| Flag | Repos | Primary repo of a new workspace |
+| Command | Repos | Primary repo of a new workspace |
 |------|-------|--------------|
-| `--repos api,web` | Only these, by alias, folder name or relative path | The first one listed |
-| `--yes` or `--all` | Every repo | The repo you ran from, else the one with the most tracked files |
+| `repowise init . --yes` | Every repo | The repo you ran from, else the one with the most tracked files |
+| `repowise init . --yes --repos api,web` | Only these, by alias, folder name or relative path | The first one listed |
+
+Without `--yes`, `--repos` opens the screen with only those repos.
 
 Running `init .` again keeps the primary unless you pick another. It asks before dropping a repo you leave out, and with `--yes` it never drops one.
 
@@ -83,7 +90,7 @@ Use a workspace for a backend and frontend in separate repos, microservices, or 
 
 For a full written report, run [`repowise report estate`](../reference/CLI_REFERENCE.md#repowise-report-estate-path).
 
-**What a model sees.** With a model configured in the primary repo, opening the overview or the report asks it to write two short texts. It gets repo names, the start of each repo's overview page, the links, and the titles and summaries of changes. It gets no source code. Set `changes.summaries: false` in the primary repo to turn this off. Each repo's own change summaries read excerpts of diffs and follow [that repo's setting](../reference/CONFIG.md). [When the texts are written](../architecture/workspace.md#briefing-text).
+**What a model sees.** With a model configured in the primary repo, opening the overview or the report asks it to write two short texts. It gets repo names, the start of each repo's overview page, the links, and the titles and summaries of changes. It gets no source code. Set `changes.summaries: false` in the primary repo to turn this off. Each repo's own change summaries read excerpts of diffs and follow [that repo's setting](../reference/CONFIG.md). If all your models run locally, everything stays on your machine. More in [Briefing text](../architecture/workspace.md#briefing-text).
 
 ### Live System Map
 
@@ -92,8 +99,8 @@ The System Map answers what a service is connected to and what a change to it ca
 - **Find** a service, system or route with `/` or Ctrl/Cmd+K.
 - **Select a part** to see **Called by**, **Calls** and **Data and queues**. Open a row for the file and line at both ends.
 - **What if this changes?** walks the services that depend on it. **Follow a request** walks the calls it makes.
-- **Filters** turn kinds of parts and links on and off. Equal table names and shared history start hidden, and so do package links when anything else joins the parts.
-- **Large systems** open as a list of systems. Open one to see its neighbours. To name a system yourself, tag its repos with `group:<name>` in the [workspace config](#file-layout).
+- **Filters** turn kinds of parts and links on and off. Three kinds start hidden: tables that only share a name, files that change together, and package links when the parts are also joined by a call, message or data.
+- **Large maps** open as a list of systems. Open one to see its neighbours. With more than 40 services you can name the systems yourself: tag the repos of at least two of them with `group:<name>` in the [workspace config](#file-layout).
 
 The map shows [what your deploy files start](#what-runs) when they connect at least two services. Otherwise it shows the services found in code.
 
@@ -112,20 +119,20 @@ repowise workspace diagnostics                # every repo
 repowise workspace diagnostics --repo api     # one repo
 ```
 
-Each unmatched call has a reason:
+Each unmatched call has a reason. The report prints the words, and `--format json` the code:
 
-| Reason | What it means | What to do |
+| Reason | Code | What to do |
 |---|---|---|
-| `no_provider` | No repo serves this route, service, topic or table | Add the repo that does, check that its [framework is read](../reference/WORKSPACE_CONTRACTS.md#what-is-read), or add a [manual link](#manual-links) |
-| `ambiguous_provider` | Two or more repos serve it and nothing says which one | Map the call's host or base in [`service_bases`](#map-a-host-or-base-to-a-repo) |
-| `unlinked` | Another service has a matching id, but no link formed | Look at both ends, then map the base or add a manual link |
-| `external_host` | The call goes to a third-party host | Nothing. If the host is yours, map it |
+| Dangling: no repo declares the route, service, topic or table | `no_provider` | Add the repo that does, check that its [framework is read](../reference/WORKSPACE_CONTRACTS.md#what-is-read), or add a [manual link](#manual-links) |
+| Ambiguous: two or more repos serve the route | `ambiguous_provider` | Map the call's host or base in [`service_bases`](#map-a-host-or-base-to-a-repo) |
+| A matching provider exists but no link formed | `unlinked` | Look at both ends. For an HTTP call map the base, for anything else add a manual link |
+| Calls a third-party host | `external_host` | Nothing. If the host is yours, map it. The calls are listed only with `--format json` |
 
-The Contracts page shows the same, and lists first the calls that surely have no route. The other parts of the report are in [Reading the diagnostics](../reference/WORKSPACE_CONTRACTS.md#reading-the-diagnostics).
+The Contracts page shows the same, and lists first the calls whose route is most likely missing. The other parts of the report are in [Reading the diagnostics](../reference/WORKSPACE_CONTRACTS.md#reading-the-diagnostics).
 
 ### Map a host or base to a repo
 
-This fixes a missing link and a link to the wrong repo. In `.repowise-workspace.yaml`:
+This fixes an HTTP call that has no link or goes to the wrong repo. It does not apply to gRPC, topics or tables: use a [manual link](#manual-links) for those. In `.repowise-workspace.yaml`:
 
 ```yaml
 contracts:
@@ -149,12 +156,23 @@ contracts:
       contract_id: package::shared
 ```
 
-The link points from `from_repo` to `to_repo`. Add `from_role: provider` to reverse it. It shows as `manual` and counts in conformance checks. Nothing verifies it, so remove it when it stops being true. [Other contract types](../reference/WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
+The link points from `from_repo` to `to_repo`. Add `from_role: provider` to reverse it. It shows as `manual` and counts in conformance checks. Nothing verifies it, so remove it when it stops being true.
+
+| `contract_type` | `contract_id` |
+|---|---|
+| `http` | `http::GET::/users` |
+| `grpc` | `grpc::pkg.service/Method` |
+| `topic` | `topic::orders` |
+| `data` | `data::orders` |
+| `socket` | `socket::/game/state` |
+| `package` | `package::shared` |
+
+[How links are made](../reference/WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
 
 ### Remove a wrong link
 
 1. Open the link on the System Map or the Contracts page and read the file and line at each end.
-2. If the call goes to another repo, [map its base](#map-a-host-or-base-to-a-repo).
+2. If it is an HTTP call that goes to another repo, [map its base](#map-a-host-or-base-to-a-repo).
 3. If one end is code that should not count, such as generated files, leave it out:
 
    ```yaml
@@ -236,7 +254,7 @@ It is read from files, not from a live system. Each program and link names the f
 
 **If I change this service, what is exposed?** Select it on the System Map and press **What if this changes?**
 
-Services that call it, read its messages, share its tables or use its packages **will break**: they can be reached, which is not proof of a failure. Files that only change together **may drift**, and count half. The map follows the first group only.
+Services that call it, read its messages, share its tables or use its packages are listed as **will break**. That means the change can reach them, not that they will fail. Services whose files only change together with it are listed as **may drift**, with half the score. The map shows only the ones that will break.
 
 Agents get the same from the opt-in `get_blast_radius` tool, and scripts from `GET /api/workspace/blast-radius?target=<repo>`.
 
@@ -269,7 +287,7 @@ repowise workspace impacted-tests backend:app/routers/users.py --format list   #
 | `none` | No test reaches it |
 | `unresolved` | No answer, with the reason |
 
-A contract's page in the web UI ends in the same **Tests to run**. [More on the results](../reference/WORKSPACE_CONTRACTS.md#test-impact).
+In the web UI, the page of a contract a service offers has the same list under **Tests to run**. [More on the results](../reference/WORKSPACE_CONTRACTS.md#test-impact).
 
 ---
 
@@ -320,9 +338,11 @@ repowise workspace check                 # exit 1 on a broken rule, a cycle or a
 repowise workspace check --no-breaking   # rules and cycles only
 ```
 
+The CI job needs the repos checked out and the `.repowise-workspace/` data from an earlier index. A fresh index has nothing to compare with, so it finds no breaking changes.
+
 A breaking change counts when a consumer in another repo is linked to it. Rule edits apply at once. Links and breaking changes come from the last `repowise update --workspace`.
 
-The Conformance page shows the same as a matrix of services. For agents, `get_risk` reports violations and cycles for a PR, and the opt-in `get_conformance` tool lists them all.
+The Conformance page shows the same as a matrix of services, and lists the rules that match no service. For agents, `get_risk` reports violations and cycles for a PR, and the opt-in `get_conformance` tool lists them all.
 
 ## Architecture metrics
 
@@ -342,11 +362,11 @@ The score comes with its coverage, such as "calls, events or shared data link 5 
 
 ## Workspace commands
 
-Run these from anywhere inside the workspace. Every flag is in the [CLI reference](../reference/CLI_REFERENCE.md#workspace-commands).
+Run `init .` in the workspace folder and the others from anywhere inside it. Every flag is in the [CLI reference](../reference/CLI_REFERENCE.md#workspace-commands).
 
 | Command | What it does |
 |---------|--------------|
-| `repowise init .` | Create the workspace or index it again |
+| `repowise init .` | Create the workspace, or index every repo again |
 | `repowise update --workspace` | Update the stale repos and the links |
 | `repowise status --workspace` | Show the state of each repo |
 | `repowise workspace list` | List the repos |
@@ -361,7 +381,7 @@ Run these from anywhere inside the workspace. Every flag is in the [CLI referenc
 
 ## Keep it up to date
 
-- After editing the workspace config or changing code, run `repowise update --workspace`. It updates the repos that changed, then the links.
+- After editing the workspace config or changing code, run `repowise update --workspace`. It updates the repos that changed, then the links. `repowise init .` indexes every repo again, so you do not need it for this.
 - `repowise watch --workspace` does it as you work. For hooks and webhooks, see [AUTO_SYNC.md](AUTO_SYNC.md).
 - Inside one indexed repo, a plain `repowise update` updates only that repo.
 - Each repo keeps its own docs setting. `--docs` has a model write docs in every stale repo, and `--no-docs` skips the model.
@@ -411,7 +431,7 @@ What each file in `.repowise-workspace/` holds is in [Persistence](../architectu
 
 ### What if I run `repowise init` inside one of the repos?
 
-Only that repo is indexed, and a note names the command for the workspace. `--no-workspace` hides the note.
+Only that repo is indexed. If there are other repos beside it and no workspace yet, a note names the command to make one. `--no-workspace` hides the note.
 
 ### Can I have nested workspaces?
 

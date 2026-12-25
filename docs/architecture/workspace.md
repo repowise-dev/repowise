@@ -455,6 +455,9 @@ repositories or their links change, the second also when the changes in the wind
 - **Change summaries** of each repo are separate. They run after an update, and these
   pages start them when one of a repo's newest 50 changes has none.
 
+The report itself holds seven days of changes, the next steps with the main owner of the
+file, health against a week ago, and what could not be read.
+
 ### Consumers
 
 | Consumer | Reads | Output |
