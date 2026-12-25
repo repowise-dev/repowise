@@ -555,7 +555,11 @@ async def test_incremental_page_regen_renders_a_missing_infra_page(tmp_path):
     )
     dockerfile = SimpleNamespace(
         file_info=SimpleNamespace(
-            path="Dockerfile", language="dockerfile", is_test=False, is_api_contract=False
+            path="Dockerfile",
+            language="dockerfile",
+            is_test=False,
+            is_api_contract=False,
+            size_bytes=100,
         ),
         symbols=[],
     )

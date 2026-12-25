@@ -56,8 +56,9 @@ def scope_label(scope: str) -> str:
 # ``flow_page`` is the same shape: its target_path is the entry it traces,
 # ``file.py::entry``, so it reduces to the entry's file.
 # Everything absent from this set is named by its members or by a curated id
-# (module_page by a structural group key, layer_page by a layer name, repo_overview by the repo name,
-# architecture_diagram and onboarding by a slot), and no amount of string
+# (module_page by a structural group key, layer_page by a layer name,
+# repo_overview by the repo name, architecture_diagram and onboarding by a
+# slot), and no amount of string
 # manipulation turns those into something openable.
 FILE_BACKED_PAGE_TYPES: frozenset[str] = frozenset(
     {
