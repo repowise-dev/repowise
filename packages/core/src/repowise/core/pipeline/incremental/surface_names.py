@@ -5,8 +5,10 @@ the site spells: an imported name, a called function, a base class, a type.
 So when an edit adds, removes or changes what a file declares, the only
 unchanged files that can resolve differently are those that spell one of the
 identifiers the edit touched, plus the files whose imports now land elsewhere
-(found by re-resolving them, see :mod:`.affected`). This module turns the
-before/after parses of the edited files into those identifiers.
+(found by re-resolving them, see :mod:`.affected`). The calls of a language in
+``READS_KEPT`` are the exception: they are reached by what they were read
+from. This module turns the before/after parses of the edited files into those
+identifiers.
 
 It also refuses path-set changes that re-key every file at once (a new
 language, a flipped resolver switch, a moved Python package root), which no

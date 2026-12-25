@@ -268,6 +268,101 @@ def test_an_edit_reaches_what_a_text_names(tmp_path: Path, edits: dict[str, str]
     _check(tmp_path, _LOADED, edits)
 
 
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        pytest.param("def deepest():\n    return 1\n\nprint(deepest())\n", id="its own function"),
+        pytest.param("# deepest\nlabel = 'deepest'\n", id="in a text"),
+        pytest.param("def apart(row):\n    return row.deepest()\n", id="a member of an unknown type"),
+    ],
+)
+def test_a_file_that_only_spells_a_changed_name_is_not_reached(tmp_path: Path, spelled: str) -> None:
+    files = {**_CHAIN, "app/apart.py": spelled}
+    edited = {"app/deep.py": _CHAIN["app/deep.py"].replace("made = Foo()", "made = Bar()")}
+    assert "app/apart.py" not in _check(tmp_path, files, edited)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "use", "added", "uses"),
+    [
+        # The second file has another name than the type, so only the type's name leads to its user.
+        pytest.param(
+            "one/shelf.py", "two/other.py", "app/use.py",
+            "class Shelf:\n    pass\n", "class Use(Shelf):\n    pass\n",
+            id="python base",
+        ),
+        # TypeScript looks an unbound type up by file name.
+        pytest.param(
+            "one/shelf.ts", "two/shelf.ts", "app/use.ts",
+            "export class Shelf {}\n", "export class Use extends Shelf {}\n",
+            id="base",
+        ),
+        pytest.param(
+            "one/shelf.ts", "two/shelf.ts", "app/use.ts",
+            "export class Shelf {}\n", "export function use(shelf: Shelf) { return shelf; }\n",
+            id="type reference",
+        ),
+    ],
+)
+def test_a_second_type_of_a_name_reaches_who_writes_the_name(
+    tmp_path: Path, first: str, second: str, use: str, added: str, uses: str
+) -> None:
+    """A type nothing binds is looked up by name over the repository, outside the saved reads."""
+    _check(tmp_path, {first: added, use: uses}, {second: added}, moves=use)
+
+
+@pytest.mark.parametrize(
+    ("files", "edited", "old", "new"),
+    [
+        pytest.param(
+            {
+                "src/jwt.ts": "export const verify = (t: string) => t;\n",
+                "src/index.ts": "import { verify } from './jwt';\nexport const Jwt = { verify };\n",
+            },
+            "src/jwt.ts",
+            "export const",
+            "const",
+            id="typescript",
+        ),
+        pytest.param(
+            {
+                "app/jobs.py": "def work():\n    return 1\n",
+                "app/table.py": "from app.jobs import work\n\nTABLE = {'work': work}\n",
+            },
+            "app/jobs.py",
+            "work",
+            "rest",
+            id="python",
+        ),
+    ],
+)
+def test_an_edit_reaches_a_file_that_names_a_function_and_calls_nothing(
+    tmp_path: Path, files: dict[str, str], edited: str, old: str, new: str
+) -> None:
+    (user,) = files.keys() - {edited}
+    _check(tmp_path, files, {edited: files[edited].replace(old, new)}, moves=user)
+
+
+_MOCKED = {
+    "src/http.ts": "import axios from 'axios';\nexport const http = axios.create();\n",
+    "src/app.test.ts": (
+        "import axios from 'axios';\nimport { http } from './http';\n"
+        "export function t() { axios.get('/x'); http.get('/y'); }\n"
+    ),
+    "src/app.ts": "import axios from 'axios';\nexport function go() { axios.get('/x'); }\n",
+}
+
+
+def test_a_manual_mock_reaches_the_tests_and_no_other_file(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _MOCKED)
+    mock = "__mocks__/axios.ts"
+    for files in ({**_MOCKED, mock: "export default { get: () => 1 };\n"}, _MOCKED):
+        plan, wrong, _ = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert set(plan.scope) - {mock} == {"src/app.test.ts"}
+
+
 def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
     repo = PatchedRepo(tmp_path, _SWITCHED)
     text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]
