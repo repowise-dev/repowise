@@ -996,3 +996,40 @@ def test_wrapped_plain_function_view_keeps_no_handler(tmp_path: Path) -> None:
     }
     rows = _rows(tmp_path, _repo(tmp_path, files))
     assert rows[("*", "/api/metrics")] is None
+
+
+JOINED_URLS_PY = """
+from django.urls import path
+from rest_framework.routers import DefaultRouter
+
+from app.joined import Health, Users
+
+router = DefaultRouter()
+router.register("users", Users)
+
+urlpatterns = [
+    path("health/", Health.as_view()),
+] + router.urls
+"""
+
+JOINED_VIEWS_PY = """
+from rest_framework.views import APIView
+from rest_framework.viewsets import ReadOnlyModelViewSet
+
+
+class Health(APIView):
+    def get(self, request):
+        return None
+
+
+class Users(ReadOnlyModelViewSet):
+    pass
+"""
+
+
+def test_a_router_joined_onto_urlpatterns_is_served_at_the_root(tmp_path: Path) -> None:
+    files = {"proj/urls.py": JOINED_URLS_PY, "app/joined.py": JOINED_VIEWS_PY}
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert ("GET", "/health") in rows
+    assert {m for m, p in rows if p == "/users"} == {"GET"}
+    assert {m for m, p in rows if p == "/users/{param}"} == {"GET"}

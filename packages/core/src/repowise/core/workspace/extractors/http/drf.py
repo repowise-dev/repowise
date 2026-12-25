@@ -10,11 +10,12 @@ publishes nothing. Without an index the list and detail routes are recorded as
 
 The real path is the registration's prefix under where the router's ``urls``
 reach a URLconf in the same file: ``path("api/", include(router.urls))``,
-``urlpatterns += router.urls`` (no prefix), or ``*router.urls`` inside
-``urlpatterns`` or inside an ``include([...])`` list, under the prefixes of the
-lists around it; then the cross-file ``include("app.urls")`` mount the Django
-dialect collects for the module. A router whose ``urls`` the file uses nowhere
-this reads is served where this cannot see, and publishes nothing.
+``urlpatterns += router.urls`` or ``urlpatterns = [...] + router.urls`` (no
+prefix), or ``*router.urls`` inside ``urlpatterns`` or inside an
+``include([...])`` list, under the prefixes of the lists around it; then the
+cross-file ``include("app.urls")`` mount the Django dialect collects for the
+module. A router whose ``urls`` the file uses nowhere this reads is served
+where this cannot see, and publishes nothing.
 
 Ceilings: a router imported from another module and included there publishes
 nothing; format suffixes, the API root view and nested routers add paths this
@@ -69,6 +70,9 @@ _BARE_URLS_RE = re.compile(
 _URLS_ALIAS_RE = re.compile(
     r"^(?P<name>[A-Za-z_]\w*)[ \t]*=[ \t]*(?P<var>[A-Za-z_]\w*)\.urls[ \t]*(?:#.*)?$", re.MULTILINE
 )
+# ``urlpatterns = [...] + router.urls``: the router's urls joined onto the
+# root list, so served with no prefix.
+_JOINED_URLS_RE = re.compile(r"\s*\+\s*(?P<var>[A-Za-z_]\w*)\s*\.\s*urls\b")
 # ``*router.urls`` spread into a URL list.
 _SPREAD_URLS_RE = re.compile(r"\*\s*(?P<var>[A-Za-z_]\w*)\s*\.\s*urls\b")
 # ``urlpatterns = [`` at module level: the root URL list of the file.
@@ -110,6 +114,11 @@ def _router_mounts(content: str, routers: set[str]) -> dict[str, list[str]]:
     for m in _BARE_URLS_RE.finditer(content):
         if not django_inert(content, m.start()):
             add(m.group("var"), [[]])
+    for _, close in roots:
+        pos = close + 1
+        while joined := _JOINED_URLS_RE.match(content, pos):
+            add(joined.group("var"), [[]])
+            pos = joined.end()
 
     def served(offset: int) -> list[list[str]]:
         """The prefixes around *offset*, once per way a URL list the file
