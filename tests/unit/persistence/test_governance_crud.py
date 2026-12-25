@@ -120,9 +120,13 @@ async def test_a_governance_run_that_found_the_same_keeps_the_rows(async_session
     first = await ids([_gov_finding("src/x.py"), _gov_finding("src/y.py")])
     assert await ids([_gov_finding("src/y.py"), _gov_finding("src/x.py")]) == first
 
-    # A changed file's own findings are replaced around it.
+    # A changed file's own findings are replaced around it; the history refresh
+    # hands the stored governance finding along with them.
     await upsert_health_findings(
-        async_session, repo.id, [_structural_finding("src/x.py")], file_paths=["src/x.py"]
+        async_session,
+        repo.id,
+        [_structural_finding("src/x.py"), _gov_finding("src/x.py")],
+        file_paths=["src/x.py"],
     )
     governance = HealthFinding.biomarker_type == "ungoverned_hotspot"
     rows = await async_session.execute(

@@ -220,7 +220,6 @@ async def replace_governance_findings(
     Accepts ``HealthFindingData`` dataclasses or plain dicts (same protocol
     as ``save_health_findings``). Rows that already say the same stay as they are.
     """
-    # Delete existing open governance findings for this repo only.
     scope = [
         HealthFinding.repository_id == repository_id,
         HealthFinding.biomarker_type.in_(list(GOVERNANCE_BIOMARKERS)),
