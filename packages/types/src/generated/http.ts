@@ -556,7 +556,10 @@ export interface BriefingShape {
   links_unread?: number;
 }
 
-/** Changes whose titles share words and that touch the same code. */
+/**
+ * Changes whose titles share words and that touch the same code, or that
+ * work in one folder when their titles say nothing.
+ */
 export interface BriefingStory {
   title: string;
   change_count: number;

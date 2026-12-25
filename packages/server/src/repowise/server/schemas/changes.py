@@ -328,9 +328,10 @@ class BriefingStoryChange(BaseModel):
 
 
 class BriefingStory(BaseModel):
-    """Changes whose titles share words and that touch the same code."""
+    """Changes whose titles share words and that touch the same code, or that
+    work in one folder when their titles say nothing."""
 
-    #: The words the titles share, or the largest change's title.
+    #: The words the titles share, the largest change's title, or the folder.
     title: str
     change_count: int
     #: The first 10 of ``change_count``, most production lines first.

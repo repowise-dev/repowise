@@ -25,11 +25,12 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
-from itertools import pairwise
+from itertools import combinations, pairwise
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from repowise.core.fts_query import STOP_WORDS
+from repowise.core.issues.sources import tracker_keys
 
 if TYPE_CHECKING:
     from repowise.core.changes.ranking import ChangeFacts
@@ -57,21 +58,38 @@ class _Way:
 #: title. ``phrase``: two words side by side in every title ("dark mode") name a
 #: thing, so less of the title will do, over more changes. ``word``: a single one.
 WAYS = {"words": _Way(0.5, 2), "phrase": _Way(0.25, 3), "word": _Way(0.4, 3)}
+#: What a word weighs that every title of the window uses.
+WORD_FLOOR = 0.5
 #: Changes in one folder whose titles say nothing, for a story named by the folder.
 UNTITLED_CHANGES = 3
 #: A file or folder more than this share of the window's changes touch joins
 #: nothing, and a single word more than half of it use names no topic.
 COMMON_SHARE = 0.2
+#: Titles sharing two words are compared with each other up to this many; past
+#: it only the words all of them share are read, so a busy window stays fast.
+COMPARED = 12
 #: Below this many changes a file, folder or word is never called common.
 COMMON_MIN = 3
 
-_PREFIX = re.compile(r"^\s*(?:\[[^\]]*\]\s*|[a-z]+(?:\([^)]*\))?!?:\s*)+", re.IGNORECASE)
+#: What stands before a title proper: ``[tag]``, ``:sparkles:``, ``feat(ui)!:``,
+#: ``web/ui:``, an emoji.
+_PREFIX = re.compile(
+    r"^\s*(?:(?:\[[^\]]*\]|:[\w+-]+:|[a-z]+(?:\([^)]*\))?!?:(?![:/])"
+    r"|[\w./+-]+(?:\([^)]*\))?!?:(?=\s)|[^\x00-\x7f\w\s]+)\s*)+",
+    re.IGNORECASE,
+)
 #: "Fixes #12:" before the title proper.
 _CLOSES = re.compile(
     r"^\s*(?:fix|close|resolve)(?:e?[sd])?:?\s+(?:[#!]\d+[\s,]*)+:?\s*", re.IGNORECASE
 )
-_ISSUE = re.compile(r"\(?(?:\bgh-|[#!])\d+\)?|\b[A-Z][A-Z0-9]+-\d+\b")
-_WORD = re.compile(r"[^\W\d_](?:[\w+#.]*[\w+#])?")
+_NUMBER = re.compile(r"\(?(?:\bgh-|[#!])\d+\)?")
+_REVERT = re.compile(r"^\s*revert\b", re.IGNORECASE)
+#: A prefix that turns a word round is part of it ("un-ignore", "re-index").
+_WORD = re.compile(
+    r"(?:\b(?:un|re|non|de|dis|pre|anti)-)?[^\W\d_](?:[\w+#.]*[\w+#])?(?:-\d+)*", re.IGNORECASE
+)
+#: Words read of one title: a squash can put its whole description there.
+TITLE_WORDS = 40
 #: Longest first, so "ations" is tried before "s".
 _ENDINGS = (
     "ations",
@@ -159,8 +177,14 @@ def _key(text: str) -> str | None:
 
 def plain_title(title: str) -> str:
     """*title* without its type, scope, tags and issue numbers."""
-    named = _PREFIX.sub("", _CLOSES.sub("", _PREFIX.sub("", title)))
-    return " ".join(_ISSUE.sub(" ", named).split()).rstrip(" ,.;:")
+    named = _PREFIX.sub("", _CLOSES.sub("", _PREFIX.sub("", _without_issues(title))))
+    return " ".join(_NUMBER.sub(" ", named).split()).rstrip(" ,.;:")
+
+
+def _without_issues(title: str) -> str:
+    for key in tracker_keys(title):
+        title = re.sub(rf"[\[(]?\b{key}\b[\])]?:?", " ", title)
+    return title
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,17 +209,19 @@ class _Told:
 
     @property
     def places(self) -> set[str]:
-        """Its files and folders, a folder told by its last slash."""
-        return {*self.files, *(f"{d}/" for d in self.folders)}
+        """Its files and folders (never the root), a folder told by its last slash."""
+        return {*self.files, *(f"{d}/" for d in self.folders if d != ".")}
 
 
 def _told(change: ChangeFacts) -> _Told | None:
     # Ceiling: a change to markup, styles or data files alone tells no story.
     files = {p: n for p, n in change.files.items() if p.lower().endswith(_code_suffixes())}
-    if not files or change.category in QUIET_CATEGORIES:
+    if not files or change.category in QUIET_CATEGORIES or _REVERT.match(change.title):
         return None
     title = plain_title(change.title)
-    words = [_Word(m.group(), _key(m.group()), *m.span()) for m in _WORD.finditer(title)]
+    words = [_Word(m.group(), _key(m.group()), *m.span()) for m in _WORD.finditer(title)][
+        :TITLE_WORDS
+    ]
     keys = [w.key for w in words]
     pairs = {frozenset(p) for p in pairwise(keys) if None not in p}
     return _Told(
@@ -206,7 +232,7 @@ def _told(change: ChangeFacts) -> _Told | None:
         frozenset(p for p in pairs if len(p) == 2),  # type: ignore[arg-type]
         files,
         frozenset(str(PurePosixPath(p).parent) for p in files),
-        tuple(_WORD.findall(_ISSUE.sub(" ", change.title.lower()))),
+        tuple(_WORD.findall(_NUMBER.sub(" ", _without_issues(change.title)).lower())),
     )
 
 
@@ -235,7 +261,8 @@ class _Window:
                 self.holding[key].add(i)
         self._places = Counter(p for c in changes for p in c.places)
         self._weight = {
-            key: math.log((len(changes) + 1) / len(held)) for key, held in self.holding.items()
+            key: WORD_FLOOR + math.log((len(changes) + 1) / len(held))
+            for key, held in self.holding.items()
         }
 
     def weight(self, keys: Iterable[str]) -> float:
@@ -276,12 +303,19 @@ def _shared_words(window: _Window) -> set[tuple[frozenset[str], str]]:
     for key, held in window.holding.items():
         if len(held) <= max(COMMON_MIN, window.limit / 2):
             found.add((frozenset((key,)), "word"))
-    for i, a in enumerate(window.changes):
-        for j in {j for k in a.keys for j in window.holding[k] if j > i}:
-            b = window.changes[j]
-            if len(both := a.keys & b.keys) >= 2:
-                found.add((both, "words"))
-            found.update((pair, "phrase") for pair in a.pairs & b.pairs)
+    holding: dict[frozenset[str], list[int]] = defaultdict(list)
+    for i, c in enumerate(window.changes):
+        for pair in combinations(sorted(c.keys), 2):
+            holding[frozenset(pair)].append(i)
+    for pair, held in holding.items():
+        if len(held) < 2:
+            continue
+        titles = [window.changes[i] for i in held]
+        if sum(pair in c.pairs for c in titles) > 1:
+            found.add((pair, "phrase"))
+        found.add((frozenset.intersection(*(c.keys for c in titles)), "words"))
+        if len(held) <= COMPARED:
+            found.update((a.keys & b.keys, "words") for a, b in combinations(titles, 2))
     return found
 
 
@@ -300,17 +334,24 @@ def _score(window: _Window, members: Sequence[int], share: float) -> float:
     return math.log2(1 + len(members)) * (0.3 + share) * (1 + math.log10(1 + lines))
 
 
+def _mostly(keys: frozenset[str], title: frozenset[str]) -> bool:
+    """Whether *keys* are plainly most of *title*, by count: the words of a
+    story that fills its window are in every title, so they weigh little."""
+    return len(keys) >= 3 and len(keys) >= 0.7 * len(title)
+
+
 def _by_words(window: _Window) -> Iterable[_Group]:
     """The largest group of each set of shared words."""
     largest: dict[frozenset[str], _Group] = {}
     whole = [window.weight(c.keys) for c in window.changes]
-    for keys, name in _shared_words(window):
+    # Sorted: a set's order differs between runs, and the first of equals is kept.
+    for keys, name in sorted(_shared_words(window), key=lambda f: (sorted(f[0]), f[1])):
         way, weight = WAYS[name], window.weight(keys)
         members = [
             i
             for i in sorted(set.intersection(*(window.holding[k] for k in keys)))
             if (name != "phrase" or keys in window.changes[i].pairs)
-            and weight >= way.share * whole[i]
+            and (weight >= way.share * whole[i] or _mostly(keys, window.changes[i].keys))
         ]
         if len(members) >= way.changes and len(part := window.joined(members)) >= way.changes:
             share = weight * len(part) / sum(whole[i] for i in part)
@@ -369,14 +410,16 @@ def _common_run(a: list[_Word], b: list[_Word]) -> list[_Word]:
     return out
 
 
-def _quoted(title: str, start: int, end: int) -> str:
+def _quoted(title: str, start: int, end: int) -> str | None:
     """The part of *title* with the backtick that opens before it or closes
-    after it; without any when that leaves one of a pair."""
+    after it; without any when that leaves one of a pair. ``None`` when it cuts a bracket."""
     if title[start - 1 : start] == "`":
         start -= 1
     if title[end : end + 1] == "`":
         end += 1
     part = title[start:end]
+    if any(part.count(a) != part.count(b) for a, b in ("()", "[]")):
+        return None
     return part.replace("`", "") if part.count("`") % 2 else part
 
 
@@ -419,22 +462,24 @@ def _paths(members: Sequence[_Told]) -> list[str]:
 
 
 def _capital(text: str) -> str:
-    # "gRPC" and "iOS" are written so on purpose.
-    return text[:1].upper() + text[1:] if text[:2].islower() or len(text) == 1 else text
+    # "gRPC", "e2e" and "get_context" are written so on purpose.
+    first = text.split(" ", 1)[0]
+    return text[:1].upper() + text[1:] if re.fullmatch("[a-z]+(-[a-z]+)*", first) else text
 
 
 def _tell(window: _Window, group: _Group) -> Story:
     members = sorted(
         (window.changes[i] for i in group.members), key=lambda c: (-c.lines, c.change_id)
     )
-    lines = f"{sum(c.lines for c in members):,} production lines"
+    lines = f"{sum(c.lines for c in members):,} lines of production code"
     paths = _paths(members)
     if not group.keys:
         folder = str(
             PurePosixPath(max(members[0].files, key=lambda p: (members[0].files[p], p))).parent
         )
-        why = f"{len(members)} changes in this folder with no telling title, {lines}."
-        return Story(f"Changes in {folder}", [c.change_id for c in members], paths, why)
+        why = f"{len(members)} changes in this folder whose titles say little or repeat, {lines}."
+        inside = [p for p in paths if p == folder or p.startswith(f"{folder}/")]
+        return Story(f"Changes in {folder}", [c.change_id for c in members], inside, why)
     shared = _shared_title(members, group.keys)
     if shared:
         said = f"“{shared}”"

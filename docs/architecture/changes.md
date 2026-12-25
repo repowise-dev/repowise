@@ -201,13 +201,13 @@ evidence:
 
 - **Words.** All its titles share them, once the type, scope, issue numbers, language names and
   words that say nothing ("add", "fix") are left out. Words rare in the window weigh more. Two or more
-  words must be half of each title, a phrase of two adjacent words a quarter over three changes, and
-  a single word 40% over three changes.
+  words must be half of each title by weight, or three or more 70% of its words, a phrase of two adjacent words a quarter over three changes, and
+  a single word 40% over three changes (one more than a tenth of the titles hold does not count).
 - **Place.** Its changes are joined by code files or folders they share. A file or folder more than
-  a fifth of the window's changes touch joins nothing.
+  a fifth of the window's changes touch joins nothing, unless half of those changes are the story's own.
 
-Titles that say nothing at all are grouped by folder instead, from three changes. Version bumps, docs,
-tests and chores tell no story, nor does a change to data, markup or style files alone. The title is
+Titles that say nothing, or repeat word for word, are grouped by folder instead, from three changes.
+Version bumps, docs, tests, chores and reverts tell no story, nor does a change to data, markup or style files alone. The title is
 the words the titles share, as one of them writes them, or the largest change's title when they do not
 read as one phrase. At most 3 stories are shown, scored by changes, closeness of titles and the
 logarithm of production lines, and none when nothing passes.

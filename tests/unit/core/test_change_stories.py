@@ -113,11 +113,45 @@ def test_plain_title():
     assert stories.plain_title("Fixes #24025: Validate items (#24026)") == "Validate items"
     assert stories.plain_title("[ui][table] feat(a)!: sort rows") == "sort rows"
     assert stories.plain_title("fix: closed ABC-12") == "closed"
+    assert stories.plain_title(":sparkles: web/ui: login page") == "login page"
+    assert stories.plain_title("Decode UTF-8 names (ENG-42)") == "Decode UTF-8 names"
+    assert stories.plain_title("std::vector use") == "std::vector use"
+
+
+def test_a_word_keeps_the_prefix_that_turns_it_round():
+    pair = [
+        _ch(f"u{i}", f"Un-ignore vendored {w}", "src/scan.py")
+        for i, w in enumerate(("folders", "paths"))
+    ]
+    [story] = stories.window_stories([*_others(), *pair])
+    assert story.title == "Un-ignore vendored"
+
+
+def test_a_number_that_names_a_thing_stays():
+    three = [
+        _ch(f"u{i}", f"Decode UTF-8 {w}", "src/scan.py")
+        for i, w in enumerate(("names", "bodies", "headers"))
+    ]
+    [story] = stories.window_stories([*_others(), *three])
+    assert story.title == "Decode UTF-8"
+
+
+def test_a_scope_or_a_revert_makes_no_story():
+    scoped = [
+        _ch(f"s{i}", f"web/ui: {w}", "web/a.ts")
+        for i, w in enumerate(("login", "logout", "avatars"))
+    ]
+    undone = [
+        _ch("a", "Cache archive reads", "src/c.py"),
+        _ch("b", 'Revert "Cache archive reads"', "src/c.py"),
+    ]
+    assert stories.window_stories([*_others(), *scoped, *undone]) == []
 
 
 def test_a_title_cut_inside_backticks_keeps_none():
     assert stories._quoted("a `b c` d", 3, 4) == "b"
     assert stories._quoted("a `b` d", 3, 4) == "`b`"
+    assert stories._quoted("retry (with backoff) uploads", 0, 19) is None
 
 
 def test_a_name_before_the_same_words_is_no_repeat():
