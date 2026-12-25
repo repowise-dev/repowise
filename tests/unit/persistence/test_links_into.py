@@ -52,6 +52,24 @@ async def test_calls_into_a_file_keep_their_origin(async_session) -> None:
     }
 
 
+async def test_calls_into_a_file_are_of_that_file_only(async_session) -> None:
+    repo_id = await _seed(async_session)
+    near = ("pkg/sql.pyx::order_by", "PKG/sql.py::order_by", "pkg/sql.py", "pkg/sqlxpy::order_by")
+    async_session.add_all(
+        GraphEdge(
+            repository_id=repo_id,
+            source_node_id="a.py::f",
+            target_node_id=target,
+            edge_type="calls",
+            confidence=0.5,
+        )
+        for target in near
+    )
+    await async_session.flush()
+    found = await get_call_edges_into_files(async_session, repo_id, ["pkg/sql.py"])
+    assert {row.target for row in found} == {TARGET, OTHER}
+
+
 async def test_what_a_benchmark_measures_skips_the_calls_no_claim_may_rest_on(async_session) -> None:
     from repowise.core.evidence.compare_history import _callees
     from repowise.core.persistence.crud.analysis.evidence import benchmark_callees

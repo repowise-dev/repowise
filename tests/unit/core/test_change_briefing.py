@@ -387,6 +387,7 @@ async def test_a_window_is_ranked_and_its_shapes_read_once(seeded, monkeypatch):
     theme = done["themes"][0]
     assert theme["highlight"] and [c["id"] for c in theme["changes"]] == ["pr-7"]
     assert theme["signals"]["lines"] == 4 and theme["signals"]["files_added"] == 1
+    assert theme["signals"]["breaking"] == 1  # the window's own compare, not a second one
     assert done["shape"]["files"]["added"] == 1
     assert [r["symbol"] for r in done["might_break"]] == ["a"]
     assert done["might_break"][0]["change_id"] == "pr-7"
@@ -617,7 +618,6 @@ def test_a_link_lands_in_its_importers_component_and_is_said_as_either_direction
         files=[{"kind": "file", "status": "added", "path": "core/new.py"}],
         dependencies=[dep],
         links=links,
-        api=[],
     )
     changes = [ChangeFacts("pr-1", "t", when, {"core": 40}, shape=shape)]
     component_of = {"cli/cmd.py": "cli", "web/api.py": "web"}
@@ -666,7 +666,7 @@ def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
     ]
     changes = [
         ChangeFacts("pr-1", "notes", when, {}, shape=None),
-        ChangeFacts("pr-2", "small", when, {"(outside components)": 3}, shape=Shape(api=[])),
+        ChangeFacts("pr-2", "small", when, {"(outside components)": 3}, shape=Shape()),
         ChangeFacts("pr-3", "big", when, {"(outside components)": 900}, shape=None),
     ]
     facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(3, 1, 0), interface=Interface([]))
