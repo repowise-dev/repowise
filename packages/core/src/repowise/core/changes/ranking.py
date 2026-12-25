@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -300,75 +301,126 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
     )
 
 
-async def read_shapes(
-    session: Any, repo_id: str, repo_root: Path | str, rows: Sequence[Any]
-) -> dict[str, Shape]:
-    """``{head_sha: Shape}`` for *rows*, read now side by side, each on its own session."""
+async def _read_shape(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Shape:
+    """The shape of *row*, read now on a session of its own."""
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from repowise.core.changes.collect import change_structure
 
-    gate = asyncio.Semaphore(CONCURRENCY)
+    async with AsyncSession(session.bind, expire_on_commit=False) as reader:
+        try:
+            facts = await change_structure(reader, repo_id, repo_root, row, api=False)
+        except Exception as exc:
+            # One unreadable change costs its own facts only, and is kept
+            # as read with every fact unknown, so no request reads it again.
+            logger.debug("change_shape_failed", change=row.change_id, error=str(exc))
+            # Ceiling: a transient failure (a git lock) is kept too, until
+            # SHAPE_VERSION moves; reading it on every request would cost
+            # every reader the same failing parse.
+            return Shape(failed=True)
+    return shape_from_facts(facts)
 
-    async def one(row: Any) -> tuple[str, Shape]:
-        async with gate, AsyncSession(session.bind, expire_on_commit=False) as reader:
-            try:
-                facts = await change_structure(reader, repo_id, repo_root, row, api=False)
-            except Exception as exc:
-                # One unreadable change costs its own facts only, and is kept
-                # as read with every fact unknown, so no request reads it again.
-                logger.debug("change_shape_failed", change=row.change_id, error=str(exc))
-                # Ceiling: a transient failure (a git lock) is kept too, until
-                # SHAPE_VERSION moves; reading it on every request would cost
-                # every reader the same failing parse.
-                return row.head_sha, Shape(failed=True)
-        return row.head_sha, shape_from_facts(facts)
 
-    return dict(await asyncio.gather(*(one(r) for r in rows)))
+def _left(deadline: float | None) -> float | None:
+    """The seconds to *deadline* (:func:`time.monotonic`), never below 0."""
+    return None if deadline is None else max(deadline - time.monotonic(), 0.0)
 
 
 async def fill_shapes(
-    session: Any, repo_id: str, repo_root: Path | str, rows: Sequence[Any]
+    session: Any,
+    repo_id: str,
+    repo_root: Path | str,
+    rows: Sequence[Any],
+    deadline: float | None = None,
 ) -> int:
-    """Read and keep the shape of each of *rows*; returns how many were kept.
+    """Read the shape of each of *rows*, :data:`CONCURRENCY` at once, and keep
+    each as soon as it is read, so a run that is cut loses only the ones under
+    way; returns how many were kept.
 
-    Nothing is kept while an index runs (the store is its own until it
-    finishes): the shapes are read again on the next request.
+    No read is waited for past *deadline* (:func:`time.monotonic`). It stops at
+    the first shape that cannot be kept, as when an index runs (the store is its
+    own until it finishes): the next request goes on from there.
     """
+    gate = asyncio.Semaphore(CONCURRENCY)
+
+    async def one(row: Any) -> tuple[str, Shape]:
+        async with gate:
+            return row.head_sha, await _read_shape(session, repo_id, repo_root, row)
+
+    reads = [asyncio.create_task(one(r)) for r in rows]
+    waiting = set(reads)
+    kept = 0
+    try:
+        while waiting:
+            done, waiting = await asyncio.wait(
+                waiting, timeout=_left(deadline), return_when=asyncio.FIRST_COMPLETED
+            )
+            if not done:
+                logger.debug("change_shapes_cut", kept=kept, wanted=len(reads))
+                break
+            shapes = dict(task.result() for task in done)
+            if not await _keep_shapes(session, repo_id, repo_root, shapes):
+                break  # the rest would wait on the same busy store
+            kept += len(shapes)
+    finally:
+        # Ceiling: a parse already in a thread runs to its end, its result unused.
+        for task in reads:
+            task.cancel()
+        await asyncio.gather(*reads, return_exceptions=True)
+    return kept
+
+
+async def _keep_shapes(
+    session: Any, repo_id: str, repo_root: Path | str, shapes: Mapping[str, Shape]
+) -> bool:
     from repowise.core.persistence.crud import keep_change_shapes
     from repowise.core.pipeline.commit_health_drain import _run_active
 
-    shapes = await read_shapes(session, repo_id, repo_root, rows)
-    if not shapes or _run_active(Path(repo_root)):
-        return 0
+    if _run_active(Path(repo_root)):
+        return False
     try:
         await keep_change_shapes(
             session, repo_id, {sha: shape_dict(s) for sha, s in shapes.items()}, SHAPE_VERSION
         )
         await session.commit()
-    except Exception as exc:  # a busy store: the next request reads them again
+    except Exception as exc:  # a busy store: the next request reads it again
         logger.debug("change_shapes_keep_failed", error=str(exc))
         await session.rollback()
-        return 0
-    return len(shapes)
+        return False
+    return True
 
 
 async def fill_facts(
-    session: Any, repo_id: str, repo_root: Path | str, facts: WindowFacts
+    session: Any,
+    repo_id: str,
+    repo_root: Path | str,
+    facts: WindowFacts,
+    deadline: float | None = None,
 ) -> None:
     """Read and keep what *facts* still lacks: the pending shapes, and the
     interface compare of the window's two ends. No compare is made while an
-    index runs, as none is kept then (:func:`fill_shapes`)."""
+    index runs, as none is kept then (:func:`fill_shapes`).
+
+    What *deadline* (:func:`time.monotonic`) cuts stays pending. The shapes
+    come first, as each one kept is work the next run is spared. Ceiling: the
+    compare is kept whole or not at all, so one that never fits is begun again.
+    """
     from repowise.core.pipeline.commit_health_drain import _run_active
 
-    await fill_shapes(session, repo_id, repo_root, facts.pending)
+    await fill_shapes(session, repo_id, repo_root, facts.pending, deadline)
     if facts.interface is not None or facts.ends is None or _run_active(Path(repo_root)):
         return
+    left = _left(deadline)
+    if left == 0:
+        return
     try:
-        found = await iface.compare_window(
-            session, repo_id, repo_root, facts.ends, facts.rows
-        )
+        async with asyncio.timeout(left) as limit:
+            found = await iface.compare_window(session, repo_id, repo_root, facts.ends, facts.rows)
     except Exception as exc:
+        if limit.expired():
+            logger.debug("window_interface_cut")
+            await session.rollback()  # it may have been cut inside a query
+            return
         logger.debug("window_interface_failed", error=f"{type(exc).__name__}: {exc}")
         iface.failed(repo_id, facts.ends)
         return
