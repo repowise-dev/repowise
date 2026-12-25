@@ -1,4 +1,4 @@
-"""``_bulk_insert``: one statement per batch whatever is NULL, column defaults kept."""
+"""``_bulk_insert``: a None does not split a batch, and a column with a default keeps it."""
 
 from __future__ import annotations
 
