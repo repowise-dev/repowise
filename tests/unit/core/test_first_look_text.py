@@ -375,7 +375,7 @@ def test_decisions_list_five_and_count_the_rest() -> None:
 
     items = [_item("decisions", "stale_decision", f"docs/adr{n}.md") for n in range(8)]
     report = with_prose(_report(items, {"decisions": {"accepted": 20}}))
-    assert section_cap("decisions") == 5 and section_cap("hygiene") == SECTION_CAP
+    assert section_cap("decisions") == 5 and section_cap("hygiene") == 10
     assert report.prose["sections"]["decisions"] == (
         "8 of the 20 accepted decisions to review: the files they govern changed after they "
         "were accepted. Check that each still holds, these 5 first."
