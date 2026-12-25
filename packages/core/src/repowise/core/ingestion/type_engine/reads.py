@@ -50,8 +50,18 @@ from .frontend import LIBRARY
 PAIRED = ("paired", "")
 
 Key = tuple[Any, ...]
+
+#: The kinds of key that are a declaration and no answer.
+_DECLARED = frozenset(
+    ["type", "scope", "impl", "derived", "ns", "project", "export", "exporting", "member", "names", "declaring", "callable", "ext", "import", "imports", "file"]
+)
+
 #: A file's path, or the key of a cached answer.
 Reader = str | Key
+
+
+def _of_library(key: Key) -> bool:
+    return key[0] in _DECLARED and key[1].startswith(LIBRARY)
 
 
 class ReadLog:
@@ -60,6 +70,8 @@ class ReadLog:
         self.reads: dict[Reader, tuple[Key, ...]] = {}
         self._reader: Reader = ""
         self._reading: set[Key] = set()
+        #: Each key once, for the rows that share it.
+        self._shared: dict[Key, Key] = {}
         self._outer: list[tuple[Reader, set[Key]]] = []
 
     def ask(self, key: Key) -> None:
@@ -71,9 +83,14 @@ class ReadLog:
         self._reader, self._reading = reader, set()
 
     def leave(self) -> None:
+        """Keep what the reader asked, without the declarations of the library: they only
+        change with the engine."""
         # A reader that is asked again while it reads has left some already.
         self._reading.update(self.reads.get(self._reader, ()))
-        self.reads[self._reader] = tuple(self._reading)
+        one = self._shared
+        self.reads[self._reader] = tuple(
+            [one.setdefault(key, key) for key in self._reading if not _of_library(key)]
+        )
         self._reader, self._reading = self._outer.pop()
 
     def reach(self, changed: Iterable[Key]) -> set[str]:
@@ -95,7 +112,7 @@ class ReadLog:
 
     def leaves(self, file: str) -> tuple[Key, ...]:
         """The declarations the answers of *file* rest on, each once, through every cached
-        answer. The library's own are left out: they only change with the engine."""
+        answer."""
         # Answers can need each other in a circle, so each file follows them afresh.
         seen: set[Key] = set()
         found: list[Key] = []
@@ -107,7 +124,7 @@ class ReadLog:
                 seen.add(key)
                 if key in self.reads:
                     pending.append(key)
-                elif not str(key[1]).startswith(LIBRARY):
+                else:
                     found.append(key)
         return tuple(found)
 

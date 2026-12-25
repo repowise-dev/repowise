@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -67,8 +67,13 @@ class CallEngine(Protocol):
         """The library type of what *call* is on, None where not known."""
         ...
 
-    def rests_on(self, file_path: str) -> tuple[tuple[Any, ...], ...]:
-        """The keys of the declarations what was answered for the file rests on."""
+    def take_reads(self, file_path: str) -> tuple[tuple[Any, ...], ...]:
+        """The keys of the declarations what was answered for the file rests on. Given once:
+        the engine forgets them."""
+        ...
+
+    def close(self) -> None:
+        """Free what the engine holds. Nothing can be asked from here on."""
         ...
 
 
@@ -380,6 +385,9 @@ class LanguageStrategiesMixin:
 
     def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
         self._engines: dict[str, CallEngine] = {}  # by builder name, made on first use
+        #: The engine to let go once a file is done, see :meth:`hold_engines_for`.
+        self._engine_ends: dict[str, str] = {}
+        self._engine_reads: dict[str, tuple[tuple[Any, ...], ...]] = {}
 
         # Rust cross-crate resolution
         self._repo_path = repo_path
@@ -498,12 +506,33 @@ class LanguageStrategiesMixin:
             self._engines[name] = getattr(self, name)()
         return self._engines[name]
 
+    def hold_engines_for(self, paths: Iterable[str], later: Iterable[str]) -> None:
+        """Keep each engine until the last file of its language in *paths*, the files
+        resolved from here on in order, is done, and to the end where one of *later*
+        needs it. An engine holds every declaration of its language, so two languages of
+        a repo need not be in memory together."""
+        kept = {self._strategies_for(path).engine for path in later}
+        last = {self._strategies_for(path).engine: path for path in paths}
+        self._engine_ends = {path: name for name, path in last.items() if name and name not in kept}
+
+    def file_done(self, file_path: str) -> None:
+        """Take note of what the answers of *file_path* rest on, and let its engine go if
+        no other file needs it."""
+        if self._parsed_files[file_path].file_info.language in READS_KEPT:
+            engine = self._engine_for(file_path)
+            if engine is not None:
+                self._engine_reads[file_path] = engine.take_reads(file_path)
+        ended = self._engine_ends.pop(file_path, None)
+        if ended is not None and (engine := self._engines.pop(ended, None)) is not None:
+            engine.close()
+
     def engine_reads(self, file_path: str) -> tuple[tuple[Any, ...], ...] | None:
         """What a file resolved here rests on, None where no update reads that."""
         if self._parsed_files[file_path].file_info.language not in READS_KEPT:
             return None
-        engine = self._engine_for(file_path)
-        return engine.rests_on(file_path) if engine is not None else None
+        if self._strategies_for(file_path).engine is None:
+            return None
+        return self._engine_reads.get(file_path, ())
 
     def _get_perl_index(self) -> PerlPackageIndex:
         """Lazily read every Perl file's packages and parents, as the analysed revision has them."""

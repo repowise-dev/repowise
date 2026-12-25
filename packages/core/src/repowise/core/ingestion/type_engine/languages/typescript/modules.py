@@ -5,8 +5,9 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Collection, Iterable
+from functools import lru_cache
 
-from ...frontend import LIBRARY
+from ...frontend import LIBRARY, TABLES_HELD
 from ...types import Type
 from .values import A_MODULE
 
@@ -33,7 +34,13 @@ class Modules:
         self.foreign = foreign
         #: Told which files are looked for.
         self.ask: Callable[[tuple[str, str]], None] = lambda _key: None
-        self._tables: dict[str, dict[str, str | None]] = {}
+        self._table = lru_cache(TABLES_HELD)(self._read_table)
+
+    def _read_table(self, path: str) -> dict[str, str | None]:
+        table: dict[str, str | None] = {}
+        for written, resolved in self._imports(path):
+            table[written] = table.get(written) or resolved
+        return table
 
     def _beside(self, path: str, module: str) -> str | None:
         """The file of a relative *module* that no import statement names: a type in a
@@ -50,12 +57,7 @@ class Modules:
 
     def target(self, path: str, module: str) -> Type:
         """The module an import written in *path* leads to, None where nobody read it."""
-        table = self._tables.get(path)
-        if table is None:
-            table = self._tables[path] = {}
-            for written, resolved in self._imports(path):
-                table[written] = table.get(written) or resolved
-        file = table.get(module) or self._beside(path, module)
+        file = self._table(path).get(module) or self._beside(path, module)
         if file is None:
             return None
         if file.startswith(_EXTERNAL):
