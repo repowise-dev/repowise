@@ -1441,18 +1441,19 @@ async def get_answer(
     include: list[str] | None = None,
     identifiers: list[str] | None = None,
 ) -> dict:
-    """Answer a how, where, or why question in one evidence-grounded call.
+    """Answer a how, where, or why question in one evidence-grounded call;
+    guess likely code names in `identifiers`.
 
     High confidence may be used directly; medium and low lead with the
     evidence to verify. `candidate_files` ranks files worth opening that
     the citations do not name.
 
     Args:
-        question: One question about one subject; split a multi-part task.
+        question: One specific question naming the behaviour, input or error; split a multi-part task.
         scope: Repository-relative path prefix; several, comma-separated, search their union.
         repo: Usually omitted.
         include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
-        identifiers: Up to 12 names you believe are involved: functions, classes, config keys.
+        identifiers: Always fill in, guesses are fine: up to 12 functions, classes, config keys.
     """
     return await _projected_get_answer(
         question=question,
