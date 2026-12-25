@@ -88,9 +88,9 @@ def test_walk_file_hands_both_passes_one_memo(monkeypatch):
     memos: list[dict[int, int] | None] = []
 
     def keep(real):
-        def run(body, lmap, points=None):
+        def run(body, lmap, points=None, branches=None):
             memos.append(points)
-            return real(body, lmap, points)
+            return real(body, lmap, points, branches)
 
         return run
 
