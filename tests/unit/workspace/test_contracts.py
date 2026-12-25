@@ -250,9 +250,12 @@ class TestHttpExtractor:
         self._write_file(tmp_path, "api.py", """
             @app.api_route("/health")
             def health(): ...
+
+            @app.api_route("/ready", methods=None)
+            def ready(): ...
         """)
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
-        assert ids == {"http::GET::/health"}
+        assert ids == {"http::GET::/health", "http::GET::/ready"}
 
     def test_fastapi_api_route_multi_line_call(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "api.py", """

@@ -204,11 +204,11 @@ def _api_route(args: str) -> tuple[str, list[str]] | None:
 def _literal_verbs(listed: ast.expr | None) -> list[str] | None:
     """The verbs a ``methods=`` value names, upper-cased and deduplicated.
 
-    GET when there is no ``methods=``, as in FastAPI; None unless it is a list,
-    tuple or set of string literals. Verbs outside ``HTTP_METHODS`` (HEAD,
+    GET when there is no ``methods=`` or it is ``None``, as in FastAPI; None
+    unless it is a list, tuple or set of string literals. Verbs outside ``HTTP_METHODS`` (HEAD,
     OPTIONS) are dropped, as for every other dialect.
     """
-    if listed is None:
+    if listed is None or (isinstance(listed, ast.Constant) and listed.value is None):
         return ["GET"]
     if not isinstance(listed, (ast.List, ast.Tuple, ast.Set)):
         return None
