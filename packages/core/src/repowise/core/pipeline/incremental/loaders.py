@@ -229,6 +229,7 @@ async def load_stored_file_signals(
                         HealthFinding.line_start,
                         HealthFinding.line_end,
                         HealthFinding.status,
+                        HealthFinding.updated_at,
                     ).where(
                         HealthFinding.repository_id == repo.id,
                         HealthFinding.biomarker_type.in_(CLONE_MARKERS),
@@ -238,8 +239,8 @@ async def load_stored_file_signals(
                 )
                 dry: dict[str, tuple[dict[str, Any], bool]] = {}
                 partners: dict[str, set[str]] = {}
-                # The open row last: it is the one that says what stands now.
-                for row in sorted(rows, key=lambda row: row.status == "open"):
+                # The open row last, then the latest: it says what stands now.
+                for row in sorted(rows, key=lambda row: (row.status == "open", row.updated_at)):
                     details = detail_map(row)
                     if row.biomarker_type != DRY_VIOLATION.name:
                         # A triaged row outlives its clone, and would name a file long gone.
