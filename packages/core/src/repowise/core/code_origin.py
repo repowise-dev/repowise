@@ -800,8 +800,8 @@ def _has_license_file(folder: str) -> bool:
 # from calling it so, as Linguist reads them; ``!attr`` leaves the rules to
 # decide. The last line naming the attribute for a path wins, and a pattern
 # ending in ``/`` matches no file, as in git. Ceiling: nested ``.gitattributes``
-# files, quoted patterns and macro attributes are not read, and the file is
-# read once per root for the process, like ``_has_license_file``.
+# files, quoted patterns and macro attributes are not read. Rules are cached
+# per root until an incremental update reports a change to the file.
 _LINGUIST_GENERATED = "linguist-generated"
 _LINGUIST_VENDORED = "linguist-vendored"
 _LinguistRule = tuple[GitWildMatchPattern, str, bool | None]
@@ -833,6 +833,11 @@ def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
             except GitWildMatchPatternError:
                 break
     return tuple(rules)
+
+
+def clear_linguist_rules_cache() -> None:
+    """Discard cached root attributes after an incremental .gitattributes edit."""
+    _linguist_rules.cache_clear()
 
 
 def _linguist_flag(

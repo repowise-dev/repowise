@@ -20,7 +20,7 @@ from .....analysis.health.complexity.languages import has_health_dialect
 from .....analysis.health.ranking import sort_metrics_worst_first
 from .....analysis.health.scope import scores_language
 from .....analysis.health.scoring import SCORE_FIELDS
-from .....code_origin import code_origin
+from .....code_origin import clear_linguist_rules_cache, code_origin
 from .....copied_code import read_head
 from .....git_refs import project_name
 from .....test_paths import is_test_related_path
@@ -210,22 +210,26 @@ def _classification_matches(stored_test: bool | None, origin: str | None, graph_
 def _refreshed_origin(
     path: str, origin: str | None, graph_test: bool, root: Path | None, project: str | None
 ) -> str:
-    # These origins may have been identified from content unavailable in the path.
-    if origin in {"generated", "vendored"}:
-        return origin
     source = None
     if root:
         try:
             source_path = (root / path).resolve()
         except (OSError, RuntimeError):
             source_path = None
-        if source_path is not None and source_path.is_relative_to(root):
+        if source_path is not None and source_path.is_relative_to(root) and source_path.is_file():
             source = read_head(str(source_path), 4096)
+    # Keep a content-derived classification when the file cannot be read.
+    if source is None and origin in {"generated", "vendored"}:
+        return origin
     return code_origin(path, source, is_test=graph_test, project=project, repo_root=root)
 
 
 async def refresh_health_classifications(
-    session: AsyncSession, repository_id: str, *, repo_root: Any = None
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    repo_root: Any = None,
+    origin_rules_changed: bool = False,
 ) -> int:
     """Align stored health rows with the current graph, including unchanged files.
 
@@ -233,6 +237,8 @@ async def refresh_health_classifications(
     contents. Preserve content-derived origins and leave rows without a graph
     node alone. Only write rows whose classification moved.
     """
+    if origin_rules_changed:
+        clear_linguist_rules_cache()
     rows = (
         await session.execute(
             select(
@@ -257,7 +263,9 @@ async def refresh_health_classifications(
     project = None
     changed = []
     for row_id, path, stored_test, stored_origin, graph_test in rows:
-        if _classification_matches(stored_test, stored_origin, graph_test):
+        if not origin_rules_changed and _classification_matches(
+            stored_test, stored_origin, graph_test
+        ):
             continue
         if root and project is None:
             project = project_name(root)

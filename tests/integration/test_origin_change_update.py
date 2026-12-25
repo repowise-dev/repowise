@@ -131,6 +131,24 @@ def _update_as_a_workspace_member(repo: Path) -> None:
     assert result.health_rescored and result.security_rescanned
 
 
+def test_attribute_only_updates_refresh_stored_health_origins(repo: Path) -> None:
+    _run("init", repo)
+    assert _stored(repo)["origins"]["web/app.py"] == "production"
+
+    attributes = repo / ".gitattributes"
+    attributes.write_text("web/app.py linguist-vendored\n", encoding="utf-8")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "mark vendored")
+    _run("update", repo)
+    assert _stored(repo)["origins"]["web/app.py"] == "vendored"
+
+    attributes.write_text("", encoding="utf-8")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "remove attribute")
+    _run("update", repo)
+    assert _stored(repo)["origins"]["web/app.py"] == "production"
+
+
 @pytest.fixture
 def reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Each route read, by what it was judged against (the run's own graph or the stored

@@ -206,6 +206,7 @@ async def persist_partial_health(
     repo_path: Any = None,
     *,
     timings: PhaseTimings | None = None,
+    origin_rules_changed: bool = False,
 ) -> None:
     """Upsert health findings + metrics for the changed-files subset.
 
@@ -244,7 +245,9 @@ async def persist_partial_health(
     )
 
     # Graph classification can change even when no source file was analysed.
-    await refresh_health_classifications(session, repo_id, repo_root=repo_path)
+    await refresh_health_classifications(
+        session, repo_id, repo_root=repo_path, origin_rules_changed=origin_rules_changed
+    )
 
     changed_paths = sorted(
         set(getattr(report, "authoritative_paths", None) or ())

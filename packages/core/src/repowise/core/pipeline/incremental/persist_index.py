@@ -313,6 +313,13 @@ async def persist_doc_drift(ctx: IncrementalPersist) -> None:
         await replace_doc_drift_guarded(ctx.session, ctx.repo_id, ctx.doc_drift_report)
 
 
+def _origin_rules_changed(ctx: IncrementalPersist) -> bool:
+    return any(
+        ".gitattributes" in (diff.path, diff.old_path)
+        for diff in getattr(ctx, "file_diffs", None) or ()
+    )
+
+
 async def persist_nodes(ctx: IncrementalPersist) -> None:
     # Re-persist graph_nodes so symbol-level PageRank / betweenness /
     # community ids stay in sync with the current graph build. Without this,
@@ -334,7 +341,12 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
         from repowise.core.persistence.crud import refresh_health_classifications
 
         with timed(ctx.timings, "persist.health.classifications"):
-            await refresh_health_classifications(ctx.session, ctx.repo_id, repo_root=ctx.repo_path)
+            await refresh_health_classifications(
+                ctx.session,
+                ctx.repo_id,
+                repo_root=ctx.repo_path,
+                origin_rules_changed=_origin_rules_changed(ctx),
+            )
 
 
 async def persist_health(ctx: IncrementalPersist) -> None:
@@ -345,6 +357,7 @@ async def persist_health(ctx: IncrementalPersist) -> None:
             ctx.partial_health_report,
             ctx.repo_path,
             timings=ctx.timings,
+            origin_rules_changed=_origin_rules_changed(ctx),
         )
     ctx.health_written = True
 
