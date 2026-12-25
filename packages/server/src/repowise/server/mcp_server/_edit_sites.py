@@ -692,6 +692,8 @@ _OBJECT_ROOT = re.compile(r"(?<![\w$.)\]])([A-Za-z_$][\w$]*)(?:\s*\??\.\s*[A-Za-
 _ARGUMENT_BEFORE = re.compile(r"[(,]\s*$")
 _KEYWORD_AFTER = re.compile(r"\s*=(?!=)")
 _SLOT_BEFORE = re.compile(r"(?:^|[{(,])\s*$")
+# ``class C[NAME: int]``, which Python 3.11 does not parse.
+_TYPE_PARAMETER = getattr(ast, "TypeVar", ast.arg)
 # What a Python field or parameter follows, for a file that does not parse.
 _DECLARED_BEFORE = re.compile(r"(?:^|[{(,;*])\s*$")
 _SLOT_AFTER = re.compile(r"\s*:(?!:)")
@@ -700,21 +702,24 @@ _OWN_RECEIVERS = frozenset({"self", "cls", "this"})
 
 
 def _declared_slots(lines: list[str]) -> set[tuple[int, int]] | None:
-    """``(line, byte column)`` of each parameter, annotated variable and ``case``
-    capture; ``None`` when the file does not parse. Every other ``NAME:`` of a Python
-    file is a use: a dict key, a slice bound, a format spec, the end of a header."""
+    """``(line, byte column)`` of each parameter, annotated variable, ``case`` capture
+    and type parameter; ``None`` when the file does not parse. Every other ``NAME:``
+    of a Python file is a use: a dict key, a slice bound, the end of a header."""
     try:
         # A lone carriage return ends a line for the parser and not for *lines*.
         tree = parse_python("\n".join(lines).replace("\r", " "))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    declared = [
-        node.target if isinstance(node, ast.AnnAssign) else node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.AnnAssign | ast.arg)
-        or (isinstance(node, ast.MatchAs) and node.pattern is None)
-    ]
-    return {(node.lineno, node.col_offset) for node in declared}
+    slots: set[tuple[int, int]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AnnAssign):
+            slots.add((node.target.lineno, node.target.col_offset))
+        elif isinstance(node, ast.arg | _TYPE_PARAMETER):
+            slots.add((node.lineno, node.col_offset))
+        elif isinstance(node, ast.MatchAs) and node.name:
+            # ``case NAME`` and ``case int() as NAME`` both end in the name.
+            slots.add((node.end_lineno, node.end_col_offset - len(node.name.encode())))
+    return slots
 
 
 class _Foreign:

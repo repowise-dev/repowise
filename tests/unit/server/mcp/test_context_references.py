@@ -1837,6 +1837,7 @@ async def test_uses_an_importing_file_binds_itself_are_not_sites(session, repo_i
         ("k = 0; backend_of: int = 1", False),
         ("k = 1\rj = 2\nclass Row:\n    backend_of: str", False),
         ("match MODELS:\n    case backend_of:\n        pass", False),
+        ("match MODELS:\n    case int() as backend_of:\n        pass", False),
         ("match MODELS:\n    case {1: x} if x is backend_of:\n        pass", True),
         ("def run(*backend_of: int):\n    pass", False),
         ("def run(**backend_of: int):\n    pass", False),
