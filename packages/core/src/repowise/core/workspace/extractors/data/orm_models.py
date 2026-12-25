@@ -56,6 +56,12 @@ class SqlAlchemyDjangoDialect:
     _SQLMODEL_RE = re.compile(r"\bclass\s+(\w+)\([^)]*\btable\s*=\s*True[^)]*\)")
     _BARE_STRING_RE = re.compile(r"['\"](\w+)['\"]")
     _SCHEMA_KWARG_RE = re.compile(r"schema\s*=\s*['\"](\w+)['\"]")
+    _BARE_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+    _DEF_RE = re.compile(
+        r"^(?P<indent>[ \t]*)(?:async[ \t]+)?def[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]*\(",
+        re.MULTILINE,
+    )
+    _KEYWORD_ARG_RE = re.compile(r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>.+)", re.DOTALL)
 
     def _created_tables(self, content: str) -> list[_Found]:
         r"""The tables each ``op.create_table`` call declares, schema-qualified.
@@ -77,19 +83,124 @@ class SqlAlchemyDjangoDialect:
             args = call_arguments(content, m.end() - 1)  # m.end()-1 is the '('
             if not args:
                 continue
-            name = self._BARE_STRING_RE.fullmatch(args[0])
-            if name is None:
-                continue
-            table = name.group(1)
+            schema = None
             for arg in args[1:]:
-                schema = self._SCHEMA_KWARG_RE.fullmatch(arg)
-                if schema is not None:
-                    table = f"{schema.group(1)}.{table}"
+                match = self._SCHEMA_KWARG_RE.fullmatch(arg)
+                if match is not None:
+                    schema = match.group(1)
                     break
-            raw = normalize_table_name(table)
-            if raw is not None:
-                found.append((raw, ContractOrigin.DDL, line_at(content, m.start())))
+            name = self._BARE_STRING_RE.fullmatch(args[0])
+            if name is not None:
+                tables = [(name.group(1), m.start())]
+            elif self._BARE_NAME_RE.fullmatch(args[0]):
+                # A helper such as ``def _make(name): op.create_table(name)``
+                # declares whatever its callers pass, so the literal
+                # arguments at the helper's same-file call sites are the
+                # tables. A name that cannot be traced that way (a module
+                # variable, an imported helper, a non-literal argument)
+                # stays skipped.
+                tables = self._helper_call_tables(content, args[0], m.start())
+            else:
+                continue
+            for table, pos in tables:
+                if schema is not None:
+                    table = f"{schema}.{table}"
+                raw = normalize_table_name(table)
+                if raw is not None:
+                    found.append((raw, ContractOrigin.DDL, line_at(content, pos)))
         return found
+
+    def _helper_call_tables(
+        self, content: str, param: str, call_pos: int
+    ) -> list[tuple[str, int]]:
+        """Literal tables passed for ``param`` at same-file call sites.
+
+        ``param`` is the bare name handed to ``op.create_table`` inside a
+        function defined in this file. The enclosing function's parameter
+        position (and name, for keyword calls) picks the argument out of
+        each call to that function; only string literals count.
+        """
+        enclosing = self._enclosing_function(content, param, call_pos)
+        if enclosing is None:
+            return []
+        func_name, params = enclosing
+        index = params.index(param) if param in params else None
+        tables: list[tuple[str, int]] = []
+        call_re = re.compile(rf"(?<![\w.]){re.escape(func_name)}\s*\(")
+        for m in call_re.finditer(content):
+            if content[: m.start()].rstrip().endswith("def"):
+                continue  # the definition itself, not a call
+            args = call_arguments(content, m.end() - 1) or []
+            literal = None
+            keyword_seen = False
+            for arg in args:
+                keyword = self._KEYWORD_ARG_RE.fullmatch(arg)
+                if keyword is not None and keyword.group("name") == param:
+                    keyword_seen = True
+                    literal = self._BARE_STRING_RE.fullmatch(keyword.group("value"))
+                    break
+            if not keyword_seen and index is not None and index < len(args):
+                literal = self._BARE_STRING_RE.fullmatch(args[index])
+            if literal is not None:
+                tables.append((literal.group(1), m.start()))
+        return tables
+
+    def _enclosing_function(
+        self, content: str, param: str, call_pos: int
+    ) -> tuple[str, list[str]] | None:
+        """The innermost same-file function around ``call_pos`` taking ``param``.
+
+        Returns the function name and its positional parameter names in
+        order, or ``None`` when no enclosing definition declares ``param``.
+        A function's body runs until the first non-blank line dedented to
+        (or past) the ``def`` line's indentation.
+        """
+        best: tuple[int, str, list[str]] | None = None
+        lines = content.splitlines(keepends=True)
+        offsets = []
+        pos = 0
+        for line in lines:
+            offsets.append(pos)
+            pos += len(line)
+        for m in self._DEF_RE.finditer(content):
+            if m.start() > call_pos:
+                break
+            params = []
+            takes_param = False
+            keyword_only = False
+            for arg in call_arguments(content, m.end() - 1) or []:
+                stripped = arg.strip()
+                if stripped == "*":
+                    keyword_only = True
+                    continue
+                if stripped.startswith("*") and not stripped.startswith("**"):
+                    keyword_only = True
+                    continue
+                name = re.split(r"[:=]", stripped, maxsplit=1)[0].strip().lstrip("*")
+                if not name or name == "/":
+                    continue
+                if name == param:
+                    takes_param = True
+                if not keyword_only:
+                    params.append(name)
+            if not takes_param:
+                continue
+            indent = len(m.group("indent"))
+            def_line = content.count("\n", 0, m.start())
+            body_end = len(content)
+            for i in range(def_line + 1, len(lines)):
+                line = lines[i]
+                if not line.strip():
+                    continue
+                if len(line) - len(line.lstrip()) <= indent:
+                    body_end = offsets[i]
+                    break
+            if m.start() <= call_pos < body_end:
+                if best is None or m.start() > best[0]:
+                    best = (m.start(), m.group("name"), params)
+        if best is None:
+            return None
+        return best[1], best[2]
 
     def _executed_tables(self, content: str) -> list[tuple[str, str, int]]:
         r"""``(raw_name, schema, line)`` for each relation an ``op.execute`` call declares.
