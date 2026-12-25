@@ -255,11 +255,16 @@ async def test_a_bare_file_name_places_only_a_production_file(
     import repowise.server.mcp_server.tool_answer.answer as answer_mod
     from repowise.core.persistence.database import get_session
     from repowise.core.persistence.models import GraphNode, HealthFileMetric
+    from repowise.core.test_paths import is_test_related_path
 
     async with get_session(factory) as session:
         session.add(
             GraphNode(
-                repository_id=setup_mcp, node_id=path, node_type="file", language="python"
+                repository_id=setup_mcp,
+                node_id=path,
+                node_type="file",
+                language="python",
+                is_test=is_test_related_path(path),
             )
         )
         if stored_origin:
