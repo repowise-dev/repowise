@@ -766,15 +766,24 @@ async def get_call_edges_into_files(
     session: AsyncSession, repository_id: str, paths: Sequence[str]
 ) -> list[LinkRow]:
     """Every ``calls`` edge into a symbol declared in *paths*."""
+    target = GraphEdge.target_node_id
+    sqlite = session.get_bind().dialect.name == "sqlite"
+
+    def inside(path: str) -> Any:
+        if sqlite:  # a LIKE there scans every edge; ";" is the character after ":"
+            return and_(target >= f"{path}::", target < f"{path}:;")
+        # Another database may order text by a locale, where a range misses rows.
+        return target.startswith(f"{path}::", autoescape=True)
+
     out: list[LinkRow] = []
     paths = list(dict.fromkeys(paths))
-    for start in range(0, len(paths), 100):  # one LIKE per path; SQLite caps expression depth
+    for start in range(0, len(paths), 100):  # one test per path; SQLite caps expression depth
         batch = paths[start : start + 100]
         result = await session.execute(
             select(*_LINK_COLUMNS).where(
                 GraphEdge.repository_id == repository_id,
                 GraphEdge.edge_type == "calls",
-                or_(*(GraphEdge.target_node_id.startswith(f"{p}::", autoescape=True) for p in batch)),
+                or_(*(inside(p) for p in batch)),
             )
         )
         out += [LinkRow(*row) for row in result]

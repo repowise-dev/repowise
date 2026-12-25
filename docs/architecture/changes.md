@@ -187,7 +187,8 @@ drown the rest.
 - A link between components counts when either end is an added file, and it counts for both
   components. A version change of a
   dependency is not counted.
-- Only `measured` API rows count. An `uncertain` one never lifts a component.
+- API rows are the window's own (["What might break"](#what-might-break)). Only `measured` ones count:
+  an `uncertain` one never lifts a component.
 - Production code no component covers (a Go repository's root package, for example) is ranked as
   one more component, `(outside components)`.
 - At most 7 components lead, and never more than half of those the window touched (one when it
@@ -195,7 +196,7 @@ drown the rest.
 
 ### What is read for structure
 
-Shape facts cost a git read and a parse per change. They are read once each, and kept, for the
+Shape facts cost a git read per change. They are read once each, and kept, for the
 window's 30 largest changes and every change that edits a dependency manifest. A change's kept
 checklist supplies them when it has one. A window's ranking reads kept structure only for those
 changes, so opening another window never changes it.
@@ -232,28 +233,6 @@ size of the change that touched them (`interface.compare_window`), by the public
   `coverage.api_reason` says so. A window that starts with the repository has nothing to break.
 - `coverage.api_checked` of `coverage.api_eligible` says how many production changes the compare
   covered: all of them, or none.
-
-### Symbols born inside the window
-
-The ranking still reads each change's own interface. There, a removed symbol the window's reader
-never had reads `uncertain` ("added inside this window"). Two kinds of evidence count.
-
-**The row's own history** (`structure.api_history`). When a change on the main line is read, so is
-the main line's history of each measured symbol's file up to that change.
-
-- The versions where a line naming the symbol was added or removed find the commit that last gained
-  it (at most 20). The versions before it are checked to lack it, with no wildcard import, no import,
-  export or export alias of the name and, for a member, no bases on its class.
-- A row reads born when that gain is one of the window's own changes and the file lacked the symbol
-  in the version the window started on, whichever of the window's changes were read.
-- A row with a history is decided by it. A gain before the window, or one where the symbol may have
-  been reachable just before (a file the commit changed named it, or the version before fails the
-  check), keeps it measured. A history that cannot be read cleanly says nothing.
-
-**An earlier change of the window** (`ranking.mark_born`), for a row with no history, or whose gain
-inside the window no change of it names. An earlier read change must have brought the symbol into
-being on clear evidence: no earlier change of the window left unread or partly compared in that file,
-no earlier removal of the same symbol, and no two changes sharing a merge time.
 
 ### Prose
 
