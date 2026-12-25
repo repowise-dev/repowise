@@ -1007,13 +1007,13 @@ class ChangeSummary(Base):
 class ChangeShape(Base):
     """What one change did to the code's shape, read once and kept.
 
-    Files added, removed or renamed, dependencies, new links between
-    components and public API removed or changed (``changes.structure``), as
-    the "what changed" ranking reads them. Reading one costs a git diff and a
-    parse of both sides, so it is kept by head sha and :data:`version`, apart
-    from ``changes`` so a re-index keeps it. Written by ``changes.ranking``.
-    A window's interface compare is kept here too, ``head_sha`` holding the name
-    of its two ends (``changes.interface.Ends.key``).
+    Files added, removed or renamed, dependencies and new links between
+    components (``changes.structure``), as the "what changed" ranking reads
+    them. Reading one costs a git diff, so it is kept by head sha and
+    :data:`version`, apart from ``changes`` so a re-index keeps it. Written by
+    ``changes.ranking``. A window's interface compare, which parses both ends,
+    is kept here too, ``head_sha`` holding the name of its two ends
+    (``changes.interface.Ends.key``).
     """
 
     __tablename__ = "change_shapes"
@@ -1027,7 +1027,8 @@ class ChangeShape(Base):
     )
     head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
-    # {"files", "dependencies", "links", "api"}; a fact that was not read is null.
+    # A change: {"files", "dependencies", "links"}, a fact that was not read
+    # null. A window's compare: ``changes.interface`` names its fields.
     shape_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
