@@ -426,6 +426,15 @@ def test_generated_tag_must_be_the_banner_line(line: str) -> None:
     assert code_origin("pkg/x.py", text) == "production"
 
 
+def test_browserify_prelude_is_generated() -> None:
+    old = """(function e(t,n,r){function s(o,u){if(!n[o]){if(!t[o]){var a=typeof require=="function"&&require;if(!u&&a)return a(o,!0);var f=new Error("Cannot find module '"+o+"'");throw f.code="MODULE_NOT_FOUND",f}return s(o)}return r}})({},{},[]);"""
+    newer = """(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){var c="function"==typeof require&&require;if(!f&&c)return c(i,!0);var a=new Error("Cannot find module '"+i+"'");throw a.code="MODULE_NOT_FOUND",a}return r}}return r})()({},{});"""
+    assert code_origin("lib/jekyll/livereload.js", old) == "generated"
+    assert code_origin("lib/jekyll/livereload.js", newer) == "generated"
+    plain = "const req = typeof require === 'function' && require;\nmodule.exports = { req };\n"
+    assert code_origin("lib/hand.js", plain) == "production"
+
+
 def test_generated_banner_negatives() -> None:
     # A string literal mentioning codegen is not a banner.
     assert code_origin("pkg/x.py", 'MSG = "auto-generated client"\n') == "production"

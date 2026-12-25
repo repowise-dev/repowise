@@ -433,6 +433,14 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?(?:(?:var|let|const)\s[\w$]+\s?=\s?)?(?:\(\(\)\s?=>\s?\{\s*)?"
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
+# Browserify's prelude: the module loader probes for ``require`` and throws
+# ``MODULE_NOT_FOUND``. Both the older ``(function e(t,n,r)`` wrapper and the
+# newer ``(function(){function r(e,n,t)`` wrapper carry the same pair.
+_BROWSERIFY_PRELUDE_RE = re.compile(
+    r"(?:typeof\s+require\s*===?\s*[\"']function[\"']\s*&&\s*require"
+    r"|[\"']function[\"']\s*===?\s*typeof\s+require\s*&&\s*require)"
+    r"[\s\S]{0,1200}?MODULE_NOT_FOUND"
+)
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
@@ -459,7 +467,9 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
-        _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
+        _WEBPACK_SCOPE_RE.search(body, 0, code_at)
+        or _ESBUILD_HELPER_RE.match(body, code_at)
+        or _BROWSERIFY_PRELUDE_RE.search(body, code_at, min(len(body), code_at + 4096))
     )
 
 
