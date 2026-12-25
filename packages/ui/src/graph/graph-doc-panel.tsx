@@ -16,6 +16,7 @@ import { Markdown } from "../shared/markdown";
 import { ConfidenceBadge } from "../wiki/confidence-badge";
 import type { DocPage } from "@repowise-dev/types/docs";
 import { RelativeTime } from "../shared/relative-time";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface GraphDocPanelProps {
   /** Node id whose docs are being shown. Used in the header subtitle. */
@@ -134,7 +135,7 @@ export function GraphDocPanel({
             {fullPageHref ? (
               <a
                 href={fullPageHref}
-                className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+                className={`text-xs ${ACTION_LINK}`}
               >
                 Open the file page
               </a>
@@ -142,7 +143,7 @@ export function GraphDocPanel({
               browseDocsHref && (
                 <a
                   href={browseDocsHref}
-                  className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+                  className={`text-xs ${ACTION_LINK}`}
                 >
                   Browse all docs
                 </a>

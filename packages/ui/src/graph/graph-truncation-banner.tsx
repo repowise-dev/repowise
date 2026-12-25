@@ -17,6 +17,7 @@
 import type { ReactNode } from "react";
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export const LOAD_MORE_STEP = 1500;
 
@@ -92,7 +93,7 @@ export function truncationFigures(graph: {
 }
 
 const linkClass =
-  "shrink-0 font-medium text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline";
+  `shrink-0 font-medium ${ACTION_LINK}`;
 
 export function GraphTruncationBanner({
   shown,

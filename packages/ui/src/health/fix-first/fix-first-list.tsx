@@ -29,6 +29,7 @@ import {
   fixFirstScopeSentence,
   fixLocation,
 } from "./scope";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 export interface FixFirstListProps {
   queue: FixFirstQueue | undefined;
@@ -130,7 +131,7 @@ export function FixFirstList({
   const excludedControl =
     excludedTotal > 0 ? (
       <Popover>
-        <PopoverTrigger className="rounded text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">
+        <PopoverTrigger className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}>
           <span className="tabular-nums">{formatNumber(excludedTotal)}</span> excluded
         </PopoverTrigger>
         <PopoverContent align="start">

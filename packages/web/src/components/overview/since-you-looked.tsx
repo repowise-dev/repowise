@@ -41,6 +41,7 @@ import { useCanAsk } from "@/components/setup/use-setup";
 import { apiAnchor, changeHref, commitsViewHref, shortChangeId } from "@/lib/changes";
 import { useKeepSeen, useSinceWindow } from "@/lib/hooks/use-since-window";
 import { markerDate } from "@/lib/since-marker";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 type Briefing = ChangeBriefingResponse;
 type T = ReturnType<typeof useTranslations<"overview.since">>;
@@ -954,7 +955,7 @@ function Measured({ repoId, briefing }: { repoId: string; briefing: Briefing }) 
         <p className="m-0 text-xs tabular-nums text-[var(--color-text-secondary)]">{shapeText(briefing, t)}</p>
       </div>
       {briefing.other_changes > 0 && (
-        <Link href={commitsViewHref(repoId, "changes")} className="self-start text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
+        <Link href={commitsViewHref(repoId, "changes")} className={`self-start text-xs ${ACTION_LINK}`}>
           {t("otherChanges", { count: briefing.other_changes })}
         </Link>
       )}

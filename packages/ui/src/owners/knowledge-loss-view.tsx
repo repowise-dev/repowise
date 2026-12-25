@@ -12,6 +12,7 @@ import { ownershipLabels, type OwnershipLabels } from "./labels";
 import { OffboardingAreas } from "./offboarding-result";
 import { handoverPromptRequest } from "./prompt-requests";
 import { OwnerAvatar } from "./owner-avatar";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface KnowledgeLossViewProps {
   matrix: KnowledgeMatrix;
@@ -161,13 +162,13 @@ function QuietOwnerRow({
                 aria-expanded={open}
                 aria-controls={panelId}
                 onClick={() => setOpen((o) => !o)}
-                className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+                className={ACTION_LINK}
               >
                 {labels.lossDirectories(open, result.areas.length)}
               </button>
             )}
             {hrefForScenario && (
-              <A href={hrefForScenario(owner.key)} className="text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
+              <A href={hrefForScenario(owner.key)} className={ACTION_LINK}>
                 {labels.openInOffboarding}
               </A>
             )}

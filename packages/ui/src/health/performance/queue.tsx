@@ -29,6 +29,7 @@ import {
 } from "./presentation";
 import { OpportunityTags } from "./tags";
 import { formatNumber } from "../../lib/format";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * Action-first rows: what to change, what it buys and what it costs, then the
@@ -197,7 +198,7 @@ const OpportunityRow = memo(function OpportunityRow({
               <a
                 href={planHref}
                 onClick={(event) => event.stopPropagation()}
-                className={QUIET_LINK_CLS}
+                className={ACTION_LINK}
               >
                 Open plan
               </a>

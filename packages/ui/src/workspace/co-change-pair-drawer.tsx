@@ -20,6 +20,7 @@ import {
   type NearbyCommitPair,
 } from "./co-change-facts";
 import type { WorkspaceCoChangeEntry } from "@repowise-dev/types/workspace";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Injected link component (e.g. Next's Link); defaults to a plain anchor. */
 type LinkLike = React.ElementType<{ href: string; className?: string; children: React.ReactNode }>;
@@ -260,7 +261,7 @@ export function CoChangePairDrawer({
                       {contractHref && (
                         <Anchor
                           href={contractHref(l)}
-                          className="font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+                          className={`font-medium ${ACTION_LINK}`}
                         >
                           Open contract
                         </Anchor>

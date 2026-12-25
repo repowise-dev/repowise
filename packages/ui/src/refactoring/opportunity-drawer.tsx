@@ -61,6 +61,7 @@ import type {
   RefactoringOpportunityDetailResolved,
   RefactoringPlan,
 } from "@repowise-dev/types/refactoring";
+import { ACTION_LINK } from "../shared/link-styles";
 
 
 /** The drill-down an agent should call. Same shape the performance drawer uses,
@@ -673,7 +674,7 @@ function StepCode({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="rounded text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className={`rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
       >
         {open ? "Hide the code" : "Show the code"}
       </button>

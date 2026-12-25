@@ -35,6 +35,7 @@ import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { NodeBadges } from "./node-badges";
 import { isExternal, isIndexedFile } from "@repowise-dev/types";
 import type { GraphExport, GraphLink, GraphNode } from "@repowise-dev/types/graph";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * The file -> file edge types that mean "this file references that one", the
@@ -593,14 +594,14 @@ export function CodeGraphTree({
         <button
           type="button"
           onClick={() => setExpanded(new Set(directoryIds))}
-          className="shrink-0 font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+          className={`shrink-0 font-medium ${ACTION_LINK}`}
         >
           Expand all
         </button>
         <button
           type="button"
           onClick={() => setExpanded(new Set())}
-          className="shrink-0 font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+          className={`shrink-0 font-medium ${ACTION_LINK}`}
         >
           Collapse all
         </button>

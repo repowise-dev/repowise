@@ -16,7 +16,7 @@ import {
   siblingFixLabel,
 } from "../presentation";
 import { Field, Section } from "./layout";
-import { INLINE_LINK } from "../../../shared/link-styles";
+import { ACTION_LINK, INLINE_LINK } from "../../../shared/link-styles";
 
 /** The fix itself: where it goes, what it buys, the code it changes, and the
  *  other causes on the same lines. */
@@ -170,7 +170,7 @@ function SiblingLink({
     <button
       type="button"
       onClick={() => onSelect(sibling.opportunity_id)}
-      className="rounded font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      className={`rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
     >
       {label}
     </button>

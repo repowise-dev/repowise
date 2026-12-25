@@ -11,7 +11,7 @@ import { SavingsChecks, type SavingsChecksProps } from "./savings-checks";
 import { SavingsJobs } from "./savings-jobs";
 import { SavingsOverTime } from "./savings-over-time";
 import { hasSavings, type SavingsView } from "./types";
-import { INLINE_LINK } from "../shared/link-styles";
+import { ACTION_LINK, INLINE_LINK } from "../shared/link-styles";
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]";
 
@@ -233,7 +233,7 @@ export function SavingsNudge({
       </div>
       <div className="col-span-2 flex flex-wrap items-center gap-3 lg:col-span-1 lg:justify-end">
         {action}
-        <A href={href} className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline">
+        <A href={href} className={`text-xs ${ACTION_LINK}`}>
           {linkLabel}
         </A>
         <button

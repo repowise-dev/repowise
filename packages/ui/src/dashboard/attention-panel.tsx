@@ -28,6 +28,7 @@ export { getDefaultHref } from "./attention-href";
 export type { AttentionItem, AttentionItemType } from "./attention-href";
 import { ATTENTION_TYPE_LABEL, getDefaultHref } from "./attention-href";
 import type { AttentionItem, AttentionItemType, AttentionSeverity } from "./attention-href";
+import { ACTION_LINK } from "../shared/link-styles";
 
 const ICON_MAP: Record<AttentionItemType, typeof AlertTriangle> = {
   stale_decision: AlertTriangle,
@@ -195,7 +196,7 @@ export function AttentionPanel({
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="block w-full text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline text-center pt-1"
+              className={`block w-full text-xs text-center pt-1 ${ACTION_LINK}`}
             >
               {expanded
                 ? "Show fewer"

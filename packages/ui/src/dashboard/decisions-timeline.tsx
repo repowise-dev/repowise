@@ -4,6 +4,7 @@ import { Badge } from "../ui/badge";
 import { EmptyState } from "../shared/empty-state";
 import { stripMarkdown } from "../lib/format";
 import { RelativeTime } from "../shared/relative-time";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Structural slice of a decision record — anything with these fields renders
  *  (full DecisionRecord rows and the overview-summary slim slice both fit). */
@@ -63,7 +64,7 @@ export function DecisionsTimeline({ decisions, repoId, linkPrefix }: DecisionsTi
           </span>
           <a
             href={`${prefix}/decisions`}
-            className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline font-normal"
+            className={`text-[10px] font-normal ${ACTION_LINK}`}
           >
             View all
           </a>

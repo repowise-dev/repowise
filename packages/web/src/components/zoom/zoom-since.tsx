@@ -27,6 +27,7 @@ import {
   windowSummary,
 } from "@/components/overview/since-you-looked";
 import { componentsOf, sinceLight, type SinceLight } from "./since-mode";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 const WINDOWS: readonly BriefingWindowKind[] = ["since", "7d", "30d"];
 const NO_COMPONENTS: string[] = [];
@@ -202,7 +203,7 @@ export function ZoomSincePanel({ since, onPick }: { since: ZoomSince; onPick: (c
                     <button
                       type="button"
                       onClick={() => onPick(card)}
-                      className="self-start text-left text-[13px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                      className={`self-start text-left text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
                     >
                       {name}
                     </button>

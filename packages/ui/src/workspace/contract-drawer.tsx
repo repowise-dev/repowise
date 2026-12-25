@@ -53,6 +53,7 @@ import {
   unmatchedReasonCopy,
   type ContractEntry,
 } from "./contract-facts";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** The identity a contract is fetched and linked by. */
 export interface ContractRef {
@@ -508,7 +509,7 @@ function CounterpartRow({
       {codeHref ? (
         <a
           href={codeHref}
-          className="shrink-0 pt-0.5 text-[10px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+          className={`shrink-0 pt-0.5 text-[10px] font-medium ${ACTION_LINK}`}
         >
           Code
         </a>

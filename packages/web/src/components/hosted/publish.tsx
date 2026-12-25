@@ -13,7 +13,7 @@ import { config } from "@/lib/config";
 import { homeLink, hostedLink } from "@/lib/hosted";
 import { useHideOnThisMachine, useOnboardingState } from "@/components/setup/use-setup";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
-import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
+import { ACTION_LINK, INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** Runs `repowise publish` for one repo through the local server, after the
  *  person confirms. The CLI owns the decision and every message; this only
@@ -232,7 +232,7 @@ export function PublishItFree({ repoId }: { repoId: string }) {
         type="button"
         onClick={ask}
         disabled={busy}
-        className="self-start font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline disabled:opacity-60"
+        className={`self-start font-medium disabled:opacity-60 ${ACTION_LINK}`}
       >
         {busy ? "Publishing…" : "Publish it free"}
       </button>
