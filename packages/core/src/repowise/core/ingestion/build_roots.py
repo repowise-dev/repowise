@@ -64,6 +64,8 @@ class BuildRoots:
     def __init__(self, repo_path: str | None, paths: Iterable[str]) -> None:
         self._roots: set[str] = set()
         self._includes: dict[str, frozenset[str]] = {}
+        # Name lookups ask again for every file of a package, so an answer is kept.
+        self._root_of: dict[str, str | None] = {}
         if repo_path is None:
             return
         repo = Path(repo_path)
@@ -87,10 +89,10 @@ class BuildRoots:
 
     def root_of(self, path: str) -> str | None:
         """The deepest build root above *path*, or None."""
-        for d in reversed(_ancestors(path)):
-            if d in self._roots:
-                return d
-        return None
+        if path not in self._root_of:
+            above = reversed(_ancestors(path))
+            self._root_of[path] = next((d for d in above if d in self._roots), None)
+        return self._root_of[path]
 
     def composes(self, root: str | None, other: str | None) -> bool:
         """Does the build at *root* compose the build at *other* in?"""
