@@ -39,8 +39,12 @@ def map_files(
             on_done(len(batch))
     if len(found) < len(files):
         with ThreadPoolExecutor(max_workers=_THREADS) as pool:
-            for result in pool.map(read, files[len(found) :]):
-                found.append(result)
-                if on_done is not None:
-                    on_done(1)
+            try:
+                for result in pool.map(read, files[len(found) :]):
+                    found.append(result)
+                    if on_done is not None:
+                        on_done(1)
+            except BaseException:  # a failed read, or a cancelled run: leave the rest unread
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
     return found

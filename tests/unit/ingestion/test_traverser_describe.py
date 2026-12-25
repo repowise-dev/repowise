@@ -143,5 +143,27 @@ def test_a_start_longer_than_the_kept_part_is_read_whole(tmp_path: Path) -> None
         traverser_mod._START.path = traverser_mod._START.read = None
 
 
+def test_threads_stop_reading_when_the_caller_stops(monkeypatch) -> None:
+    monkeypatch.setattr(file_threads, "_BATCH", 1)
+    monkeypatch.setattr(file_threads, "_WAIT_S", 0.01)
+    read: list[int] = []
+    readers: set[int] = set()
+
+    def slow(number: int) -> int:
+        time.sleep(0.02)
+        read.append(number)
+        readers.add(threading.get_ident())
+        return number
+
+    def stop_once_threaded(_done: int) -> None:
+        if readers != {threading.get_ident()}:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        file_threads.map_files(slow, range(400), stop_once_threaded)
+    assert readers != {threading.get_ident()}
+    assert len(read) < 50
+
+
 def test_nothing_to_read_reads_nothing() -> None:
     assert file_threads.map_files(str, []) == []
