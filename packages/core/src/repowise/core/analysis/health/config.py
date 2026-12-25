@@ -41,7 +41,6 @@ Schema (validated on load, errors logged but never raised):
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +48,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.config_text import load_json
 from repowise.core.repo_config import get_repowise_dir, load_repo_config
 from repowise.core.settings.model import flag
 
@@ -376,7 +376,7 @@ class HealthConfig:
         Raises ``ValueError`` when it is not a JSON object; a bad entry inside
         one is dropped with a warning, as :meth:`load` does.
         """
-        raw = json.loads(text)
+        raw = load_json(text, HEALTH_RULES_FILENAME)
         if not isinstance(raw, dict):
             raise ValueError(f"{HEALTH_RULES_FILENAME} must be a JSON object")
         return cls.from_dict(raw)

@@ -6,13 +6,14 @@ import type {
 /**
  * The wire shape shared by every endpoint that returns a graph edge as a row:
  * `/symbols/detail`'s `SymbolCallEntry` and `/callers-callees`'s
- * `CallerCalleeEntry` are the same eight fields, built by one server-side
+ * `CallerCalleeEntry` are the same fields, built by one server-side
  * helper. Typed structurally so both satisfy it without either importing the
  * other's alias.
  */
 type CallEntryWire = Pick<SymbolBodyCall, "symbol_id" | "name" | "file" | "edge_type"> & {
   confidence?: number | null;
   resolution_origin?: SymbolBodyCall["resolution_origin"];
+  guess?: boolean;
 };
 
 /**
@@ -33,6 +34,7 @@ export function toSymbolBodyCall(c: CallEntryWire): SymbolBodyCall {
     // treats an explicit undefined as a different type from an absent key.
     confidence: c.confidence ?? null,
     resolution_origin: c.resolution_origin ?? null,
+    guess: c.guess ?? false,
   };
 }
 

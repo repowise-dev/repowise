@@ -11,6 +11,7 @@ from repowise.core.analysis.health.grading import format_score
 from repowise.core.persistence.models import (
     DocDriftFinding,
     GitCommitFile,
+    GitMetadata,
     HealthFileMetric,
     PerformanceOpportunity,
 )
@@ -19,7 +20,7 @@ from repowise.core.report.first_look.marks import mark_item
 from repowise.core.report.first_look.render import render_first_look_markdown
 from repowise.core.report.first_look.store import read_report_file, write_report_file
 from repowise.core.report.first_look.write import render_document
-from tests.unit.persistence.test_first_look_collect import SECRET, _seed
+from tests.unit.persistence.test_first_look_collect import SECRET, _do_next, _seed, seed_hotspots
 
 
 def _items(data: dict) -> dict[str, dict]:
@@ -92,6 +93,39 @@ async def test_statuses_new_and_resolved_against_the_stored_report(async_session
     assert "## Resolved since the first look" in md
     assert "1 resolved, 1 done, 1 acknowledged, 1 new." in md
     assert SECRET not in md
+
+
+async def test_an_answer_moves_the_lead_with_do_next(async_session, tmp_path) -> None:
+    rid = await _seed(async_session)
+    await seed_hotspots(async_session, rid)
+    first = (await build_living(async_session, rid, tmp_path, store_missing=True)).to_json()
+    lead = _items(first)[first["top"][0]]
+    assert lead["locations"][0]["path"] == "src/hot.py"
+    await mark_item(async_session, rid, lead["id"], "done")
+
+    after = (await build_living(async_session, rid, tmp_path)).to_json()
+    # The answered row keeps its place in the section; the next one leads both.
+    assert _items(after)[lead["id"]]["status"] == "done"
+    now_first = _items(after)[after["top"][0]]
+    do_next = (await _do_next(async_session, rid))[0]
+    assert now_first["locations"][0]["path"] == do_next["target"]["path"] == "src/warm.py"
+
+
+async def test_a_row_another_overtakes_is_not_resolved(async_session, tmp_path) -> None:
+    from repowise.core.report.first_look.staleness import staleness
+
+    rid = await _seed(async_session)
+    await seed_hotspots(async_session, rid)
+    first = await build_living(async_session, rid, tmp_path, store_missing=True)
+    # Out of the ranking, with nothing said about why.
+    await async_session.execute(
+        update(GitMetadata).where(GitMetadata.file_path == "src/warm.py").values(bug_magnet=False)
+    )
+    await async_session.commit()
+    after = await build_living(async_session, rid, tmp_path)
+    assert "src/warm.py" not in {i.locations[0].path for i in after.report.items() if i.rule == "fragile_file"}
+    assert after.resolved == ()
+    assert (await staleness(async_session, rid, first.report)).fixed == ()
 
 
 async def test_a_models_text_is_kept_where_its_facts_still_hold(async_session, tmp_path) -> None:
@@ -187,7 +221,7 @@ async def test_a_cycle_leaves_when_any_member_left_production_but_security_stays
         update(HealthFileMetric)
         .where(
             HealthFileMetric.repository_id == rid,
-            HealthFileMetric.file_path.in_(["web/b.ts", "src/settings.py"]),
+            HealthFileMetric.file_path.in_(["ui/b.ts", "src/settings.py"]),
         )
         .values(code_origin="vendored")
     )

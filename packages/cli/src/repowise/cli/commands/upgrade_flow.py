@@ -250,7 +250,10 @@ async def _persist_authoritative_pages(
 ) -> list[str]:
     """Persist a full selection and retire every page outside it."""
     from repowise.core.persistence import upsert_pages_from_generated
-    from repowise.core.pipeline.persist import tombstone_pages_outside_generation
+    from repowise.core.pipeline.persist import (
+        sweep_retired_pages,
+        tombstone_pages_outside_generation,
+    )
 
     await upsert_pages_from_generated(session, generated_pages, repository_id)
     retired_page_ids = await tombstone_pages_outside_generation(
@@ -258,6 +261,8 @@ async def _persist_authoritative_pages(
         repository_id,
         {page.page_id for page in generated_pages},
     )
+    # The selection above only knows page types that are still generated.
+    retired_page_ids += await sweep_retired_pages(session, repository_id)
     if retired_page_ids and vector_store is not None:
         await vector_store.delete_many(retired_page_ids)
     return retired_page_ids
@@ -266,6 +271,7 @@ async def _persist_authoritative_pages(
 async def _sync_authoritative_fts(
     *,
     engine: Any,
+    repository_id: str,
     repo_path: Path,
     generated_pages: list[Any],
     retired_page_ids: list[str],
@@ -280,7 +286,7 @@ async def _sync_authoritative_fts(
 
     cleanup_ids = set(retired_page_ids) | load_cleanup_debt(repo_path)["fts"]
     try:
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repository_id)
         await fts.ensure_index()
         if cleanup_ids:
             await fts.delete_many(sorted(cleanup_ids))
@@ -417,6 +423,7 @@ async def _run_upgrade(
     try:
         await _sync_authoritative_fts(
             engine=engine,
+            repository_id=repo_id,
             repo_path=repo_path,
             generated_pages=generated_pages,
             retired_page_ids=retired_page_ids,

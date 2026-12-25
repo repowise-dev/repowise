@@ -25,18 +25,29 @@ from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
 _WALK_STEPS = 6
 
-#: Edits that move what a C or C++ include reaches, which no patch absorbs.
-_REACH_CHECKED = {"imports", "move_file"}
+#: Edits no patch absorbs: those that move what a C or C++ include reaches, or which
+#: files make up a Rust crate.
+_REBUILT = {
+    "c": {"imports", "move_file"},
+    "cpp": {"imports", "move_file"},
+    "rust": {"add_file", "remove_file", "move_file"},
+}
 
 #: Declaration changes the planner does not see, because no resolver reads them
 #: across files. One that starts to must also make the planner see it.
 _UNREAD = {
-    "javascript": {"field_type"},
-    "rust": {"field_type", "initialiser"},
     "c": {"return_type", "initialiser"},
     "cpp": {"initialiser"},
-    "kotlin": {"initialiser"},
-    "php": {"return_type", "field_type", "initialiser"},
+}
+
+#: Languages whose engine reads what a function without a written return gives back
+#: from its body, for every file that calls it.
+_TYPED_FROM_BODIES = {
+    "kotlin": {"body"},
+    "php": {"body"},
+    "python": {"body"},
+    "typescript": {"body"},
+    "javascript": {"body"},
 }
 
 
@@ -68,7 +79,7 @@ def test_every_kind_of_edit_updates_to_the_full_graph(name: str, tmp_path: Path)
     assert len(reaching) >= 4, reaching
     # A patch that refuses everything it can handle would pass too.
     if name in SURFACE_PATCH_LANGUAGES:
-        assert set(rebuilt) <= _REACH_CHECKED
+        assert set(rebuilt) <= _REBUILT.get(name, set())
 
 
 @pytest.mark.parametrize("name", LANGUAGES)
@@ -121,7 +132,7 @@ def test_a_changed_declaration_is_seen_and_a_body_is_not(name: str) -> None:
         if _seen_by_others(name, path, language.files[path])
         == _seen_by_others(name, path, render(language, {kind})[path])
     }
-    assert unseen == {"body"} | _UNREAD.get(name, set())
+    assert unseen == ({"body"} | _UNREAD.get(name, set())) - _TYPED_FROM_BODIES.get(name, set())
 
 
 @pytest.mark.parametrize(

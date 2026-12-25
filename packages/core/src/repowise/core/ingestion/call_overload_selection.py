@@ -18,8 +18,10 @@ from .language_data import get_builtin_types
 from .languages.receiver_types import _CPP_TYPE, external_type_name
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
+from .resolvers.cpp import _HEADER_EXTS
 from .return_types import signature_parameter_range, signature_parameters
 from .symbol_identity import (
+    build_variant_set,
     erased_parameter_types,
     erased_type,
     file_of_symbol,
@@ -32,6 +34,11 @@ from .type_names import bare_type_name
 # Languages whose prototypes and bodies pair member by member, and whose
 # ``static`` (or anonymous-namespace) symbols no other translation unit sees.
 C_LINKAGE_LANGUAGES = ("c", "cpp", "objectivec")
+
+
+def is_cpp_header(path: str, language: str | None) -> bool:
+    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
+    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
 
 
 def _overload_phase(admitted: tuple[int, int | None], argument_count: int) -> int | None:
@@ -123,9 +130,6 @@ def _argument_fit(
     """
     if argument.startswith("->"):
         return _lambda_fit(parameter, argument, repo_types)
-    if argument == "Class" and parameter.rstrip("?") == "Class":
-        # ``Class<?>`` erases to ``Class?``; a class literal fits it exactly.
-        return 0
     levels = _JAVA_LITERAL_LEVELS.get(argument)
     if levels is None:
         return _reference_fit(parameter, argument, repo_types, type_parameters)
@@ -606,6 +610,7 @@ class OverloadSelectionMixin:
         """Record overload sets and Rust build variants for one parsed file."""
         members: dict[tuple[str, str | None], list[Symbol]] = defaultdict(list)
         variants: dict[str, list[Symbol]] = defaultdict(list)
+        owned: dict[str, list[Symbol]] = defaultdict(list)
         plain = {sym.id: sym for sym in parsed.symbols if split_symbol_id(sym.id)[1] is None}
 
         for sym in parsed.symbols:
@@ -619,7 +624,11 @@ class OverloadSelectionMixin:
             if payload[0].isdigit():
                 members[(base, sym.extension_receiver)].append(sym)
             else:
-                variants[base].append(sym)
+                variant_of = build_variant_set(sym.id)
+                if variant_of is not None:
+                    variants[variant_of].append(sym)
+                if variant_of != base:
+                    owned[base].append(sym)
 
         representatives: dict[str, str] = {}
 
@@ -648,6 +657,16 @@ class OverloadSelectionMixin:
             for sym_id in ids:
                 representatives[sym_id] = ids[0]
                 self._variant_siblings[sym_id] = ids
+
+        # Indexed under the member that keeps the plain id, else under one that
+        # no reordering of the file changes. Build variants of the name outside any
+        # owner are its plain member, under theirs. The type engine picks for a call.
+        for base, group in owned.items():
+            if base in variants:
+                first = variants[base][0].id
+            else:
+                first = base if base in plain else min(sym.id for sym in group)
+            representatives.update((sym.id, first) for sym in group)
 
         return representatives
 
@@ -1076,9 +1095,10 @@ class OverloadSelectionMixin:
         language = self._language_of(file_path)
         if language == "cpp":
             # A class with one constructor or none: an implicit copy may still be what runs.
-            if call.target_name in self._overloaded_names or call.target_name in (
-                self._cpp_repo_type_names()
-            ):
+            names_type = call.target_name in self._cpp_repo_type_names()
+            if names_type and call.argument_types == ():
+                return call  # ``T<int>(x)`` names the class, whatever it is given.
+            if names_type or call.target_name in self._overloaded_names:
                 return replace(call, argument_types=self._cpp_arguments(file_path, call))
             return call
         if call.target_name not in self._overloaded_names:

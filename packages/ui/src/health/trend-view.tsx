@@ -31,6 +31,7 @@ import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 
 import { TrendChart } from "./trend-chart";
 import { deltaColor, formatDelta, scoreTextColor } from "./tokens";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Rows each Movers group lists before "Show more". */
 const GROUP_MAX = 8;
@@ -254,7 +255,7 @@ function MoverGroup({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="self-start rounded px-2 py-1 text-xs text-[var(--color-accent-primary)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
+          className={`self-start rounded px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${ACTION_LINK}`}
         >
           {open ? "Show fewer" : `Show ${rows.length - GROUP_MAX} more`}
         </button>

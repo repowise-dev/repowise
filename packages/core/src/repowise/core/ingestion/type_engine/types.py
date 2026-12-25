@@ -17,8 +17,11 @@
 ``("y", type)``                         the class object of *type*, a value like any other
 ``("b", id, receiver, gives)``          a declared function, read through *receiver*.
                                         *gives*: what a decorator made it return, or None
+``("d", kind, function)``               a function behind a property, or one that takes the
+                                        class or nothing: ``property``, ``class``, ``static``
 ``("s", key, receiver)``                *receiver* as the classes above *key* see it
 ``("l", type, values)``                 one of the *values* of *type* that are written out
+``("i", parts)``                        an intersection: a value that is each of *parts*
 ``("m", path)``                         a module
 ``("n",)``                              null
 ``("x", name, args)``                   a type outside the repo, by its full name if known
@@ -35,6 +38,8 @@ from typing import Any
 Type = tuple[Any, ...] | None
 
 NULL: Type = ("n",)
+#: In front of an outside name that no import binds, so that it is not taken for a library's.
+NO_IMPORT = "(global)."
 MAX_UNION = 8
 #: A type made of more parts is not known: one that doubles per line would never end.
 MAX_PARTS = 200
@@ -51,8 +56,10 @@ _PARTS: dict[str, tuple[tuple[int, bool], ...]] = {
     "f": ((1, True), (2, False)),
     "y": ((1, False),),
     "b": ((2, False), (3, False)),
+    "d": ((2, False),),
     "s": ((2, False),),
     "l": ((1, False),),
+    "i": ((1, True),),
 }
 
 

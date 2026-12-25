@@ -47,8 +47,8 @@ from dataclasses import dataclass, field
 from ...ingestion.package_roots import module_for
 from ..models import member_structural_key
 
-#: Prefix for a concept group's structural key. Distinct from ``module`` and
-#: ``scc`` so a key can never be mistaken for another page type's.
+#: Prefix for a concept group's structural key. Distinct from ``module`` so a
+#: key can never be mistaken for another page type's.
 STRUCTURAL_KEY_PREFIX = "concept"
 
 

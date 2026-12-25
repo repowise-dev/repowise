@@ -4,16 +4,16 @@ Resolves a ``#include "x/y.h"`` or ``#include <x/y.h>`` directive to a
 repo-relative file path. Order, highest-fidelity first:
 
 1. **compile_commands.json include dirs** for the *importer* TU.
-2. **Workspace public-header map** (``CppWorkspaceIndex.public_header_includes``)
-   so ``#include "leveldb/cache.h"`` lands on
-   ``include/leveldb/cache.h`` even without ``compile_commands``.
-3. **Per-target include-search-roots** for every target that owns the
-   importer.
-4. **Importer-directory relative** join (``db_impl.cc`` includes
-   ``"db/builder.h"`` → ``db/builder.h``).
-5. **Stdlib filter** — angle-bracket system includes like ``<vector>``
+2. **Stdlib filter** — angle-bracket system includes like ``<vector>``
    / ``<stdio.h>`` resolve to ``None`` (no edge emitted) so the graph
    isn't polluted with one external node per stdlib import.
+3. **Workspace public-header map** (``CppWorkspaceIndex.public_header_includes``)
+   so ``#include "leveldb/cache.h"`` lands on
+   ``include/leveldb/cache.h`` even without ``compile_commands``.
+4. **Per-target include-search-roots** for every target that owns the
+   importer.
+5. **Importer-directory relative** join (``db_impl.cc`` includes
+   ``"db/builder.h"`` → ``db/builder.h``).
 6. **Stem fallback** — last-ditch lookup against the global stem map; a
    path-qualified include only lands on a file whose path ends with it.
 
@@ -29,6 +29,7 @@ from __future__ import annotations
 import posixpath
 from pathlib import Path
 
+from ...code_origin import path_origin
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
 from .context import ResolverContext
 
@@ -92,10 +93,6 @@ def _resolve_single(
     repo_root = ctx.repo_path.resolve() if ctx.repo_path else None
     importer_rel, importer_dir = _normalise_importer(importer_path, ctx)
 
-    # Drop stdlib system includes outright — no node, no edge.
-    if _is_system_include(module_path, system_form):
-        return None
-
     # 1. compile_commands include dirs (absolute on-disk paths)
     for inc_dir in ctx.extract_include_dirs(importer_path):
         candidate = (Path(inc_dir) / module_path).resolve()
@@ -106,6 +103,11 @@ def _resolve_single(
                     return rel
             except ValueError:
                 pass
+
+    # 2. Drop stdlib system includes outright — no node, no edge. The build's own
+    # include dirs come first: a libc keeps its ``string.h`` there.
+    if _is_system_include(module_path, system_form):
+        return None
 
     # Lazy import to avoid pulling the workspace index on every C file
     # parse if it isn't relevant (the warmup builds it eagerly when any
@@ -118,13 +120,13 @@ def _resolve_single(
     except Exception:
         cpp_index = None
 
-    # 2. Workspace public-header map
+    # 3. Workspace public-header map
     if cpp_index is not None:
         target = cpp_index.public_header_includes.get(module_path)
         if target and target in ctx.path_set:
             return target
 
-    # 3. Per-target include-search-roots for the importer's owning targets
+    # 4. Per-target include-search-roots for the importer's owning targets
     if cpp_index is not None:
         owning = cpp_index.file_to_targets.get(importer_rel, ())
         for tid in owning:
@@ -134,13 +136,14 @@ def _resolve_single(
                 if joined in ctx.path_set:
                     return joined
 
-    # 4. Importer-directory relative
+    # 5. Importer-directory relative
     candidate_rel = posixpath.normpath(posixpath.join(importer_dir, module_path))
-    if candidate_rel in ctx.path_set:
+    # An adapter named after the header it wraps (``adapters/ae.h`` with ``<ae.h>``) is not it.
+    if candidate_rel in ctx.path_set and candidate_rel != importer_rel:
         return candidate_rel
 
-    # 6. Stem fallback (5 was system-include filter above)
-    return _stem_fallback(module_path, importer_dir, ctx)
+    # 6. Stem fallback
+    return _stem_fallback(module_path, importer_rel, importer_dir, ctx)
 
 
 def _dir_distance(a: str, b: str) -> int:
@@ -172,7 +175,16 @@ def _nearest_suffix_match(written: str, importer_dir: str, ctx: ResolverContext)
     )
 
 
-def _stem_fallback(module_path: str, importer_dir: str, ctx: ResolverContext) -> str | None:
+def _bare_name_rank(candidate: str, importer_rel: str, importer_dir: str) -> tuple[bool, int]:
+    """Nearest first, after them the example and test headers that only such code includes."""
+    aside = ("docs_example", "test")
+    foreign = path_origin(candidate) in aside and path_origin(importer_rel) not in aside
+    return foreign, _dir_distance(posixpath.dirname(candidate), importer_dir)
+
+
+def _stem_fallback(
+    module_path: str, importer_rel: str, importer_dir: str, ctx: ResolverContext
+) -> str | None:
     """The repo file *module_path* most plausibly names, by file stem alone.
 
     An include with a directory part (``"storage/x.h"``) names a file whose
@@ -181,19 +193,20 @@ def _stem_fallback(module_path: str, importer_dir: str, ctx: ResolverContext) ->
     elsewhere is a different header. ``"../x.h"`` counts as path-qualified,
     so it takes the nearest ``x.h``.
 
-    A bare name keeps the stem rules: the stem map holds every file of every
-    kind, so ``"Clump.hpp"`` also sees ``Clump.cpp``. The exact file name
+    A bare name keeps the stem rules, the nearest file first: the stem map
+    holds every file of every kind, so ``"Clump.hpp"`` also sees ``Clump.cpp``. The exact file name
     wins; an include of a header otherwise takes only another header, never a
     translation unit or a non-C file that happens to share the stem. An
     include with no extension (``<format>``, ``<QString>``) names that exact
     file or nothing in the repo.
     """
-    # An angle include can still arrive wrapped (``<core/Logger.hpp>``).
-    written = posixpath.normpath(module_path.strip("<>").replace("\\", "/").lower())
+    written = posixpath.normpath(module_path.replace("\\", "/").lower())
     if "/" in written:
         return _nearest_suffix_match(written, importer_dir, ctx)
     name = written
-    candidates = ctx.stem_map.get(Path(name).stem) or ()
+    candidates = [c for c in ctx.stem_map.get(Path(name).stem) or () if c != importer_rel]
+    if len(candidates) > 1:
+        candidates.sort(key=lambda c: _bare_name_rank(c, importer_rel, importer_dir))
     for candidate in candidates:
         if posixpath.basename(candidate).lower() == name:
             return candidate
@@ -206,11 +219,12 @@ def _stem_fallback(module_path: str, importer_dir: str, ctx: ResolverContext) ->
 
 def resolve_cpp_import(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
     """Resolve a C/C++ ``#include`` to a repo-relative file path."""
-    # The parser strips ``< >`` / ``" "`` wrappers before passing
-    # ``module_path``; we treat any path that lacks an absolute prefix as
-    # a quoted include and let the importer-relative join catch it. The
+    # An angle include arrives with its brackets on (``<assert.h>``); every
+    # step below reads the bare path. Any path that lacks an absolute prefix is
+    # a quoted include, which the importer-relative join catches. The
     # stdlib filter is conservative — bare names like ``vector`` resolve
     # to None which is what we want.
+    module_path = module_path.strip("<>")
     # Heuristic: if the raw text never collides with a repo file in
     # ``ctx.path_set`` AND it matches a stdlib name, treat as system.
     system_form = False

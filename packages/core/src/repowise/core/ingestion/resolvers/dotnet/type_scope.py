@@ -152,8 +152,11 @@ class FileScope:
         blocks: Iterable[Block],
         usings: Usings,
         nodes: dict[str, str],
+        sees_namespace: Callable[[str], bool] = lambda _: True,
     ) -> None:
         self._catalog = catalog
+        #: Whether the file's project sees code of the repo in a namespace.
+        self._sees = sees_namespace
         self._repo = repo
         self._frames = catalog.frames_of(project.target_frameworks)
         #: Outermost first; a file-scoped namespace runs to the end of the file.
@@ -198,8 +201,12 @@ class FileScope:
 
     def head(self, name: str, line: int) -> Found | FoundInRepo | NamespaceName | AliasName | None:
         """What the first *name* of a path means at *line*: a type or a namespace,
-        whichever the search meets first. Nested types are left to the caller."""
+        whichever the search meets first. Nested types are left to the caller.
+
+        A namespace the file's project does not see hides nothing. It is the answer
+        only where the search meets nothing else, as a reference may be missing."""
         declared = self._repo.named(name)
+        unseen: NamespaceName | None = None
         for chain, usings in self._levels_at(line):
             for namespace in chain:
                 found, settled = self._in_namespaces(
@@ -209,7 +216,9 @@ class FileScope:
                     return found
                 inner = f"{namespace}.{name}" if namespace else name
                 if self._is_namespace(inner):
-                    return NamespaceName(inner)
+                    if self._is_seen(inner):
+                        return NamespaceName(inner)
+                    unseen = unseen or NamespaceName(inner)
             if name in usings.aliases:
                 target = usings.aliases[name]
                 if self._is_namespace(target):
@@ -220,14 +229,17 @@ class FileScope:
             # further out is the likelier one.
             guess = found is None and bool(declared) and not self._is_held(usings, name)
             if settled and not guess:
-                return found
-        return None
+                return found or unseen
+        return unseen
 
     def within(self, namespace: str, name: str) -> Found | FoundInRepo | NamespaceName | None:
         """What *name* means in the namespace *namespace*, given in full."""
         full = f"{namespace}.{name}"
         repo_type = self._repo.top_level(namespace, name)
-        if repo_type is not None:
+        # A type whose namespace nobody read does not hide a namespace that is known.
+        if repo_type is not None and (
+            repo_type.namespace is not None or not self._is_namespace(full)
+        ):
             return FoundInRepo(repo_type, 1)
         if self._catalog.holds(namespace, name):
             return self._nested(namespace, name, "qualified", [name])
@@ -261,6 +273,9 @@ class FileScope:
         """The non-repo type a member path (``HttpContext.Current``) starts with."""
         found = self.lookup(path, scope, expression=True)
         return found if isinstance(found, Found) else None
+
+    def is_repo_namespace(self, full_name: str) -> bool:
+        return full_name in self._repo.prefixes
 
     def is_catalogued(self, full_name: str) -> bool:
         return self._catalog.split(full_name) is not None
@@ -479,6 +494,11 @@ class FileScope:
             or name in self._catalog.namespaces
             or name in self._external_prefixes
         )
+
+    def _is_seen(self, namespace: str) -> bool:
+        """Whether the file's project sees *namespace*, of the repo or outside it."""
+        outside = namespace in self._catalog.namespaces or namespace in self._external_prefixes
+        return outside or self._sees(namespace)
 
     def _is_unknown(self, namespace: str) -> bool:
         return namespace not in self._repo.namespaces and namespace not in self._catalog.namespaces

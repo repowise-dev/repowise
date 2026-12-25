@@ -241,8 +241,8 @@ def _plan_graph_patch(
         return PatchPlan(False, reason="no parse cache"), None
 
     changed = _fresh_changes(parse_cache, merged, to_parse)
-    resolutions, record = load_cache(Path(repo_path) / ".repowise")
-    settled = _settled_paths(parsed_files, resolutions or {})
+    saved = load_cache(Path(repo_path) / ".repowise")
+    settled = _settled_paths(parsed_files, saved.resolutions or {})
     unparsed = _unparsed_changes(
         parse_cache, parsed_files, changed, changed_paths, traversed_paths, settled
     )
@@ -268,7 +268,7 @@ def _plan_graph_patch(
         parse_cache,
         presence_changed,
         current_inputs=current_inputs,
-        record=record,
+        record=saved.config_inputs,
         index_moved=index_moved,
     )
     if refusal is not None:
@@ -289,7 +289,7 @@ def _plan_graph_patch(
     patch_plan, kept = _plan_with_resolutions(
         graph_builder,
         patch_plan,
-        resolutions,
+        saved,
         parsed_files=parsed_files,
         seed_edges=seed_edges,
     )
@@ -455,7 +455,11 @@ def _with_field_changes(graph_builder: Any, patch_plan: Any, resolutions: dict) 
 
 
 def _refined_plan(
-    graph_builder: Any, patch_plan: Any, seed_edges: Any, resolutions: dict[str, tuple]
+    graph_builder: Any,
+    patch_plan: Any,
+    seed_edges: Any,
+    resolutions: dict[str, tuple],
+    engine_reads: bytes | None,
 ) -> Any:
     """*patch_plan* checked for retyped fields and, when refreshing, widened to its reach.
 
@@ -470,8 +474,14 @@ def _refined_plan(
     try:
         patch_plan = _with_field_changes(graph_builder, patch_plan, resolutions)
         if patch_plan.refresh:
-            patch_plan = expand_scope(graph_builder, patch_plan, seed=seed_edges, resolutions=resolutions)
-        return with_root_changes(graph_builder, patch_plan, resolutions)
+            patch_plan = expand_scope(
+                graph_builder,
+                patch_plan,
+                seed=seed_edges,
+                resolutions=resolutions,
+                engine_reads=engine_reads,
+            )
+        return with_root_changes(graph_builder, patch_plan, resolutions, engine_reads)
     except Exception as exc:
         logger.warning("graph_patch_scope_failed", error=str(exc))
         return PatchPlan(False, reason=f"patch planning failed: {exc}")
@@ -480,7 +490,7 @@ def _refined_plan(
 def _plan_with_resolutions(
     graph_builder: Any,
     patch_plan: Any,
-    resolutions: dict[str, tuple] | None,
+    saved: Any,
     *,
     parsed_files: list[Any],
     seed_edges: Any,
@@ -491,8 +501,12 @@ def _plan_with_resolutions(
     """
     from .resolution_cache import covers
     from .surface import PatchPlan
+
+    resolutions = saved.resolutions
     if covers(resolutions, parsed_files, patch_plan.scope):
-        patch_plan = _refined_plan(graph_builder, patch_plan, seed_edges, resolutions)
+        patch_plan = _refined_plan(
+            graph_builder, patch_plan, seed_edges, resolutions, saved.engine_reads
+        )
         return patch_plan, (resolutions if patch_plan.eligible else None)
     if resolutions is None:
         return PatchPlan(False, reason="no import resolution cache from this parser version"), None
@@ -719,6 +733,10 @@ def _new_update_graph_builder(
     builder.console_scripts = traverser.console_script_names
     builder.traversal_stats = traverser.stats
     builder.traversed_file_paths = {file_info.path for file_info in file_infos}
+    # What ``PipelineResult.walk_excludes`` is to a full index.
+    builder.walk_excludes = (
+        None if include_submodules or include_nested_repos else list(exclude_patterns or ())
+    )
     return builder
 
 
@@ -963,6 +981,7 @@ pass reads the sources.
             graph_builder.import_resolutions,
             source_map,
             config_inputs=current_inputs,
+            engine_reads=graph_builder.engine_reads,
         )
     if parse_cache is not None:
         with timed(timings, "rebuild.cache_save"):
@@ -1361,6 +1380,13 @@ async def rebuild_graph_and_git(
     }
     if reused:
         graph_builder.incremental_graph_decision["metrics"] = "reused"
+
+    from ..held_routes import hold_routes_of_update
+
+    with timed(timings, "rebuild.routes"):
+        await hold_routes_of_update(
+            repo_path, file_diffs, graph_builder, parsed_files, source_map
+        )
 
     if timings is not None:
         timings.stop("rebuild")

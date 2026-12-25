@@ -22,7 +22,7 @@ from repowise.core.persistence.models import (
     Repository,
     WikiSymbol,
 )
-from repowise.server.mcp_server._symbol_facts import shows_call_origin, symbol_card_facts
+from repowise.server.mcp_server._symbol_facts import _guessed_selectors, symbol_card_facts
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -129,7 +129,13 @@ async def _seed(session, tmp_path) -> str:
             ccn=3,
             tests_json=json.dumps(
                 # The chainless two-hop test comes first: it must not take the slot.
-                [[DIRECT_TEST, 1], [LOST_TEST, 2], [LOST_TEST + "_b", 2], [CHAIN_TEST, 2], [FAR_TEST, 3]]
+                [
+                    [DIRECT_TEST, 1],
+                    [LOST_TEST, 2],
+                    [LOST_TEST + "_b", 2],
+                    [CHAIN_TEST, 2],
+                    [FAR_TEST, 3],
+                ]
             ),
         )
     )
@@ -224,14 +230,6 @@ async def test_get_context_symbol_card_carries_the_row(setup_mcp, session, tmp_p
     assert docs["tests"][0] == {"run": DIRECT_TEST}
 
 
-def test_global_unique_is_hidden_for_typescript_only():
-    assert not shows_call_origin("global_unique", "web/src/app.tsx")
-    assert not shows_call_origin("global_unique", "web/src/util.js")
-    assert shows_call_origin("global_unique", "pkg/work.py")
-    assert shows_call_origin("import_scoped", "web/src/app.tsx")
-    assert shows_call_origin(None, "web/src/app.tsx")
-
-
 @pytest.mark.asyncio
 async def test_typescript_used_by_drops_global_unique_users(setup_mcp, session):
     from repowise.server.mcp_server import get_context
@@ -254,7 +252,10 @@ async def test_typescript_used_by_drops_global_unique_users(setup_mcp, session):
                 created_at=_NOW,
             )
         )
-    for source, origin in (("web/src/a.tsx::A", "import_scoped"), ("web/src/b.tsx::B", "global_unique")):
+    for source, origin in (
+        ("web/src/a.tsx::A", "import_scoped"),
+        ("web/src/b.tsx::B", "global_unique"),
+    ):
         session.add(
             GraphEdge(
                 id=f"ts_{source}",
@@ -277,7 +278,7 @@ async def test_typescript_used_by_drops_global_unique_users(setup_mcp, session):
 async def test_java_same_package_callers_are_resolved(setup_mcp, session):
     """A Java caller in the target's package needs no import, so it counts.
 
-    The framework-rule origin is left out, and the same origins from a Kotlin
+    A repo-wide name match is left out, and the same origins from a Kotlin
     caller are not counted: only Java's were measured.
     """
     repo = await _repo(session)
@@ -288,7 +289,7 @@ async def test_java_same_package_callers_are_resolved(setup_mcp, session):
         "src/p/Main.java::Main::stop": "receiver_typed_same_package",
         "src/p/Worker.java::Worker::work": "receiver_field_same_package",
         "src/p/Worker.java::Worker::chain": "return_type_same_package",
-        "src/p/Tasks.java::Tasks::submit": "receiver_framework_same_package",
+        "src/p/Tasks.java::Tasks::submit": "receiver_global",
         "src/p/Main.kt::run": "same_package",
     }
     for node_id in (target, *callers):
@@ -326,3 +327,23 @@ async def test_java_same_package_callers_are_resolved(setup_mcp, session):
     card = await symbol_card_facts(session, repo.id, target)
 
     assert card["facts"] == "5 resolved callers"
+
+
+@pytest.mark.asyncio
+async def test_a_test_link_resting_on_a_guess_is_marked(setup_mcp, session, tmp_path):
+    rid = await _seed(session, tmp_path)
+    for source, target in ((DIRECT_TEST, TARGET), (CHAIN_TEST, HELPER)):
+        edge = await session.get(GraphEdge, f"f_{source}_{target}")
+        edge.resolution_origin = "receiver_typed_global"
+    await session.flush()
+
+    links = (await symbol_card_facts(session, rid, TARGET))["tests"]
+    assert {link["run"]: link.get("guess") for link in links} == {
+        DIRECT_TEST: True,
+        CHAIN_TEST: True,
+    }
+
+
+def test_a_guessed_call_of_a_test_known_by_its_marker_keeps_its_own_id():
+    java, csharp = "t/FooTest.java::FooTest::parses", "t/BarTests.cs::BarTests::Adds"
+    assert _guessed_selectors({java: True, csharp: False}) == {java}

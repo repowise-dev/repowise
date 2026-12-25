@@ -287,8 +287,10 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     prior_state = load_state(repo_path)
     base_state = load_state(repo_path)
     from repowise.core.pipeline.incremental.prune import clear_prune_refusal
+    from repowise.core.pipeline.index_ahead import clear_index_ahead
 
     clear_prune_refusal(base_state)
+    clear_index_ahead(base_state)
     base_state["last_sync_commit"] = head
     docs_mode = _docs_mode(run)
     base_state.update(docs_mode_state_fields(docs_mode))
@@ -443,7 +445,7 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
-    # Opt-in; off, it reads one setting and writes nothing.
+    # No step row of its own: a repo without contracts would show one for nothing.
     refresh_repo_contracts(repo_path)
     if not editor_setup:
         return write_editor_project_files(

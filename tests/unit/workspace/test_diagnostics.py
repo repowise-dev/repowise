@@ -5,6 +5,7 @@ from __future__ import annotations
 from repowise.core.workspace.contracts import Contract, ContractLink
 from repowise.core.workspace.diagnostics import (
     WEAK_LINK_CONFIDENCE_THRESHOLD,
+    ExtractionDiagnostics,
     UnmatchedReason,
     build_diagnostics,
 )
@@ -109,6 +110,45 @@ def test_unmatched_no_provider():
     assert len(diag.unmatched_consumers) == 1
     assert diag.unmatched_consumers[0].reason == UnmatchedReason.NO_PROVIDER
     assert diag.unmatched_by_reason == {UnmatchedReason.NO_PROVIDER: 1}
+
+
+def _unmatched_everywhere() -> ExtractionDiagnostics:
+    outside = _consumer("web", "http::GET::/v1/pay")
+    outside.meta["external"] = True
+    call = _consumer("web", "http::GET::/missing")
+    return build_diagnostics([call, call, _consumer("web", "data::orders", "data"), outside], [])
+
+
+def test_the_same_call_twice_in_a_file_is_one_row():
+    diag = _unmatched_everywhere()
+    assert [(u.contract_id, u.sites) for u in diag.unmatched_consumers] == [
+        ("http::GET::/missing", 2),
+        ("data::orders", 1),
+        ("http::GET::/v1/pay", 1),
+    ]
+    # The split of the calls read still adds up to every call.
+    assert diag.http_unlinked()[0] == {"no_provider": 2, "external_host": 1}
+
+
+def test_unmatched_counts_keep_tables_and_outside_hosts_apart():
+    counts = _unmatched_everywhere().unmatched_counts
+    assert counts.to_dict() == {
+        "total": 2,
+        "by_type": {"data": 1, "http": 1},
+        "outside_hosts": 1,
+    }
+
+
+def test_repeated_rows_of_an_older_artifact_are_folded_on_read():
+    data = _unmatched_everywhere().to_dict()
+    for row in data["unmatched_consumers"]:
+        del row["sites"]
+    data["unmatched_consumers"].append(dict(data["unmatched_consumers"][0]))
+    data["unmatched_by_reason"] = {"no_provider": 3, "external_host": 1}
+    restored = ExtractionDiagnostics.from_dict(data)
+    assert restored.unmatched_counts.total == 2
+    assert restored.unmatched_by_reason == {"external_host": 1, "no_provider": 2}
+    assert restored.unmatched_consumers[0].sites == 2
 
 
 def test_in_service_consumer_is_counted_apart_not_unmatched():
@@ -382,6 +422,15 @@ def test_topic_misses_reach_the_diagnostics_apart_from_http():
     assert diag.http_consumer_coverage == 1.0  # a messaging file never lowers HTTP
     restored = ExtractionDiagnostics.from_dict(diag.to_dict())
     assert restored.to_dict() == diag.to_dict()
+
+
+def test_routes_left_out_are_named_per_repo_with_or_without_contracts():
+    from repowise.core.workspace.diagnostics import ExtractionDiagnostics
+
+    stats = {"api": {"http_provider_unresolved": 5}, "web": {"files_walked": 2}}
+    diag = build_diagnostics([_consumer("web", "http::GET::/u")], [], stats)
+    assert diag.http_routes_unresolved == {"api": 5}
+    assert ExtractionDiagnostics.from_dict(diag.to_dict()).to_dict() == diag.to_dict()
 
 
 def test_topic_misses_are_none_before_the_messaging_probe_ran():

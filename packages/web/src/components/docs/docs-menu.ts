@@ -1,11 +1,14 @@
-import { Download, FileText, FolderArchive, Presentation } from "lucide-react";
+import { Download, FileText, FolderArchive, Presentation, Search, Sparkles } from "lucide-react";
 import type { DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
-import { READER_PERSONAS, type ReaderPersona } from "@repowise-dev/ui/docs/reader-persona";
 
-type Translate = (key: string) => string;
+type Translate = (key: string, values?: Record<string, number>) => string;
 
 export interface DocsMenuInput {
   t: Translate;
+  /** Opens the search through the text of every page (also ⌘K). */
+  onSearch: () => void;
+  /** The bulk model action, null when nothing is left to write or it is asked elsewhere. */
+  write: { count: number; running: boolean; open: () => void } | null;
   /** A page is open, so "Export this page" applies. */
   hasPage: boolean;
   onExportPage: () => void;
@@ -15,18 +18,26 @@ export interface DocsMenuInput {
   zipHref: string;
   /** Present opens only when the deck has pages to draw on. */
   onPresent: (() => void) | null;
-  /** The reader-level choice, for a phone where the bar hides its control. */
-  reader: { persona: ReaderPersona; setPersona: (next: ReaderPersona) => void } | null;
 }
 
 /**
- * The explorer's More items: export and present, grouped by kind. The bulk
- * model action sits in the bar itself, and the view links come from the header. The reader-level group is phone-only and last, since the
- * bar shows that control itself from `sm` up.
+ * The explorer's More items, grouped by kind: everything that acts on the wiki
+ * and is not reading. The bulk model action also sits above the pages tree;
+ * this copy is the way to it when the tree is closed. The view links come from
+ * the header.
  */
 export function buildDocsMenuGroups(input: DocsMenuInput): DocsMenuGroup[] {
-  const { t, onPresent, reader } = input;
+  const { t, onPresent, write } = input;
   return [
+    {
+      key: "wiki",
+      items: [
+        { key: "search", label: t("explorer.menu.search"), icon: Search, onSelect: input.onSearch, shortcut: "⌘K" },
+        ...(write
+          ? [{ key: "write-all", label: t("bulk.button", { count: write.count }), icon: Sparkles, tone: "model" as const, onSelect: write.open, disabled: write.running }]
+          : []),
+      ],
+    },
     {
       key: "export",
       items: [
@@ -41,19 +52,6 @@ export function buildDocsMenuGroups(input: DocsMenuInput): DocsMenuGroup[] {
       key: "present",
       items: onPresent
         ? [{ key: "present", label: t("explorer.menu.present"), icon: Presentation, onSelect: onPresent }]
-        : [],
-    },
-    {
-      key: "reader",
-      label: t("explorer.menu.readerLevel"),
-      phoneOnly: true,
-      items: reader
-        ? READER_PERSONAS.map((p) => ({
-            key: `reader-${p.value}`,
-            label: p.label,
-            checked: reader.persona === p.value,
-            onSelect: () => reader.setPersona(p.value),
-          }))
         : [],
     },
   ];

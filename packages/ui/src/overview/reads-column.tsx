@@ -73,7 +73,7 @@ export function ReadsColumn({
             {/* A step below the scale ribbon's figures, deliberately. These are
                 secondary reads in a narrow column, and at the ribbon's size
                 they out-shouted both it and the health prose beside them. */}
-            <span className="text-lg font-semibold leading-none tracking-tight tabular-nums text-[var(--color-text-primary)] transition-colors group-hover:text-[var(--color-accent-primary)]">
+            <span className="text-lg font-semibold leading-none tracking-tight tabular-nums text-[var(--color-text-primary)] transition-colors group-hover:underline underline-offset-2">
               {item.value}
             </span>
             {item.unit && (

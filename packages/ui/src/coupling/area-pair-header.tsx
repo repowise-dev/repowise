@@ -27,7 +27,7 @@ export function AreaPairHeader({ selection, opened, copy, onBack, onPrompt }: Ar
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1 text-[var(--color-accent-primary)] hover:underline"
+          className="inline-flex items-center gap-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
         >
           <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
           {copy.backToAreas}

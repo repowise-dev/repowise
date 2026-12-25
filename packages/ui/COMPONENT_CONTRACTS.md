@@ -753,7 +753,7 @@ wires the four action callbacks.
 ### `graph/graph-toolbar` — `GraphToolbar`
 
 Top-right toolbar exposing view mode, color mode, hide-tests toggle,
-fit-view, path-finder toggle, flows toggle, and a search input. Also
+fit-view, path-finder toggle, and a search input. Also
 exports the `ColorMode` (`language` / `community` / `risk`) and
 `ViewMode` (`module` / `full` / `architecture` / `dead` / `hotfiles`)
 unions consumed by `GraphLegend` and the host.
@@ -765,7 +765,6 @@ unions consumed by `GraphLegend` and the host.
 | `hideTests` / `onHideTestsChange` | `boolean` / `(v) => void` | yes |
 | `onFitView` | `() => void` | yes |
 | `showPathFinder` / `onTogglePathFinder` | `boolean` / `() => void` | yes |
-| `showFlows` / `onToggleFlows` | `boolean` / `() => void` | yes |
 | `searchQuery` / `onSearchChange` | `string` / `(q) => void` | yes |
 
 ### `graph/graph-legend` — `GraphLegend`
@@ -839,6 +838,24 @@ deps, contract links, and contract count.
 |------|------|----------|
 | `crossRepo` | `WorkspaceCrossRepoSummary \| null` | yes |
 | `contracts` | `WorkspaceContractSummary \| null` | yes |
+
+---
+
+## `overview/written-briefing` — `ChangeBriefing`
+
+The body of the "What changed" card. A written briefing leads when there is
+one; otherwise up to three stories (or the largest changes), what might break per
+component, and the rest behind one disclosure. The host keeps the window
+controls, notes, polling and routes.
+
+| Prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `briefing` | `Briefing` | yes | `ChangeBriefingResponse`, with `stories` and `might_break_groups` when the server sends them. |
+| `links` | `BriefingLinks` | yes | Where changes, files, documentation and the full list lead. `change` may return `null` or an external href. |
+| `sheet` | `BriefingSheetState` | yes | Controlled open section of the full briefing, with the sheet's title and summary line. |
+| `offer` | `ReactNode` | no | The host's way to have the briefing written, shown first while there is no prose. |
+| `text` | `BriefingText` | no | `(key, values) => string`; English by default. |
+| `LinkComponent` | `ElementType` | no | Defaults to `a`. |
 
 ---
 
@@ -987,16 +1004,6 @@ available.
 | Prop | Type | Required |
 |------|------|----------|
 | `moduleGraph` | `ModuleGraph` (`@repowise-dev/types/graph`) | yes |
-
-### `dashboard/execution-flows-panel` — `ExecutionFlowsPanel`
-
-Top-8 execution flows with collapsible call traces. `repoId` is
-accepted for parity with other dashboard tiles but currently unused.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `flows` | `ExecutionFlowEntry[]` (`@repowise-dev/types/graph`) | yes |
-| `repoId` | `string` | yes |
 
 ### `dashboard/health-score-ring` — `HealthScoreRing`
 
@@ -1461,7 +1468,7 @@ Also exported: `buildCodeGraphTree(nodes, links)` (the pure builder),
 
 The full graph canvas. Presentational shell over Sigma that handles
 view-mode, drill-down, search, hover/selection, context menu,
-execution-flow highlighting, constellation hubs, and layout. The
+constellation hubs, and layout. The
 consumer supplies every dataset (one per view mode) and renders the
 data-coupled child panels (path-finder, community-panel) via slot
 render props. The component does NOT read `window.location` — initial
@@ -1481,7 +1488,6 @@ URL-derived state arrives via `initialViewMode` / `initialColorMode` /
 | `hotFilesGraph` | `GraphExport \| undefined` | yes | Hot-files-only graph. |
 | `isLoadingHotFilesGraph` | `boolean` | yes | |
 | `communities` | `CommunitySummaryItem[]` | no | Used for the legend's community labels. |
-| `executionFlows` | `ExecutionFlows` | no | Backs the flows side panel + trace highlighting. |
 | `constellationGraph` / `constellationSlices` / `onExpandedHubsChange` | see types | no | Radial Knowledge-Graph scope: community super-graph, expanded-hub member slices, and the fetch trigger. |
 | `initialViewMode` | `ViewMode` | no | Initial scope (incl. `dead` / `hotfiles` / `unified`, which seed the signal overlays). |
 | `initialColorMode` | `ColorMode` | no | Initial node color mode; hosts derive it from their URL state. |

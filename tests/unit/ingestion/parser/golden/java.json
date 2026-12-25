@@ -564,8 +564,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -573,7 +572,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 7
       },
@@ -595,8 +593,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -604,7 +601,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 8
       },
@@ -626,8 +622,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -635,7 +630,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 9
       },
@@ -657,8 +651,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -666,7 +659,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 10
       }
@@ -862,7 +854,8 @@
         "receiver_call": {
           "target_name": "matcher",
           "receiver_name": "p",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 2421,
         "scope_name": null,

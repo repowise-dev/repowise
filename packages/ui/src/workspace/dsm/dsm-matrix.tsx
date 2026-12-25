@@ -140,7 +140,8 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
       <div
         style={{
           display: "flex",
-          gap: 16,
+          flexWrap: "wrap",
+          gap: "4px 16px",
           fontSize: 12,
           color: "var(--color-text-tertiary)",
           marginBottom: 10,
@@ -169,6 +170,7 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
         {metrics && metrics.score !== null && (
           <span title="Deterministic 1-10 architecture score (higher = lower coupling)">
             score <strong style={{ color: "var(--color-text-secondary)" }}>{metrics.score.toFixed(1)}</strong>
+            {metrics.evidence?.coverage && <> ({metrics.evidence.coverage})</>}
           </span>
         )}
         {metrics && metrics.propagation_cost_pct !== null && (

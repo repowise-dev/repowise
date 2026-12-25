@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from tree_sitter import Node
 
 from ..extractors import node_text
-from ..lang_helpers.type_heads import TYPE_MENTION_EXTRACTORS, ruby_constant_origin
+from ..lang_helpers.type_heads import (
+    TYPE_MENTION_EXTRACTORS,
+    ruby_constant_origin,
+    rust_type_qualifier,
+)
 from ..models import CallSite, FileInfo, Import, Symbol, TypeMention, TypeReference
 from ..parser_helpers import (
     TYPE_HEAD_EXTRACTORS,
@@ -21,7 +25,9 @@ _node_text = node_text
 
 # Languages whose query defines the ``@reference.*`` captures. The SFC tags
 # reuse the TS captures but stay out: resolution has no local-shadow scan for them.
-_REFERENCE_LANGUAGES = ("cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python")
+_REFERENCE_LANGUAGES = (
+    "cpp", "c", "go", "rust", "kotlin", "typescript", "javascript", "python", "gdscript",
+)
 
 # Languages where a bare name resolves only through the file's own symbols or
 # a name it imports, so any other bare name cannot pass the reference floor.
@@ -217,7 +223,7 @@ def _extract_type_refs(
     head_of = TYPE_HEAD_EXTRACTORS.get(lang, _head_type_identifier)
 
     refs: list[TypeReference] = []
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, int, str | None]] = set()
 
     for capture_dict in matches:
         type_nodes = capture_dict.get("param.type", [])
@@ -237,13 +243,16 @@ def _extract_type_refs(
                 if lang == "ruby"
                 else _classify_param_origin(type_node)
             )
+            qualifier = rust_type_qualifier(type_node, src) if lang == "rust" else None
             # A Ruby origin decides whether the edge widens call scope, so
             # ``Foo.setup; include Foo`` on one line keeps both references.
-            key = (head, line, origin) if lang == "ruby" else (head, line)
+            key = (head, line, origin) if lang == "ruby" else (head, line, qualifier)
             if key in seen:
                 continue
             seen.add(key)
-            refs.append(TypeReference(type_name=head, line=line, origin=origin))
+            refs.append(
+                TypeReference(type_name=head, line=line, origin=origin, qualifier=qualifier)
+            )
 
     return refs
 

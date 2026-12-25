@@ -1,4 +1,4 @@
-import type { ContractOriginWire, LinkStrategyWire } from "@repowise-dev/types/workspace";
+import type { ContractOriginWire, LinkStrategyWire, MissingRoute } from "@repowise-dev/types/workspace";
 
 // ---------------------------------------------------------------------------
 // Workspace
@@ -20,10 +20,17 @@ export interface WorkspaceRepoEntry {
   // Mean wiki page confidence, 0-100. Not a share of files documented.
   doc_coverage_pct: number;
   hotspot_count: number;
+  // The most common language, and whether a model wrote the overview page
+  // (false: made from code alone; null: no page, or not known).
+  top_language?: string | null;
+  overview_written?: boolean | null;
   // Canonical 0-100 health score. Optional so a frontend ahead of its server
   // degrades rather than rendering NaN; null means "not measured", which is
   // not the same as a measured zero.
   health_score?: number | null;
+  // The same score seven days ago, when asked for (`weekAgo`); null when the two do not compare (nothing
+  // scored since, no snapshot that old, or the scoring changed).
+  health_week_ago?: number | null;
   // Phase B server augmentation
   status?: "indexed" | "needs_index" | "missing_dir" | null;
   docs_enabled?: boolean | null;
@@ -63,6 +70,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 
@@ -171,6 +180,8 @@ export interface WorkspaceContractDetail {
    * system graph is built.
    */
   unmatched_reason: string | null;
+  /** Set only when this call surely has no route; absent, it is only unmatched. */
+  missing_route?: MissingRoute | null;
 }
 
 export interface WorkspaceCoChangeEvidence {
@@ -285,6 +296,8 @@ export type {
   BreakingChangeSeverity,
   ConformanceRule,
   ConformanceViolation,
+  EmptyRuleMatcher,
+  RenamedRuleMatcher,
   DependencyCycle,
   ConformanceReport,
   DsmCell,

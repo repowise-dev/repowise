@@ -161,3 +161,31 @@ async def test_first_update_rekeys_an_untouched_file_once(async_session, tmp_pat
     await _update(async_session, repo.id, gb, parsed, ["app/Caller.java"])
     nodes = await _ids(async_session, repo.id, GraphNode.node_id, GraphNode)
     assert "app/Validate.java::Validate::stray" not in nodes
+
+
+_NESTED = "class {0} {{\n  static class Row {{\n    int {1}() {{ return 1; }}\n  }}\n}}\n"
+
+
+async def test_a_nested_namesake_that_comes_and_goes_rekeys_the_other(
+    async_session, tmp_path
+) -> None:
+    """The colliding member of the class the edit did not touch leaves no old row."""
+    repo = await insert_repo(async_session)
+    short = "Table.java::Row::size"
+    long = {"Table.java::First::Row::size", "Table.java::Second::Row::size"}
+    first = _NESTED.format("First", "size")
+
+    for second, there, gone in (
+        ("other", {short}, long),
+        ("size", long, {short}),
+        ("other", {short}, long),
+    ):
+        (tmp_path / "Table.java").write_text(first + _NESTED.format("Second", second))
+        gb, parsed = _build(tmp_path)
+        await _update(async_session, repo.id, gb, parsed, ["Table.java"])
+        nodes = await _ids(async_session, repo.id, GraphNode.node_id, GraphNode)
+        symbols = await _ids(async_session, repo.id, WikiSymbol.symbol_id, WikiSymbol)
+        ends = await _ids(async_session, repo.id, GraphEdge.target_node_id, GraphEdge)
+        for stored in (nodes, symbols, ends):
+            assert there <= stored
+            assert not gone & stored

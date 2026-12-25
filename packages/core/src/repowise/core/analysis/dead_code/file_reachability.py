@@ -1,37 +1,13 @@
 """One answer to "can anything reach this file?".
 
-Two passes ask that question and used to answer it separately. The dead-code
-analyzer asks so it can report a file nobody imports as ``unreachable_file``;
-the repo-overview assembler asks so it can drop an execution flow whose entry
-point is that same file. Execution-flow scoring treats zero inbound calls as
-its *strongest positive* signal — a symbol nothing calls looks like a front
-door — so the identical fact promoted a file to Primary Execution Flow #1 and
-listed it as dead code, on one index, from one piece of evidence.
-
-The assembler could not call the analyzer's version: it is a method reading
-six attributes built during analysis. So it hand-copied the barrel filename
-set and carried a list of the languages where the analyzer was known to be
-kinder, standing in for per-language helpers it could not reach. This module
-is that predicate with its state passed in, so both callers get one answer.
+The dead-code analyzer asks it to report a file nobody imports as
+``unreachable_file``. The state it needs is passed in
+(:class:`ReachabilityRescues`), so another pass can ask the same question and
+get the same answer instead of keeping a copy of the rules.
 
 Leaf in its own imports: the three per-language reachability helpers,
 :mod:`constants` for the never-flag globs, and :mod:`repowise.core.ids`.
-Nothing else from either subsystem. It does not reach the analyzer, and in
-particular it holds none of the analysis-time state that made the analyzer's
-version uncallable, which is the coupling that mattered — ``constants`` is a
-sibling of the analyzer, not the analyzer, and its only non-stdlib import is
-the language registry.
-
-It is not a free import, though, and the difference is worth stating rather
-than implying. ``dead_code/__init__`` eagerly re-exports ``DeadCodeAnalyzer``,
-so importing this module from generation executes that package init and loads
-the analyzer with it: 12 extra modules, and under 10 ms, which is inside the
-run-to-run spread of the roughly 550 ms assembler import it sits on top of.
-Ceiling, accepted at that price. The
-upgrade path if it ever stops being worth it is to move this module and the
-three per-language helpers up to :mod:`repowise.core.analysis`, which none of
-them has a reason to sit below; making the package init lazy would also work
-but costs mypy the types of everything the package re-exports.
+It does not reach the analyzer.
 """
 
 from __future__ import annotations
@@ -43,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from repowise.core.entry_candidacy import is_reachability_root
-from repowise.core.ids import SYMBOL_SEP, file_path_of, is_external
+from repowise.core.ids import ASSET_NODE_TYPE, SYMBOL_SEP, file_path_of, is_external
 
 from ...ingestion.barrels import BARREL_FILENAMES
 from ...ingestion.cohesion import records_no_use
@@ -107,16 +83,13 @@ class ReachabilityRescues:
     files in a live package carry no file-level in-edge at all; a caller
     without the map would call an entire language unreachable. ``None`` means
     "not checked", and the predicate resolves an unchecked package-granular
-    file to reachable — the forgiving direction, since a missed drop leaves
-    one wrong flow on a page while an over-eager drop silently empties the
-    section. Both production callers now supply the map, so that default is a
-    safety net for a caller that cannot, not a stance either of them takes.
+    file to reachable, the forgiving direction. The analyzer supplies the map,
+    so that default is a safety net for a caller that cannot.
 
     ``whitelist`` is the path-exact exemption list from ``analyze()``'s config
     argument. It is here so the analyzer's unreachable-files pass has *no*
     reachability limb left of its own; no CLI path populates it today, so it is
-    empty in every shipped run. The assembler has no config to read and passes
-    none, which makes it narrower by exactly the paths an API caller listed.
+    empty in every shipped run.
 
     ``bundler_alias_targets`` is a narrow allowlist — a handful of shim paths
     per repo — and defaults to empty. A caller that omits it is stricter than
@@ -195,7 +168,7 @@ def _is_structural_edge(neighbor: str, path: str, edge_data: Mapping[str, Any], 
         return False
     if neighbor == path:
         return False
-    if graph.nodes.get(neighbor, {}).get("node_type", "file") != "file":
+    if graph.nodes.get(neighbor, {}).get("node_type", "file") not in ("file", ASSET_NODE_TYPE):
         return False
     # A symbol id is ``<file path>::<symbol>``, so only an id carrying the
     # separator can be another spelling of this file. Guarding the call keeps
@@ -268,8 +241,7 @@ def is_file_reachable(
     """Whether anything in the repository can reach *path*.
 
     ``False`` means "no importer and no rescue applies" — the condition the
-    dead-code analyzer reports as ``unreachable_file`` and the overview
-    assembler reads as "this cannot be an execution flow entry point".
+    dead-code analyzer reports as ``unreachable_file``.
 
     *path* must be a file node id; a caller holding a symbol id resolves it
     first. An id that is not in the graph answers ``True``, because an

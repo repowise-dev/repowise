@@ -8,6 +8,8 @@ import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.open_calls import OpenCalls
+from tests.unit._open_calls import open_calls
 
 
 def _analyzed(root: Path, files: dict[str, str]) -> DeadCodeAnalyzer:
@@ -93,16 +95,18 @@ def test_a_type_of_another_dotnet_language_is_used(tmp_path: Path) -> None:
     assert "Calc" not in names
 
 
-def test_a_call_left_undecided_is_counted_on_its_caller(tmp_path: Path) -> None:
+def test_a_call_left_undecided_is_recorded_with_what_it_may_run(tmp_path: Path) -> None:
     files = {
         "Job.cs": (
             "public class Job {\n  public void Run(int n) { }\n  public void Run(string s) { }\n"
             "  public void Go() { Run(Vendor.Value()); Run(1); }\n}\n"
         )
     }
-    graph = _analyzed(tmp_path, files).graph
-    counts = {n: c for n, c in graph.nodes(data="undecided_calls") if c}
-    assert counts == {"Job.cs::Job::Go": 1}
+    (call,) = [c for c in open_calls(_analyzed(tmp_path, files).graph) if c.name == "Run"]
+    assert (call.name, call.caller, call.line) == ("Run", "Job.cs::Job::Go", 4)
+    assert (call.reason, call.closed) == ("overload", True)
+    assert {c.partition("#")[0] for c in call.candidates} == {"Job.cs::Job::Run"}
+    assert len(call.candidates) == 2
 
 
 def _calls(root: Path, library: str, text: str, use: str) -> set[str]:
@@ -192,7 +196,7 @@ def test_the_members_of_a_vb_module_are_static(
     assert _calls(tmp_path, "vb", library, use) == called
 
 
-def test_a_call_of_an_unknown_receiver_counts_when_the_repo_has_the_name(tmp_path: Path) -> None:
+def test_a_call_of_an_unknown_receiver_is_open_for_any_member_of_its_name(tmp_path: Path) -> None:
     files = {
         "Job.cs": (
             "using Vendor;\npublic class Job {\n  public void Run() { }\n"
@@ -200,5 +204,102 @@ def test_a_call_of_an_unknown_receiver_counts_when_the_repo_has_the_name(tmp_pat
         )
     }
     graph = _analyzed(tmp_path, files).graph
-    counts = {n: c for n, c in graph.nodes(data="undecided_calls") if c}
-    assert counts == {"Job.cs::Job::Go": 1}
+    assert {(c.name, c.closed, c.candidates) for c in open_calls(graph)} >= {("Run", False, ())}
+    (found,) = OpenCalls(graph).reaching("Job.cs::Job::Run")
+    assert found.caller == "Job.cs::Job::Go"
+
+
+def test_a_type_of_an_unseen_project_does_not_hide_a_namespace(tmp_path: Path) -> None:
+    project = '<Project Sdk="Microsoft.NET.Sdk">{}</Project>'
+    reference = '<ItemGroup><ProjectReference Include="../ftp/ftp.csproj"/></ItemGroup>'
+    texts = (
+        "namespace Store.Texts;\ninternal static class Disk { public static void Title() { } }\n"
+    )
+    use = "namespace Store;\nclass {0} {{\n  void Go() {{ Texts.{1}(); }}\n}}\n"
+    files = {
+        "ftp/ftp.csproj": project.format(""),
+        "ftp/Texts.cs": "namespace Store;\npublic static class Texts { public static void Name() { } }\n",
+        "ftp/Ftp.cs": use.format("Ftp", "Name"),
+        "disk/disk.csproj": project.format(""),
+        "disk/Texts.cs": texts,
+        "disk/Disk.cs": use.format("Disk", "Disk.Title"),
+        "app/app.csproj": project.format(reference),
+        "app/App.cs": use.format("App", "Name"),
+        # No project says what this file sees.
+        "loose/Loose.cs": use.format("Loose", "Name"),
+    }
+    calls = {
+        (source, target)
+        for source, target, kind in _analyzed(tmp_path, files).graph.edges(data="edge_type")
+        if kind == "calls"
+    }
+    assert calls == {
+        ("ftp/Ftp.cs::Ftp::Go", "ftp/Texts.cs::Texts::Name"),
+        ("disk/Disk.cs::Disk::Go", "disk/Texts.cs::Disk::Title"),
+        ("app/App.cs::App::Go", "ftp/Texts.cs::Texts::Name"),
+        ("loose/Loose.cs::Loose::Go", "ftp/Texts.cs::Texts::Name"),
+    }
+
+
+@pytest.mark.parametrize("reference", ["", '<ProjectReference Include="../other/other.csproj"/>'])
+def test_a_namespace_of_an_unseen_project_does_not_hide_an_imported_type(
+    tmp_path: Path, reference: str
+) -> None:
+    project = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>{}</ItemGroup></Project>'
+    files = {
+        "other/other.csproj": project.format(""),
+        "other/Late.cs": "namespace Store.Texts;\npublic static class Late { }\n",
+        "disk/disk.csproj": project.format(reference),
+        "disk/Texts.cs": (
+            "namespace Store.Disk.General;\nstatic class Texts { public static void Title() { } }\n"
+        ),
+        "disk/Disk.cs": (
+            "using Store.Disk.General;\nnamespace Store.Disk;\n"
+            "class Drive {\n  void Go() { Texts.Title(); }\n}\n"
+        ),
+    }
+    calls = [
+        target
+        for _, target, kind in _analyzed(tmp_path, files).graph.edges(data="edge_type")
+        if kind == "calls"
+    ]
+    # With the reference, ``Store.Texts`` is met first, and the file does not compile.
+    assert calls == ([] if reference else ["disk/Texts.cs::Texts::Title"])
+
+
+def test_an_async_lambda_may_return_what_converts_to_the_value_of_the_task(tmp_path: Path) -> None:
+    files = {
+        "Job.cs": (
+            "using System;\nusing System.Threading.Tasks;\n"
+            "public interface IResult { }\npublic interface IBackup : IResult { }\n"
+            "public class Controller {\n"
+            "  public Task<IBackup> BackUp() => null;\n  public Task<int> Count() => null;\n}\n"
+            "public class Job {\n"
+            "  Task Run(Func<Controller, Task<IResult>> work) => null;\n"
+            "  Task Good() => Run(async c => await c.BackUp());\n}\n"
+        )
+    }
+    calls = {
+        (source.rpartition("::")[2], target.rpartition("::")[2])
+        for source, target, kind in _analyzed(tmp_path, files).graph.edges(data="edge_type")
+        if kind == "calls"
+    }
+    assert calls == {("Good", "Run"), ("Good", "BackUp")}
+
+
+def test_a_type_nobody_read_does_not_hide_a_known_namespace(tmp_path: Path) -> None:
+    generated = "// <auto-generated/>\nnamespace Vendor.Bus;\npartial class Service { }\n"
+    files = {
+        "App.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>',
+        "Bus.g.cs": generated,
+        "Service.cs": (
+            "namespace Shop.Service;\npublic static class Start { public static void Go() { } }\n"
+        ),
+        "App.cs": "namespace Shop.Host;\nclass App {\n  void Run() { Shop.Service.Start.Go(); }\n}\n",
+    }
+    calls = [
+        target
+        for _, target, kind in _analyzed(tmp_path, files).graph.edges(data="edge_type")
+        if kind == "calls"
+    ]
+    assert calls == ["Service.cs::Start::Go"]

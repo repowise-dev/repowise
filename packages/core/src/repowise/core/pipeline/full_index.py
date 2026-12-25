@@ -90,6 +90,7 @@ async def index_repo_full(
                     repo.id,
                     replace_full_git_history=require_git_success,
                     scan_commit_health=False,
+                    progress=progress,
                 )
                 or []
             )
@@ -119,7 +120,7 @@ async def index_repo_full(
             from repowise.core.persistence.search import FullTextSearch
 
             try:
-                fts = FullTextSearch(engine)
+                fts = FullTextSearch(engine, repository_id=repo.id)
                 await fts.ensure_index()
                 await fts.delete_many(sorted(fts_cleanup_ids))
                 clear_cleanup_debt(repo_path, "fts", fts_cleanup_ids)

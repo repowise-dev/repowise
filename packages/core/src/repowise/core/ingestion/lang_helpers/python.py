@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 
 #: The modifier of a class declared in a function body, and of its members.
 LOCAL = "local"
+#: Where a function inside another is a symbol of kind ``function`` with a parent.
+_LOCAL_FUNCTION_LANGUAGES = frozenset({"python", "swift"})
+#: Where a symbol can carry :data:`LOCAL`.
+_LOCAL_LANGUAGES = _LOCAL_FUNCTION_LANGUAGES | {"typescript", "javascript"}
 
 
 def lexical_owner(node: Node) -> str | None:
@@ -56,21 +60,20 @@ def is_member(node: Node) -> bool:
     return ancestor is not None and ancestor.type == "class_definition"
 
 
-def is_nested_function(symbol: Symbol) -> bool:
-    """A Python function with a lexical owner, never a class member or export."""
-    return symbol.language == "python" and symbol.kind == "function" and symbol.parent_name is not None
-
-
 def is_local_definition(symbol: Symbol) -> bool:
-    """Whether only the function around *symbol* can name it."""
+    """Whether only the function around *symbol*, in Python or JavaScript, can name it."""
     return is_local(vars(symbol))
 
 
 def is_local(symbol: Mapping[str, Any]) -> bool:
     """:func:`is_local_definition` for a symbol's attributes, as a graph node holds them."""
-    return symbol.get("language") == "python" and (
-        LOCAL in (symbol.get("modifiers") or ())
-        or (symbol.get("kind") == "function" and symbol.get("parent_name") is not None)
+    language = symbol.get("language")
+    if language in _LOCAL_LANGUAGES and LOCAL in (symbol.get("modifiers") or ()):
+        return True
+    return (
+        language in _LOCAL_FUNCTION_LANGUAGES
+        and symbol.get("kind") == "function"
+        and symbol.get("parent_name") is not None
     )
 
 

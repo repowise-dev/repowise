@@ -612,8 +612,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -621,7 +620,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 10
       }
@@ -657,7 +655,8 @@
         "receiver_call": {
           "target_name": "query",
           "receiver_name": "sqlx",
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 844,
         "scope_name": null,
@@ -877,12 +876,14 @@
       {
         "type_name": "PgPool",
         "line": 14,
-        "origin": "method_param"
+        "origin": "method_param",
+        "qualifier": null
       },
       {
         "type_name": "Duration",
         "line": 56,
-        "origin": "method_param"
+        "origin": "method_param",
+        "qualifier": "std::time"
       }
     ],
     "type_mentions": [],

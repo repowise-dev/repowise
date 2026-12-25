@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...utc import as_utc
 from ..batches import scalars_in
 from ..models import (
     Page,
@@ -24,7 +25,7 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
-from ._shared import _parse_dt
+from ._shared import _parse_dt, run_sync
 from .tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
 
 # ---------------------------------------------------------------------------
@@ -88,7 +89,7 @@ def _apply_page_upsert(
     created_at: datetime,
     updated_at: datetime,
     now: datetime,
-    snapshotted: list[tuple[str, str]] | None = None,
+    snapshotted: list[str] | None = None,
 ) -> Page:
     """Apply the insert / version-snapshot / idempotent-touch branch for one
     page against a PRE-RESOLVED ``existing`` row.
@@ -97,8 +98,7 @@ def _apply_page_upsert(
     callers share one implementation of the version semantics. Does NOT flush:
     the caller owns the flush (one per call for ``upsert_page``, one per batch
     for :func:`upsert_pages_from_generated`). A page that gets a new snapshot
-    has ``(page id, owning repository id)`` appended to *snapshotted*, so the
-    caller can trim its history.
+    has its id appended to *snapshotted*, so the caller can trim its history.
     """
     if existing is not None:
         # The page keeps the prose it already has (see
@@ -187,7 +187,7 @@ def _apply_page_upsert(
         )
         session.add(snapshot)
         if snapshotted is not None:
-            snapshotted.append((existing.id, existing.repository_id))
+            snapshotted.append(existing.id)
 
         # Update Page in place (preserves created_at)
         existing.page_type = page_type
@@ -290,10 +290,12 @@ async def upsert_page(
     now = _now_utc()
     meta_json = json.dumps(metadata or {})
 
-    existing_result = await session.execute(select(Page).where(Page.id == page_id))
-    existing = existing_result.scalar_one_or_none()
+    # A query, not ``get_page``: the session can still hold a row deleted in bulk.
+    existing = await session.scalar(
+        select(Page).where(Page.repository_id == repository_id, Page.id == page_id)
+    )
 
-    snapshotted: list[tuple[str, str]] = []
+    snapshotted: list[str] = []
     page = _apply_page_upsert(
         session,
         existing,
@@ -327,7 +329,7 @@ async def upsert_page(
         snapshotted=snapshotted,
     )
     await session.flush()
-    await _trim_snapshotted(session, snapshotted)
+    await _trim_snapshotted(session, repository_id, snapshotted)
     return page
 
 
@@ -376,6 +378,8 @@ async def load_prior_pages(
             provider_name=row.provider_name,
             freshness_status=row.freshness_status or "",
             summary=row.summary or "",
+            title=row.title or "",
+            updated_at=written.isoformat() if (written := as_utc(row.updated_at)) else "",
         )
     return prior
 
@@ -510,23 +514,17 @@ async def prune_page_versions(
     return deleted
 
 
-async def _trim_snapshotted(session: AsyncSession, snapshotted: list[tuple[str, str]]) -> None:
-    """Hold each page that just took a snapshot to its owning repository's cap.
-
-    Page ids are global, so a write can resolve a page another repository
-    owns; the snapshot belongs to that owner and is trimmed by the owner's
-    cap, never by the writer's.
-    """
-    by_owner: dict[str, list[str]] = {}
-    for page_id, owner in snapshotted:
-        by_owner.setdefault(owner, []).append(page_id)
-    for owner, page_ids in by_owner.items():
-        local_path = (
-            await session.execute(select(Repository.local_path).where(Repository.id == owner))
-        ).scalar_one_or_none()
-        keep = page_versions_keep(local_path)
-        if keep is not None:
-            await prune_page_versions(session, owner, keep, page_ids=page_ids)
+async def _trim_snapshotted(
+    session: AsyncSession, repository_id: str, page_ids: list[str]
+) -> None:
+    """Hold each page that just took a snapshot to its repository's cap."""
+    if not page_ids:
+        return
+    keep = page_versions_keep(
+        await session.scalar(select(Repository.local_path).where(Repository.id == repository_id))
+    )
+    if keep is not None:
+        await prune_page_versions(session, repository_id, keep, page_ids=page_ids)
 
 
 async def page_versions_over_cap(session: AsyncSession, repository_id: str, keep: int) -> bool:
@@ -575,27 +573,24 @@ async def upsert_pages_from_generated(
     incremental sink) can call this.
 
     Assumes ``generated_pages`` carries no duplicate ``page_id`` (true by
-    construction: ids are deterministic, one page per target).
+    construction: ids are deterministic, one page per target). Returns the rows
+    in id order.
     """
-    pages = list(generated_pages)
+    # Rows are inserted in this order. One order for every run, so two writing
+    # the same pages at once wait for each other instead of deadlocking.
+    pages = sorted(generated_pages, key=lambda gp: gp.page_id)
     if not pages:
         return []
 
-    # Resolve all existing rows up front. page_id (== Page.id) is unique per
-    # page within the run and each row is resolved independently, so one SELECT
-    # is equivalent to the per-page loop's fresh SELECT-per-page. No repo filter
-    # here, matching ``upsert_page``'s ``WHERE Page.id == page_id``.
+    # page_id (== Page.id) is unique per page within the run and each row is
+    # resolved independently, so one SELECT is equivalent to the per-page
+    # loop's fresh SELECT-per-page.
     ids = [gp.page_id for gp in pages]
-    existing_by_id: dict[str, Page] = {}
-    for start in range(0, len(ids), _PAGE_SELECT_CHUNK):
-        chunk = ids[start : start + _PAGE_SELECT_CHUNK]
-        rows = (await session.execute(select(Page).where(Page.id.in_(chunk)))).scalars().all()
-        for row in rows:
-            existing_by_id[row.id] = row
+    existing_by_id = {row.id: row for row in await get_pages(session, repository_id, ids)}
 
     now = _now_utc()
     out: list[Page] = []
-    snapshotted: list[tuple[str, str]] = []
+    snapshotted: list[str] = []
     for gp in pages:
         out.append(
             _apply_page_upsert(
@@ -634,7 +629,7 @@ async def upsert_pages_from_generated(
             )
         )
     await session.flush()
-    await _trim_snapshotted(session, snapshotted)
+    await _trim_snapshotted(session, repository_id, snapshotted)
     return out
 
 
@@ -712,7 +707,8 @@ async def backfill_related_pages(
         )
 
     attach_related_pages(
-        shims,  # type: ignore[arg-type]  # duck-typed GeneratedPage view
+        # A link to a document opens its first section, so sections go in document order.
+        sorted(shims, key=lambda s: s.metadata.get("start_line") or 0),  # type: ignore[arg-type]  # duck-typed GeneratedPage view
         import_edges=import_edges,
         git_meta_map=git_meta_map,
         pagerank=pagerank,
@@ -764,9 +760,7 @@ async def backfill_related_pages(
 
 async def get_page(session: AsyncSession, repository_id: str, page_id: str) -> Page | None:
     """Return *repository_id*'s page with this id, or None."""
-    page = await session.get(Page, page_id)
-    # The id is the whole primary key, so the row can be another repository's.
-    return page if page is not None and page.repository_id == repository_id else None
+    return await session.get(Page, (repository_id, page_id))
 
 
 async def get_pages(
@@ -787,6 +781,17 @@ async def page_owners(session: AsyncSession, page_id: str) -> list[str]:
         select(Page.repository_id).where(Page.id == page_id).order_by(Page.repository_id)
     )
     return list(result.scalars().all())
+
+
+async def page_keys_of_type(session: AsyncSession, page_type: str) -> list[tuple[str, str]]:
+    """The ``(repository_id, id)`` of every page of *page_type*, for a caller as in
+    :func:`page_owners`."""
+    result = await session.execute(
+        select(Page.repository_id, Page.id)
+        .where(Page.page_type == page_type)
+        .order_by(Page.repository_id, Page.id)
+    )
+    return [(repository_id, page_id) for repository_id, page_id in result]
 
 
 async def set_page_pinned(
@@ -1023,15 +1028,6 @@ async def get_stale_pages(
 #: repository deterministic targets are handled separately below by exact id.
 _FILE_SCOPED_PAGE_TYPES = frozenset({"file_page", "symbol_spotlight"})
 
-# Deterministic pages that describe the complete repository rather than one
-# file.  A scoped file render cannot refresh these, but update already rebuilds
-# the complete graph and can render an exact id from that view without a model.
-# Keep this deliberately narrow: module/overview/onboarding pages are
-# model-written (bar the ``is_model_free`` ones) and belong to
-# ``repowise generate --stale``; layer pages are
-# retired and swept independently.
-_UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES = frozenset({"scc_page"})
-
 # Model-written whole-repository pages an update re-renders only while they are
 # still the keyless rendering: refreshing one costs no tokens and writes over
 # no prose. Once a model has written one it waits for ``generate --stale``,
@@ -1064,7 +1060,6 @@ async def get_stale_update_targets(
             Page.page_type.in_(
                 sorted(
                     _FILE_SCOPED_PAGE_TYPES
-                    | _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES
                     | _UPDATE_WIDE_STUB_PAGE_TYPES
                     | MODEL_FREE_PAGE_TYPES
                 )
@@ -1082,9 +1077,6 @@ async def get_stale_update_targets(
         if page_type in _UPDATE_WIDE_STUB_PAGE_TYPES:
             if provider_name == "template":
                 deterministic_ids.add(page_id)
-            continue
-        if page_type in _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES:
-            deterministic_ids.add(page_id)
             continue
         file_path = (target_path or "").split("::", 1)[0]
         if file_path:
@@ -1110,48 +1102,17 @@ async def get_stale_structural_file_paths(
 
 
 def load_stale_structural_file_paths(repo_path: Any) -> list[str]:
-    """Sync entry point for :func:`_load_stale_structural_file_paths_async`.
-
-    Called from synchronous CLI code and from ``check_repo_staleness``, which
-    the async workspace update calls from inside a running loop. ``asyncio.run``
-    refuses to nest, so that one caller gets its own loop on a worker thread.
-    """
-    import asyncio
-    import concurrent.futures
+    """Sync entry point for :func:`_load_stale_structural_file_paths_async`."""
     from pathlib import Path
 
-    path_obj = Path(repo_path)
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(
-                lambda: asyncio.run(_load_stale_structural_file_paths_async(path_obj))
-            ).result()
-    return asyncio.run(_load_stale_structural_file_paths_async(path_obj))
+    return run_sync(lambda: _load_stale_structural_file_paths_async(Path(repo_path)))
 
 
 def load_stale_update_targets(repo_path: Any) -> tuple[list[str], set[str]]:
     """Sync entry point returning both file paths and whole-repo page ids."""
-    import asyncio
-    import concurrent.futures
     from pathlib import Path
 
-    path_obj = Path(repo_path)
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(
-                lambda: asyncio.run(_load_stale_update_targets_async(path_obj))
-            ).result()
-    return asyncio.run(_load_stale_update_targets_async(path_obj))
+    return run_sync(lambda: _load_stale_update_targets_async(Path(repo_path)))
 
 
 async def _load_stale_structural_file_paths_async(repo_path: Any) -> list[str]:

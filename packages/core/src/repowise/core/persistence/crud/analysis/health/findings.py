@@ -8,7 +8,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....analysis.finding_registry import excluded_types
@@ -26,6 +26,7 @@ from ....models import HealthFinding, _new_uuid, _now_utc
 from ..._shared import _BATCH_SIZE
 from ...graph import get_test_file_paths
 from .._notes import KEEP, next_note
+from ..index_presence import finding_in_index, untriaged
 from ..shown import gated_counts, shown
 from .exclude import _filter_excluded_paths, health_exclude_spec
 
@@ -81,7 +82,7 @@ async def _triaged_by_public_id(
     triaged: dict[str, list[HealthFinding]] = {}
     rows = await session.execute(
         select(HealthFinding)
-        .where(*scope, HealthFinding.status != "open", HealthFinding.public_id.is_not(None))
+        .where(*scope, not_(untriaged(HealthFinding)), HealthFinding.public_id.is_not(None))
         .order_by(HealthFinding.updated_at.desc())
     )
     for row in rows.scalars().all():
@@ -120,7 +121,7 @@ async def _fold_into_triaged(
 
 async def _delete_open(session: AsyncSession, scope: list[Any]) -> None:
     """Delete the open rows in *scope* in one statement; triaged rows stay."""
-    await session.execute(delete(HealthFinding).where(*scope, HealthFinding.status == "open"))
+    await session.execute(delete(HealthFinding).where(*scope, untriaged(HealthFinding)))
 
 
 async def _insert_keeping_triage(
@@ -333,6 +334,8 @@ async def get_health_findings(
     statuses = [s.strip() for s in status.split(",") if s.strip()]
     if "all" not in statuses:
         q = q.where(HealthFinding.status.in_(statuses or ["open"]))
+    if statuses != ["open"]:
+        q = q.where(finding_in_index(HealthFinding))
     if dimension is None and exclude_dimensions:
         q = q.where(
             or_(

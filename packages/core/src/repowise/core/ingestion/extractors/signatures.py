@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from tree_sitter import Node
 
+from ..lang_helpers import swift
 from .helpers import node_text
 
 
@@ -39,6 +40,9 @@ def build_signature(
     ):
         return member
 
+    if language == "swift" and node_type in swift.CALLABLE_NODES:
+        keyword = "" if node_type == "subscript_declaration" else "function "
+        return f"{keyword}{name}{swift.parameter_list(def_node)}{_ret(('return_type',))}"
     if node_type == "function_definition":
         # C/C++ share this node name with Python but expose the declared type
         # through ``type`` rather than ``return_type``.

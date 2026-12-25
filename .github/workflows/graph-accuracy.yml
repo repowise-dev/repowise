@@ -8,26 +8,29 @@ on:
   push:
     branches: [main]
     paths: &paths
-      # GRAPH_SOURCES in ingestion/graph_fingerprint.py; a test keeps the two equal.
+      # GRAPH_SOURCES in ingestion/graph_fingerprint.py, without what a listed directory
+      # holds (type stubs, data files). A test keeps the two equal.
       - "packages/core/src/repowise/core/ingestion/**"
-      - "packages/core/src/repowise/core/ingestion/resolvers/dotnet/_data/types.json.gz"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/csharp.cs"
       - "packages/core/src/repowise/core/pipeline/incremental/**"
       - "packages/core/src/repowise/core/pipeline/phases/ingestion.py"
       - "packages/core/src/repowise/core/analysis/doc_drift/**"
+      - "packages/core/src/repowise/core/analysis/git_cli.py"
       - "packages/core/src/repowise/core/analysis/public_api.py"
       - "packages/core/src/repowise/core/analysis/published_packages.py"
       - "packages/core/src/repowise/core/analysis/security_scan.py"
+      - "packages/core/src/repowise/core/analysis/test_case_text.py"
       - "packages/core/src/repowise/core/analysis/test_selection.py"
       - "packages/core/src/repowise/core/build_units/**"
       - "packages/core/src/repowise/core/co_change.py"
       - "packages/core/src/repowise/core/code_origin.py"
+      - "packages/core/src/repowise/core/config_text.py"
       - "packages/core/src/repowise/core/dotnet_test_projects.py"
       - "packages/core/src/repowise/core/entry_candidacy.py"
       - "packages/core/src/repowise/core/exclusion.py"
       - "packages/core/src/repowise/core/fs_walk.py"
       - "packages/core/src/repowise/core/fsutils.py"
       - "packages/core/src/repowise/core/ids.py"
+      - "packages/core/src/repowise/core/js_test_roots.py"
       - "packages/core/src/repowise/core/owned_paths.py"
       - "packages/core/src/repowise/core/phpunit_roots.py"
       - "packages/core/src/repowise/core/pyparse.py"

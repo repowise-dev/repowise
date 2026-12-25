@@ -14,7 +14,6 @@ the ``Directory.Build.props`` and ``global.json`` above it.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,17 +22,17 @@ from xml.etree import ElementTree as ET
 
 import structlog
 
-from repowise.core.fs_walk import glob_via
+from repowise.core.config_text import load_json, load_xml
+from repowise.core.fs_walk import UNITY_STATE_DIR_NAMES, glob_via, is_unity_state_dir
 from repowise.core.ingestion.declared_versions import DeclaredVersion, json_key_line
 from repowise.core.ingestion.xml_lines import parse_with_lines
 
 log = structlog.get_logger(__name__)
 
 
-# Directory basenames the .NET / Unity resolver should never scan for
-# projects or source. These are intentionally scoped to the dotnet path,
-# not shared global fs_walk pruning, because names like Library/ or Logs/
-# can be legitimate source trees in non-Unity repos.
+#: Directory names never scanned for projects or source. Unity's own (``Library/``,
+#: ``Logs/``) are skipped only inside a Unity project and in Unity's spelling, as
+#: in the file walk: elsewhere they hold source.
 DOTNET_SCAN_SKIP_DIRS: frozenset[str] = frozenset(
     {
         "bin",
@@ -43,12 +42,6 @@ DOTNET_SCAN_SKIP_DIRS: frozenset[str] = frozenset(
         ".git",
         "packages",
         "TestResults",
-        "Library",
-        "Temp",
-        "Logs",
-        "UserSettings",
-        "MemoryCaptures",
-        "Builds",
     }
 )
 _DOTNET_SCAN_SKIP_DIRS_CASEFOLDED = frozenset(part.casefold() for part in DOTNET_SCAN_SKIP_DIRS)
@@ -84,6 +77,8 @@ class MSBuildProject:
     #: same as an explicit <IsPackable>false</IsPackable>.
     is_packable: bool | None = None
     generate_package_on_build: bool = False
+    #: An item marked ``Pack="true"`` (an icon, a readme): a file put into the package.
+    packs_items: bool = False
     #: Tri-state: True = explicitly set or MSTest SDK; False = explicitly set
     #: false; None = not set by the project (the default).  Using None as the
     #: default lets callers distinguish "explicitly opted out" from "silent",
@@ -139,7 +134,8 @@ class MSBuildProject:
         """
         if self.is_packable is False:
             return None
-        if not (self.is_packable or self.generate_package_on_build or self.package_id is not None):
+        opted_in = self.is_packable or self.generate_package_on_build or self.packs_items
+        if not opted_in and self.package_id is None:
             return None
         return self.package_id or self.assembly_name or self.path.stem
 
@@ -342,6 +338,7 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
 
     for elem in root.iter():
         tag = _local(elem.tag)
+        project.packs_items |= _bool(elem.get("Pack"))
 
         if tag in _PROPERTY_TAGS:
             _apply_property(project, tag, elem, id(elem) in conditioned)
@@ -416,7 +413,7 @@ def _using_items(path: Path) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Each ``<Using Include>`` (C#) or ``<Import Include>`` (VB) item in *path*,
     with the ``Condition`` on it and on each element around it."""
     try:
-        root = ET.parse(path).getroot()
+        root = load_xml(path.read_bytes(), path)
     except (ET.ParseError, OSError):
         return ()
     parents = {child: parent for parent in root.iter() for child in parent}
@@ -614,7 +611,7 @@ def global_json_sdk(text: str) -> str | None:
     """The ``sdk.version`` a ``global.json`` pins, or None. A leading BOM and comments are allowed."""
     text = _JSON_COMMENT_RE.sub(lambda m: m.group(1) or "", text.lstrip("\ufeff"))
     try:
-        sdk = json.loads(text).get("sdk")
+        sdk = load_json(text, _GLOBAL_JSON).get("sdk")
     except (ValueError, AttributeError):
         return None
     version = sdk.get("version") if isinstance(sdk, dict) else None
@@ -675,5 +672,10 @@ def path_has_dotnet_scan_skip_dir(path: Path, repo_root: Path) -> bool:
     try:
         parts = path.relative_to(repo_root).parts
     except ValueError:
-        parts = path.parts
-    return any(part.casefold() in _DOTNET_SCAN_SKIP_DIRS_CASEFOLDED for part in parts)
+        repo_root, parts = Path(path.anchor), path.parts
+    if any(part.casefold() in _DOTNET_SCAN_SKIP_DIRS_CASEFOLDED for part in parts):
+        return True
+    return any(
+        part in UNITY_STATE_DIR_NAMES and is_unity_state_dir(repo_root.joinpath(*parts[: i + 1]))
+        for i, part in enumerate(parts[:-1])
+    )

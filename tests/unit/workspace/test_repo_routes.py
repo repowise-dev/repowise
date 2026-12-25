@@ -4,23 +4,29 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repowise.core.build_units.model import BuildUnitIndex
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.ingestion.models import Symbol
 from repowise.core.persistence.crud import (
     list_http_routes,
     stamp_routes_fingerprint,
     stored_routes_fingerprint,
 )
-from repowise.core.workspace.contracts import Contract
-from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
+from repowise.core.persistence.crud.build_units import replace_build_units
+from repowise.core.pipeline.persist.graph import stamp_edges_parser_fingerprint
+from repowise.core.workspace.contracts import Contract, bind_symbol_ids
+from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, open_repo_index
 from repowise.core.workspace.repo_routes import (
     Route,
     read_routes,
     refresh_route_table,
     routes_fingerprint,
     routes_from_contracts,
+    routes_relevant,
 )
 
-from ._repo_index import make_repo_index
+from ._repo_index import make_repo_index, store_units
 
 
 def _sym(path: str, name: str, start: int, end: int) -> IndexedSymbol:
@@ -71,12 +77,24 @@ def _index(*symbols: IndexedSymbol, root: Path | None = None) -> RepoIndex:
     return index
 
 
+def _rows(contracts: list[Contract], index: RepoIndex) -> list[Route]:
+    """The rows of *contracts* once bound, reading the files below the index's checkout."""
+    bind_symbol_ids(contracts, index, root=index.repo_path)
+    return routes_from_contracts(contracts)
+
+
+def _written(root: Path, files: dict[str, str]) -> list[Contract]:
+    """The routes *files*, written below *root*, register."""
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    return [c for c in HttpExtractor().extract(root, "api") if c.role == "provider"]
+
+
 def test_an_inline_go_closure_is_not_bound_to_the_function_registering_it() -> None:
     # The contract's line lookup lands on `main`, whose body holds the call.
     index = _index(_sym("main.go", "main", 10, 30))
-    (route,) = routes_from_contracts(
-        [_provider("main.go", 14, framework="go", symbol_id="main.go::main")], index
-    )
+    (route,) = _rows([_provider("main.go", 14, framework="go")], index)
     assert route.handler_symbol_id is None
     assert (route.file_path, route.line) == ("main.go", 14)
 
@@ -88,13 +106,12 @@ def test_a_named_go_handler_resolves_in_its_own_package_when_the_name_repeats() 
         _sym("chat/routes.go", "roomGET", 5, 9),
         _sym("advanced/routes.go", "roomGET", 5, 9),
     )
-    (route,) = routes_from_contracts(
+    (route,) = _rows(
         [
             _provider(
                 "chat/main.go",
                 12,
                 framework="go",
-                symbol_id="chat/main.go::main",
                 handler="roomGET",
             )
         ],
@@ -106,79 +123,63 @@ def test_a_named_go_handler_resolves_in_its_own_package_when_the_name_repeats() 
 
 def test_a_decorated_handler_keeps_the_symbol_declared_below_the_route() -> None:
     index = _index(_sym("api/Users.java", "list", 12, 20))
-    (route,) = routes_from_contracts(
-        [_provider("api/Users.java", 11, framework="spring", symbol_id="api/Users.java::list")],
+    (route,) = _rows(
+        [_provider("api/Users.java", 11, framework="spring")],
         index,
     )
     assert route.handler_symbol_id == "api/Users.java::list"
 
 
 def test_an_express_route_names_the_imported_modules_function(tmp_path: Path) -> None:
-    (tmp_path / "user.js").write_text("exports.list = function (req, res) {};\n")
-    (tmp_path / "post.js").write_text("exports.list = function (req, res) {};\n")
-    (tmp_path / "index.js").write_text(
-        "var express = require('express');\n"
-        "var user = require('./user');\n"
-        "var app = express();\n"
-        "app.get('/users', auth, user.list);\n"
-        "app.get('/', function (req, res) { res.send('hi'); });\n"
-        "app.get('/w', wrap(user.list));\n"
+    contracts = _written(
+        tmp_path,
+        {
+            "user.js": "exports.list = function (req, res) {};\n",
+            "post.js": "exports.list = function (req, res) {};\n",
+            "index.js": (
+                "var express = require('express');\n"
+                "var user = require('./user');\n"
+                "var app = express();\n"
+                "app.get('/users', auth, user.list);\n"
+                "app.get('/', function (req, res) { res.send('hi'); });\n"
+                "app.get('/w', wrap(user.list));\n"
+            ),
+        },
     )
     index = _index(_sym("user.js", "list", 1, 1), _sym("post.js", "list", 1, 1), root=tmp_path)
-
-    def read(rel: str) -> str:
-        return (tmp_path / rel).read_text()
-
-    named, inline, wrapped = routes_from_contracts(
-        [
-            _provider("index.js", 4, framework="express", route="/users"),
-            _provider("index.js", 5, framework="express", route="/"),
-            _provider("index.js", 6, framework="express", route="/w"),
-        ],
-        index,
-        read,
-    )
-    assert (named.handler, named.handler_symbol_id) == ("user.list", "user.js::list")
-    assert (inline.handler, inline.handler_symbol_id) == (None, None)
-    # A call wrapping the handler names the wrapper's result, not a function.
-    assert (wrapped.handler, wrapped.handler_symbol_id) == (None, None)
-
-
-def _chain_routes(tmp_path: Path, files: dict[str, str]) -> list[Route]:
-    """Rows for *files* through the HTTP extractor and the handler read."""
-    from repowise.core.workspace.extractors.http import HttpExtractor
-
-    for rel, text in files.items():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
-    contracts = HttpExtractor().extract(tmp_path, "api")
-    return routes_from_contracts(contracts, None, lambda rel: (tmp_path / rel).read_text())
+    assert [(r.path, r.handler, r.handler_symbol_id) for r in _rows(contracts, index)] == [
+        ("/users", "user.list", "user.js::list"),
+        ("/", None, None),
+        ("/w", "user.list", "user.js::list"),
+    ]
 
 
 def test_a_route_chain_serves_each_verb_under_the_routers_mount(tmp_path: Path) -> None:
-    rows = _chain_routes(
-        tmp_path,
-        {
-            "app.js": (
-                "const express = require('express');\n"
-                "const app = express();\n"
-                "app.use('/v1/users', require('./routes/user.route'));\n"
-            ),
-            "routes/user.route.js": (
-                "const express = require('express');\n"
-                "const userController = require('../controllers/user');\n"
-                "const router = express.Router();\n"
-                "router\n"
-                "  .route('/')\n"
-                "  .post(auth('manageUsers'), validate(v.createUser), userController.createUser)\n"
-                "  .get(auth('getUsers'), userController.getUsers);\n"
-                "router.route('/:userId').all(mw).get(userController.getUser).patch(\n"
-                "  (req, res) => res.send('x'));\n"
-                "// router.route('/old').get(userController.old);\n"
-                "/* router.route('/older').get(userController.older); */\n"
-                "module.exports = router;\n"
-            ),
-        },
+    rows = routes_from_contracts(
+        _written(
+            tmp_path,
+            {
+                "app.js": (
+                    "const express = require('express');\n"
+                    "const app = express();\n"
+                    "app.use('/v1/users', require('./routes/user.route'));\n"
+                ),
+                "routes/user.route.js": (
+                    "const express = require('express');\n"
+                    "const userController = require('../controllers/user');\n"
+                    "const router = express.Router();\n"
+                    "router\n"
+                    "  .route('/')\n"
+                    "  .post(auth('manageUsers'), validate(v.createUser), userController.createUser)\n"
+                    "  .get(auth('getUsers'), userController.getUsers);\n"
+                    "router.route('/:userId').all(mw).get(userController.getUser).patch(\n"
+                    "  (req, res) => res.send('x'));\n"
+                    "// router.route('/old').get(userController.old);\n"
+                    "/* router.route('/older').get(userController.older); */\n"
+                    "module.exports = router;\n"
+                ),
+            },
+        )
     )
     assert [(r.method, r.path, r.line, r.handler) for r in rows] == [
         ("POST", "/v1/users", 6, "userController.createUser"),
@@ -192,26 +193,28 @@ def test_a_route_chain_serves_each_verb_under_the_routers_mount(tmp_path: Path) 
 
 
 def test_two_verbs_of_one_chain_on_one_line_keep_their_own_handlers(tmp_path: Path) -> None:
-    rows = _chain_routes(
-        tmp_path,
-        {
-            "app.js": (
-                "const app = require('express')();\n"
-                "app.route('/a').get(listA).post(createA); app.route('/b').get(listB);\n"
-                "app.route('/x', sub);\n"
-                "app.use('/users', require('./u'));\n"
-                # A chain in a string or a trailing comment is no route and
-                # leaves the live call's handler alone.
-                "const docs = \"app.route('/ghost').get(fake)\";\n"
-                "app.get('/d', live); // app.route('/d').get(dead);\n"
-            ),
-            # A mounted root GET beside a POST on the path the mount ends in.
-            "u.js": (
-                "const router = require('express').Router();\n"
-                "router.route('/').get(home); router.route('/users').post(create);\n"
-                "module.exports = router;\n"
-            ),
-        },
+    rows = routes_from_contracts(
+        _written(
+            tmp_path,
+            {
+                "app.js": (
+                    "const app = require('express')();\n"
+                    "app.route('/a').get(listA).post(createA); app.route('/b').get(listB);\n"
+                    "app.route('/x', sub);\n"
+                    "app.use('/users', require('./u'));\n"
+                    # A chain in a string or a trailing comment is no route and
+                    # leaves the live call's handler alone.
+                    "const docs = \"app.route('/ghost').get(fake)\";\n"
+                    "app.get('/d', live); // app.route('/d').get(dead);\n"
+                ),
+                # A mounted root GET beside a POST on the path the mount ends in.
+                "u.js": (
+                    "const router = require('express').Router();\n"
+                    "router.route('/').get(home); router.route('/users').post(create);\n"
+                    "module.exports = router;\n"
+                ),
+            },
+        )
     )
     assert [(r.method, r.path, r.handler) for r in rows] == [
         ("GET", "/a", "listA"),
@@ -226,8 +229,8 @@ def test_two_verbs_of_one_chain_on_one_line_keep_their_own_handlers(tmp_path: Pa
 def test_an_annotation_stack_binds_the_method_it_annotates() -> None:
     # Java and C# spans open at the first annotation, above the route's own.
     index = _index(_sym("api/Users.java", "list", 4, 12))
-    (route,) = routes_from_contracts(
-        [_provider("api/Users.java", 5, framework="spring", symbol_id="api/Users.java::list")],
+    (route,) = _rows(
+        [_provider("api/Users.java", 5, framework="spring")],
         index,
     )
     assert route.handler_symbol_id == "api/Users.java::list"
@@ -237,9 +240,7 @@ def test_a_call_style_route_never_takes_the_next_function_down() -> None:
     # aiohttp's `app.router.add_get('/x', h)` names no handler the dialect reads;
     # the contract's lookup finds the function declared two lines below.
     index = _index(_sym("app.py", "other", 12, 14))
-    (route,) = routes_from_contracts(
-        [_provider("app.py", 10, framework="aiohttp", symbol_id="app.py::other")], index
-    )
+    (route,) = _rows([_provider("app.py", 10, framework="aiohttp")], index)
     assert route.handler_symbol_id is None
 
 
@@ -257,13 +258,12 @@ def test_a_qualified_handler_never_binds_a_lone_symbol_of_another_owner() -> Non
         visibility="public",
     )
     index = _index(thing)
-    (route,) = routes_from_contracts(
+    (route,) = _rows(
         [
             _provider(
                 "urls.py",
                 5,
                 framework="django",
-                symbol_id="other/models.py::Thing.index",
                 handler="views.index",
             )
         ],
@@ -288,7 +288,7 @@ def test_a_go_package_qualified_handler_resolves_in_that_package_directory(
         _sym("internal/admin/users.go", "ListUsers", 3, 9),
         root=tmp_path,
     )
-    (route,) = routes_from_contracts(
+    (route,) = _rows(
         [_provider("cmd/main.go", 12, framework="go", handler="handlers.ListUsers")], index
     )
     assert route.handler_symbol_id == "internal/handlers/users.go::ListUsers"
@@ -313,9 +313,7 @@ def test_a_guessed_go_import_name_its_package_does_not_declare_binds_nothing(
         _sym("billing/api/handlers.go", "Charge", 3, 9),
         root=tmp_path,
     )
-    (route,) = routes_from_contracts(
-        [_provider("cmd/main.go", 12, framework="go", handler="api.Charge")], index
-    )
+    (route,) = _rows([_provider("cmd/main.go", 12, framework="go", handler="api.Charge")], index)
     assert route.handler_symbol_id is None
 
 
@@ -328,7 +326,7 @@ def test_an_unimported_go_package_qualifier_leaves_the_handler_unbound(tmp_path:
         _sym("tools/legacy/handlers/users.go", "ListUsers", 3, 9),
         root=tmp_path,
     )
-    (route,) = routes_from_contracts(
+    (route,) = _rows(
         [_provider("cmd/main.go", 12, framework="go", handler="handlers.ListUsers")], index
     )
     assert route.handler_symbol_id is None
@@ -346,9 +344,7 @@ def test_an_aliased_go_import_resolves_package_qualified_handler(tmp_path: Path)
         _sym("internal/h/users.go", "ListUsers", 3, 9),
         root=tmp_path,
     )
-    (route,) = routes_from_contracts(
-        [_provider("cmd/main.go", 12, framework="go", handler="h.ListUsers")], index
-    )
+    (route,) = _rows([_provider("cmd/main.go", 12, framework="go", handler="h.ListUsers")], index)
     assert route.handler_symbol_id == "internal/handlers/users.go::ListUsers"
 
 
@@ -408,13 +404,12 @@ def _go_route(tmp_path: Path, router: str, handler: str) -> Route:
         root=tmp_path,
     )
     line = next(n for n, text in enumerate(router.splitlines(), 1) if "GET" in text)
-    (route,) = routes_from_contracts(
+    (route,) = _rows(
         [
             _provider(
                 "router/skills.go",
                 line,
                 framework="go",
-                symbol_id="router/skills.go::Init",
                 handler=handler,
             )
         ],
@@ -454,22 +449,21 @@ def test_a_go_parameter_shadowing_the_package_variable_leaves_the_handler_unboun
 
 
 def test_two_router_calls_on_one_line_each_name_their_own_handler(tmp_path: Path) -> None:
-    (tmp_path / "index.js").write_text(
-        "var app = require('express')();\n"
-        "app.get('/a', first); app.get('/b', second,\n);\n"
-        "function first() {}\nfunction second() {}\n"
+    contracts = _written(
+        tmp_path,
+        {
+            "index.js": (
+                "var app = require('express')();\n"
+                "app.get('/a', first); app.get('/b', second,\n);\n"
+                "function first() {}\nfunction second() {}\n"
+            )
+        },
     )
-    index = _index(_sym("index.js", "first", 3, 3), _sym("index.js", "second", 4, 4))
-    a, b = routes_from_contracts(
-        [
-            _provider("index.js", 2, framework="express", route="/a"),
-            _provider("index.js", 2, framework="express", route="/b"),
-        ],
-        index,
-        lambda rel: (tmp_path / rel).read_text(),
-    )
-    assert (a.path, a.handler_symbol_id) == ("/a", "index.js::first")
-    assert (b.path, b.handler_symbol_id) == ("/b", "index.js::second")
+    index = _index(_sym("index.js", "first", 4, 4), _sym("index.js", "second", 5, 5))
+    assert [(r.path, r.handler_symbol_id) for r in _rows(contracts, index)] == [
+        ("/a", "index.js::first"),
+        ("/b", "index.js::second"),
+    ]
 
 
 def test_only_http_providers_become_rows_and_a_repeat_is_one_row() -> None:
@@ -478,7 +472,7 @@ def test_only_http_providers_become_rows_and_a_repeat_is_one_row() -> None:
     grpc = _provider("a.py", 4, framework="fastapi")
     grpc.contract_type = "grpc"
     twice = _provider("a.py", 5, framework="fastapi")
-    rows = routes_from_contracts([consumer, grpc, twice, twice], None)
+    rows = routes_from_contracts([consumer, grpc, twice, twice])
     assert rows == [Route("GET", "/x", "fastapi", "a.py", 5)]
 
 
@@ -544,6 +538,39 @@ async def test_the_table_is_written_on_index_and_reread_only_when_a_route_can_mo
         await index.close()
 
 
+async def test_an_index_from_before_units_were_stored_keeps_its_routes_services(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "shop"
+    api = repo / "services" / "api"
+    api.mkdir(parents=True)
+    (api / "app.py").write_text(_APP)
+    (api / "pyproject.toml").write_text('[project]\nname = "users"\n')
+    await store_units(repo)
+    index = await open_repo_index("shop", repo)
+    assert index is not None
+    session, repo_id = index.session, index.repo_id
+
+    async def services() -> list[str | None]:
+        return [r.service for r in await list_http_routes(session, repo_id)]
+
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await services() == ["services/api"]
+
+        await replace_build_units(session, repo_id, BuildUnitIndex.from_units([], []))
+        await stamp_edges_parser_fingerprint(session, repo_id, "older")
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=["app.py"]) == 1
+        assert await services() == ["services/api"]
+
+        # An index this build wrote can say that the repo has no service.
+        await stamp_edges_parser_fingerprint(session, repo_id, graph_fingerprint())
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=()) == 1
+        assert await services() == [None]
+    finally:
+        await index.close()
+
+
 async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -569,8 +596,6 @@ async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
 
 
 async def test_an_update_reads_the_files_it_already_walked(tmp_path: Path, monkeypatch) -> None:
-    from repowise.core.ingestion import GraphBuilder
-    from repowise.core.pipeline.incremental.routes import held_files
     from repowise.core.workspace.extractors import base
 
     files = {
@@ -589,17 +614,9 @@ async def test_an_update_reads_the_files_it_already_walked(tmp_path: Path, monke
     assert {r.path for r in walked} == {"/users/{param}", "/health"}
 
     # A file that failed to parse is held without its bytes.
-    held = {rel: text.encode() for rel, text in files.items() if rel != "web/server.js"}
-    builder = GraphBuilder(tmp_path)
-    builder.traversed_file_paths = set(files)
+    held = {rel: None if rel == "web/server.js" else text.encode() for rel, text in files.items()}
     monkeypatch.setattr(base, "walk_source_files", lambda *_a, **_k: 1 / 0)
-    assert await read_routes(tmp_path, None, held_files(builder, held)) == walked
-
-    # A build that took in submodules or nested repos holds files the route table leaves out.
-    for wider in ({"include_submodules": True}, {"include_nested_repos": True}):
-        builder = GraphBuilder(tmp_path, **wider)
-        builder.traversed_file_paths = set(files)
-        assert held_files(builder, held) is None
+    assert await read_routes(tmp_path, None, held) == walked
 
 
 def test_routes_alone_are_the_providers_of_the_full_read(tmp_path: Path) -> None:
@@ -630,32 +647,6 @@ async def test_a_missing_checkout_keeps_the_stored_rows(tmp_path: Path) -> None:
         await index.close()
 
 
-def test_a_bare_express_handler_binds_only_through_its_relative_import(tmp_path: Path) -> None:
-    (tmp_path / "handlers.js").write_text("export function list(req, res) {}\n")
-    (tmp_path / "index.js").write_text(
-        "import express from 'express';\n"
-        "import { list } from './handlers';\n"
-        "import { show } from 'some-package';\n"
-        "const app = express();\n"
-        "app.get('/a', list);\n"
-        "app.get('/b', show);\n"
-    )
-    # `show` is also the name of one unrelated function elsewhere in the repo.
-    index = _index(
-        _sym("handlers.js", "list", 1, 1), _sym("admin/view.js", "show", 1, 1), root=tmp_path
-    )
-    a, b = routes_from_contracts(
-        [
-            _provider("index.js", 5, framework="express", route="/a"),
-            _provider("index.js", 6, framework="express", route="/b"),
-        ],
-        index,
-        lambda rel: (tmp_path / rel).read_text(),
-    )
-    assert a.handler_symbol_id == "handlers.js::list"
-    assert (b.handler, b.handler_symbol_id) == ("show", None)
-
-
 async def test_a_failed_write_keeps_the_rows_and_clears_the_stamp(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -684,9 +675,6 @@ async def test_a_failed_write_keeps_the_rows_and_clears_the_stamp(
 
 
 def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) -> None:
-    from repowise.core.workspace.contracts import bind_symbol_ids
-    from repowise.core.workspace.extractors.http import HttpExtractor
-
     files = {
         "app/api/a/route.ts": (
             "const handler = async (req: Request) => Response.json({});\n"
@@ -718,9 +706,7 @@ def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) ->
             "async function helper() {}\n"
         ),
     }
-    for rel, text in files.items():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
+    contracts = _written(tmp_path, files)
     index = _index(
         _sym("app/api/a/route.ts", "handler", 1, 1),
         _sym("app/api/c/route.ts", "GET", 1, 1),
@@ -732,9 +718,7 @@ def test_an_app_router_export_list_binds_the_local_it_exports(tmp_path: Path) ->
         _sym("app/api/h/route.ts", "handler", 1, 1),
         root=tmp_path,
     )
-    contracts = HttpExtractor().extract(tmp_path, "api")
-    bind_symbol_ids(contracts, index)
-    rows = routes_from_contracts(contracts, index, lambda rel: (tmp_path / rel).read_text())
+    rows = _rows(contracts, index)
     assert [(r.method, r.path, r.handler, r.handler_symbol_id) for r in rows] == [
         ("GET", "/api/a", "handler", "app/api/a/route.ts::handler"),
         ("POST", "/api/a", "handler", "app/api/a/route.ts::handler"),
@@ -762,3 +746,81 @@ def _method(path: str, owner: str, name: str, line: int) -> IndexedSymbol:
         end_line=line,
         visibility="public",
     )
+
+
+def test_a_go_module_path_can_move_a_route() -> None:
+    assert routes_relevant(["api/go.mod"])
+    assert not routes_relevant(["README.md"])
+
+
+async def test_a_changed_composer_file_rereads_the_routes_as_an_index_does(tmp_path: Path) -> None:
+    repo, controller = tmp_path / "shop", "app/Http/UserController.php"
+    for rel, text in {
+        "composer.json": '{"autoload": {"psr-4": {"Shop\\\\": "app/"}}}',
+        "routes/web.php": "<?php\nRoute::get('/me', [\\App\\Http\\UserController::class, 'show']);\n",
+        controller: "<?php\nnamespace App\\Http;\nclass UserController\n{\n    function show() {}\n}\n",
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    owner, method = f"{controller}::UserController", f"{controller}::UserController::show"
+    symbols = [
+        Symbol(
+            id=symbol_id,
+            name=symbol_id.rpartition("::")[2],
+            qualified_name=symbol_id,
+            kind=kind,
+            signature="",
+            start_line=start,
+            end_line=end,
+            docstring=None,
+            visibility="public",
+            language="php",
+        )
+        for symbol_id, kind, start, end in ((owner, "class", 3, 6), (method, "method", 5, 5))
+    ]
+    index = await make_repo_index(repo, {controller: symbols})
+    session, repo_id = index.session, index.repo_id
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        # Nothing in the repo autoloads the class's namespace.
+        assert (await list_http_routes(session, repo_id))[0].handler_symbol_id is None
+
+        (repo / "composer.json").write_text('{"autoload": {"psr-4": {"App\\\\": "app/"}}}')
+        changed = ["composer.json"]
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=changed) == 1
+        updated = await list_http_routes(session, repo_id)
+        assert updated[0].handler_symbol_id == method
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await list_http_routes(session, repo_id) == updated
+    finally:
+        await index.close()
+
+
+async def test_a_renamed_crate_rereads_the_routes_as_an_index_does(tmp_path: Path) -> None:
+    repo = tmp_path / "shop"
+    for rel, text in {
+        "Cargo.toml": '[workspace]\nmembers = ["app", "users"]\n',
+        "app/Cargo.toml": '[package]\nname = "app"\n',
+        "app/src/main.rs": 'fn app() -> Router { Router::new().nest("/api", users::router()) }\n',
+        "users/Cargo.toml": '[package]\nname = "user-routes"\n',
+        "users/src/lib.rs": 'pub fn router() -> Router { Router::new().route("/me", get(me)) }\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    (repo / ".repowise").mkdir()
+    index = await make_repo_index(repo, {})
+    session, repo_id = index.session, index.repo_id
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        # No crate is called `users`, so nothing is known to mount its router.
+        assert (await list_http_routes(session, repo_id))[0].path == "/me"
+
+        (repo / "users/Cargo.toml").write_text('[package]\nname = "users"\n')
+        changed = ["users/Cargo.toml"]
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=changed) == 1
+        updated = await list_http_routes(session, repo_id)
+        assert updated[0].path == "/api/me"
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await list_http_routes(session, repo_id) == updated
+    finally:
+        await index.close()

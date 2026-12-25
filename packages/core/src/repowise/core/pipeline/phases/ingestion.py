@@ -23,8 +23,6 @@ import structlog
 from repowise.core.cancellation import check_cancelled
 from repowise.core.pipeline.parse_pool import (
     PENDING,
-    ParseTimeoutError,
-    ParseWorkerCrashError,
     parse_timeout_s,
     run_with_deadline,
 )
@@ -219,6 +217,7 @@ def _skipped_source_line(skipped_source: Any) -> str:
 
 # Source files named on the console before the rest are left to the report.
 _SKIPPED_SOURCES_SHOWN = 20
+_UNLISTABLE_SHOWN = 3
 
 #: Every file left out on size or as generated, one per line, rewritten by each
 #: full walk. The console names a few; this names them all.
@@ -280,6 +279,16 @@ def _emit_traversal_summary(
     ]
     if skipped:
         progress.on_message("info", f"  Excluded: {', '.join(skipped)}")
+    if closed := getattr(stats, "unlistable_dirs", None):
+        shown = ", ".join(closed[:_UNLISTABLE_SHOWN])
+        more = f" and {len(closed) - _UNLISTABLE_SHOWN:,} more" * (len(closed) > _UNLISTABLE_SHOWN)
+        # A notice: a warning makes ``init`` exit as incomplete, and a service's
+        # private folder is there on every run.
+        progress.on_message(
+            "notice",
+            f"  Could not open {shown}{more}, so any files in there are not in the index. "
+            "Git tracks nothing there. After access is back, run `repowise init --force`.",
+        )
 
     # Name the skipped *source* files. The aggregate line above cannot carry
     # this: "39 oversized" reads as images and lockfiles, so a dropped entry
@@ -595,6 +604,11 @@ async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -
             for fut in aws:
                 fut.add_done_callback(_traverse_tick)
         ordered = await asyncio.gather(*aws, return_exceptions=True)
+        for path, result in zip(all_paths, ordered, strict=True):
+            if isinstance(result, Exception):
+                logger.warning(
+                    "file_skipped", step="file walk", path=str(path), reason=str(result)
+                )
         return [r for r in ordered if r is not None and not isinstance(r, BaseException)]
     finally:
         # shutdown(wait=True) blocks; every future is already done (gather
@@ -794,14 +808,17 @@ def _with_facts(item: tuple, macro_facts: Any) -> tuple:
 def report_parse_failures(to_parse: list[tuple], results: list[Any]) -> str | None:
     """Log each file the pool gave up on; one sentence naming them, or None.
 
-    Ordinary parse errors stay at debug (they are routine); a timeout, a
-    crashed worker or a worker out of memory means a file is missing from the
-    index for a reason the user can act on, such as excluding it.
+    Source with syntax errors still parses and is not among them: a timeout, a
+    crashed worker, a worker out of memory or a parser that raised leaves the
+    file out of the index, which the user can act on.
     """
     failed: list[tuple[str, str]] = []
     for (_idx, (fi, _src), _h), result in zip(to_parse, results, strict=True):
-        if isinstance(result, ParseTimeoutError | ParseWorkerCrashError | MemoryError):
-            reason = str(result) or "parse ran out of memory"
+        # A worker sends an exception back as ``(path, message)``.
+        if isinstance(result, tuple | Exception):
+            reason = str(result[1] if isinstance(result, tuple) else result)
+            if isinstance(result, MemoryError):
+                reason = reason or "parse ran out of memory"
             logger.warning("parse_file_abandoned", path=fi.path, reason=reason)
             failed.append((fi.path, reason))
     if not failed:
@@ -1194,7 +1211,11 @@ async def _run_ingestion(
         # beside these resolutions: an update would trust both.
         invalidate_seed_edge_cache(repo_path)
         save_resolutions(
-            repo_path / ".repowise", parsed_files, graph_builder.import_resolutions, source_map
+            repo_path / ".repowise",
+            parsed_files,
+            graph_builder.import_resolutions,
+            source_map,
+            engine_reads=graph_builder.engine_reads,
         )
     # Stack detection and framework edges fail separately: the stack also
     # feeds the persisted tech list and the editor files.

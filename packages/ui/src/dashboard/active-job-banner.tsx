@@ -120,7 +120,7 @@ export function ActiveJobBanner({
         {isProblem && issue && settingsHref && (
           <a
             href={settingsHref}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline flex items-center gap-0.5 shrink-0"
+            className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline flex items-center gap-0.5 shrink-0"
           >
             <Settings className="h-2.5 w-2.5" /> {l.providerSettings}
           </a>
@@ -129,7 +129,7 @@ export function ActiveJobBanner({
         {isDone && job.completed_pages > 0 && detailsHref && (
           <a
             href={detailsHref}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline flex items-center gap-0.5 shrink-0"
+            className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline flex items-center gap-0.5 shrink-0"
           >
             Details <ExternalLink className="h-2.5 w-2.5" />
           </a>

@@ -29,6 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # one per repository, both are looked up as ``<type>:<repo folder name>``.
 REPO_LEVEL_PAGE_TYPES: tuple[str, ...] = ("repo_overview", "architecture_diagram")
 
+#: Returns a row when ``page_fts`` exists and names the repository of each row.
+PAGE_FTS_HAS_REPOSITORY_SQL = (
+    "SELECT 1 FROM pragma_table_info('page_fts') WHERE name = 'repository_id'"
+)
+
 
 def repo_level_page_rekey_statements(
     repository_id: str,
@@ -40,9 +45,10 @@ def repo_level_page_rekey_statements(
     """The statements that move repo-level pages from *old_name* to *new_name*.
 
     Empty when the name did not change: an id only moves when the name that
-    builds it does. ``has_page_fts`` is False for a store that has never
-    created its FTS index — a statement list cannot probe ``sqlite_master``
-    itself, so the caller passes what it saw.
+    builds it does. ``has_page_fts`` is False when ``page_fts`` is missing or
+    has no ``repository_id``: the rebuild refills an older one from
+    ``wiki_pages``. A statement list cannot probe the store, so the caller does,
+    with :data:`PAGE_FTS_HAS_REPOSITORY_SQL`.
     """
     if not old_name or old_name == new_name:
         return []
@@ -85,7 +91,7 @@ def repo_level_page_rekey_statements(
             statements.append(
                 (
                     "UPDATE page_fts SET page_id = :new_id, target_path = :new_target "
-                    "WHERE page_id = :old_id",
+                    "WHERE repository_id = :repo_id AND page_id = :old_id",
                     params,
                 )
             )
@@ -102,15 +108,13 @@ async def rekey_repo_level_pages(
     """Move *repository_id*'s repo-level pages to the ids *new_name* builds.
 
     No-op when the name is unchanged or empty. The store's connections run
-    with ``foreign_keys=ON`` and ``wiki_page_versions.page_id`` references
-    ``wiki_pages.id``, so neither side of the swap can move first: the
+    with ``foreign_keys=ON`` and ``wiki_page_versions`` references
+    ``wiki_pages``, so neither side of the swap can move first: the
     constraints are deferred to commit, where every pair has landed.
     """
     if not old_name or old_name == new_name:
         return
-    has_page_fts = (
-        await session.execute(text("SELECT 1 FROM sqlite_master WHERE name = 'page_fts'"))
-    ).first() is not None
+    has_page_fts = (await session.execute(text(PAGE_FTS_HAS_REPOSITORY_SQL))).first() is not None
     statements = repo_level_page_rekey_statements(
         repository_id, old_name, new_name, has_page_fts=has_page_fts
     )

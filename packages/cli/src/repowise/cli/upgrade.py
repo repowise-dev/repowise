@@ -15,6 +15,7 @@ Not to be confused with :mod:`repowise.cli.commands.upgrade_flow`, which is the
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import structlog
@@ -24,9 +25,10 @@ from repowise.core.upgrade import (
     UpgradeVerdict,
     apply_auto,
     assess,
+    rebuild_depends_on_sharing,
 )
 
-from .helpers import REPOWISE_DIR, load_config, load_state
+from .helpers import REPOWISE_DIR, get_db_url_for_repo, load_config, load_state, run_async
 
 log = structlog.get_logger(__name__)
 
@@ -156,12 +158,42 @@ def _vector_dims(repo_path: Path) -> tuple[int | None, int | None]:
     return stored, current
 
 
+def store_is_shared(repo_path: Path, state: Mapping[str, object]) -> bool | None:
+    """Whether the database holds more than one repository.
+
+    ``None`` when no upgrade step depends on it, so a current store is not
+    opened, and when the database could not be read.
+    """
+    if not rebuild_depends_on_sharing(state):
+        return None
+    from repowise.core.persistence.database import has_db_store
+
+    try:
+        return run_async(_read_store_is_shared(repo_path)) if has_db_store(repo_path) else None
+    except Exception as exc:
+        log.debug("shared_store_unknown", error=str(exc))
+        return None
+
+
+async def _read_store_is_shared(repo_path: Path) -> bool:
+    from repowise.core.persistence import create_engine
+    from repowise.core.persistence.page_key import store_is_shared as read
+
+    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        async with engine.connect() as conn:
+            return await conn.run_sync(read)
+    finally:
+        await engine.dispose()
+
+
 def assess_store(repo_path: Path) -> UpgradeVerdict:
     """Assess what upgrading this store to the running build requires.
 
     Pure read: loads ``state.json`` + ``config.yaml``, the currently resolved
-    embedding model, and the stored-vs-current vector width, then defers the
-    decision to the core layer.
+    embedding model, the stored-vs-current vector width and, while a step
+    depends on it, whether other repositories share the database, then defers
+    the decision to the core layer.
     """
     state = load_state(repo_path)
     config = load_config(repo_path)
@@ -177,6 +209,7 @@ def assess_store(repo_path: Path) -> UpgradeVerdict:
         current_embedding_model=current_embedding,
         stored_vector_dim=stored_dim,
         current_vector_dim=current_dim,
+        shared_store=bool(store_is_shared(repo_path, state)),
     )
 
 
@@ -195,4 +228,5 @@ __all__ = [
     "assess_store",
     "record_reindex_notice_shown",
     "reindex_notice_already_shown",
+    "store_is_shared",
 ]

@@ -10,8 +10,10 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -90,16 +92,34 @@ def test_a_lock_without_a_holder_is_judged_by_its_pid(tmp_path: Path) -> None:
 def test_the_holder_touches_its_lock_until_it_lets_go(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(ul, "LOCK_HEARTBEAT_SECONDS", 0.05)
+    # The test lets each beat run, so none is halfway through when the lock changes hands.
+    others = set(threading.enumerate())
+    asleep, wake = threading.Semaphore(0), threading.Semaphore(0)
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        if threading.current_thread() in others:
+            time.sleep(seconds)
+            return
+        waits.append(seconds)
+        asleep.release()
+        wake.acquire()
+
+    monkeypatch.setattr(ul, "time", SimpleNamespace(time=time.time, sleep=sleep))
     assert ul.try_acquire_update_lock(tmp_path, "c") is None
+    assert asleep.acquire(timeout=10)
+    [heartbeat] = set(threading.enumerate()) - others
     path = _lock(tmp_path)
-    os.utime(path, (1.0, 1.0))
-    deadline = time.time() + 5
-    while path.stat().st_mtime < 2 and time.time() < deadline:
-        time.sleep(0.05)
-    assert path.stat().st_mtime > time.time() - 5
+    for _ in range(2):
+        os.utime(path, (1.0, 1.0))
+        wake.release()
+        assert asleep.acquire(timeout=10)
+        assert path.stat().st_mtime > time.time() - 60
+    assert set(waits) == {ul.LOCK_HEARTBEAT_SECONDS}
     # Another run's lock at the same path is never touched by this one.
     ul.release_update_lock(tmp_path)
     other = _write(tmp_path, holder=OTHER, pid=1, touched_ago=1000)
-    time.sleep(0.3)
+    wake.release()
+    heartbeat.join(timeout=10)
+    assert not heartbeat.is_alive()
     assert other.stat().st_mtime < time.time() - 900

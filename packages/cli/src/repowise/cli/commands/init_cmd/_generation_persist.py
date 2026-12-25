@@ -9,7 +9,8 @@ counts a page as done only when it has both a vector and a stored row, so such
 a page is regenerated rather than skipped.
 
 :func:`run_generation_with_persistence` closes that gap with two cooperating
-mechanisms, both best-effort so neither can fail a generation run:
+mechanisms, both best-effort so neither can fail a generation run (a page the
+flush could not save is counted in a notice):
 
 * **prior-page reuse** — every persisted page is loaded up front and handed to
   the generator, which skips the LLM call whenever a freshly rendered prompt
@@ -109,7 +110,14 @@ async def run_generation_with_persistence(
     # write never stalls page generation. A sentinel closes the consumer.
     queue: asyncio.Queue[Any] = asyncio.Queue()
     sentinel = object()
+    ready = 0
     saved = 0
+    first_error: str | None = None
+
+    def _note(exc: Exception) -> None:
+        # First line only: a database error goes on to print the whole statement.
+        nonlocal first_error
+        first_error = first_error or str(exc).partition("\n")[0] or type(exc).__name__
 
     async def _write(pages: list[Any]) -> int:
         try:
@@ -127,6 +135,7 @@ async def run_generation_with_persistence(
                         await upsert_page_from_generated(session, page, repo_id)
                     written += 1
                 except Exception as exc:
+                    _note(exc)
                     logger.debug(
                         "generation.incremental_persist_failed",
                         page_id=getattr(page, "page_id", "?"),
@@ -154,6 +163,8 @@ async def run_generation_with_persistence(
 
     def _on_page_ready(page: Any) -> None:
         # Synchronous, called from the generation loop — must never raise.
+        nonlocal ready
+        ready += 1
         with contextlib.suppress(Exception):
             queue.put_nowait(page)
 
@@ -175,8 +186,18 @@ async def run_generation_with_persistence(
                 logger.warning("generation.persist_drain_timeout", saved=saved)
                 consumer_task.cancel()
             except Exception as exc:
-                logger.debug("generation.persist_consumer_error", error=str(exc))
+                _note(exc)
             await engine.dispose()
+        if unsaved := ready - saved:
+            logger.warning("generation.pages_not_saved", pages=unsaved, error=first_error)
+            if progress is not None:
+                # A warning would end the run degraded, and its last save writes these pages.
+                progress.on_message(
+                    "notice",
+                    f"{unsaved:,} generated page(s) were not saved to the database while pages "
+                    f"were being written ({first_error or 'the writes took too long'}). A run "
+                    "that finishes saves every page again at its end.",
+                )
 
     if saved:
         logger.info("generation.incremental_persist_done", pages_flushed=saved)

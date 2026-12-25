@@ -26,6 +26,7 @@ from repowise.core.analysis.security_scan import (
     scan_source,
     scan_source_map,
 )
+from tests.unit._timing import assert_linear_growth
 
 SNIPPY = b"""import pickle
 
@@ -864,6 +865,75 @@ class TestPersistSecurityFindings:
 
         assert asyncio.run(_run()) == []
 
+    @pytest.mark.parametrize("update", [False, True])
+    def test_a_file_the_scan_fails_on_keeps_its_rows_and_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, update: bool
+    ) -> None:
+        from repowise.core.persistence import get_session
+        from repowise.core.pipeline.persist import (
+            persist_incremental_security_findings,
+            persist_security_findings,
+        )
+
+        real = scan_source
+
+        def scan(path: str, *args: object, **kwargs: object) -> list[dict]:
+            if path == "a.py":
+                raise RecursionError
+            return real(path, *args, **kwargs)
+
+        async def _run():
+            engine, sf = await _fresh_session_factory(tmp_path)
+            async with get_session(sf) as session:
+                first = _fake_result({"a.py": SNIPPY, "b.py": SNIPPY})
+                assert await persist_security_findings(first, session, "repo-1") is None
+            before = await _rows(sf)
+            monkeypatch.setattr("repowise.core.analysis.security.scanner.scan_source", scan)
+            changed = _fake_result({"a.py": b"\n" + SNIPPY, "b.py": CLEAN})
+            async with get_session(sf) as session:
+                if update:
+                    said = await persist_incremental_security_findings(
+                        session,
+                        "repo-1",
+                        changed.parsed_files,
+                        changed.source_map,
+                        ["a.py", "b.py"],
+                    )
+                else:
+                    said = await persist_security_findings(changed, session, "repo-1")
+            after = await _rows(sf)
+            await engine.dispose()
+            return before, after, said
+
+        before, after, said = asyncio.run(_run())
+        assert after == [row for row in before if row[0] == "a.py"] != []
+        assert said is not None
+        assert "1 file(s): a.py." in said
+        assert "not checked" in said
+
+    async def test_the_index_run_tells_the_user_what_was_not_checked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.ingestion import GraphBuilder
+        from repowise.core.persistence import get_session
+        from repowise.core.pipeline.persist import persist_ingestion
+
+        def scan(*_: object, **__: object) -> list[dict]:
+            raise RecursionError
+
+        monkeypatch.setattr("repowise.core.analysis.security.scanner.scan_source", scan)
+        said: list[tuple[str, str]] = []
+        progress = SimpleNamespace(on_message=lambda level, text: said.append((level, text)))
+        result = _fake_result({"a.py": SNIPPY})
+        result.execution_flow_report = None
+        result.graph_builder = GraphBuilder()
+        engine, sf = await _fresh_session_factory(tmp_path)
+        async with get_session(sf) as session:
+            await persist_ingestion(result, session, "repo-1", progress=progress)
+        await engine.dispose()
+        assert [level for level, _ in said] == ["warning"]
+        assert "a.py" in said[0][1]
+
     def test_missing_source_map_degrades_to_symbol_scan(self, tmp_path: Path) -> None:
         """A result without source_map (resume views) must not crash and must
         still run the symbol-name scan."""
@@ -1247,24 +1317,14 @@ class TestEverySnippetIsMasked:
         assert check_finding_line([line], 1, hit["snippet"], hit["kind"]).verified
 
     def test_a_repeated_value_masks_in_linear_time(self) -> None:
-        import time
+        def source(count: int) -> str:
+            return " ".join(f'password = "{self.PW}";' for _ in range(count)) + "\n"
 
-        sources = [
-            " ".join(f'password = "{self.PW}";' for _ in range(count)) + "\n"
-            for count in (2500, 10000)
-        ]
-        timings: list[list[float]] = [[], []]
-        # Alternate sizes and take the best of three runs to reduce scheduling noise.
-        for _ in range(3):
-            for source, samples in zip(sources, timings, strict=True):
-                started = time.perf_counter()
-                (hit,) = scan_source("a.py", source)
-                samples.append(time.perf_counter() - started)
-                _assert_no_raw(hit["snippet"], self.PW)
+        def scan(text: str) -> None:
+            (hit,) = scan_source("a.py", text)
+            _assert_no_raw(hit["snippet"], self.PW)
 
-        small, large = (min(samples) for samples in timings)
-        # A 4x input should take about 4x as long, not the 16x of quadratic work.
-        assert large < 8 * small, f"4x input took {large / small:.2f}x as long"
+        assert_linear_growth(scan, source(2500), source(10000))
 
     def test_long_github_pat_straddling_the_cut_is_masked(self) -> None:
         pat = "github_pat_" + "".join(chr(ord("A") + (i * 7) % 26) for i in range(82))
@@ -2448,6 +2508,20 @@ def test_objc_nsstring_literal_preserves_backslash_escape() -> None:
     )
     assert "int x = 42;" in masked
     assert masked == 'NSString *s = @                 ;\nint x = 42;\n'
+
+
+@pytest.mark.parametrize("raw", ['r#"["\']"#', 'r"C:\\"', 'br##"a "# b"##', 'r#"x"#'])
+def test_rust_raw_string_ends_at_its_own_quote(raw: str) -> None:
+    from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+
+    options = {"hash_comments": False, **mask_dialect("src/lib.rs")}
+    opener = raw[: raw.index('"')]
+    after = '; code(x.r#type); // a "note"\nlet b = "*/*"; more();'
+    code = "; code(x.r#type);" + " " * 12 + "\nlet b =      ; more();"
+    masked = mask_comments_and_strings(raw + after, **options)
+    assert masked == opener + " " * (len(raw) - len(opener)) + code
+    kept = mask_comments_and_strings(raw + after, strings=False, **options)
+    assert kept == raw + after.replace('// a "note"', " " * 11)
 
 
 def test_rust_lifetimes_and_labels_do_not_swallow_subsequent_code() -> None:

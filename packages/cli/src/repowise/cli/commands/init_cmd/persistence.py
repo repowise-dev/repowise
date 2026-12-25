@@ -42,6 +42,7 @@ from repowise.core.index_scope import (
 )
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT, clear_prune_refusal
+from repowise.core.pipeline.index_ahead import clear_index_ahead
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -335,6 +336,7 @@ async def persist_result(
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
     from repowise.core.pipeline.persist import (
         persist_document_sections,
+        persist_entries,
         persist_routes,
         persist_statement_sites,
         persist_symbol_analysis,
@@ -417,10 +419,14 @@ async def persist_result(
                         session, persisted_repo_id, getattr(result, "parsed_files", None)
                     )
                 await persist_analysis(result, session, persisted_repo_id)
-        # Both re-read the working tree: minutes on a large repo.
+        # Both read every source file: minutes on a large repo.
         with substep(progress, "persist.sites"):
             with timed(timings, "persist.routes"):
                 await persist_routes(result, session, persisted_repo_id)
+            with timed(timings, "persist.entries"):
+                await persist_entries(
+                    session, persisted_repo_id, result.graph_builder, result.parsed_files
+                )
             with timed(timings, "persist.statement_sites"):
                 await persist_statement_sites(result, session, persisted_repo_id)
         # The decision records persist_analysis deleted are noted on this
@@ -437,7 +443,7 @@ async def persist_result(
             # persist_generation has already upserted the current pages, so the
             # sweep only retires structurally-keyed pages this run did not
             # reproduce. Without it the incremental-index path (every normal
-            # single-repo init) strands stale community-N / scc / layer pages
+            # single-repo init) strands stale community-N / layer pages
             # forever. A type is swept when the run produced pages of it OR
             # declared authority over it (curated runs are authoritative for
             # module/layer pages even when every module page was skipped as
@@ -467,7 +473,7 @@ async def persist_result(
             )
         else:
             swept_page_ids = await persist_pipeline_result(
-                result, session, persisted_repo_id, scan_commit_health=False
+                result, session, persisted_repo_id, scan_commit_health=False, progress=progress
             )
         # The vector side of what the branch retired goes before the SQL side
         # commits. A drop between them then leaves embeddings gone and rows
@@ -538,7 +544,7 @@ async def persist_result(
             if fts is None and (
                 cleanup_ids or section_pages or getattr(result, "preserved_page_ids", None)
             ):
-                fts = FullTextSearch(engine)
+                fts = FullTextSearch(engine, repository_id=persisted_repo_id)
                 await fts.ensure_index()
             if fts is not None and cleanup_ids:
                 await fts.delete_many(sorted(cleanup_ids))
@@ -580,7 +586,7 @@ async def persist_result(
         )
         # FTS shares SQLite's file: delete/index only after the writer sessions
         # have closed, otherwise its connection would contend with their locks.
-        await _full_text(fts, swept_page_ids)
+        await _full_text(fts and fts.for_repository(persisted_repo_id), swept_page_ids)
 
         # No background drain, per #6129: an init that has returned must leave
         # wiki.db alone, since callers archive or cache the index at once and a
@@ -852,6 +858,7 @@ def save_full_state_and_config(
     head = get_head_commit(repo_path)
     state = load_state(repo_path)
     clear_prune_refusal(state)
+    clear_index_ahead(state)
     state["last_sync_commit"] = head
     state["total_pages"] = run_async(_count_db_pages())
     state["provider"] = provider.provider_name

@@ -35,7 +35,11 @@ from repowise.server.mcp_server.tool_answer.verify import (
     is_not_found,
     verify_line,
 )
-from repowise.server.mcp_server.tool_answer.withheld import _parse_continuation
+from repowise.server.mcp_server.tool_answer.withheld import (
+    _parse_continuation,
+    cut_body_step,
+    whole_body_step,
+)
 
 _COLLECTIONS = (
     "citations",
@@ -385,21 +389,27 @@ def _rewrite_degraded_answer(payload: dict[str, Any]) -> None:
         )
 
 
-def _lead_with_graph_callers(payload: dict[str, Any]) -> None:
-    """Open an answer no model wrote with the callers the graph found.
+def _lead_with_findings(payload: dict[str, Any]) -> None:
+    """Open an answer no model wrote with the callers the graph found, with the
+    tests the question asked for, or with the names in it that no code writes.
 
     Synthesised prose already had them as evidence; the keyless and union
-    replies are assembled text, so the graph's answer has to be stated. The
+    replies are assembled text, so a finding has to be stated. The
     lead file's users follow the answer that names that file.
     """
     sentence = payload.pop("_graph_callers_answer", None)
     users = payload.pop("_graph_neighbors_answer", None)
+    absent = payload.pop("_absent_names_answer", None)
     if not (payload.get("degraded") or payload.get("grounding") == "exact_symbol"):
         return
+    if tests := payload.pop("covering_tests", None):
+        sentence = f"{sentence} {tests}" if sentence else tests
     if sentence:
         payload["answer"] = f"{sentence} {payload.get('answer') or ''}".rstrip()
     if users:
         payload["answer"] = f"{payload.get('answer') or ''} {users}".lstrip()
+    if absent:
+        payload["answer"] = f"{absent} {payload.get('answer') or ''}".rstrip()
 
 
 def _keep(payload: dict[str, Any], key: str, limit: int | None) -> None:
@@ -591,7 +601,9 @@ def _default_shape(
         return
 
     if confidence == "medium":
-        _keep(payload, "symbol_bodies", 1)
+        # A union reply says every definition is here.
+        if payload.get("grounding") != "exact_symbol":
+            _keep(payload, "symbol_bodies", 1)
         _keep(payload, "quotes", 2)
         _keep(payload, "code_rationale", 2)
         if payload.get("best_guesses"):
@@ -776,10 +788,13 @@ def _cut_body(entry: dict[str, Any], chars: int, root: Path | None) -> int:
     return used
 
 
-def _point_guidance_at_cuts(payload: dict[str, Any], cuts: list[tuple[dict, str, str]]) -> None:
+def _point_guidance_at_cuts(
+    payload: dict[str, Any], cuts: list[tuple[dict, str, str]], first: dict[str, Any]
+) -> None:
     """Keep the note and hint true for bodies this projection cut.
 
-    ``cuts`` holds ``(body, served-through phrase, continuation)`` from before the cut.
+    ``cuts`` holds ``(body, served-through phrase, continuation)`` from before the cut,
+    ``first`` the body a hint about a whole one was written for.
     """
     note = payload.get("note")
     if isinstance(note, str):
@@ -788,6 +803,9 @@ def _point_guidance_at_cuts(payload: dict[str, Any], cuts: list[tuple[dict, str,
     if not isinstance(hint, str):
         return
     for row, served, continuation in cuts:
+        if row is first and hint == whole_body_step(row):
+            hint = cut_body_step(row)
+            break
         hint = hint.replace(served, f"{row['name']} was served through line {row['lines'][1]};")
         if continuation and row.get("continuation"):
             # The hint names the range as ``read <path>:<a>-<b>``; a longer path
@@ -821,6 +839,7 @@ def _budget_keyless_bodies(payload: dict[str, Any], root: Path | None) -> bool:
     guess = _first_guess(payload)
     citations = payload.get("citations") or []
     top = _nav_path(guess) if guess else (_nav_path(citations[0]) if citations else None)
+    first = bodies[0]
     bodies.sort(key=lambda row: _nav_path(row) != top)
     budget = _KEYLESS_BODY_CHARS
     cuts: list[tuple[dict, str, str]] = []
@@ -831,8 +850,10 @@ def _budget_keyless_bodies(payload: dict[str, Any], root: Path | None) -> bool:
         served = f"{row.get('name')} was served through line {row['lines'][1]};"
         continuation = row.get("continuation") or ""
         budget = max(0, budget - _cut_body(row, budget, root))
-        cuts.append((row, served, continuation))
-    _point_guidance_at_cuts(payload, cuts)
+        # A single line over the budget stays whole. Every real cut has a continuation.
+        if row["source_lines_served"] < row["source_lines"]:
+            cuts.append((row, served, continuation))
+    _point_guidance_at_cuts(payload, cuts, first)
     return True
 
 
@@ -934,7 +955,7 @@ def _project(
         _serve_ranked_list(payload, question)
     else:
         _set_next_step(payload, question, expanded=expanded)
-    _lead_with_graph_callers(payload)
+    _lead_with_findings(payload)
     for key in _COLLECTIONS:
         if not payload.get(key):
             payload.pop(key, None)

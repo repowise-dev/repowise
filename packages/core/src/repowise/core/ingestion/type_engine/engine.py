@@ -3,25 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from functools import cached_property
 from typing import Any
 
 import structlog
 
-from ..models import CallSite
+from ..models import UNPLACED, CallSite
+from ..open_calls import Undecided
 from ..resolved_call import ResolvedCall
-from .evaluate import Answer
-from .facts import Body, Header, unpack_bodies, unpack_header
+from .evaluate import Answer, Receiver
+from .facts import Body, Header, SiteKey, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
 from .limits import make_room
-from .reads import NoLog, ReadLog
+from .reads import Key, NoLog, ReadLog
 
 log = structlog.get_logger(__name__)
 
 _NOT_READ = Answer(unknown="too_large")
-#: Ways a call can end without the engine having made up its mind about it.
-_UNDECIDED = frozenset({"overload", "limit", "too_large", "error"})
 
 
 class TypeEngine:
@@ -51,41 +49,56 @@ class TypeEngine:
             ]
             for path, packed in self._packed.items()
         }
-        #: The answers of the file asked last, by the start byte of the called name.
-        self._held: tuple[str, dict[int, Answer]] = ("", {})
+        #: The answers of the file asked last, by the key of the called name.
+        self._held: tuple[str, dict[SiteKey, Answer]] = ("", {})
 
     def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
-        answer = self.answers(file_path).get(call.start_byte, _NOT_READ)
+        answer = self._answer(file_path, call)
         return tuple(
             ResolvedCall(call.caller_symbol_id or "", symbol, 0.93, call.line, origin="type_engine")
             for symbol in answer.symbols
         )
 
-    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
-        return self.answers(file_path).get(call.start_byte, _NOT_READ).candidates
+    def undecided(self, file_path: str, call: CallSite) -> Undecided | None:
+        """Why *call* has no answer, None for one that has and for one outside the repo."""
+        answer = self._answer(file_path, call)
+        if answer.unknown is None:
+            return None
+        return Undecided(answer.unknown, answer.candidates, answer.closed)
 
-    def undecided(self, file_path: str, call: CallSite) -> bool:
-        """Whether *call* may run something of the repo: it was weighed between some of
-        its symbols or never read, or it is not known and one of them has its name."""
-        answer = self.answers(file_path).get(call.start_byte, _NOT_READ)
-        if answer.candidates or answer.unknown in _UNDECIDED:
-            return True
-        return (
-            answer.unknown is not None and self.index.lang.called(call.target_name) in self._names
-        )
+    def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        """The full names of what *call* runs outside the repo, none where that is not known."""
+        return self._answer(file_path, call).outside
 
-    @cached_property
-    def _names(self) -> frozenset[str]:
-        """The names of what the repo's own code can call."""
-        return self.index.own_names()
+    def receiver(self, file_path: str, call: CallSite) -> Receiver | None:
+        """The library type *call* is on, where that is known."""
+        return self._answer(file_path, call).receiver
 
-    def answers(self, file_path: str) -> dict[int, Answer]:
+    def _answer(self, file_path: str, call: CallSite) -> Answer:
+        key: SiteKey = call.start_byte
+        if key == UNPLACED:
+            key = (call.caller_symbol_id or "", call.target_name)
+        return self.answers(file_path).get(key, _NOT_READ)
+
+    def take_reads(self, file_path: str) -> tuple[Key, ...]:
+        """The declarations what was answered for the file rests on (:mod:`.stored_reads`).
+        Given once: the log lets go of what the file asked."""
+        rests_on = self.reads.leaves(file_path)
+        self.reads.reads.pop(file_path, None)
+        return rests_on
+
+    def close(self) -> None:
+        """Free the declarations. Nothing can be asked from here on."""
+        self.index.unlink()
+        self._members.clear()
+
+    def answers(self, file_path: str) -> dict[SiteKey, Answer]:
         """What each called name of the file runs."""
         if self._held[0] != file_path:
             self._held = (file_path, self._read(file_path))
         return self._held[1]
 
-    def _read(self, path: str) -> dict[int, Answer]:
+    def _read(self, path: str) -> dict[SiteKey, Answer]:
         packed = self._packed.get(path)
         if packed is None:
             return {}
@@ -97,10 +110,11 @@ class TypeEngine:
             return self._read_bodies(path, bodies)
         finally:
             self.reads.leave()
+            self.index.leave(path)
 
-    def _read_bodies(self, path: str, bodies: tuple[Body, ...]) -> dict[int, Answer]:
-        """What each called name in *bodies* runs, by its start byte."""
-        found: dict[int, Answer] = {}
+    def _read_bodies(self, path: str, bodies: tuple[Body, ...]) -> dict[SiteKey, Answer]:
+        """What each called name in *bodies* runs, by its key."""
+        found: dict[SiteKey, Answer] = {}
         for member in self._members[path]:
             body = bodies[member.decl.body or 0]
             try:

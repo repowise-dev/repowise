@@ -45,6 +45,7 @@ from typing import Any, NamedTuple, TypeVar
 import structlog
 
 from .lang_helpers.python import is_local_definition, parameter_names
+from .languages.godot_project import CLASS_NAME, GodotProjects
 from .models import HeritageRelation, ParsedFile, Symbol, symbol_id_language
 from .resolvers.java import java_package_of
 from .symbol_identity import make_symbol_id, outer_scope
@@ -197,6 +198,8 @@ class HeritageResolver:
         self._merged_import_types: dict[str, dict[str, str]] = {}
 
         self._jvm_index = jvm_index
+        # Built on the first GDScript relation.
+        self._godot_projects: GodotProjects | None = None
 
         # Keep reference for cross-language checks in Tier 3
         self._parsed_files = parsed_files
@@ -330,7 +333,25 @@ class HeritageResolver:
             package = java_package_of(rel.written)
             if package not in ("", rel.written):
                 return True, self._java_parent(file_path, rel, package)
+        if self._parsed_files[file_path].file_info.language == "gdscript":
+            return True, self._gdscript_parent(file_path, rel)
         return False, None
+
+    def _gdscript_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
+        """The class the script's Godot project knows by the name or path it extends."""
+        if self._godot_projects is None:
+            self._godot_projects = GodotProjects(self._parsed_files)
+        child = next(
+            (
+                symbol
+                for symbol in self._parsed_files[file_path].symbols
+                if symbol.name == rel.child_name
+                and symbol.start_line == rel.line
+                and CLASS_NAME not in symbol.modifiers
+            ),
+            None,
+        )
+        return self._godot_projects.parent_symbol(file_path, rel.written, child)
 
     def _apex_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
         """Apex has no imports: the parent is a type its project reaches, or none."""
@@ -367,7 +388,7 @@ class HeritageResolver:
         local = self._import_maps.local_binding(file_path, parent_name, rel.line)
 
         # Tier 1: same-file, unless the function around the child imports the name.
-        own = self._file_types.get(file_path, {}).get(parent_name)
+        own = self._same_file_parent(file_path, rel)
         if own is not None and (local is None or local[1]):
             return own, 0.95
 
@@ -392,6 +413,26 @@ class HeritageResolver:
         if caller_lang and callee_lang and caller_lang != callee_lang:
             return None, 0.0  # reject cross-language Tier 3 match
         return candidates[0], 0.50
+
+    def _same_file_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
+        """The type *file_path* declares as *rel*'s parent; in Java not one in the child's body.
+
+        A class's members are not in scope in its own heading (JLS 6.3). Read off the
+        lines: a nested type's id holds only the type right around it.
+        """
+        own_id = self._file_types.get(file_path, {}).get(rel.parent_name)
+        if own_id is None or not self._is_java(file_path):
+            return own_id
+        symbols = self._parsed_files[file_path].symbols
+        own = next(s for s in symbols if s.id == own_id)
+        inside = any(
+            s.name == rel.child_name
+            and s.start_line <= rel.line <= own.start_line
+            and own.end_line <= s.end_line
+            for s in symbols
+            if s.kind in _PARENT_KINDS and s.id != own_id
+        )
+        return None if inside else own_id
 
     def _is_java(self, file_path: str) -> bool:
         parsed = self._parsed_files.get(file_path)

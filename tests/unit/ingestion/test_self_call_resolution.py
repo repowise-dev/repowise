@@ -98,7 +98,7 @@ class TestSelfCallStrategy:
             if e[0].endswith("::Widget::run") and e[1].endswith("::Widget::helper")
         ]
         assert hits, f"self.helper() inside Widget.run must resolve; edges: {edges}"
-        assert hits[0][2] == 0.95
+        assert hits[0][2] == 0.93
 
     def test_self_call_does_not_cross_classes(self, tmp_path: Path) -> None:
         """Other.lonely calls self.helper() but Other has no helper: no edge."""
@@ -235,7 +235,8 @@ class TestSelfDispatchAcrossLanguages:
             if e[0].endswith("::Widget::run") and e[1].endswith("::Widget::helper")
         ]
         assert hits, f"this.helper() inside Widget.run must resolve; edges: {edges}"
-        assert hits[0][2] == (0.93 if lang == "csharp" else 0.95)
+        engines = ("csharp", "javascript", "kotlin", "typescript")
+        assert hits[0][2] == (0.93 if lang in engines else 0.95)
 
     def test_self_call_does_not_cross_classes(
         self, tmp_path: Path, rel: str, lang: str, source: str
@@ -248,9 +249,8 @@ class TestSelfDispatchAcrossLanguages:
 
 
 class TestStrategy4Shadowing:
-    def test_cross_file_class_method_resolves_via_global_index(self, tmp_path: Path) -> None:
-        """Painter.draw() from a non-importing file resolves at 2b's 0.75,
-        never at old strategy 4's 0.50."""
+    def test_a_class_the_file_does_not_import_is_not_guessed_at(self, tmp_path: Path) -> None:
+        """``Painter`` is no name of the calling file, so nothing says which class it is."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -258,10 +258,7 @@ class TestStrategy4Shadowing:
                 "src/caller.py": ("python", CALLER_PY),
             },
         )
-        edges = _edges(parsed, tmp_path)
-        hits = [e for e in edges if e[1].endswith("::Painter::draw")]
-        assert hits, f"Painter.draw() must resolve cross-file; edges: {edges}"
-        assert hits[0][2] == 0.75
+        assert not [e for e in _edges(parsed, tmp_path) if e[0].endswith("::use")]
 
     def test_unknown_method_on_unique_class_stays_unresolved(self, tmp_path: Path) -> None:
         """Painter is a unique global class but has no `missing` method: the

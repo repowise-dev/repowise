@@ -23,6 +23,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+from repowise.core.fs_walk import UnlistableDirectoryError
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session, init_db
 from repowise.core.persistence.models import GraphNode, HealthFileMetric, Repository
@@ -342,6 +343,7 @@ async def test_delete_workspace_repo_drops_routing_and_registry_row(
     await session.commit()
 
     repo_fts = SimpleNamespace(delete_many=AsyncMock())
+    repo_fts.for_repository = {repo_id: repo_fts}.__getitem__
     app.state.workspace_sessions = {repo_id: factory}
     app.state.workspace_fts = {repo_id: repo_fts}
     try:
@@ -698,6 +700,24 @@ async def test_preflight_probe_failure_and_file_count_failure(
         },
     }
     assert cost.call_args.args[1:] == ("mock", "claude-sonnet-4-6")
+
+
+@pytest.mark.asyncio
+async def test_preflight_names_a_folder_it_cannot_list(client: AsyncClient, tmp_path: Path) -> None:
+    """The job would stop there too, so an estimate for zero files helps nobody."""
+    repo = await create_test_repo(client, tmp_path)
+    stop = UnlistableDirectoryError("Cannot list the folder 'billing'")
+    with (
+        patch(
+            "repowise.server.provider_config.get_chat_provider_instance",
+            return_value=_provider(generate=AsyncMock(return_value="OK")),
+        ),
+        patch("repowise.core.ingestion.FileTraverser", side_effect=stop),
+    ):
+        resp = await client.post(f"/api/repos/{repo['id']}/preflight")
+
+    assert resp.status_code == 409
+    assert resp.json() == {"detail": "Cannot list the folder 'billing'"}
 
 
 @pytest.mark.asyncio

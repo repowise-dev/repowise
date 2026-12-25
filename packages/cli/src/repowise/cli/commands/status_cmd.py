@@ -36,6 +36,7 @@ from repowise.cli.ui.mode_names import (
 from repowise.cli.ui.subscription import upgrade_route
 from repowise.core.decision_lanes import lanes_label, pending_decision_lanes
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.fs_walk import UnlistableDirectoryError
 from repowise.core.fsutils import directory_bytes
 from repowise.core.index_scope import (
     answers_upgrade_line,
@@ -333,6 +334,8 @@ def _mapping_report(repo_path: Path) -> dict[str, Any]:
     if report["mapping_valid"]:
         try:
             report["working_tree_files"] = _working_tree_file_count(repo_path)
+        except UnlistableDirectoryError:
+            raise
         except Exception as exc:
             report["reason"] = f"working tree could not be walked: {type(exc).__name__}"
             return report
@@ -805,6 +808,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
     each consumer branch on ``indexed`` before it may read a field.
     """
     from repowise.cli.commands._page_freshness import stale_page_count
+    from repowise.cli.commands.update_cmd.workspace import index_left_ahead
     from repowise.core.workspace import check_repo_staleness
     from repowise.core.workspace.update import sync_workspace_state_from_disk
 
@@ -856,7 +860,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             index_scope=resolve_index_scope(repo_state, {}),
             storage_bytes=directory_bytes(repowise_dir),
             head=current_head,
-            stale=is_stale,
+            stale=is_stale or index_left_ahead(repo_state),
             commits_behind=behind,
             # False when the index cannot describe this checkout, even though
             # .repowise/ exists (issue #1748).

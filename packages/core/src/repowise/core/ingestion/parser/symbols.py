@@ -6,6 +6,7 @@ no symbol (see ``_drop_python_rebindings``).
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from tree_sitter import Node
@@ -31,10 +32,11 @@ from ..extractors.synthetic_symbols.csharp_extension_blocks import (
 )
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
+from ..lang_helpers import swift
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
 from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
-from ..lang_helpers.ts_js import ts_assignment_owner, ts_assignment_runs_at_load
+from ..lang_helpers.ts_js import handed_out_owner, ts_assignment_owner, ts_assignment_runs_at_load
 from ..language_configs import LanguageConfig
 from ..languages.perl_packages import (
     is_perl_lexical_sub,
@@ -42,6 +44,7 @@ from ..languages.perl_packages import (
     perl_sub_owner,
 )
 from ..models import FileInfo, Symbol
+from ..nested_identity import split_nested_namesakes
 from ..parser_helpers import (
     _build_qualified_name,
     _cpp_member_qualifiers,
@@ -62,6 +65,7 @@ from ..parser_helpers import (
     _qualified_cpp_parent,
     _qualified_pascal_parent,
     _ruby_definition_scope,
+    _rust_implementing_type,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -72,6 +76,9 @@ from ..parser_helpers import (
 from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
+    rust_impl_member_id,
+    settle_rust_owners,
+    split_generic_types,
     split_python_property_mutators,
     split_swift_initializers,
     split_type_value_twins,
@@ -99,6 +106,14 @@ _node_text = node_text
 # Node types whose .scm patterns are anchored at module level, so the
 # callable-ancestor filter must not apply to them.
 _MODULE_ANCHORED_NODE_TYPES = frozenset({"assignment", "variable_declarator"})
+_TS_VALUE_DEFINITIONS = frozenset(
+    {"pair", "export_statement", "arrow_function", "function_expression"}
+)
+#: How TypeScript defines a function that a function around it may hand out.
+_TS_FUNCTION_NODES = frozenset(
+    {"function_declaration", "generator_function_declaration", "lexical_declaration", "arrow_function",
+     "function_expression"}
+)  # fmt: skip
 
 
 def _normalize_newlines(text: str | None) -> str | None:
@@ -287,7 +302,10 @@ def _extract_symbols(
     file = _SymbolPass(config, file_info, src, cpp_exports, ts_deferred_exports, py_all_names)
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
+    # Rust: the type each trait method is written for, by ``id()`` of its symbol.
     for capture_dict in matches:
+        if "symbol.def" not in capture_dict:
+            continue
         built = _symbol_from_match(capture_dict, file)
         if built is None:
             continue
@@ -302,6 +320,9 @@ def _extract_symbols(
             owner = ts_assignment_owner(def_node, src)
             if owner is not None:
                 assigned_owners[len(symbols) - 1] = owner
+
+        if language == "rust" and (written := _rust_implementing_type(def_node)):
+            symbol.id = rust_impl_member_id(symbol, written)
 
         if language == "python" and def_node.type == "assignment":
             for alias_symbol in _python_assignment_alias_symbols(
@@ -319,6 +340,14 @@ def _extract_symbols(
         symbols = _dedupe_pascal_interface_symbols(symbols, node_types)
 
     if language in _TS_JS_LANGUAGES:
+        owner_of = {id(symbols[index]): owner for index, owner in assigned_owners.items()}
+        symbols, node_types = _drop_repeated_properties(symbols, node_types)
+        # Those dropped moved the ones after them.
+        assigned_owners = {
+            index: owner_of[id(symbol)]
+            for index, symbol in enumerate(symbols)
+            if id(symbol) in owner_of
+        }
         symbols, node_types = _settle_assigned_functions(
             symbols, node_types, assigned_owners, file_info.path
         )
@@ -334,6 +363,23 @@ def _extract_symbols(
         symbols = _dedupe_objc_interface_symbols(symbols, node_types, objc_container_kinds)
 
     return symbols
+
+
+def _drop_repeated_properties(
+    symbols: list[Symbol], node_types: list[str]
+) -> tuple[list[Symbol], list[str]]:
+    """Drop the functions of objects that share one name and owner.
+
+    Each column of ``const COLUMNS = [{ value: () => ... }, { value: () => ... }]`` is no
+    thing a reader can name, and one symbol for all would hold the calls of every one.
+    """
+    times = Counter(symbol.id for symbol in symbols)
+    kept = [
+        (symbol, node_type)
+        for symbol, node_type in zip(symbols, node_types, strict=True)
+        if node_type != "pair" or times[symbol.id] == 1
+    ]
+    return [symbol for symbol, _ in kept], [node_type for _, node_type in kept]
 
 
 # What a top-level binding must be to own ``Foo.m = ...``: a class or function,
@@ -417,6 +463,8 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
     """
     config, file_info, src = file.config, file.file_info, file.src
     language = file_info.language
+    if not _is_ts_definition(capture_dict, language):
+        return None
     identity = _match_identity(capture_dict, config, language, src, file.cpp_exports, file.seen)
     if identity is None:
         return None
@@ -430,10 +478,9 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         if language in _TS_JS_LANGUAGES
         else None
     )
-    function_owner = lexical_owner(def_node) if language == "python" else None
-    nested_function = (
-        function_owner is not None and node_type == "function_definition" and not is_member(def_node)
-    )
+    if node_type == "pair" and object_owner is None:
+        return None
+    function_owner, nested_function = _function_owner(def_node, name, language)
     spanned = _kind_and_end_line(
         def_node, name, export_type, object_owner is not None or function_owner is not None, file
     )
@@ -511,10 +558,37 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         modifiers=(
             _declared_modifiers(def_node, config.modifier_node_types, src)
             + _cpp_member_qualifiers(def_node, language)
-            + ((LOCAL,) if function_owner and not nested_function else ())
+            + ((LOCAL,) if function_owner and (language in _TS_JS_LANGUAGES or not nested_function) else ())
         ),
     )
     return symbol, def_node
+
+
+def _function_owner(def_node: Node, name: str, language: str) -> tuple[str | None, bool]:
+    """The function whose body defines *name*, and whether *name* is a function itself."""
+    if language == "python":
+        owner = lexical_owner(def_node)
+        is_function = def_node.type == "function_definition" and not is_member(def_node)
+        return owner, owner is not None and is_function
+    if language == "swift" and def_node.type == "function_declaration":
+        owner = swift.lexical_owner(def_node)
+        return owner, owner is not None
+    if def_node.type in _TS_FUNCTION_NODES and language in ("typescript", "javascript"):
+        owner = handed_out_owner(def_node, name)
+        return owner, owner is not None
+    return None, False
+
+
+def _is_ts_definition(capture_dict: dict, language: str) -> bool:
+    """Whether a match of the patterns below is a definition: of other languages that share
+    the TypeScript query none is, and a function given to a call only if it is handed out."""
+    nodes, names = capture_dict.get("symbol.def"), capture_dict.get("symbol.name")
+    if not nodes or not names or nodes[0].type not in _TS_VALUE_DEFINITIONS:
+        return True
+    if language not in ("typescript", "javascript"):
+        return False
+    is_argument = nodes[0].type in ("arrow_function", "function_expression")
+    return not is_argument or handed_out_owner(nodes[0], names[0].text.decode()) is not None
 
 
 def _kind_and_end_line(
@@ -558,6 +632,10 @@ def _kind_and_end_line(
         if not ts_assignment_runs_at_load(def_node):
             return None
         kind = "function"
+    elif def_node.type == "export_statement":
+        kind = "function"
+    elif def_node.type == "pair":  # as ``{ save() {} }`` is
+        kind = "method"
     return kind, end_line
 
 
@@ -612,11 +690,15 @@ def _symbol_kind(
     # ``proc``, which defines a real command when the proc around it runs.
     if language == "tcl" and node_type == "procedure" and is_tcl_switch_arm(def_node):
         return None
+    # A Swift ``let`` in an initializer, accessor or closure is a local: none of those is a symbol.
+    if language == "swift" and node_type == "property_declaration" and swift.in_body(def_node):
+        return None
     if (
         not keep_nested
         and node_type not in _MODULE_ANCHORED_NODE_TYPES
         and not (language == "perl" and is_perl_package_sub(def_node))
         and not (language == "tcl" and node_type == "procedure")
+        and not (language == "swift" and swift.is_displaced(def_node))
         and _has_callable_ancestor(def_node, config.symbol_node_types, container_ids)
     ):
         return None
@@ -807,6 +889,11 @@ def _finalize_symbols(
     """
     lang = file_info.language
     synthetic = extract_synthetic_symbols(root, src, file_info)
+    # Classes first, so that overloads and trait impls are settled within one.
+    declared = [*symbols, *synthetic]
+    if lang == "csharp":
+        split_generic_types(declared)
+    split_nested_namesakes(declared)
     if synthetic:
         # Keyed with the discriminator too, so a record's synthetic
         # canonical constructor survives beside an explicit overload of
@@ -825,6 +912,9 @@ def _finalize_symbols(
         split_swift_initializers(symbols)
     if lang in _TS_JS_LANGUAGES:
         split_type_value_twins(symbols)
+    if lang == "rust":
+        # Here and not at extraction: a macro block may hold one of the impls.
+        settle_rust_owners(symbols)
     # Anonymous members go last, once the overloads holding them carry
     # their discriminators.
     anonymous = [s for s in symbols if is_anonymous_member(s)]

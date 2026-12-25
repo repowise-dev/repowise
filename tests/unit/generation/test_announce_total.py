@@ -31,7 +31,6 @@ def _selection() -> SimpleNamespace:
             "api_contract": 0,
             "symbol_spotlight": 0,
             "file_page": 1,
-            "scc_page": 0,
             "module_page": 0,
             "infra_page": 0,
         },

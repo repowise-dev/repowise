@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repowise.core.config_text import load_toml
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
@@ -33,8 +35,8 @@ _SECTIONS: tuple[tuple[str, bool], ...] = (
 
 def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        data = load_toml(manifest_path.read_text(encoding="utf-8"), manifest_path)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return []
     if not isinstance(data, dict):
         return []

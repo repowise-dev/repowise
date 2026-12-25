@@ -232,10 +232,10 @@ export function GraphDrawerActions({ actions }: GraphDrawerActionsProps) {
           </span>
         );
         const cls = cn(
-          "block rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-3 py-2 text-left transition-colors",
+          "block rounded-md border border-[var(--color-border-default)] px-3 py-2 text-left transition-colors",
           a.disabled
             ? "cursor-not-allowed opacity-50"
-            : "hover:border-[var(--color-accent-graph)]/40 hover:bg-[var(--color-bg-surface)]",
+            : "hover:border-[var(--color-border-hover)] hover:bg-[var(--color-bg-selected)]",
         );
         return (
           <li key={a.id}>

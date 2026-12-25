@@ -1,3 +1,5 @@
+"use client";
+
 import { Flame } from "lucide-react";
 import { Badge } from "../ui/badge";
 import { fileEntityPath, symbolEntityPath } from "../shared/entity/routes";
@@ -144,7 +146,7 @@ export function SymbolPage({
             />
             <a
               href={fileEntityPath(prefix, s.file_path)}
-              className="max-w-full text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
+              className="max-w-full text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
             >
               <FilePath path={s.file_path} line={s.start_line} mode="full" />
             </a>

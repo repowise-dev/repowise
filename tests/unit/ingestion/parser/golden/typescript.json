@@ -100,7 +100,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 127,
         "scope_name": null,
@@ -140,7 +141,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 148,
         "scope_name": null,
@@ -180,7 +182,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 169,
         "scope_name": null,
@@ -220,7 +223,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 190,
         "scope_name": null,
@@ -260,7 +264,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 211,
         "scope_name": null,
@@ -300,7 +305,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 232,
         "scope_name": null,
@@ -340,7 +346,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 253,
         "scope_name": null,
@@ -380,7 +387,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 274,
         "scope_name": null,
@@ -420,7 +428,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 295,
         "scope_name": null,
@@ -460,7 +469,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 316,
         "scope_name": null,
@@ -500,7 +510,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 337,
         "scope_name": null,
@@ -540,7 +551,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 358,
         "scope_name": null,
@@ -580,7 +592,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 379,
         "scope_name": null,
@@ -620,7 +633,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 400,
         "scope_name": null,
@@ -660,7 +674,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 421,
         "scope_name": null,
@@ -700,7 +715,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 442,
         "scope_name": null,
@@ -740,7 +756,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 500,
         "scope_name": null,
@@ -780,7 +797,8 @@
         "receiver_call": {
           "target_name": "expect",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 536,
         "scope_name": null,
@@ -1520,8 +1538,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -1529,7 +1546,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 4
       }

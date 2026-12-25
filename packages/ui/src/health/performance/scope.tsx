@@ -5,8 +5,8 @@ import type { PerformanceScope } from "@repowise-dev/types/health";
 
 import { Segmented } from "../../shared/segmented";
 import type { ExcludedReview } from "./grouping";
-import { QUIET_LINK_CLS } from "./queue";
 import { formatNumber } from "../../lib/format";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * The one scope control and the sentence that accounts for what the scope
@@ -142,7 +142,7 @@ export function ScopeSentence({
           <span key={clause.text}>
             {index === 0 ? "" : scope === "now" ? ". " : ", "}
             {clause.scope ? (
-              <button type="button" onClick={() => onScope(clause.scope!)} className={QUIET_LINK_CLS}>
+              <button type="button" onClick={() => onScope(clause.scope!)} className={ACTION_LINK}>
                 <span className="tabular-nums">{formatNumber(clause.count)}</span> {clause.text}
               </button>
             ) : (
@@ -160,7 +160,7 @@ export function ScopeSentence({
               type="button"
               aria-expanded={open}
               onClick={() => setOpen((value) => !value)}
-              className={`${QUIET_LINK_CLS} text-xs`}
+              className={`${ACTION_LINK} text-xs`}
             >
               {open ? "Hide why" : "Why left out?"}
             </button>
@@ -185,7 +185,7 @@ function LeftOutBreakdown({
       {reviews.map((review) => (
         <li key={review.reason}>
           <span className="tabular-nums">{formatNumber(review.count)}</span>{" "}
-          <button type="button" onClick={() => onReview(review)} className={QUIET_LINK_CLS}>
+          <button type="button" onClick={() => onReview(review)} className={ACTION_LINK}>
             {review.label}
           </button>
         </li>

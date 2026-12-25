@@ -23,11 +23,16 @@ from .options import UpdateOptions, UpdateRun
 
 def resolve_wiki_rebuild(opts: UpdateOptions, run: UpdateRun) -> None:
     """Decide whether this run rebuilds the wiki, settling any model spend first."""
+    from repowise.cli.upgrade import store_is_shared
     from repowise.core.docs_mode import resolve_docs_mode
-    from repowise.core.upgrade import pending_wiki_rebuilds
+    from repowise.core.upgrade import mark_wiki_rebuilt, pending_wiki_rebuilds
 
-    owed = pending_wiki_rebuilds(run.state)
+    shared = store_is_shared(run.repo_path, run.state)
+    owed = pending_wiki_rebuilds(run.state, shared_store=bool(shared))
     if not owed:
+        if shared is False:
+            # The only step left was for shared databases; the next save passes it.
+            mark_wiki_rebuilt(run.state)
         return
     docs_mode = resolve_docs_mode(run.state)
     # An index-only run on a model wiki cannot write prose; it stays due.

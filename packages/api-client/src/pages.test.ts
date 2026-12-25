@@ -2,13 +2,32 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const apiPost = vi.fn();
 const apiGet = vi.fn();
+const apiPatch = vi.fn();
 vi.mock("./client", () => ({
   apiGet: (...args: unknown[]) => apiGet(...args),
-  apiPatch: vi.fn(),
+  apiPatch: (...args: unknown[]) => apiPatch(...args),
   apiPost: (...args: unknown[]) => apiPost(...args),
 }));
 
-import { getPageVersions, listAllPages, listPageTree, regeneratePage } from "./pages";
+import {
+  getPageVersions,
+  listAllPages,
+  listPageTree,
+  regeneratePage,
+  updatePageNotes,
+} from "./pages";
+
+describe("updatePageNotes", () => {
+  it("names the repository, since several can hold the page id", async () => {
+    await updatePageNotes("file_page:src/a.py", "note", "r1");
+    const [path, body] = apiPatch.mock.calls[0]!;
+    const url = new URL(path as string, "http://x");
+    expect(url.pathname).toBe("/api/pages/lookup/notes");
+    expect(url.searchParams.get("page_id")).toBe("file_page:src/a.py");
+    expect(url.searchParams.get("repo_id")).toBe("r1");
+    expect(body).toEqual({ human_notes: "note" });
+  });
+});
 
 describe("listAllPages", () => {
   beforeEach(() => {
@@ -80,7 +99,7 @@ describe("listPageTree", () => {
       .filter((p) => p.fields === "full")
       .map((p) => p.page_type)
       .sort();
-    expect(full).toEqual(["architecture_diagram", "onboarding", "repo_overview", "scc_page"]);
+    expect(full).toEqual(["architecture_diagram", "onboarding", "repo_overview"]);
   });
 
   it("asks for no full rows when the page type is not a hydrated one", async () => {

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .facts import Body, Expr, TRef
@@ -23,8 +24,16 @@ if TYPE_CHECKING:
 #: language keeps them in several files.
 LIBRARY = "~"
 
+#: How many files' import tables a front end holds. One is quick to read again, and the
+#: tables of every file take as much memory as the parsed imports they come from.
+TABLES_HELD = 1024
+
 #: ``converts`` leaves the question to the core.
 UNDECIDED = -1
+
+
+#: No type parameters. Most places have none, so they share one.
+NO_PARAMS: Mapping[str, Type] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +48,7 @@ class Place:
     #: The type around it.
     owner: TypeInfo | None = None
     #: The type parameters in scope, by name.
-    params: Mapping[str, Type] = field(default_factory=dict)
+    params: Mapping[str, Type] = field(default_factory=lambda: NO_PARAMS)
     #: Implicit receivers, innermost first.
     receivers: tuple[Type, ...] = ()
 
@@ -95,6 +104,9 @@ class FrontEnd(Protocol):
     def called(self, name: str) -> str:
         """What the declared *name* and a call of it have in common, for a language that
         keeps functions apart by name (``save()``) or ignores case."""
+
+    def spelled(self, info: TypeInfo) -> str:
+        """The name a type derived from *info* writes for it, as :func:`~.index.head` gives it."""
 
     # What a type declares
 

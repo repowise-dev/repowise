@@ -375,7 +375,12 @@ class Overloads:
         gives = self._lang.lambda_result(value.expr, result, has_value, returns)
         if infer:
             self._relate.unify(function[2], gives, own, bound)
-        fits = self._relate.converts(gives, substitute(function[2], bound))
+        wanted, given_type = substitute(function[2], bound), gives
+        held = self._lang.awaited(wanted) if waits and has_value else None
+        if held is not None and held != self._lang.void:
+            # ``Task<Dog>`` is no ``Task<Animal>``, but an async body may return a ``Dog`` for it.
+            wanted, given_type = held, result
+        fits = self._relate.converts(given_type, wanted)
         return Score(1, gives, unknown) if fits is not None else None
 
     def _unify_written(
@@ -447,7 +452,10 @@ class Overloads:
     # -- Which is better ---------------------------------------------------
 
     def _better(self, a: Candidate, b: Candidate, args: Sequence[Argument]) -> bool:
-        """Whether *a* is a better match than *b*."""
+        """Whether *a* is a better match than *b*. Where one of them wants something that
+        was not read, nobody can say."""
+        if any(map(is_open, (*a.wanted, *b.wanted))):
+            return False
         won = False
         for i, arg in enumerate(args):
             way = self._better_argument(a, b, i, arg.value)

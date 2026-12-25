@@ -38,6 +38,7 @@ from repowise.core.analysis.test_reachability import (
     rank_reaching,
 )
 from repowise.core.code_origin import ship_rank
+from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.perf_measure import verify_measure
 from repowise.core.test_paths import is_test_support_path, names_test_for, paired_test_names
@@ -57,7 +58,7 @@ DEFAULT_TEST_LIMIT = 12
 # uncertainty over a whole step set. Two tables would be two policies.
 EFFORT_COST = {"S": 1.0, "M": 2.0, "L": 3.0, "XL": 5.0}
 CONFIDENCE_RISK = {"high": 0.0, "medium": 0.5, "low": 1.25}
-_WEAK_PROVENANCE = {"name-fallback", "global_unique", "import_elsewhere", "unknown"}
+_WEAK_PROVENANCE = RETIRED_GUESSES | {"name-fallback", "global_unique", "unknown"}
 
 
 def _loads_dict(value: Any) -> dict[str, Any]:
@@ -684,7 +685,10 @@ def _runs_reason(test: MappedTest, symbol: str) -> str:
 
 
 def _characterization_step(suggestion: RefactoringSuggestion, file_tests: int = 0) -> str:
-    """The step before an edit no test reaches: pin today's behaviour first.
+    """The step before an edit no known test runs: pin today's behaviour first.
+
+    It asks to check before writing a test: the call graph misses most tests of
+    the functions it finds none for.
 
     *file_tests* counts the listed tests that reach the file but not the
     changed function, so the step and the list state the same fact.
@@ -694,9 +698,15 @@ def _characterization_step(suggestion: RefactoringSuggestion, file_tests: int = 
         symbol = suggestion.file_path.rsplit("/", 1)[-1]
     if file_tests:
         files = "its files" if len(affected_files(suggestion)) > 1 else "its file"
-        reach = f"{file_tests} reach {files}" if file_tests > 1 else f"1 reaches {files}"
-        return f"No test reaches `{symbol}` ({reach}); add a characterization test first."
-    return f"No test reaches `{symbol}`; add a characterization test before the edit."
+        tests = f"the {file_tests} that reach" if file_tests > 1 else "the one that reaches"
+        return (
+            f"Check whether a test runs `{symbol}`, starting with {tests} {files}; "
+            "if none does, add a characterization test first."
+        )
+    return (
+        f"Check whether a test runs `{symbol}`; "
+        "if none does, add a characterization test before the edit."
+    )
 
 
 def _prerequisite(

@@ -20,6 +20,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.ingestion.open_calls import unread
 
 log = structlog.get_logger(__name__)
 _CACHE_NAME = "graph_seed_edges.pkl"
@@ -360,7 +361,7 @@ def restore_unparsed_graph_rows(
         return
 
     for node_id in required_nodes:
-        graph.add_node(node_id, **previous_nodes[node_id])
+        graph.add_node(node_id, **unread(previous_nodes[node_id]))
     restored_edges = 0
     for source, target, attrs in previous_edges:
         existing = graph.get_edge_data(source, target)
@@ -414,7 +415,7 @@ def _restore_snapshot_rows(
         return False
     previous_nodes, previous_edges = rows
     for node_id in missing_node_ids:
-        graph.add_node(node_id, **previous_nodes[node_id])
+        graph.add_node(node_id, **unread(previous_nodes[node_id]))
     for source, target, attrs in previous_edges.values():
         graph.add_edge(source, target, **attrs)
     return True
@@ -664,6 +665,12 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             return
         payload = {
             **header,
+            # First, for size: pickle refers back to its first 256 strings in two bytes and
+            # to later ones in five, and these repeat on every node and edge.
+            "attribute_names": sorted(
+                {name for _, attrs in graph.nodes(data=True) for name in attrs}
+                | {name for _, _, attrs in graph.edges(data=True) for name in attrs}
+            ),
             "nodes": [(node, dict(attrs)) for node, attrs in graph.nodes(data=True)],
             "edges": [
                 (source, target, dict(attrs)) for source, target, attrs in graph.edges(data=True)

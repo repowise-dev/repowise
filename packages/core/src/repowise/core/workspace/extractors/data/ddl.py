@@ -2,8 +2,9 @@
 
 A ``CREATE TABLE`` / ``CREATE VIEW`` in a repo's schema files or migrations is
 the strongest ownership signal there is. Parsed with sqlglot in permissive
-mode (same engine as the ingestion SQL handler). For MySQL CREATE TABLE
-statements sqlglot returns as commands, the declaration header names the table.
+mode (same engine as the ingestion SQL handler). For a CREATE TABLE statement
+sqlglot returns as a command (a ClickHouse engine, T-SQL storage options), the
+declaration header names the table.
 ``ALTER TABLE`` in migrations also asserts ownership, marked ``schema: alter``.
 """
 
@@ -25,17 +26,19 @@ if TYPE_CHECKING:
 # TRIGGER attach to a table but don't declare one.
 _CREATE_KINDS = frozenset({"TABLE", "VIEW", "MATERIALIZED VIEW"})
 
-# sqlglot leaves some MySQL CREATE TABLE statements as commands (for example
-# UNIQUE INDEX ... USING BTREE). Only a literal table header is safe to recover.
-_MYSQL_IDENTIFIER = r"(?:`(?:``|[^`])+`|[A-Za-z_][A-Za-z_0-9$]*)"
-_MYSQL_CREATE_TABLE = re.compile(
-    rf"^\s*TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
-    rf"(?P<table>{_MYSQL_IDENTIFIER}(?:\s*\.\s*{_MYSQL_IDENTIFIER})?)\s*\(",
+# sqlglot leaves a CREATE TABLE whose body or options it cannot read as a command:
+# MySQL ``UNIQUE INDEX ... USING BTREE``, ClickHouse ``ENGINE = MergeTree``, T-SQL
+# ``ON [PRIMARY]``. Only a literal table header is safe to recover.
+_IDENTIFIER = r"""(?:`(?:``|[^`])+`|"(?:""|[^"])+"|\[[^\]]+\]|[A-Za-z_][A-Za-z_0-9$]*)"""
+_CREATE_TABLE_HEADER = re.compile(
+    rf"^\s*(?:OR\s+REPLACE\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    rf"(?P<table>{_IDENTIFIER}(?:\s*\.\s*{_IDENTIFIER}){{0,2}})"
+    rf"(?:\s+ON\s+CLUSTER\s+(?:'[^']*'|{_IDENTIFIER}))?\s*\(",
     re.IGNORECASE,
 )
 
 _SQL_TOKEN = re.compile(
-    r"(?m)/\*|--|#|'|\"|`|(?<![\w$])(?:\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$)|;|\\[a-zA-Z]+"
+    r"(?m)^[ \t]*(?i:GO)(?:[ \t]+\d+)?[ \t]*(?:--[^\n]*)?$|/\*|--|#|'|\"|`|(?<![\w$])(?:\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$)|;|\\[a-zA-Z]+"
 )
 _MYSQL_DUMP = re.compile(
     r"(?i)\b(?:CREATE\s+TABLE|LOCK\s+TABLES|INSERT\s+INTO)\s+(?:IF\s+NOT\s+EXISTS\s+)?`"
@@ -180,7 +183,7 @@ class _DdlFilter:
             return self._quoted_end(token, pos)
         if token.startswith("\\"):
             return self._meta_command(token, match)
-        if token == ";":
+        if token == ";" or token.lstrip()[:2].upper() == "GO":  # sqlcmd's batch separator
             return self._end_statement(match.start(), pos)
         return pos  # ``--`` or ``#`` that is not a comment in this dialect
 
@@ -271,8 +274,8 @@ def ddl_targets(
     """``(raw_name, schema)`` for each relation *sql* declares.
 
     ``schema`` is ``create`` for a ``CREATE`` of a relation kind and ``alter``
-    for ``ALTER TABLE``. MySQL CREATE TABLE commands can also provide a literal
-    table name when sqlglot cannot parse the table body.
+    for ``ALTER TABLE``. In a ``.sql`` file, a CREATE TABLE sqlglot cannot parse
+    is still named by its literal header.
     *psql_meta_commands* is for ``.sql`` files; SQL embedded in code passes
     ``False`` so a stray backslash fails the parse instead of being eaten.
     """
@@ -295,30 +298,31 @@ def ddl_targets(
     except Exception:
         return []
 
-    mysql_commands = psql_meta_commands and dialect == "mysql"
     out: list[tuple[str, str]] = []
     for stmt in statements:
-        raw, schema = _declared(stmt, exp, mysql_commands)
+        raw, schema = _declared(stmt, exp, psql_meta_commands)
         if raw is not None:
             out.append((raw, schema))
     return out
 
 
-def _declared(stmt: Any, exp: Any, mysql_commands: bool) -> tuple[str | None, str]:
+def _declared(stmt: Any, exp: Any, headers: bool) -> tuple[str | None, str]:
     """``(raw_name, schema)`` a parsed statement declares; the name is ``None`` for any other.
 
-    *exp* is ``sqlglot.exp``. *mysql_commands* also reads the literal header of a MySQL
-    ``CREATE TABLE`` that sqlglot returned as a command.
+    *exp* is ``sqlglot.exp``. *headers* also reads the literal header of a ``CREATE TABLE``
+    that sqlglot returned as a command.
     """
     if isinstance(stmt, exp.Create) and (stmt.kind or "").upper() in _CREATE_KINDS:
+        if stmt.find(exp.TemporaryProperty):  # seen by its own session only
+            return None, "create"
         target = stmt.this
         if isinstance(target, exp.Schema):
             target = target.this
         return _qualified_name(target), "create"
     if isinstance(stmt, exp.Alter) and (stmt.args.get("kind") or "").upper() == "TABLE":
         return _qualified_name(stmt.this), "alter"
-    if mysql_commands and isinstance(stmt, exp.Command) and stmt.this.upper() == "CREATE":
-        match = _MYSQL_CREATE_TABLE.match(stmt.expression or "")
+    if headers and isinstance(stmt, exp.Command) and stmt.this.upper() == "CREATE":
+        match = _CREATE_TABLE_HEADER.match(stmt.expression or "")
         return (match.group("table") if match else None), "create"
     return None, "create"
 

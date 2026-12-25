@@ -1,8 +1,7 @@
 /**
  * Docs panel: the web docs explorer composed from the same shared pieces (the
- * pages tree, the header bar, the search palette, the reader with its reader
- * level, and Present), over the same data shape: page summaries for the tree
- * and the palette, and one page fetched by id for the reader.
+ * pages tree, the header bar, the search palette, the reader, and
+ * Present), over the same data shape: page summaries for the tree and the palette, and one page fetched by id for the reader.
  *
  * The explorer's model writes, exports, chat and hosted nudges are left out:
  * the panel writes nothing with a model, and a webview cannot download. A
@@ -18,15 +17,9 @@ import type { DocPageSummary } from "@repowise-dev/types/docs";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
 import { DocsCommandPalette } from "@repowise-dev/ui/docs/command-palette";
 import { DocsHeader, type DocsHeaderTab } from "@repowise-dev/ui/docs/docs-header";
-import { DocsMoreMenu, type DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
+import { DOCS_BAR_CONTROL, DocsMoreMenu, type DocsMenuGroup } from "@repowise-dev/ui/docs/docs-more-menu";
 import { DocsReader, type ReaderLinkComponent } from "@repowise-dev/ui/docs/docs-reader";
-import { ReaderLevelControl, SidebarToggle, TreeToggle } from "@repowise-dev/ui/docs/docs-page-actions";
-import {
-  DEFAULT_PERSONA,
-  READER_PERSONAS,
-  personaFilteringApplies,
-  type ReaderPersona,
-} from "@repowise-dev/ui/docs/reader-persona";
+import { SidebarToggle, TreeToggle } from "@repowise-dev/ui/docs/docs-page-actions";
 import { PresentOverlay } from "@repowise-dev/ui/present";
 import type { ViewProps } from "../../runtime/mount";
 import type { WebviewHost } from "../../runtime/rpc";
@@ -43,13 +36,12 @@ const COPY = {
   pagesToggle: "Pages",
   more: "More",
   present: "Present",
-  readerLevel: "Reader level",
   explorer: "Explorer",
   search: "Search",
 } as const;
 
 /** The panel has one docs view, so the switch carries the one tab. */
-const TABS: DocsHeaderTab[] = [{ label: COPY.explorer, href: "?view=explorer", isActive: true, icon: "explorer" }];
+const TABS: DocsHeaderTab[] = [{ label: COPY.explorer, href: "?view=explorer", isActive: true }];
 
 const PAGE_QUERY = "?page=";
 const LG = "(min-width: 1024px)";
@@ -69,7 +61,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   const { pages, selectedPage, setSelectedPageId } = data;
   const present = usePresent(host, pages);
   const searchFn = useDocsSearch(host, pages);
-  const [persona, setPersona] = useState<ReaderPersona>(DEFAULT_PERSONA);
   const [searchOpen, setSearchOpen] = useState(false);
   // Both panels default to what the width affords, as on the web: the tree
   // from lg, the rail from the 2xl breakpoint the reader places it at.
@@ -89,10 +80,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
     [setSelectedPageId],
   );
   const LinkComponent = useMemo(() => makeLink(host, setSelectedPageId), [host, setSelectedPageId]);
-  const personaHasEffect = useMemo(
-    () => (selectedPage ? personaFilteringApplies(selectedPage.content) : false),
-    [selectedPage],
-  );
 
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] bg-[var(--color-bg-root)] lg:grid-cols-[auto_minmax(0,1fr)]">
@@ -112,16 +99,12 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
             />
           }
         >
-          {personaHasEffect && (
-            <ReaderLevelControl persona={persona} setPersona={setPersona} className="hidden sm:inline-flex" />
-          )}
           <SearchButton onClick={() => setSearchOpen(true)} />
           {selectedPage && <SidebarToggle open={sidebarOpen} onToggle={() => setSidebarOpen((o) => !o)} />}
           <DocsMoreMenu
             label={COPY.more}
             groups={menuGroups({
               onPresent: present.presentable ? () => void present.open() : null,
-              reader: personaHasEffect ? { persona, setPersona } : null,
             })}
           />
         </DocsHeader>
@@ -146,7 +129,6 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
           host={host}
           repoId={repo.id}
           data={data}
-          persona={persona}
           sidebarOpen={sidebarOpen}
           LinkComponent={LinkComponent}
           onSelectPage={selectPage}
@@ -177,31 +159,12 @@ function DocsPanel({ host, params, repo, refreshToken }: ViewProps<"docs">) {
   );
 }
 
-/** The More menu: Present, and the reader level where the bar hides it. */
-function menuGroups({
-  onPresent,
-  reader,
-}: {
-  onPresent: (() => void) | null;
-  reader: { persona: ReaderPersona; setPersona: (next: ReaderPersona) => void } | null;
-}): DocsMenuGroup[] {
+/** The More menu: Present. */
+function menuGroups({ onPresent }: { onPresent: (() => void) | null }): DocsMenuGroup[] {
   return [
     {
       key: "present",
       items: onPresent ? [{ key: "present", label: COPY.present, icon: Presentation, onSelect: onPresent }] : [],
-    },
-    {
-      key: "reader",
-      label: COPY.readerLevel,
-      phoneOnly: true,
-      items: reader
-        ? READER_PERSONAS.map((p) => ({
-            key: `reader-${p.value}`,
-            label: p.label,
-            checked: reader.persona === p.value,
-            onSelect: () => reader.setPersona(p.value),
-          }))
-        : [],
     },
   ];
 }
@@ -256,11 +219,11 @@ function SearchButton({ onClick }: { onClick: () => void }) {
     <button
       onClick={onClick}
       aria-label={COPY.search}
-      className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)] sm:px-2.5"
+      className={DOCS_BAR_CONTROL}
     >
       <Search className="h-3.5 w-3.5" />
       <span className="hidden sm:inline">{COPY.search}</span>
-      <kbd className="hidden rounded border border-[var(--color-border-default)] px-1 py-0.5 text-[10px] sm:inline">
+      <kbd className="hidden font-mono text-[10px] text-[var(--color-text-tertiary)] sm:inline">
         ⌘K
       </kbd>
     </button>
@@ -312,7 +275,6 @@ function ReaderPane({
   host,
   repoId,
   data,
-  persona,
   sidebarOpen,
   LinkComponent,
   onSelectPage,
@@ -320,7 +282,6 @@ function ReaderPane({
   host: WebviewHost;
   repoId: string;
   data: ReturnType<typeof useDocsData>;
-  persona: ReaderPersona;
   sidebarOpen: boolean;
   LinkComponent: ReaderLinkComponent;
   onSelectPage: (page: DocPageSummary) => void;
@@ -343,7 +304,6 @@ function ReaderPane({
         missingPageId={missing ? selectedPageId : undefined}
         onSelectPage={onSelectPage}
         onNavigatePageId={data.setSelectedPageId}
-        persona={persona}
         sidebarOpen={sidebarOpen}
         buildPageHref={buildPageHref}
         buildFileHref={buildFileHref}

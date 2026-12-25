@@ -64,7 +64,7 @@ def _type(name: str, *members: Member, bases: tuple[str, ...] = ()) -> TypeDecl:
 
 
 def _info(index: Index, name: str) -> TypeInfo:
-    return index.named[name, 0][0]
+    return index.named.of((name, 0))[0]
 
 
 def _of(index: Index, name: str) -> Type:
@@ -227,6 +227,31 @@ def test_equal_declarations_load_as_one_object_and_keep_their_types() -> None:
     assert third.value[2] is True
 
 
+def test_a_member_is_found_by_its_id() -> None:
+    twice = _type("Order", _run("Order"), _run("Order"), Member("a::b#", "field"))
+    index = _index(twice, members=(Member("tool", "function"),))
+    order = _info(index, "Order")
+    held = [*index.own(order, "Run"), *index.own(order, "a::b#"), *index.exported("a.x", "tool")]
+    assert len({m.id for m in held}) == 4
+    assert [index.member(m.id) for m in held] == held
+    inside = index.member_at(f"{held[0].id}/f@0", Member("f", "local"), None, Place("a.x"), "")
+    assert index.member(inside.id) is None
+    assert index.member("a.x::tool#1") is None
+
+
+def test_a_log_keeps_each_key_once_and_none_of_the_library() -> None:
+    log = ReadLog()
+    for path in ("a.x", "b.x"):
+        log.enter(path)
+        log.ask(("member", "~|str", "strip"))
+        log.ask(("sig", "~|str::strip#0"))
+        log.ask(("member", "|Order", "".join(("R", "un"))))
+        log.leave()
+    first, second = (sorted(log.reads[path]) for path in ("a.x", "b.x"))
+    assert first == second == [("member", "|Order", "Run"), ("sig", "~|str::strip#0")]
+    assert all(a is b for a, b in zip(first, second, strict=True))
+
+
 def test_the_names_the_repo_can_call_include_those_outside_any_type() -> None:
     index = _index(_type("Order", _run("Order")), members=(Member("tool", "function"),))
     assert index.own_names() == {"Order", "Run", "tool"}
@@ -362,3 +387,45 @@ def test_a_passed_function_with_several_fitting_overloads_binds_nothing() -> Non
     assert (score.open, score.gives, bound) == (True, None, {})
     score, bound = passed("h")
     assert (score.open, bound) == (False, {parameter: _of(index, "A")})
+
+
+class _AnyFunction(_AnyCall):
+    """``("fn", params, ret)`` too, and None is a type nobody read."""
+
+    def type_of(self, ref: Any, at: Place, index: Index) -> Type:
+        if ref[0] == "call_giving":
+            return super().type_of(ref, at, index)
+        taken = tuple(index.resolve(p, at) for p in ref[1])
+        return ("f", taken, index.resolve(ref[2], at), False, None)
+
+    def type_named(self, ref: tuple[Any, ...], at: Place, index: Index) -> Type:
+        return at.params.get(ref[1]) or super().type_named(ref, at, index)
+
+
+def test_no_overload_wins_over_one_whose_parameter_is_not_read() -> None:
+    a, b = _named("A"), _named("B")
+    default = ("name", "x", (), None)
+
+    def chosen(first: TRef, second: Param, *more: Param, tparams: tuple[str, ...] = ()) -> int:
+        takers = (
+            Member("take", "function", (Param("f", first),)),
+            Member("take", "function", (second, *more), tparams=tparams),
+        )
+        g = Member("g", "function", (Param("x", a),), ret=b)
+        index = Index(_AnyFunction(), ReadLog())
+        types = (_type("A"), _type("B", bases=("A",)))
+        index.add_file("a.x", Header(types, (*_MAIN, *takers, g)), "")
+        reader = _Reader(index, f=Group("g", (Hit(index.exported("a.x", "g")[0], {}, 0),)))
+        hits = tuple(Hit(m, {}, 0) for m in index.exported("a.x", "take"))
+        args = reader._arguments([(None, None, ("name", "f", (), None))], _Scope())
+        choice = reader.choose(hits, args, Group("take", hits))
+        assert choice is not None
+        return len(choice.members)
+
+    gives_a = Param("f", ("fn", (a,), a))
+    for unread in (("call_giving", "B"), ("call_giving", "A"), None):
+        assert chosen(unread, gives_a) == 2
+        assert chosen(unread, gives_a, Param("o", a, default=default)) == 2
+        generic = Param("f", ("fn", (_named("T"),), a))
+        assert chosen(unread, generic, tparams=("T",)) == 2
+    assert chosen(("fn", (a,), b), gives_a) == 1

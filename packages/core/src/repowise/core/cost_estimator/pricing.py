@@ -34,7 +34,11 @@ _COST_TABLE_EXACT: dict[str, tuple[float, float]] = {
     "gpt-6-luna": (0.0001, 0.0005),  # $0.10 / $0.50 per MTok
     "gpt-6-sol": (0.002, 0.010),  # $2 / $10 per MTok
     "gpt-6.1-sol": (0.002, 0.010),  # $2 / $10 per MTok
+    "gpt-6.2-sol": (0.002, 0.010),  # $2 / $10 per MTok
+    "gpt-6.1-terra": (0.001, 0.005),  # $1 / $5 per MTok
     "gpt-6-astra": (0.01, 0.05),  # $10 / $50 per MTok
+    "gpt-6.2-astra": (0.008, 0.04),  # $8 / $40 per MTok
+    "gpt-6.3-astra": (0.008, 0.04),  # $8 / $40 per MTok
     # Gemini family — https://ai.google.dev/gemini-api/docs/pricing
     "gemini-3.1-pro-preview": (0.002, 0.012),  # $2 / $12 per MTok
     "gemini-3-flash-preview": (0.0005, 0.003),  # $0.50 / $3 per MTok
@@ -45,8 +49,11 @@ _COST_TABLE_EXACT: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (0.0015, 0.0075),  # $1.50 / $7.50 per MTok
     "gemini-4-argon": (0.004, 0.02),  # $4 / $20 per MTok
     # Anthropic Claude 4.x and 5.x families
+    "claude-fable-5-2": (0.008, 0.04),  # $8 / $40 per MTok
+    "claude-opus-5-6": (0.004, 0.02),  # $4 / $20 per MTok
     "claude-opus-5-5": (0.004, 0.02),  # $4 / $20 per MTok
     "claude-opus-5": (0.005, 0.025),  # $5 / $25 per MTok
+    "claude-sonnet-5-6": (0.002, 0.01),  # $2 / $10 per MTok
     "claude-sonnet-5-5": (0.002, 0.01),  # $2 / $10 per MTok
     "claude-sonnet-5": (0.002, 0.01),  # $2 / $10 per MTok
     "claude-opus-4-6": (0.005, 0.025),  # $5 / $25 per MTok
@@ -77,12 +84,19 @@ _COST_TABLE_PREFIX: dict[str, tuple[float, float]] = {
     "gpt-6-luna": (0.0001, 0.0005),
     "gpt-6-sol": (0.002, 0.010),
     "gpt-6.1-sol": (0.002, 0.010),
+    "gpt-6.2-sol": (0.002, 0.010),
+    "gpt-6.1-terra": (0.001, 0.005),
     "gpt-6-astra": (0.01, 0.05),
+    "gpt-6.2-astra": (0.008, 0.04),
+    "gpt-6.3-astra": (0.008, 0.04),
     "gpt-5.6-luna": (0.0002, 0.0012),
     "gpt-5.4-nano": (0.0002, 0.00125),
     "gpt-5.4-mini": (0.00075, 0.0045),
     "gpt-5.4": (0.0025, 0.015),
+    "claude-fable-5-2": (0.008, 0.04),
+    "claude-opus-5-6": (0.004, 0.02),
     "claude-opus": (0.005, 0.025),
+    "claude-sonnet-5-6": (0.002, 0.01),
     "claude-sonnet": (0.003, 0.015),
     "claude-haiku": (0.001, 0.005),
     "claude": (0.003, 0.015),

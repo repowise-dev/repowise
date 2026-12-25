@@ -47,6 +47,7 @@ def _run(selection: Selection) -> tuple[Any, _Gen]:
         source_map={},
         selection=selection,
         graph=None,
+        graph_builder=None,
         _emit=lambda page_id: True,
     )
     return run, gen

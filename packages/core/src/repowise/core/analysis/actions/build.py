@@ -60,7 +60,8 @@ Row shapes (the field names are the SQL columns):
 ``test_map``
     One mapping of path to ``total`` (test files that reach it in the code
     graph) and ``via`` (the walk, or ``mocked-only`` with a total of 0 when
-    only tests replacing the file reach it), for :func:`reach_paths`; see
+    only tests replacing the file reach it, ``cannot-tell`` with a total of
+    ``None`` when the graph has no answer), for :func:`reach_paths`; see
     ``repowise.core.analysis.test_reachability.any_tests_reaching``.
 """
 
@@ -187,6 +188,7 @@ def build_files(
             owner_name=name,
             owner_pct=field(r, "primary_owner_commit_pct"),
             dependents=dependents.get(path),
+            origin=field(r, "code_origin"),
         )
     return {
         "files": files,
@@ -253,21 +255,25 @@ def reach_paths(files: Mapping[str, FileFacts]) -> list[str]:
     ]
 
 
+_NO_TESTS = {"total": 0, "via": None}
+
+
 def with_test_reach(
     files: Mapping[str, FileFacts], reaching: Mapping[str, Any]
 ) -> dict[str, FileFacts]:
     """``files`` with each :func:`reach_paths` file's reaching test files.
 
-    ``reaching`` maps a path to a row with ``total`` and ``via``; a looked-up
-    path it does not name has none.
+    ``reaching`` maps a path to a row with ``total`` (``None`` when the graph
+    cannot tell) and ``via``; a looked-up path it does not name has no tests.
     """
     out = dict(files)
     for path in reach_paths(files):
-        row = reaching.get(path)
+        row = reaching.get(path, _NO_TESTS)
+        total = field(row, "total")
         out[path] = replace(
             out[path],
-            tests_reaching=int(field(row, "total") or 0) if row is not None else 0,
-            tests_reaching_via=field(row, "via") if row is not None else None,
+            tests_reaching=None if total is None else int(total),
+            tests_reaching_via=field(row, "via"),
         )
     return out
 
@@ -525,13 +531,20 @@ def build_dead(rows: Rows, files: Mapping[str, FileFacts]) -> dict[str, Any]:
 
 
 def build_decisions(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """The stale decisions, each with its ``changed_files`` where the caller
+    looked them up (``{id: paths}``), and how many are in force: ``in_force``,
+    else the summary's ``active``, the same set."""
     counts = summary.get("summary") or {}
+    changed = summary.get("changed_files") or {}
+    in_force = counts.get("in_force")
     return {
         "stale_decisions": tuple(
-            DecisionFacts(field(d, "id"), field(d, "title"))
+            DecisionFacts(
+                field(d, "id"), field(d, "title"), tuple(changed.get(field(d, "id")) or ())
+            )
             for d in summary.get("stale_decisions") or []
         ),
-        "accepted_decisions": int(counts.get("active") or 0),
+        "accepted_decisions": int((counts.get("active") if in_force is None else in_force) or 0),
     }
 
 

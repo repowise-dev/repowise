@@ -379,6 +379,10 @@ _CORPUS: tuple[tuple[str, str | None, str], ...] = (
     ("examples/basic/tests/test.ts", None, "test"),
     ("scripts/test.py", None, "test"),
     ("crates/ide/src/tests.rs", None, "test"),
+    # a Rust unit-test module in its own file, a name no other language uses for one
+    ("src/storage/accounts_tests.rs", None, "test"),
+    ("src/storage/contests.rs", None, ""),
+    ("app/load_tests.py", None, ""),
     ("lib/plug/test.ex", None, ""),
     # repository metadata is never test material, whatever it is named
     (".github/workflows/ci.test.yml", None, ""),
@@ -833,10 +837,12 @@ def test_a_js_module_file_pairs_with_its_mjs_and_cjs_test_spellings(source: str)
         ("Acme.Tests/RouterTests.vb", "Acme/Router.vb"),
         ("test/RouterSpec.hs", "src/Router.hs"),
         ("tests/Unit/RouterRetryTest.php", "src/Router.php"),
+        ("src/router_tests.rs", "src/router.rs"),
     ],
 )
 def test_a_class_named_test_pairs_in_every_language_that_names_one(test_path, source):
     # The registry reads RouterTest.php, RouterTests.swift and RouterSpec.hs as
-    # tests, but only JVM, C# and Apex class names were paired with their source
+    # tests, but only JVM, C# and Apex class names were paired with their source.
+    # A Rust module in its own file follows the same table.
     assert is_test_path(test_path)
     assert names_test_for(test_path, source)

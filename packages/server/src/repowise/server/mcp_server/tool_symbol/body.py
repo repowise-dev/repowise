@@ -30,7 +30,7 @@ from repowise.server.mcp_server._references import (
 from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server._verify import (
     check_symbol_bounds,
-    heal_symbol_row,
+    verify_and_heal,
 )
 
 from .text import _MAX_SOURCE_LINES, _elapsed_ms, _number_lines, _read_file_text, _slice_text
@@ -384,9 +384,7 @@ async def _serve_symbol(
 
     # Stored bounds are checked against the live file first: stale ones are
     # corrected and healed, unfindable ones served as approximate.
-    check = check_symbol_bounds(row, text)
-    if check.corrected:
-        await heal_symbol_row(ctx.session_factory, row, check.start_line, check.end_line)
+    check = await verify_and_heal(ctx.session_factory, row, text)
 
     body = await _served_body(ctx, repository, row, text, check, context_lines)
     async with get_session(ctx.session_factory) as session:

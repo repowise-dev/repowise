@@ -15,7 +15,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { StatGrid, StatTile } from "../shared/stat-grid";
 import { scoreBadgeClass } from "../health/tokens";
-import { formatRelativeTimeOrNull, formatTopPercentile } from "../lib/format";
+import { formatRelativeTimeOrNull, formatTopPercentile, topPercent } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 import { cn } from "../lib/cn";
 import { SymbolCallGraph } from "./symbol-call-graph";
@@ -146,15 +146,14 @@ export function SymbolDetailBody({
       {graph &&
         (graph.pagerank_percentile != null ||
           graph.betweenness_percentile != null ||
-          graph.community_label != null ||
-          (graph.entry_point_score != null && graph.entry_point_score > 0)) && (
+          graph.community_label != null) && (
           <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3">
             <p className="mb-2 text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
               Graph metrics
             </p>
             <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-4">
               {graph.pagerank_percentile != null && (
-                <Metric label="PageRank" value={`Top ${100 - graph.pagerank_percentile}%`} />
+                <Metric label="PageRank" value={`Top ${topPercent(graph.pagerank_percentile)}%`} />
               )}
               {graph.betweenness_percentile != null &&
                 (graph.betweenness_scored === false ? (
@@ -163,29 +162,13 @@ export function SymbolDetailBody({
                   // genuinely peripheral.
                   <Metric label="Betweenness" value="Not scored yet" />
                 ) : (
-                  <Metric label="Betweenness" value={`Top ${100 - graph.betweenness_percentile}%`} />
+                  <Metric label="Betweenness" value={`Top ${topPercent(graph.betweenness_percentile)}%`} />
                 ))}
               <Metric label="Degree" value={`${graph.in_degree} in · ${graph.out_degree} out`} />
               {graph.community_label && (
                 <Metric label="Community" value={graph.community_label} />
               )}
             </div>
-            {graph.entry_point_score != null && graph.entry_point_score > 0 && (
-              <div className="mt-2.5 flex items-center justify-between gap-2 text-xs">
-                <span className="text-[var(--color-text-tertiary)]">Entry point</span>
-                <div className="flex items-center gap-1.5">
-                  <div className="h-1.5 w-12 overflow-hidden rounded-full bg-[var(--color-bg-elevated)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--color-progress-fill)]"
-                      style={{ width: `${Math.round(graph.entry_point_score * 100)}%` }}
-                    />
-                  </div>
-                  <span className="font-mono tabular-nums text-[var(--color-text-secondary)]">
-                    {(graph.entry_point_score * 100).toFixed(0)}%
-                  </span>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -384,7 +367,7 @@ export function SymbolDetailBody({
           <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
             Parent file
           </span>
-          <a href={fileTo} className="min-w-0 hover:underline">
+          <a href={fileTo} className="min-w-0">
             <FilePath path={data.identity.file_path} mode="full" accent />
           </a>
           {data.file_context?.health_score != null && (

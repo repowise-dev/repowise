@@ -45,6 +45,7 @@ from __future__ import annotations
 import hashlib
 import pickle
 import zlib
+from functools import lru_cache
 from typing import Any, NamedTuple
 
 TRef = tuple[Any, ...] | None
@@ -99,6 +100,29 @@ class Member(NamedTuple):
     overloads: tuple[str, ...] = ()
 
 
+@lru_cache(4096)
+def _expression(held: bytes) -> Expr:
+    # Packed by :func:`unpack_header` in this process.
+    read: Expr = pickle.loads(held)  # repowise-security-ignore: pickle_loads
+    return read
+
+
+class _HeldMember(Member):
+    """A :class:`Member` whose value stays packed until somebody reads it: an index has
+    one for every name of every file, and most are never asked what they hold. Only to be
+    read: two of them with equal values need not be equal, and ``_replace`` packs none."""
+
+    __slots__ = ()
+
+    @property
+    def value(self) -> Expr:  # type: ignore[override]
+        held: Any = self[_VALUE]
+        return _expression(held) if held is not None else None
+
+
+_VALUE = Member._fields.index("value")
+
+
 class TypeDecl(NamedTuple):
     """One declaration of a type. A partial type has several."""
 
@@ -122,6 +146,9 @@ class TypeDecl(NamedTuple):
     decorators: tuple[Expr, ...] = ()
 
 
+_MEMBERS = TypeDecl._fields.index("members")
+
+
 class Header(NamedTuple):
     """Everything another file can see."""
 
@@ -130,10 +157,15 @@ class Header(NamedTuple):
     members: tuple[Member, ...] = ()
 
 
+#: The start byte of the name at a site, or ``(symbol id, name)`` for a decorator of a
+#: symbol, whose place in the file nobody keeps.
+SiteKey = int | tuple[str, str]
+
+
 class Body(NamedTuple):
     root: Expr
-    #: ``(start byte, line)`` of the name at each site.
-    sites: tuple[tuple[int, int], ...] = ()
+    #: The key and the line of each site.
+    sites: tuple[tuple[SiteKey, int], ...] = ()
 
 
 class FlowFacts(NamedTuple):
@@ -149,9 +181,26 @@ def plain(value: Any) -> Any:
     return tuple([plain(v) if isinstance(v, tuple) else v for v in value])
 
 
+def _member_row(member: Member) -> tuple[Any, ...]:
+    row = member._replace(
+        params=tuple(map(tuple, member.params)), bounds=tuple(map(tuple, member.bounds))
+    )
+    return tuple(row)
+
+
+def _type_row(decl: TypeDecl) -> tuple[Any, ...]:
+    row = decl._replace(
+        bounds=tuple(map(tuple, decl.bounds)), members=tuple(map(_member_row, decl.members))
+    )
+    return tuple(row)
+
+
 def pack(facts: FlowFacts) -> bytes:
-    """*facts* as bytes, the header readable without the bodies."""
-    header = zlib.compress(pickle.dumps(plain(facts.header), 5), 1)
+    """*facts* as bytes, the header readable without the bodies. Its records are bare
+    tuples there, as :func:`plain` makes them, without a look into every expression."""
+    types, members = facts.header
+    rows = (tuple(map(_type_row, types)), tuple(map(_member_row, members)))
+    header = zlib.compress(pickle.dumps(rows, 5), 1)
     raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)
     if len(raw) > MAX_BODY_BYTES:
         kept = [
@@ -167,9 +216,11 @@ def _split(packed: bytes) -> tuple[bytes, bytes]:
     return packed[4:end], packed[end:]
 
 
-def member_of(row: tuple[Any, ...]) -> Member:
+def member_of(row: tuple[Any, ...], kind: type[Member] = Member) -> Member:
     """The :class:`Member` packed as the bare tuple *row*."""
-    made = Member(*row)
+    made = kind(*row)
+    if not made.params and not made.bounds:
+        return made
     return made._replace(
         params=tuple(Param(*p) for p in made.params), bounds=tuple(Bound(*b) for b in made.bounds)
     )
@@ -182,25 +233,58 @@ def _type_of(row: tuple[Any, ...]) -> TypeDecl:
     )
 
 
-def _once(value: Any, known: dict[Any, Any]) -> Any:
-    """The one held value that is equal to *value* in type and all its parts."""
-    if isinstance(value, str):
-        return known.setdefault(value, value)
-    if not isinstance(value, tuple):
-        # ``1`` equals ``True``.
-        return known.setdefault((type(value), value), value)
-    # Its parts are held by now, so their ids stand for them.
-    value = tuple([v if v is None else _once(v, known) for v in value])
-    return known.setdefault(tuple(map(id, value)), value)
+def _once(value: tuple[Any, ...], known: dict[Any, Any]) -> tuple[Any, ...]:
+    """The one held tuple that is equal to *value* in type and all its parts."""
+    parts: list[Any] = []
+    # ``1`` equals ``True``, so a tuple with one of them inside goes by the ids of its
+    # parts. *known* has its own id too, for the tuples around it.
+    by_id = False
+    for part in value:
+        kind = type(part)
+        if kind is str or kind is bytes:
+            part = known.setdefault(part, part)
+        elif kind is tuple:
+            part = _once(part, known)
+            by_id = by_id or id(part) in known
+        elif kind is bool or kind is float:
+            by_id = True
+        parts.append(part)
+    made = tuple(parts)
+    held: tuple[Any, ...]
+    if not by_id:
+        held = known.setdefault(made, made)
+    else:
+        held = known.setdefault((bool, *map(id, parts)), made)
+        known[id(held)] = True
+    return held
+
+
+def _held_member(row: tuple[Any, ...], known: dict[Any, Any]) -> Member:
+    parts = list(row)
+    if parts[_VALUE] is not None:
+        parts[_VALUE] = pickle.dumps(parts[_VALUE], 5)
+    return member_of(_once(tuple(parts), known), _HeldMember)
+
+
+def _held_type(row: tuple[Any, ...], known: dict[Any, Any]) -> TypeDecl:
+    parts = list(row)
+    members, parts[_MEMBERS] = parts[_MEMBERS], ()
+    made = _type_of(_once(tuple(parts), known))
+    return made._replace(members=tuple([_held_member(m, known) for m in members]))
 
 
 def unpack_header(packed: bytes, known: dict[Any, Any] | None = None) -> Header:
-    """The file's header. Those read with one *known* share what they have in common."""
+    """The file's header. Those read with one *known*, to be held all at once, share what
+    they have in common."""
     # The parse cache's seal is checked before these bytes are read.
     raw = zlib.decompress(_split(packed)[0])
-    rows = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
-    types, members = rows if known is None else _once(rows, known)
-    return Header(tuple(map(_type_of, types)), tuple(map(member_of, members)))
+    types, members = pickle.loads(raw)  # repowise-security-ignore: pickle_loads
+    if known is None:
+        return Header(tuple(map(_type_of, types)), tuple(map(member_of, members)))
+    return Header(
+        tuple([_held_type(row, known) for row in types]),
+        tuple([_held_member(row, known) for row in members]),
+    )
 
 
 def unpack_bodies(packed: bytes) -> tuple[Body, ...]:

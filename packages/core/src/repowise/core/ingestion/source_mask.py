@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["can_mask", "mask_source"]
+__all__ = ["can_mask", "drop_jvm_comments", "mask_source", "split_jvm_comments"]
 
 _JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs"})
 
@@ -31,9 +31,30 @@ _PY_STRING_RUN = re.compile(r"[^\\'\"]+")
 _JS_CODE_RUN = re.compile(r"[^/'\"`<]+")
 _JS_NESTED_RUN = re.compile(r"[^/'\"`<>{}]+")
 _JS_STRING_RUN = re.compile(r"[^\\'\"`$\n]+")
-# A regex literal after its opening ``/``: up to its end, or to the end of the line.
-_JS_REGEX_REST = re.compile(r"(?:[^\\/\n]+|\\[\s\S]?)*/?")
+# A regex literal after its opening ``/``: up to its end, or to the end of the line. A ``/``
+# in a character class (``/[\\/]+$/``) does not end it.
+_JS_REGEX_REST = re.compile(r"(?:[^\\/\[\n]+|\\[\s\S]?|\[(?:[^\\\]\n]+|\\.)*\]?)*/?")
 _NOT_NEWLINE = re.compile(r"[^\n]")
+
+
+# A string, a character or a comment of Java, Kotlin or Scala, whichever opens
+# first. A Scala symbol (``'name``) is none of them.
+# A nested comment (Kotlin, Scala) ends at its first ``*/``: what follows stays, as text.
+_JVM_TOKEN = re.compile(
+    r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/'
+    r"|'(?:\\u+[0-9a-fA-F]{4}|\\[0-7]{1,3}|\\.|[^'\\\n])'"
+)
+
+
+def drop_jvm_comments(text: str) -> str:
+    """Java, Kotlin or Scala *text* with a space for each comment; offsets move, strings stay."""
+    return _JVM_TOKEN.sub(lambda m: " " if m[0][0] == "/" else m[0], text)
+
+
+def split_jvm_comments(text: str) -> tuple[str, str]:
+    """The code of a Java, Kotlin or Scala *text* and its comments, one below the other."""
+    comments = [m[0] for m in _JVM_TOKEN.finditer(text) if m[0][0] == "/"]
+    return drop_jvm_comments(text), "\n".join(comments)
 
 
 def _blanked(text: str, spans: list[tuple[int, int]]) -> str:

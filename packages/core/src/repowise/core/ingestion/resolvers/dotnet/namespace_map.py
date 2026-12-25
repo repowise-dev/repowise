@@ -44,10 +44,15 @@ _TYPE_DECL_RE = re.compile(
     re.MULTILINE,
 )
 
-#: A C# string literal (group 1, kept so a ``//`` in a URL is not a comment) or
-#: a comment, an unclosed ``/*`` running to the end as the compiler reads it.
-#: Verbatim and raw strings are not lexed. Compile with ``re.DOTALL``.
-STRING_OR_COMMENT_PATTERN = r'("(?:\\.|[^"\\\n])*")|/\*(?:.*?\*/|.*)|//[^\n]*'
+#: A C# string or character literal (group 1, kept so a ``//`` in a URL is not a
+#: comment) or a comment, an unclosed ``/*`` running to the end as the compiler
+#: reads it. Verbatim, raw and plain strings, in that order. A string inside an
+#: interpolation's braces is not lexed. Compile with ``re.DOTALL``.
+STRING_OR_COMMENT_PATTERN = (
+    r'''(@\$?"[^"]*(?:""[^"]*)*"|(?P<raw>"{3,}+).*?(?P=raw)"*|"(?:\\.|[^"\\\n])*"'''
+    r"""|'(?:\\[^\n']+|\\'|[^'\\\n])')"""
+    r"|/\*(?:.*?\*/|.*)|//[^\n]*"
+)
 
 # The type-parameter list right after a declared name: ``<TKey, TValue>``.
 # Type parameters are plain identifiers, so the list holds no nested ``<``.

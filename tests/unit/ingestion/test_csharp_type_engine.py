@@ -12,6 +12,7 @@ import pytest
 
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.open_calls import OpenCallLog
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
 from repowise.core.ingestion.type_engine.engine import TypeEngine
@@ -334,7 +335,9 @@ def test_headers_read_together_share_their_parts_and_change_none() -> None:
     )
     known: dict[Any, Any] = {}
     a, b = unpack_header(first, known), unpack_header(second, known)
-    assert (repr(a), repr(b)) == (repr(unpack_header(first)), repr(unpack_header(second)))
+    # A held member is a record of its own kind, with the same parts.
+    held = [repr(header).replace("_HeldMember(", "Member(") for header in (a, b)]
+    assert held == [repr(unpack_header(first)), repr(unpack_header(second))]
     assert a.members[0].params[0].type is b.members[0].params[0].type
 
 
@@ -440,9 +443,12 @@ public class Use {
     }
     parsed = {path: _parse(path, text) for path, text in files.items()}
     resolver = CallResolver(parsed, {})
-    resolver.resolve_file("A.cs", parsed["A.cs"].calls)
-    (refused,) = resolver.refused_callees.values()
-    assert {s.rpartition("::")[2].partition("#")[0] for s in refused} == {"Open", "Go"}
+    log = OpenCallLog()
+    resolver.resolve_file("A.cs", parsed["A.cs"].calls, undecided=log)
+    named = {c.name: [s.rpartition("::")[2].partition("#")[0] for s in c.candidates] for c in log.rows()}
+    assert named == {"Open": ["Open"], "Go": ["Go"], "Own": []}
+    # The unread type may have a member of the name.
+    assert not any(call.closed for call in log.rows())
 
 
 def test_a_type_of_a_namespace_nobody_imports_loses_to_an_unread_import() -> None:

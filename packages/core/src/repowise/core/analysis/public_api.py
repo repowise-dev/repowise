@@ -28,7 +28,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -40,6 +40,7 @@ from repowise.core.ingestion.languages.python_modules import (
     dotted_module_for,
 )
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
+from repowise.core.ingestion.nested_identity import owners_by_id
 from repowise.core.ingestion.package_roots import module_for, package_roots_from_paths
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.pyparse import parse_python
@@ -539,38 +540,48 @@ def _sibling_owner(
     return None
 
 
-def _enclosing_ruby_owner(
-    sym: Any, out: Mapping[str, str], containers: Sequence[Any]
-) -> str | None:
-    """The export root of the Ruby module or class that encloses *sym* in its file.
+def _file_namespace(modules: list[Any], types: list[Any], holders: AbstractSet[str]) -> str:
+    """The name of a C# ``namespace X;``, which stands alone, before every type, and holds none."""
+    if len(modules) != 1 or modules[0].id in holders:
+        return ""
+    if modules[0].end_line > modules[0].start_line:  # an empty block
+        return ""
+    first = min((sym.start_line for sym in types), default=0)
+    return modules[0].name if modules[0].start_line <= first else ""
 
-    A Ruby symbol's id names only its immediate parent, so a method of
-    ``Mygem::Client`` is ``<file>::Client::get`` while the class is
-    ``<file>::Mygem::Client``, and ``<file>::<parent>`` is not a symbol. The
-    enclosing container is found by name and extent instead: the innermost one
-    whose lines hold *sym*, which also tells two ``Client`` classes in different
-    namespaces apart.
+
+def _in_namespaces(
+    sym: Any, owners: Mapping[str, str], namespaces: Mapping[str, str]
+) -> tuple[str, str | None]:
+    """*sym*'s name behind the namespace blocks around it, and what encloses those."""
+    name, around = sym.id.rpartition("::")[2], owners.get(sym.id)
+    seen: set[str] = set()
+    # Namespaces that hold each other in turn (``A.B`` and ``B.A``) share ids.
+    while around in namespaces and around not in seen:
+        seen.add(around)
+        name, around = f"{namespaces[around]}.{name}", owners.get(around)
+    return name, None if around in seen else around
+
+
+def _top_level_types(pf: Any) -> list[tuple[str, Any]]:
+    """The types a C# file declares in no other type, each with its full name.
+
+    ``Lib.Net.Box`1`` for a generic ``Box<T>``, whether ``Lib.Net`` is written
+    as a block or as a line.
     """
-    parent = (sym.parent_name or "").rsplit("::", 1)[-1]
-    best = None
-    for container in containers:
-        if (
-            container.name == parent
-            and container is not sym
-            and container.start_line <= sym.start_line
-            and container.end_line >= sym.end_line
-            and (
-                best is None
-                or container.end_line - container.start_line < best.end_line - best.start_line
-            )
-        ):
-            best = container
-    return out.get(best.id) if best is not None else None
-
-
-def _local_id(sym: Any, path: str) -> str:
-    """A top-level symbol's id within its file (``Box`1`` for a generic ``Box<T>``)."""
-    return sym.id[len(path) + 2 :]
+    owners = owners_by_id(pf.symbols)
+    types = [sym for sym in pf.symbols if sym.kind not in ("module", *_UNPUBLISHED_KINDS)]
+    # A type of a ``namespace X;`` may be named ``X`` and share its id.
+    taken = {sym.id for sym in types}
+    modules = [sym for sym in pf.symbols if sym.kind == "module"]
+    namespaces = {sym.id: sym.name for sym in modules if sym.id not in taken}
+    line = _file_namespace(modules, types, namespaces.keys() & set(owners.values()))
+    out = []
+    for sym in types:
+        name, around = _in_namespaces(sym, owners, namespaces)
+        if around is None and (sym.parent_name is None or sym.id in owners):
+            out.append((f"{line}.{name}" if line else name, sym))
+    return out
 
 
 def _publish_csharp_types(
@@ -586,12 +597,8 @@ def _publish_csharp_types(
         pf = parsed[root]
         if pf.file_info.language != "csharp":
             continue
-        for sym in pf.symbols:
-            if (
-                sym.parent_name is None
-                and sym.visibility == "public"
-                and sym.kind not in _UNPUBLISHED_KINDS
-            ):
+        for _, sym in _top_level_types(pf):
+            if sym.visibility == "public":
                 out.setdefault(sym.id, root)
 
 
@@ -608,19 +615,20 @@ def _publish_partial_fragments(
     files holding the other fragments of its partial types. A fragment is
     published when the same type, in one of those files, already is.
     """
+    types = cache(lambda path: _top_level_types(parsed[path]))
     for path, others in sorted(fragments.items()):
         pf = parsed.get(path)
         if pf is None or pf.file_info.is_test:
             continue
-        for sym in pf.symbols:
-            if sym.parent_name is not None or sym.id in out or "partial" not in sym.modifiers:
+        for name, sym in types(path):
+            if sym.id in out or "partial" not in sym.modifiers:
                 continue
-            local = _local_id(sym, path)
-            for other in sorted(others):
-                twin = next((s for s in parsed[other].symbols if s.id == make_symbol_id(other, local)), None)
-                if twin is not None and "partial" in twin.modifiers and twin.id in out:
-                    out[sym.id] = path
-                    break
+            if any(
+                same == name and "partial" in twin.modifiers and twin.id in out
+                for other in others
+                for same, twin in types(other)
+            ):
+                out[sym.id] = path
 
 
 def public_symbols(
@@ -654,19 +662,10 @@ def public_symbols(
         _publish_partial_fragments(parsed, fragments, out)
 
     for path, pf in parsed.items():
-        symbols: Sequence[Any] = pf.symbols
-        containers: list[Any] = []
-        if pf.file_info.language == "ruby":
-            # Parents before their members, so a nested class is exported
-            # before the methods it holds are looked up.
-            symbols = sorted(pf.symbols, key=lambda s: (s.start_line, -s.end_line))
-            containers = [s for s in symbols if s.kind in ("class", "module")]
-        for sym in symbols:
-            owner = None
-            if containers and sym.parent_name:
-                owner = _enclosing_ruby_owner(sym, out, containers)
-            if owner is None and sym.parent_name:
-                owner = out.get(make_symbol_id(path, sym.parent_name))
+        owners = owners_by_id(pf.symbols)
+        # Types before their members: a nested type is exported before what it holds.
+        for sym in sorted(pf.symbols, key=lambda s: (s.start_line, -s.end_line)):
+            owner = out.get(owners.get(sym.id, ""))
             if owner is None and sym.parent_name and package_files:
                 owner = _sibling_owner(path, sym.parent_name, out, root_set, package_files)
             if owner is not None and sym.visibility == "public":

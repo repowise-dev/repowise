@@ -28,16 +28,16 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from ..cohesion import DOC_COMMENT_HINT, SAME_NAMESPACE_HINT
+from ..cohesion import SAME_NAMESPACE_HINT
 from ..extractors.bindings.php import php_class_name
-from .scope_scan import FileScope, ScopeTier, emit_scope_edges
+from .scope_scan import FileScope, ScopeTier, emit_scope_edges, in_comments
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     import networkx as nx
 
-_NAMESPACE_RE = re.compile(r"^\s*namespace\s+\\?([A-Za-z_][\w\\]*)\s*[;{]", re.MULTILINE)
+_NAMESPACE_RE = re.compile(r"^[ \t]*namespace\s+\\?([A-Za-z_][\w\\]*)\s*[;{]", re.MULTILINE)
 
 #: One whole class name per match, bare (``Controller``) or qualified
 #: (``Rules\\In``, ``\\App\\Models\\User``), so a segment of a qualified name
@@ -56,7 +56,11 @@ _DECLARATION = r"^[ \t]*(?:(?:final|abstract|readonly)[ \t]+)*"
 #: A class declared at the start of a line, so "class" in a docblock is not one.
 PHP_CLASS_DECL_RE = re.compile(_DECLARATION + r"class[ \t]+(?P<cls>[A-Za-z_]\w*)", re.MULTILINE)
 # The first declaration of any kind: every `use` clause comes before it.
-_FIRST_DECL_RE = re.compile(_DECLARATION + r"(?:class|interface|trait|enum|function)\b", re.MULTILINE)
+_FIRST_DECL_RE = re.compile(
+    _DECLARATION + r"(?:class|interface|trait|enum|function)\b", re.MULTILINE
+)
+
+_USE_CLAUSE_RE = re.compile(r"\buse\s+[\w\\]")
 
 #: A quoted string (kept, so a ``//`` inside one is not a comment) or a comment:
 #: ``/* */`` / ``/** */``, ``//`` or ``#`` to end of line, but not a ``#[``
@@ -74,6 +78,20 @@ def blank_php_comments(text: str) -> str:
         lambda m: m.group() if m.group()[0] in "'\"" else _NOT_NEWLINE_RE.sub(" ", m.group()),
         text,
     )
+
+
+def _split_comments(text: str) -> tuple[str, str]:
+    """The code of *text* and its comments, one below the other."""
+    comments: list[str] = []
+
+    def blank(m: re.Match[str]) -> str:
+        found = m.group()
+        if found[0] in "'\"":
+            return found
+        comments.append(found)
+        return " "
+
+    return _STRING_OR_COMMENT_RE.sub(blank, text), "\n".join(comments)
 
 
 def file_namespace(text: str) -> str | None:
@@ -120,7 +138,8 @@ def php_name_qualifier(path: str, text: str) -> Callable[[str], str]:
     For a caller outside the graph build (the contract extractors) that has
     only the file's text: the ``use`` clauses are read by the same parser the
     import graph uses, so both qualify a name alike. Only the header before the
-    first declaration is parsed, since PHP puts every ``use`` there.
+    first declaration is parsed, since PHP puts every ``use`` there, and only up
+    to the last of them.
     """
     from datetime import UTC, datetime
 
@@ -128,7 +147,13 @@ def php_name_qualifier(path: str, text: str) -> Callable[[str], str]:
     from ..parser import parse_file
 
     first = _FIRST_DECL_RE.search(text)
-    raw = (text[: first.start()] if first else text).encode("utf-8")
+    header = text[: first.start()] if first else text
+    namespace = file_namespace(text)
+    clauses = [m.start() for m in _USE_CLAUSE_RE.finditer(header)]
+    if not clauses:
+        return lambda name: qualify_php_name(name, namespace, {})
+    end = header.find(";", clauses[-1])
+    raw = (header[: end + 1] if end != -1 else header).encode("utf-8")
     info = FileInfo(
         path=path,
         abs_path=path,
@@ -141,7 +166,6 @@ def php_name_qualifier(path: str, text: str) -> Callable[[str], str]:
         is_api_contract=False,
         is_entry_point=False,
     )
-    namespace = file_namespace(text)
     aliases = php_use_aliases(parse_file(info, raw))
     return lambda name: qualify_php_name(name, namespace, aliases)
 
@@ -195,23 +219,15 @@ def resolve_php_same_namespace_refs(
             shadowed=frozenset(bound),
         )
 
-    def comment_plan(path: str, text: str) -> FileScope:
-        code = plan(path, text)
-        return FileScope(
-            tiers=tuple(ScopeTier(hint=DOC_COMMENT_HINT, lookup=t.lookup) for t in code.tiers),
-            shadowed=code.shadowed,
-        )
-
     # The index above needs every file; only source scanning narrows to the
     # changed files during a graph patch.
     scan = set(texts) if scan_paths is None else set(texts) & scan_paths
-    # Code first, so a name used in code gets its real hint. The second pass
-    # reads the raw text, comments included; ``emit_scope_edges`` skips any
-    # pair already linked, so it only adds files no code names.
-    code_texts = sorted((path, blank_php_comments(texts[path])) for path in scan)
+    # Code first, so a name used in code gets its real hint. ``emit_scope_edges``
+    # skips any pair already linked, so the comments only add files no code names.
+    split = sorted((path, *_split_comments(texts[path])) for path in scan)
     added = emit_scope_edges(
         graph,
-        code_texts,
+        [(path, code) for path, code, _ in split],
         plan,
         skip_names=frozenset(),
         ident_re=_NAME_RE,
@@ -219,8 +235,8 @@ def resolve_php_same_namespace_refs(
     )
     return added + emit_scope_edges(
         graph,
-        sorted((path, texts[path]) for path in scan),
-        comment_plan,
+        [(path, comments) for path, _, comments in split],
+        lambda path, text: in_comments(plan(path, text)),
         skip_names=frozenset(),
         ident_re=_NAME_RE,
         declared_name=php_class_name,

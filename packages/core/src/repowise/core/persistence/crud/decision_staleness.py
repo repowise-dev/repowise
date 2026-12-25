@@ -603,6 +603,55 @@ def is_stale(currency: str | None) -> bool:
     return currency == "needs_review"
 
 
+async def changed_scope_files(
+    session: AsyncSession, repository_id: str, records: Iterable[DecisionRecord]
+) -> dict[str, list[str]]:
+    """The governed files each of *records* counts as changed, latest change first.
+
+    Read back from the stored score (:func:`compute_staleness`: the share of
+    the scope committed to after one moment), so the names match it and no git
+    is read: that many files, those the index no longer tracks (last in the
+    list) and then the most recently committed. The scope can be edited after
+    it was scored, so a file with no commit since the record was made or last
+    accepted is never named. A record scored another way (``conventions``) or
+    at zero names none.
+    """
+    from repowise.core.analysis.decisions.staleness import _anchor, _as_aware_utc
+
+    records = list(records)
+    scored = {
+        r.id: (json.loads(r.affected_files_json or "[]"), r.staleness_score or 0.0)
+        for r in records
+        if r.source != "conventions" and (r.staleness_score or 0.0) > 0.0
+    }
+    scopes = await _rule_scopes(session, repository_id, {i: f for i, (f, _) in scored.items()})
+    paths = sorted({p for scope in scopes.values() for p in scope})
+    grants = await latest_grant_times(session, repository_id) if paths else {}
+    since = {r.id: _anchor(r.created_at, None, grants.get(r.id)) for r in records}
+    committed: dict[str, datetime | None] = {}
+    for start in range(0, len(paths), 500):  # under SQLite's bind ceiling
+        rows = await session.execute(
+            select(GitMetadata.file_path, GitMetadata.last_commit_at).where(
+                GitMetadata.repository_id == repository_id,
+                GitMetadata.file_path.in_(paths[start : start + 500]),
+            )
+        )
+        committed.update((path, _as_aware_utc(at) if at else None) for path, at in rows.all())
+    out: dict[str, list[str]] = {}
+    for rid, scope in scopes.items():
+        born = since[rid]
+        dated = sorted(
+            (p for p in scope if (at := committed.get(p)) and born and at > born),
+            key=lambda p: committed[p],
+            reverse=True,
+        )
+        gone = [p for p in scope if p not in committed]
+        changed = round(scored[rid][1] * len(scope))
+        named = [*dated[: max(changed - len(gone), 0)], *gone[:changed]]
+        out[rid] = list(dict.fromkeys(named))
+    return out
+
+
 async def get_stale_decisions(
     session: AsyncSession,
     repository_id: str,

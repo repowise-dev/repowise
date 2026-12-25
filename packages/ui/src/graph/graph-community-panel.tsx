@@ -13,6 +13,7 @@ import { truncatePath } from "../lib/format";
 import { bandForScore, formatScore, type HealthBand } from "@repowise-dev/types/health";
 import { healthBand } from "../health/tokens";
 import type { CommunityDetail } from "@repowise-dev/types/graph";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /**
  * What the rolled-up health score means for an *area* rather than a file.
@@ -282,7 +283,7 @@ function HealthLede({
             {" "}
             <a
               href={codeHealthHref}
-              className="text-[var(--color-accent-primary)] hover:underline"
+              className={INLINE_LINK}
             >
               Code Health
             </a>
@@ -335,7 +336,7 @@ function FactGrid({
         dead > 0 && deadCodeHref ? (
           <a
             href={deadCodeHref}
-            className="text-sm font-semibold tabular-nums text-[var(--color-accent-primary)] hover:underline"
+            className={`text-sm font-semibold tabular-nums ${INLINE_LINK}`}
           >
             {dead} {fileWord(dead)}
           </a>
@@ -464,7 +465,7 @@ function MemberRow({
         {memberHref ? (
           <a
             href={memberHref(path)}
-            className="block truncate font-mono text-xs text-[var(--color-text-primary)] hover:text-[var(--color-accent-primary)] hover:underline"
+            className="block truncate font-mono text-xs text-[var(--color-text-primary)] hover:underline"
             title={path}
           >
             {truncatePath(path)}

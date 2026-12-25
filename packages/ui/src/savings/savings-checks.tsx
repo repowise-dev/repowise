@@ -9,6 +9,7 @@ import { RelativeTime } from "../shared/relative-time";
 import { Button } from "../ui/button";
 import { CHECK_PROMPTS, switchProfilePrompt } from "./check-prompts";
 import type { SavingsCheckView } from "./types";
+import { ACTION_LINK, INLINE_LINK } from "../shared/link-styles";
 
 /** The check tools, in the order the server lists them. */
 export const CHECK_TOOL_IDS = [
@@ -102,7 +103,7 @@ export interface SavingsChecksProps {
 }
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]";
-const LINK = "text-xs text-[var(--color-accent-primary)] hover:underline";
+const LINK = `text-xs ${ACTION_LINK}`;
 const LEVEL_BG: Record<"high" | "medium" | "low", string> = {
   high: "bg-[var(--color-risk-high)]",
   medium: "bg-[var(--color-risk-medium)]",
@@ -162,7 +163,7 @@ export function SavingsChecks({
         <p className="mt-5 py-1 text-[15px] text-[var(--color-text-secondary)]">
           {copy.empty}{" "}
           {connectHref && (
-            <A href={connectHref} className="text-[var(--color-accent-primary)] hover:underline">
+            <A href={connectHref} className={INLINE_LINK}>
               {copy.connect}
             </A>
           )}

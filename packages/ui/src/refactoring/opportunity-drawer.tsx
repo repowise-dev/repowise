@@ -61,6 +61,7 @@ import type {
   RefactoringOpportunityDetailResolved,
   RefactoringPlan,
 } from "@repowise-dev/types/refactoring";
+import { ACTION_LINK } from "../shared/link-styles";
 
 
 /** The drill-down an agent should call. Same shape the performance drawer uses,
@@ -296,7 +297,7 @@ function DrawerBody({
       <p className="border-b border-[var(--color-border-default)] px-5 py-2 text-xs text-[var(--color-text-secondary)]">
         {blastRadiusLine(detail)}{" "}
         {guardingTests > 0
-          ? `${guarding.atLeast ? "At least " : ""}${formatNumber(guardingTests)} guarding test${guardingTests === 1 ? "" : "s"} reach it.`
+          ? `${guarding.atLeast ? "At least " : ""}${formatNumber(guardingTests)} guarding ${guardingTests === 1 ? "test reaches" : "tests reach"} it.`
           : "No guarding tests found."}
       </p>
 
@@ -396,7 +397,7 @@ function DrawerBody({
             says whether tests guard the file, which is what a person decides on. */}
         <CollapsibleSection
           title="Verify"
-          hint={guardingTests > 0 ? `${formatNumber(guardingTests)} tests` : "none guarding"}
+          hint={guardingTests > 0 ? `${formatNumber(guardingTests)} ${guardingTests === 1 ? "test" : "tests"}` : "none guarding"}
           defaultOpen={guardingTests === 0}
         >
           {detail.validation_profiles.length > 0 ? (
@@ -411,8 +412,8 @@ function DrawerBody({
             </div>
           ) : (
             <p className="text-xs text-[var(--color-text-secondary)]">
-              No guarding tests found. Write one that pins the current behaviour before applying
-              these steps.
+              No guarding tests found. Check whether a test runs this code; if none does, write one that
+              pins the current behaviour before applying these steps.
             </p>
           )}
         </CollapsibleSection>
@@ -477,7 +478,7 @@ function DrawerBody({
                     {href ? (
                       <a
                         href={href}
-                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline"
+                        className="flex min-w-0 text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
                       >
                         <FilePath path={f} mode="distinguishing" labels={otherLabels} />
                       </a>
@@ -583,7 +584,7 @@ function StepCard({
         type="button"
         onClick={onOpenStep ? () => onOpenStep(step.plan_id) : undefined}
         disabled={!onOpenStep}
-        className="mt-1 block break-all text-left font-mono text-sm font-medium text-[var(--color-text-primary)] enabled:hover:text-[var(--color-accent-primary)]"
+        className="mt-1 block break-all text-left font-mono text-sm font-medium text-[var(--color-text-primary)] enabled:hover:underline underline-offset-2"
       >
         {step.target_symbol || meta.label}
       </button>
@@ -673,7 +674,7 @@ function StepCode({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="rounded text-xs font-medium text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className={`rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
       >
         {open ? "Hide the code" : "Show the code"}
       </button>

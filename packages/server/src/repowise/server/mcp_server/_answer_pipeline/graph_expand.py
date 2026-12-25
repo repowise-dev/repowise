@@ -27,12 +27,16 @@ _GRAPH_EXPAND_MAX_NEW = 3
 _HUB_DEGREE_FLOOR = 50
 _HUB_DEGREE_PERCENTILE = 0.99
 
-# Expanded hits score below their parent but can pass the tail of the top 5.
+# Expanded hits score below their parent, and never above a hit search found.
 _GRAPH_EXPAND_DAMPING = 0.7
 
 
 def _projected_pair(
-    src: str | None, tgt: str | None, edge_type: str | None, confidence: float | None
+    src: str | None,
+    tgt: str | None,
+    edge_type: str | None,
+    confidence: float | None,
+    origin: str | None,
 ) -> tuple[str | None, str | None]:
     """An edge's two endpoints as file paths, or ``(None, None)`` to drop it.
 
@@ -44,7 +48,7 @@ def _projected_pair(
     if not is_symbol_node(src) and not is_symbol_node(tgt):
         return (src or None, tgt or None)
     src_file, tgt_file = file_of_symbol(src), file_of_symbol(tgt)
-    if not keep_projected_edge(src_file, tgt_file, edge_type, confidence):
+    if not keep_projected_edge(src_file, tgt_file, edge_type, confidence, origin):
         return (None, None)
     return (src_file, tgt_file)
 
@@ -61,14 +65,15 @@ async def _projected_edges(session: Any, repo_id: str) -> list[tuple[str, str]]:
             GraphEdge.target_node_id,
             GraphEdge.edge_type,
             GraphEdge.confidence,
+            GraphEdge.resolution_origin,
         ).where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.edge_type.notin_(CONTAINMENT_EDGE_TYPES),
         )
     )
     pairs: list[tuple[str, str]] = []
-    for src, tgt, etype, conf in res.all():
-        src_file, tgt_file = _projected_pair(src, tgt, etype, conf)
+    for src, tgt, etype, conf, origin in res.all():
+        src_file, tgt_file = _projected_pair(src, tgt, etype, conf, origin)
         if src_file and tgt_file:
             pairs.append((src_file, tgt_file))
     return pairs
@@ -217,9 +222,10 @@ async def expand_via_graph(
 ) -> list[dict]:
     """Add up to ``_GRAPH_EXPAND_MAX_NEW`` one-hop neighbours of the top hits.
 
-    Recovers the right file when retrieval landed next to it (a consumer
-    instead of the implementation). Only neighbours with a file page that are
-    not yet candidates join, marked ``_expanded_from`` with a damped score.
+    Only neighbours with a file page that are not yet candidates join, marked
+    ``_expanded_from``. They rank below every page search found, so they fill
+    empty slots: the neighbours of a top hit are mostly files everything
+    imports, which say little about the question.
     """
     if not hits:
         return hits
@@ -247,6 +253,8 @@ async def expand_via_graph(
     if not additions:
         return hits
 
-    combined = hits + additions
-    combined.sort(key=lambda h: h["score"], reverse=True)
-    return combined
+    # Pages only here too, so a pageless file cannot move a page.
+    lowest = min(h.get("score", 0.0) for h in hits if h.get("page_type") != PAGELESS_FILE)
+    for hit in additions:
+        hit["score"] = min(hit["score"], lowest)
+    return hits + additions

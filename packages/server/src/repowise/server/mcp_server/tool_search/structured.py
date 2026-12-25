@@ -19,6 +19,7 @@ from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._page_paths import (
     file_candidates,
     hit_file_path,
+    scope_label,
 )
 from repowise.server.mcp_server._query_shape import (
     NOT_THE_NAMED_SYMBOL,
@@ -32,6 +33,7 @@ from repowise.server.mcp_server._query_shape import (
     _names_a_path,
 )
 from repowise.server.mcp_server._query_terms import content_terms
+from repowise.server.mcp_server._search_scope import scope_phrase, search_scope, searched
 from repowise.server.mcp_server.tool_search_symbols import (
     _MAX_CANDIDATES,
     ALTERNATIVE,
@@ -171,7 +173,8 @@ async def _search_one_repo(
     if plan.mode == "path":
         f = await search_paths_single(ctx, plan.query, plan.limit)
         async with get_session(ctx.session_factory) as session:
-            paths = (await file_path_index(session, (await _get_repo(session)).id)).paths
+            index = await file_path_index(session, (await _get_repo(session)).id)
+        paths = [p for p in index.paths if searched(p)]
     if plan.mode == "hybrid":
         # With an exact name hit in hand, a vector store still loading is not
         # waited for (up to 30 s): its pages only add context to that answer.
@@ -332,7 +335,8 @@ def _directory_action(plan: _SearchPlan, pools: _Pools) -> str | None:
     """The directory a path query names, else None."""
     if plan.mode != "path" or plan.multi:
         return None
-    return _named_directory(plan.query, pools.indexed_paths)
+    folder = _named_directory(plan.query, pools.indexed_paths)
+    return folder if folder and searched(folder) else None
 
 
 def _add_directory_hit(response: dict, folder: str, limit: int) -> None:
@@ -352,7 +356,8 @@ async def attach_directory_hit(response: dict, query: str, repo: str | None, lim
     ctx = await _pkg._resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         paths = (await file_path_index(session, (await _get_repo(session)).id)).paths
-    if folder := _named_directory(q, list(paths)):
+    folder = _named_directory(q, [p for p in paths if searched(p)])
+    if folder and searched(folder):
         _add_directory_hit(response, folder, limit)
 
 
@@ -379,7 +384,7 @@ def _missing_note(missing: list[str], has_results: bool, grep_hint: str | None) 
     pages = f" Any page here is {NOT_THE_NAMED_SYMBOL}." if has_results else ""
     sweep = "" if (grep_hint and not has_results) else " " + EXHAUSTIVE_SWEEP_HINT
     return (
-        f"No indexed symbol is named {shown}, so no symbol is returned "
+        f"No indexed symbol{scope_phrase()} is named {shown}, so no symbol is returned "
         f"for it.{pages} Recheck the spelling, or search a shorter part "
         f"of the name.{sweep}"
     )
@@ -407,7 +412,7 @@ def _exact_match_note(
     elif not exact and candidates and (has_results or not hidden):
         shown = ", ".join(repr(c) for c in candidates[:3])
         notes.append(
-            f"No indexed symbol exactly matches {shown}. The results are "
+            f"No indexed symbol{scope_phrase()} exactly matches {shown}. The results are "
             "fuzzy neighbours ranked by token overlap — confirm a hit names "
             "what you meant before relying on it. If you expected an exact "
             "symbol, recheck spelling/casing. " + EXHAUSTIVE_SWEEP_HINT
@@ -440,11 +445,16 @@ def _match_named(
 def _filtered_names(
     plan: _SearchPlan, pools: _Pools, candidates: list[str]
 ) -> tuple[str, list[str]] | None:
-    """The call's kind filter and the named symbols it removed: indexed names
+    """The call's kind and scope filters and the named symbols they removed: indexed names
     no returned symbol matches. None without a filter or such a name."""
+    scope = search_scope()
     label = ", ".join(
         f"{arg}={value}"
-        for arg, value in (("kind", plan.kind), ("symbol_kind", plan.symbol_kind))
+        for arg, value in (
+            ("kind", plan.kind),
+            ("symbol_kind", plan.symbol_kind),
+            ("scope", scope_label(scope) if scope else None),
+        )
         if value
     )
     if not label or plan.names is None:

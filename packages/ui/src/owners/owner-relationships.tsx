@@ -75,7 +75,7 @@ function LeadPartner({
     <>
       <OwnerAvatar name={coAuthor.name} email={coAuthor.email} size="md" />
       <span className="min-w-0">
-        <span className="block font-medium text-[var(--color-text-primary)] transition-colors group-hover:text-[var(--color-accent-primary)] [text-wrap:pretty]">
+        <span className="block font-medium text-[var(--color-text-primary)] transition-colors group-hover:underline underline-offset-2 [text-wrap:pretty]">
           {coAuthor.name || coAuthor.email || labels.unknownName}
         </span>
         <span className="block text-xs tabular-nums text-[var(--color-text-tertiary)]">
