@@ -115,6 +115,27 @@ describe("FilePath", () => {
     expect(screen.getByText("tool_dependency.py").className).not.toMatch(/\btruncate\b/);
   });
 
+  it("keeps the folders that tell same-named files apart whole when stacked", () => {
+    const paths = ["web/src/views/details/index.vue", "web/src/views/wallboard/index.vue"];
+    render(<FilePath path={paths[1]!} mode="stacked" labels={disambiguateBasenames(paths)} />);
+    const tail = screen.getByText("/wallboard").parentElement!;
+    expect(tail.className).toMatch(/\bshrink-0\b/);
+    expect(tail.className).toContain("[direction:rtl]");
+    expect(screen.getByText("web/src/views").className).toMatch(/\btruncate\b/);
+  });
+
+  it("lets a long symbol wrap after its owner's name first", () => {
+    const { container } = render(<FilePath path="a/store.ts" mode="stacked" symbol="store::find.byId" />);
+    const symbol = container.querySelector("wbr")!.parentElement!;
+    expect(symbol.innerHTML.trim()).toBe("store::<wbr>find.<wbr>byId");
+  });
+
+  it("lets only the head of the directory give way", () => {
+    render(<FilePath path="web/src/services/store.ts" mode="middle-ellipsis" />);
+    expect(screen.getByText("web/src/").className).toContain("shrink-[9999]");
+    expect(screen.getByText("services/").className).not.toMatch(/shrink-/);
+  });
+
   it("keeps an inline mention on one line", () => {
     render(<FilePath path={LONG} mode="middle-ellipsis" />);
     expect(screen.getByText("tool_dependency.py").className).toMatch(/\bwhitespace-nowrap\b/);

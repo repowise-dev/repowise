@@ -324,7 +324,10 @@ def walk_source_files(
         return
     # A contract format no language parses (`schema.prisma`) is still read here.
     for info in FileTraverser(
-        root, keep_unparsed=extensions, unparsed_size_limits=unparsed_size_limits
+        root,
+        keep_unparsed=extensions,
+        unparsed_size_limits=unparsed_size_limits,
+        js_test_configs=False,
     ).traverse():
         if os.path.splitext(info.path)[1].lower() in extensions:
             yield info

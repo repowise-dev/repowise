@@ -84,11 +84,12 @@ def _value_type(tree: SourceTree, node: Node) -> str:
     return bound.type if bound is not None else ""
 
 
-def _may_hold_text(tree: SourceTree, node: Node) -> bool:
+def _may_hold_text(tree: SourceTree, node: Node, read: frozenset[int] = frozenset()) -> bool:
     """Whether *node*, of no known type, can be text from outside.
 
     An enum member, a type's own member (``Tables.Users``), an escaped value and
-    a number by its name cannot.
+    a number by its name cannot. *read* holds the variables on the way here: one
+    set from itself is of no known text.
     """
     if node.type == "identifier":
         bound = tree.binding(node, tree.text(node))
@@ -96,17 +97,19 @@ def _may_hold_text(tree: SourceTree, node: Node) -> bool:
             return bound is not None
         # ``var``: what its first value is. A loop's variable is an element.
         value = bound.value if bound.node.type == "variable_declarator" else None
+        if bound.node.id in read:
+            return False
         return (
             bound.type == "var"
             and value is not None
             and value.type != "identifier"
-            and _may_hold_text(tree, value)
+            and _may_hold_text(tree, value, read | {bound.node.id})
         )
     if node.type in tree.spec.calls:
         receiver, name = tree.callee(node)
         if name in ("toString", "ToString", "trim", "Trim", "toLowerCase", "ToLower") and receiver:
             return _value_type(tree, receiver) not in tree.spec.inert_types and _may_hold_text(
-                tree, receiver
+                tree, receiver, read
             )
         return receiver is not None and not _SAFE_CALL.search(name)
     if node.type in tree.spec.members:

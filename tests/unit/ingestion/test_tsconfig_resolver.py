@@ -668,6 +668,16 @@ class TestCommentedTsconfig:
             "lib/*": ["./packages/*"],
         }
 
+    def test_config_saved_with_a_bom_keeps_its_aliases(self, tmp_path: Path) -> None:
+        config = {"compilerOptions": {"baseUrl": ".", "paths": {"@app/*": ["./client/*"]}}}
+        (tmp_path / "tsconfig.json").write_text(json.dumps(config), encoding="utf-8-sig")
+
+        resolver = TsconfigResolver(
+            repo_path=tmp_path, path_set={"client/api.ts", "client/main.ts"}
+        )
+        result = resolver.resolve("@app/api", _importer(tmp_path, "client/main.ts"))
+        assert result == "client/api.ts"
+
 
 # ---------------------------------------------------------------------------
 # Solution-style configs ("files": [] plus "references")

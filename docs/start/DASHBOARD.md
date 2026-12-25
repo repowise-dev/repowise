@@ -140,7 +140,9 @@ or its file page when there is none.
 A repository whose deploy files start several connected services opens on **Services**
 first: what the files start, the queues and stores between, and the outside systems, on
 the same page as the workspace System Map. **Code** switches to the canvas
-(`?view=code`). With [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block)
+(`?view=code`). A repository that opens on the canvas has the same switch when two of its
+parts are connected, such as a web app that calls a server beside it
+(`?view=services`). With [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block)
 off, the page is the canvas alone. In a workspace, each repository's page shows its
 own services only, and links to the System Map for callers in other repositories.
 
@@ -378,15 +380,19 @@ the page links the [plugin guide](../reference/PLUGINS.md).
 These appear only when repowise is running over a multi-repo workspace. See
 [Workspaces](../scale/WORKSPACES.md) for setup.
 
-- `/workspace`: repo cards across the workspace with per-repo status.
+- `/workspace`: what the workspace is, what changed since your last visit, three
+  next steps, and each repo with its health.
 - `/workspace/system-map`: search for a service and see who calls it, what it
   calls, its data and queues, and what a change to it can affect, with the file
   and line behind each link.
-- `/workspace/conformance`: where repos diverge from the shared patterns.
+- `/workspace/conformance`: the architecture score, broken dependency rules,
+  rules that match no service, and cycles between services.
 - `/workspace/contracts`: API contracts extracted on the producer side matched
   against their consumers, so a breaking change is visible before it ships.
 - `/workspace/co-changes`: files in different repos that keep changing in the
   same window.
+- `/workspace/report`: the last seven days on one page, to copy or save as a PDF.
+- `/workspace/setup`: the setup steps of each repo.
 
 ## Keyboard
 

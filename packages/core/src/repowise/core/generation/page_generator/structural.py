@@ -2,10 +2,9 @@
 
 Two different jobs share this machinery, and telling them apart matters:
 
-**Sole renderers.** ``file_page``, ``symbol_spotlight``, ``api_contract``,
-``infra_page`` and ``scc_page`` state facts a parser knows
-exactly: symbols, signatures, imports, dependents, cycle membership, git
-history. A model adds nothing to that and introduces staleness, so these have
+**Sole renderers.** ``file_page``, ``symbol_spotlight``, ``api_contract`` and
+``infra_page`` state facts a parser knows exactly: symbols, signatures,
+imports, dependents, git history. A model adds nothing to that and introduces staleness, so these have
 one renderer and no model path at all. Their templates sit at
 ``templates/<name>.j2``.
 
@@ -581,7 +580,7 @@ def structural_fingerprint(
 def structural_content_hash(subject_hash: str, fingerprint: str) -> str:
     """Reuse key for a structural page: its subject folded with the salt.
 
-    Empty when the subject has no stable hash of its own (a layer, a cycle).
+    Empty when the subject has no stable hash of its own (a layer).
     Those pages are repo-wide, so an update leaves them to a full run rather
     than refreshing them per file, and an empty hash keeps them out of the
     fingerprint-staleness sweep instead of re-rendering every one of them on
@@ -841,25 +840,6 @@ class StructuralRenderMixin:
             ctx=ctx,
         )
 
-    def _structural_scc_page(self, ctx: Any, scc_id: str, title: str) -> GeneratedPage:
-        return self._structural_page(
-            page_type="scc_page",
-            target_path=scc_id,
-            title=title,
-            template="scc_page.j2",
-            ctx=ctx,
-            # The heading says where the cycle is. The page id stays the hash
-            # and the page still prints it, so a log line or a link naming one
-            # still resolves.
-            page_title=title,
-            # Ranked by how many cross-edges each file carries: the highest
-            # is the cheapest place to break the cycle. Computed here rather
-            # than in Jinja because the template language makes grouping
-            # painful and this is the one genuinely useful thing the page can
-            # say that the LLM page says in prose.
-            decouple_ranking=_rank_cycle_participants(ctx),
-        )
-
     def _structural_api_contract(
         self, ctx: Any, file_path: str, title: str, subject_hash: str = ""
     ) -> GeneratedPage:
@@ -959,25 +939,3 @@ class StructuralRenderMixin:
         page.metadata.update(slot_metadata(spec.slot))
         page.metadata["model_free"] = True
         return page
-
-
-def _rank_cycle_participants(ctx: Any) -> list[dict]:
-    """Order a cycle's files by how many of its edges they carry.
-
-    A file that both imports and is imported by the rest of the cycle is
-    where the loop is tightest, so it is the first place to look when
-    breaking it. Returns ``[{"path", "out", "in", "total"}]``, highest first.
-    """
-    counts: dict[str, dict[str, int]] = {f: {"out": 0, "in": 0} for f in ctx.files}
-    for edge in ctx.cross_imports:
-        src, dst = edge.get("from", ""), edge.get("to", "")
-        if src in counts:
-            counts[src]["out"] += 1
-        if dst in counts:
-            counts[dst]["in"] += 1
-    ranked = [
-        {"path": path, "out": c["out"], "in": c["in"], "total": c["out"] + c["in"]}
-        for path, c in counts.items()
-    ]
-    ranked.sort(key=lambda r: (-r["total"], r["path"]))
-    return ranked

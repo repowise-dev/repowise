@@ -18,6 +18,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.config_text import load_json
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from pathlib import Path
@@ -306,7 +308,7 @@ def _exports_map(repo_path: Path, manifest: str) -> dict[str, tuple[str, ...]]:
     from repowise.core.ingestion.resolvers.ts_workspace.exports import _build_exports_map
 
     try:
-        data = json.loads((repo_path / manifest).read_text(encoding="utf-8"))
+        data = load_json((repo_path / manifest).read_text(encoding="utf-8"), manifest)
     except (OSError, ValueError):
         return {}
     return _build_exports_map(data) if isinstance(data, dict) else {}

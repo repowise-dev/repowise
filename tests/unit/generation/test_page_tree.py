@@ -232,7 +232,6 @@ class TestDanglingParents:
             _page("repo_overview", "demo"),
             _page("symbol_spotlight", "gone.py::A"),
             _page("file_page", "orphan.py", layer_id="layer:nonexistent"),
-            _page("scc_page", "scc-abc", files=["gone.py", "orphan.py"]),
         ]
         assign_page_tree(pages)
         known = {p.page_id for p in pages}

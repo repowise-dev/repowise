@@ -52,8 +52,10 @@ functions, it quotes the nearest test functions as runnable selectors
 live in. In a plan with several steps, each step whose tests differ carries
 its own `verify` command.
 
-When no test reaches the change, or none reaches the changed function, the
-plan has no command and asks for a characterization test first. JavaScript,
+When no test is found for the change, the plan has no command. It asks you to
+check whether a test runs the changed function, and to add a characterization
+test first if none does. When tests reach only its file, it names them as the
+place to start. JavaScript,
 TypeScript, Go, Rust, Java, Kotlin, Ruby and C# tests get a command for the
 package or project that owns them. Per-language rules:
 [architecture/refactoring.md](../architecture/refactoring.md#test-commands).

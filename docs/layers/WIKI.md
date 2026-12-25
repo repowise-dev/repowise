@@ -2,8 +2,8 @@
 
 Use the wiki to read and search your codebase as documentation, and to
 control how it is written. Repowise builds it at index time: a page per source
-file, per selected public symbol, per subsystem, per dependency cycle, per
-infrastructure file and per API surface, plus a repository overview and an
+file, per selected public symbol, per subsystem, per infrastructure file
+and per API surface, plus a repository overview and an
 onboarding collection. It is refreshed incrementally on every commit, and it is
 what `get_answer`, `search_codebase`, the CLI and the local dashboard read from.
 
@@ -51,10 +51,9 @@ another is generated after it.
 
 | Level | Page type | One per | Written by |
 |-------|-----------|---------|------------|
-| 0 | `api_contract` | API spec (OpenAPI, proto, GraphQL) or FastAPI / ASP.NET route module | structure |
+| 0 | `api_contract` | API spec (OpenAPI, proto, GraphQL) or FastAPI / ASP.NET route module, with the method, full path and handler of each route it serves | structure |
 | 1 | `symbol_spotlight` | selected public symbol | structure |
 | 2 | `file_page` | eligible source file | structure |
-| 3 | `scc_page` | dependency cycle | structure |
 | 4 | `module_page` | subsystem in the concept tree | model, structure when keyless |
 | 5 | `flow_page` | operation walked end to end (3 to 6 per repo) | model, structure when keyless |
 | 6 | `repo_overview` | repository | model, structure when keyless |
@@ -167,7 +166,7 @@ the renderer (template, style, output language) changes, so a Repowise release
 that edits a template re-renders every page of that type once. That is
 intended, not drift.
 
-Cycle, API-contract and infra pages follow the rebuilt graph on every update,
+API-contract and infra pages follow the rebuilt graph on every update,
 and a page selection drops is removed. A deleted file's page stays as a
 tombstone for 30 days, and a renamed file's as a redirect. Page counts and
 freshness shares leave tombstones out.

@@ -107,6 +107,7 @@ def _emit_diagnostics_json(
     orphans: list[OrphanProvider],
     in_service: list[UnmatchedConsumer],
 ) -> None:
+    from repowise.core.workspace.diagnostics import count_unmatched
     from repowise.core.workspace.graph_evidence import graph_evidence
 
     diag = graph.diagnostics
@@ -120,6 +121,7 @@ def _emit_diagnostics_json(
             "repo_breakdown": [r.to_dict() for r in breakdown],
             "unmatched_consumers": [u.to_dict() for u in unmatched],
             "unmatched_by_reason": diag.unmatched_by_reason,
+            "unmatched_counts": count_unmatched(unmatched).to_dict(),
             "orphan_providers": [o.to_dict() for o in orphans],
             "in_service_consumers": [u.to_dict() for u in in_service],
             "providers_by_layer": diag.providers_by_layer,
@@ -323,6 +325,8 @@ def _print_rows(rows: list[UnmatchedConsumer] | list[OrphanProvider], indent: st
     for r in ordered[:_ROW_CAP]:
         others = getattr(r, "other_files", None)
         extra = f" +{len(others)} more file(s)" if others else ""
+        if (sites := getattr(r, "sites", 1)) > 1:
+            extra += f", {sites} places"
         console.print(
             f"{indent}[dim]{r.repo}[/dim] {r.contract_id} ([dim]{r.file_path}{extra}[/dim])"
         )
@@ -354,10 +358,19 @@ def _print_unmatched(unmatched: list[UnmatchedConsumer]) -> None:
     """
     if not unmatched:
         return
+    from repowise.core.workspace.diagnostics import count_unmatched
+
     by_reason: dict[str, list[UnmatchedConsumer]] = {}
     for u in unmatched:
         by_reason.setdefault(u.reason, []).append(u)
-    console.print(f"\n  [bold]{len(unmatched)}[/bold] unmatched consumer(s):")
+    counts = count_unmatched(unmatched)
+    split = ", ".join(f"{n} {t}" for t, n in counts.by_type.items())
+    console.print(
+        f"\n  [bold]{counts.total}[/bold] unmatched consumer(s)"
+        + (f" ({split})" if split else "")
+        + (f", and {counts.outside_hosts} to outside hosts" if counts.outside_hosts else "")
+        + ":"
+    )
     for reason in sorted(by_reason, key=_reason_rank):
         rows = by_reason[reason]
         console.print(f"    [yellow]{len(rows)}[/yellow] {_REASON_LABELS.get(reason, reason)}")

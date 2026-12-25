@@ -228,7 +228,9 @@ class ResumeController:
                     # themselves (persist.security_scan, persist.changes) so
                     # the checkpoint total is not mistaken for pure writes.
                     with substep(progress, "checkpoint.graph"):
-                        await persist_ingestion(view, session, self._repo_id, timings=timings)
+                        await persist_ingestion(
+                            view, session, self._repo_id, timings=timings, progress=progress
+                        )
                     with substep(progress, "checkpoint.git"):
                         await persist_git(view, session, self._repo_id, timings=timings)
                     await apply_index_persistence(

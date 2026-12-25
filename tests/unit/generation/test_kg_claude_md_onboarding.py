@@ -144,7 +144,6 @@ class TestOnboardingSignalsKG:
             pagerank={},
             betweenness={},
             community={},
-            sccs=(),
             kg_layers=({"name": "Core", "nodeIds": ["file:a.py"]},),
             kg_tour_steps=({"order": 1, "title": "Start", "nodeIds": ["file:a.py"]},),
         )
@@ -161,7 +160,6 @@ class TestOnboardingSignalsKG:
             pagerank={},
             betweenness={},
             community={},
-            sccs=(),
         )
         assert signals.kg_layers == ()
         assert signals.kg_tour_steps == ()
@@ -236,7 +234,6 @@ class TestHowItWorksWithTour:
             pagerank={},
             betweenness={},
             community={},
-            sccs=(),
             external_systems=(),
             kg_tour_steps=({"order": 1, "title": "Start", "nodeIds": ["file:a.py"]},),
         )
@@ -255,7 +252,6 @@ class TestHowItWorksWithTour:
             pagerank={},
             betweenness={},
             community={},
-            sccs=(),
             external_systems=(),
         )
         ctx = _build(signals)

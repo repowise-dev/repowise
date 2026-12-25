@@ -48,7 +48,7 @@ export function DecisionEvidenceDrawer({
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
           className={cn(
-            "fixed right-0 top-0 z-50 flex h-full w-full max-w-[560px] flex-col",
+            "panel-surface fixed right-0 top-0 z-50 flex h-full w-full max-w-[560px] flex-col",
             "border-l border-[var(--color-border-default)] bg-[var(--color-bg-surface)] shadow-2xl",
             "data-[state=open]:animate-in data-[state=closed]:animate-out",
             "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
@@ -138,7 +138,7 @@ function EvidenceRow({
         </span>
       </div>
 
-      <blockquote className="rounded border border-[var(--color-border-default)] bg-[var(--color-bg-canvas,var(--color-bg-surface))] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--color-text-primary)] whitespace-pre-wrap">
+      <blockquote className="rounded border border-[var(--color-border-default)] bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--color-text-primary)] whitespace-pre-wrap">
         {row.source_quote}
       </blockquote>
 

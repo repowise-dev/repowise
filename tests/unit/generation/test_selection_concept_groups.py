@@ -90,7 +90,6 @@ def _inputs(
         betweenness={p: 0.0 for p in paths},
         community={p: 0 for p in paths},
         community_info=None,
-        sccs=[],
         git_meta_map=None,
         config=GenerationConfig(coverage_pct=0.20),
         kg_modules=kg_modules,

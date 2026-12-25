@@ -642,7 +642,7 @@ class HealthAnalyzer:
             _log_duplication_diagnostics(report)
             return report
         except Exception as exc:
-            log.debug("health_duplication_failed", error=str(exc))
+            log.warning("health_duplication_failed", error=str(exc))
             return DuplicationReport()
 
     def _duplication_off(self, run: _RunConfig) -> bool:

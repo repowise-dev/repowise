@@ -223,20 +223,6 @@ def score_symbol(
     return signal * _KIND_WEIGHT.get(str(symbol.kind), 0.5)
 
 
-# -- SCC score ---------------------------------------------------------
-
-
-def score_scc(*, cycle_size: int) -> float:
-    """Score a strongly-connected component for ``scc_page`` candidacy.
-
-    Two-file cycles are easy refactors and score low; large cycles
-    score high because they are the most architecturally interesting.
-    """
-    if cycle_size <= 1:
-        return 0.0
-    return float(cycle_size)
-
-
 # -- API contract score ------------------------------------------------
 
 

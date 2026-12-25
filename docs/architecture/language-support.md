@@ -511,8 +511,8 @@ vocabulary, not "unknown".
 
 How far a link can be trusted is a second question with one owner:
 `link_level(origin, caller_language)` in `ingestion/resolution_basis.py` answers
-`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked
-by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
+`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked,
+by hand or against a compiler, and were right) or `unmeasured` (everything else, a `NULL` origin included). The
 level says how a link was found; what to do with it is each reader's own policy.
 
 A statement about the code (a changed function's callers, what a benchmark measures,
@@ -521,6 +521,29 @@ guess may stand there, and a change's callers count guesses apart. One kind may 
 most of its links were wrong when read: `global_unique` from TypeScript, JavaScript or a component file
 (`.svelte`, `.vue`), where the name usually belongs to a library the graph does not hold.
 Dead code keeps every guess as a use, and so does the choice of what to run again.
+
+A tool that shows a link marks it when `is_guess(origin, caller)` says so (see
+[guessed calls](../reference/MCP_RESPONSE_FIELDS.md#guessed-calls)). A kind of guess counts as
+`proven` in a language when at least 99% of 200 or more of its calls, from at least 3
+repositories, are the calls the compiler resolved:
+
+| Calling language | Kind | Right | |
+|---|---|---:|---|
+| Swift | `receiver_typed_global` | 773 of 774 | proven |
+| Swift | `receiver_global` | 486 of 487 | proven |
+| Swift | `receiver_field_global` | 260 of 260 | proven |
+| Swift | `global_unique` | 871 of 887 | guess |
+| Go | `receiver_typed_global` | 264 of 265 | guess: 2 repositories |
+| C | `global_unique` | 1,094 of 1,124 | guess |
+| C++ | `receiver_field_global` | 1,065 of 1,100 | guess |
+| C++ | `receiver_typed_global` | 2,584 of 2,708 | guess |
+| C++ | `global_unique` | 1,148 of 1,425 | guess |
+| Java | `receiver_field_global` | 351 of 363 | guess |
+| Java | `receiver_typed_global` | 2,025 of 2,326 | guess |
+
+In the last C++ row, 358 of the right calls are macros linked to their definition in the other
+`#ifdef` branch. Every other language and kind had fewer than 200 such calls, and stays a guess. The share of
+guessed calls beside an empty list counts by kind alone, whatever the language.
 
 Every origin, highest evidence first:
 
@@ -557,7 +580,7 @@ Every origin, highest evidence first:
 | `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file |
 | `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
 | `same_target` | 0.85 | C/C++: the target is a sibling translation unit in the same build target |
-| `receiver_global` | 0.75 | The `(class, method)` pair exists *somewhere* in the repo |
+| `receiver_global` | 0.75 | The `(class, method)` pair exists *somewhere* in the repo, in a language the caller can call (Java and Kotlin, C# and Razor, but not Java and JavaScript) |
 | `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
 | `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
 | `receiver_extension_global` | 0.75 | Dart, Pascal: one extension in the repo extends this type with this name |
@@ -1757,24 +1780,12 @@ starts in a comment, so a commented-out decorator sets no state either.
 `test_dialect_registry.py` fails on an ungated entry, and
 `test_extraction_dialect_budget.py` on a dialect that costs as much as an
 ungated scan. A Python docstring example is still read, because the mask keeps
-strings, and Ruby, VB and SQL files are not masked: their comment syntax would
-mislead the masker.
+strings, and VB and SQL files are not masked: their comment syntax would mislead
+the masker.
 
-| Contract | Providers | Consumers |
-|----------|-----------|-----------|
-| **HTTP** | Express, Hono, Fastify, Koa, Elysia, NestJS, Next.js, Remix, FastAPI, Flask, Django, Spring, JAX-RS, Micronaut, Laravel, Go, ASP.NET, Axum/Actix/Rocket, OpenAPI 3.x | Client calls in JS/TS, Python, PHP, Java, Kotlin, Go, C#, Ruby and Rust; JS/TS client instances carry their base URL across files |
-| **gRPC** | `.proto` IDL, Go, Java (bare or package-qualified `ImplBase`), Python, NestJS (`@GrpcMethod`), Node grpc-js (`server.addService(X.service)`), C# (gRPC-dotnet, primary-constructor impls too) | Go, Java, Python, Connect for TypeScript and JavaScript (`createClient(XService, transport)`, with `createClient` imported from `@connectrpc/connect`), C# (`new X.XClient(...)`, `AddGrpcClient<X.XClient>`, and the class the client is injected into) |
-| **Topic** | Kafka (Spring `KafkaTemplate` under any name, kafka-clients `ProducerRecord`, kafkajs, kafka-python, aiokafka, confluent-kafka for Python and .NET, Go sarama, segmentio/kafka-go and franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib), NATS (nats.go, jnats, nats.js, nats-py; read only in a file importing one), Redis pub/sub and streams (JS/TS, Python, PHP, Go, Java, C#), BullMQ / Bull, SQS / SNS, NestJS `ClientProxy`, Dapr `PublishEventAsync` (C#), Laravel job dispatch | The same libraries' consumers (including pattern subscriptions, Dapr `[Topic]` and `Subscription` manifests, and Laravel `ShouldQueue` classes), plus RabbitMQ queue bindings |
-| **Socket** | SignalR `MapHub`, FastAPI `@app.websocket`, `ws`, NestJS gateways; socket.io `emit`, Laravel broadcast events, Pusher `trigger` | ClientWebSocket, SignalR client, NativeWebSocket, WebSocketSharp, `new WebSocket(url)`; socket.io `on`, Laravel Echo, pusher-js |
-| **Data** | DDL `CREATE`/`ALTER`, Alembic `op.create_table`, Laravel `Schema::create`/`Schema::table`, Knex migrations, EF Core migrations, ORM models (SQLAlchemy, SQLModel, Django, JPA, EF Core, ActiveRecord, Eloquent, Prisma, TypeORM, Sequelize, Drizzle) | SQL string literals in app code (sqlglot-parsed, verb-anchored-regex fallback), Laravel `DB::table`, Knex queries |
-| **Topic (C# integration events)** | `IntegrationEvent` subclasses constructed and passed to a publish call, keyed by short type name | `AddSubscription<T, TH>`, `Subscribe<T, TH>`, `IIntegrationEventHandler<T>` |
-| **Topic (JMS)** | Spring `JmsTemplate` / `JmsMessagingTemplate` sends with a destination argument | `@JmsListener(destination)`, template `receive` / `receiveAndConvert`, listener containers' `setDestinationName` |
-| **Topic (Dapr)** | `PublishEventAsync` (C#), `publishEvent` on a declared `DaprClient` (Java), `pubsub.publish` on a declared `DaprClient` (JS/TS), `publish_event(...)` with the topic as `topic_name=` or the second positional argument, in a file importing a `dapr.*` module or `flask_dapr` (Python), `PublishEvent` / `PublishEvents` `(ctx, pubsub, topic, ...)` (Go) | `[Topic]` (C#), `@Topic` (Java), `pubsub.subscribe` on a declared `DaprServer` (JS/TS), `@app.subscribe(...)` with the topic as `topic=` or the second positional argument, in a file importing a `dapr.*` module or `flask_dapr` (Python), `<alias>.Subscription{PubsubName: ..., Topic: ...}` literals (each element of a `[]<alias>.Subscription` slice too), in a file importing `service/common` (Go), the `{pubsubname, topic}` objects a `/dapr/subscribe` route answers with, `Subscription` manifests |
-
-RabbitMQ topics are also read from Go (streadway/amqp, amqp091-go), including
-a queue named through its declaration's result (`q.Name`).
-
-Which brokers can link to each other is in
+The frameworks and libraries read are in
+[What is read](../reference/WORKSPACE_CONTRACTS.md#what-is-read), and which brokers
+can link to each other in
 [Topics and queues](../reference/WORKSPACE_CONTRACTS.md#topics-and-queues).
 
 See [docs/scale/WORKSPACES.md](../scale/WORKSPACES.md) for the user-facing

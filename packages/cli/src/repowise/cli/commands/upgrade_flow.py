@@ -250,7 +250,10 @@ async def _persist_authoritative_pages(
 ) -> list[str]:
     """Persist a full selection and retire every page outside it."""
     from repowise.core.persistence import upsert_pages_from_generated
-    from repowise.core.pipeline.persist import tombstone_pages_outside_generation
+    from repowise.core.pipeline.persist import (
+        sweep_retired_pages,
+        tombstone_pages_outside_generation,
+    )
 
     await upsert_pages_from_generated(session, generated_pages, repository_id)
     retired_page_ids = await tombstone_pages_outside_generation(
@@ -258,6 +261,8 @@ async def _persist_authoritative_pages(
         repository_id,
         {page.page_id for page in generated_pages},
     )
+    # The selection above only knows page types that are still generated.
+    retired_page_ids += await sweep_retired_pages(session, repository_id)
     if retired_page_ids and vector_store is not None:
         await vector_store.delete_many(retired_page_ids)
     return retired_page_ids

@@ -13,6 +13,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from repowise.core.config_text import load_xml
+
 from .ingestion.resolvers.dotnet.msbuild import conditioned_ids, tristate
 
 #: NuGet ids (lower-cased) that make a .csproj a test project.  Single source
@@ -71,7 +73,7 @@ def _is_test_package_elem(elem: ET.Element) -> bool:
     return False
 
 
-def is_test_project_csproj(text: str) -> bool | None:
+def is_test_project_csproj(text: str, source: str = "a project file") -> bool | None:
     """Whether a .csproj XML string describes a test project.
 
     A project is a test project when ``<IsTestProject>true</IsTestProject>`` is
@@ -87,8 +89,8 @@ def is_test_project_csproj(text: str) -> bool | None:
         None: XML parse error (unknown).
     """
     try:
-        root = ET.fromstring(text)
-    except (ET.ParseError, ValueError):
+        root = load_xml(text, source)
+    except ET.ParseError:
         return None
 
     explicit_is_test: bool | None = None
@@ -118,7 +120,7 @@ def read_dotnet_test_projects(files: Iterable[tuple[str, str]]) -> DotnetTestPro
     for path, text in files:
         p = PurePosixPath(path.replace("\\", "/"))
         key = "" if str(p.parent) == "." else str(p.parent)
-        verdict = is_test_project_csproj(text)
+        verdict = is_test_project_csproj(text, path)
         if key not in by_dir:
             by_dir[key] = verdict
         else:

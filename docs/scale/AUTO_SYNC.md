@@ -266,6 +266,10 @@ One update runs at a time. A second one records its commit and exits, and the
 running update rolls forward to it. This also holds between containers or
 machines that share the index volume.
 
+`repowise update` looks for such a commit when it ends and runs again for it, once
+per commit, and in a workspace for each repository that has one. The second run
+follows the same docs settings as any update, so it can call the model.
+
 You never need to clear a lock by hand. A crashed update's lock is cleared at
 once on the same machine, and after two minutes without a sign of life from
 another one. The output of background updates is in `.repowise/.update.log`.

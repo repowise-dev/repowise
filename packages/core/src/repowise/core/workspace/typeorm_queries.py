@@ -19,6 +19,7 @@ from repowise.core.evidence.statement_join import Clauses, Columns, StatementSit
 
 from .extractors.data.typeorm import _default_table
 from .prisma_queries import SUFFIXES, _arg_values, _File, _text_site
+from .unread_files import UnreadFiles
 
 ENTITY_RE = re.compile(r"@Entity\s*\(")
 PREFILTER_RE = re.compile(
@@ -1017,27 +1018,37 @@ def _entities(file: _File) -> Iterator[tuple[str, _Entity | None]]:
 
 
 def read_typeorm_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None = None
+    texts: Mapping[str, str], inputs: dict[str, list[str]] | None, unread: UnreadFiles
 ) -> list[StatementSite]:
-    """Read decorated classes first, then resolve calls across files."""
+    """Read decorated classes first, then resolve calls across files.
+    The files of *unread* are left out."""
     code = {p: t for p, t in texts.items() if p.lower().endswith(SUFFIXES)}
     models: dict[str, _Entity | None] = {}
     files = set()
     for path, text in code.items():
         if not ENTITY_RE.search(text) or "@mikro-orm/" in text:
             continue
+        if path in unread:
+            continue
         files.add(path)
-        for name, model in _entities(_File(path, text)):
-            models[name] = None if name in models else model
+        with unread.reading(path):
+            for name, model in _entities(_File(path, text)):
+                models[name] = None if name in models else model
     if not models:
         return []
+    for text in (code.get(path, "") for path in unread):
+        if ENTITY_RE.search(text):  # it may map a class of the same name
+            models.update((n, None) for n in _DECLARED_RE.findall(text) if n in models)
     _resolve_foreign_keys(models)
     calling = {path: text for path, text in code.items() if PREFILTER_RE.search(text)}
     types = _own_types(calling.values(), code.values())
     sites: list[StatementSite] = []
     for path, text in calling.items():
+        if path in unread:
+            continue
         files.add(path)
-        sites.extend(_sites(_File(path, text), models, types))
+        with unread.reading(path):
+            sites.extend(_sites(_File(path, text), models, types))
     if inputs is not None:
         inputs["files"] = sorted({*inputs.get("files", ()), *files})
         inputs["typeorm"] = ["entities"]
