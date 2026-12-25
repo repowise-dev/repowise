@@ -508,6 +508,35 @@ def test_other_objects_in_the_environment_are_left_to_blame(
     assert read_line_history(root, files) is None
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["main worktree", "linked worktree"])
+def test_a_run_from_a_hook_leaves_the_repository_as_it_was(
+    shaped: tuple[Path, list[str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    root, files = shaped
+    tree = tmp_path / "linked" if linked else root
+    if linked:
+        _git_out(root, "worktree", "add", "-q", "--detach", str(tree))
+    hook = root / ".git" / "hooks" / "post-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\nenv | grep ^GIT_ > hook-env\n")
+    hook.chmod(0o755)
+    _git_out(tree, "commit", "-q", "--allow-empty", "-m", "hooked")
+    given = dict(line.split("=", 1) for line in (tree / "hook-env").read_text("utf-8").splitlines())
+    assert "GIT_INDEX_FILE" in given or "GIT_DIR" in given
+    before = _everything_in(root)
+    monkeypatch.chdir(tree)  # where git runs the hook
+    with monkeypatch.context() as hooked:
+        for name, value in given.items():
+            hooked.setenv(name, value)
+        history = read_line_history(tree, files)
+    assert _everything_in(root) == before
+    if "GIT_DIR" in given:
+        assert history is None
+    else:
+        assert history is not None
+        assert _same_as_blame(tree, history, files) == ["added_by_the_merge.py"]
+
+
 def test_lines_of_an_ignored_commit_are_left_to_blame(shaped: tuple[Path, list[str]]) -> None:
     root, files = shaped
     commits = _git_out(root, "rev-list", "HEAD").decode().split()
