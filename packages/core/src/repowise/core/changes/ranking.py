@@ -102,6 +102,9 @@ class ChangeFacts:
     visible: bool | None = None
     shape: Shape | None = None
     head_sha: str = ""
+    category: str = "other"
+    #: Production lines added plus deleted, by file.
+    files: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,6 +509,12 @@ async def window_facts(
             visible=is_visible(summaries.get(r.head_sha)),
             shape=production_shape(shapes.get(r.change_id), origins),
             head_sha=r.head_sha,
+            category=getattr(r, "category", None) or "other",
+            files={
+                f["path"]: int(f.get("added") or 0) + int(f.get("deleted") or 0)
+                for f in files[r.change_id]
+                if origins.get(f["path"]) == "production"
+            },
         )
         for r in rows
     ]

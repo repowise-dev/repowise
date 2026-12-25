@@ -556,6 +556,25 @@ export interface BriefingShape {
   links_unread?: number;
 }
 
+/**
+ * An area several changes worked on: the scope their titles declare, else
+ * the folder.
+ */
+export interface BriefingStory {
+  title: string;
+  change_count: number;
+  changes: BriefingStoryChange[];
+  components: string[];
+  paths: string[];
+  why: string;
+}
+
+export interface BriefingStoryChange {
+  id: string;
+  title: string;
+  ref?: string | null;
+}
+
 /** One of the window's top-ranked components and the changes behind it. */
 export interface BriefingTheme {
   component: string;
@@ -750,6 +769,7 @@ export interface ChangeBlastRadiusResponse {
 export interface ChangeBriefingResponse {
   window: BriefingWindow;
   depth: "plain" | "technical";
+  stories?: BriefingStory[];
   themes: BriefingTheme[];
   might_break: Record<string, unknown>[];
   might_break_total?: number;
