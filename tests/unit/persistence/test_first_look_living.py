@@ -19,7 +19,7 @@ from repowise.core.report.first_look.marks import mark_item
 from repowise.core.report.first_look.render import render_first_look_markdown
 from repowise.core.report.first_look.store import read_report_file, write_report_file
 from repowise.core.report.first_look.write import render_document
-from tests.unit.persistence.test_first_look_collect import SECRET, _seed
+from tests.unit.persistence.test_first_look_collect import SECRET, _do_next, _seed, seed_hotspots
 
 
 def _items(data: dict) -> dict[str, dict]:
@@ -92,6 +92,22 @@ async def test_statuses_new_and_resolved_against_the_stored_report(async_session
     assert "## Resolved since the first look" in md
     assert "1 resolved, 1 done, 1 acknowledged, 1 new." in md
     assert SECRET not in md
+
+
+async def test_an_answer_moves_the_lead_with_do_next(async_session, tmp_path) -> None:
+    rid = await _seed(async_session)
+    await seed_hotspots(async_session, rid)
+    first = (await build_living(async_session, rid, tmp_path, store_missing=True)).to_json()
+    lead = _items(first)[first["top"][0]]
+    assert lead["locations"][0]["path"] == "src/hot.py"
+    await mark_item(async_session, rid, lead["id"], "done")
+
+    after = (await build_living(async_session, rid, tmp_path)).to_json()
+    # The answered row keeps its place in the section; the next one leads both.
+    assert _items(after)[lead["id"]]["status"] == "done"
+    now_first = _items(after)[after["top"][0]]
+    do_next = (await _do_next(async_session, rid))[0]
+    assert now_first["locations"][0]["path"] == do_next["target"]["path"] == "src/warm.py"
 
 
 async def test_a_models_text_is_kept_where_its_facts_still_hold(async_session, tmp_path) -> None:

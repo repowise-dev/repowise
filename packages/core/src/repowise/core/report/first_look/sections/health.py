@@ -1,6 +1,9 @@
-"""Code health: the head of the Fix-first queue and the lowest-scoring files.
+"""Code health: where bug fixes keep landing, the Fix-first queue and the
+lowest-scoring files.
 
-Items are the queue's due work (``DUE_TIERS``) that is not a performance fix
+The first items are the head of Do next's own code actions (:data:`CODE_RULES`),
+so the report can lead with what the overview leads with. Then the queue's due
+work (``DUE_TIERS``) that is not a performance fix
 (the Performance section lists those from their own read model), plus the
 three lowest-health production files. Its count (``due``) is the queue's due
 count, the one every Fix first surface quotes. The headline is the measured
@@ -11,11 +14,18 @@ of the lowest-health files had a recent bug fix, against the base rate.
 from __future__ import annotations
 
 import logging
+import math
+from collections import defaultdict
+from collections.abc import Mapping
 from typing import Any
 
+from sqlalchemy import select
+
 from repowise.core.analysis.actions.model import fingerprint, shared_priority
+from repowise.core.analysis.actions.rules import code as code_rules
 from repowise.core.analysis.health.grading import band_for
 from repowise.core.analysis.health.queue.order import DUE_TIERS
+from repowise.core.analysis.health.worth import measure
 
 from ..context import FirstLookContext
 from ..model import (
@@ -30,24 +40,41 @@ from ..model import (
     first_look_sections,
     item_id,
 )
-from ._common import confidence, effort, short_symbol
+from ._common import TIER_SEVERITY, confidence, effort, short_symbol
 
 SECTION = "health"
 logger = logging.getLogger(__name__)
 #: Lowest-health production files listed beside the queue.
 LOWEST_FILES = 3
+#: Do next's rules about files and folders rather than one Fix-first item.
+CODE_RULES = (
+    code_rules.fresh_regressions,
+    code_rules.fragile_file,
+    code_rules.fix_concentration,
+)
+#: Items those rules give the section.
+CODE_ACTIONS = 3
+#: Paths per ``IN`` clause, under SQLite's bound-parameter ceiling.
+_PATH_CHUNK = 500
 
 
-def _sizes(ctx: FirstLookContext, path: str) -> dict[str, int | None]:
-    """The numbers a health row is read by, from the rows the section reads:
-    the file's largest function CCN and code lines (its health metrics), the
-    files importing it and its commits in 90 days (the facts). ``None`` when
-    the index has no figure."""
+def _sizes(
+    ctx: FirstLookContext, path: str, function: Mapping[str, int] | None = None
+) -> dict[str, int | None]:
+    """The numbers a health row is read by. CCN and code lines are *function*'s
+    on a row that names one (:func:`_shapes`), else the file's (its largest
+    function's CCN, from its health metrics). The files importing it and its
+    commits in 90 days are always the file's. ``None`` when the index has no
+    figure: a file's number never stands in for a function's."""
     metric = ctx.metric(path)
     facts = ctx.facts.files.get(path)
+    if function is not None:
+        ccn, nloc = function.get("ccn"), function.get("nloc")
+    else:
+        ccn, nloc = (metric.max_ccn, metric.nloc) if metric is not None else (None, None)
     return {
-        "ccn": metric.max_ccn if metric is not None else None,
-        "nloc": metric.nloc if metric is not None else None,
+        "ccn": ccn,
+        "nloc": nloc,
         "importers": facts.dependents if facts is not None else None,
         "changes_90d": facts.commits_90d if facts is not None else None,
     }
@@ -64,12 +91,94 @@ def _members(fix: Any) -> tuple[Member, ...]:
     return tuple(Member("health_finding", f) for f in source.finding_ids)
 
 
-def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
+def _start_file(action: Any) -> str:
+    """The file *action* is about; for a roll-up or a folder, the one its text
+    says to start with."""
+    if action.target_kind in ("file", "symbol"):
+        return action.target_path
+    return next(iter((*action.includes, *(d.path for d in action.details))), "")
+
+
+def _code_items(ctx: FirstLookContext) -> list[Item]:
+    """The first :data:`CODE_ACTIONS` actions of :data:`CODE_RULES` in Do next's
+    order. An answered one keeps its row, and the next open ones join it."""
+    found = {
+        a.action_id: (a, path)
+        for rule in CODE_RULES
+        for a in rule(ctx.facts, ctx.rules).actions
+        if ctx.is_production(path := _start_file(a))
+    }
+    heads = {
+        i for order in (ctx.order, ctx.places) for i in [i for i in order if i in found][:CODE_ACTIONS]
+    }
+    items: list[Item] = []
+    ceiling = math.inf
+    for action, path in (found[i] for i in ctx.order if i in heads):
+        # Strictly falling, so the section keeps Do next's order across rules.
+        ceiling = min(math.nextafter(ceiling, 0.0), action.effective_priority)
+        items.append(
+            Item(
+                id=item_id(SECTION, action.rule, action.identity or action.target_path),
+                section=SECTION,
+                rule=action.rule,
+                title_facts={
+                    "title": action.title,
+                    "impact": action.impact,
+                    **_sizes(ctx, path),
+                },
+                locations=(Location(path),),
+                locations_total=1,
+                confidence=action.confidence,
+                # Counted from the commits, unlike a refactor's expected gain.
+                basis="measured",
+                severity=TIER_SEVERITY[action.tier],
+                effort=action.effort,
+                link=file_link(path),
+                prompt=PromptRef("action", action.action_id),
+                fingerprint=action.fingerprint,
+                origin=ctx.origin(path),
+                priority=ceiling,
+                place=ctx.places.get(action.action_id),
+                members=(Member("action", action.action_id, action.fingerprint),),
+            )
+        )
+    return items
+
+
+async def _shapes(ctx: FirstLookContext, fixes: list[Any]) -> dict[tuple[str, str], dict]:
+    """Each named function's measured CCN and code lines, by path and short
+    name: read off its open findings as the queue reads them, so a row's
+    numbers are the ones its text states."""
+    from repowise.core.persistence.models import HealthFinding
+
+    paths = sorted({f.target.file_path for f in fixes if f.target.symbol})
+    found: dict[tuple[str, str], list[Any]] = defaultdict(list)
+    for n in range(0, len(paths), _PATH_CHUNK):
+        rows = await ctx.session.scalars(
+            select(HealthFinding).where(
+                HealthFinding.repository_id == ctx.repository_id,
+                HealthFinding.status == "open",
+                HealthFinding.function_name.is_not(None),
+                HealthFinding.file_path.in_(paths[n : n + _PATH_CHUNK]),
+            )
+        )
+        for row in rows:
+            found[row.file_path, code_rules._short(row.function_name)].append(row)
+    return {key: measure(rows) for key, rows in found.items()}
+
+
+async def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
+    due = [
+        fix
+        for fix in queue.items
+        if fix.tier in DUE_TIERS
+        and fix.kind != "perf_fix"
+        and ctx.is_production(fix.target.file_path)
+    ]
+    shapes = await _shapes(ctx, due)
     items = []
-    for fix in queue.items:
+    for fix in due:
         path = fix.target.file_path
-        if fix.tier not in DUE_TIERS or fix.kind == "perf_fix" or not ctx.is_production(path):
-            continue
         symbol = short_symbol(fix.target.symbol)
         level = confidence(fix.confidence.level)
         facts = {f.label: f.value for f in fix.facts}
@@ -83,7 +192,7 @@ def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
                     "title": fix.title,
                     "facts": facts,
                     "verify": fix.verify.command,
-                    **_sizes(ctx, path),
+                    **_sizes(ctx, path, shapes.get((path, code_rules._short(symbol)), {}) if symbol else None),
                 },
                 locations=(Location(path, fix.target.line_start, symbol),),
                 locations_total=1,
@@ -98,6 +207,7 @@ def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
                 priority=shared_priority(fix.value, "medium", level, fix.effort.bucket),
                 # The queue's own order breaks ties inside a priority.
                 weight=float(-fix.rank),
+                place=ctx.fix_place(fix.id),
                 members=_members(fix),
             )
         )
@@ -170,7 +280,7 @@ async def collect(ctx: FirstLookContext) -> Collected:
 
     ctx.require("files")
     queue = await load_fix_first(ctx.session, ctx.repository_id, limit=None, verify=False)
-    items = _fix_items(ctx, queue) + _lowest_files(ctx)
+    items = [*_code_items(ctx), *await _fix_items(ctx, queue), *_lowest_files(ctx)]
     # The section's count is Fix first's due items, the one count `repowise
     # health`, get_health and the Fix first card quote; the lowest-health
     # files listed beside them are context, not items to do first.

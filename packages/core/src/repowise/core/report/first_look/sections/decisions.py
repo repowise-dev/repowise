@@ -44,6 +44,7 @@ async def collect(ctx: FirstLookContext) -> Collected:
             prompt=PromptRef("action", action.action_id),
             fingerprint=action.fingerprint,
             priority=action.effective_priority,
+            place=ctx.places.get(action.action_id),
             members=(Member("action", action.action_id, action.fingerprint),),
         )
         for action in outcome.actions

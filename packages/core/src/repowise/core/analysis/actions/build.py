@@ -188,6 +188,7 @@ def build_files(
             owner_name=name,
             owner_pct=field(r, "primary_owner_commit_pct"),
             dependents=dependents.get(path),
+            origin=field(r, "code_origin"),
         )
     return {
         "files": files,

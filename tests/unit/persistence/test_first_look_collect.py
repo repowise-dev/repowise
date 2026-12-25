@@ -8,17 +8,21 @@ tier, a cause that may not lead, a cycle through tooling, vendor folders.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete
 
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     DocDriftFinding,
+    FixEvent,
+    GitCommit,
     GitCommitFile,
+    GitMetadata,
     GraphNode,
     GraphNodeMembership,
     HealthFileMetric,
+    HealthFinding,
     PerformanceOpportunity,
     RefactoringSuggestion,
     Repository,
@@ -30,7 +34,7 @@ from repowise.core.report.first_look.model import dead_code_ref, item_id, scoped
 from repowise.core.report.first_look.prompts import render_item_prompt, render_report_prompt
 from repowise.core.report.first_look.staleness import staleness
 from repowise.core.report.first_look.store import load_report, store_report
-from repowise.core.report.first_look.text import section_text
+from repowise.core.report.first_look.text import item_text, section_text
 from tests.unit.persistence.helpers import insert_repo
 
 SECRET = "Sup3rS3cretValue99"
@@ -125,6 +129,86 @@ async def _seed(session) -> str:
     )
     await session.commit()
     return rid
+
+
+async def seed_hotspots(session, rid: str) -> None:
+    """Two files bug fixes keep landing in, and a complex function in a third."""
+    paths = {"src/hot.py": (40, 12), "src/warm.py": (20, 6)}
+    session.add(GitCommit(repository_id=rid, sha="head", author_name="A", author_email="a@x.io",
+                          committed_at=NOW, subject="chore: head"))
+    session.add_all(
+        GitCommit(repository_id=rid, sha=f"old{i}", author_name="A", author_email="a@x.io",
+                  committed_at=NOW - timedelta(days=200 + i), subject="chore: old")
+        for i in range(5)
+    )
+    # Quiet files, so the two stand out against the repository's own percentiles.
+    session.add_all(
+        GitMetadata(repository_id=rid, file_path=f"src/quiet{i}.py", commit_count_90d=2,
+                    last_commit_at=NOW - timedelta(days=30), bug_magnet=False)
+        for i in range(40)
+    )
+    session.add_all(
+        FixEvent(repository_id=rid, fix_sha="q", file_path=f"src/quiet{i}.py", shape_kind="code_fix",
+                 attribution="exact", committed_at=NOW - timedelta(days=30))
+        for i in range(40)
+    )
+    for path, (commits, fixes) in paths.items():
+        session.add(GitMetadata(repository_id=rid, file_path=path, commit_count_90d=commits,
+                                last_commit_at=NOW - timedelta(days=1), bug_magnet=True))
+        session.add(HealthFileMetric(repository_id=rid, file_path=path, code_origin="production",
+                                     score=6.0, max_ccn=20, nloc=1500, line_coverage_pct=60.0,
+                                     is_test=False))
+        session.add_all(
+            FixEvent(repository_id=rid, fix_sha=f"{path}{i}", file_path=path, shape_kind="code_fix",
+                     attribution="exact", committed_at=NOW - timedelta(days=5 + i))
+            for i in range(fixes)
+        )
+    session.add(GitMetadata(repository_id=rid, file_path="src/big.py", commit_count_90d=2,
+                            last_commit_at=NOW - timedelta(days=30), bug_magnet=False))
+    session.add(HealthFileMetric(repository_id=rid, file_path="src/big.py", code_origin="production",
+                                 score=4.0, max_ccn=60, nloc=1261, is_test=False))
+    session.add(
+        HealthFinding(repository_id=rid, file_path="src/big.py", biomarker_type="complex_method",
+                      severity="high", function_name="App.dispatch", health_impact=2.0,
+                      line_start=10, line_end=120,
+                      details_json=json.dumps({"ccn": 40, "nloc": 94, "max_nesting": 4,
+                                               "deepest_block": {"start": 20, "end": 60}}))
+    )
+    await session.commit()
+
+
+async def _do_next(session, rid: str) -> list[dict]:
+    from repowise.core.persistence.crud.analysis.actions import load_actions_view
+
+    return (await load_actions_view(session, rid))["horizons"]["week"]["actions"]
+
+
+async def test_the_report_leads_with_what_do_next_leads_with(async_session) -> None:
+    rid = await _seed(async_session)
+    await seed_hotspots(async_session, rid)
+    report = await collect_first_look(async_session, rid, now=NOW)
+    lead = report.item(report.top[0])
+    first = (await _do_next(async_session, rid))[0]
+    assert (lead.rule, lead.locations[0].path) == ("fragile_file", "src/hot.py")
+    assert (first["rule"], first["target"]["path"]) == ("fragile_file", "src/hot.py")
+    assert lead.members[0].ref == first["id"] and lead.basis == "measured"
+    text = item_text(lead)
+    assert first["title"] in text and "12 of those were bug fixes" in text
+    # The section lists the hotspots in the same order, ahead of the rest.
+    health = _by_section(report)["health"]
+    assert [i.locations[0].path for i in health[:2]] == ["src/hot.py", "src/warm.py"]
+    assert await render_item_prompt(async_session, rid, lead)
+
+
+async def test_a_row_naming_a_function_shows_that_functions_size(async_session) -> None:
+    rid = await _seed(async_session)
+    await seed_hotspots(async_session, rid)
+    health = _by_section(await collect_first_look(async_session, rid, now=NOW))["health"]
+    row = next(i for i in health if i.locations[0].path == "src/big.py" and i.locations[0].symbol)
+    assert (row.title_facts["ccn"], row.title_facts["nloc"]) == (40, 94)
+    # A row about the file keeps the file's own.
+    file_row = next(i for i in health if i.rule == "fragile_file")
+    assert (file_row.title_facts["ccn"], file_row.title_facts["nloc"]) == (20, 1500)
 
 
 def _by_section(report) -> dict[str, list]:
