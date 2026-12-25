@@ -261,7 +261,7 @@ def _spelling(node: GraphNode) -> _Spelling:
     A nested type is read only behind its own outer type. Outside JVM source the
     outer type must follow its package, since ``Outer$name`` is a variable in a
     shell or PHP string; in JVM source, where Kotlin has such strings, a bare one
-    must stand before a name shaped like a type.
+    must stand before a name shaped like a type, a wildcard or a number.
     """
     name = _bare_name(node)
     word = _word(name)
@@ -269,11 +269,11 @@ def _spelling(node: GraphNode) -> _Spelling:
         return _Spelling(word, word)
     n = re.escape(name)
     # Kotlin strings and regexes escape the dollar.
-    dollar, shaped = r"\\{0,2}\$", r"[A-Z]\w*[a-z]"
+    dollar, shaped = r"\\{0,2}\$", r"(?:[A-Z]\w*[a-z]|\*|\d)"
     other = [
         word.pattern,
-        rf"(?<=\.){n}(?={dollar}[\w*$])",
-        rf"(?<=\w/){n}(?={dollar}{shaped})",
+        rf"(?<=\.){n}(?={dollar}[\w*$\"'])",
+        rf"(?<=[\w*]/){n}(?={dollar}{shaped})",
     ]
     source = [rf"(?<![\w$]){n}(?={dollar}{shaped})"]
     owners = node.node_id.split("::")[1:-1]

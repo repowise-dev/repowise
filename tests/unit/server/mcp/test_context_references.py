@@ -1255,14 +1255,27 @@ async def test_a_jvm_type_a_config_names_by_its_binary_name_is_incomplete(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("member", ["*", "**", "1", "$Lambda", "URI"])
-async def test_a_jvm_type_before_any_binary_suffix_is_incomplete(session, repo_id, tmp_path, member):
-    rule = {"app/rules.pro": f"-keep class org.sp.cli.Template${member} {{ *; }}\n"}
-
-    node = await _nested_type(session, repo_id, tmp_path, rule, "Template")
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        *(
+            ("app/rules.pro", f"-keep class org.sp.cli.Template${member} {{ *; }}\n")
+            for member in ("*", "**", "1", "$Lambda", "URI")
+        ),
+        ("app/names.json", '["org.sp.cli.Template$"]\n'),
+        ("pom.xml", "<exclude>**/Template$*.class</exclude>\n"),
+        ("pom.xml", "<exclude>Template$*.class</exclude>\n"),
+        ("app/tests.txt", "**/Template$TemplateList.class\n"),
+    ],
+)
+async def test_a_jvm_type_before_any_binary_suffix_is_incomplete(
+    session, repo_id, tmp_path, path, text
+):
+    node = await _nested_type(session, repo_id, tmp_path, {path: text}, "Template")
     out = await reference_edit_set(session, repo_id, tmp_path, node)
 
-    assert out["reasons"] == ["an unscanned file names it: app/rules.pro"]
+    assert out["complete"] is False
+    assert out["reasons"] == [f"an unscanned file names it: {path}"]
 
 
 @pytest.mark.asyncio
