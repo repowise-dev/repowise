@@ -139,7 +139,11 @@ def _dotted_member(entry: str, repo_root: Path) -> tuple[str, str] | None:
     for cut in range(len(parts), 0, -1):
         module = _module_to_path(".".join(parts[:cut]), repo_root)
         if module is not None:
-            return module, ".".join(parts[cut:])
+            member = ".".join(parts[cut:])
+            # Django names one member here, a class or a function. A longer
+            # remainder means the path fell back to a parent package that
+            # never held it, so the entry is left unresolved.
+            return (module, member) if len(parts) - cut <= 1 else None
     return None
 
 

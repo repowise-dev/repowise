@@ -275,3 +275,11 @@ def test_a_new_context_processor_changes_what_the_settings_file_names() -> None:
     )
     assert before != after
     assert ("TEMPLATES", ["app.context_processors.site", "app.ctx.more"]) in after
+
+
+def test_a_path_that_falls_back_to_a_parent_package_stays_unresolved(tmp_path: Path) -> None:
+    # ``shop`` exists, the rest of the path does not: linking shop/__init__.py
+    # with a member it never held would claim a package Django never loads.
+    _write(tmp_path, "shop/__init__.py")
+    _write(tmp_path, "settings.py", 'AUTHENTICATION_BACKENDS = ["shop.auth.backends.EmailBackend"]\n')
+    assert _edges(tmp_path, "settings.py") == {}
