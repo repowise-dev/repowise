@@ -19,7 +19,7 @@ import {
   Activity,
   GitCommitHorizontal,
 } from "lucide-react";
-import { SlashBreaks } from "../shared/file-path";
+import { FilePath } from "../shared/file-path";
 import { ScrollArea } from "../ui/scroll-area";
 import { languageColor } from "../lib/confidence";
 import { formatNumber } from "../lib/format";
@@ -199,8 +199,8 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
           <p className="text-sm font-semibold text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
             {nodeId.split("/").pop()}
           </p>
-          <p className="text-caption text-[var(--color-text-tertiary)] mt-0.5 [overflow-wrap:break-word]">
-            <SlashBreaks text={data.fullPath} />
+          <p className="flex overflow-hidden text-[var(--color-text-tertiary)] mt-0.5">
+            <FilePath path={data.fullPath} mode="middle-ellipsis" className="font-sans text-caption" />
           </p>
         </div>
         <button
