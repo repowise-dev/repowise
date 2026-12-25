@@ -397,6 +397,47 @@ async def test_a_file_placed_beside_a_sole_hit_shows_its_symbols_and_keeps_its_d
     assert _retrieval_quality(placed, False, question) == _retrieval_quality(alone, False, question)
 
 
+def test_a_placed_file_under_module_rows_is_hydrated_too():
+    """Only file rows are enriched, so the fourth row can be the first of them."""
+    from repowise.server.mcp_server.tool_answer.answer import _hydration_views
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+
+    def served(lead: str) -> list[dict]:
+        rows = [_hit(f"m{i}", "", page_type=lead) for i in range(3)]
+        rows += [_hit(f"f{i}.py", "", page_type="file_page") for i in range(3)]
+        return place_caller_files(rows, ["f2.py"])[:5]
+
+    under_modules = served("module_page")
+    assert _hydration_views(under_modules)[-1] is under_modules
+    assert len(_hydration_views(served("file_page"))) == 1
+
+
+def test_a_placed_file_with_the_same_file_name_leaves_the_answers_files_as_they_were():
+    from repowise.server.mcp_server.tool_answer.citations import answer_files
+    from repowise.server.mcp_server.tool_answer.symbols import place_caller_files
+
+    rows = [_hit(p, "") for p in ("a/top.py", "b/util.py", "c.py", "d.py", "e.py", "x/util.py")]
+    placed = place_caller_files([dict(r) for r in rows], ["x/util.py"])[:5]
+    assert "x/util.py" in [h["target_path"] for h in placed]
+    for text in ("The work is in `util.py`.", "The work is in `x/util.py`."):
+        alone = answer_files(text, rows[:5], rows, [], None)
+        beside = answer_files(text, placed, rows, [], None)
+        assert beside == alone
+        assert beside.drops_top_hit(placed, text) == alone.drops_top_hit(rows, text) is not None
+    # Only the placed file carries the name: it is still the file meant.
+    other = place_caller_files([*rows[:5], _hit("x/only.py", "")], ["x/only.py"])[:5]
+    assert answer_files("See `only.py`.", other, [], [], None).citations == ["x/only.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_question_that_found_nothing_gets_no_placed_file(
+    setup_mcp, session, ranked, monkeypatch
+):
+    await _seed(session, setup_mcp)
+    monkeypatch.setitem(globals(), "_RANKED", [])
+    assert (await ranked(identifiers=("upsert_symbols",))).hits == []
+
+
 def test_a_file_moved_beside_a_placed_one_keeps_its_own_rank_for_the_grade():
     from repowise.server.mcp_server.tool_answer.confidence import question_hits
     from repowise.server.mcp_server.tool_answer.symbols import place_caller_files

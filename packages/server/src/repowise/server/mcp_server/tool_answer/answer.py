@@ -166,7 +166,6 @@ from repowise.server.mcp_server.tool_answer.confidence import (
     uncovered_terms,
 )
 from repowise.server.mcp_server.tool_answer.config import (  # noqa: F401
-    _ENRICH_TOP_N_HITS,
     _GATED_EXCERPT_CHARS,
     _LEAN_HIGH_DROP_KEYS,  # re-exported for tests that assert the key set
     _NO_SYNTHESIS_NOTE,
@@ -205,6 +204,7 @@ from repowise.server.mcp_server.tool_answer.fix_history import (
     named_file_fix_history,
 )
 from repowise.server.mcp_server.tool_answer.grounding import attach_grounding_bodies
+from repowise.server.mcp_server.tool_answer.hydration import _enrich_paths
 from repowise.server.mcp_server.tool_answer.measured import route_verbs
 from repowise.server.mcp_server.tool_answer.neighbors import (
     attach_graph_neighbors,
@@ -378,10 +378,11 @@ async def _files_named_by_caller(
 
 
 def _hydration_views(hits: list[dict]) -> list[list[dict]]:
-    """The question's own rows, which the grade reads. Only the top rows are
-    enriched, so the served ones join when a placed row is among those."""
-    own = question_hits(hits)
-    return [own, hits] if placed_hits(hits[:_ENRICH_TOP_N_HITS]) else [own]
+    """The question's own rows, which the grade reads. Only the top file rows
+    are enriched, so the served ones join when a placed row is among those."""
+    enriched = _enrich_paths(hits)
+    shown = any(h.get("target_path") in enriched for h in placed_hits(hits))
+    return [question_hits(hits), hits] if shown else [question_hits(hits)]
 
 
 @timed_stage("retrieve")
