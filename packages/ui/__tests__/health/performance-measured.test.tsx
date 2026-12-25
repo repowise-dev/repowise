@@ -81,6 +81,39 @@ describe("PerformanceView runtime evidence", () => {
     ).toBeTruthy();
   });
 
+  it("scales self and wait bars together and shows only the wait cost on a wait row", async () => {
+    const evidence = evidenceAdapter();
+    evidence.listEvidenceRuns.mockResolvedValue({
+      ...RUNS,
+      runs: [runSummary({ unit: "s", total_value: 10 })],
+    });
+    evidence.getMeasured.mockImplementation(async (opts = {}) => {
+      const view = await measured(opts);
+      const rows = [
+        measuredRow({ share: 0.325, share_low: 0.3, share_high: 0.35, wait_share: null }),
+        measuredRow({
+          symbol_id: "src/build.py::wait_for_build",
+          rank: 2,
+          share: 0,
+          samples: 0,
+          wait_share: 0.65,
+          inclusive: 0.66,
+        }),
+      ];
+      return { ...view, measured: view.measured && { ...view.measured, rows, total: rows.length } };
+    });
+    render(<PerformanceView adapter={adapter(evidence)} />);
+    const [self, wait] = within(await table()).getAllByRole("listitem");
+    expect(within(wait!).getByText("waits 65.0%")).toBeTruthy();
+    expect(within(wait!).getByText("waits 6.5 s · total 6.6 s")).toBeTruthy();
+    expect(wait!.textContent).not.toMatch(/samples|2.5 to 3.4%|self with libraries/);
+    expect(within(self!).getByText("32.5%")).toBeTruthy();
+    const bars = (row: HTMLElement) => row.querySelectorAll("span[style*='width']");
+    expect(bars(wait!)).toHaveLength(1);
+    expect(bars(wait!)[0]).toHaveStyle({ width: "100%" });
+    expect(bars(self!)[0]).toHaveStyle({ width: "50%" });
+  });
+
   it("reads one run's rows, and every row of it on Show all", async () => {
     const evidence = evidenceAdapter();
     render(<PerformanceView adapter={adapter(evidence)} />);
@@ -649,6 +682,15 @@ describe("Runtime evidence marks", () => {
 });
 
 describe("buildMeasuredFunctionsPrompt", () => {
+  it.each([0, 0.65])("uses wait share %s without the self interval in the prompt", (wait_share) => {
+    const prompt = buildMeasuredFunctionsPrompt({
+      run: measuredRun(),
+      rows: [measuredRow({ wait_share })],
+    });
+    expect(prompt).toContain(`waits ${(wait_share * 100).toFixed(1)}% of the run, rank 1`);
+    expect(prompt).not.toContain("2.5 to 3.4%");
+  });
+
   it("names the run's basis and each function with its share and interval", () => {
     const prompt = buildMeasuredFunctionsPrompt({
       run: measuredRun(),

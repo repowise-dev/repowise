@@ -301,10 +301,12 @@ def _measured_row_lines(block: dict) -> list[str]:
     the route), its run beside other runs' rows, and its next step or verdict."""
     from rich.markup import escape
 
+    from repowise.core.evidence.action_row import compact_cost
+
     lines: list[str] = []
     for i, row in enumerate(block.get("rows") or [], 1):
-        share = row.get("share")
-        cost = f" [dim]{share:.0%}[/dim]" if isinstance(share, (int, float)) else ""
+        value = compact_cost(row)
+        cost = f" [dim]{value}[/dim]" if value else ""
         run = f" [dim]run {escape(str(row['run_id']))}[/dim]" if row.get("run_id") else ""
         lines.append(f"  {i}. [cyan]{escape(str(row.get('symbol_id', '')))}[/cyan]{cost}{run}")
         step = row.get("next") or row.get("verdict")

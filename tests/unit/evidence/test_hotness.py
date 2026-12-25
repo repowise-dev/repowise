@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from repowise.core.analysis.lineage import FunctionBody
 from repowise.core.evidence.hotness import (
     TIERS,
@@ -580,6 +582,22 @@ def test_the_function_owning_the_runs_waits_ranks_when_no_self_time_does() -> No
     assert [(w["symbol_id"], w["rank"], w["tier"]) for w in rows] == [
         ("src/m.py::_run_git", 1, "ranked")
     ]
+    assert rows[0]["wait_share"] == pytest.approx(0.6534)
+    assert (rows[0]["self_share"], rows[0]["total_share"], rows[0]["samples"]) == (0, 0.66, 1)
+
+
+def test_wait_share_counts_only_blocked_leaves_and_respects_the_runs_waits() -> None:
+    from dataclasses import replace
+
+    # Of the 75% in fetch, 55 percentage points block and 20 do active work.
+    inside = [{"name": "fetch", "kind": "wait", "share": 0.75,
+               "leaf": {"name": "poll", "kind": "wait", "share": 0.55}}]
+    cost = replace(_cost("fetch", 0, total=800), inside_json=json.dumps(inside))
+    for waits, expected in [(600, 0.44), (400, 0.40)]:
+        run = _run(total=1000, split=(100, waits, 200))
+        (row,) = _workloads([run], {"r1": [cost]})
+        assert row["wait_share"] == pytest.approx(expected)
+        assert (row["rank"], row["tier"]) == (1, "ranked")
 
 
 def test_the_wait_owner_follows_the_self_ranked_rows() -> None:
@@ -652,6 +670,34 @@ def test_a_run_without_its_wait_split_ranks_no_wait_owner() -> None:
     assert _workloads([run], {"r1": [_waiter("a", total=900, wait=1.0)]}) == []
 
 
+@pytest.mark.parametrize("total", [None, 0])
+def test_a_run_without_a_positive_total_has_no_wait_share(total: float | None) -> None:
+    run = _run(unit="ms", total=total, samples=1000, split=(100, 900, 0))
+    costs = [_waiter("blocked", total=900, wait=1.0), _cost("hot", 100, samples=100)]
+    (row,) = _workloads([run], {"r1": costs})
+    assert row["symbol_id"] == "src/m.py::hot"
+    assert row["wait_share"] is None
+
+
+@pytest.mark.parametrize("flags", [{"dirty": True}, {"truncated": 1}, {}])
+def test_wait_share_follows_the_retained_basis_after_a_newer_run(flags) -> None:
+    old = _run("old", day=1, workload="w", split=(10, 900, 80), samples=1890)
+    new = _run("new", day=2, workload="w", **flags)
+    costs = {
+        "old": [_waiter("fetch", total=660, wait=0.99, samples=1)],
+        "new": [_cost("other", 100, samples=100)],
+    }
+    row = _derive([old, new], costs)["src/m.py::fetch"]
+    assert row["run_id"] == "old"
+    if flags:
+        assert row["rank"] == 1
+        assert row["own_wait_share"] == pytest.approx(0.6534)
+        assert row["wait_share"] == 0.9
+    else:
+        assert row["freshness"] == "superseded"
+        assert row["own_wait_share"] is None
+
+
 def test_a_wait_owner_past_the_top_keeps_its_place_but_is_not_ranked() -> None:
     rules = HotnessRules(top_n=1, min_samples=30, lead_min_share=0.025,
                          lead_min_lower_bound=0.02, lead_min_runs=2)
@@ -670,6 +716,7 @@ def test_a_function_ranked_by_its_self_time_is_not_placed_again_as_a_wait_owner(
     both = _waiter("both", total=500, wait=0.6, cost=200, samples=400)
     rows = _workloads([run], {"r1": [both]})
     assert [(w["symbol_id"], w["rank"]) for w in rows] == [("src/m.py::both", 1)]
+    assert rows[0]["wait_share"] is None
 
 
 def test_a_wait_bucket_counts_only_the_time_its_stacks_end_blocked() -> None:

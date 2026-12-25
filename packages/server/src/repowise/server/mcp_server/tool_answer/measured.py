@@ -862,6 +862,10 @@ def _explained_target(
         return None
     handler, workloads = found
     listed = [row for row, _ in picked if not row.get("routes")]
+    # The handler breakdown counts self time only. It cannot explain waits
+    # or safely add them to the shares of the functions it drives.
+    if any(row.get("wait_share") is not None for row in listed):
+        return None
     run_id = _target_run(view, workloads, listed)
     if run_id is None:
         return None
@@ -1062,6 +1066,8 @@ def _row_name(row: dict[str, Any]) -> str:
 def _lead_sentence(block: dict[str, Any]) -> str:
     """``Measured by stored runtime evidence: `fn` 60%, `g` 12% of `workload` ...``
     (a relationship's row: ``relationship `Owner.attr` 3%``)."""
+    from repowise.core.evidence.action_row import compact_cost
+
     runs = block["runs"]
     workload = {run.get("run_id"): run["workload"] for run in runs}
     # One workload is named once, last, even across runs (a route window and a
@@ -1070,11 +1076,10 @@ def _lead_sentence(block: dict[str, Any]) -> str:
     one = next(iter(names)) if len(names) == 1 else None
     parts = []
     for row in block["rows"]:
-        share = row.get("share")
-        cost = f" {share:.0%}" if isinstance(share, int | float) else ""
+        cost = compact_cost(row)
         name = None if one else workload.get(row.get("run_id"))
         where = f" of `{name}`" if name else ""
-        parts.append(f"{_row_name(row)}{cost}{where}")
+        parts.append(f"{_row_name(row)} {cost}{where}" if cost else f"{_row_name(row)}{where}")
     tail = f" of `{one}`" if one else ""
     return f"Measured by stored runtime evidence: {', '.join(parts)}{tail} (rows in `measured`)."
 

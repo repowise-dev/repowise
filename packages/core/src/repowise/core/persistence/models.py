@@ -3605,6 +3605,8 @@ class SymbolHotness(Base):
     # The share of the run with a production frame anywhere on the stack (kept
     # for older readers; ``repo_self_share`` is the one surfaces state).
     explained_share: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # A partial newer run can displace this basis run from workload_hotness.
+    own_wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The basis run's split (``evidence.status.time_split``).
     repo_self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -3646,6 +3648,8 @@ class WorkloadHotness(Base):
     tier: Mapped[str] = mapped_column(String(16), nullable=False)
     total_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Own waits as a share of the run, only when they earned the rank.
+    wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The interval of the self share; NULL without sample counts.
     share_low: Mapped[float | None] = mapped_column(Float, nullable=True)
     share_high: Mapped[float | None] = mapped_column(Float, nullable=True)

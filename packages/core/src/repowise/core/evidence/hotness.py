@@ -240,8 +240,8 @@ class _Row:
     lineage_id: str | None = None
     #: Functions the run measured outside production code.
     unlisted: int = 0
-    #: Placed for its waits (:func:`_rank_wait_owners`): never a lead.
-    waits: bool = False
+    #: Blocked time that earned this row its place, in run units. Never a lead.
+    waits: float | None = None
 
 
 @dataclass(frozen=True)
@@ -311,6 +311,7 @@ SUPERSEDED = "superseded"
 #: step; the numbers stay as that run's history.
 _SUPERSEDED: Mapping[str, Any] = {
     "freshness": SUPERSEDED,
+    "own_wait_share": None,
     "tier": "measured",
     "rank": None,
     "inside_json": None,
@@ -450,6 +451,7 @@ def _workload_row(row: _Row) -> dict[str, Any]:
         "tier": row.tier,
         "total_share": _share(cost.total_value, run.total_value) if shares else None,
         "self_share": _share(cost.self_value, run.total_value) if shares else None,
+        "wait_share": _share(row.waits, run.total_value),
         "share_low": row.share.low if row.share is not None else None,
         "share_high": row.share.high if row.share is not None else None,
         "samples": row.samples,
@@ -568,9 +570,9 @@ def _rank_wait_owners(rows: list[_Row], n: int | None, rules: HotnessRules, plac
         return
     owners = [(waits, row) for row in rows if (waits := _owned_waits(row, n, rules))]
     owners.sort(key=lambda o: (-o[0], o[1].symbol_id))
-    for _waits, row in owners:
+    for waits, row in owners:
         place += 1
-        row.rank, row.waits = place, True
+        row.rank, row.waits = place, waits
         if place <= rules.top_n:
             row.tier = "ranked"
 
@@ -702,7 +704,7 @@ def _may_lead(row: _Row) -> bool:
         row.run.workload_class in LEAD_CLASSES
         and not row.ordering_only
         and row.freshness != "stale"
-        and not row.waits
+        and row.waits is None
     )
 
 
@@ -774,6 +776,7 @@ def _stored(row: _Row, *, run_count: int) -> dict[str, Any]:
         "share_low": row.share.low if row.share is not None else None,
         "share_high": row.share.high if row.share is not None else None,
         "samples": row.samples,
+        "own_wait_share": _share(row.waits, run.total_value),
         "run_samples": run_samples(run),
         "rank": row.rank,
         "explained_share": run_share(run.total_value, run.explained_value),

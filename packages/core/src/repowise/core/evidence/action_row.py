@@ -273,6 +273,8 @@ class ActionRow:
     #: production statement window that names it. Beside ``share``, never in
     #: it: a CPU profile does not see the wait. ``None`` on every other row.
     database: dict[str, Any] | None = None
+    #: Own waits as a share of the run, only for a function ranked by its waits.
+    wait_share: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The JSON form (``MeasuredRow``). ``on_static_findings`` and
@@ -328,12 +330,15 @@ class ActionRow:
             out["closure"] = self.closure
         if self.database is not None:
             out["database"] = self.database
+        if self.wait_share is not None:
+            out["wait_share"] = self.wait_share
         out["sources"] = self._sources()
         return out
 
     def _sources(self) -> dict[str, str]:
         held = {
             "share": (self._share_source(), self.share is not None),
+            "wait_share": ("workload_hotness", self.wait_share is not None),
             "lines": ("symbols", self.lines is not None),
             "callers": ("call_graph", self.callers_total is not None),
             "caller_shares": ("run_drivers", bool(self.caller_shares)),
@@ -391,7 +396,7 @@ def action_row(
     """The row for one ranked function.
 
     *measured* is its ``workload_hotness`` row (``symbol_id``, ``run_id``,
-    ``rank``, ``self_share`` and its interval, ``total_share``, ``samples``,
+    ``rank``, ``self_share`` and its interval, ``wait_share``, ``total_share``, ``samples``,
     ``freshness``); *workload_name*, *workload_class* and *workload_command*
     (the command line stored with it, or None) are its run's.
     *next_step* is :func:`row_step` over the run's ``inside`` and ``drivers``.
@@ -441,6 +446,8 @@ def action_row(
         run_id=measured.run_id,
         rank=measured.rank,
         share=measured.self_share,
+        # get_context passes SymbolHotness, whose wait_share is the whole run's split.
+        wait_share=None if hasattr(measured, "repo_self_share") else getattr(measured, "wait_share", None),
         share_low=measured.share_low,
         share_high=measured.share_high,
         inclusive=measured.total_share,
@@ -657,15 +664,12 @@ def _tests_words(row: Mapping[str, Any]) -> str:
     return "no test ran it" if ran else "no test found by call graph"
 
 
-def _facts(row: Mapping[str, Any]) -> str:
-    """The measurement and who and what stands behind it, on one line."""
+def _profile_words(row: Mapping[str, Any]) -> list[str]:
+    """Report the cost that earned the rank. Only self time has an interval and samples."""
     parts = []
-    if row.get("relationship"):
-        return " · ".join([*_relationship_words(row["relationship"]), *_statement_words(row)])
-    if row.get("statements"):
-        parts.extend(_statement_words(row))
-    elif row.get("routes"):
-        parts.extend(_route_words(row))
+    waits = row.get("wait_share")
+    if waits is not None:
+        parts.append(f"waits {_pct(waits)} of the run")
     elif row.get("share") is not None:
         interval = ""
         if row.get("share_low") is not None and row.get("share_high") is not None:
@@ -674,9 +678,22 @@ def _facts(row: Mapping[str, Any]) -> str:
         # Ceiling: a hand-written v1 document's self is taken as given; it carries no
         # flag saying how it was counted, so it reads the same.
         parts.append(f"self with libraries {_pct(row['share'])} of the run{interval}")
+    return parts
+
+
+def _facts(row: Mapping[str, Any]) -> str:
+    """The measurement and who and what stands behind it, on one line."""
+    if row.get("relationship"):
+        return " · ".join([*_relationship_words(row["relationship"]), *_statement_words(row)])
+    if row.get("statements"):
+        parts = _statement_words(row)
+    elif row.get("routes"):
+        parts = _route_words(row)
+    else:
+        parts = _profile_words(row)
     if row.get("inclusive") is not None:
         parts.append(f"with callees {_pct(row['inclusive'])}")
-    if row.get("samples") is not None:
+    if row.get("samples") is not None and row.get("wait_share") is None:
         parts.append(_samples_words(row["samples"]))
     callers = row.get("callers_total")
     if callers is not None:
@@ -849,11 +866,21 @@ def row_why_drivers(row: Mapping[str, Any]) -> list[str]:
     return parts
 
 
+def compact_cost(row: Mapping[str, Any]) -> str:
+    """The cost beside a compact row, shared by get_answer and repowise ask."""
+    waits = row.get("wait_share")
+    if waits is not None:
+        return f"waits {_pct(waits)}"
+    share = row.get("share")
+    return f"{share:.0%}" if isinstance(share, int | float) else ""
+
+
 def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
     """The MCP form of a JSON-form *row*: what to do, what it costs and how to
     verify a fix; unset fields left out, no bookkeeping.
 
-    ``share`` is the cost (self time); ``next`` the step. ``verify`` is on the
+    A profile row keeps self time in ``share`` and adds ``wait_share`` when waits
+    earned the rank. ``next`` is the step. ``verify`` is on the
     row only when a benchmark measures the function: a workload rerun is the
     same for every row of a run, so it sits on the run once
     (:func:`run_verify`). Why, drivers, tests, owner and last change are the
@@ -865,6 +892,8 @@ def row_compact(row: Mapping[str, Any]) -> dict[str, Any]:
         "run_id": row["run_id"],
         "share": row.get("share"),
     }
+    if row.get("wait_share") is not None:
+        out["wait_share"] = row["wait_share"]
     step = row.get("next_step")
     if step:
         out["next"] = step["next"]
@@ -958,6 +987,7 @@ __all__ = [
     "VERIFY_WORKLOAD",
     "ActionRow",
     "action_row",
+    "compact_cost",
     "database_words",
     "relationship_facts",
     "route_facts",

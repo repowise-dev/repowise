@@ -321,6 +321,7 @@ class MeasuredRow(_OmitAbsentWindow):
         "database",
         "closure",
         "guessed_callers",
+        "wait_share",
     )
 
     symbol_id: str
@@ -330,8 +331,10 @@ class MeasuredRow(_OmitAbsentWindow):
     run_id: str
     #: 1-based place among the run's production functions by self time.
     rank: int
-    #: Self time (the cost the rank is by, waits excluded) as a share of the run.
+    #: Self time (waits excluded) as a share of the run.
     share: float | None
+    #: Own waits as a share of the run when the function ranked by its waits.
+    wait_share: float | None = None
     #: The interval of ``share``; null without sample counts.
     share_low: float | None
     share_high: float | None
@@ -721,8 +724,12 @@ class MeasuredNextStep(_Strict):
     static: str | None = None
 
 
-class MeasuredFunction(_Strict):
+class MeasuredFunction(_OmitAbsentWindow):
     """What runtime evidence says about one function, from its basis run."""
+
+    _omit_absent: ClassVar[tuple[str, ...]] = ("own_wait_share",)
+    #: Only the waits that earned this function its rank. wait_share is run-wide.
+    own_wait_share: float | None = None
 
     symbol_id: str
     file_path: str

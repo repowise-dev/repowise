@@ -155,6 +155,44 @@ async def test_rebuild_reads_the_profile_runs_and_the_readers_serve_them(async_s
     )
 
 
+async def test_rebuilding_a_wait_owner_with_a_self_rank_clears_its_wait_share(async_session) -> None:
+    from dataclasses import replace
+
+    from repowise.core.persistence.crud import measured_costs
+
+    repo = await insert_repo(async_session)
+    sid = "src/m.py::fetch"
+    await _facts(async_session, repo.id, sid)
+    (cost,) = _costs((sid, 800))
+    cost.update(
+        self_value=10,
+        inside_json='[{"kind":"wait","name":"fetch","share":0.75,"leaf":{"kind":"wait","share":0.55}}]',
+    )
+    await save_evidence_run(
+        async_session, repo.id, {**_run("e"), "wait_value": 600}, [cost],
+        history_runs=5, max_runs=50,
+    )
+    # Ten self samples fall short of the default floor. The waits earn the place.
+    await rebuild_symbol_hotness(async_session, repo.id, head_commit=HEAD, rules=RULES)
+    view = await measured_costs(async_session, repo.id)
+    (row,) = view["measured"]["rows"]
+    assert round(row["wait_share"], 4) == 0.44
+    assert row["share"] == 0.01
+
+    fn = (await hotness_for_symbols(async_session, repo.id, [sid]))[sid]
+    assert round(fn.own_wait_share, 4) == 0.44
+    assert fn.wait_share == 0.6
+
+    # The same run and symbol now qualify on self time alone.
+    await rebuild_symbol_hotness(
+        async_session, repo.id, head_commit=HEAD, rules=replace(RULES, min_samples=10)
+    )
+    [(_, [stored])] = await ranked_by_workload(async_session, repo.id)
+    assert (await hotness_for_symbols(async_session, repo.id, [sid]))[sid].own_wait_share is None
+    assert stored.wait_share is None
+    assert (stored.symbol_id, stored.rank, stored.self_share) == (sid, 1, 0.01)
+
+
 async def test_rows_left_without_a_profile_run_are_cleared(async_session) -> None:
     repo = await insert_repo(async_session)
     await replace_symbol_hotness(async_session, repo.id, [{"symbol_id": "src/m.py::f"}])
