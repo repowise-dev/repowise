@@ -18,7 +18,6 @@ import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
 import { VersionHistoryWrapper } from "@/components/wiki/version-history";
 import { SecurityPanelWrapper } from "@/components/wiki/security-panel";
 import { useGraphMetrics, useCallersCallees } from "@/lib/hooks/use-graph";
-import type { ReaderPersona } from "@repowise-dev/ui/docs/reader-persona";
 import type { DocPage, DocPageSummary } from "@repowise-dev/types/docs";
 import type { PageResponse, PageSummary } from "@/lib/api/types";
 import { useTranslations } from "next-intl";
@@ -246,7 +245,6 @@ interface DocsViewerProps {
   isLoading?: boolean;
   /** Select another page in-place (breadcrumb / prev-next / wiki links). */
   onSelectPage?: (page: DocPageSummary) => void;
-  persona: ReaderPersona;
   sidebarOpen: boolean;
   /** Called once an inline page upgrade completes so the host refreshes. */
   onGenerated?: () => void;
@@ -268,7 +266,6 @@ export function DocsViewer({
   repoId,
   isLoading,
   onSelectPage,
-  persona,
   sidebarOpen,
   onGenerated,
   missingPageId,
@@ -316,7 +313,6 @@ export function DocsViewer({
       isLoading={isLoading}
       onSelectPage={onSelectPage}
       onNavigatePageId={onNavigatePageId}
-      persona={persona}
       sidebarOpen={sidebarOpen}
       buildPageHref={buildPageHref}
       buildFileHref={buildFileHref}

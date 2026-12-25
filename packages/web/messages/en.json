@@ -1985,8 +1985,7 @@
         "exportPage": "Export this page (Markdown)",
         "exportAll": "Export all pages (Markdown)",
         "exportZip": "Download ZIP archive",
-        "present": "Present",
-        "readerLevel": "Reader level"
+        "present": "Present"
       },
       "modelAsk": "Add a model to write the how and why on these pages.",
       "modelAskSub": "{count, plural, one {# page is} other {# pages are}} built from the index. Your agent's answers already use the index without one."

@@ -81,15 +81,15 @@ describe("DocsMoreMenu", () => {
   it("renders choices as radio items", () => {
     open([
       {
-        key: "reader",
-        label: "Reader level",
+        key: "order",
+        label: "Order",
         items: [
-          { key: "a", label: "Overview", checked: false, onSelect: vi.fn() },
-          { key: "b", label: "Deep", checked: true, onSelect: vi.fn() },
+          { key: "a", label: "By name", checked: false, onSelect: vi.fn() },
+          { key: "b", label: "By date", checked: true, onSelect: vi.fn() },
         ],
       },
     ]);
-    expect(screen.getByRole("menuitemradio", { name: "Deep" })).toHaveAttribute(
+    expect(screen.getByRole("menuitemradio", { name: "By date" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
