@@ -20,9 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .llm import describes_section
+from .llm import describes_section, text_facts
 from .marks import ItemStatus, item_statuses
-from .model import FirstLookReport, Item, SectionBlock
+from .model import FirstLookReport, Item, SectionBlock, section_cap
 from .rank import RANKED_RULES, order_items, section_key, top_items
 from .staleness import compare
 from .text import WRITER, item_text, template_prose
@@ -133,16 +133,18 @@ def _model_written(baseline: FirstLookReport | None) -> bool:
 def _kept_sections(
     report: FirstLookReport, baseline: FirstLookReport, same: set[str]
 ) -> dict[str, str]:
-    """The baseline's section intros whose sections hold the same unchanged items."""
+    """The baseline's section intros whose sections hold the same unchanged items
+    and counts."""
     was = (baseline.prose or {}).get("sections") or {}
-    old = {b.key: {i.id for i in b.items} for b in baseline.sections}
+    old = {b.key: ({i.id for i in b.items}, dict(b.facts)) for b in baseline.sections}
     out = {}
     for block in report.sections:
         ids = {i.id for i in block.items}
         # An intro that only describes its section is not kept, so the template's
         # conclusion replaces it.
         intro = was.get(block.key)
-        if intro and not describes_section(intro) and ids <= same and ids == old.get(block.key):
+        unmoved = ids <= same and (ids, dict(block.facts)) == old.get(block.key)
+        if intro and unmoved and not describes_section(intro):
             out[block.key] = intro
     return out
 
@@ -166,11 +168,17 @@ def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[st
     if not _model_written(baseline):
         return prose
     was = baseline.prose
-    before = {i.id: i.fingerprint for i in baseline.items()}
-    same = {i.id for i in report.items() if before.get(i.id) == i.fingerprint}
+    # Not the fingerprint: it keys a person's answer, and a rule may key it on
+    # less than its text states (a stale decision on its id alone).
+    before = {i.id: text_facts(i) for i in baseline.items()}
+    same = {i.id for i in report.items() if before.get(i.id) == text_facts(i)}
+    # The model wrote only the items a page shows; the rest hold the template's
+    # text of that release, so today's replaces it.
+    written = {i.id for b in baseline.sections for i in b.items[: section_cap(b.key)]}
     items = _texts(baseline)
     prose["items"] = {
-        k: (items[k] if k in same and items.get(k) else v) for k, v in prose["items"].items()
+        k: (items[k] if k in same & written and items.get(k) else v)
+        for k, v in prose["items"].items()
     }
     prose["sections"].update(_kept_sections(report, baseline, same))
     unchanged = set(before) == {i.id for i in report.items()} == same

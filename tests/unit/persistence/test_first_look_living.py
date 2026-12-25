@@ -164,6 +164,72 @@ async def test_a_models_text_is_kept_where_its_facts_still_hold(async_session, t
     }
 
 
+async def test_text_kept_from_fewer_facts_gives_way_without_a_rewrite(async_session, tmp_path) -> None:
+    """An older release stored fewer facts under the same fingerprint: the reader
+    gets the text built from today's facts, and the rest of the model's stays."""
+    rid = await _seed(async_session)
+    report = (await build_living(async_session, rid, tmp_path, store_missing=True)).baseline
+    built = report.prose
+    secret = next(i for i in report.items() if i.section == "security")
+    older = next(
+        i for i in report.items() if i.section != "security" and len(i.title_facts) > 1
+    )
+
+    def stored(block):
+        items = tuple(
+            dataclasses.replace(i, title_facts=dict(list(i.title_facts.items())[:1]))
+            if i.id == older.id
+            else i
+            for i in block.items
+        )
+        return dataclasses.replace(block, items=items)
+
+    prose = {
+        **built,
+        "writer": "model-x",
+        "summary": "Model summary.",
+        "items": {i.id: "Model text." for i in report.items()},
+        "sections": {b.key: "Every one of these needs a look today." for b in report.sections},
+    }
+    sections = tuple(stored(b) for b in report.sections)
+    write_report_file(tmp_path, dataclasses.replace(report, prose=prose, sections=sections))
+
+    living = await build_living(async_session, rid, tmp_path)
+    now = living.report.prose
+    assert living.changed == frozenset()  # same fingerprints: nothing else says so
+    assert now["items"][older.id] == built["items"][older.id]
+    assert now["items"][secret.id] == "Model text."
+    assert now["sections"][older.section] == built["sections"][older.section]
+    assert now["sections"]["security"] == "Every one of these needs a look today."
+    assert now["summary"] == built["summary"]
+
+
+async def test_a_section_intro_goes_when_its_counts_moved(async_session, tmp_path) -> None:
+    rid = await _seed(async_session)
+    report = (await build_living(async_session, rid, tmp_path, store_missing=True)).baseline
+    block = report.sections[0]
+    intro = "Every one of these needs a look today."
+    prose = {**report.prose, "writer": "model-x", "sections": {block.key: intro}}
+    for facts, kept in ((block.facts, True), ({**block.facts, "accepted": 999}, False)):
+        sections = (dataclasses.replace(block, facts=facts), *report.sections[1:])
+        write_report_file(tmp_path, dataclasses.replace(report, prose=prose, sections=sections))
+        now = (await build_living(async_session, rid, tmp_path)).report.prose["sections"]
+        assert (now[block.key] == intro) is kept
+
+
+async def test_text_the_model_never_wrote_is_built_again(async_session, tmp_path, monkeypatch) -> None:
+    """Past the shown items a stored report holds the template's text of its release."""
+    rid = await _seed(async_session)
+    report = (await build_living(async_session, rid, tmp_path, store_missing=True)).baseline
+    prose = {
+        **report.prose, "writer": "model-x", "items": {i.id: "Old wording." for i in report.items()},
+    }
+    write_report_file(tmp_path, dataclasses.replace(report, prose=prose))
+    monkeypatch.setattr("repowise.core.report.first_look.living.section_cap", lambda _key: 0)
+    now = (await build_living(async_session, rid, tmp_path)).report.prose["items"]
+    assert now == report.prose["items"]
+
+
 async def test_a_models_summary_goes_when_the_health_figure_moved(async_session, tmp_path) -> None:
     """Item fingerprints miss the repo score, so the summary is checked against it."""
     rid = await _seed(async_session)
