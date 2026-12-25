@@ -44,3 +44,9 @@ def test_validate_reports_bad_vocabulary_and_dangling_refs() -> None:
     assert any("unknown unit ru_missing" in e for e in errors)
     assert any("unknown package wp-x" in e for e in errors)
     assert any("quick_wins" in e for e in errors)
+
+
+def test_validate_reports_duplicate_package_ids() -> None:
+    doc = _doc()
+    doc["packages"].append(copy.deepcopy(doc["packages"][0]))
+    assert "document: duplicate package ids" in validate(doc)
