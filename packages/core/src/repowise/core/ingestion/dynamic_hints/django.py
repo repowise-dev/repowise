@@ -126,6 +126,23 @@ def _module_to_path(module: str, repo_root: Path) -> str | None:
     return None
 
 
+def _dotted_member(entry: str, repo_root: Path) -> tuple[str, str] | None:
+    """The module a dotted path names and the member after it, or ``None``.
+
+    ``app.middleware.TimingMiddleware`` names the class ``TimingMiddleware``
+    in ``app/middleware.py``; the path is shortened a segment at a time until
+    a module resolves, so ``app.middleware`` alone names that module and no
+    member. A third-party path (``django.middleware.security.SecurityMiddleware``)
+    resolves to nothing, as before.
+    """
+    parts = entry.split(".")
+    for cut in range(len(parts), 0, -1):
+        module = _module_to_path(".".join(parts[:cut]), repo_root)
+        if module is not None:
+            return module, ".".join(parts[cut:])
+    return None
+
+
 def _installed_app_init(entry: str, repo_root: Path) -> str | None:
     """The ``__init__.py`` of the app an ``INSTALLED_APPS`` entry names.
 
@@ -172,7 +189,13 @@ def _extract_string_value(node: ast.expr) -> str | None:
     return None
 
 
-_SETTINGS_NAMES = ("INSTALLED_APPS", "ROOT_URLCONF", "MIDDLEWARE")
+_SETTINGS_NAMES = (
+    "INSTALLED_APPS",
+    "ROOT_URLCONF",
+    "MIDDLEWARE",
+    "AUTHENTICATION_BACKENDS",
+    "TEMPLATES",
+)
 _INCLUDE_RE = re.compile(r"""include\(\s*['\"]([\w\.]+)['\"]""")
 
 
@@ -191,11 +214,29 @@ def settings_entries(tree: ast.Module) -> list[tuple[str, list[str]]]:
     return found
 
 
+def _template_context_processors(node: ast.expr) -> list[str]:
+    """The ``context_processors`` strings of a ``TEMPLATES`` setting.
+
+    They sit in ``OPTIONS`` of a template backend entry, so the dicts are
+    walked rather than the list itself.
+    """
+    results: list[str] = []
+    for sub in ast.walk(node):
+        if not isinstance(sub, ast.Dict):
+            continue
+        for key, value in zip(sub.keys, sub.values, strict=False):
+            if isinstance(key, ast.Constant) and key.value == "context_processors":
+                results.extend(_extract_string_list(value))
+    return results
+
+
 def _setting_strings(name: str, value: ast.expr) -> list[str]:
-    if name != "ROOT_URLCONF":
-        return _extract_string_list(value)
-    module = _extract_string_value(value)
-    return [module] if module else []
+    if name == "ROOT_URLCONF":
+        module = _extract_string_value(value)
+        return [module] if module else []
+    if name == "TEMPLATES":
+        return _template_context_processors(value)
+    return _extract_string_list(value)
 
 
 def edge_strings(path: str, blob: bytes) -> list | None:
@@ -262,18 +303,35 @@ class DjangoDynamicHints(DynamicHintExtractor):
                             self._installed_app_edges(rel_settings, app, repo_root, app_modules)
                         )
                     continue
-                # ROOT_URLCONF and MIDDLEWARE name modules.
-                for module in values:
-                    resolved = _module_to_path(module, repo_root)
-                    if resolved:
-                        edges.append(
-                            DynamicEdge(
-                                source=rel_settings,
-                                target=resolved,
-                                edge_type="dynamic_imports",
-                                hint_source=self.name,
+                # ROOT_URLCONF names a module; MIDDLEWARE,
+                # AUTHENTICATION_BACKENDS and TEMPLATES name a module and a
+                # member of it (a class or a context processor function).
+                for entry in values:
+                    if name == "ROOT_URLCONF":
+                        resolved = _module_to_path(entry, repo_root)
+                        if resolved:
+                            edges.append(
+                                DynamicEdge(
+                                    source=rel_settings,
+                                    target=resolved,
+                                    edge_type="dynamic_imports",
+                                    hint_source=self.name,
+                                )
                             )
+                        continue
+                    found = _dotted_member(entry, repo_root)
+                    if found is None:
+                        continue
+                    target, member = found
+                    edges.append(
+                        DynamicEdge(
+                            source=rel_settings,
+                            target=target,
+                            edge_type="dynamic_uses" if member else "dynamic_imports",
+                            hint_source=self.name,
+                            imported_names=(member,) if member else (),
                         )
+                    )
 
         return edges
 
