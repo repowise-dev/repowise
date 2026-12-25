@@ -9,7 +9,8 @@ expansion from a bare name.
 
 The selection rules are what make this cheap enough to ship at 6 names per file:
 question-named symbols first (they are what the agent came for), then by
-declaration kind, then by position, with imports and private names dropped.
+relevance to the question, declaration kind and position, with imports, private
+names and inline tests dropped.
 """
 
 from __future__ import annotations
@@ -75,6 +76,79 @@ async def test_a_question_named_symbol_is_promoted_to_the_front(
     hits = [{"target_path": "shortcuts.py"}]
     await _hydrate_candidate_defines(session, repo_id, hits, question_ids={"resolve_url"})
     assert hits[0]["_defines"][0] == ("resolve_url", 146)
+
+
+async def test_only_names_about_the_question_are_listed_when_there_are_any(
+    session, repo_id, shortcuts
+) -> None:
+    hits = [{"target_path": "shortcuts.py"}]
+    await _hydrate_candidate_defines(
+        session, repo_id, hits, question="How is a URL resolved for a redirect?"
+    )
+    assert [n for n, _ in hits[0]["_defines"]] == ["resolve_url", "redirect"]
+
+    hits = [{"target_path": "shortcuts.py"}]
+    await _hydrate_candidate_defines(session, repo_id, hits, question="Why is login slow?")
+    assert [n for n, _ in hits[0]["_defines"]] == ["Http404", "redirect", "render", "resolve_url"]
+
+
+async def test_a_rust_files_inline_tests_are_dropped_unless_named(session, repo_id) -> None:
+    module = _sym(repo_id, 20, path="sweep.rs", name="tests", kind="module", line=60)
+    module.end_line = 100
+    session.add(module)
+    session.add(_sym(repo_id, 21, path="sweep.rs", name="run_sweep", kind="function", line=42))
+    session.add(_sym(repo_id, 22, path="sweep.rs", name="sweeps_stale", kind="method", line=66))
+    await session.commit()
+
+    async def defines(**asked) -> list[str]:
+        hits = [{"target_path": "sweep.rs"}]
+        await _hydrate_candidate_defines(session, repo_id, hits, **asked)
+        return [n for n, _ in hits[0]["_defines"]]
+
+    assert await defines(question="Where are stale rows swept?") == ["run_sweep"]
+    assert await defines(question="Why is login slow?") == ["run_sweep"]
+    assert await defines(question_ids={"sweeps_stale"}) == ["sweeps_stale"]
+
+
+async def test_a_module_named_tests_hides_names_only_in_rust(session, repo_id) -> None:
+    for row_id, (path, module_name) in enumerate(
+        [("runner.cpp", "tests"), ("support.rs", "test")], start=30
+    ):
+        module = _sym(repo_id, row_id, path=path, name=module_name, kind="module", line=1)
+        module.end_line = 100
+        session.add(module)
+        session.add(_sym(repo_id, row_id + 10, path=path, name="Runner", kind="class", line=5))
+    await session.commit()
+
+    hits = [{"target_path": "runner.cpp"}, {"target_path": "support.rs"}]
+    await _hydrate_candidate_defines(session, repo_id, hits, question="Why is login slow?")
+    assert [h["_defines"] for h in hits] == [[("Runner", 5)], [("Runner", 5)]]
+
+
+async def test_a_docstring_word_orders_names_but_drops_none(session, repo_id) -> None:
+    helper = _sym(repo_id, 50, path="cache.py", name="log_config", kind="function", line=90)
+    helper.docstring = "Writes the settings when the cache starts."
+    session.add(helper)
+    session.add(_sym(repo_id, 51, path="cache.py", name="RequestCache", kind="class", line=10))
+    await session.commit()
+
+    hits = [{"target_path": "cache.py"}]
+    await _hydrate_candidate_defines(session, repo_id, hits, question="How are settings loaded?")
+    assert [n for n, _ in hits[0]["_defines"]] == ["log_config", "RequestCache"]
+
+
+async def test_get_answer_ranks_the_names_by_its_question(setup_mcp, monkeypatch) -> None:
+    from repowise.server.mcp_server import get_answer
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+
+    asked = []
+
+    async def spy(*args, question="", **kwargs) -> None:
+        asked.append(question)
+
+    monkeypatch.setattr(answer_mod, "_hydrate_candidate_defines", spy)
+    await get_answer("how does login authenticate a user")
+    assert asked == ["how does login authenticate a user"]
 
 
 async def test_imports_are_not_offered_as_definitions(session, repo_id, shortcuts) -> None:
