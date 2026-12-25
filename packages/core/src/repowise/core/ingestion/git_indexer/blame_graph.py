@@ -32,9 +32,9 @@ import structlog
 from git.exc import GitCommandError
 
 from repowise.core.analysis.git_cli import run_git
-from repowise.core.fsutils import remove_tree
 
 from ._constants import _GRAPH_PACK_WINDOW_OPTIONS
+from ._folders import remove_tree
 
 logger = structlog.get_logger(__name__)
 

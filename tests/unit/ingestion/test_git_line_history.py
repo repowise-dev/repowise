@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.ingestion.git_indexer import GitIndexer, function_blame
+from repowise.core.ingestion.git_indexer._folders import remove_tree
 from repowise.core.ingestion.git_indexer.function_blame import BlameIndex, parse_blame
 from repowise.core.ingestion.git_indexer.line_history import (
     LineHistory,
@@ -653,7 +654,7 @@ def test_a_git_failing_at_any_call_answers_nothing(
 @pytest.mark.parametrize(
     ("module", "name", "value"),
     [
-        (_read, "_BASE_SECONDS", 0.2),
+        (_read, "_BASE_SECONDS", -1),
         (_changes, "_MAX_KEPT", 5),
         (_scratch, "_MAX_HUNKS", 1),
         (_read, "_COMMITS_PER_FILE", 0),
@@ -854,6 +855,17 @@ def test_an_interrupted_pass_removes_its_scratch(
     with pytest.raises(KeyboardInterrupt):
         read_line_history(*shaped)
     assert list(scratch_home.iterdir()) == []
+
+
+def test_a_folder_with_read_only_files_is_removed(tmp_path: Path) -> None:
+    inner = tmp_path / "scratch" / "objects"
+    inner.mkdir(parents=True)
+    for name in ("a", "b"):
+        (inner / name).write_bytes(b"x")
+        (inner / name).chmod(0o444)
+    remove_tree(tmp_path / "scratch")
+    assert list(tmp_path.iterdir()) == []
+    remove_tree(tmp_path / "scratch")  # already gone
 
 
 def test_two_passes_at_once_do_not_share_a_scratch(shaped: tuple[Path, list[str]]) -> None:

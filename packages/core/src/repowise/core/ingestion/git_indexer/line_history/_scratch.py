@@ -17,8 +17,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from repowise.core.fsutils import remove_tree
-
+from .._folders import remove_tree
 from ._git import Git, GiveUpError, chunks
 
 #: ``(old blob, new blob)``.
