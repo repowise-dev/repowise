@@ -3,7 +3,10 @@
 Excluded files are skipped at ingest time, but DB rows may predate an
 ``exclude_patterns`` / gitignore change, so read paths (MCP tools, editor-file
 generation) filter again at query time. This module is the single home for
-that logic; ``repowise.server.mcp_server._helpers`` delegates here.
+that logic; ``repowise.server.mcp_server._helpers`` delegates here. Traversal
+and Git history compile ``exclude_patterns`` through the same rewrites
+(:func:`file_patterns`, :func:`directory_patterns`), so ingest, history and
+query time agree on every path.
 """
 
 from __future__ import annotations
@@ -17,6 +20,36 @@ from typing import Any
 # Per-spec memo ceiling. Comfortably above any real repo's distinct path count,
 # low enough that 64 cached specs cannot pin unbounded memory.
 _MEMO_MAX = 200_000
+
+
+def file_patterns(patterns: Iterable[str]) -> list[str]:
+    """Keep ``/**/`` from matching the directory preceding it."""
+    result = []
+    for pattern in patterns:
+        stripped = pattern.rstrip(" ")
+        if stripped.endswith("/**/"):
+            pattern = stripped[:-1] + "/*/" + pattern[len(stripped) :]
+        result.append(pattern)
+    return result
+
+
+def directory_patterns(patterns: Iterable[str]) -> list[str]:
+    """Keep the directory itself traversable for a trailing ``/**`` rule."""
+    result = []
+    for pattern in file_patterns(patterns):
+        stripped = pattern.rstrip(" ")
+        if stripped.endswith("/**"):
+            pattern = stripped + "/*" + pattern[len(stripped) :]
+        result.append(pattern)
+    return result
+
+
+def excluded_file(path: str, files: Any, directories: Any) -> bool:
+    """A file is excluded if it or any parent directory is excluded."""
+    if files.match_file(path):
+        return True
+    parts = path.split("/")
+    return any(directories.match_file("/".join(parts[:i]) + "/") for i in range(1, len(parts)))
 
 
 def _gitignore_files(root: Path) -> tuple[Path, ...]:
@@ -79,7 +112,7 @@ def _compile_spec(root_key: str, _stamp: tuple[int, ...]) -> Any:
         patterns.extend(repowise_ignore_lines(ignore_file.parent, ignore_file.name))
     # Config last, so an ignore file's "!" line cannot re-include a file the
     # config excludes: the traverser applies the two separately.
-    patterns.extend(load_repo_config(root).get("exclude_patterns") or [])
+    patterns.extend(file_patterns(load_repo_config(root).get("exclude_patterns") or []))
     if not patterns:
         return None
     spec = _compile_gitignore(patterns)

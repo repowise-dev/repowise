@@ -150,3 +150,19 @@ async def test_a_malformed_repowise_ignore_line_is_skipped_everywhere(tmp_path: 
 
     spec = await health_exclude_spec(_FakeSession(), "repo-1", repo_path=tmp_path)
     assert spec.match_file(".pnp.cjs") is True
+
+
+def test_query_time_and_git_history_agree_on_a_trailing_globstar_dir(tmp_path: Path) -> None:
+    """``generated/**/`` excludes nested directories, not files directly in ``generated``."""
+    from repowise.core.exclusion import excluded_file
+
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "exclude_patterns:\n  - generated/**/\n", encoding="utf-8"
+    )
+    spec = build_exclude_spec(tmp_path)
+    indexer = GitIndexer(tmp_path)
+
+    for path, expected in (("generated/top.py", False), ("generated/sub/deep.py", True)):
+        assert is_excluded(path, spec) is expected
+        assert excluded_file(path, indexer._exclude, indexer._exclude_dirs) is expected

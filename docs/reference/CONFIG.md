@@ -90,6 +90,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 | `embedder` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `REPOWISE_EMBEDDER` (wins over the file) |
 | `embedding_model` | unset |  | The embedding model id. Unset uses the embedder's default. | `REPOWISE_EMBEDDING_MODEL` (wins over the file) |
 | `exclude_patterns` | `[]` |  | Extra paths to skip, as gitignore patterns. |  |
+| `analysis_paths` | `[]` |  | Repository-relative literal directories to include in analysis; empty means all. |  |
 | `commit_limit` | `5000` | >= 1 | How many of the newest commits are analysed. |  |
 | `follow_renames` | `false` |  | Follow files across renames in git history. |  |
 | `commit_graph` | `true` |  | Keep a changed-path commit graph in the repo's .git (objects/info/commit-graphs), so blame and file history read less of a long history. Off leaves .git untouched. |  |
@@ -126,6 +127,15 @@ Code-health rules live in [`health-rules.json`](#the-health-rulesjson-file).
 `--skip-tests`, `--skip-infra` and `--include-submodules` apply only to their
 run and are not stored here. A workspace records `--include-submodules` in
 `state.json`.
+
+### `analysis_paths`
+
+Set this to a list of literal directories relative to the indexed directory to
+limit analysis, for example `analysis_paths: [services/api, shared]`. An empty
+list selects the whole repository. After changing it, run
+`repowise update --index-only --defer-docs --refresh-git` to refresh history.
+History also respects the configured `exclude_patterns`, including ordered
+negations. Changing exclusions likewise requires a history refresh.
 
 ### `commit_limit`
 
