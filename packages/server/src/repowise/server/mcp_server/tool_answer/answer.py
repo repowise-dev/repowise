@@ -1302,6 +1302,7 @@ async def get_answer(
             agreement_dominant=agreement_dominant,
             resolved_pool=resolved_pool,
             graph_callers=graph_callers,
+            absent_names=retrieved.homonyms.get("absent", ()),
         )
         payload = await _neighbors(payload)
         degraded_legs = _degraded_legs(_retrieval_legs())

@@ -278,6 +278,39 @@ def _unmistakably_code(token: str) -> bool:
     return any(ch.islower() for ch in body) and any(ch.isupper() for ch in body[1:])
 
 
+_SENTENCE_END_RE = re.compile(r"(?<=[.?!])\s+|\n+")
+_ASKS_RE = re.compile(r"\b(?:what|how|where|when|why|who|which|does|do|is|are)\b", re.IGNORECASE)
+#: What brings a name in, before it: the name is not expected to exist yet.
+_BRINGS_IN_RE = re.compile(
+    r"\b(?:add(?:s|ed|ing)?|new|(?:chang|creat|declar|defin|expos|introduc|implement|mak|nam|"
+    r"replac|renam|support|writ|build)\w*)\b",
+    re.IGNORECASE,
+)
+#: Says what the code should become, wherever it stands.
+_PROPOSES_RE = re.compile(r"\b(?:should|could|let'?s|need\w*|want\w*)\b", re.IGNORECASE)
+_QUOTED_RE = re.compile(r"""`[^`]*`|"[^"]*"|(?<!\w)'[^']*'(?!\w)""")
+
+
+def asks_about_name(question: str, name: str) -> bool:
+    """Whether a sentence of *question* asks what existing code *name* does.
+
+    A name inside a pasted path, log line or placeholder (``src/x9f2/a.py``,
+    ``\\nByte``), a hash, and a name the sentence wants to bring in are not asked about.
+    """
+    if not re.search(r"[a-z][A-Z]|[A-Za-z]_[A-Za-z]", name) or re.fullmatch(r"[0-9a-fA-F]+", name):
+        return False
+    written = re.compile(rf"(?:^|[\s(\"'`]){re.escape(name)}(?:\(\))?(?=$|[\s)\"'`,;?!]|\.(?:\s|$)|'s\b)")
+    # Several quoted words are a log line, a command or an error text.
+    question = _QUOTED_RE.sub(lambda m: " " if len(m[0].split()) > 1 else m[0], question)
+    return any(
+        (at := written.search(sentence))
+        and _ASKS_RE.search(sentence, 0, at.start())
+        and not _BRINGS_IN_RE.search(sentence, 0, at.start())
+        and not _PROPOSES_RE.search(sentence)
+        for sentence in _SENTENCE_END_RE.split(question)
+    )
+
+
 def defined_identifiers(query: str, names: Container[str]) -> list[str]:
     """Code-shaped tokens of ``query`` (``_unmistakably_code``) that name an
     indexed symbol. ``names`` as for ``_embedded_identifiers``."""

@@ -939,8 +939,11 @@ def _degraded_grade(
     lead_outside_top: bool = False,
     graph_answered: bool = False,
     body_answered: bool = False,
+    name_absent: bool = False,
 ) -> tuple[str, str]:
     """:func:`_degraded_confidence` with what decided it, for telemetry."""
+    if name_absent and reason == "no-llm-provider":
+        return "low", "absent_name"
     if reason == "no-llm-provider" and graph_answered:
         return "medium", "graph_answered"
     if reason != "no-llm-provider":
@@ -1319,16 +1322,23 @@ def _absent_name_gate(s: _GradeState) -> None:
     Whatever the answer says, it describes something else, so it is not one to
     act on.
     """
-    if not s.absent_names:
-        return
-    bodies = [
-        f"{b.get('name')} {b.get('source')} {[w.get('name') for w in b.get('withheld_symbols') or []]}"
-        for b in s.symbol_bodies
-    ]
-    served = "\n".join([_retrieval_corpus(s.hits, include_paths=True), *bodies]).lower()
-    s.absent_names = tuple(n for n in s.absent_names if n.lower() not in served)
+    s.absent_names = names_without_evidence(s.absent_names, s.hits, s.symbol_bodies)
     if s.absent_names:
         s.confidence = "low"
+
+
+def names_without_evidence(
+    absent_names: Collection[str], hits: list[dict], symbol_bodies: list[dict]
+) -> tuple[str, ...]:
+    """Those of *absent_names* that nothing retrieved mentions either."""
+    if not absent_names:
+        return ()
+    bodies = [
+        f"{b.get('name')} {b.get('source')} {[w.get('name') for w in b.get('withheld_symbols') or []]}"
+        for b in symbol_bodies
+    ]
+    served = "\n".join([_retrieval_corpus(hits, include_paths=True), *bodies]).lower()
+    return tuple(n for n in absent_names if n.lower() not in served)
 
 
 def _identifier_gate(s: _GradeState) -> None:

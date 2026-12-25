@@ -12,7 +12,7 @@ import asyncio
 import os.path
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,9 @@ from repowise.core.symbol_spans import symbol_at
 from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._helpers import read_repo_file_text
 from repowise.server.mcp_server._line_hits import (
+    _GIT_GREP_SECONDS,
+    _git_paths,
+    _listed_files,
     prefetch_word_scans,
     production_only,
     scan_flags,
@@ -707,6 +710,36 @@ async def _names_nothing_in_code(token: str, guard: _TopicGuard, scope: str | No
     if "." in token or not _unmistakably_code(token):
         return False
     return await guard.written(token, scope) is False
+
+
+def names_no_file_mentions(root: Path | None, names: Collection[str]) -> tuple[str, ...]:
+    """Those of *names* that no file of the repository holds and no path carries.
+
+    :func:`_names_nothing_in_code` lets a comment or a file outside the scope
+    pass, which is enough to lower a grade but not to tell the reader the name
+    is missing. Any case, a singular and ``retry-policy`` for ``RetryPolicies``
+    count as holding it. Nothing is missing when git cannot say.
+    """
+    if root is None or not names:
+        return ()
+    paths = "\n".join(_listed_files(root))
+    return tuple(
+        n
+        for n in names
+        if n.isascii()
+        and not re.search(spelled := _any_spelling(n), paths, re.IGNORECASE)
+        and _git_paths(root, [*_MENTIONS_ARGS, spelled], _GIT_GREP_SECONDS, (0, 1)) == []
+    )
+
+
+_MENTIONS_ARGS = ("grep", "-l", "-z", "-i", "-I", "-E", "--no-color", "--untracked", "-e")
+
+
+def _any_spelling(name: str) -> str:
+    """A pattern, for git and Python alike, for *name* up to its plural ending."""
+    # Before the split, where the plural of an acronym (``userIDs``) is still whole.
+    singular = re.sub(r"(?<=\w{2})(?:ies|es|s)$", "", name)
+    return "[-_ ]?".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", singular))
 
 
 async def _trusted_over_topic(

@@ -385,21 +385,25 @@ def _rewrite_degraded_answer(payload: dict[str, Any]) -> None:
         )
 
 
-def _lead_with_graph_callers(payload: dict[str, Any]) -> None:
-    """Open an answer no model wrote with the callers the graph found.
+def _lead_with_findings(payload: dict[str, Any]) -> None:
+    """Open an answer no model wrote with the callers the graph found, or with
+    the names in the question that no code writes.
 
     Synthesised prose already had them as evidence; the keyless and union
-    replies are assembled text, so the graph's answer has to be stated. The
+    replies are assembled text, so a finding has to be stated. The
     lead file's users follow the answer that names that file.
     """
     sentence = payload.pop("_graph_callers_answer", None)
     users = payload.pop("_graph_neighbors_answer", None)
+    absent = payload.pop("_absent_names_answer", None)
     if not (payload.get("degraded") or payload.get("grounding") == "exact_symbol"):
         return
     if sentence:
         payload["answer"] = f"{sentence} {payload.get('answer') or ''}".rstrip()
     if users:
         payload["answer"] = f"{payload.get('answer') or ''} {users}".lstrip()
+    if absent:
+        payload["answer"] = f"{absent} {payload.get('answer') or ''}".rstrip()
 
 
 def _keep(payload: dict[str, Any], key: str, limit: int | None) -> None:
@@ -936,7 +940,7 @@ def _project(
         _serve_ranked_list(payload, question)
     else:
         _set_next_step(payload, question, expanded=expanded)
-    _lead_with_graph_callers(payload)
+    _lead_with_findings(payload)
     for key in _COLLECTIONS:
         if not payload.get(key):
             payload.pop(key, None)
