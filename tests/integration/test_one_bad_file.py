@@ -64,7 +64,7 @@ _BAD = {
     "a/tsconfig.json": '{"compilerOptions": {"baseUrl": 5}}',
     "b/tsconfig.json": '{"compilerOptions": {"baseUrl": null, "paths": {"@/*": ["src/*"]}}}',
     "a/template.yaml": "Resources:\n  A:\n    Type: [x]\n",
-    "a/nul.go": "package a\n\0\0\0\nfunc f() int { return 1 }\n",
+    "a/zero.go": "package a\n\0\0\0\nfunc f() int { return 1 }\n",
     "a/sum.go": f"package a\n\nvar x = {_LONG_SUM}\n".replace("'", '"'),
     "a/test_sum.py": f"from pathlib import Path\n\nX = {_LONG_SUM}\nY = Path(__file__).parent / 'x.py'\n",
     "a/Loop.java": _QUERY.format(name="Loop", body="var a = b.trim(); var b = a.trim();"),
@@ -140,7 +140,7 @@ def test_bad_files_leave_the_rows_of_the_others_as_they_were(repo: Path) -> None
         ("web/src/page.ts", "web/src/db.ts"),
         ("tests/test_app.py", "tests/conftest.py"),
         ("rs/a/src/lib.rs", "rs/b/src/lib.rs"),
-        ("go/square.go::Square::Area", "go/shape.go::Shape::Area"),
+        ("go/shape.go::Shape::Area", "go/square.go::Square::Area"),
     ):
         assert edge in linked
     assert ("src/sum_a.py", "dry_violation") in {row[:2] for row in alone["findings"]}
