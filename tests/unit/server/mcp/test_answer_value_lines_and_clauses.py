@@ -63,73 +63,60 @@ def test_evidence_counts_question_words_in_a_line_or_name() -> None:
     assert value_lines._evidence(nouns, "_safe_fts_search") == {"fts", "search"}
 
 
-def test_a_question_without_a_value_word_is_untouched() -> None:
-    hits = [{"target_path": "a.py", "score": 3.0}]
-    ctx = SimpleNamespace(path="/nowhere")
-    out = asyncio.run(value_lines.value_line_anchor_hits(ctx, None, "r", "How does X work?", set(), hits))
-    assert out is hits
-
-
 _APP = "def settings():\n    return dict(max_facet_size=30)\n"
 _NO_VALUE = "def settings():\n    return {}\n"
-_READABLE = "function facetEditor() {\n  return {maxFacetSize: 9};\n}\n"
-_MINIFIED = "function facetEditor() { " + "a();" * 600 + " return {maxFacetSize: 9}; }\n"
-_ASK = "What is the max facet size of the editor"
+_PAD = "a();" * 600
+# Every word of the question, each in another statement than the number.
+_SCATTERED = f"function f() {{ facet(); size(); editor(); {_PAD} return {{maxDepth: 9}}; }}\n"
+_ONE_LINE = f"function f() {{ {_PAD} return {{maxFacetSize: 9}}; }}\n"
+_READABLE = "function f() {\n  return {maxFacetSize: 9};\n}\n"
 
 
 @pytest.mark.parametrize(
-    ("app", "text", "origin", "question", "leads"),
+    ("app", "path", "text", "leads"),
     [
-        (_APP, _MINIFIED, "vendored", f"{_ASK}?", "pkg/app.py"),
-        (_APP, _MINIFIED, "generated", f"{_ASK}?", "pkg/app.py"),
-        (_NO_VALUE, _MINIFIED, "vendored", f"{_ASK}?", "docs.py"),
-        # A readable line counts wherever it stands, also as the only one.
-        (_APP, _READABLE, "vendored", f"{_ASK}?", "static/editor.js"),
-        (_NO_VALUE, _READABLE, "vendored", f"{_ASK}?", "static/editor.js"),
-        (_NO_VALUE, _READABLE, "generated", f"{_ASK}?", "static/editor.js"),
-        (_NO_VALUE, _READABLE, "tooling", f"{_ASK}?", "static/editor.js"),
-        # So does a long line of shipped code, and a bundle the question asks
-        # for, writes out or names code in.
-        (_APP, _MINIFIED, "production", f"{_ASK}?", "static/editor.js"),
-        (_APP, _MINIFIED, "vendored", f"{_ASK} in the vendored code?", "static/editor.js"),
-        (_APP, _MINIFIED, "vendored", f"{_ASK} in static/editor.js?", "static/editor.js"),
-        (_APP, _MINIFIED, "vendored", f"{_ASK} in facetEditor?", "static/editor.js"),
+        (_APP, "static/editor.min.js", _SCATTERED, "pkg/app.py"),
+        (_NO_VALUE, "static/editor.min.js", _SCATTERED, "docs.py"),
+        # The only place that sets the value leads, wherever it is.
+        (_NO_VALUE, "src/__generated__/limits.js", _ONE_LINE, "src/__generated__/limits.js"),
+        (_NO_VALUE, "vendor/editor.js", _READABLE, "vendor/editor.js"),
+        (_NO_VALUE, "scripts/limits.js", _READABLE, "scripts/limits.js"),
     ],
 )
-async def test_a_minified_bundle_line_does_not_set_the_value(
-    factory, session, repo_id, tmp_path, app, text, origin, question, leads
+async def test_a_minified_line_counts_the_words_beside_its_number(
+    factory, session, repo_id, tmp_path, app, path, text, leads
 ) -> None:
-    """The line in ``static/editor.js`` always carries more of the question's words."""
-    from repowise.core.persistence.models import GraphNode, HealthFileMetric, WikiSymbol
+    from repowise.core.persistence.models import WikiSymbol
 
-    script = "static/editor.js"
-    _git_repo(tmp_path, {"pkg/app.py": app, script: text})
-    for path, name, end in (
-        ("pkg/app.py", "settings", 2),
-        (script, "facetEditor", text.count("\n")),
-    ):
-        session.add(GraphNode(repository_id=repo_id, node_id=path, node_type="file"))
+    _git_repo(tmp_path, {"pkg/app.py": app, path: text})
+    for file_path, name, end in (("pkg/app.py", "settings", 2), (path, "f", text.count("\n"))):
         session.add(
             WikiSymbol(
                 repository_id=repo_id,
-                file_path=path,
-                symbol_id=f"{path}::{name}",
+                file_path=file_path,
+                symbol_id=f"{file_path}::{name}",
                 name=name,
                 qualified_name=name,
                 kind="function",
                 signature=name,
                 start_line=1,
                 end_line=end,
-                language="python" if path.endswith(".py") else "javascript",
+                language="python" if file_path.endswith(".py") else "javascript",
             )
         )
-    session.add(HealthFileMetric(repository_id=repo_id, file_path=script, code_origin=origin))
     await session.flush()
     ctx = SimpleNamespace(path=str(tmp_path), session_factory=factory)
     hits = [{"target_path": "docs.py", "score": 1.0}]
-    named = {"facetEditor"} & set(question.rstrip("?").split())
-    out = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, named, hits)
+    question = "What is the max facet size of the editor?"
+    out = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, set(), hits)
     assert out[0]["target_path"] == leads
+
+
+def test_a_question_without_a_value_word_is_untouched() -> None:
+    hits = [{"target_path": "a.py", "score": 3.0}]
+    ctx = SimpleNamespace(path="/nowhere")
+    out = asyncio.run(value_lines.value_line_anchor_hits(ctx, None, "r", "How does X work?", set(), hits))
+    assert out is hits
 
 
 @pytest.mark.parametrize(

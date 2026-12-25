@@ -9,8 +9,7 @@ carry the most of the question's other words, and anchors that symbol (the
 function around the line, or the constant it defines) so it reaches synthesis.
 
 A question naming code (``in get_answer``) means that code and what it imports
-directly, so a line outside that reach is not its answer. Without such a name, a
-minified line of a bundle is not one either: it holds words of many statements.
+directly, so a line outside that reach is not its answer.
 """
 
 from __future__ import annotations
@@ -31,12 +30,6 @@ from repowise.server.mcp_server._code_rationale import _salient_numbers
 from repowise.server.mcp_server._flow_path import file_adjacency
 from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import is_excluded, source_for
-from repowise.server.mcp_server._named_paths import files_written_in
-from repowise.server.mcp_server._origin_rank import (
-    demoted_origins,
-    file_origins,
-    is_demoted_path,
-)
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server.tool_answer.confidence import _is_value_question
 from repowise.server.mcp_server.tool_answer.hydration import _stem_hit, _text_stems
@@ -53,7 +46,10 @@ _VALUE_WORDS = frozenset(
 _SHAPE_WORDS = frozenset({"default", "value", "many", "much", "long", "large", "big", "set"})
 _GLOBS = [f"*.{ext}" for ext in sorted(CODE_EXTENSIONS - {"toml", "yaml", "yml", "sql"})]
 _MAX_LINES = 4000
+# A longer line is minified: many statements share it, so only the text this
+# close before a number tells what the number is.
 _MINIFIED_LINE = DuplicationLimits().minified_max_line_bytes
+_NEAR_CHARS = 40
 # A line must carry this many of the question's other words, counting its
 # enclosing function's name: one shared word is a coincidence in a large repo.
 _MIN_EVIDENCE = 2
@@ -94,6 +90,15 @@ def _evidence(nouns: list[str], text: str) -> set[str]:
     return {n for n in nouns if _stem_hit(n, stems)}
 
 
+def _line_evidence(nouns: list[str], words: list[str], text: str) -> set[str]:
+    """The question words of one line: of its best statement when it is minified."""
+    if len(text) <= _MINIFIED_LINE:
+        return _evidence(nouns, text)
+    assigns = re.compile(rf"(?:{'|'.join(words)})[A-Za-z_]*['\"]?\s*[:=]\s*-?[0-9]", re.IGNORECASE)
+    near = {text[max(0, m.start() - _NEAR_CHARS) : m.end()] for m in assigns.finditer(text)}
+    return max((_evidence(nouns, t) for t in near), key=len, default=set())
+
+
 async def _reach(
     session, repo_id: str, question_ids: set[str], flags: FileTestFlags, exclude_spec: Any = None
 ) -> set[str] | None:
@@ -116,30 +121,6 @@ async def _reach(
         return None
     adj = await file_adjacency(session, repo_id, exclude_spec)
     return owners | {n for o in owners for n in adj.get(o, ()) if not flags.is_test_material(n)}
-
-
-async def _without_bundle_lines(
-    session,
-    repo_id: str,
-    question: str,
-    lines: list[_Line],
-    flags: FileTestFlags,
-    exclude_spec: Any,
-) -> list[_Line]:
-    """*lines* without the minified ones of generated and vendored files.
-
-    An anchored symbol is exempt from the origin demotion that runs later, so
-    they are left out here. Kept when the question asks for such code or writes
-    the file out.
-    """
-    bundles = {ln.path for ln in lines if len(ln.text) > _MINIFIED_LINE}
-    if not bundles:
-        return lines
-    demoted = demoted_origins(question)
-    origins = await file_origins(session, repo_id, bundles, test_flags=flags)
-    bundles = {p for p in bundles if is_demoted_path(p, demoted, origins)}
-    bundles -= set(await files_written_in(session, repo_id, question, exclude_spec))
-    return [ln for ln in lines if ln.path not in bundles or len(ln.text) <= _MINIFIED_LINE]
 
 
 async def _holders(session, repo_id: str, lines: list[_Line]) -> dict[_Line, Any]:
@@ -193,11 +174,13 @@ def _asked_value(question: str) -> tuple[list[str], list[str]]:
     return (words, nouns) if nouns else ([], [])
 
 
-def _scored(nouns: list[str], holders: dict[_Line, Any]) -> list[tuple[int, int, _Line, Any]]:
+def _scored(
+    nouns: list[str], words: list[str], holders: dict[_Line, Any]
+) -> list[tuple[int, int, _Line, Any]]:
     """Lines whose text and holder name carry enough question words, scored."""
     out = []
     for ln, holder in holders.items():
-        found = _evidence(nouns, ln.text) | _evidence(nouns, holder.name or "")
+        found = _line_evidence(nouns, words, ln.text) | _evidence(nouns, holder.name or "")
         if len(found) >= _MIN_EVIDENCE:
             out.append((len(found), len(_evidence(nouns, ln.path)), ln, holder))
     return out
@@ -227,11 +210,9 @@ async def value_line_anchor_hits(
     reach = await _reach(session, repo_id, question_ids, flags, exclude_spec)
     if reach is not None:
         lines = [ln for ln in lines if ln.path in reach]
-    else:
-        lines = await _without_bundle_lines(session, repo_id, question, lines, flags, exclude_spec)
     if not lines:
         return hits
-    chosen = _winners(_scored(nouns, await _holders(session, repo_id, lines)))
+    chosen = _winners(_scored(nouns, words, await _holders(session, repo_id, lines)))
     if not chosen:
         return hits
     verified = def_verifier(ctx.session_factory, Path(str(root)))
