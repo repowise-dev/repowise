@@ -28,7 +28,7 @@ reader does not re-litigate it.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from itertools import chain
 from pathlib import Path
@@ -400,6 +400,45 @@ _IGNORE_RE = re.compile(r"<!--\s*repowise-drift-ignore(-file)?\s*-->")
 _CODE_SPAN_RE = re.compile(r"(`+).+?\1")
 
 
+# Block quote markers and indentation, which say nothing about the sentence.
+_LINE_PREFIX_RE = re.compile(r"[\s>]*")
+_LIST_ITEM_RE = re.compile(r"(?:[-*+\u2022]|\d{1,9}[.)])\s")
+# Lines that are a block of their own: a heading, HTML, a link or footnote
+# definition, an admonition (``:::`` or ``!!!`` or ``???``).
+_OWN_BLOCK_RE = re.compile(r"#{1,6}\s|<|\[[^\]]+\]:|:{3}|!{3}|\?{3}")
+# Two spaces, a backslash or ``<br>`` at the end of a line break it on purpose.
+_HARD_BREAK_RE = re.compile(r"(?: {2}|\\|<br\s*/?>\s*)$", re.I)
+
+
+def _stands_alone(text: str) -> bool:
+    """Whether *text* is a line no neighbour continues: its own block or a table row."""
+    return bool(_OWN_BLOCK_RE.match(text)) or "|" in _CODE_SPAN_RE.sub("", text)
+
+
+def _continued_text(previous: str, line: str) -> str:
+    """What *previous* says when *line* carries on its paragraph, else ``""``.
+
+    A sentence wraps only inside one paragraph. Joining across blocks would let
+    a phrase about another repository hide a missing path in the next one, so
+    every doubtful case reads as a new block.
+    """
+    before, after = _LINE_PREFIX_RE.match(previous), _LINE_PREFIX_RE.match(line)
+    if before[0].count(">") != after[0].count(">") or _HARD_BREAK_RE.search(previous):
+        return ""
+    text, current = previous[before.end() :], line[after.end() :]
+    if _LIST_ITEM_RE.match(current) or _stands_alone(current) or _stands_alone(text):
+        return ""
+    return text.strip()
+
+
+def _with_continued_text(lines: Iterable[tuple[int, str]]) -> Iterator[tuple[int, str, str]]:
+    """Each numbered line with the text it continues; a gap in the numbers is a block."""
+    previous_line, previous = 0, ""
+    for lineno, line in lines:
+        yield lineno, line, _continued_text(previous, line) if lineno == previous_line + 1 else ""
+        previous_line, previous = lineno, line
+
+
 def extract(text: str, doc_path: str) -> list[DocReference]:
     """Every checkable assertion *text* makes, deduplicated, in document order.
 
@@ -426,7 +465,7 @@ def extract_with_suppressed(
     trail = _SectionTrail()
     in_paragraph = False
     previous_line = 0
-    for lineno, line in prose_lines(text):
+    for lineno, line, carried in _with_continued_text(prose_lines(text)):
         marker = "<!--" in line and _IGNORE_RE.search(_CODE_SPAN_RE.sub("", line))
         if marker:
             if marker.group(1):
@@ -451,7 +490,7 @@ def extract_with_suppressed(
             _from_inline_code(line, lineno, doc_path),
             _from_commands(line, lineno, doc_path),
         ):
-            ref = replace(ref, section=section)
+            ref = replace(ref, section=section, previous_context=carried)
             if ref in seen:
                 continue
             seen.add(ref)
