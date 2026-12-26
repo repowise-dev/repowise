@@ -719,12 +719,6 @@ def _eligible_and_paged(
     return eligible, page_paths
 
 
-def file_page_paths(repo_path: Any) -> set[str] | None:
-    """Paths with a live file page; ``None`` when the store cannot be read."""
-    stored = run_async(_load_page_paths_and_hotspots(repo_path))
-    return None if stored is None else stored[0]
-
-
 async def _load_page_paths_and_hotspots(repo_path: Any) -> tuple[set[str], set[str]] | None:
     """Paths with a live file page, and the stored hotspot paths."""
     from sqlalchemy import select

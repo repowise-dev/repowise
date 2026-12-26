@@ -2071,19 +2071,17 @@ def _add_stale_pages(
 
 
 def _add_moved_hotspots(opts: UpdateOptions, run: UpdateRun) -> None:
-    """Plan the pages of files whose hotspot flag this run moves, changed or not.
+    """Plan the pages of files this run did not touch but whose hotspot flag it moves.
 
     Only for pages built from code: a run with a model returns here, so a moved
-    flag alone never asks it for a page.
+    flag alone never asks it for a page. Uncommitted edits store no git rows, so
+    they move no flag.
     """
-    if not run.index_only or not can_regenerate_pages(run, opts):
+    if run.working_tree_only or not run.index_only or not can_regenerate_pages(run, opts):
         return
-    from .deterministic import rank_page_hotspots
+    from .deterministic import pages_with_moved_hotspots
 
-    with timed(run.timings, "plan_pages.hotspots"):
-        moved = rank_page_hotspots(run)
-    planned = set(run.affected.regenerate)
-    moved = [path for path in moved if path not in planned]
+    moved = pages_with_moved_hotspots(run)
     if moved:
         run.affected.regenerate.extend(moved)
         _drop_from_decay(run.affected, set(moved))
@@ -2163,7 +2161,6 @@ def _analyze_changes(run: UpdateRun) -> None:
     from .deterministic import (
         hydrate_symbol_complexity,
         repo_wide_git_meta,
-        with_page_hotspots,
         with_stored_git_meta,
     )
 
@@ -2183,18 +2180,23 @@ def _analyze_changes(run: UpdateRun) -> None:
     drop_transient_git_signals(list(run.git_meta_map.values()))
     # No new commit: an empty map keeps the persist from walking for commits.
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
+    # A page built from code reads the rows this run stores; a model keeps its input.
+    rows = run.persisted_git_meta if run.index_only else run.git_meta_map
     # The pages that count history repo-wide are among those of a full render.
     run.render_git_meta = (
         repo_wide_git_meta(
             run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
         )
         if run.full_generation or run.renderer_changed
-        else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
+        else with_stored_git_meta(run.repo_path, rows, run.affected.regenerate)
     )
     if run.render_git_meta is None:
         _keep_pages_without_git(run)
-    if run.page_hotspots is not None:
-        run.render_git_meta = with_page_hotspots(run)
+    if run.index_only:
+        run.render_git_meta = {
+            path: {**row, **run.git_decay_map.get(path, {})}
+            for path, row in run.render_git_meta.items()
+        }
 
 
 def _keep_pages_without_git(run: UpdateRun) -> None:
@@ -2203,9 +2205,6 @@ def _keep_pages_without_git(run: UpdateRun) -> None:
     current = set(run.git_meta_map) | {fd.path for fd in run.file_diffs}
     kept = [p for p in run.affected.regenerate if p not in current]
     run.affected.regenerate = [p for p in run.affected.regenerate if p in current]
-    if run.page_hotspots is not None:
-        # Built from code, so the next update writes them.
-        run.affected.decay_only = list(dict.fromkeys([*run.affected.decay_only, *kept]))
     run.render_git_meta = run.git_meta_map
     message = f"Stored git history unreadable: {len(kept)} page(s) kept as they were"
     console.print(f"[yellow]{message}[/yellow]")

@@ -273,62 +273,33 @@ def repo_wide_git_meta(
     return as_full_index_git_rows(repo_path, full, git_meta_map, git_decay_map, exclude_patterns)
 
 
-def rank_page_hotspots(run: Any) -> list[str]:
-    """Set ``run.page_hotspots`` to the hotspots this run stores; the pages they outdate.
-
-    The store ranks its rows only after the pages are written, so a file indexed in
-    this run has no flag yet and an untouched one still has the last run's.
-    """
+def pages_with_moved_hotspots(run: Any) -> list[str]:
+    """Files outside the page plan whose page has a hotspot line this run makes wrong."""
     from repowise.core.generation.selection.selector import file_page_eligible
-    from repowise.core.pipeline.incremental import (
-        deleted_paths,
-        load_hotspot_inputs,
-        rank_hotspots,
-    )
 
-    stored = run_async(load_hotspot_inputs(run.repo_path))
-    if stored is None:
-        run.degraded.append("Hotspot flags unreadable: pages may miss them")
-        return []
-    before = {path for path, row in stored.items() if row["is_hotspot"]}
-    if run.working_tree_only:
-        # Uncommitted edits store no git rows, so no flag moves.
-        run.page_hotspots = before
-    elif run.full_git_summaries:
-        # A full history read replaces the stored rows with its own, already ranked.
-        run.page_hotspots = {p for p, row in run.git_meta_map.items() if row.get("is_hotspot")}
-    elif run.git_meta_map or run.git_decay_map:
-        gone = deleted_paths(run.repo_path, run.file_diffs)
-        run.page_hotspots = rank_hotspots(stored, run.git_meta_map, run.git_decay_map, gone=gone)
-    else:
-        run.page_hotspots = before
-    moved = (before ^ run.page_hotspots) & stored.keys()
-    if not moved:
-        return []
-    from .persistence import file_page_paths
+    from .persistence import _load_page_paths_and_hotspots
 
-    paged = file_page_paths(run.repo_path)
-    return sorted(
-        pf.file_info.path
-        for pf in run.parsed_files
-        if pf.file_info.path in moved
-        # Unknown pages: a page too many beats an old line no later update looks at.
-        and (paged is None or pf.file_info.path in paged)
-        # Without its flag a file with no symbols has no page: the persist retires it.
-        and file_page_eligible(pf, is_hotspot=pf.file_info.path in run.page_hotspots)
-    )
-
-
-def with_page_hotspots(run: Any) -> dict:
-    """The rows pages render from, as this run stores them. Copies: it stores the originals."""
-    return {
-        path: {
-            **meta,
-            **run.git_decay_map.get(path, {}),
-            "is_hotspot": path in run.page_hotspots,
-        }
-        for path, meta in run.render_git_meta.items()
+    planned = set(run.affected.regenerate)
+    # An idle row carries a flag only when it moved; a full history read ranks every file.
+    flags = {
+        path: row["is_hotspot"]
+        for path, row in {**run.git_meta_map, **run.git_decay_map}.items()
+        if "is_hotspot" in row and path not in planned
     }
+    if not flags:
+        return []
+    stored = run_async(_load_page_paths_and_hotspots(run.repo_path))
+    # Unknown pages: a page too many beats an old line no later update looks at.
+    paged, hot = stored or (flags.keys(), None)
+    return sorted(
+        path
+        for path, parsed in ((pf.file_info.path, pf) for pf in run.parsed_files)
+        if path in flags
+        and path in paged
+        and (hot is None or flags[path] != (path in hot))
+        # Without its flag a file with no symbols has no page: the persist retires it.
+        and file_page_eligible(parsed, is_hotspot=flags[path])
+    )
 
 
 def _with_repo_wide_git(

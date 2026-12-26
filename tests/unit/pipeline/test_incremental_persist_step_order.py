@@ -216,18 +216,18 @@ def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
     import subprocess
     from types import SimpleNamespace
 
-    from repowise.core.pipeline.incremental import deleted_paths
+    from repowise.core.pipeline.incremental.loaders import gone_git_paths
 
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "kept.py").write_text("x = 1\n")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    file_diffs = [
+    diffs = [
         SimpleNamespace(path="gone.py", status="deleted"),
         SimpleNamespace(path="new.py", status="renamed", old_path="kept.py"),
         SimpleNamespace(path="moved.py", status="renamed", old_path="old.py"),
     ]
 
-    assert deleted_paths(tmp_path / "pkg", file_diffs) == {"pkg/gone.py", "pkg/old.py"}
+    assert gone_git_paths(tmp_path / "pkg", diffs) == {"pkg/gone.py", "pkg/old.py"}
 
 
 async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch):

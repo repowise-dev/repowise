@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -80,39 +80,22 @@ async def load_stored_git_rows(
     repo_path: Any, paths: list[str] | None
 ) -> dict[str, dict[str, Any]] | None:
     """The whole stored git rows of *paths* (``None``: every file's); ``None`` when unreadable."""
-    from sqlalchemy.exc import SQLAlchemyError
-
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-    from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.persistence.database import resolve_db_url
     from repowise.core.pipeline.resume.rehydrate import stored_git_meta_for
 
-    if not _has_store(repo_path):
-        return None
-    engine = create_engine(resolve_db_url(repo_path))
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            return None if repo is None else await stored_git_meta_for(session, repo.id, paths)
-    except (SQLAlchemyError, OSError):
-        return None
-    finally:
-        await engine.dispose()
+    return await _read_git(
+        repo_path, lambda session, repo: stored_git_meta_for(session, repo, paths)
+    )
 
 
-async def load_hotspot_inputs(repo_path: Any) -> dict[str, dict[str, Any]] | None:
-    """What the hotspot flag of every stored file is ranked from; ``None`` when unreadable.
-
-    Five columns, not the whole rows: this reads every file of the repository on
-    each update.
-    """
-    from sqlalchemy import select
+async def _read_git(
+    repo_path: Any, read: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
+) -> dict[str, dict[str, Any]] | None:
+    """What *read* finds for the repository in its store; ``None`` when unreadable."""
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.database import resolve_db_url
-    from repowise.core.persistence.models import GitMetadata
 
     if not _has_store(repo_path):
         return None
@@ -120,44 +103,74 @@ async def load_hotspot_inputs(repo_path: Any) -> dict[str, dict[str, Any]] | Non
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
-            if repo is None:
-                return None
-            rows = await session.execute(
-                select(
-                    GitMetadata.file_path,
-                    GitMetadata.temporal_hotspot_score,
-                    GitMetadata.commit_count_90d,
-                    GitMetadata.history_only,
-                    GitMetadata.is_hotspot,
-                ).where(GitMetadata.repository_id == repo.id)
-            )
-            return {row.file_path: dict(row._mapping) for row in rows}
+            return None if repo is None else await read(session, repo.id)
     except (SQLAlchemyError, OSError):
         return None
     finally:
         await engine.dispose()
 
 
-def rank_hotspots(
-    stored: Mapping[str, dict],
-    fresh: Mapping[str, dict],
-    git_decay_map: Mapping[str, dict],
-    *,
-    gone: Collection[str],
-) -> set[str]:
-    """The hotspots of the rows ``persist_git_refresh`` is about to leave in the store."""
-    from repowise.core.ingestion.git_indexer import compute_percentiles
+def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]:
+    """Paths this range deleted or renamed away that are gone from disk and git.
 
-    rows = {}
-    for path in (stored.keys() | fresh.keys()) - set(gone):
-        # A decay row is partial, so it only refreshes a stored one.
-        row = {**stored.get(path, {}), **git_decay_map.get(path, {}), **fresh.get(path, {})}
-        rows[path] = {
-            key: row.get(key)
-            for key in ("temporal_hotspot_score", "commit_count_90d", "history_only")
-        }
-    compute_percentiles(list(rows.values()))
-    return {path for path, row in rows.items() if row.get("is_hotspot")}
+    Keyed like ``git_metadata``: relative to the git root, which is not the
+    indexed directory when the index covers a subdirectory.
+    """
+    from repowise.core.pipeline.persist import _FileLiveness
+
+    removed = {
+        path
+        for fd in file_diffs or []
+        for path in (
+            fd.path if fd.status == "deleted" else None,
+            getattr(fd, "old_path", None) if fd.status == "renamed" else None,
+        )
+        if path
+    }
+    if not repo_path or not removed:
+        return set()
+    liveness = _FileLiveness(repo_path, git_root_keyed=True)
+    top = liveness._git_toplevel()
+    try:
+        prefix = Path(repo_path).resolve().relative_to(top).as_posix() if top else ""
+    except ValueError:
+        return set()
+    candidates = {f"{prefix}/{path}" if prefix else path for path in removed}
+    return {path for path in candidates if not liveness.is_live(path)}
+
+
+async def rank_fresh_git_rows(
+    repo_path: Any,
+    fresh: Mapping[str, dict],
+    git_decay_map: MutableMapping[str, dict],
+    file_diffs: Iterable[Any],
+) -> None:
+    """Give the *fresh* rows the hotspot flag and percentiles the store will give them.
+
+    An update reads the history of its changed files only, and a rank needs every
+    file's: the others come from the store, aged by *git_decay_map*, without the
+    files *file_diffs* removed, as ``persist_git_refresh`` ranks them later. An idle
+    file whose hotspot flag moves gets the new one in its *git_decay_map* row. Raises
+    when the store cannot be read.
+    """
+    from repowise.core.ingestion.git_indexer import compute_percentiles
+    from repowise.core.persistence.crud import get_ranked_git_fields
+
+    if not (fresh or git_decay_map):
+        return
+    stored = await _read_git(repo_path, get_ranked_git_fields)
+    if stored is None:
+        raise LookupError("the stored git history is unreadable")
+    idle = {
+        path: {**row, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
+        for path, row in stored.items()
+        if path not in fresh
+    }
+    gone = gone_git_paths(repo_path, file_diffs)
+    compute_percentiles([row for path, row in {**idle, **fresh}.items() if path not in gone])
+    for path, row in idle.items():
+        if path not in gone and row["is_hotspot"] != bool(stored[path]["is_hotspot"]):
+            git_decay_map.setdefault(path, {"file_path": path})["is_hotspot"] = row["is_hotspot"]
 
 
 def as_full_index_git_rows(
@@ -172,8 +185,7 @@ def as_full_index_git_rows(
     An update indexes git for its changed files only, and the store still holds the
     rows of files removed or excluded since.
     *git_decay_map* holds what this run found of the idle files, whose commits leave
-    the 90 days unseen. Hotspots are ranked again over all of them: a fresh row has
-    no rank yet.
+    the 90 days unseen. Hotspots are ranked again over all of them.
     """
     from repowise.core.ingestion.git_indexer import GitIndexer, compute_percentiles
 
