@@ -408,6 +408,13 @@ def config_dependency_fingerprints(
             hashlib.sha256(rules_path.read_bytes()).hexdigest() if rules_path.exists() else None
         ),
     }
+    # They decide the code origin every file is judged by, and an edit to them
+    # touches none of the files they name. Added only when there are some, as above.
+    from repowise.core.code_origin import linguist_marks
+
+    marks = linguist_marks(repo_path)
+    if marks:
+        grouped["health"][".gitattributes"] = marks
 
     return {
         name: hashlib.sha256(
@@ -441,6 +448,23 @@ def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[s
     return {
         name for name in set(previous) | set(current) if previous.get(name) != current.get(name)
     }
+
+
+def health_scores_outdated(repo_path: Path | str, state: dict[str, Any]) -> bool:
+    """Whether the health bucket moved since the update that wrote *state*.
+
+    Linguist marks in ``.gitattributes`` move it without a config edit. A state
+    without the grouped hashes cannot tell, and a config that does not parse is
+    the update's to report.
+    """
+    stored = state.get("config_dependency_fingerprints")
+    if not isinstance(stored, dict):
+        return False
+    try:
+        current = config_dependency_fingerprints(repo_path)
+    except RepoConfigError:
+        return False
+    return stored.get("health") != current["health"]
 
 
 def _read_flat_scalar(text: str, key: str) -> str | None:

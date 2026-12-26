@@ -681,7 +681,7 @@ async def update_single_repo_index(
     - ``rescan_security=True`` rescans every file's security findings, not
       only the changed ones: the rescan a ``SECURITY_SCANNER_VERSION`` bump owes.
     """
-    from ...repo_config import load_repo_config
+    from ...repo_config import health_scores_outdated, load_repo_config
 
     alias = repo_path.name
     state = read_repo_state(repo_path)
@@ -695,6 +695,7 @@ async def update_single_repo_index(
     repo_follow_renames = flag(repo_config.get("follow_renames"), False)
 
     drift = _drift_requirements(*_config_changes(repo_path, state, repo_config))
+    rescore_health = rescore_health or health_scores_outdated(repo_path, state)
     has_persisted_index = await _has_persisted_repo_index(repo_path)
     if drift.requires_full_reindex and has_persisted_index:
         _log.info(

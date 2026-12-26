@@ -32,13 +32,7 @@ def _of(prefix: str, *columns: str) -> tuple[str, ...]:
 _ADDED = ("add_files", "rename_a_file", "add_a_conftest_above_untouched_tests")
 _MOVED = ("delete_a_file", "rename_a_file")
 _COUNT_CHANGED = ("add_files", *_MOVED)
-_WHILE_GENERATED = (
-    "mark_a_file_generated",
-    "edit_docs_only",
-    "edit_one_side_of_a_clone",
-    "break_a_clone",
-)
-_RANK_CHANGED = (*_COUNT_CHANGED, "add_a_conftest_above_untouched_tests", *_WHILE_GENERATED)
+_RANK_CHANGED = (*_COUNT_CHANGED, "add_a_conftest_above_untouched_tests")
 
 BY_DESIGN = (
     Known(
@@ -152,28 +146,22 @@ TO_FIX = (
         ("page_fts[symbol_spotlight].+row", "wiki_pages[symbol_spotlight].+row"),
     ),
     Known(
-        "a .gitattributes change does not reach the code origin of the files it names",
-        (
-            "component_snapshots.facts_json/hotspots",
-            "health_file_metrics.code_origin",
-            "health_findings[churn_risk].queue_reason",
-            "health_findings[prior_defect].queue_reason",
-            "health_findings[ungoverned_hotspot].-row",
-            "health_snapshots.hotspot_health",
-            "health_snapshots.production_average",
-            *_of("read_snapshots.payload_json/", "excluded", "in_scope", "totals"),
-        ),
-        _WHILE_GENERATED,
+        "a run takes its health snapshot before its full rescore",
+        ("health_snapshots.hotspot_health", "health_snapshots.production_average"),
+        ("mark_a_file_generated",),
     ),
     Known(
-        "the full rescore that corrects it runs after the snapshot is taken",
-        ("health_snapshots.production_average",),
+        "the same, where the rescore finds that a file has cooled down",
+        (
+            *_of("health_snapshots.", "average_health", "history_average"),
+            "health_snapshots.per_file_scores_json/shop/tables.py",
+        ),
         ("cool_untouched_hotspots",),
     ),
     Known(
         "the stored answer names the commit of the run before",
         ("read_snapshots.payload_json/basis",),
-        ("delete_a_file", "mark_a_file_generated", "edit_docs_only"),
+        ("delete_a_file", "edit_docs_only"),
     ),
     Known(
         "the snapshot of the commit that removes a path still counts it",
@@ -193,7 +181,7 @@ TO_FIX = (
     Known(
         "the same, where the rounded share in the text moves too",
         ("health_findings[prior_defect].reason",),
-        ("add_files", "add_a_conftest_above_untouched_tests", *_WHILE_GENERATED),
+        ("add_files", "add_a_conftest_above_untouched_tests"),
     ),
     Known(
         "a finding of an untouched file keeps its change entropy",
