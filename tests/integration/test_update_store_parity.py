@@ -792,3 +792,50 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     assert "rebuild.metrics" in _timings(incremental)
     assert snapshot.read_bytes() != before[0]
     _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-changed")
+
+
+def test_governance_findings_follow_the_hotspots_on_an_index_update(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The update runs no page step, and the hotspot flag it acts on is ranked last."""
+    incremental = tmp_path / "incremental" / "repo"
+    _seed(incremental)
+    runner = CliRunner()
+
+    def use(repo: Path) -> None:
+        monkeypatch.setenv(
+            "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}"
+        )
+
+    def governance(repo: Path) -> list[tuple]:
+        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+            return _rows(
+                conn,
+                "SELECT file_path, biomarker_type, severity, status, details_json, public_id "
+                "FROM health_findings WHERE biomarker_type = 'ungoverned_hotspot'",
+            )
+
+    def update(name: str) -> list[str]:
+        _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+        control = tmp_path / name / "repo"
+        shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+        use(control)
+        _invoke(runner, control, *_INIT)
+        use(incremental)
+        found = governance(incremental)
+        assert found == governance(control)
+        return [row[0] for row in found]
+
+    use(incremental)
+    _invoke(runner, incremental, *_INIT)
+    assert governance(incremental) == []
+
+    for turn in range(4):
+        body = "".join(f"    x{i} = {turn} + {i}\n" for i in range(60))
+        _write(incremental, {"src/app/names.py": f"def label(x):\n{body}    return str(x)\n"})
+        _commit(incremental, f"feat: labels {turn}")
+    assert update("control-hot") == ["src/app/names.py"]
+
+    _git(incremental, "rm", "-q", "src/app/names.py")
+    _commit(incremental, "refactor: drop labels")
+    assert update("control-gone") == []
