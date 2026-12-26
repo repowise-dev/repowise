@@ -20,7 +20,7 @@ describe("FilePath", () => {
 
   it("folds the package prefix only when asked", () => {
     const { rerender } = render(<FilePath path={LONG} fold />);
-    expect(screen.getByText("server")).toBeTruthy();
+    expect(screen.getByText(/^server ·$/)).toBeTruthy();
     expect(screen.getByText("mcp_server")).toBeTruthy();
     const visual = screen.getByText("tool_dependency.py").closest("[aria-hidden]");
     expect(visual?.textContent).not.toContain("repowise");
