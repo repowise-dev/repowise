@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import configparser
 import re
-import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -134,7 +133,7 @@ def _text(file: Path) -> str:
     try:
         if file.stat().st_size > _MAX_FILE_BYTES:
             return ""
-        return file.read_text(encoding="utf-8", errors="replace")
+        return file.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return ""
 
@@ -206,9 +205,11 @@ def _tox(root: Path) -> list[StatedCommand]:
 
 
 def _pyproject(root: Path) -> list[StatedCommand]:
+    from ...config_text import load_toml
+
     name, text = _root_file(root, "pyproject.toml")
     try:
-        tool = tomllib.loads(text).get("tool", {}) if "[tool." in text else {}
+        tool = load_toml(text, name).get("tool", {}) if "[tool." in text else {}
     except (ValueError, RecursionError):  # bad TOML, a number or a nesting past the limits
         return []
     tables = [

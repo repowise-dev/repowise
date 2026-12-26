@@ -180,6 +180,13 @@ def test_a_malformed_ci_file_states_nothing(tmp_path: Path, text: str) -> None:
     assert _commands(tmp_path, {".github/workflows/a.yml": text, ".gitlab-ci.yml": text}) == []
 
 
+def test_a_pyproject_saved_with_a_bom_gives_its_tasks(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.poe.tasks]\ntest = "pytest"\n', encoding="utf-8-sig"
+    )
+    assert _commands(tmp_path, {}) == ["poe test"]
+
+
 @pytest.mark.parametrize("value", ["", "9" * 5000, "[" * 3000 + "]" * 3000])
 def test_a_pyproject_that_cannot_be_read_states_nothing(tmp_path: Path, value: str) -> None:
     text = f"[tool.poe.tasks]\ntest = 'pytest'\n[tool.x]\na = {value}\n"
