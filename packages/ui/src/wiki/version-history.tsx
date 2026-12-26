@@ -1,10 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Clock, Diff, ArrowLeft } from "lucide-react";
+import { ChevronDown, ChevronRight, Diff, ArrowLeft } from "lucide-react";
 import type { DocPageVersion } from "@repowise-dev/types";
 import { cn } from "../lib/cn";
-import { Badge } from "../ui/badge";
 import { RelativeTime } from "../shared/relative-time";
 
 export interface VersionHistoryProps {
@@ -33,9 +32,9 @@ export function VersionHistory({
 
   if (selectedVersion) {
     return (
-      <div className="border border-[var(--color-border-default)] rounded-lg overflow-hidden">
+      <div className="border-y border-[var(--color-border-default)]">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-2 bg-[var(--color-bg-elevated)] border-b border-[var(--color-border-default)]">
+        <div className="flex items-center justify-between py-2 border-b border-[var(--color-border-default)]">
           <button
             onClick={() => {
               setSelectedVersion(null);
@@ -51,12 +50,11 @@ export function VersionHistory({
               v{selectedVersion.version}
             </span>
             <button
+              aria-pressed={showDiff}
               onClick={() => setShowDiff((d) => !d)}
               className={cn(
-                "flex items-center gap-1 text-xs px-2 py-0.5 rounded border transition-colors",
-                showDiff
-                  ? "bg-[var(--color-selection-wash)] border-[var(--color-selection-border)] text-[var(--color-text-primary)]"
-                  : "border-[var(--color-border-default)] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]",
+                "flex items-center gap-1 text-xs transition-colors hover:text-[var(--color-text-primary)]",
+                showDiff ? "text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]",
               )}
             >
               <Diff className="h-3 w-3" />
@@ -66,7 +64,7 @@ export function VersionHistory({
         </div>
 
         {/* Content */}
-        <div className="max-h-[500px] overflow-auto p-4">
+        <div className="max-h-[500px] overflow-auto py-4">
           {showDiff ? (
             <DiffView oldContent={selectedVersion.content} newContent={currentContent} />
           ) : (
@@ -86,15 +84,12 @@ export function VersionHistory({
         aria-expanded={expanded}
         className="flex items-center justify-between w-full py-3 transition-opacity hover:opacity-80"
       >
-        <div className="flex items-center gap-1.5">
-          <Clock className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
-          <span className="text-xs font-medium text-[var(--color-text-secondary)]">
-            Version History
+        <span className="text-xs font-medium text-[var(--color-text-secondary)]">
+          Version history{" "}
+          <span className="font-normal text-[var(--color-text-tertiary)]">
+            {versions.length} {versions.length === 1 ? "earlier version" : "earlier versions"}
           </span>
-          <Badge variant="outline" className="text-[10px] ml-1">
-            {versions.length} versions
-          </Badge>
-        </div>
+        </span>
         {expanded ? (
           <ChevronDown className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
         ) : (
@@ -105,15 +100,9 @@ export function VersionHistory({
       {expanded && (
         <div className="divide-y divide-[var(--color-border-default)]">
           {/* Current version */}
-          <div className="flex items-center justify-between px-4 py-2 bg-[var(--color-selection-wash)]">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-mono text-[var(--color-text-primary)]">
-                v{currentVersion}
-              </span>
-              <Badge variant="outline" className="text-[10px]">
-                current
-              </Badge>
-            </div>
+          <div className="flex items-baseline gap-2 py-2 text-xs">
+            <span className="font-mono text-[var(--color-text-primary)]">v{currentVersion}</span>
+            <span className="text-[var(--color-text-tertiary)]">current</span>
           </div>
 
           {/* Previous versions */}
@@ -121,17 +110,17 @@ export function VersionHistory({
             <button
               key={v.id}
               onClick={() => setSelectedVersion(v)}
-              className="flex items-center justify-between w-full px-4 py-2 hover:bg-[var(--color-bg-elevated)] transition-colors text-left"
+              className="flex items-center justify-between w-full py-2 hover:bg-[var(--color-bg-elevated)] transition-colors text-left"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-xs font-mono text-[var(--color-text-secondary)]">
                   v{v.version}
                 </span>
-                <span className="text-[10px] text-[var(--color-text-tertiary)] font-mono truncate">
+                <span className="min-w-0 text-xs text-[var(--color-text-tertiary)] font-mono [overflow-wrap:anywhere]">
                   {v.model_name}
                 </span>
               </div>
-              <span className="text-[10px] text-[var(--color-text-tertiary)] shrink-0 ml-2">
+              <span className="text-xs text-[var(--color-text-tertiary)] shrink-0 ml-2">
                 <RelativeTime date={v.archived_at} />
               </span>
             </button>
