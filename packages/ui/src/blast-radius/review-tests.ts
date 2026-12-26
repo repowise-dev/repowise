@@ -240,18 +240,27 @@ function closestTests({ list: listed, why, direct: tied, changed, commands }: Fo
 
 const ALWAYS_WHY = "because the index cannot tell what they reach";
 
+/** "3 of them reach the changed code.", or that they name the changed files when that is why all of them run. */
+function ownWhy(own: number, total: number, naming: number): string {
+  const does = naming === own ? ["names", "name", "the changed files"] : ["reaches", "reach", "the changed code"];
+  const who = own < total ? `${formatNumber(own)} of them` : own === 1 ? "It" : "They";
+  return `${who} ${own === 1 ? does[0] : does[1]} ${does[2]}.`;
+}
+
+/** How the tests the selection keeps apart are tied to the change: a fixture's scope is not an import. */
+function apartWhy(scoped: number, closure: number): string[] {
+  const parts: string[] = [];
+  if (scoped > 0) parts.push(`${formatNumber(scoped)} ${scoped === 1 ? "runs" : "run"} under a conftest.py that reaches it.`);
+  if (closure > 0) parts.push(`${formatNumber(closure)} ${closure === 1 ? "imports" : "import"} it only through other files.`);
+  return parts;
+}
+
 /** "3 of them reach the changed code. The other 108 run with every change, because ..." */
 function selectedWhy(t: ChangeTestsBlock, list: ListedTest[], total: number, apart: number): string {
   const always = t.always_run_total ?? 0;
   const own = total - always - apart;
-  const naming = list.filter((x) => x.why === WHY["named-by"]).length;
-  const verb = naming > 0 && naming === own ? (own === 1 ? "names" : "name") : own === 1 ? "reaches" : "reach";
-  const what = naming > 0 && naming === own ? "the changed files" : "the changed code";
-  const parts: string[] = [];
-  if (own > 0) parts.push(own === total ? `${own === 1 ? "It" : "They"} ${verb} ${what}.` : `${formatNumber(own)} of them ${verb} ${what}.`);
-  const [scoped, closure] = [t.broadcast_total ?? 0, t.import_closure_total ?? 0];
-  if (scoped > 0) parts.push(`${formatNumber(scoped)} ${scoped === 1 ? "runs" : "run"} under a conftest.py that reaches it.`);
-  if (closure > 0) parts.push(`${formatNumber(closure)} ${closure === 1 ? "imports" : "import"} it only through other files.`);
+  const parts = apartWhy(t.broadcast_total ?? 0, t.import_closure_total ?? 0);
+  if (own > 0) parts.unshift(ownWhy(own, total, list.filter((x) => x.why === WHY["named-by"]).length));
   if (always > 0) parts.push(`${own + apart > 0 ? "The other" : "These"} ${formatNumber(always)} run with every change, ${ALWAYS_WHY}.`);
   return parts.join(" ");
 }
