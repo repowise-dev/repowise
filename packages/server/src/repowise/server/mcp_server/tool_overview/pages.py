@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from repowise.core.analysis.dead_code.constants import _is_fixture_path
 from repowise.core.generation.entry_points import orientation_entry_points_view
 from repowise.core.generation.nav_titles import page_nav_title
 from repowise.core.persistence.crud import (
@@ -205,14 +206,9 @@ def _one_per_path(pages: list[Any]) -> list[Any]:
 
 
 def _drop_fixtures(ids: list[str], exclude_spec: Any) -> list[str]:
-    """Drop excluded ids and obvious fixture/test-data paths."""
+    """Drop excluded ids and files under a fixture/test-data directory."""
     return [
-        nid
-        for nid in ids
-        if not is_excluded(nid, exclude_spec)
-        and not any(
-            seg in nid.lower() for seg in ("fixture", "test_data", "testdata", "sample_repo")
-        )
+        nid for nid in ids if not is_excluded(nid, exclude_spec) and not _is_fixture_path(nid)
     ]
 
 
@@ -242,14 +238,7 @@ async def _resolve_entry_point_ids(session: Any, repository: Any, exclude_spec: 
         )
     )
     entry_nodes = filter_graph_nodes(
-        [
-            n
-            for n in result.scalars().all()
-            if not any(
-                seg in n.node_id.lower()
-                for seg in ("fixture", "test_data", "testdata", "sample_repo")
-            )
-        ],
+        [n for n in result.scalars().all() if not _is_fixture_path(n.node_id)],
         exclude_spec,
     )
     return orientation_entry_points_view(n.node_id for n in entry_nodes)
