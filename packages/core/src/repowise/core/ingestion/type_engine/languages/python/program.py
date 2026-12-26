@@ -439,8 +439,7 @@ class Program:
             return None
         given = self.returned(made)
         if given is not None and given[0] == "c" and "generator" in made.decl.mods:
-            first: Type = given[2][0]
-            return first
+            return given[2][0] if given[2] else given
         return given
 
     def _handed(self, info: MemberInfo, written: Type) -> Type:
