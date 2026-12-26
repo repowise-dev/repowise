@@ -187,7 +187,7 @@ function DrawerActions({
 }: BodyProps & { blockers: string[]; typedReason: string }) {
   const flagged = d.verification && d.verification !== "exact" ? d.verification : null;
   return (
-    <div className="space-y-3 border-b border-[var(--color-border-default)] px-4 py-3">
+    <div className="sticky top-0 z-10 space-y-3 border-b border-[var(--color-border-default)] bg-[var(--color-bg-root)] px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden">
         {marks}
         {flagged && <VerificationBadge verification={flagged} />}

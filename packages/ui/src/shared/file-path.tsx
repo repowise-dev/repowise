@@ -65,7 +65,7 @@ function UnderscoreBreaks({ text }: { text: string }) {
   ));
 }
 
-/** A slash-separated string that may wrap only after its slashes. `<wbr>`, so copying stays clean. */
+/** A slash-separated string that may wrap only after its slashes, or a `_` in a long segment. `<wbr>`, so copying stays clean. */
 export function SlashBreaks({ text }: { text: string }) {
   const segments = text.split("/");
   return (

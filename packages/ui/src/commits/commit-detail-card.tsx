@@ -20,6 +20,7 @@ import {
   reconcileSizeAndFixHistory,
 } from "./risk-copy";
 import type { CommitDetail } from "@repowise-dev/types/git";
+import { formatScore } from "@repowise-dev/types/health";
 import { ACTION_LINK } from "../shared/link-styles";
 
 /** Above this many files, the list starts collapsed. */
@@ -99,7 +100,8 @@ export function CommitDetailCard({
                 <li key={f.path} className="py-0.5 [overflow-wrap:break-word]">
                   <SlashBreaks text={f.path} />{" "}
                   <span className="tabular-nums text-[var(--color-success)]">
-                    {f.before?.toFixed(1)} to {f.after?.toFixed(1)}
+                    {f.before != null ? formatScore(f.before) : null} to{" "}
+                    {f.after != null ? formatScore(f.after) : null}
                   </span>
                 </li>
               ))}
