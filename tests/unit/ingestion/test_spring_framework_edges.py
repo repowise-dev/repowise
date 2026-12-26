@@ -402,3 +402,24 @@ class TestSpringRouteHandlers:
         )
 
         assert not _bound(_build_graph(tmp_path))
+
+
+class TestSpringResourceNodes:
+    def test_a_test_resource_is_marked_as_test_code(self) -> None:
+        from repowise.core.ingestion.framework_edges.spring import _add_resource_edges
+
+        class _Index:
+            def files_for_fqn(self, fqn: str) -> list[str]:
+                return ["src/main/java/x/AutoConfig.java"]
+
+        target = "src/main/java/x/AutoConfig.java"
+        cases = [
+            ("src/test/resources/META-INF/spring.factories", True),
+            ("src/main/resources/META-INF/spring.factories", False),
+        ]
+        for source, expected in cases:
+            graph = nx.DiGraph()
+            graph.add_node(target)
+            _add_resource_edges(graph, source, ["x.AutoConfig"], {target}, _Index())
+            assert graph.nodes[source]["is_test"] is expected
+            assert graph.has_edge(source, target)
