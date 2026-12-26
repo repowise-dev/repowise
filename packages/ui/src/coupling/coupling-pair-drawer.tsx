@@ -3,7 +3,7 @@
 import * as React from "react";
 import { ExternalLink } from "lucide-react";
 import { AdaptivePanel } from "../shared/adaptive-panel";
-import { HealthBadge } from "../health/health-badge";
+import { healthInk } from "../health/tokens";
 import { formatDate, formatDateTime } from "../lib/format";
 import { PAIR_MICRO as MICRO, PairAgentSection, PairFactGrid, type PairFact } from "./pair-drawer-parts";
 import {
@@ -47,7 +47,7 @@ const VERDICT: Record<CouplingSegment, { word: string; dot: string; body: string
   unexplained: {
     word: "Unexplained",
     dot: "bg-[var(--color-caution)]",
-    body: "Both files are in the dependency graph, and no import, type use, framework wiring, or read connects them. They move together for a reason the code does not state — a shared concept with no owner, a leaky abstraction, or copy-paste.",
+    body: "Both files are in the dependency graph, and no import, type use, framework wiring, or read connects them. They move together for a reason the code does not state: a shared concept with no owner, a leaky abstraction, or copy-paste.",
   },
   explained: {
     word: "Explained",
@@ -160,7 +160,6 @@ export function CouplingPairDrawer({
       open={edge !== null}
       onOpenChange={(o) => !o && onClose()}
       modal={false}
-      widthClassName="md:max-w-[640px]"
       eyebrow="Change coupling"
       title={
         edge ? (
@@ -265,7 +264,12 @@ export function CouplingPairDrawer({
                         {path.slice(0, path.length - basename(path).length)}
                         <span className="text-[var(--color-text-primary)]">{basename(path)}</span>
                       </p>
-                      <HealthBadge score={node?.score ?? null} />
+                      {node?.score == null ? null : (
+                        <span className="shrink-0 text-xs font-medium tabular-nums" style={{ color: healthInk(node.score) }}>
+                          <span className="sr-only">Health </span>
+                          {node.score.toFixed(1)}
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
                       {node?.module && <span className="font-mono">{node.module}</span>}
