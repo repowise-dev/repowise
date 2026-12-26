@@ -23,7 +23,7 @@ from typing import Any
 from repowise.core.analysis.actions.rules._text import code, few, plural
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
-from repowise.core.analysis.health.fix_first.text import basename, imports_it
+from repowise.core.analysis.health.fix_first.text import basename, uses_it
 from repowise.core.analysis.health.grading import format_score
 from repowise.core.analysis.security.paths import is_provider_key
 
@@ -134,9 +134,11 @@ def _perf(item: Item) -> str:
 
 
 #: Fix-first counts quoted after the title: the fact's label, and how a count reads.
-#: An item is a function or class, so importers count its file's.
+#: An item is a function or class, so the count is its file's. The second label is
+#: the first one's name in queues stored before 0.66.
 _FIX_FACTS = (
-    ("files that import its file", lambda n: imports_it(n, function=True)),
+    ("files that use its file", lambda n: uses_it(n, function=True)),
+    ("files that import its file", lambda n: uses_it(n, function=True)),
     ("changes in 90 days", lambda n: f"{plural(n, 'change')} in 90 days"),
 )
 

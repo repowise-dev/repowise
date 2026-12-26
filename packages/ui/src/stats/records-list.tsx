@@ -125,7 +125,7 @@ function fileRows(r: StatsRecords, file: Href): RecordRow[] {
     const c = r.most_central_file;
     rows.push(
       c.import_count != null
-        ? path("central", "Most imported file", c.path, count(c.import_count, "importers"))
+        ? path("central", "Most used file", c.path, count(c.import_count, "dependents"))
         : path("central", "Most central file", c.path, { sub: "ranked by import graph centrality" }),
     );
   }

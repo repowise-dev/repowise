@@ -22,7 +22,7 @@ from repowise.core.entry_candidacy import is_reachability_root
 from repowise.core.ids import ASSET_NODE_TYPE, SYMBOL_SEP, file_path_of, is_external
 
 from ...ingestion.barrels import BARREL_FILENAMES
-from ...ingestion.cohesion import records_no_use
+from ...ingestion.cohesion import is_written_import, records_no_use
 from ...ingestion.models import NON_CODE_EDGE_TYPES
 from .constants import never_flag_path
 from .cpp_reachability import build_cpp_package_files, is_cpp_file_reachable, is_cpp_path
@@ -184,7 +184,7 @@ def _is_structural_edge(neighbor: str, path: str, edge_data: Mapping[str, Any], 
 
 
 def file_dependency_neighbors(
-    graph: Any, path: str, *, incoming: bool, uses_only: bool = False
+    graph: Any, path: str, *, incoming: bool, uses_only: bool = False, imports_only: bool = False
 ) -> list[str]:
     """Structural file neighbours of *path* in the requested direction.
 
@@ -195,6 +195,9 @@ def file_dependency_neighbors(
     somewhere in the repository to go. ``uses_only`` also drops edges that
     record no use (a Go package sibling, the reverse of a header pair):
     reachability needs them, a count of the files that use *path* does not.
+    ``imports_only`` keeps the uses the source writes as an import, for text
+    that says so: a type used from the same package or a name a framework
+    registers is a use, not an import.
     """
     if path not in graph:
         return []
@@ -206,6 +209,10 @@ def file_dependency_neighbors(
         if is_external(neighbor) or graph.nodes.get(neighbor, {}).get("language") == "external":
             continue
         if uses_only and records_no_use(edge_data, source, target):
+            continue
+        if imports_only and not is_written_import(
+            edge_data.get("edge_type", "imports"), edge_data.get("hint_source")
+        ):
             continue
         if _is_structural_edge(neighbor, path, edge_data, graph):
             neighbors.append(neighbor)

@@ -100,7 +100,7 @@ def clean_summary(text: str, limit: int = _SUMMARY_CHARS) -> str:
 #: The shapes a structure-only module page summary takes: a path followed by
 #: what it defines or imports, or a coverage count. Not a description.
 _CODE_BUILT = re.compile(
-    r"^`[^`]+`(\s+(defines|imports|·)|\s*$)|\bis imported by\b|\bCovers the \d+|"
+    r"^`[^`]+`(\s+(defines|imports|·)|\s*$)|\bis imported by\b|\bis used by \d+ files? outside it\b|\bCovers the \d+|"
     r"belongs to the \w+ layer|\*\*Language:\*\*"
 )
 #: Files that stand for their package: the barrels, plus Go's package comment

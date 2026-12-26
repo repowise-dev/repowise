@@ -189,7 +189,7 @@ export function StructuralMap({
             // treat the subtree as one flattened graphic, which would hide the
             // marks - and every mark here is a button.
             role="group"
-            aria-label={`${marks.length} structural refactoring opportunities, one per file, plotted on file size against the number of files that import them. The ranked list below carries the same opportunities.`}
+            aria-label={`${marks.length} structural refactoring opportunities, one per file, plotted on file size against the number of files that use them. The ranked list below carries the same opportunities.`}
           >
             {geometry.yTicks.map((t) => (
               <g key={`y-${t}`}>
@@ -250,7 +250,7 @@ export function StructuralMap({
               textAnchor="middle"
               className="fill-[var(--color-text-tertiary)] text-[11px]"
             >
-              Files that import it
+              Files that use it
             </text>
             <text
               x={14}
