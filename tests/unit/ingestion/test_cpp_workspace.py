@@ -411,3 +411,61 @@ def test_a_function_head_export_macro_still_marks_the_definition(tmp_path):
     assert graph.nodes["src/brew.cc::Shown"]["is_exported_symbol"] is True
     for name in ("Local", "Hidden", "Quiet"):
         assert not graph.nodes[f"src/brew.cc::{name}"].get("is_exported_symbol")
+
+
+def _build_cpp_import_edges(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+    for rel, content in files.items():
+        _write(tmp_path, rel, content)
+    builder, parser = GraphBuilder(tmp_path), ASTParser()
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(parser.parse_file(info, Path(info.abs_path).read_bytes()))
+    return {
+        (a, b)
+        for a, b, data in builder.build().edges(data=True)
+        if data.get("edge_type") == "imports"
+    }
+
+
+def test_quoted_stdlib_named_header_beside_includer_resolves(tmp_path: Path) -> None:
+    """``#include "threads.h"`` resolves to a sibling header even though ``threads.h`` is stdlib (#8188)."""
+    edges = _build_cpp_import_edges(
+        tmp_path,
+        {
+            "src/main.c": (
+                '#include "threads.h"\n'
+                '#include "pool.h"\n'
+                "int main(void) { return thread_count() + pool_size(); }\n"
+            ),
+            "src/threads.h": "static inline int thread_count(void) { return 4; }\n",
+            "src/pool.h": "static inline int pool_size(void) { return 8; }\n",
+        },
+    )
+    assert ("src/main.c", "src/threads.h") in edges
+    assert ("src/main.c", "src/pool.h") in edges
+
+
+def test_angle_stdlib_named_header_beside_includer_still_dropped(tmp_path: Path) -> None:
+    """``#include <threads.h>`` does not bind to a sibling ``threads.h`` (#8188)."""
+    edges = _build_cpp_import_edges(
+        tmp_path,
+        {
+            "src/main.c": "#include <threads.h>\nint main(void) { return 0; }\n",
+            "src/threads.h": "static inline int thread_count(void) { return 4; }\n",
+        },
+    )
+    assert ("src/main.c", "src/threads.h") not in edges
+
+
+def test_quoted_stdlib_header_absent_beside_includer_does_not_guess_elsewhere(tmp_path: Path) -> None:
+    """``#include "stdio.h"`` with no sibling ``stdio.h`` stays dropped even if another dir has one (#8188)."""
+    edges = _build_cpp_import_edges(
+        tmp_path,
+        {
+            "src/main.c": '#include "stdio.h"\nint main(void) { return 0; }\n',
+            "vendor/stdio.h": "/* unrelated */\n",
+        },
+    )
+    assert ("src/main.c", "vendor/stdio.h") not in edges
+    assert edges == set()
