@@ -80,11 +80,11 @@ def test_index_behind_head_warns_with_update(repo: Path) -> None:
     assert _git(repo, "rev-parse", "HEAD")[:8] in row.detail
 
 
-def test_sync_commit_missing_from_history_warns_with_since(repo: Path) -> None:
+def test_sync_commit_missing_from_history_says_update_rebuilds(repo: Path) -> None:
     row = _rows(repo, "12345678")["index-freshness"]
     assert (row.level, row.ok) == ("warn", True)
-    assert row.fix == "repowise update --since <ref>"
-    assert "12345678 is not in this repository's history" in row.detail
+    assert row.fix == "repowise update"
+    assert "no longer in this repository's history" in row.detail
 
 
 def test_no_row_without_a_commit_to_compare(repo: Path) -> None:

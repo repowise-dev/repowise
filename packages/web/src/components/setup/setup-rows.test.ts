@@ -111,14 +111,14 @@ describe("deriveSetup", () => {
     expect(rung(view, "map")[0]!.command).toBe("repowise update");
   });
 
-  it("offers --since when the indexed commit is no longer in the history", () => {
+  it("says the update rebuilds when the indexed commit is no longer in the history", () => {
     const s = setupFixture();
     const index = { ...s.index, state: "behind" as const, live_head: "9999999aaa", indexed_commit_missing: true };
     const row = rung(deriveSetup({ ...s, index }, OPTS), "map")[0]!;
     expect(row.id).toBe("index-behind");
-    expect(row.command).toBe("repowise update --since <ref>");
+    expect(row.command).toBe("repowise update");
     expect(row.detail).toEqual({ key: "index.detailMissing", values: { indexed: "abcdef1" } });
-    expect(row.prompt!.command).toBe("repowise update --since <ref>");
+    expect(row.prompt!.command).toBe("repowise update");
     expect(row.prompt!.state).toContain("abcdef1, which is no longer in this repository's history");
   });
 

@@ -894,8 +894,8 @@ def _persist_index_only_update(
     )
     if require_config_rebuild_success and len(degraded) > degraded_before_persist:
         raise RuntimeError(
-            "Configuration rebuild did not update every dependent store; "
-            "the previous fingerprint was retained so the next update retries."
+            "The rebuild did not update every dependent store; "
+            "the previous state was retained so the next update retries."
         )
     from repowise.cli.helpers import config_fingerprint
     from repowise.core.repo_config import config_dependency_fingerprints
