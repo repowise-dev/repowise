@@ -241,7 +241,13 @@ def test_a_folder_the_flow_starts_in_says_nothing_about_its_callees():
 
 
 def test_a_name_presents_by_its_first_word_only():
-    names = ["validate_hex_color", "print_summary", "_echo_line", "store_print_job"]
+    names = [
+        "validate_hex_color",
+        "print_summary",
+        "_echo_line",
+        "store_print_job",
+        "_setup_logging",
+    ]
     kept = _kept("app/run.py::run", *(f"app/m{i}.py::{name}" for i, name in enumerate(names)))
     assert kept == {"validate_hex_color", "store_print_job"}
 

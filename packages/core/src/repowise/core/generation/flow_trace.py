@@ -4,8 +4,8 @@ The walk keeps the callees that carry the operation and leaves out the ones
 that only present it:
 
 * **Skip filter.** A callee whose name starts with a word for printing, logging,
-  styling or hinting (``print``, ``hint``, ``progress`` ...), or whose file or a
-  folder of its own is called so, is listed as skipped, not traced, and so is a
+  styling or hinting (``print``, ``hint``, ``progress`` ...), whose name holds ``logging``
+  or its like, or whose file or a folder of its own is called so, is listed as skipped, not traced, and so is a
   call made on a ``with`` line (a context manager sets up, it does not do the work).
 * **Branch discounts.** Each call is classed by the block around it: always,
   conditional, loop, early return, error handler or cleanup. A call under a branch
@@ -76,6 +76,8 @@ BRANCH_DISCOUNT = {
 _PLUMBING = frozenset(
     ["output", "outputs", "logger", "logging", "ui", "console", "print", "echo", "hint", "hints", "mascot", "progress", "spinner", "banner", "emoji", "width", "color", "colour", "telemetry", "tip", "tips", "display", "panel", "notice", "notices", "announce"]
 )
+# These say it wherever they stand in a name: ``setup_logging``, ``get_logger``.
+_PLUMBING_ANYWHERE = frozenset(["logger", "logging", "mascot", "spinner", "telemetry"])
 _TOKEN_SPLIT = re.compile(r"[_\W]+|(?<=[a-z])(?=[A-Z])")
 
 
@@ -148,7 +150,7 @@ def _discount(site: CallSite) -> float:
 
 
 def is_plumbing(attrs: dict, node: str, home: Sequence[str] = ()) -> bool:
-    """Whether a callee presents or logs rather than works: what its name starts with, or its file.
+    """Whether a callee presents or logs rather than works: what its name says, or its file.
 
     *home* is the path of the file the flow starts in. The folders both share say where
     the application lives, not what the callee does: ``ui/`` may hold all of a frontend.
@@ -156,7 +158,8 @@ def is_plumbing(attrs: dict, node: str, home: Sequence[str] = ()) -> bool:
     name = attrs.get("name") or node.rsplit("::", 1)[-1]
     parts = PurePosixPath(attrs.get("file_path") or "").parts
     shared = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(parts, home, strict=False)))
-    words = set(_tokens(name)[:1])
+    named = _tokens(name)
+    words = {*named[:1], *_PLUMBING_ANYWHERE.intersection(named)}
     if own := parts[shared:]:
         words.update(_tokens(PurePosixPath(own[-1]).stem), (folder.lower() for folder in own[:-1]))
     return bool(words & _PLUMBING)
