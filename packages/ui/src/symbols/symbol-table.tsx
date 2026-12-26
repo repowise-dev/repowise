@@ -11,6 +11,7 @@ import { MoreFilters } from "../shared/more-filters";
 import { RowActions } from "../shared/row-actions";
 import { VirtualizedTable } from "../shared/virtualized-table";
 import { docsPagePath, filePageId } from "../shared/entity/routes";
+import { TABLE_HEAD } from "../shared/table-styles";
 import { FilePath } from "../shared/file-path";
 import { cn } from "../lib/cn";
 import { importancePercent, symbolWords } from "./symbol-words";
@@ -59,8 +60,7 @@ export interface SymbolTableProps {
 /** Where code health calls a method critical, bar its allowance for flat dispatch. */
 const VERY_COMPLEX = 25;
 
-const HEAD_CELL =
-  "py-2 text-left font-mono text-[10px] font-normal uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
+const HEAD_CELL = cn("py-2 text-left", TABLE_HEAD);
 
 /** One yes/no filter. */
 function FacetToggle({
@@ -292,7 +292,6 @@ export function SymbolTable({
             estimateRowHeight={56}
             aria-label="Symbols"
             className="overflow-x-auto"
-            headerClassName="bg-[var(--color-bg-root)]"
             header={
               <tr className="border-b border-[var(--color-border-default)]">
                 <th scope="col" className={cn(HEAD_CELL, "pr-6")}>

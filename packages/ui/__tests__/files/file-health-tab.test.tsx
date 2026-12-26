@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { FileHealthTab } from "../../src/files/file-health-tab.js";
 import type {
   FileDetailHealth,
@@ -62,6 +62,20 @@ describe("FileHealthTab", () => {
       expect(screen.getByText(`func_${i}`)).toBeTruthy();
       expect(screen.getByText(`Owner ${i}`)).toBeTruthy();
     }
+  });
+
+  it("leads with the costliest finding and folds past ten", () => {
+    const findings = Array.from({ length: 12 }, (_, i) => ({
+      ...makeFinding(i),
+      health_impact: i / 10,
+    }));
+    render(<FileHealthTab health={makeHealth(findings)} functionBlame={[]} />);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(10);
+    expect(rows[0]).toHaveTextContent("Finding reason 11");
+    fireEvent.click(screen.getByRole("button", { name: "Show all 12" }));
+    expect(screen.getByText("Finding reason 0")).toBeTruthy();
+    expect(screen.queryByText("−0.00")).toBeNull();
   });
 
   it("renders the median-age cell from hoisted compute and the blame header", () => {

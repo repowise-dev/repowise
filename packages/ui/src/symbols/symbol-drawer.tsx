@@ -45,7 +45,6 @@ export function SymbolDrawer({
         id ? <SheetHeading name={id.name} detail={`${id.file_path}:${id.start_line}`} /> : "Symbol"
       }
       titleClassName={SHEET_HEADING_CLASS}
-      widthClassName="md:max-w-[680px]"
     >
       {data && id && (
         <div className="space-y-5 px-4 py-4">
