@@ -7,7 +7,10 @@ const SEGMENT_LABELS: Record<string, string> = {
   coverage: "Tests",
   tests: "Tests",
   drift: "Doc drift",
+  refactoring: "Refactoring",
   "refactoring-targets": "Refactoring Targets",
+  report: "Report",
+  stats: "Stats",
   trend: "Trend",
   search: "Search",
   graph: "Graph",
@@ -52,7 +55,10 @@ export const SEGMENT_MESSAGE_KEYS: Record<string, string> = {
   coverage: "coverage",
   tests: "tests",
   drift: "docDrift",
+  refactoring: "refactoring",
   "refactoring-targets": "refactoringTargets",
+  report: "report",
+  stats: "stats",
   trend: "trend",
   search: "search",
   graph: "graph",
@@ -84,7 +90,14 @@ export function getRepoBreadcrumbSegmentMessageKey(
   index: number,
 ): string | undefined {
   if (index === 1 && segments[0] === "decisions") return "decision";
+  if (index === 1 && segments[0] === "docs" && segments[1] === "coverage") return "docFreshness";
   return SEGMENT_MESSAGE_KEYS[segments[index]];
+}
+
+/** Whether a step above the page on screen is a page itself. A folder of a file and the modules index are not. */
+export function isRepoBreadcrumbPage(segments: readonly string[], index: number): boolean {
+  if (segments[0] === "files") return index === 0;
+  return !(segments[0] === "modules" && index === 0);
 }
 
 export function getRepoBreadcrumbSegmentLabel(segment: string): string {
