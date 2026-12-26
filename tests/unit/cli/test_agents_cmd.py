@@ -128,7 +128,7 @@ def test_add_ends_with_the_restart_and_the_first_question(repo: Path) -> None:
     payload = _json(["agents", "add", str(repo), "--target", "vscode", "-y"])
     # Already wired and unchanged: no restart, still the question.
     assert payload["restart_hosts"] == []
-    assert payload["first_prompt"].startswith("Use Repowise to")
+    assert payload["first_prompt"].startswith("Call Repowise's get_overview")
 
 
 def test_add_json_names_the_hosts_it_wrote(repo: Path) -> None:
