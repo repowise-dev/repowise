@@ -142,6 +142,7 @@ def test_doctor_gives_the_way_out_as_the_fix(repo: Path) -> None:
     assert "Move wiki.db" in table
     assert "Next: Move wiki.db" in table
     assert "setup step" not in table
+    assert "Evidence freshness" not in table
 
 
 _READERS = [
