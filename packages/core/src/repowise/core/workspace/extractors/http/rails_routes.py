@@ -48,6 +48,10 @@ _SCOPE_RE = re.compile(
 _RESOURCES_RE = re.compile(r"\b(resources|resource)\s+([^\n]+)")
 _DIRECT_RE = re.compile(r"\b(get|post|put|patch|delete)\s+(?:[\"']([^\"']+)[\"']|:(\w+))")
 _ROOT_RE = re.compile(r"\broot\b")
+_MEMBER_BLOCK_RE = re.compile(r"\s*member\s*(?:do\b|\{)")
+_COLLECTION_BLOCK_RE = re.compile(r"\s*collection\s*(?:do\b|\{)")
+# `on: :collection` or the hash-rocket `:on => :collection`.
+_ON_COLLECTION_RE = re.compile(r"(?:\bon:|:on\s*=>)\s*:collection\b")
 _MATCH_RE = re.compile(
     r"\bmatch\s+[\"']([^\"']+)[\"'][^\n]*?(?:via:\s*|:via\s*=>\s*)(?:\[([^\]]*)\]|%i\[([^\]]*)\]|:(\w+))"
 )
@@ -175,10 +179,11 @@ def _match_scope(line: str) -> _Scope | None:
         prefix = f"/{sc.strip('/')}" if sc else ""
         return _Scope(kind="scope", prefix=prefix)
 
-    if re.search(r"\bmember\b", line):
+    # The block forms only: `get :preview, on: :member` is a route, not a scope.
+    if _MEMBER_BLOCK_RE.match(line):
         return _Scope(kind="member")
 
-    if re.search(r"\bcollection\b", line):
+    if _COLLECTION_BLOCK_RE.match(line):
         return _Scope(kind="collection")
 
     return None
@@ -337,7 +342,7 @@ def _direct_verb_path(line: str, p: str, stack: list[_Scope]) -> str:
     if res is None:
         return f"{_current_base(stack)}/{p}"
 
-    in_coll = any(s.kind == "collection" for s in stack) or "on: :collection" in line
+    in_coll = any(s.kind == "collection" for s in stack) or bool(_ON_COLLECTION_RE.search(line))
     id_part = "" if in_coll or res.singular else "/:id"
     return f"{prefixes}/{res.resource}{id_part}/{p}"
 
