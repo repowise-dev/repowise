@@ -609,11 +609,30 @@ async def populated_db(session: AsyncSession, repo_id: str) -> str:
     return rid
 
 
+def _reset_mcp_globals(mcp_mod) -> None:
+    """Clear the MCP module's global state, workspace state included."""
+    for name in (
+        "_session_factory",
+        "_fts",
+        "_vector_store",
+        "_decision_store",
+        "_repo_path",
+        "_registry",
+        "_workspace_root",
+        "_embedder_status",
+        "_release_check",
+        "_release_announced",
+    ):
+        setattr(mcp_mod, name, None)
+
+
 @pytest.fixture
 async def setup_mcp(factory, fts, vector_store, populated_db, tmp_path):
     """Configure the MCP module's global state for testing."""
     import repowise.server.mcp_server as mcp_mod
 
+    # Before as well as after: a test outside this folder may have left some set.
+    _reset_mcp_globals(mcp_mod)
     mcp_mod._session_factory = factory
     mcp_mod._fts = fts
     mcp_mod._vector_store = vector_store
@@ -622,17 +641,7 @@ async def setup_mcp(factory, fts, vector_store, populated_db, tmp_path):
 
     yield populated_db
 
-    # Reset globals (including workspace state)
-    mcp_mod._session_factory = None
-    mcp_mod._fts = None
-    mcp_mod._vector_store = None
-    mcp_mod._decision_store = None
-    mcp_mod._repo_path = None
-    mcp_mod._registry = None
-    mcp_mod._workspace_root = None
-    mcp_mod._embedder_status = None
-    mcp_mod._release_check = None
-    mcp_mod._release_announced = None
+    _reset_mcp_globals(mcp_mod)
 
 
 @pytest.fixture
