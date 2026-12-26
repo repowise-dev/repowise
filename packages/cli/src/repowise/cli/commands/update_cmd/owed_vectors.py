@@ -64,10 +64,24 @@ def embed_owed_pages(repo_path: Path, embedder_name: str) -> EmbedOutcome | None
         store = build_vector_store(repo_path, build_embedder(embedder_name, repo_path)) if locked else None
         if store is None:
             return None
+        if left_to_other_model(repo_path, store):
+            return None
         outcome = run_async(_embed_owed(repo_path, store))
         if outcome is not None and not outcome.failed:
             _mark_available(repo_path)
         return outcome
+
+
+def left_to_other_model(repo_path: Path, store: Any) -> bool:
+    """Whether *store* holds another model's vectors, which one update must not add to; says so."""
+    from repowise.cli.providers.vector_store import say_vectors_kept
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+    if not isinstance(store, NumpyVectorStore) or not run_async(store.holds_other_model()):
+        return False
+    say_vectors_kept(vectors_dir(repo_path), other_model=True)
+    return True
 
 
 def _owes(repo_path: Path) -> bool:

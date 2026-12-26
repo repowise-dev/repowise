@@ -410,10 +410,14 @@ def _render_pages(
         elif resolved_vector_store is None and embedder_name != "mock":
             from repowise.cli.providers import build_embedder, build_vector_store
 
+            from .owed_vectors import left_to_other_model
+
             try:
                 resolved_vector_store = build_vector_store(
                     repo_path, build_embedder(embedder_name, repo_path)
                 )
+                if left_to_other_model(repo_path, resolved_vector_store):
+                    resolved_vector_store = None
             except Exception as exc:  # embedding is optional; FTS still indexes
                 degraded.append(f"Page embedding: {exc}")
 

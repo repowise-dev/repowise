@@ -273,6 +273,38 @@ def test_a_missing_key_leaves_the_vectors_and_owes_the_changed_pages(key, config
     assert _update(repo, embedder)[::2] == (0, 0)
 
 
+@pytest.mark.parametrize("new_commit", [False, True])
+def test_another_working_model_adds_nothing_to_the_stored_vectors(
+    key, monkeypatch, new_commit
+) -> None:
+    from repowise.cli.providers.vector_store import _KEPT_NOTICE_SHOWN
+
+    repo, embedder, set_key = key
+    before = _vector_files(repo)
+    set_key(False)
+    _edit(repo, "A newer text")
+    assert _update(repo, embedder)[0] == 0
+    _KEPT_NOTICE_SHOWN.clear()  # the next update is another process
+
+    other = FakeEmbedder()
+    other._model_name = "other"  # same width
+    monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda *_a, **_k: other)
+    if new_commit:
+        _edit(repo, "The newest text")
+    code, output, requests = _update(repo, other)
+    assert (code, requests) == (0, 0), output
+    assert output.count("another embedding model wrote them") == 1
+    assert _vector_files(repo) == before
+    debt = read_debt(repo / ".repowise" / DEBT_FILENAME)
+    assert debt is not None and PAGE in debt.failed
+
+    set_key(True)
+    assert _update(repo, embedder)[0] == 0
+    newest = "The newest text" if new_commit else "A newer text"
+    assert newest in (_snippet(repo, embedder) or "")
+    assert not (repo / ".repowise" / DEBT_FILENAME).exists()
+
+
 def test_a_docs_update_without_a_key_owes_the_pages_it_wrote(key) -> None:
     repo, embedder, set_key = key
     before = _vector_files(repo)

@@ -126,8 +126,10 @@ _LEGACY_NOTICE_SHOWN: set[Path] = set()
 _KEPT_NOTICE_SHOWN: set[Path] = set()
 
 
-def say_vectors_kept(store_dir: Path) -> None:
+def say_vectors_kept(store_dir: Path, *, other_model: bool = False) -> None:
     """Say, once per process, that this run leaves a real embedder's vectors as they are.
+
+    *other_model*: the run has an embedder, but not the one that wrote them.
 
     On stderr: it fires below whichever command asked for a store, and that
     command's stdout may be a JSON document.
@@ -137,6 +139,13 @@ def say_vectors_kept(store_dir: Path) -> None:
     if store_dir in _KEPT_NOTICE_SHOWN:
         return
     _KEPT_NOTICE_SHOWN.add(store_dir)
+    if other_model:
+        err_console.print(
+            "[yellow]Search vectors left unchanged:[/yellow] another embedding model wrote them, and "
+            "two models cannot be ranked together. Go back to that model, or run "
+            "[cyan]repowise reindex[/cyan] to embed every page with this one."
+        )
+        return
     err_console.print(
         "[yellow]Search vectors left unchanged:[/yellow] this run has no working embedder. Set its "
         "API key, or name one with [cyan]repowise config set embedder <name>[/cyan]. The "
