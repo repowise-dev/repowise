@@ -50,7 +50,7 @@ from ..type_ref_resolution import resolve_type_refs
 from ._edges import EdgesMixin
 from ._import_targets import resolve_import_targets
 from ._metrics import MetricsMixin
-from ._passes import PASSES, REGISTRATIONS, BuildMode, BuildRun
+from ._passes import FRAMEWORK, PASSES, REGISTRATIONS, BuildMode, BuildRun, Reach
 from ._rehydrate import RehydrateMixin
 from ._resolvers import ResolveMixin
 from ._scoped import ScopedBuildMixin
@@ -260,6 +260,8 @@ class GraphBuilder(
         # Its key holds object ids, meaningless in another process.
         state["_flow_plan_cache"] = None
         state["_entry_cache"] = {}
+        # The call resolver a build keeps for its framework edges is a closure.
+        state["_call_resolver"] = None
         # Held for the run that read them only.
         state["held_routes"] = None
         state["origins_read_by"] = {}
@@ -724,6 +726,7 @@ class GraphBuilder(
             progress=run.progress,
             scope=run.scope,
             registrations=REGISTRATIONS.runs(run.mode),
+            framework=FRAMEWORK.reach(run.mode) is Reach.EVERYTHING,
             cpp_index=self._shared_cpp_index(ctx),
             rails_index=get_or_build_rails_index(ctx),
             jvm_index=getattr(ctx, JVM_INDEX_KEY, None),

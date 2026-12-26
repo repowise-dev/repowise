@@ -9,8 +9,9 @@ cache's key. Anything that depends on the rest of the repository (the path
 set, the graph) is applied after the lookup and never cached.
 
 Kept by :mod:`repowise.core.file_facts`; the fingerprint covers the scanner
-modules' source and the parser schema version. Ceiling: a behavior change in a
-helper outside those modules needs a ``PARSER_SCHEMA_VERSION`` bump.
+modules' source, the parser schema version and the parser's grammars. Ceiling: a
+behavior change in a helper outside those modules needs a ``PARSER_SCHEMA_VERSION``
+bump.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from typing import Any, TypeVar
 
 from repowise.core.file_facts import FileFacts, fact_fingerprint
 
+from ..parser.grammars import parser_dependency_versions
+
 _CACHE_FILENAME = "framework_scan_cache.pkl"
 # Every module whose code decides a cached scan result.
 _SCANNER_SOURCES = (
@@ -30,6 +33,9 @@ _SCANNER_SOURCES = (
     "ingestion/framework_edges/alembic_runner.py",
     "ingestion/framework_edges/scan_cache.py",
     "ingestion/framework_edges/unity.py",
+    "ingestion/spring_beans.py",
+    "ingestion/extractors/helpers.py",
+    "ingestion/extractors/synthetic_symbols/lombok.py",
     "ingestion/languages/python_strings.py",
     "ingestion/source_text.py",
     "pyparse.py",
@@ -47,7 +53,8 @@ def scan_fingerprint() -> str | None:
     except Exception:
         return None
     sources = fact_fingerprint(*_SCANNER_SOURCES)
-    return sources and f"parser-schema:{PARSER_SCHEMA_VERSION}|{sources}"
+    grammars = parser_dependency_versions()
+    return sources and f"parser-schema:{PARSER_SCHEMA_VERSION}|grammars:{grammars}|{sources}"
 
 
 class ScanCache(FileFacts[Any]):

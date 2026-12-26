@@ -13,6 +13,10 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
   on a stereotype class, which synthesize a constructor over the
   ``final`` (RAC) or all (AAC) declared fields.
 - **``@Bean`` factories** — Java and Kotlin signatures.
+- **Bean methods**: an edge from the constructor (from the class, for a field) to the ``@Bean``
+  method that :func:`repowise.core.ingestion.spring_beans.bindings` chooses for a qualified
+  injection point. None where another declaration of the same name starts on the line of either,
+  as a symbol holds lines and no column.
 - **Spring Data repositories** — any interface extending
   ``CrudRepository`` / ``JpaRepository`` / ``MongoRepository`` /
   friends becomes an entry point (the impl is generated at runtime).
@@ -29,11 +33,14 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterable
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ...symbol_spans import symbol_at
+from .. import spring_beans
 from ..framework_routes import spring_routes
 from ..resolvers import ResolverContext
 from ..symbol_identity import module_symbol_id
@@ -48,6 +55,7 @@ from .base import (
     read_text,
     source_text,
 )
+from .scan_cache import scans_of
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -508,6 +516,70 @@ def _add_spring_edges(
     return count
 
 
+def _symbol(symbols: dict[tuple[str, str, int], list[Any]], *key: Any) -> Any:
+    found = symbols.get(key, ())
+    return found[0] if len(found) == 1 else None
+
+
+def _ends(
+    symbols: Callable[[str], dict[tuple[str, str, int], list[Any]]],
+    path: str,
+    point: spring_beans.Point,
+    bean_path: str,
+    bean: spring_beans.Declaration,
+) -> tuple[Any, Any] | None:
+    # A constructor's parameter binds from the constructor, so a call of it reaches the bean method.
+    kind = "method" if point.constructor else "class"
+    source = _symbol(symbols(path), kind, point.cls, point.line)
+    target = _symbol(symbols(bean_path), "method", bean.method, bean.line)
+    return None if source is None or target is None else (source, target)
+
+
+def _add_bean_method_edges(
+    graph: nx.DiGraph, parsed_files: dict[str, Any], ctx: ResolverContext
+) -> int:
+    # None where no edge is to be drawn, as in a patch that keeps those of its snapshot. The files
+    # are still read: the scan cache drops what a run does not use.
+    call_resolver = getattr(ctx, "_call_resolver", None)
+
+    @cache
+    def symbols(path: str) -> dict[tuple[str, str, int], list[Any]]:
+        by_line: dict[tuple[str, str, int], list[Any]] = defaultdict(list)
+        for symbol in parsed_files[path].symbols:
+            by_line[symbol.kind, symbol.name, symbol.start_line].append(symbol)
+        return by_line
+
+    def java_type(path: str, scope: Any, written: str) -> str | None:
+        if found := call_resolver()._java_class_named(path, scope.id, written):
+            return found[1]
+        bound = call_resolver()._java_external_type(path, scope.id, written)
+        return bound and bound.fqn
+
+    def same_type(
+        path: str, point: spring_beans.Point, bean_path: str, bean: spring_beans.Declaration
+    ) -> bool:
+        if call_resolver is None:
+            return False
+        ends = _ends(symbols, path, point, bean_path, bean)
+        mine = ends and java_type(path, ends[0], point.type)
+        return mine is not None and mine == java_type(bean_path, ends[1], bean.type)
+
+    texts = {
+        path: source_text(path, parsed, ctx.source_map or {})
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language == "java"
+    }
+    tests = {path for path in texts if parsed_files[path].file_info.is_test}
+    scans = scans_of(ctx)
+
+    def cached(path: str, text: str) -> Any:
+        return scans.lookup("spring_beans", parsed_files[path], lambda: spring_beans.read(text))
+
+    found = spring_beans.bindings(texts, same_type, tests, cached)
+    ends = filter(None, (_ends(symbols, *binding) for binding in found))
+    return sum(add_symbol_edge(graph, s.id, t.id, hint_source="spring_bean") for s, t in ends)
+
+
 class _SpringHandler:
     def detect(self, dctx: DetectionContext) -> bool:
         return _has_spring_imports(dctx.parsed_files)
@@ -519,9 +591,9 @@ class _SpringHandler:
         ctx: ResolverContext,
         path_set: set[str],
     ) -> int:
-        return _add_spring_edges(graph, parsed_files, path_set, ctx) + _add_route_handler_edges(
-            graph, parsed_files, ctx
-        )
+        count = _add_spring_edges(graph, parsed_files, path_set, ctx)
+        count += _add_route_handler_edges(graph, parsed_files, ctx)
+        return count + _add_bean_method_edges(graph, parsed_files, ctx)
 
 
 class _JvmAutoconfigHandler:
