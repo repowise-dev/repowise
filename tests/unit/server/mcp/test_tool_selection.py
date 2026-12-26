@@ -234,6 +234,11 @@ def test_listed_workspace_mode_matches_served_mode(tmp_path, monkeypatch):
         "get_answer,get_context,search_codebase,get_symbol",
         "get_answer nonexistent_tool",
         "core +get_architecture",
+        None,
+        "",
+        "standard",
+        "+get_health",
+        "+get_execution_flows -get_why",
     ],
 )
 @pytest.mark.parametrize("is_workspace", [False, True])
@@ -261,8 +266,8 @@ def test_candidate_catalog_resolves_like_the_full_one(override, is_workspace, cl
     assert narrowed == full
 
 
-@pytest.mark.parametrize("override", [None, "", "standard", "all", "+get_health", "all -get_why"])
-def test_profiles_reading_default_flags_need_the_whole_catalog(override):
+@pytest.mark.parametrize("override", ["all", "all -get_why"])
+def test_the_all_profile_needs_the_whole_catalog(override):
     from repowise.core.registry.tool_selection import candidate_tools
 
     assert candidate_tools(override, is_workspace=False) is None

@@ -34,6 +34,14 @@ WORKSPACE_CONFIG_FILENAME = ".repowise-workspace.yaml"
 # their tmp_path (GIT_CEILING_DIRECTORIES-style).
 WORKSPACE_CEILING_ENV_VAR = "REPOWISE_WORKSPACE_CEILING"
 WORKSPACE_DATA_DIR = ".repowise-workspace"
+
+# The files an update writes there. Named here, so that a reader that only looks
+# for the files does not import the code that builds them.
+BREAKING_CHANGES_FILENAME = "breaking_changes.json"
+CONFORMANCE_FILENAME = "conformance.json"
+CONTRACTS_FILENAME = "contracts.json"
+SYSTEM_GRAPH_FILENAME = "system_graph.json"
+
 CURRENT_VERSION = 1
 # A ``Contracts`` directory name, with or without a dotted prefix (``Sample.Contracts``).
 DEFAULT_CONTRACT_PROJECT_PATTERN = r"(?:.+\.)?contracts"

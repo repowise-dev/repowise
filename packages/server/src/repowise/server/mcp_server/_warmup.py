@@ -151,7 +151,10 @@ async def _build_caches(ctx: Any) -> bool:
 
 
 async def _run() -> None:
+    from repowise.server.mcp_server import _tool_loading
+
     try:
+        await _tool_loading.ready()  # the caches are built by the tools' own code
         await warm_index_caches()
     except asyncio.CancelledError:
         raise

@@ -131,9 +131,9 @@ _HEADINGS = {
 
 _KEYLESS_SCOPE = {"content_provenance": "template", "search": {"semantic": "unavailable"}}
 
-#: AGENTS.md: its readers load tool schemas up front.
+#: AGENTS.md and the shared block.
 _STEER = (
-    "For any question about this codebase, call a Repowise tool first "
+    "For any question about this codebase, call a Repowise MCP tool first "
     "(get_answer for how/where/why questions, search_codebase for an identifier, "
     "get_context for callers or a file)."
 )
