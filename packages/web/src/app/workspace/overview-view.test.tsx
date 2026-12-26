@@ -54,7 +54,7 @@ function briefing(extra: Partial<WorkspaceBriefingResponse> = {}): WorkspaceBrie
   };
 }
 
-function show() {
+function show(names = ["web", "api", "docs"], first?: string[]) {
   return render(
     <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
       <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
@@ -62,7 +62,8 @@ function show() {
           name="Shop"
           seenId="workspace:x"
           status="3 repositories"
-          rows={["web", "api", "docs"].map((n) => ({ repo: row(n), repoId: `${n}-id`, size: n === "docs" ? "3 files, main language Go" : undefined }))}
+          first={first}
+          rows={names.map((n) => ({ repo: row(n), repoId: `${n}-id`, size: n === "docs" ? "3 files, main language Go" : undefined }))}
           actions={{}}
           next={null}
           sync={null}
@@ -82,6 +83,47 @@ beforeEach(() => {
 });
 
 const text = () => document.body.textContent!;
+
+describe("a large workspace", () => {
+  const names = [...Array.from({ length: 12 }, (_, i) => `svc-${String(i).padStart(2, "0")}`), "core"];
+  const listed = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent).filter((n) => names.includes(n!));
+
+  it("opens on the repositories that need attention, and lists the rest on request", async () => {
+    show(names, ["core", ...names.slice(3, 12)]);
+    expect(listed()).toEqual([...names.slice(3, 12), "core"]);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 13" }));
+    expect(listed()).toEqual(names);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(listed()).toHaveLength(10);
+  });
+
+  it("finds a repository that is not listed, and says when none matches", () => {
+    show(names);
+    expect(listed()).not.toContain("core");
+    const find = screen.getByRole("searchbox", { name: "Find a repository" });
+    fireEvent.change(find, { target: { value: " COR" } });
+    expect(listed()).toEqual(["core"]);
+    expect(screen.getByText("1 repository found")).toBeTruthy();
+    fireEvent.change(find, { target: { value: "zzz" } });
+    expect(screen.getByText("No repository matches “zzz”.")).toBeTruthy();
+  });
+
+  it("lists what most repositories depend on when a picture could not draw them all", async () => {
+    mocks.getWorkspaceBriefing.mockResolvedValue(
+      briefing({ links: names.slice(0, 12).map((source) => ({ source, target: "core", kind: "package", count: 3, same_name: false })) }),
+    );
+    show(names);
+    expect(await screen.findByRole("heading", { name: "Most depended on" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "used by 12 repositories" }).getAttribute("href")).toBe("/workspace/system-map?node=core");
+    expect(screen.queryByRole("group", { name: /How the repositories connect/ })).toBeNull();
+  });
+
+  it("adds no search to a small one", () => {
+    show();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  });
+});
 
 describe("the workspace overview", () => {
   it("says what depends on what, and lists changes by repository, when nothing is written", async () => {

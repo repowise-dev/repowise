@@ -1018,6 +1018,7 @@
         "showAll": "全部下一步",
         "hideAll": "收起",
         "openIn": "打开 {alias} 的下一步",
+        "moreRepos": "再显示 {count, number} 个仓库",
         "fromQuarter": "来自最近 90 天的提交。"
       },
       "status": {
@@ -1040,6 +1041,11 @@
       "rowsHealth": "健康度（满分 10）",
       "rowsChanges": "变更",
       "rowsConnected": "关联",
+      "rowsFind": "查找仓库",
+      "rowsShowAll": "显示全部 {count, number} 个",
+      "rowsShowFewer": "收起",
+      "rowsFound": "找到 {count} 个仓库",
+      "rowsNoMatch": "没有匹配“{query}”的仓库。",
       "noConnections": "尚未发现这些仓库之间的关联。",
       "connect": {
         "calls": "{count} 处调用",
@@ -1056,7 +1062,8 @@
         "join": "，",
         "sentence": "<repo></repo> {does}。",
         "picture": "仓库之间的关联。{connections}",
-        "pictureMore": "系统地图上还有 {count} 个有关联的仓库。",
+        "dependedOn": "被依赖最多",
+        "usedBy": "被 {count} 个仓库使用",
         "alone": "尚未发现关联：<names></names>",
         "none": "尚未发现关联",
         "data": "可能是同一数据库",

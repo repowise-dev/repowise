@@ -155,6 +155,15 @@ describe("WorkspaceNextActions", () => {
     expect(screen.queryByRole("button", { name: "All next steps" })).toBeNull();
   });
 
+  it("lists ten repositories of a large workspace, then the rest on request", () => {
+    const repos = Array.from({ length: 12 }, (_, i) => ({ ...data.repos[0]!, alias: `svc-${i}`, repo_id: `s${i}` }));
+    render(<WorkspaceNextActions data={{ repos, cross_repo: [] }} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "All next steps" }));
+    expect(screen.getAllByRole("link", { name: /^All 3 in svc-/ })).toHaveLength(10);
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more repositories" }));
+    expect(screen.getAllByRole("link", { name: /^All 3 in svc-/ })).toHaveLength(12);
+  });
+
   it("changes the full list's time frame without moving the first steps", () => {
     const { container } = render(<WorkspaceNextActions data={data} {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "All next steps" }));

@@ -40,6 +40,7 @@ function useCopy(): WorkspaceNextActionsCopy {
       hideAll: t("hideAll"),
       allIn: (count, alias) => t("allIn", { count, alias }),
       openIn: (alias) => t("openIn", { alias }),
+      moreRepos: (count) => t("moreRepos", { count }),
       clearNote: t("clearNote"),
       notIncluded: (list) => t("notIncluded", { list }),
       rows,

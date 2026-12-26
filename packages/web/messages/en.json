@@ -1204,6 +1204,7 @@
         "showAll": "All next steps",
         "hideAll": "Show fewer",
         "openIn": "Open Do next in {alias}",
+        "moreRepos": "Show {count, number} more {count, plural, one {repository} other {repositories}}",
         "fromQuarter": "From the last 90 days of commits."
       },
       "status": {
@@ -1226,6 +1227,11 @@
       "rowsHealth": "Health, out of 10",
       "rowsChanges": "Changes",
       "rowsConnected": "Connected to",
+      "rowsFind": "Find a repository",
+      "rowsShowAll": "Show all {count, number}",
+      "rowsShowFewer": "Show fewer",
+      "rowsFound": "{count, plural, one {# repository} other {# repositories}} found",
+      "rowsNoMatch": "No repository matches “{query}”.",
       "noConnections": "No connection between these repositories has been found yet.",
       "connect": {
         "calls": "{count, plural, one {# call} other {# calls}}",
@@ -1242,7 +1248,8 @@
         "join": ", ",
         "sentence": "<repo></repo> {does}.",
         "picture": "How the repositories connect. {connections}",
-        "pictureMore": "{count, plural, one {# more connected repository is} other {# more connected repositories are}} on the system map.",
+        "dependedOn": "Most depended on",
+        "usedBy": "used by {count, plural, one {# repository} other {# repositories}}",
         "alone": "No connection found yet: <names></names>",
         "none": "No connection found yet",
         "data": "likely the same database",

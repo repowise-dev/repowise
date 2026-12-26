@@ -25,6 +25,7 @@ import { OverviewBar } from "./overview-bar";
 import { getLocale, getTranslations } from "next-intl/server";
 import { WorkspaceNextActionsPanel } from "./workspace-next-actions-panel";
 import { WorkspaceOverviewView } from "./overview-view";
+import { OVERVIEW_ROWS } from "./work-items";
 
 const WORKSPACE_DOCS_HREF =
   "https://github.com/repowise-dev/repowise/blob/main/docs/start/QUICKSTART.md";
@@ -187,6 +188,7 @@ export default async function WorkspaceDashboardPage() {
             repoId: repo.href ? (repoIds.get(repo.id) ?? null) : null,
             size: sizes.get(repo.id),
           }))}
+          first={byNeed.slice(0, OVERVIEW_ROWS).map((r) => r.id)}
           // A repository with nothing to do is synced with the rest, from the heading.
           actions={Object.fromEntries(
             rows

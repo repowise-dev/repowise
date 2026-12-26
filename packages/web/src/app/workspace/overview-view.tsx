@@ -13,12 +13,19 @@ import { useKeepSeen, useSinceWindow } from "@/lib/hooks/use-since-window";
 import { useWorkspaceBriefing } from "@/lib/hooks/use-workspace-briefing";
 import { ConnectionsPicture, dependents, mapHref, useConnections } from "./repo-connections";
 import { SincePanel } from "./since-panel";
-import { firstSentence, pastEnd, repoHref, splitNames, type RepoIds } from "./work-items";
+import { OVERVIEW_ROWS, firstSentence, pastEnd, repoHref, splitNames, type RepoIds } from "./work-items";
 
 /** Repositories the opening names when there is no written text; the picture has the rest. */
 const SENTENCES = 4;
 const LINK = `rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`;
 const NO_LINKS: WorkspaceBriefingResponse["links"] = [];
+
+interface OverviewRow {
+  repo: RepoRow;
+  repoId: string | null;
+  /** Stands in for a purpose nobody wrote. */
+  size?: string | undefined;
+}
 
 /**
  * The workspace Overview's body. One window, chosen in "What changed",
@@ -31,6 +38,7 @@ export function WorkspaceOverviewView({
   status,
   notice,
   rows,
+  first,
   actions,
   actNow = false,
   next,
@@ -42,8 +50,9 @@ export function WorkspaceOverviewView({
   seenId: string;
   status: string;
   notice?: ReactNode;
-  /** `size` stands in for a purpose nobody wrote. */
-  rows: { repo: RepoRow; repoId: string | null; size?: string | undefined }[];
+  rows: OverviewRow[];
+  /** The repositories a large workspace opens on, by alias; the first rows when not given. */
+  first?: readonly string[] | undefined;
   /** What a row needs done, by alias. */
   actions: Record<string, ReactNode>;
   /** "Do next" holds something that cannot wait: it then comes before what changed, as on a repository's page. */
@@ -68,6 +77,8 @@ export function WorkspaceOverviewView({
   const facts = new Map((shown?.repos ?? []).map((r) => [r.alias, r]));
   const described = new Set(splitNames(shown?.overview ?? "", aliases).map((p) => p.repo));
 
+  const list = useRepoList(rows, first);
+
   // The slots come from the server page. React cannot mark a streamed element as a
   // fixed child and asks it for a key, so each one stands alone in a fragment.
   return (
@@ -91,7 +102,7 @@ export function WorkspaceOverviewView({
         }
       />
 
-      <OverviewSection title={t("reposTitle")}>
+      <OverviewSection title={t("reposTitle")} action={list.search}>
         <WorkspaceRepoRows
           LinkComponent={Link}
           copy={{
@@ -102,7 +113,7 @@ export function WorkspaceOverviewView({
             connected: t("rowsConnected"),
             rows: { ...repoRowsCopy(tr), lineMissing: t("lineMissingWorkspace") },
           }}
-          rows={rows.map(({ repo, repoId, size }) => {
+          rows={list.rows.map(({ repo, repoId, size }) => {
             const fact = facts.get(repo.id);
             const line = connections.line(repo.id);
             return {
@@ -118,6 +129,7 @@ export function WorkspaceOverviewView({
             };
           })}
         />
+        {list.foot}
       </OverviewSection>
 
       {actNow && <>{next}</>}
@@ -148,6 +160,46 @@ function windowTitle(
   const days = window.kind === "30d" ? 30 : 7;
   const old = pastEnd(window.until);
   return old ? t("since.rowDaysTo", { days, date: old }) : t("since.rowDays", { days });
+}
+
+/**
+ * The repositories listed: all of them, or in a large workspace the first few
+ * with a search over the rest. A search shows its matches in the rows' order.
+ */
+function useRepoList(rows: readonly OverviewRow[], first: readonly string[] | undefined) {
+  const t = useTranslations("views.workspace");
+  const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
+  if (rows.length <= OVERVIEW_ROWS) return { rows, search: null, foot: null };
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = rows.filter((r) => terms.every((term) => r.repo.name.toLowerCase().includes(term)));
+  const lead = new Set(first ?? rows.slice(0, OVERVIEW_ROWS).map((r) => r.repo.id));
+  const short = terms.length > 0 ? found.slice(0, OVERVIEW_ROWS) : rows.filter((r) => lead.has(r.repo.id));
+  return {
+    rows: all ? found : short,
+    search: (
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={t("rowsFind")}
+        aria-label={t("rowsFind")}
+        className="w-52 max-w-full rounded-md border border-[var(--color-border-default)] bg-transparent px-2.5 py-1.5 text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] max-sm:min-h-10 max-sm:w-full"
+      />
+    ),
+    foot: (
+      <>
+        <p role="status" className={found.length > 0 ? "sr-only" : "m-0 text-sm text-[var(--color-text-secondary)]"}>
+          {terms.length === 0 ? "" : found.length > 0 ? t("rowsFound", { count: found.length }) : t("rowsNoMatch", { query: query.trim() })}
+        </p>
+        {found.length > OVERVIEW_ROWS && (
+          <button type="button" onClick={() => setAll((v) => !v)} className={`self-start text-xs ${LINK}`}>
+            {all ? t("rowsShowFewer") : t("rowsShowAll", { count: found.length })}
+          </button>
+        )}
+      </>
+    ),
+  };
 }
 
 /** What the repositories are together: the written text, else what depends on what. One sentence, the rest on request. */

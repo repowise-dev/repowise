@@ -79,6 +79,8 @@ export interface WorkspaceNextActionsCopy {
   showAll: string;
   hideAll: string;
   allIn: (count: number, alias: string) => string;
+  /** Lists the repositories past the first ones. */
+  moreRepos: (count: number) => string;
   /** For a repository with more work than its Overview lists: names where it goes, not a count it cannot show. */
   openIn: (alias: string) => string;
   clearNote: string;
@@ -111,6 +113,7 @@ export const WORKSPACE_NEXT_ACTIONS_COPY: WorkspaceNextActionsCopy = {
   hideAll: "Show fewer",
   allIn: (count, alias) => `All ${formatNumber(count)} in ${alias}`,
   openIn: (alias) => `Open Do next in ${alias}`,
+  moreRepos: (count) => `Show ${plural(count, "more repository", "more repositories")}`,
   clearNote: "Each repository's own Overview lists what it checked and why nothing came up.",
   notIncluded: (list) => `Not included: ${list}.`,
 };
@@ -147,6 +150,9 @@ function plural(n: number, noun: string, nouns = `${noun}s`): string {
 
 /** Rows shown before the full list. */
 const PREVIEW = 3;
+
+/** Repositories the full list opens on, the ones with urgent work first. */
+const REPOS = 10;
 
 export type WorkspaceStep =
   | { kind: "cross"; key: string; action: WorkspaceCrossRepoAction }
@@ -278,6 +284,7 @@ export function WorkspaceNextActions({
   // The full list's own time frame; the first steps stay as they were read.
   const [horizon, setHorizon] = useState<ActionHorizonKey>(lead);
   const [showAll, setShowAll] = useState(false);
+  const [everyRepo, setEveryRepo] = useState(false);
   const Link = LinkComponent ?? "a";
   const { openActionPrompt, promptModal } = useActionPrompt();
   const promptFor = loadPrompt
@@ -389,7 +396,7 @@ export function WorkspaceNextActions({
                 <ul className={ACTION_LIST}>{data.cross_repo.map((x) => row(crossStep(x)))}</ul>
               </div>
             )}
-            {listed.map((repo) => (
+            {(everyRepo ? listed : listed.slice(0, REPOS)).map((repo) => (
               <div key={repo.alias}>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                   <h3 className={`mb-1 ${LIST_HEAD}`}>{repo.alias}</h3>
@@ -404,6 +411,15 @@ export function WorkspaceNextActions({
                 <ul className={ACTION_LIST}>{repoSteps(repo, horizon).map((step) => row(step, true))}</ul>
               </div>
             ))}
+            {!everyRepo && listed.length > REPOS && (
+              <button
+                type="button"
+                onClick={() => setEveryRepo(true)}
+                className={`self-start text-xs ${FOCUS} ${ACTION_LINK}`}
+              >
+                {c.moreRepos(listed.length - REPOS)}
+              </button>
+            )}
           </>
         )}
       </div>
