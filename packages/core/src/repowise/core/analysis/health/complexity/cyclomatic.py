@@ -46,6 +46,49 @@ def _is_operator_token(node: Node, lmap: LanguageNodeMap) -> bool:
     )
 
 
+# Collection literals and argument lists: an ``and`` / ``or`` that is one of
+# their elements picks a value (``(bold and 1 or 0, dim and 2 or 0)``); it
+# does not steer control flow, so it adds no CCN point.
+_VALUE_CONTAINER_KINDS = frozenset(
+    {
+        "tuple",
+        "list",
+        "set",
+        "dictionary",
+        "argument_list",
+        "arguments",
+        "array",
+        "object",
+        "array_initializer",
+        "literal_value",
+        "initializer_list",
+    }
+)
+# Wrappers between a container and one of its elements (a dict / object pair,
+# a keyword argument, a Go composite-literal element).
+_VALUE_SLOT_KINDS = frozenset(
+    {"pair", "keyword_argument", "literal_element", "keyed_element", "argument"}
+)
+
+
+def _is_literal_value(node: Node, lmap: LanguageNodeMap) -> bool:
+    """True if this boolean operator is an element of a literal or a call argument.
+
+    Parentheses and enclosing boolean operators are looked through, so in
+    ``(bold and 1 or 0, ...)`` both operators are elements of the tuple. A
+    condition, ternary, comprehension filter or assignment in between keeps
+    the operator a decision.
+    """
+    parent = node.parent
+    while parent is not None and (
+        parent.type == "parenthesized_expression" or _is_boolean_operator(parent, lmap)
+    ):
+        parent = parent.parent
+    if parent is not None and parent.type in _VALUE_SLOT_KINDS:
+        parent = parent.parent
+    return parent is not None and parent.type in _VALUE_CONTAINER_KINDS
+
+
 _BODY_FIELD_NAMES = (
     "body",
     "consequence",
@@ -708,7 +751,11 @@ def _walk_function_body(
             # case adds CCN only.
             nesting_increment = 1
         elif _is_boolean_operator(node, lmap):
-            ccn_increment = 1
+            # A value pick inside a literal is not a path: no CCN point, but
+            # cognitive keeps its flat +1 (added below for a counted operator).
+            value_pick = _is_literal_value(node, lmap)
+            ccn_increment = int(not value_pick)
+            cognitive += int(value_pick)
 
         ccn += ccn_increment
         new_depth = depth + nesting_increment

@@ -95,6 +95,66 @@ def test_python_complex_method_ccn():
     assert many.ccn >= 9, f"expected CCN ≥ 9, got {many.ccn}"
 
 
+def test_boolean_operators_inside_a_literal_add_no_ccn():
+    """#7777: ``and`` / ``or`` that pick values inside a literal are not branches.
+
+    rich's ``Style.__init__`` builds bit flags from two 13-element tuples of
+    ``x and N or 0``; counting every operator scored a flat body CCN 49.
+    """
+    src = (
+        b"def flags(bold, dim, italic):\n"
+        b"    return sum((bold is not None, dim is not None and 2, italic is not None and 4))\n"
+        b"\n"
+        b"def bits(bold, dim):\n"
+        b"    return sum((bold and 1 or 0, dim and 2 or 0))\n"
+        b"\n"
+        b"def values(a, b):\n"
+        b"    return g([a and b], {1: a or b}, k=(a or b))\n"
+    )
+    results = walk_file_complexity("x.py", "python", src)
+    if not results:
+        pytest.skip("tree-sitter language pack missing for python")
+    for name in ("flags", "bits", "values"):
+        fn = _find(results, name)
+        assert fn is not None
+        assert fn.ccn == 1, f"{name}: expected CCN 1, got {fn.ccn}"
+    # Cognitive complexity keeps its flat +1 per operator.
+    assert _find(results, "bits").cognitive == 4
+
+
+def test_boolean_operators_in_a_condition_still_add_ccn():
+    src = (
+        b"def cond(a, b):\n"
+        b"    if a and b:\n"
+        b"        return 1\n"
+        b"    return 0\n"
+        b"\n"
+        b"def assigned(a, b):\n"
+        b"    x = a and b\n"
+        b"    return x\n"
+        b"\n"
+        b"def ternary_in_tuple(a, b):\n"
+        b"    return (1 if a and b else 0, 2)\n"
+    )
+    results = walk_file_complexity("x.py", "python", src)
+    if not results:
+        pytest.skip("tree-sitter language pack missing for python")
+    assert _find(results, "cond").ccn == 3
+    assert _find(results, "assigned").ccn == 2
+    # The ternary is the branch; its condition's ``and`` is still a decision.
+    assert _find(results, "ternary_in_tuple").ccn == 3
+
+
+def test_javascript_boolean_operators_inside_a_literal_add_no_ccn():
+    src = b"function f(a, b) { return g([a && 1, b || 0], {k: a && b}); }\n"
+    results = walk_file_complexity("x.js", "javascript", src)
+    if not results:
+        pytest.skip("tree-sitter language pack missing for javascript")
+    fn = _find(results, "f")
+    assert fn is not None
+    assert fn.ccn == 1
+
+
 def test_python_comment_in_parameter_list_not_counted():
     """#1775: a comment inside a parameter list must not inflate param_count.
 
