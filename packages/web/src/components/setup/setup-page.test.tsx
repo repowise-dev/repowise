@@ -134,6 +134,7 @@ describe("SetupPage", () => {
     // The "(run X)" hint repeats the row's command, so it is gone from the detail.
     expect(within(failed).getByText("missing")).toBeTruthy();
     expect(within(failed).getByText("Failed").className).not.toContain("sr-only");
+    expect(within(failed).getByText("Failed").className).toContain("--color-error");
     const warned = document.querySelector("[data-row='check-stale-pages']") as HTMLElement;
     expect(within(warned).getByText("Warning").className).toContain("sr-only");
   });

@@ -78,7 +78,10 @@ export function SetupRowView({ row, action, children }: Props) {
           <span
             className={
               marked
-                ? "inline-flex items-center gap-1.5 text-xs font-normal text-[var(--color-text-tertiary)]"
+                ? cn(
+                    "inline-flex items-center gap-1.5 text-xs font-normal text-[var(--color-text-tertiary)]",
+                    row.tone === "failed" && "text-[var(--color-error)]",
+                  )
                 : "sr-only"
             }
           >

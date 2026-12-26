@@ -9,7 +9,6 @@
 
 import {
   buildConnectEvidencePrompt,
-  type AiPromptFlavor,
   type SetupPromptRow,
 } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { hasPlaceholder } from "@repowise-dev/ui/shared/command-line";
@@ -54,7 +53,7 @@ export interface SetupRow {
    */
   anchors?: ActionRule[];
   /** A prompt of its own, used instead of building one from `prompt`. */
-  buildPrompt?: (flavor?: AiPromptFlavor) => string;
+  buildPrompt?: () => string;
   /** A plugin row's brand mark (the catalog's `mark`), drawn by `PluginMark`. */
   mark?: string;
   /**
@@ -647,7 +646,7 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     anchors: ["evidence_found", "runtime_missing", "runtime_stale", "plugin_suggested"] as ActionRule[],
     title: msg("evidence.title"),
     command: EVIDENCE_COMMAND,
-    buildPrompt: (flavor?: AiPromptFlavor) => buildConnectEvidencePrompt(flavor),
+    buildPrompt: () => buildConnectEvidencePrompt(),
     prompt: {
       repoName: o.repoName,
       title: "The running system",
