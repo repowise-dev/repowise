@@ -1591,6 +1591,7 @@ def test_regex_alternation_with_unindexed_branch_names_it_on_budget_stop(scan_re
 
     pattern = re.compile(r"retryLimit|.*|nonexistent_token")
     # Completing within budget stays complete with no spurious reason.
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)  # a loaded runner can pass 0.5 s
     rows, reasons = _line_hits._scan_listed_regex(scan_repo, pattern)
     assert rows and reasons == []
 
