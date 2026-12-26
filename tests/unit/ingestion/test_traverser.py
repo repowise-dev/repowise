@@ -1913,6 +1913,18 @@ class TestEntryPointFlag:
         assert "src/demo/plugins/__init__.py" in flagged
         assert "src/demo/cli/other.py" not in flagged
 
+    def test_a_pyproject_saved_with_a_bom_still_flags_script_targets(self, tmp_path: Path) -> None:
+        # A Windows editor saves a byte order mark in front of the text, which
+        # ``tomllib`` refuses: the targets were dropped without a word.
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\n[project.scripts]\ndemo-hook = "demo.cli.hook:main"\n',
+            encoding="utf-8-sig",
+        )
+        p = tmp_path / "src" / "demo" / "cli" / "hook.py"
+        p.parent.mkdir(parents=True)
+        p.write_text("def main(): pass")
+        assert "src/demo/cli/hook.py" in self._flagged(tmp_path)
+
     def test_a_console_script_target_outranks_the_candidacy_rule(self, tmp_path: Path) -> None:
         # ``pyproject.toml`` *names* the module a launcher imports, so it is
         # evidence, not a guess about the filename — the glue-leaf rule must
