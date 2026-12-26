@@ -145,6 +145,10 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
 def _snapshot_database(source: Path, target: Path) -> None:
     """Copy committed rows, including any not yet checkpointed from the WAL."""
     deadline = time.monotonic() + 5
+    location = source.absolute().as_uri()
+    if not location.startswith("file:///"):
+        # A network share: SQLite refuses a host in the URI and takes it in the path.
+        location = location.replace("file://", "file:////", 1)
 
     def check_busy(status: int, _remaining: int, _total: int) -> None:
         # backup() retries a locked source even after the connection timeout.
@@ -152,7 +156,7 @@ def _snapshot_database(source: Path, target: Path) -> None:
             raise TimeoutError(f"Database busy while seeding {source}")
 
     def snapshot(mode: str) -> None:
-        uri = f"{source.absolute().as_uri()}?mode={mode}"
+        uri = f"{location}?mode={mode}"
         with (
             closing(sqlite3.connect(uri, uri=True)) as reader,
             closing(sqlite3.connect(target)) as writer,

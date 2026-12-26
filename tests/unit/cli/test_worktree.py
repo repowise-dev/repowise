@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -248,6 +249,24 @@ def test_snapshot_stops_when_the_writer_keeps_its_lock(tmp_path: Path) -> None:
         writer.execute("BEGIN EXCLUSIVE")
         with pytest.raises(TimeoutError, match="Database busy"):
             _snapshot_database(source, tmp_path / "copy.db")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="network share paths are a Windows form")
+def test_snapshot_reads_a_database_on_a_network_share(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from repowise.cli.worktree import _snapshot_database
+
+    drive, rest = tmp_path.drive, tmp_path.relative_to(tmp_path.anchor)
+    share = Path(f"//localhost/{drive[0]}$") / rest
+    with closing(sqlite3.connect(tmp_path / "wiki.db")) as conn:
+        conn.execute("CREATE TABLE t (a)")
+    if not share.exists():
+        pytest.skip("administrative shares are off")
+    _snapshot_database(share / "wiki.db", tmp_path / "copy.db")
+    with closing(sqlite3.connect(tmp_path / "copy.db")) as conn:
+        assert conn.execute("SELECT count(*) FROM t").fetchone() == (0,)
 
 
 def test_snapshot_does_not_create_a_missing_database(tmp_path: Path) -> None:
