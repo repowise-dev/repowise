@@ -426,7 +426,7 @@ def _after_cost_declined(run: InitRun) -> None:
     console.print(
         "  [dim]Building documentation from code instead. Run "
         f"[bold]{MODEL_COMMAND}[/bold] to write it with a "
-        "model later, or re-run init with [bold]--yes[/bold] to accept the cost now.\n"
+        "model later.\n"
         "  Post-commit updates stay built from code, so no hook will start a model run "
         "on its own.[/dim]"
     )

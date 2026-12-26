@@ -288,7 +288,7 @@ def test_workspace_save_repo_config_preserves_pinned_embedding_model(tmp_path):
         wiki_style="default",
         language="en",
     )
-    docs = SimpleNamespace(docs_mode="llm")
+    docs = SimpleNamespace(docs_mode="llm", kept=False)
 
     _save_repo_config(repo, ctx, docs)
 
