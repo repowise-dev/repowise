@@ -584,6 +584,7 @@ def core_checks(ctx: CheckContext) -> list[DoctorCheck]:
     if ctx.state_ok:
         freshness = _index_freshness_row(ctx.repo_path, ctx.state)
         if freshness is not None:
+            ctx.index_behind = freshness.level == "warn"
             checks.append(freshness)
         checks.append(_store_format_row(ctx.repo_path))
     stuck = _update_lock_row(ctx.repo_path)
