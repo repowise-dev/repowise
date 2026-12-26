@@ -733,6 +733,8 @@ def test_html_is_self_contained_and_escaped():
         assert forbidden not in page
     assert "&lt;b&gt;bold&lt;/b&gt;" in page and "<b>bold</b>" not in page
     assert "@media print" in page
+    assert "@media (prefers-color-scheme: dark)" in page
+    assert "color-scheme: dark" in page
 
 
 # ---------------------------------------------------------------------------
