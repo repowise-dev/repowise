@@ -101,6 +101,7 @@ from .incremental import (
     _rebuild_graph_and_git,
     _refresh_knowledge_graph,
     _refuse_unsafe_vector_refresh,
+    _replace_changed_model,
     _run_doc_drift_partial,
     _run_partial_analysis,
     _vector_refresh_required,
@@ -145,6 +146,7 @@ from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
 from .workspace import _print_member_error, _workspace_update
 
 if TYPE_CHECKING:
+    from repowise.core.persistence.vector_store import EmbedOutcome
     from repowise.core.workspace.repo_contracts import WalkedTree
 
     from .full_persist import IndexSave
@@ -195,6 +197,41 @@ def _fail_on_embed_failure(
         # The class of what failed it (a timeout, a refused key), never its text.
         telemetry.add_command_outcome(embed_error_type=error_type)
     raise reasoned_error(message, reason="embed_failed")
+
+
+def _settle_embeddings(run: UpdateRun, stats: dict[str, Any] | None = None) -> None:
+    """Embed the pages earlier runs still owe, and exit non-zero when embedding failed.
+
+    *stats* counts what this run's own pages lost. After a failure the owed
+    pages wait for the next update: the provider would fail them too. With
+    ``--defer-docs`` they wait as well, since that run embeds nothing.
+    """
+    from rich.markup import escape
+
+    from .owed_vectors import embed_owed_pages, embedder_of_run
+
+    stats = stats or {}
+    repo_path = run.repo_path
+    embedder = embedder_of_run(repo_path, run.cfg, index_only=run.index_only)
+    failed, error_type = stats.get("embed_failed_pages") or 0, stats.get("embed_error_type")
+    if not failed and not run.defer_docs:
+        try:
+            outcome = embed_owed_pages(repo_path, embedder)
+        except Exception as exc:
+            log.debug("owed_vectors_failed", error=str(exc))
+            message = f"Pages an earlier run left out of semantic search were not embedded: {exc}"
+            warn(escape(message))
+            run.degraded.append(message)
+            return
+        # The refused pages of this run were already reported with its pages.
+        reported = stats.get("embed_refused_pages") or 0
+        if outcome is not None and (outcome.failed or len(outcome.refused_ids) > reported):
+            for message in outcome.warnings():
+                warn(escape(message))
+                run.degraded.append(message)
+        if outcome is not None and outcome.failed:
+            failed, error_type = len(outcome.failed), outcome.error_type
+    _fail_on_embed_failure(repo_path, embedder, failed, run.emitter, error_type)
 
 
 def _docs_provider_prompt_allowed(emitter: Any) -> bool:
@@ -1448,7 +1485,9 @@ def _already_up_to_date(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
     surface_missing_slots(repo_path, emitter=run.emitter, dry_run=opts.dry_run)
     surface_pinned_commit_limit(repo_path, emitter=run.emitter, dry_run=opts.dry_run)
-    return _emit_done(run, UpdateOutcome.NOOP)
+    if not opts.dry_run:
+        _settle_embeddings(run)
+    return _emit_done(run, UpdateOutcome.NOOP, degraded=run.degraded or None)
 
 
 def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1819,7 +1858,9 @@ def _no_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         heal_commit_offsets(repo_path)
     _finish_outcome(repo_path, opts.agents_md, write=not opts.dry_run)
     consume_update_pending(repo_path, head)
-    return _emit_done(run, UpdateOutcome.NOOP)
+    if not opts.dry_run:
+        _settle_embeddings(run)
+    return _emit_done(run, UpdateOutcome.NOOP, degraded=run.degraded or None)
 
 
 def _config_change_only(run: UpdateRun) -> bool:
@@ -1883,7 +1924,8 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     stamp_head_commit(repo_path, head)
     _finish_outcome(repo_path, opts.agents_md)
     consume_update_pending(repo_path, head)
-    return _emit_done(run, UpdateOutcome.REGENERATED)
+    _settle_embeddings(run)
+    return _emit_done(run, UpdateOutcome.REGENERATED, degraded=run.degraded or None)
 
 
 def _advance_content_baseline(run: UpdateRun, *, clean: bool = True) -> None:
@@ -2382,16 +2424,7 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         generated_pages=pages.pages,
         docs_mode=pages.docs_mode,
     )
-    if pages.render_stats.get("embed_failed_pages"):
-        from .deterministic import deterministic_embedder_name
-
-        _fail_on_embed_failure(
-            repo_path,
-            deterministic_embedder_name(run.cfg, repo_path=repo_path),
-            pages.render_stats["embed_failed_pages"],
-            run.emitter,
-            pages.render_stats.get("embed_error_type"),
-        )
+    _settle_embeddings(run, pages.render_stats)
     return _emit_done(
         run,
         UpdateOutcome.REGENERATED,
@@ -2504,8 +2537,8 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     )
     config_vector_store = _config_vector_store(run, pages)
     # Render-time embedding is off on a config run, so any count is the re-embed's.
-    config_embed_failed = bool(
-        config.generation_changed and pages.render_stats.get("embed_failed_pages")
+    config_embed_failed = config.generation_changed and _store_left_behind(
+        pages.render_stats, config_vector_store
     )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
@@ -2563,8 +2596,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
             if config.generation_changed and (pages.docs_deferred or config_embed_failed)
             else ()
         ),
-        # A config re-embed that failed keeps the stored fingerprints, so the
-        # vectors are not read as current and the next update embeds again,
+        # Kept, the next update reads the config as changed and embeds again,
         # while this run's sync and other work are still saved.
         retain_config_fingerprint=config_embed_failed,
         timings=run.timings,
@@ -2585,15 +2617,29 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
         required=_vector_refresh_required(run),
     )
     if config.generation_changed and pages.pages and vector_store is not None:
-        failed, error_type = _embed_config_pages(vector_store, pages.pages)
-        if failed:
-            # The render step embeds a subset of these pages (structure pages),
-            # so take the larger count rather than the sum. The run then exits through
-            # _fail_on_embed_failure once the index and state are saved.
-            stats = pages.render_stats
-            stats["embed_failed_pages"] = max(stats.get("embed_failed_pages", 0), failed)
-            stats["embed_error_type"] = stats.get("embed_error_type") or error_type
+        _replace_changed_model(run, vector_store)
+        outcome = _embed_config_pages(vector_store, pages.pages)
+        # The render step embeds a subset of these pages (structure pages),
+        # so take the larger count rather than the sum. The run then exits through
+        # _settle_embeddings once the index and state are saved.
+        stats = pages.render_stats
+        lost = {"failed": len(outcome.failed), "refused": len(outcome.refused_ids)}
+        for kind, count in lost.items():
+            key = f"embed_{kind}_pages"
+            stats[key] = max(stats.get(key, 0), count)
+        stats["embed_error_type"] = stats.get("embed_error_type") or outcome.error_type
     return vector_store
+
+
+def _store_left_behind(stats: dict[str, Any], store: Any) -> bool:
+    """Whether a failed re-embed left the store on the vectors of the earlier config.
+
+    Once it holds the new model's, the pages still missing are recorded as owed
+    and later updates embed only those, not the whole wiki again.
+    """
+    return bool(stats.get("embed_failed_pages")) and not (
+        store is not None and run_async(store.holds_current_vectors())
+    )
 
 
 def _full_generation_page_ids(
@@ -2608,15 +2654,17 @@ def _full_generation_page_ids(
     return None
 
 
-def _embed_config_pages(vector_store, pages: list) -> tuple[int, str | None]:
-    """Re-embed every page a config change re-rendered: how many failed, and the error's class.
+def _embed_config_pages(vector_store, pages: list) -> EmbedOutcome:
+    """Re-embed every page a config change re-rendered.
 
     A failure here is reported like any other failed embed rather than
-    aborting the run: the graph, pages and sync pointer still land, and
-    ``repowise reindex`` repairs the vectors. Aborting kept the sync pointer
-    behind, so a broken embedder failed every later update the same way.
+    aborting the run: the graph, pages and sync pointer still land. Aborting
+    kept the sync pointer behind, so a broken embedder failed every later
+    update the same way.
     """
-    from repowise.core.persistence.vector_store import embed_item
+    from rich.markup import escape
+
+    from repowise.core.persistence.vector_store import embed_item, embed_pages
 
     embed_items = [
         item
@@ -2635,19 +2683,10 @@ def _embed_config_pages(vector_store, pages: list) -> tuple[int, str | None]:
         )
         is not None
     ]
-    try:
-        run_async(vector_store.embed_batch(embed_items))
-    except Exception as exc:
-        from rich.markup import escape
-
-        failed = len(getattr(exc, "failed_items", None) or embed_items)
-        warn(
-            f"Embedding failed for {failed} page(s) "
-            f"({escape(f'{type(exc).__name__}: {exc}')}). "
-            "Semantic search will miss them; run `repowise reindex` to repair."
-        )
-        return failed, type(exc).__name__
-    return 0, None
+    outcome = run_async(embed_pages(vector_store, embed_items))
+    for message in outcome.warnings():
+        warn(escape(message))
+    return outcome
 
 
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
@@ -2972,13 +3011,10 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     # The DB total; regeneration upserts existing pages.
     state["total_pages"] = docs.db_total_pages
     record_wiki_rebuilt(run, clean=not docs.failed_steps)
-    # A config run whose page embeds failed keeps the stored fingerprints, as
-    # the index-only path does: the vectors are not current, so the next update
-    # must still read the config as changed and embed again.
-    config_embed_failed = bool(
-        (run.config.traversal_changed or run.config.generation_changed)
-        and docs.full_stats.get("embed_failed_pages")
-    )
+    # As on the index-only path.
+    config_embed_failed = (
+        run.config.traversal_changed or run.config.generation_changed
+    ) and _store_left_behind(docs.full_stats, docs.decision_vector_store)
     if not config_embed_failed:
         state["config_fingerprint"] = config_fingerprint(repo_path)
     state["config_dependency_fingerprints"] = retain_stale_buckets(
@@ -3082,7 +3118,7 @@ def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) ->
     )
 
     if run.emitter is not None:
-        _fail_if_embed_failed(run, docs)
+        _settle_embeddings(run, docs.full_stats)
         return _emit_done(
             run,
             UpdateOutcome.REGENERATED,
@@ -3107,21 +3143,8 @@ def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) ->
     _render_update_report(
         docs.generated_pages, run.affected, docs.new_decision_markers, elapsed, detail=opts.verbose
     )
-    _fail_if_embed_failed(run, docs)
+    _settle_embeddings(run, docs.full_stats)
     return UpdateOutcome.REGENERATED
-
-
-def _fail_if_embed_failed(run: UpdateRun, docs: DocsPass) -> None:
-    if docs.full_stats["embed_failed_pages"]:
-        from repowise.cli.providers import resolve_embedder
-
-        _fail_on_embed_failure(
-            run.repo_path,
-            resolve_embedder(run.cfg.get("embedder"), repo_path=run.repo_path),
-            docs.full_stats["embed_failed_pages"],
-            run.emitter,
-            docs.full_stats.get("embed_error_type"),
-        )
 
 
 def run_update(

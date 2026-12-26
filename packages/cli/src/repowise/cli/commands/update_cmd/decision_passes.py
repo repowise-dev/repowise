@@ -21,7 +21,11 @@ from repowise.cli.helpers import console, run_async
 from repowise.core.analysis.decisions import mining_state
 from repowise.core.pipeline import timed
 
-from .incremental import _build_update_vector_store, _vector_refresh_required
+from .incremental import (
+    _build_update_vector_store,
+    _replace_changed_model,
+    _vector_refresh_required,
+)
 from .options import DocsPass, UpdateOptions, UpdateRun
 
 # Wider than the update cadence: a late firing is re-judged once later calls exist.
@@ -73,6 +77,7 @@ def run_decision_passes(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> 
             # Model page generation reads earlier pages' summaries from it.
             summaries=True,
         )
+        _replace_changed_model(run, docs.decision_vector_store)
 
     # Before generation: evolved decisions queue their governed pages for this run.
     run.timings.start("decisions.evolution")

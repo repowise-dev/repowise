@@ -90,6 +90,31 @@ def _vector_refresh_required(run: Any) -> bool:
     )
 
 
+def _replace_changed_model(run: Any, store: Any) -> None:
+    """Let a run that embeds every page again drop the vectors of an earlier model.
+
+    Vectors of two models cannot be ranked together, and a store of the same
+    width takes both. Decisions and document sections share the store, and an
+    update embeds only the changed ones, so the run says how to get them back.
+    """
+    from repowise.cli.helpers import run_async, warn
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    if not (
+        isinstance(store, NumpyVectorStore)
+        and run.config.generation_changed
+        and _vector_refresh_required(run)
+        and run_async(store.holds_other_model())
+    ):
+        return
+    store.enable_reindex_replacement()
+    if any(i.startswith(("decision:", "document_section:")) for i in run_async(store.list_page_ids())):
+        warn(
+            "The embedding model changed: semantic search misses decisions and document "
+            "sections until you run `repowise reindex`."
+        )
+
+
 def _embedder_pinned_to_mock(cfg: dict) -> bool:
     """Whether the run's embedder is mock by choice (env or config), which no key changes."""
     import os

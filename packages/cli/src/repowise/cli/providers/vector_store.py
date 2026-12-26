@@ -198,9 +198,9 @@ def embed_failure_message(embedder: str | None, embed_failed_pages: int) -> str 
     if not embed_failed_pages or not embedder or embedder == "mock":
         return None
     return (
-        f"Embedding failed for {embed_failed_pages} page(s), so semantic search is "
-        "unavailable (full-text search still works). Fix the cause in the warning "
-        "above, then run: repowise reindex."
+        f"Embedding failed for {embed_failed_pages} page(s), so semantic search misses "
+        "them (full-text search still works). Fix the cause in the warning above, "
+        "then run: repowise update."
     )
 
 

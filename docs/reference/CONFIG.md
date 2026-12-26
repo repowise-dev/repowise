@@ -1528,7 +1528,7 @@ and carries on.
   override exceeds the model's native width.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 10 seconds, and for `ollama` 30 seconds
   plus 2 ms per input character. Raise it for a slow local endpoint, where a
-  timed-out batch shows as `N/N items failed to embed`.
+  timed-out batch shows as `Embedding failed for N page(s)` with a timeout error.
 - The first vector query after a start can take much longer than later ones.
   Raise `REPOWISE_VECTOR_SEARCH_TIMEOUT_S` on a slow disk or large wiki. A
   timeout drops semantic results with a warning and keeps full-text hits.

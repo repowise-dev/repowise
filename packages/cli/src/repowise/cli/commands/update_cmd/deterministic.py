@@ -446,6 +446,9 @@ def _render_pages(
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )
+            refused = getattr(generator, "embed_refused_pages", 0)
+            if refused:
+                stats_out["embed_refused_pages"] = stats_out.get("embed_refused_pages", 0) + refused
             error_type = getattr(generator, "embed_error_type", None)
             if error_type and not stats_out.get("embed_error_type"):
                 stats_out["embed_error_type"] = error_type

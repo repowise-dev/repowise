@@ -1204,6 +1204,21 @@ class NumpyVectorStore(VectorStore):
         live = _live_rows([seg.meta for seg in ordered])
         return {page_id for page_id in page_ids if page_id in live}
 
+    async def stored_texts(self, page_ids: set[str]) -> dict[str, tuple[str, str]]:
+        """The ``(title, snippet)`` each stored id was embedded with; no vector is read."""
+        await self.open()
+        with self._state_lock:
+            ordered = list(self._ordered)
+
+        def read() -> dict[str, tuple[str, str]]:
+            return {
+                page_id: (ordered[si].meta.titles[row], ordered[si].snippet(row))
+                for page_id, (si, row) in _live_rows([seg.meta for seg in ordered]).items()
+                if page_id in page_ids
+            }
+
+        return await asyncio.to_thread(read)
+
     async def copy_vectors(self, mapping: dict[str, str]) -> set[str]:
         """Copy stored rows to new ids in one commit, without embedding.
 
