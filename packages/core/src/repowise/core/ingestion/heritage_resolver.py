@@ -6,14 +6,19 @@ TRAIT_IMPL edges with confidence scores.
 
 Resolution tiers (checked in order, first match wins):
 
-    A Java parent written with its package (confidence 0.95 in the child's file, else 0.90)
-        The one type of the repository that the JVM index gives for the full
-        name, or no edge: the tiers below do not run. Ceilings: a lowercase
-        type in scope (``a.B``) reads as a package; a member type nested two
-        deep or inherited, a full name two files declare, and a child its file
-        declares twice get no edge; a name with an annotation or a comment
-        inside reads by its simple name. A graph built with no repository path
-        has an empty JVM index, so no such parent gets an edge.
+    A Java parent known by its full name (confidence 0.95 in the child's file, else 0.90)
+        Written with its package, or named by a single-type import of a type
+        outside the repository. The one type of the repository that the JVM
+        index gives for the full name, or no edge: the tiers below do not run.
+        Ceilings: a lowercase type in scope (``a.B``) reads as a package; a
+        member type nested two deep or inherited, a full name two files declare,
+        and a child its file declares twice get no edge; such an import decides
+        also where a class around the child declares or inherits a member type of
+        the name, so a child of that member type gets no edge; a name or an import
+        with an annotation or a comment inside reads by its simple name, and so
+        does a parent that a static import or a lowercase import names. A graph
+        built with no repository path has an empty JVM index, so no such parent
+        gets an edge.
 
     Tier 1 — Same-file exact match (confidence 0.95)
         The parent name matches a class/interface/trait in the same file.
@@ -44,10 +49,11 @@ from typing import Any, NamedTuple, TypeVar
 
 import structlog
 
+from .external_calls import BoundType
 from .lang_helpers.python import is_local_definition, parameter_names
 from .languages.godot_project import CLASS_NAME, GodotProjects
 from .models import HeritageRelation, ParsedFile, Symbol, symbol_id_language
-from .resolvers.java import java_package_of
+from .resolvers.java import JavaImports, bind_java_type_name, java_imports
 from .symbol_identity import make_symbol_id, outer_scope
 from .type_names import dotted_type_segments
 
@@ -212,6 +218,8 @@ class HeritageResolver:
         self._apex_namespaces: Any = None
         # The one Apex file whose heritage clauses are being read.
         self._apex_texts: dict[str, str] = {}
+        # The one Java file whose heritage clauses are being read.
+        self._java_imports: dict[str, JavaImports] = {}
 
         self._build_indices(parsed_files)
 
@@ -335,9 +343,9 @@ class HeritageResolver:
         if self._is_apex(file_path):
             return True, self._apex_parent(file_path, rel)
         if self._is_java(file_path):
-            package = java_package_of(rel.written)
-            if package not in ("", rel.written):
-                return True, self._java_parent(file_path, rel, package)
+            named = self._java_full_name(file_path, rel)
+            if named is not None:
+                return True, self._java_parent(file_path, rel, named)
         if self._parsed_files[file_path].file_info.language == "gdscript":
             return True, self._gdscript_parent(file_path, rel)
         return False, None
@@ -373,16 +381,28 @@ class HeritageResolver:
         } - {None}
         return found.pop() if len(found) == 1 else None
 
-    def _java_parent(self, file_path: str, rel: HeritageRelation, package: str) -> str | None:
-        """A Java parent written with its package is that type of the repository, or none:
+    def _java_full_name(self, file_path: str, rel: HeritageRelation) -> BoundType | None:
+        if file_path not in self._java_imports:
+            self._java_imports = {file_path: java_imports(self._parsed_files[file_path].imports)}
+        imports = self._java_imports[file_path]
+        named = bind_java_type_name(rel.written, imports)
+        head = dotted_type_segments(rel.written)[0]
+        # A static import may name a method, and a repository type of the name may
+        # come before ``java.lang`` or an on-demand import.
+        if named is None or named.binding == "qualified" or head in imports.types:
+            return named
+        return None
+
+    def _java_parent(self, file_path: str, rel: HeritageRelation, named: BoundType) -> str | None:
+        """A Java parent known by its full name is that type of the repository, or none:
         never a type of its simple name, which may be the child."""
         index = self._jvm_index
         # A file that declares the child's name twice cannot tell which one the
         # relation belongs to, and a member type's parent would go to the other.
         if index is None or rel.child_name in self._file_ambiguous_types.get(file_path, ()):
             return None
-        path = dotted_type_segments(rel.written[len(package) + 1 :])
-        return index.type_id_in_package(package, *path)
+        path = dotted_type_segments(named.fqn.removeprefix(f"{named.package}."))
+        return index.type_id_in_package(named.package, *path)
 
     def _parent_by_name(
         self, file_path: str, rel: HeritageRelation, child_id: str
