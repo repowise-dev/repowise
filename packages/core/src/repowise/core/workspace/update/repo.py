@@ -6,6 +6,7 @@ import asyncio
 import json as _json
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -54,7 +55,7 @@ def _local_settings_json(repo_path: Path) -> str | None:
     if not db_path.is_file():
         return None
     try:
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             row = conn.execute("SELECT settings_json FROM repositories LIMIT 1").fetchone()
         if row and row[0]:
             return row[0]
