@@ -611,24 +611,7 @@ export const ACTION_LIST = "m-0 ml-5 flex list-disc flex-col gap-1 p-0 text-[var
 const FOCUS =
   "rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
-/**
- * One thing to do, as a line in an `ACTION_LIST`. The line says what; why it
- * is listed, where it is, the agent prompt and the way in open on it.
- */
-export function ActionItem({
-  title,
-  impact,
-  mark,
-  owner,
-  path,
-  effort,
-  detailsHref,
-  onDetails,
-  onPrompt,
-  menu,
-  LinkComponent,
-  copy,
-}: {
+interface ActionItemProps {
   title: string;
   impact: string;
   /** Before the title, for work that cannot wait. */
@@ -646,15 +629,16 @@ export function ActionItem({
   menu?: ReactNode;
   LinkComponent?: ElementType | undefined;
   copy: NextActionsCopy;
-}) {
+}
+
+/**
+ * One thing to do, as a line in an `ACTION_LIST`. The line says what; why it
+ * is listed, where it is, the agent prompt and the way in open on it.
+ */
+export function ActionItem(props: ActionItemProps) {
+  const { title, impact, mark, owner, path, effort } = props;
   const [open, setOpen] = useState(false);
   const detailId = useId();
-  const Link = LinkComponent ?? "a";
-  const plainTitle = title.replace(/`/g, "");
-  const details = {
-    className: `text-xs ${FOCUS} ${ACTION_LINK}`,
-    "aria-label": `${copy.openDetails}: ${plainTitle}`,
-  };
   return (
     <li className="text-sm leading-relaxed [overflow-wrap:anywhere]">
       {mark ? <span className="mr-2">{mark}</span> : null}
@@ -677,42 +661,58 @@ export function ActionItem({
         {open && (
           <>
             <p className="m-0 [text-wrap:pretty]">{withInlineCode(impact)}</p>
-            {path || effort ? (
-              <p className="m-0 text-[var(--color-text-tertiary)]">
-                {path ? (
-                  <span className="font-mono">
-                    <SlashBreaks text={path} />
-                  </span>
-                ) : null}
-                {path && effort ? " · " : null}
-                {effort}
-              </p>
-            ) : null}
-            {onPrompt || onDetails || detailsHref || menu ? (
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 print:hidden">
-                {onPrompt ? (
-                  <AiPromptButton
-                    label={AGENT_PROMPT_LABEL}
-                    ariaLabel={`${AGENT_PROMPT_LABEL}: ${plainTitle}`}
-                    onClick={onPrompt}
-                  />
-                ) : null}
-                {onDetails ? (
-                  <button type="button" onClick={onDetails} {...details}>
-                    {copy.openDetails}
-                  </button>
-                ) : detailsHref ? (
-                  <Link href={detailsHref} {...details}>
-                    {copy.openDetails}
-                  </Link>
-                ) : null}
-                {menu}
-              </div>
-            ) : null}
+            <ActionPlace path={path} effort={effort} />
+            <ActionControls {...props} />
           </>
         )}
       </div>
     </li>
+  );
+}
+
+function ActionPlace({ path, effort }: Pick<ActionItemProps, "path" | "effort">) {
+  if (!path && !effort) return null;
+  return (
+    <p className="m-0 text-[var(--color-text-tertiary)]">
+      {path ? (
+        <span className="font-mono">
+          <SlashBreaks text={path} />
+        </span>
+      ) : null}
+      {path && effort ? " · " : null}
+      {effort}
+    </p>
+  );
+}
+
+function ActionControls({ title, detailsHref, onDetails, onPrompt, menu, LinkComponent, copy }: ActionItemProps) {
+  if (!onPrompt && !onDetails && !detailsHref && !menu) return null;
+  const Link = LinkComponent ?? "a";
+  const plainTitle = title.replace(/`/g, "");
+  const details = {
+    className: `text-xs ${FOCUS} ${ACTION_LINK}`,
+    "aria-label": `${copy.openDetails}: ${plainTitle}`,
+  };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 print:hidden">
+      {onPrompt ? (
+        <AiPromptButton
+          label={AGENT_PROMPT_LABEL}
+          ariaLabel={`${AGENT_PROMPT_LABEL}: ${plainTitle}`}
+          onClick={onPrompt}
+        />
+      ) : null}
+      {onDetails ? (
+        <button type="button" onClick={onDetails} {...details}>
+          {copy.openDetails}
+        </button>
+      ) : detailsHref ? (
+        <Link href={detailsHref} {...details}>
+          {copy.openDetails}
+        </Link>
+      ) : null}
+      {menu}
+    </div>
   );
 }
 

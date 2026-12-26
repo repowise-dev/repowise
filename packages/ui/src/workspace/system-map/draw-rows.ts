@@ -69,15 +69,58 @@ function curveOf([ax, ay]: [number, number], [bx, by]: [number, number], ra: num
   return [[ax, ay + ra], [ax, ay + bend], [bx, by - bend], [bx, by - rb]];
 }
 
+/** The lines to draw. Links a filter leaves out are quiet: they show for the part that is chosen. */
+function linesOf(view: SystemView, shown: readonly Connection[], here: ReadonlySet<string>): Map<string, Connection> {
+  const lines = new Map(shown.map((l) => [l.id, l]));
+  const packages = view.others.filter((l) => l.role === "packages" && here.has(l.user) && here.has(l.provider));
+  for (const l of connectionsOf(packages)) if (!lines.has(l.id)) lines.set(l.id, { ...l, quiet: true });
+  return lines;
+}
+
+/** How many columns fit. Most names set the width; a longer one wraps. */
+function columnsFor(names: readonly string[], room: number, measure: DrawOptions["measure"]): { columns: number; width: number } {
+  const widths = names.map((name) => measure(name, DOT_NAME)).sort((a, b) => a - b);
+  const text = Math.min(COLUMN.most, Math.max(COLUMN.least, Math.ceil(widths[Math.floor(widths.length * 0.8)] ?? 0) + 2));
+  const columns = Math.max(1, Math.floor(room / (DOT_TEXT + text + COLUMN.gap)));
+  return { columns, width: Math.floor(room / columns) };
+}
+
+/** What stays drawn in a folded band: a part that is kept and, when it is the only one, all it touches. */
+function touchedBy(keep: ReadonlySet<string>, lines: Iterable<Connection>): Set<string> {
+  const touched = new Set(keep);
+  if (keep.size !== 1) return touched;
+  for (const l of lines) if (keep.has(l.from) || keep.has(l.to)) touched.add(l.from).add(l.to);
+  return touched;
+}
+
+/** The parts of a band that show, and how many its button has. */
+function foldBand(band: Band, parts: readonly SystemPart[], columns: number, unfolded: boolean, touched: ReadonlySet<string>) {
+  const limit = (band.folds || band.key === OUTSIDE ? ROWS_FOLDED : ROWS) * columns;
+  const long = parts.length > limit;
+  const open = !long || unfolded;
+  const shown = open ? parts : parts.filter((p, i) => i < limit || touched.has(p.id));
+  return { shown, open, more: long ? parts.length - (open ? limit : shown.length) : 0 };
+}
+
+/** The curve of a line between two dots, with room for its arrowheads. */
+function layLine(l: Connection, boxes: ReadonlyMap<string, Placed>, dots: ReadonlyMap<string, number>): LaidLine | null {
+  const from = boxes.get(l.from);
+  const to = boxes.get(l.to);
+  if (!from || !to) return null;
+  const forward = from.y < to.y || (from.y === to.y && from.x <= to.x);
+  const [top, bottom] = forward ? [l.from, l.to] : [l.to, l.from];
+  const middle = (box: Placed): [number, number] => [box.x + DOT_AT, box.y + DOT_DOWN];
+  const curve = curveOf(middle(boxes.get(top)!), middle(boxes.get(bottom)!), dots.get(top)! + 5, dots.get(bottom)! + 5);
+  const both = l.arrows === "both";
+  const one = l.arrows === "to";
+  return { id: l.id, curves: [curve], forward, startArrow: both || (one && !forward), endArrow: both || (one && forward) };
+}
+
 export function drawRows(view: SystemView, { filter, room, measure, copy, opened, keep = new Set() }: DrawOptions): Drawing {
   const content = mapContent(view, filter, copy, true);
   const bands = joined(content.bands);
   const here = new Set(bands.flatMap((b) => b.parts));
-  // Links a filter leaves out still show for the part that is chosen.
-  const shown = new Set(content.lines.map((l) => l.id));
-  const more = connectionsOf(view.others.filter((l) => l.role === "packages" && here.has(l.user) && here.has(l.provider))).filter((l) => !shown.has(l.id));
-  const crowded = content.lines.length > LINES_AT_REST;
-  const lines = new Map<string, Connection>([...content.lines, ...more.map((l) => ({ ...l, quiet: true }))].map((l) => [l.id, l]));
+  const lines = linesOf(view, content.lines, here);
 
   const users = usersOf(view);
   const usedBy = (id: string) => users.get(id) ?? 0;
@@ -86,33 +129,21 @@ export function drawRows(view: SystemView, { filter, room, measure, copy, opened
   const inOrder = (ids: readonly string[]) =>
     ids.map((id) => view.byId.get(id)!).sort((a, b) => first(b) - first(a) || a.label.localeCompare(b.label));
 
-  // Most names set the column; a longer one wraps.
-  const widths = [...here].map((id) => measure(view.byId.get(id)!.label, DOT_NAME)).sort((a, b) => a - b);
-  const text = Math.min(COLUMN.most, Math.max(COLUMN.least, Math.ceil(widths[Math.floor(widths.length * 0.8)] ?? 0) + 2));
-  const columns = Math.max(1, Math.floor(room / (DOT_TEXT + text + COLUMN.gap)));
-  const width = Math.floor(room / columns);
+  const { columns, width } = columnsFor([...here].map((id) => view.byId.get(id)!.label), room, measure);
   const nameRoom = width - DOT_TEXT - COLUMN.gap;
-
-  // What a chosen part touches is drawn, though its band is folded.
-  const touched = new Set(keep);
-  if (keep.size === 1) for (const l of lines.values()) if (keep.has(l.from) || keep.has(l.to)) touched.add(l.from).add(l.to);
+  const touched = touchedBy(keep, lines.values());
 
   const boxes = new Map<string, Placed>();
-  const titles: { key: string; y: number }[] = [];
   let y = 0;
   const drawn = bands.map((band): DrawnBand => {
-    const all = inOrder(band.parts);
-    const limit = (band.folds || band.key === OUTSIDE ? ROWS_FOLDED : ROWS) * columns;
-    const long = all.length > limit;
-    const open = !long || Boolean(opened?.has(band.key));
-    const parts = (open ? all : all.filter((p, i) => i < limit || touched.has(p.id))).map((part): DrawnPart => {
+    const { shown, open, more } = foldBand(band, inOrder(band.parts), columns, Boolean(opened?.has(band.key)), touched);
+    const parts = shown.map((part): DrawnPart => {
       const name = fitText(part.label, nameRoom, NAME_LINES, (t) => measure(t, DOT_NAME)).lines;
       return { part, kind: nodeKind(part.kind), name, detail: [], said: boxDetail(part, copy) };
     });
     if (y) y += BAND_GAP;
     const top = y;
     const titleLines = band.title ? fitText(band.title.toUpperCase(), room - FOLD_ROOM, 3, (t) => measure(t, TITLE_STYLE)).lines : [];
-    titles.push({ key: band.key, y: top });
     y += titleLines.length * TITLE_LINE + 8 + TITLE_ROOM;
     for (let i = 0; i < parts.length; i += columns) {
       const row = parts.slice(i, i + columns);
@@ -120,22 +151,10 @@ export function drawRows(view: SystemView, { filter, room, measure, copy, opened
       row.forEach((p, at) => boxes.set(p.part.id, { x: at * width, y, width: width - COLUMN.gap, height }));
       y += height;
     }
-    return { key: band.key, title: band.title, titleLines, x: 0, y: top, parts, more: long ? all.length - (open ? limit : parts.length) : 0, open };
+    return { key: band.key, title: band.title, titleLines, x: 0, y: top, parts, more, open };
   });
 
-  const middle = (id: string): [number, number] => {
-    const box = boxes.get(id)!;
-    return [box.x + DOT_AT, box.y + DOT_DOWN];
-  };
-  const laid = [...lines.values()].flatMap((l): LaidLine[] => {
-    if (!boxes.has(l.from) || !boxes.has(l.to)) return [];
-    const [a, b] = [middle(l.from), middle(l.to)];
-    const forward = a[1] < b[1] || (a[1] === b[1] && a[0] <= b[0]);
-    const [top, bottom] = forward ? [l.from, l.to] : [l.to, l.from];
-    // Room for the arrowhead.
-    const curve = curveOf(middle(top), middle(bottom), dots.get(top)! + 5, dots.get(bottom)! + 5);
-    const both = l.arrows === "both";
-    return [{ id: l.id, curves: [curve], forward, startArrow: both || (l.arrows === "to" && !forward), endArrow: both || (l.arrows === "to" && forward) }];
-  });
-  return { layout: { width: room, height: y, boxes, lines: laid, titles }, bands: drawn, lines, dots, crowded };
+  const laid = [...lines.values()].flatMap((l) => layLine(l, boxes, dots) ?? []);
+  const titles = drawn.map((b) => ({ key: b.key, y: b.y! }));
+  return { layout: { width: room, height: y, boxes, lines: laid, titles }, bands: drawn, lines, dots, crowded: content.lines.length > LINES_AT_REST };
 }
