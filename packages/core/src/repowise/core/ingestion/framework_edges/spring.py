@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ...symbol_spans import symbol_at
+from ...test_paths import is_test_path
 from ..framework_routes import spring_routes
 from ..resolvers import ResolverContext
 from ..symbol_identity import module_symbol_id
@@ -435,6 +436,7 @@ def _add_resource_edges(
             language="properties",
             path=source,
             is_reachability_root=True,
+            is_test=is_test_path(source),
         )
     count = 0
     for fqn in fqns:

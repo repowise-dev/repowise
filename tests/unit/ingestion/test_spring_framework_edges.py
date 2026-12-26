@@ -402,3 +402,43 @@ class TestSpringRouteHandlers:
         )
 
         assert not _bound(_build_graph(tmp_path))
+
+
+class TestSpringResourceNodeTestFlag:
+    def test_spring_factories_marks_test_and_main_resources(self, tmp_path: Path) -> None:
+        (tmp_path / "src/main/java/x").mkdir(parents=True)
+        (tmp_path / "src/main/resources/META-INF").mkdir(parents=True)
+        (tmp_path / "src/test/resources/META-INF").mkdir(parents=True)
+        (tmp_path / "src/main/java/x/App.java").write_text(
+            "package x;\n"
+            "import org.springframework.boot.autoconfigure.SpringBootApplication;\n"
+            "@SpringBootApplication\n"
+            "public class App { public static void main(String[] a) {} }\n"
+        )
+        (tmp_path / "src/main/java/x/MainConfig.java").write_text(
+            "package x;\npublic class MainConfig {}\n"
+        )
+        (tmp_path / "src/main/java/x/TestAutoConfig.java").write_text(
+            "package x;\npublic class TestAutoConfig {}\n"
+        )
+        (tmp_path / "src/main/resources/META-INF/spring.factories").write_text(
+            "org.springframework.boot.autoconfigure.EnableAutoConfiguration=x.MainConfig\n"
+        )
+        (tmp_path / "src/test/resources/META-INF/spring.factories").write_text(
+            "org.springframework.boot.autoconfigure.EnableAutoConfiguration=x.TestAutoConfig\n"
+        )
+
+        parsed = _build_parsed(tmp_path)
+        ctx = _ctx(tmp_path, parsed)
+        g = ctx.graph
+        for p in parsed:
+            g.add_node(p, node_type="file", path=p)
+
+        add_framework_edges(g, parsed, ctx)
+
+        test_src = "src/test/resources/META-INF/spring.factories"
+        main_src = "src/main/resources/META-INF/spring.factories"
+        assert g.has_edge(test_src, "src/main/java/x/TestAutoConfig.java")
+        assert g.nodes[test_src]["is_test"] is True
+        assert g.has_edge(main_src, "src/main/java/x/MainConfig.java")
+        assert g.nodes[main_src]["is_test"] is False
