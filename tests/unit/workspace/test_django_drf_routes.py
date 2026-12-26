@@ -1033,3 +1033,14 @@ def test_a_router_joined_onto_urlpatterns_is_served_at_the_root(tmp_path: Path) 
     assert ("GET", "/health") in rows
     assert {m for m, p in rows if p == "/users"} == {"GET"}
     assert {m for m, p in rows if p == "/users/{param}"} == {"GET"}
+
+
+@pytest.mark.parametrize("subscript", ["[:1]", "[2:3]"])
+def test_a_sliced_router_joined_onto_urlpatterns_is_not_read(
+    tmp_path: Path, subscript: str
+) -> None:
+    urls = JOINED_URLS_PY.replace("+ router.urls", f"+ router.urls{subscript}")
+    files = {"proj/urls.py": urls, "app/joined.py": JOINED_VIEWS_PY}
+    rows = _rows(tmp_path, _repo(tmp_path, files))
+    assert ("GET", "/health") in rows
+    assert not any(p.startswith("/users") for _, p in rows)

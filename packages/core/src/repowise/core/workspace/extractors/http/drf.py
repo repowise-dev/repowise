@@ -71,8 +71,9 @@ _URLS_ALIAS_RE = re.compile(
     r"^(?P<name>[A-Za-z_]\w*)[ \t]*=[ \t]*(?P<var>[A-Za-z_]\w*)\.urls[ \t]*(?:#.*)?$", re.MULTILINE
 )
 # ``urlpatterns = [...] + router.urls``: the router's urls joined onto the
-# root list, so served with no prefix.
-_JOINED_URLS_RE = re.compile(r"\s*\+\s*(?P<var>[A-Za-z_]\w*)\s*\.\s*urls\b")
+# root list, so served with no prefix. A subscripted term (``router.urls[:1]``)
+# serves only some of the router's routes, so it is not read as a mount.
+_JOINED_URLS_RE = re.compile(r"\s*\+\s*(?P<var>[A-Za-z_]\w*)\s*\.\s*urls\b(?!\s*\[)")
 # ``*router.urls`` spread into a URL list.
 _SPREAD_URLS_RE = re.compile(r"\*\s*(?P<var>[A-Za-z_]\w*)\s*\.\s*urls\b")
 # ``urlpatterns = [`` at module level: the root URL list of the file.
