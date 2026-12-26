@@ -32,6 +32,7 @@ def _printed(renderable: object, *, terminal: bool = False, **options: object) -
         (f"[dim]{escape('app/[id]/page.tsx')}[/dim]", "app/[id]/page.tsx"),
         ("[bold red]stop[/]", "stop"),
         ("see [link=https://example.com]the docs[/link]", "see the docs"),
+        ("see [link]https://example.com[/link]", "see https://example.com"),
     ],
 )
 def test_only_a_style_tag_is_markup(message: str, shown: str) -> None:

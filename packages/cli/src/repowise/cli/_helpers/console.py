@@ -47,7 +47,7 @@ class _CliConsole(Console):
     def _literal_unless_style(self, found: re.Match[str]) -> str:
         whole, backslashes, tag = found.groups()
         escaped = len(backslashes) % 2 == 1
-        if escaped or tag in ("/", "/link") or tag.startswith(("link=", "@")):
+        if escaped or tag in ("/", "link", "/link") or tag.startswith(("link=", "@")):
             return whole
         try:
             self.get_style(tag.removeprefix("/"))
