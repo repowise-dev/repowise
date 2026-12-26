@@ -17,11 +17,13 @@ from repowise.core.changes import (
     change_metadata_sources,
     change_record,
     in_toto_statement,
+    reconstruct,
     reconstruct_changes,
 )
 from repowise.core.changes.reconstruct import change_identity, change_title, without_own_ref
 from repowise.core.changes.source import GitChangeMetadata
 from repowise.core.changes.store import change_provenance, refresh_changes
+from repowise.core.ingestion.git_commit_index import load_commit_index
 from repowise.core.ingestion.git_indexer.commit_rows import build_commit_rows
 
 GERRIT_ID = "I" + "a" * 40
@@ -111,7 +113,7 @@ def history(tmp_path: Path) -> tuple[_Repo, dict[str, str]]:
 def _changes(r: _Repo, forge: str = "github", **kw):
     repo = gitpython.Repo(r.root)
     try:
-        return reconstruct_changes(repo, forge, limit=500, **kw)
+        return reconstruct_changes(repo, forge, **{"limit": 500, **kw})
     finally:
         repo.close()
 
@@ -862,3 +864,46 @@ def test_change_row_reads_labels_a_metadata_source_filled():
     )
     assert labelled["category"] == "fix"
     assert change_row(change, provenance=None, source="git", metadata=None)["category"] == "other"
+
+
+@pytest.mark.parametrize("window", [1, 4, 500])
+def test_rows_the_index_holds_read_as_the_walks(history, tmp_path: Path, monkeypatch, window: int):
+    r, shas = history
+    cache_dir = tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = gitpython.Repo(r.root)
+    load_commit_index(repo, window, {"src/a.py"}, cache_dir=cache_dir)
+    repo.close()
+
+    walked = _changes(r)
+    asked: list[str] = []
+    read = reconstruct._against_first_parent
+
+    def recorded(repo, *revisions):
+        asked.extend(revisions)
+        return read(repo, *revisions)
+
+    monkeypatch.setattr(reconstruct, "_against_first_parent", recorded)
+    assert _changes(r, cache_dir=cache_dir) == walked
+    assert _changes(r, cache_dir=cache_dir, limit=0) == _changes(r, limit=0) == []
+    assert shas["anon_merge"] in asked
+    assert (shas["lone"] in asked) == (window < 500)
+
+
+def test_a_split_merge_reads_no_file_from_a_message(tmp_path: Path):
+    r = _Repo(tmp_path / "repo")
+    r.commit("README.md", "Initial commit")
+    r.git("checkout", "-q", "-b", "upstream")
+    r.commit("src/g.py", "docs: g (#30)\n\n7\t9\tghost.py")
+    r.git("commit", "-q", "--allow-empty", "-m", "docs: h (#31)\n\n7\t9\tghost.py")
+    r.git("checkout", "-q", "main")
+    r.merge("upstream", "Merge branch 'main' of github.com:x/y")
+    cache_dir = tmp_path / "kept"
+    cache_dir.mkdir()
+    repo = gitpython.Repo(r.root)
+    load_commit_index(repo, 500, {"src/g.py"}, cache_dir=cache_dir)
+    repo.close()
+
+    kept = _changes(r, cache_dir=cache_dir)
+    assert kept == _changes(r)
+    assert [f for change in kept for f in change.files if f[0] == "ghost.py"] == []
