@@ -312,7 +312,7 @@ def test_dynamic_hint_failure_logs_warning_and_does_not_raise(tmp_path: Path) ->
 
     assert graph_builder is not None
     assert any(
-        "Dynamic hint extraction failed" in line and "missing from this update" in line
+        "Dynamic hint extraction failed" in line and "Dynamic edges will be missing" in line
         for line in logged_lines
     )
 
