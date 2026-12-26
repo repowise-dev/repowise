@@ -37,11 +37,6 @@ export const VIEW = {
 
 export const AGENT = {
   agreements: "Move working agreements to CLAUDE.md",
-  review: "Check with your agent",
-  edit: "Change with your agent",
-  veto: "Veto with your agent",
-  pin: "Pin with your agent",
-  unpin: "Unpin with your agent",
 } as const;
 
 export const ADD = {

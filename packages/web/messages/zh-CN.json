@@ -749,7 +749,7 @@
       "description": "这个代码库已经定下来的事，以及你脚下这份检出的真实状况：约束、权衡，以及那些容易让人踩坑的事实。",
       "ledeAccepted": "生效中",
       "ledeConfirmed": "已确认",
-      "ledeEmpty": "索引器从拉取请求、提交信息、代码注释和你自己的会话里挖掘出决策，你亲手记录时它们也会落到这里——在下方记录，或者用 <code>repowise decision add</code>。每条决策都会保留它出处的那段引用，以及它所约束的文件。",
+      "ledeEmpty": "索引器从拉取请求、提交信息、代码注释和你自己的会话里挖掘出决策，你亲手记录时它们也会落到这里：在下方记录，或者用 <code>repowise decision add</code>。每条决策都会保留它出处的那段引用，以及它所约束的文件。",
       "ledeNoGovernance": "还没有任何决策生效。智能体记录的决策会在它引用的提交合并到默认分支时生效。",
       "ledeCandidates": "下方有 {count} 条背景记录，挖掘自拉取请求、提交、注释和会话。它们不生效；智能体通过 get_why 询问它们，了解代码背后的原因。",
       "ledeAcceptedRecords": "有 {count} 条决策约束着这个仓库。智能体在修改其中任何一条指定的文件之前，都会先被告知。",
@@ -2536,12 +2536,7 @@
   },
   "decisions": {
     "agent": {
-      "agreements": "把工作约定移到 CLAUDE.md",
-      "review": "交给智能体核查",
-      "edit": "交给智能体修改",
-      "veto": "交给智能体否决",
-      "pin": "交给智能体置顶",
-      "unpin": "交给智能体取消置顶"
+      "agreements": "把工作约定移到 CLAUDE.md"
     },
     "add": {
       "trigger": "记录一条决策",
@@ -2579,7 +2574,10 @@
       "footnote": "与 <code>repowise decision discover</code> 输出的文本相同。",
       "recordMissed": "记录遗漏的决策",
       "addByHand": "手动添加一条",
-      "reviewAll": "审阅全部记录"
+      "reviewAll": "审阅全部记录",
+      "more": "更多",
+      "morePrompts": "复制其他提示词",
+      "menuCopyFailed": "复制失败。浏览器阻止了剪贴板访问。"
     },
     "board": {
       "movedOnly": "正在显示 {count} 条生效中、且所涉代码在确认后发生过变化的决策。",

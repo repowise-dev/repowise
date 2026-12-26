@@ -749,7 +749,7 @@
       "description": "What this codebase has settled on and what is true of the checkout you are standing in: the constraints, the tradeoffs, and the facts that catch people out.",
       "ledeAccepted": "In force",
       "ledeConfirmed": "Confirmed",
-      "ledeEmpty": "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself — below, or with <code>repowise decision add</code>. Each one keeps the quote it was drawn from and the files it governs.",
+      "ledeEmpty": "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself, below or with <code>repowise decision add</code>. Each one keeps the quote it was drawn from and the files it governs.",
       "ledeNoGovernance": "Nothing is in force yet. A decision an agent records comes into force when the commit it cites merges to the default branch.",
       "ledeCandidates": "{count, plural, one {# background record is} other {# background records are}} below, mined from pull requests, commits, comments and sessions. {count, plural, one {It is} other {They are}} not in force; agents ask about {count, plural, one {it} other {them}} through get_why for the why behind the code.",
       "ledeAcceptedRecords": "{count, plural, one {# decision governs} other {# decisions govern}} this repository. An agent editing a file one of them names is told about it before it changes anything.",
@@ -2723,12 +2723,7 @@
   },
   "decisions": {
     "agent": {
-      "agreements": "Move working agreements to CLAUDE.md",
-      "review": "Check with your agent",
-      "edit": "Change with your agent",
-      "veto": "Veto with your agent",
-      "pin": "Pin with your agent",
-      "unpin": "Unpin with your agent"
+      "agreements": "Move working agreements to CLAUDE.md"
     },
     "add": {
       "trigger": "Record a decision",
@@ -2766,7 +2761,10 @@
       "footnote": "Same text as <code>repowise decision discover</code>.",
       "recordMissed": "Record missed decisions",
       "addByHand": "Add one by hand",
-      "reviewAll": "Review all records"
+      "reviewAll": "Review all records",
+      "more": "More",
+      "morePrompts": "Copy another prompt",
+      "menuCopyFailed": "Couldn't copy. Your browser blocked the clipboard."
     },
     "board": {
       "movedOnly": "Showing the {count, plural, one {# decision} other {# decisions}} in force whose code changed after {count, plural, one {it was} other {they were}} accepted.",
