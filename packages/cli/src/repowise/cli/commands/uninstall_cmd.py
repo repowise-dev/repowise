@@ -105,7 +105,11 @@ def _shown_path(path: Path | str, repo_path: Path) -> str:
     """*path* from the repo or the home folder, so rows differ where the column ends."""
     from rich.markup import escape
 
-    for base, prefix in ((repo_path, ""), (Path.home(), "~/")):
+    home = Path.home()
+    bases = [(repo_path, ""), (home, "~/")]
+    if home.is_relative_to(repo_path):
+        bases.reverse()  # home is, or is in, the repo: machine-wide rows still say so
+    for base, prefix in bases:
         try:
             return escape(prefix + Path(path).relative_to(base).as_posix())
         except ValueError:

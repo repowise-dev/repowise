@@ -798,3 +798,12 @@ def test_paths_are_shown_from_the_repo_and_the_home_folder(
         assert f"│ {path} " in shown
     # Named once, above the table.
     assert shown.count(str(repo)) == 1
+
+
+def test_a_machine_wide_path_says_so_when_the_repo_holds_the_home_folder(repo: Path) -> None:
+    from repowise.cli.commands.uninstall_cmd import _shown_path
+
+    home = Path.home()
+    assert _shown_path(home / ".repowise", home) == "~/.repowise"
+    assert _shown_path(home / ".repowise", home.parent) == "~/.repowise"
+    assert _shown_path("db.internal/repowise", repo) == "db.internal/repowise"
