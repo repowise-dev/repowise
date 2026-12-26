@@ -26,7 +26,7 @@ from repowise.server.mcp_server._why_relevance import (
 )
 from repowise.server.mcp_server.tool_why.basis import _stamp_answer_basis
 from repowise.server.mcp_server.tool_why.commit_bodies import keep_one_excerpt
-from repowise.server.mcp_server.tool_why.path_mode import _why_call
+from repowise.server.mcp_server.tool_why.path_mode import _follow_up
 from repowise.server.mcp_server.tool_why.reference import _reference_coordinates
 
 #: Rationale comments kept, in the order the tool ranked them.
@@ -136,7 +136,7 @@ def _rationale_paths(rationale: list[Any]) -> list[str]:
 
 def _more(paths: list[str], call: Mapping[str, Any]) -> str:
     _, repo = _reference_coordinates(call.get("reference") or {}, None, call.get("repo"))
-    history = _why_call({"targets": paths, "include": ["history"]}, repo)
+    history = _follow_up("get_why", {"targets": paths, "include": ["history"]}, repo)
     return f"{history} for the full file history"
 
 

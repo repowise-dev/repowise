@@ -294,3 +294,11 @@ async def test_the_history_pointer_names_the_repo_that_was_asked(setup_mcp, aske
 
     assert 'repo="test-repo"' in (await get_why(**asked, repo="test-repo"))["more"]
     assert "repo=" not in (await get_why(**asked))["more"]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_path_is_looked_for_in_the_repo_that_was_asked(setup_mcp):
+    from repowise.server.mcp_server import get_why
+
+    missing = await get_why("src/nope/zzz.py", repo="test-repo")
+    assert 'mode="path", repo="test-repo")' in missing["remedy"]

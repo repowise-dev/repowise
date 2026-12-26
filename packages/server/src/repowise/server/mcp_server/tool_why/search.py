@@ -53,7 +53,7 @@ from repowise.server.mcp_server.tool_why.loading import (
     _load_corpus,
     in_force,
 )
-from repowise.server.mcp_server.tool_why.path_mode import _build_target_context, _why_call
+from repowise.server.mcp_server.tool_why.path_mode import _build_target_context, _follow_up
 from repowise.server.mcp_server.tool_why.projection import (
     _merge_decisions,
     bounded,
@@ -131,7 +131,7 @@ def _focus_target_context(
     Each emptied block becomes a count plus the call that recovers it, so "no
     history mentions what you asked" reads apart from "no history".
     """
-    recall = _why_call({"targets": targets}, repo)
+    recall = _follow_up("get_why", {"targets": targets}, repo)
     # Term weights from the whole decision corpus: a card's few rows are too
     # small a sample for ``term_idf`` (see its warning).
     by_id = {d.id: d for d in all_decisions}
@@ -381,7 +381,7 @@ async def _why_no_match(
     served = _served_lanes(result)
     if served:
         result.pop("try_instead", None)
-        recall = _why_call({"targets": targets}, repo) if targets else None
+        recall = _follow_up("get_why", {"targets": targets}, repo) if targets else None
         result.update(redirect_when_served(served, recall))
     elif rests_on_decision(result):
         result.pop("try_instead", None)
@@ -437,7 +437,7 @@ async def _definition_pointer(
     if not defined:
         return {}
     paths = list(dict.fromkeys(d["path"] for d in defined))
-    call = _why_call({"query": query, "targets": paths}, repo)
+    call = _follow_up("get_why", {"query": query, "targets": paths}, repo)
     return {"defined_in": defined, "next_call": call}
 
 

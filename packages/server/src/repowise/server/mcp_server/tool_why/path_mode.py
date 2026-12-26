@@ -269,7 +269,9 @@ async def _path_not_found(
             "error": f"Path not found: '{path}' is neither in the checkout "
             "nor in the indexed git history.",
             "remedy": "Pass a repo-relative path. "
-            + render_call("search_codebase", {"query": PurePosixPath(path).name, "mode": "path"})
+            + _follow_up(
+                "search_codebase", {"query": PurePosixPath(path).name, "mode": "path"}, repo
+            )
             + " finds it.",
         },
     )
@@ -339,17 +341,17 @@ def _drop_history_fields(result_data: dict[str, Any]) -> None:
             row["decision"] = bounded(row["decision"])
 
 
-def _why_call(arguments: dict[str, Any], repo: str | None) -> str:
-    """A follow-up ``get_why`` call, about the repository this one asked when it named one.
+def _follow_up(tool: str, arguments: dict[str, Any], repo: str | None) -> str:
+    """The next call to make, about the repository this one asked when it named one.
 
     A file's history is read from one repository, never from ``all``.
     """
     named = {"repo": repo} if repo and repo != "all" else {}
-    return render_call("get_why", {**arguments, **named})
+    return render_call(tool, {**arguments, **named})
 
 
 def _history_pointer(paths: list[str], repo: str | None) -> str:
-    call = _why_call({"targets": paths, "include": ["history"]}, repo)
+    call = _follow_up("get_why", {"targets": paths, "include": ["history"]}, repo)
     return f"Origin story, commits, episodes and contributors: {call}"
 
 
