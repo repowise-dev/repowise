@@ -417,7 +417,7 @@ def _dependents(r: ChangeBlastRadiusResponse, reach: _Reach) -> list[str]:
     out = ["## Files that depend on this", ""]
     files, _, tests = _reached(r, reach)
     if not files:
-        out.append("No source file imports the changed files.")
+        out.append("No unchanged source file imports the changed files.")
     else:
         rows = []
         for f in reach.files:
