@@ -22,7 +22,6 @@ from repowise.cli.editor_setup import (
 )
 from repowise.cli.helpers import (
     console,
-    get_head_commit,
     load_config,
     load_state,
     run_async,
@@ -284,7 +283,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     repo_path = run.repo_path
     result = run.result
     run_mode = run.opts.run_mode
-    head = get_head_commit(repo_path)
+    head = run.indexed_commit
     prior_state = load_state(repo_path)
     base_state = load_state(repo_path)
     from repowise.core.pipeline.incremental.prune import clear_prune_refusal
@@ -361,6 +360,7 @@ def write_run_state(run: InitRun) -> None:
     if not run.effective_index_only and run.provider:
         opts = run.opts
         save_full_state_and_config(
+            indexed_commit=run.indexed_commit,
             repo_path=run.repo_path,
             result=run.result,
             provider=run.provider,

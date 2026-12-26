@@ -647,7 +647,8 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
     run = _prepare_single_repo(opts, repo_path, start)
     if run is None:
         return
-    if get_head_commit(repo_path) is None:
+    run.indexed_commit = get_head_commit(repo_path)
+    if run.indexed_commit is None:
         # Taken before indexing reads the files, so an edit during the run is
         # detected by the next update rather than recorded as indexed.
         from repowise.core.ingestion.content_baseline import snapshot
