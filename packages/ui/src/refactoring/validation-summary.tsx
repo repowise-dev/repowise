@@ -11,9 +11,11 @@ const BASIS_LABEL: Record<ValidationBasis, string> = {
 export interface ValidationSummaryProps {
   validation?: RecommendationValidation | undefined;
   fileHref?: ((path: string, line?: number | null) => string | undefined) | undefined;
+  /** Paths the surface already prints, left out of the affected paths here. */
+  listed?: readonly string[] | undefined;
 }
 
-export function ValidationSummary({ validation, fileHref }: ValidationSummaryProps) {
+export function ValidationSummary({ validation, fileHref, listed = [] }: ValidationSummaryProps) {
   if (!validation) {
     return (
       <p className="text-sm text-[var(--color-text-tertiary)]">
@@ -21,6 +23,7 @@ export function ValidationSummary({ validation, fileHref }: ValidationSummaryPro
       </p>
     );
   }
+  const affected = validation.affected_files.filter((path) => !listed.includes(path));
   const basis = BASIS_LABEL[validation.basis] ?? validation.basis;
   return (
     <div className="space-y-4">
@@ -60,13 +63,13 @@ export function ValidationSummary({ validation, fileHref }: ValidationSummaryPro
         </ul>
       ) : null}
 
-      {validation.affected_files.length > 0 ? (
+      {affected.length > 0 ? (
         <div>
           <h5 className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
             Affected paths
           </h5>
           <ul className="mt-1.5 space-y-1">
-            {validation.affected_files.map((path) => {
+            {affected.map((path) => {
               const href = fileHref?.(path, null);
               return (
                 <li
@@ -99,7 +102,7 @@ export function ValidationSummary({ validation, fileHref }: ValidationSummaryPro
             {validation.commands.map((command) => (
               <code
                 key={command}
-                className="block overflow-x-auto whitespace-nowrap bg-[var(--color-bg-inset)] px-3 py-2 font-mono text-xs text-[var(--color-text-secondary)]"
+                className="block whitespace-pre-wrap break-all font-mono text-xs text-[var(--color-text-primary)]"
               >
                 {command}
               </code>

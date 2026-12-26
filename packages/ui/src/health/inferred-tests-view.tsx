@@ -29,6 +29,7 @@
  * their care avoiding.
  */
 
+import { formatScore } from "@repowise-dev/types/health";
 import { useMemo, useState, type ReactNode } from "react";
 import type {
   HealthCoverageResponse,
@@ -196,7 +197,7 @@ export function InferredTestsView({
           <span
             className={`inline-block rounded px-1.5 py-0.5 text-xs font-semibold ${scoreBadgeClass(f.health_score)}`}
           >
-            {f.health_score.toFixed(1)}
+            {formatScore(f.health_score)}
           </span>
         ),
     },

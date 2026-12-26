@@ -284,6 +284,9 @@ export function coverageColor(pct: number): string {
   return "bg-[var(--color-success)]";
 }
 
+/** Halfway from amber to green: `--color-caution` itself reads as Partial's amber. */
+const COVERAGE_SOLID = "color-mix(in srgb, var(--color-success) 50%, var(--color-caution))";
+
 /**
  * Coverage as a band, at the thresholds {@link coverageColor} already paints.
  *
@@ -295,7 +298,7 @@ export function coverageColor(pct: number): string {
 export function coverageBand(pct: number): { color: string; label: string } {
   if (pct < 30) return { color: "var(--color-error)", label: "Thin" };
   if (pct < 60) return { color: "var(--color-warning)", label: "Partial" };
-  if (pct < 80) return { color: "var(--color-caution)", label: "Solid" };
+  if (pct < 80) return { color: COVERAGE_SOLID, label: "Solid" };
   return { color: "var(--color-success)", label: "Strong" };
 }
 
@@ -304,7 +307,8 @@ export function coverageTextColor(pct: number | null | undefined): string {
   if (pct == null) return "text-[var(--color-text-primary)]";
   if (pct < 30) return "text-[var(--color-error)]";
   if (pct < 60) return "text-[var(--color-warning)]";
-  if (pct < 80) return "text-[var(--color-caution)]";
+  if (pct < 80)
+    return "text-[color-mix(in_srgb,var(--color-success)_50%,var(--color-caution))]";
   return "text-[var(--color-success)]";
 }
 

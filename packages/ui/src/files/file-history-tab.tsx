@@ -235,9 +235,11 @@ export function FileHistoryTab({
                   className="-mx-2 flex items-baseline justify-between gap-3 rounded px-2 py-2.5 transition-colors hover:bg-[var(--color-bg-elevated)]"
                 >
                   <FilePath path={p.file_path} fold className="text-[var(--color-text-primary)]" />
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
-                    {p.co_change_count}&times;
-                  </span>
+                  {p.frequency != null ? (
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
+                      {p.frequency}&times;
+                    </span>
+                  ) : null}
                 </A>
               </li>
             ))}

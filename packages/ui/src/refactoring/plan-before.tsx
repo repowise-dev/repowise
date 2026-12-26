@@ -13,7 +13,6 @@ import {
 import type { RefactoringPlan } from "@repowise-dev/types/refactoring";
 import { ExtractMethodBefore } from "./extract-method-before";
 import { splitPath } from "../lib/path-parts";
-import { FilePath } from "../shared/file-path";
 
 export interface PlanBeforeProps {
   plan: RefactoringPlan;
@@ -21,54 +20,20 @@ export interface PlanBeforeProps {
 
 const baseName = (path: string): string => splitPath(path).name;
 
-/**
- * The "before" half of the before→after comparison: a synthesized picture of
- * the problem that triggered the plan. Deliberately shaped differently per type
- * so the issue reads at a glance — a tangled class, stacked duplicate sites, a
- * misplaced method reaching across, or a closed import loop.
- */
-/**
- * One accent for every type, not six.
- *
- * These panels used to paint from `--color-refactor-*`, a qualitative palette
- * of six hues. On a real index two types are 96% of all plans, so the palette
- * separated categories that barely occur — and `extract_helper`'s green is the
- * same `--color-success`, which paints the recovered-health badge a few pixels
- * away. Two marks on one object may not share a colour.
- */
-const ACCENT = "var(--color-accent-fill)";
+/** One neutral ink for every type: the marks carry no data. */
+const ACCENT = "var(--color-text-secondary)";
 
+/** The problem that triggered the plan, per type. The sites it names are listed once, in the plan. */
 export function PlanBefore({ plan }: PlanBeforeProps) {
   const accent = ACCENT;
 
   if (plan.refactoring_type === "performance_fix") {
     const detail = performancePlanDetail(plan);
-    const shown = detail.affectedLocations.slice(0, 4);
     return (
-      <div className="space-y-2">
-        <p className="text-2xs text-[var(--color-text-tertiary)]">
-          The same expensive operation is reached from {detail.affectedLocationsTotal} call site
-          {detail.affectedLocationsTotal === 1 ? "" : "s"} before the shared intervention.
-        </p>
-        {shown.map((location, index) => (
-          <div
-            key={`${location.file_path}:${location.line_start ?? index}`}
-            className="border-t border-[var(--color-border-default)] py-2"
-          >
-            <FilePath
-              path={location.file_path}
-              line={location.line_start || null}
-              mode="full"
-              className="text-2xs text-[var(--color-text-secondary)]"
-            />
-          </div>
-        ))}
-        {detail.affectedLocationsTotal > shown.length ? (
-          <p className="text-2xs text-[var(--color-text-tertiary)]">
-            {shown.length} shown of {detail.affectedLocationsTotal} affected call sites.
-          </p>
-        ) : null}
-      </div>
+      <p className="text-xs text-[var(--color-text-secondary)]">
+        The same expensive operation is reached from {detail.affectedLocationsTotal} call site
+        {detail.affectedLocationsTotal === 1 ? "" : "s"} before the shared intervention.
+      </p>
     );
   }
 
@@ -80,9 +45,9 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
     const shownM = methods.slice(0, 12);
     const shownF = fields.slice(0, 6);
     return (
-      <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+      <div>
         <div className="mb-2.5 flex items-center justify-between gap-2">
-          <code className="truncate text-xs font-semibold text-[var(--color-text-primary)]">
+          <code className="min-w-0 break-all text-xs font-semibold text-[var(--color-text-primary)]">
             {plan.target_symbol || baseName(plan.file_path)}
           </code>
           {lcom4 > 0 ? (
@@ -95,11 +60,11 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
           {methods.length} method{methods.length === 1 ? "" : "s"} and {fields.length} field
           {fields.length === 1 ? "" : "s"} packed into one class with no clear seams.
         </p>
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
           {shownF.map((f) => (
             <code
               key={`f-${f}`}
-              className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-2xs text-[var(--color-text-tertiary)]"
+              className="text-2xs text-[var(--color-text-tertiary)]"
             >
               {f}
             </code>
@@ -107,13 +72,13 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
           {shownM.map((m) => (
             <code
               key={`m-${m}`}
-              className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-2xs text-[var(--color-text-secondary)]"
+              className="text-2xs text-[var(--color-text-secondary)]"
             >
               {m}
             </code>
           ))}
           {methods.length + fields.length > shownM.length + shownF.length ? (
-            <span className="px-1 py-0.5 text-2xs text-[var(--color-text-tertiary)]">
+            <span className="text-2xs text-[var(--color-text-tertiary)]">
               +{methods.length + fields.length - shownM.length - shownF.length} more
             </span>
           ) : null}
@@ -125,32 +90,11 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
   if (plan.refactoring_type === "extract_helper") {
     const occ = extractHelperOccurrences(plan);
     const lines = Number(plan.evidence?.duplicated_lines ?? 0);
-    const shown = occ.slice(0, 5);
     return (
-      <div className="space-y-2">
-        <p className="text-2xs text-[var(--color-text-tertiary)]">
-          The same {lines ? `~${lines}-line ` : ""}block is copy-pasted across {occ.length} site
-          {occ.length === 1 ? "" : "s"}.
-        </p>
-        <div className="space-y-1.5">
-          {shown.map((o, i) => (
-            <div
-              key={i}
-              className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-3 py-2"
-            >
-              <FilePath path={o.file} className="text-2xs text-[var(--color-text-secondary)]" />
-              <span className="shrink-0 text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-                duplicate
-              </span>
-            </div>
-          ))}
-          {occ.length > shown.length ? (
-            <p className="px-1 text-2xs text-[var(--color-text-tertiary)]">
-              +{occ.length - shown.length} more copies
-            </p>
-          ) : null}
-        </div>
-      </div>
+      <p className="text-xs text-[var(--color-text-secondary)]">
+        The same {lines ? `~${lines}-line ` : ""}block is copied across {occ.length} site
+        {occ.length === 1 ? "" : "s"}.
+      </p>
     );
   }
 
@@ -162,17 +106,11 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
     const foreign = Number(plan.evidence?.foreign_calls ?? 0);
     const own = Number(plan.evidence?.own_calls ?? 0);
     return (
-      <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
-        <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] p-2.5">
-          <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-            Currently in
-          </div>
-          <code className="text-xs text-[var(--color-text-secondary)]">{mv.from_class}</code>
-          <div className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-dashed px-1.5 py-0.5" style={{ borderColor: accent }}>
-            <code className="text-2xs text-[var(--color-text-primary)]">{mv.method}()</code>
-          </div>
-        </div>
-        <p className="mt-2.5 text-2xs leading-relaxed text-[var(--color-text-tertiary)]">
+      <div>
+        <code className="break-all text-xs text-[var(--color-text-primary)]">
+          {mv.from_class}.{mv.method}()
+        </code>
+        <p className="mt-1.5 text-2xs leading-relaxed text-[var(--color-text-tertiary)]">
           It reaches into <code className="text-[var(--color-text-secondary)]">{mv.to_class}</code>
           {foreign || own ? (
             <>
@@ -198,9 +136,9 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
     const count = Number(plan.evidence?.symbol_count ?? symbols.length);
     const shown = symbols.slice(0, 18);
     return (
-      <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+      <div>
         <div className="mb-2.5 flex items-center justify-between gap-2">
-          <code className="truncate text-xs font-semibold text-[var(--color-text-primary)]">
+          <code className="min-w-0 break-all text-xs font-semibold text-[var(--color-text-primary)]">
             {baseName(plan.file_path)}
           </code>
           {nloc > 0 ? (
@@ -213,17 +151,17 @@ export function PlanBefore({ plan }: PlanBeforeProps) {
           {count} top-level symbol{count === 1 ? "" : "s"} in one module — loosely related, no clear
           seams.
         </p>
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
           {shown.map((s) => (
             <code
               key={s}
-              className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-2xs text-[var(--color-text-tertiary)]"
+              className="text-2xs text-[var(--color-text-tertiary)]"
             >
               {s}
             </code>
           ))}
           {symbols.length > shown.length ? (
-            <span className="px-1 py-0.5 text-2xs text-[var(--color-text-tertiary)]">
+            <span className="text-2xs text-[var(--color-text-tertiary)]">
               +{symbols.length - shown.length} more
             </span>
           ) : null}
@@ -242,7 +180,7 @@ function CycleGraph({ plan, accent }: { plan: RefactoringPlan; accent: string })
   const n = Math.min(members.length, 8);
   if (n < 2) {
     return (
-      <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5 text-2xs text-[var(--color-text-tertiary)]">
+      <div className="text-2xs text-[var(--color-text-tertiary)]">
         {members.length} files form an import cycle.
       </div>
     );
@@ -269,7 +207,7 @@ function CycleGraph({ plan, accent }: { plan: RefactoringPlan; accent: string })
   });
 
   return (
-    <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-2">
+    <div>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label="Import cycle">
         {pts.map((p, i) => {
           const q = pts[(i + 1) % n]!;

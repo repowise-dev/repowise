@@ -1,5 +1,6 @@
 "use client";
 
+import { formatScore } from "@repowise-dev/types/health";
 import { useState } from "react";
 import { Check, ChevronDown, ChevronRight, Minus, Target, HelpCircle } from "lucide-react";
 import type {
@@ -174,7 +175,7 @@ export function DefectAccuracyCard({
                       </span>
                     </span>
                     <span className="shrink-0 tabular-nums text-[10px] text-[var(--color-text-tertiary)]">
-                      {f.score.toFixed(1)}
+                      {formatScore(f.score)}
                     </span>
                   </li>
                 ))}
