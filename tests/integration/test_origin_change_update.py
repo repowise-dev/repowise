@@ -91,6 +91,22 @@ def _stored(repo: Path) -> dict[str, object]:
     }
 
 
+def _stored_classifications(repo: Path) -> dict[str, tuple[bool, bool, str]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        rows = db.execute(
+            "SELECT graph.node_id, graph.is_test, health.is_test, health.code_origin "
+            "FROM graph_nodes AS graph "
+            "JOIN health_file_metrics AS health "
+            "ON health.repository_id = graph.repository_id "
+            "AND health.file_path = graph.node_id "
+            "WHERE graph.node_type = 'file' AND health.code_origin IS NOT NULL"
+        )
+        return {
+            path: (bool(graph_test), bool(health_test), origin)
+            for path, graph_test, health_test, origin in rows
+        }
+
+
 def _contracts(repo: Path) -> list[tuple[str, str, str]]:
     store = json.loads((repo / ".repowise" / "contracts.json").read_text(encoding="utf-8"))
     return sorted((c["role"], c["contract_id"], c["file_path"]) for c in store["contracts"])
@@ -139,6 +155,32 @@ def _update_as_a_workspace_member(repo: Path) -> None:
     """What a workspace update runs for a member an older release indexed."""
     result = asyncio.run(update_single_repo_index(repo, rescore_health=True, rescan_security=True))
     assert result.health_rescored and result.security_rescanned
+
+
+def test_changed_pytest_testpaths_refreshes_unchanged_health_classifications(repo: Path) -> None:
+    config = repo / "pytest.ini"
+    config.write_text("[pytest]\ntestpaths = checks\n", encoding="utf-8")
+    checks = repo / "checks"
+    tests = repo / "tests"
+    checks.mkdir()
+    tests.mkdir()
+    (checks / "test_pay.py").write_text("def test_pay():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    (tests / "test_other.py").write_text("def test_other():\n    assert True\n", encoding="utf-8")
+    _git(repo, "add", "pytest.ini", "checks", "tests")
+    _git(repo, "commit", "-qm", "configure test paths")
+    _run("init", repo)
+
+    assert _stored_classifications(repo)["checks/test_pay.py"] == (True, True, "test")
+    assert _stored_classifications(repo)["tests/test_other.py"] == (True, True, "test")
+
+    config.write_text("[pytest]\ntestpaths = tests\n", encoding="utf-8")
+    _git(repo, "add", "pytest.ini")
+    _git(repo, "commit", "-qm", "move test paths")
+    _run("update", repo)
+
+    classifications = _stored_classifications(repo)
+    assert classifications["checks/test_pay.py"] == (False, False, "production")
+    assert classifications["tests/test_other.py"] == (True, True, "test")
 
 
 @pytest.fixture
