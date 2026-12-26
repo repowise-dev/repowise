@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -116,3 +117,19 @@ def test_a_command_ends_with_the_cause_and_no_traceback(
     assert "ClearPYTHONPATH" in flat
     assert "Reinstall" not in flat
     assert "Traceback" not in flat
+
+
+def test_a_json_run_gets_the_cause_as_its_document(folders, monkeypatch, tmp_path: Path) -> None:
+    from repowise.cli.commands import status_cmd
+
+    def broken(*_args, **_kwargs):
+        raise _failure()
+
+    monkeypatch.setattr(status_cmd.status_command, "callback", broken)
+
+    result = CliRunner().invoke(cli, ["status", str(tmp_path), "--format", "json"])
+
+    payload = json.loads(result.output)
+    assert result.exit_code == 1
+    assert "'compiled'" in payload["error"]
+    assert "Clear PYTHONPATH" in payload["remedy"]
