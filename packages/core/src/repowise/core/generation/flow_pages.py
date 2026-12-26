@@ -37,7 +37,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Any
@@ -53,7 +53,7 @@ from repowise.core.analysis.execution_flows import (
 from repowise.core.analysis.execution_graph import call_line_values, is_walkable_execution_edge
 from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entries.collect import entries_of_build
-from repowise.core.entries.model import FUNCTION, PROGRAM, Entry
+from repowise.core.entries.model import FUNCTION, PROGRAM, ROUTE, Entry
 from repowise.core.entries.rules import never_an_entry
 from repowise.core.entries.source import LineReader, file_paths, line_reader
 from repowise.core.ids import file_path_of
@@ -66,8 +66,9 @@ from .flow_entries import (
     doc_sections,
     is_ui_path,
     quickstart_entries,
+    route_path,
 )
-from .flow_titles import flow_titles
+from .flow_titles import flow_titles, joined_route
 from .flow_trace import FlowStep, Implementation, trace
 from .models import compute_page_id
 
@@ -117,6 +118,8 @@ class FlowPlan:
     # What a user runs or calls: entry kind (:mod:`repowise.core.entries.model`) and name.
     kind: str = FUNCTION
     public: str = ""
+    # The names of the entries it stands for: one function can serve a path for several methods.
+    names: tuple[str, ...] = ()
     # Callees left out as presentation, logging or context setup.
     skipped: tuple[str, ...] = ()
 
@@ -359,6 +362,21 @@ def _candidates(
     return out
 
 
+def _served(entry: Entry, entries: Iterable[Entry]) -> tuple[Entry, tuple[str, ...]]:
+    """*entry* under the methods its function serves its path for, and the names it joins."""
+    if entry.kind != ROUTE:
+        return entry, (entry.name,)
+    path = route_path(entry.name)
+    names = tuple(
+        dict.fromkeys(
+            e.name
+            for e in entries
+            if e.kind == ROUTE and e.node == entry.node and route_path(e.name) == path
+        )
+    )
+    return replace(entry, name=joined_route(names)), names
+
+
 def _public(cand: _Candidate) -> tuple[str, str | None]:
     """The name a user knows it by; two services may each have a program of one name."""
     entry = cand.entry
@@ -541,7 +559,7 @@ def _display_name(attrs: dict, node: str) -> str:
 def select_flow_plans(
     graph: Any,
     *,
-    entries: Iterable[Entry] = (),
+    entries: Collection[Entry] = (),
     package_roots: Collection[str] = (),
     code_file_count: int | None = None,
     read: LineReader | None = None,
@@ -567,7 +585,8 @@ def select_flow_plans(
     same = _sameness(index, roots, cands)
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
     traced = [trace_steps(index, c.node, read) for c in picked]
-    titles = flow_titles([c.entry for c in picked], [steps[0] for steps, _ in traced], graph)
+    served = [_served(c.entry, entries) for c in picked]
+    titles = flow_titles([entry for entry, _ in served], [steps[0] for steps, _ in traced], graph)
     return [
         FlowPlan(
             entry_id=c.node,
@@ -575,11 +594,14 @@ def select_flow_plans(
             steps=steps,
             reach=len(c.reach),
             score=round(c.score, 3),
-            kind=c.entry.kind,
-            public=c.entry.name,
+            kind=entry.kind,
+            public=entry.name,
+            names=names,
             skipped=skipped,
         )
-        for c, (steps, skipped), title in zip(picked, traced, titles, strict=True)
+        for c, (entry, names), (steps, skipped), title in zip(
+            picked, served, traced, titles, strict=True
+        )
     ]
 
 
