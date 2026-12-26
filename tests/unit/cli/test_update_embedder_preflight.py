@@ -88,6 +88,18 @@ def test_only_another_models_refresh_waits(
     assert _waits_for_another_model(run) is waits
 
 
+@pytest.mark.parametrize(("index_only", "waits"), [(True, True), (False, False)])
+def test_a_mock_pin_waits_only_where_the_run_obeys_it(tmp_path, monkeypatch, index_only, waits):
+    """A docs run embeds with the config's embedder; an index-only run lets the variable win."""
+    monkeypatch.setenv("REPOWISE_EMBEDDER", "mock")
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    _openai_store(tmp_path, "some-other-model")
+    run = _run(tmp_path, index_only=index_only, state={"docs_mode": "deterministic"})
+    run.cfg = {"embedder": "openai"}
+
+    assert _waits_for_another_model(run) is waits
+
+
 def test_nothing_waits_without_a_real_embedders_vectors(tmp_path):
     from repowise.core.providers.embedding.base import MockEmbedder
 

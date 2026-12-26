@@ -110,7 +110,7 @@ def _waits_for_another_model(run: Any) -> bool:
     from repowise.core.providers.embedding import is_semantic_embedder
     from repowise.core.providers.embedding.registry import KEYLESS_EMBEDDERS
 
-    from .owed_vectors import holds_real_vectors
+    from .owed_vectors import embedder_of_run, holds_real_vectors
 
     name = str(run.cfg.get("embedder") or "").strip()
     if (
@@ -123,7 +123,9 @@ def _waits_for_another_model(run: Any) -> bool:
     recorded = (read_vector_manifest(vectors_dir(run.repo_path)) or {}).get("embedder")
     if recorded is None or same_model_without_key(name, run.repo_path, recorded):
         return False
-    return not is_semantic_embedder(build_embedder(name, run.repo_path))
+    # An index-only run lets REPOWISE_EMBEDDER beat the config.
+    used = embedder_of_run(run.repo_path, run.cfg, index_only=run.index_only)
+    return not is_semantic_embedder(build_embedder(used, run.repo_path))
 
 
 def _build_filtered_changed_paths(file_diffs: list, exclude_patterns: list[str]) -> list[str]:
