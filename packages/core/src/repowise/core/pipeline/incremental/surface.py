@@ -37,6 +37,8 @@ from repowise.core.ingestion.type_engine.facts import Header, unpack_header, vis
 from repowise.core.ingestion.type_engine.reads import PAIRED
 from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
+from .moved_types import MovedTypes, moved_types
+
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
 # Shell and Dockerfile resolve through no language pass of their own: their
@@ -106,6 +108,8 @@ class PatchPlan:
     ``languages`` are those of the files whose surface changed. A file in a language that
     can call none of them is reached only by the names whose symbols the edit added, removed
     or re-filed (``counted_names``, the types among them ``counted_types``).
+    ``moved_types`` are the types a base or a type reference of an unedited file finds
+    differently (:mod:`.moved_types`).
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -131,6 +135,7 @@ class PatchPlan:
     languages: frozenset[str] = frozenset()
     counted_names: frozenset[str] = frozenset()
     counted_types: frozenset[str] = frozenset()
+    moved_types: MovedTypes = field(default_factory=MovedTypes)
     widest_name: str | None = None
 
 
@@ -550,6 +555,7 @@ def plan_patch(
         languages=keys.languages,
         counted_names=keys.counted_names,
         counted_types=keys.counted_types,
+        moved_types=moved_types(surface_edits, parsed_files),
         roots_changed=roots_changed,
         declarations=_changed_declarations(surface_edits),
     )

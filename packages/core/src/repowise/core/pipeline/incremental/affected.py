@@ -11,7 +11,8 @@ changed by name. An unchanged file can only resolve differently when
 * it spells an identifier the edit touched, or one a re-export renames it to,
   or a file-name word of an added or removed file (type references look
   files up by stem). In a language whose typed reads are kept, its bases and
-  type references are compared with those names, not its text;
+  type references are compared with those names, not its text; in Python,
+  TypeScript and JavaScript they are followed (:mod:`.moved_types`);
 * it imports a file whose default export changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
@@ -608,6 +609,29 @@ def _files_typed_by_name(
     return found
 
 
+def _edited_targets(
+    seed: dict[str, Any], resolutions: dict[str, tuple], edited: Collection[str]
+) -> dict[str, set[str]]:
+    """``{file: the files of *edited* among its import targets}``, as resolution reads those.
+
+    Its own imports are saved; a type reference or an import a framework writes for it
+    widens them, and only the edges of the last build tell.
+    """
+    from repowise.core.ingestion.graph._scoped import is_import_target_edge
+
+    found: dict[str, set[str]] = defaultdict(set)
+    if not edited:
+        return found
+    for path, (_hash, imports, *_rest) in resolutions.items():
+        for _resolved, sources, targets in imports:
+            if led := {t for t in (*sources, *targets) if t in edited}:
+                found[path] |= led
+    for source, target, attrs in seed.get("edges", ()):
+        if target in edited and is_import_target_edge(attrs):
+            found[source].add(target)
+    return found
+
+
 def _files_under_moved_mocks(
     parsed_files: dict[str, Any], plan: Any, known: Collection[str]
 ) -> set[str]:
@@ -804,6 +828,7 @@ def expand_scope(
     """
     from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
 
+    from .moved_types import EXACT_TYPE_LANGUAGES, files_led_elsewhere
     from .resolution_cache import GO_CONTAINER_FIELD
     from .surface import PatchPlan
     from .surface_names import _class_index, _hierarchy, _with_inherited_members
@@ -843,13 +868,18 @@ def expand_scope(
     c_files = {p: pf for p, pf in parsed_files.items() if pf.file_info.language in _C_LANGUAGES}
     others = {p: pf for p, pf in parsed_files.items() if p not in c_files}
     source_map = graph_builder._source_map
-    # The calls of a file whose reads are kept are reached through those reads.
+    # The calls of a file whose reads are kept (Python, TypeScript, JavaScript, Rust) are
+    # reached through those reads (`_files_resting_on` below), on an annotated value too.
     unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
     spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
     edited = {*plan.scope, *rerouted}
     scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
-    scope |= _files_typed_by_name(kept, names, plan.stems)
+    exact = {p: pf for p, pf in kept.items() if pf.file_info.language in EXACT_TYPE_LANGUAGES}
+    targets = _edited_targets(seed, resolutions, plan.moved_types.by_file)
+    scope |= files_led_elsewhere(exact, plan.moved_types, plan.stems, targets)
+    by_name = {p: pf for p, pf in kept.items() if p not in exact}
+    scope |= _files_typed_by_name(by_name, names, plan.stems)
     scope |= _files_under_moved_mocks(kept, plan, resolutions)
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
