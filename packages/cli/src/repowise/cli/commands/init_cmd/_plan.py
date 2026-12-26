@@ -239,16 +239,6 @@ def _apply(run: InitRun, base: PlanState, answers: _Answers) -> None:
     run.git_exclude = answers.git_exclude
 
 
-def _leave_repo_as_it_was(run: InitRun) -> None:
-    """Remove the ``.repowise/`` this run made, when nothing has been put in it."""
-    if not run.repowise_dir_created:
-        return
-    from repowise.core.repo_config import remove_unused_repowise_dir
-
-    # Not empty means the picker saved a key there, and that stays.
-    remove_unused_repowise_dir(run.repo_path)
-
-
 def _until_enter(
     run: InitRun, scan: Any, prefer: tuple[str, ...], base: PlanState, answers: _Answers
 ) -> None:
@@ -259,7 +249,6 @@ def _until_enter(
         render_plan(console, state)
         action = read_plan_key(console, state)
         if action == QUIT:
-            _leave_repo_as_it_was(run)
             console.print("  [dim]Nothing indexed.[/dim]")
             raise click.exceptions.Exit(0)
         if action == MODEL:

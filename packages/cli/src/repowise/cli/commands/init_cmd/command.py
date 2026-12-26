@@ -35,6 +35,7 @@ from repowise.core.generation.folder_coverage import parse_folder_coverage
 from repowise.core.generation.languages import SUPPORTED_LANGUAGES
 from repowise.core.generation.styles import list_styles, resolve_style
 from repowise.core.reasoning import REASONING_MODES
+from repowise.core.repo_config import remove_unused_repowise_dir
 from repowise.core.update_lock import (
     describe_stuck_lock,
     init_in_progress,
@@ -626,6 +627,9 @@ def _run_init(opts: InitOptions) -> None:
             "Run init in a code repository: repowise init <path>",
             reason="no_source_files",
         ) from exc
+    finally:
+        if dir_created:  # a run that was quit before it wrote anything
+            remove_unused_repowise_dir(repo_path)
 
 
 def _run_locked(opts: InitOptions, repo_path: Any, start: float) -> None:
