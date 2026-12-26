@@ -1914,14 +1914,16 @@ class TestEntryPointFlag:
         assert "src/demo/cli/other.py" not in flagged
 
     def test_pyproject_saved_with_a_bom_still_flags_console_scripts(self, tmp_path: Path) -> None:
+        # ``plugins`` is not a conventional entry stem, so the module is
+        # flagged only through ``[project.scripts]`` and not by its filename.
         (tmp_path / "pyproject.toml").write_text(
-            '[project]\nname = "demo"\n[project.scripts]\ndemo = "demo.cli:main"\n',
+            '[project]\nname = "demo"\n[project.scripts]\ndemo = "demo.plugins:main"\n',
             encoding="utf-8-sig",
         )
-        p = tmp_path / "src" / "demo" / "cli.py"
+        p = tmp_path / "src" / "demo" / "plugins.py"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("def main(): pass")
-        assert "src/demo/cli.py" in self._flagged(tmp_path)
+        assert "src/demo/plugins.py" in self._flagged(tmp_path)
 
     def test_a_console_script_target_outranks_the_candidacy_rule(self, tmp_path: Path) -> None:
         # ``pyproject.toml`` *names* the module a launcher imports, so it is
