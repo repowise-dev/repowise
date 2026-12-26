@@ -225,9 +225,7 @@ class SqlAlchemyDjangoDialect:
                 if len(line) - len(line.lstrip()) <= indent:
                     body_end = offsets[i]
                     break
-            if m.start() <= call_pos < body_end and (
-                best is None or m.start() > best[0]
-            ):
+            if m.start() <= call_pos < body_end and (best is None or m.start() > best[0]):
                 best = (m.start(), m.group("name"), positional)
         if best is None:
             return None
