@@ -20,6 +20,8 @@ from repowise.core.generation.architecture_map import (
     MapEdge,
     MapNode,
     SystemMap,
+    _areas,
+    _unit_node,
     build_system_map,
 )
 from repowise.core.generation.architecture_mermaid import system_map_data, system_map_section
@@ -323,3 +325,32 @@ async def test_a_keyless_render_keeps_the_stored_names(sample_config, sample_rep
     gen = PageGenerator(MockProvider(), ContextAssembler(cfg), cfg, prior_pages=prior)
     page = await _overview(gen, sample_repo_structure, _map())
     assert page.metadata[SYSTEM_MAP_NAMES] == names
+
+
+def test_a_big_part_is_described_by_its_largest_directories_not_its_first():
+    src = "app/src/main/java/acme"
+    sizes = {"alpha/one": 1, "alpha/two": 1, "beta": 2, "security": 40, "theme/finders": 25}
+    members = [f"{src}/{d}/F{n}.java" for d, size in sizes.items() for n in range(size)]
+    members.append(f"{src}/App.java")
+    assert _areas(members) == [
+        f"{src}/security (40)",
+        f"{src}/theme/finders (25)",
+        f"{src}/beta (2)",
+        f"{src} (1 directly in it)",
+        f"{src}/alpha/one (1)",
+        f"{src}/alpha/two (1)",
+    ]
+
+
+def test_a_directory_with_many_small_children_stays_whole_beside_others():
+    members = [f"a/C{n}/x.py" for n in range(200)] + ["b/y.py", "b/z.py"]
+    assert _areas(members) == ["a (200)", "b (2)"]
+    # Alone it is opened: its own name would say nothing about the part.
+    assert len(_areas(members[:200])) == 200
+
+
+def test_a_part_in_one_directory_says_how_many_files_it_does_not_name():
+    files = {f"lib/f{n:02}.py": "python" for n in range(11)}
+    node = _unit_node("lib", "n_lib", "engine", "lib", list(files), files, (), ())
+    assert node.facts[-1].endswith("f07.py and 3 more")
+    assert not any(fact.startswith("largest directories") for fact in node.facts)
