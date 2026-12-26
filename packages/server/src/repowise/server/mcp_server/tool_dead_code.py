@@ -39,7 +39,6 @@ from repowise.core.persistence.crud.analysis.dead_code import (
 )
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata, GraphNode
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._argument_shapes import numeric_argument
 from repowise.server.mcp_server._basis import RESOLVED_NOTE, call_resolution_bases
 from repowise.server.mcp_server._budget import OmissionCollector
@@ -179,7 +178,6 @@ def _resolve_min_confidence(value: float | str, ignored: list[dict[str, Any]]) -
 DEFAULT_LIMIT_PER_TIER = 10
 
 
-@mcp.tool(surface_order=100, artifact_type="dead_code", presentation="dead_code", evidence_basis="inferred")
 async def get_dead_code(
     repo: str | None = None,
     kind: str | None = None,
@@ -197,27 +195,7 @@ async def get_dead_code(
     finding_id: str | None = None,
     include_unverified: bool = False,
 ) -> dict:
-    """Unused exports, unreachable files, zombie packages — tiered by confidence.
-
-    For a cleanup sweep, not a targeted fix. Production code only; the
-    summary counts the rest by origin. Unbound call sites are not counted;
-    summary.call_resolution_basis names only languages with 10%+ guessed edges.
-
-    Args:
-        kind: unreachable_file | unused_export | unused_internal | unused_method |
-            zombie_package.
-        min_confidence: default 0.4 (0.7 = cleanup-ready), or a tier name.
-        tier: "high" | "medium" | "low".
-        safe_only: deletion-ready findings only.
-        limit: max findings per tier (up to 25).
-        directory, owner: path-prefix or primary-owner filter.
-        group_by: "directory" | "owner".
-        include_internals: also scan private symbols.
-        include_zombie_packages, no_unreachable, no_unused_exports,
-            include_unverified: switch finding kinds on or off.
-        finding_id: one finding by its ``id``, any status, every field.
-        repo: usually omitted.
-    """
+    """Answer ``get_dead_code``. Agents read the signature and text in ``_declared.tool_dead_code``."""
     # MCP transport rejects payloads above ~25k tokens. A single serialized
     # finding is ~400 chars, so 3 tiers x ~25 findings keeps us under budget
     # with headroom for summary/grouping fields.

@@ -82,6 +82,43 @@ async def test_a_fresh_row_is_ranked_as_the_store_ranks_it(tmp_path, removed, ag
         await engine.dispose()
 
 
+async def test_an_idle_file_carries_the_flag_the_store_will_give_it(tmp_path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    stored = [_row(f"m{i}.py", float(i), is_hotspot=i >= 5) for i in range(8)]
+    fresh = {"caf\u00e9.py": _row("caf\u00e9.py", 50.0), "m7.py": _row("m7.py", 7.0)}
+    decay = {"m0.py": {"file_path": "m0.py", "commit_count_90d": 1}}
+    diffs = [SimpleNamespace(path="m7.py", status="deleted")]
+
+    engine = create_engine(resolve_db_url(tmp_path))
+    try:
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await upsert_repository(
+                session, name="ranks", local_path=str(tmp_path), url="https://example.test/r"
+            )
+            await upsert_git_metadata_bulk(session, repo.id, stored)
+            await session.commit()
+
+            await rank_fresh_git_rows(tmp_path, fresh, decay, diffs)
+            said = {row["file_path"]: row["is_hotspot"] for row in stored if row["is_hotspot"]}
+            said |= {p: r["is_hotspot"] for p, r in decay.items() if "is_hotspot" in r}
+            said |= {path: row["is_hotspot"] for path, row in fresh.items()}
+            del said["m7.py"]
+
+            await persist_git_refresh(
+                session, repo.id, fresh, decay, None, gone_paths=gone_git_paths(tmp_path, diffs)
+            )
+            rows = await get_all_git_metadata(session, repo.id)
+    finally:
+        await engine.dispose()
+
+    assert "is_hotspot" not in decay["m0.py"]
+    assert {path for path, hot in said.items() if hot} == {
+        path for path, row in rows.items() if row.is_hotspot
+    }
+    assert decay.keys() == {"m0.py", "m5.py"}
+
+
 async def test_an_unreadable_store_costs_the_ranks_and_not_the_rows(tmp_path) -> None:
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     who = ["-c", "user.name=Ann", "-c", "user.email=ann@example.invalid"]

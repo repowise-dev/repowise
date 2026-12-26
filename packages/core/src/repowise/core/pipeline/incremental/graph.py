@@ -1102,7 +1102,10 @@ async def _index_changed_git_files(
     with timed(timings, "rebuild.git.ranks"):
         try:
             await rank_fresh_git_rows(
-                git_indexer.repo_path, git_meta_map, idle_decay_sink or {}, file_diffs
+                git_indexer.repo_path,
+                git_meta_map,
+                {} if idle_decay_sink is None else idle_decay_sink,
+                file_diffs,
             )
         except Exception as exc:  # the rows are good without a rank, and persist ranks them
             log(f"[yellow]Changed files scored without their hotspot rank: {exc}[/yellow]")

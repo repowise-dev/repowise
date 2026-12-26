@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -142,30 +142,35 @@ def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]
 async def rank_fresh_git_rows(
     repo_path: Any,
     fresh: Mapping[str, dict],
-    git_decay_map: Mapping[str, dict],
+    git_decay_map: MutableMapping[str, dict],
     file_diffs: Iterable[Any],
 ) -> None:
     """Give the *fresh* rows the hotspot flag and percentiles the store will give them.
 
     An update reads the history of its changed files only, and a rank needs every
     file's: the others come from the store, aged by *git_decay_map*, without the
-    files *file_diffs* removed, as ``persist_git_refresh`` ranks them later. Raises
+    files *file_diffs* removed, as ``persist_git_refresh`` ranks them later. An idle
+    file whose hotspot flag moves gets the new one in its *git_decay_map* row. Raises
     when the store cannot be read.
     """
     from repowise.core.ingestion.git_indexer import compute_percentiles
     from repowise.core.persistence.crud import get_ranked_git_fields
 
-    if not fresh:
+    if not (fresh or git_decay_map):
         return
     stored = await _read_git(repo_path, get_ranked_git_fields)
     if stored is None:
         raise LookupError("the stored git history is unreadable")
     idle = {
-        path: {**row, **git_decay_map.get(path, {}), "file_path": path}
+        path: {**row, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
         for path, row in stored.items()
+        if path not in fresh
     }
     gone = gone_git_paths(repo_path, file_diffs)
     compute_percentiles([row for path, row in {**idle, **fresh}.items() if path not in gone])
+    for path, row in idle.items():
+        if path not in gone and row["is_hotspot"] != bool(stored[path]["is_hotspot"]):
+            git_decay_map.setdefault(path, {"file_path": path})["is_hotspot"] = row["is_hotspot"]
 
 
 def as_full_index_git_rows(

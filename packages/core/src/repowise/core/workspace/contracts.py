@@ -24,6 +24,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.code_origin import NON_SERVING_ORIGINS
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
+    CONTRACTS_FILENAME,
     WORKSPACE_DATA_DIR,
     WorkspaceConfig,
     ensure_workspace_data_dir,
@@ -56,8 +57,6 @@ _log = logging.getLogger("repowise.workspace.contracts")
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-
-CONTRACTS_FILENAME = "contracts.json"
 
 #: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
 INDEXED_KEY = "indexed"
