@@ -35,7 +35,6 @@ export function FileCardDialog({
         )
       }
       titleClassName={SHEET_HEADING_CLASS}
-      widthClassName="md:max-w-[680px]"
     >
       {data && (
         <FileCard data={data} links={links} onCopyPrompt={onCopyPrompt} className="px-4 py-4" />

@@ -15,14 +15,14 @@ import { getPageTypeLabel } from "../lib/page-types";
 import type { DocPageSummary } from "@repowise-dev/types/docs";
 import { PathText } from "../shared/path-text";
 import { RelativeTime } from "../shared/relative-time";
+import { TABLE_HEAD } from "../shared/table-styles";
 import { Segmented } from "../shared/segmented";
 
 type Filter = "all" | "fresh" | "stale" | "outdated";
 
 const FILTERS: Filter[] = ["all", "fresh", "stale", "outdated"];
 
-const HEAD_CELL =
-  "py-2 pr-6 text-left font-mono text-[10px] font-normal uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
+const HEAD_CELL = cn("py-2 pr-6 text-left", TABLE_HEAD);
 
 /** The columns a freshness row shows; a full or summary page row also fits. */
 export type FreshnessRow = Pick<
@@ -172,7 +172,6 @@ export function FreshnessTable({
           rowKey={(page) => page.id}
           estimateRowHeight={56}
           aria-label="Documentation freshness"
-          headerClassName="bg-[var(--color-bg-root)]"
           header={
             <tr className="border-b border-[var(--color-border-default)]">
               <th scope="col" className={HEAD_CELL}>
