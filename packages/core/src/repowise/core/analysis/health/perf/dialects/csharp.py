@@ -355,7 +355,8 @@ class CSharpPerfDialect(IterableSources):
         read results after a fan-out: the task is complete, so nothing blocks.
         Counted as awaited: ``await t``, ``await Task.WhenAll(..t..)``, a
         ``WhenAll`` over a collection ``t`` was added to (``c.Add(t)``) or built
-        from (``c = new[] { t }``), and ``var t = await Task.WhenAny(...)``.
+        from (``c = new[] { t }``), and a local initialized from an await
+        (``var t = await F()``), which holds the awaited value, not the task.
         Only an ``await`` in an earlier plain statement of the same or an
         enclosing block counts, so one inside an ``if`` / loop / ``try`` that
         may not run does not suppress the hit.
@@ -657,15 +658,15 @@ def _awaited_operand(node: Node | None) -> Node | None:
 def _stmt_awaits(stmt: Node, name: str, scope: Node) -> bool:
     """True if plain statement *stmt* completes task ``name`` by awaiting it."""
     for n in _iter_scope(stmt):
-        if n.type == "variable_declarator" and _text(n.child_by_field_name("name")) == name:
-            # ``var t = await Task.WhenAny(...)``: the returned task is complete.
-            op = _awaited_operand(n.named_children[-1])
-            if (
-                op is not None
-                and op.type == "invocation_expression"
-                and _member_name(op.child_by_field_name("function")) == "WhenAny"
-            ):
-                return True
+        # ``var d = await F()``: the local holds what the await returned (a
+        # response, a DTO, the completed task of ``Task.WhenAny``), not a
+        # pending task.
+        if (
+            n.type == "variable_declarator"
+            and _text(n.child_by_field_name("name")) == name
+            and _awaited_operand(n.named_children[-1]) is not None
+        ):
+            return True
         target = _awaited_operand(n)
         if target is None:
             continue
