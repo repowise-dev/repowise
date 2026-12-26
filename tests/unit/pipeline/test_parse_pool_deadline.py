@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from concurrent.futures import wait
 
 import pytest
 
@@ -73,6 +74,29 @@ def test_a_crashing_task_is_isolated() -> None:
     assert results[:2] == ["A", "B"]
     assert isinstance(results[2], ParseWorkerCrashError)
     assert results[3:] == ["C", "D"]
+
+
+def test_a_crash_noticed_while_handing_out_work_is_isolated(monkeypatch) -> None:
+    real_new_pool = parse_pool._new_pool
+
+    def new_pool(workers: int):
+        pool = real_new_pool(workers)
+        submit, crashing = pool.submit, []
+
+        def submit_after_the_crash(fn, *args):
+            wait(crashing)
+            fut = submit(fn, *args)
+            if args == ("crash",):
+                crashing.append(fut)
+            return fut
+
+        pool.submit = submit_after_the_crash
+        return pool
+
+    monkeypatch.setattr(parse_pool, "_new_pool", new_pool)
+    results = _run(["crash", "a", "b", "c"], workers=2)
+    assert isinstance(results[0], ParseWorkerCrashError)
+    assert results[1:] == ["A", "B", "C"]
 
 
 def test_a_pool_that_cannot_start_raises_for_the_fallback(monkeypatch) -> None:

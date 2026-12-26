@@ -40,12 +40,14 @@ log = structlog.get_logger(__name__)
 # detector's transient arenas become material compared with the base process.
 _ISOLATION_FILE_THRESHOLD = 1_000
 
-# An update's splice runs here when the token cache it loads is at most this
-# big. This trades memory for time: a 68 MB cache on a 2,000-file repo spliced
-# 2 s faster here and peaked 100 MB lower across both processes, but left about
-# 155 MB committed in this one (about 2x the file size) for the rest of the
-# update. The bound caps that at about 250 MB; a larger cache keeps the child.
+# The largest token cache an update splices in this process: the limit bounds
+# the memory that stays committed here for the rest of the update.
 _IN_PROCESS_SPLICE_MAX_CACHE_BYTES = 128 * 1024 * 1024
+
+
+def runs_apart(file_count: int, threshold: int = _ISOLATION_FILE_THRESHOLD) -> bool:
+    """Whether a scan of *file_count* files is big enough for a process of its own."""
+    return file_count >= threshold
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +173,7 @@ def detect_clones_with_isolation(
     # changed-file set, not a repository, so the bound is not what they need.
     reader_is_working_tree = reads_working_tree(source_reader)
 
-    if len(parsed_files) < isolation_file_threshold or not reader_is_working_tree:
+    if not (reader_is_working_tree and runs_apart(len(parsed_files), isolation_file_threshold)):
         return detect_clones(
             parsed_files,
             git_meta_map,
@@ -183,7 +185,6 @@ def detect_clones_with_isolation(
             source_reader=source_reader,
         )
 
-    # Only a full scan needs the child; see _IN_PROCESS_SPLICE_MAX_CACHE_BYTES.
     splice = True
     if cache_dir is not None and _splices_in_process(parsed_files, cache_dir, changed_files):
         report = splice_clones(
@@ -232,15 +233,10 @@ class CloneScanAhead:
             parsed_files,
             git_meta_map,
             cache_dir=cache_dir,
-            isolation_file_threshold=0,
+            isolation_file_threshold=0,  # whoever starts one asked :func:`runs_apart`
             stop=self._stop,
         )
         self._report = self._thread.submit(self._scan)
-
-    @staticmethod
-    def runs_apart(file_count: int) -> bool:
-        """Whether a scan of *file_count* files gets a process of its own."""
-        return file_count >= _ISOLATION_FILE_THRESHOLD
 
     def report(self) -> DuplicationReport:
         """The scan's report once it is done.

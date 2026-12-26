@@ -64,7 +64,7 @@ class Scratch:
         self._remove = weakref.finalize(self, remove_tree, folder)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "XDG_"))}
         env.update(GIT_DIR=folder, HOME=folder, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1")
-        self._git = Git(folder, git.deadline, env, git.stop)
+        self._git = Git(folder, git.deadline, env, git.stop, git.program)
         try:
             kind = ["--object-format=sha256"] if sha256 else []
             self._git.run("init", "-q", "--bare", "--template=", *kind, folder)

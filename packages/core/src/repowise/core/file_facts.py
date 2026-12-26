@@ -10,6 +10,7 @@ load or save error means a cold run.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from collections.abc import Callable, Hashable
 from pathlib import Path
@@ -35,6 +36,12 @@ def fact_fingerprint(*sources: str) -> str | None:
         return f"{sys.version}|{code_digest(*sources)}"
     except OSError:
         return None
+
+
+def text_digest(text: str | bytes) -> bytes:
+    """A file's text as part of a key. The stored keys hold these bytes."""
+    raw = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
+    return hashlib.sha1(raw, usedforsecurity=False).digest()
 
 
 class FileFacts(Generic[T]):

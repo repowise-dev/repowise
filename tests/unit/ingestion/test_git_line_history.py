@@ -707,6 +707,22 @@ def test_a_limit_reached_answers_nothing(
     assert list(scratch_home.iterdir()) == []
 
 
+def test_each_pass_looks_for_git_once(
+    shaped: tuple[Path, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, files = shaped
+    looked: list[int] = []
+    find = _git._program
+    monkeypatch.setattr(_git, "_program", lambda: looked.append(1) or find())
+    for passes in (1, 2):
+        assert read_line_history(root, files) is not None
+        assert len(looked) == passes
+    stopped = _git.StopSignal()
+    stopped.stop()
+    assert read_line_history(root, files, stop=stopped) is None
+    assert len(looked) == 2
+
+
 def test_no_room_for_a_scratch_answers_nothing(
     shaped: tuple[Path, list[str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

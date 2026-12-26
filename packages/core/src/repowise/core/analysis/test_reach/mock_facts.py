@@ -11,14 +11,13 @@ the mock lexicon and the grammar releases.
 
 from __future__ import annotations
 
-import hashlib
 import os
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from repowise.core.file_facts import FileFacts, fact_fingerprint
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
 
 _CACHE_FILENAME = "test_mock_cache.pkl"
 # Every module whose code decides what a test's text mocks.
@@ -69,9 +68,7 @@ class MockFacts(FileFacts[Any]):
         try:
             if self._path is None:
                 return reader(path, text)
-            data = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
-            digest = hashlib.sha1(data, usedforsecurity=False).digest()
             suffix = path[path.rfind(".") :]  # as the callers tell a language: ".py" has one
-            return self.fact((suffix, digest), lambda: reader(path, text))
+            return self.fact((suffix, text_digest(text)), lambda: reader(path, text))
         except UnreadTestError:
             return None
