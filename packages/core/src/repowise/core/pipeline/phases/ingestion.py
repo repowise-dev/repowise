@@ -23,6 +23,7 @@ import structlog
 
 from repowise.core.cancellation import check_cancelled
 from repowise.core.file_threads import map_files
+from repowise.core.fs_walk import NothingToIndexError
 from repowise.core.ingestion.skipped_files import SKIPPED_FILES_REPORT
 from repowise.core.pipeline.parse_pool import (
     PENDING,
@@ -1163,8 +1164,11 @@ async def _run_ingestion(
     skip_infra: bool,
     progress: ProgressCallback | None,
     derive_environment_facts: bool = False,
+    require_files: bool = False,
 ) -> tuple[list[Any], list[Any], Any, dict[str, bytes], Any, Any]:
     """Traverse, parse, and build the dependency graph.
+
+    *require_files* raises :class:`NothingToIndexError` when no file is left to index.
 
     Returns (parsed_files, file_infos, repo_structure, source_map,
     graph_builder, traversal_stats, tech_items).
@@ -1182,6 +1186,8 @@ async def _run_ingestion(
     # Reported now rather than at the end of the phase: the graph build and
     # metrics below can take minutes on a large repo.
     _emit_traversal_summary(progress, traverser.stats, len(file_infos))
+    if require_files and not file_infos:
+        raise NothingToIndexError(repo_path)
 
     # Said once here rather than by every worker at a level no default run
     # renders: files in these languages index without symbols.
@@ -1196,6 +1202,8 @@ async def _run_ingestion(
         warn_on_fallback=True,
         stats=traverser.stats,
     )
+    if require_files and not parsed_files:  # every one was a document it dropped
+        raise NothingToIndexError(repo_path)
     # After the parse stage, which adds the documents it drops.
     write_skipped_files_report(repo_path, traverser.stats)
     graph_builder = _new_graph_builder(repo_path, traverser, parsed_files, source_map, walk)

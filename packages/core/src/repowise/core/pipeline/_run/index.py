@@ -115,6 +115,7 @@ async def _compute_index(run: PipelineRun) -> None:
             skip_infra=run.skip_infra,
             progress=run.progress,
             derive_environment_facts=run.derive_environment_facts,
+            require_files=run.require_files,
         ),
         _orch._run_git_indexing(
             run.repo_path,
