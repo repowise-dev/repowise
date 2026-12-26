@@ -280,7 +280,8 @@ function rowActions(
     syncNow: t("syncNow"),
     sync: t("sync"),
   }[verb];
-  return <SyncButton alias={row.id} label={label} />;
+  const routine = verb === "syncNow" || verb === "sync";
+  return <SyncButton alias={row.id} label={label} variant={routine ? "text" : "ghost"} />;
 }
 
 /**
