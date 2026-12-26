@@ -12,6 +12,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import asdict, replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +29,7 @@ from repowise.server.chat_context import (
     bound_tool_messages,
     compose_request,
 )
+from repowise.server.chat_figures import check_figures
 from repowise.server.chat_seams import (
     ConversationStore,
     NoTurnHooks,
@@ -38,7 +40,7 @@ from repowise.server.chat_seams import (
     ToolBackend,
     TurnUsage,
 )
-from repowise.server.chat_session import ChatSession, SessionNotFoundError
+from repowise.server.chat_session import ChatSession, SessionNotFoundError, _view_sources
 from repowise.server.chat_store import SqlConversationStore
 from repowise.server.chat_tools import ChatToolContract
 from repowise.server.chat_views import SHOW_VIEW_TOOL
@@ -802,6 +804,39 @@ async def test_a_figure_from_an_earlier_turns_tool_result_is_verified(store):
     later = await session.send("and now?")
 
     assert later.diagnostics == {"figures_checked": 1, "figures_unverified": 0}
+
+
+def test_a_views_id_never_verifies_a_figure():
+    part = {
+        "schema_version": 1,
+        "id": "v42",
+        "kind": "chart",
+        "summary": "3 open findings",
+        "source": {"artifact_id": "e14a42b94230c4a90bcee8980730d963"},
+        "as_of": "abc42def",
+    }
+    figures = check_figures("3 fixes, 42 callers.", _view_sources([part])).figures
+    assert [(f.text, f.verified) for f in figures] == [("3", True), ("42", False)]
+
+
+@pytest.mark.parametrize("reference", ["latest:get_risk", "placeholder"])
+async def test_an_id_in_a_view_tools_result_never_verifies_a_figure(store, monkeypatch, reference):
+    """The receipt names the result ``latest:`` picked; a refusal lists every id."""
+    artifact_id = "eeeeeeeeeeee42aaaaaaaaaaaaaaaaaa"
+    monkeypatch.setattr(
+        "repowise.server.chat_views.uuid4", lambda: SimpleNamespace(hex=artifact_id)
+    )
+    provider = ScriptedProvider(
+        [
+            [_tool("t1", "get_risk"), _tool("t2", SHOW_VIEW_TOOL, _table(reference))],
+            [_text("3 fixes, 42 callers.")],
+        ]
+    )
+    result = await (await _open(store, provider)).send("table of risk")
+
+    # The model still reads the id.
+    assert artifact_id in provider.calls[1]["messages"][-1]["content"]
+    assert [(f["text"], f["verified"]) for f in result.figures] == [("3", True), ("42", False)]
 
 
 async def test_an_answer_without_figures_stores_no_check(store):
