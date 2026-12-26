@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { Markdown } from "@repowise-dev/ui/shared/markdown";
 import { seriesColor } from "@repowise-dev/ui/shared/series";
 import type { ChangelogEntry, ChangelogHighlight, ReleaseStats } from "@/lib/api/meta";
@@ -154,7 +155,7 @@ function HighlightItem({
         <span className="min-w-0">{h.title}</span>
         {fresh && <NewMark />}
       </span>
-      {h.blurb && <span className={`${MOMENT_CAPTION} mt-0.5 block pl-3.5`}>{h.blurb}</span>}
+      {h.blurb && <span className={`${MOMENT_CAPTION} mt-0.5 block pl-3.5`}>{withInlineCode(h.blurb)}</span>}
       {!href && h.href && (
         <span className="mt-1 block pl-3.5 text-xs text-[var(--color-text-tertiary)]">{t("inEachRepo")}</span>
       )}

@@ -13,7 +13,7 @@ const ENTRIES: ChangelogEntry[] = [
     highlights: [
       { id: "charts-in-chat", title: "Charts in chat", blurb: "Any chart.", href: "/repos/:id/chat" },
       { id: "settings", title: "Models from Settings", blurb: "Live lists.", href: "/settings" },
-      { id: "palette", title: "One palette", blurb: "Same colours.", href: null },
+      { id: "palette", title: "One palette", blurb: "Run `repowise charts`.", href: null },
     ],
     stats: {
       since: "0.56.0",
@@ -70,6 +70,7 @@ describe("WhatsNewModal", () => {
     expect(within(dialog).getByRole("link", { name: "#3860" }).getAttribute("href")).toBe(
       "https://github.com/repowise-dev/repowise/pull/3860",
     );
+    expect(within(dialog).getByText("repowise charts").tagName).toBe("CODE");
     // Locale separators, and no contributor names anywhere.
     expect(within(dialog).getByText("1,205")).toBeTruthy();
     expect(within(dialog).getByText("+103,206 / -11,127 lines")).toBeTruthy();
