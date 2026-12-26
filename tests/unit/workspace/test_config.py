@@ -88,9 +88,24 @@ class TestWorkspaceConfigSerialization:
         )
         d = config.to_dict()
         assert d["version"] == 1
+        assert "name" not in d
         assert d["default_repo"] == "backend"
         assert len(d["repos"]) == 2
         assert d["repos"][0]["alias"] == "backend"
+
+    def test_name_roundtrip_and_whitespace(self, tmp_path: Path) -> None:
+        original = WorkspaceConfig(
+            version=1,
+            name="Advanced Requirements Collection System (ARCOS)",
+            repos=[RepoEntry(path="backend", alias="backend", is_primary=True)],
+            default_repo="backend",
+        )
+        d = original.to_dict()
+        assert d["name"] == "Advanced Requirements Collection System (ARCOS)"
+        original.save(tmp_path)
+        loaded = WorkspaceConfig.load(tmp_path)
+        assert loaded.name == "Advanced Requirements Collection System (ARCOS)"
+        assert WorkspaceConfig.from_dict({"name": "   "}).name is None
 
     def test_from_dict_valid(self) -> None:
         data = {
