@@ -46,7 +46,11 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ...entry_candidacy import is_reachability_root
-from ...ingestion.languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
+from ...ingestion.languages.specs.cpp import (
+    GPU_HEADER_EXTENSIONS,
+    GPU_SOURCE_EXTENSIONS,
+    INCLUDE_FRAGMENT_EXTENSIONS,
+)
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 
 # File extensions this module rescues. The C/C++ tree-sitter grammar
@@ -56,9 +60,11 @@ from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 _CPP_HEADER_EXTS: tuple[str, ...] = (
     ".h", ".hpp", ".hxx", ".hh", ".h++", ".inc",
     *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+    *sorted(GPU_HEADER_EXTENSIONS),
 )
 _CPP_SOURCE_EXTS: tuple[str, ...] = (
     ".c", ".cc", ".cpp", ".cxx", ".c++", ".C",
+    *sorted(GPU_SOURCE_EXTENSIONS),
 )
 _CPP_ALL_EXTS: tuple[str, ...] = _CPP_HEADER_EXTS + _CPP_SOURCE_EXTS
 

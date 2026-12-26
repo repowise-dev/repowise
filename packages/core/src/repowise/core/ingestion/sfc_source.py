@@ -1108,7 +1108,7 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
     if language == "cpp" and source:
         from .lang_helpers.source_prep import prepare_cpp_source
 
-        return prepare_cpp_source(source)
+        return prepare_cpp_source(source, path)
     if language == "c" and source:
         from .lang_helpers.source_prep import prepare_c_source
 

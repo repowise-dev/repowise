@@ -31,6 +31,10 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
+from repowise.core.ingestion.languages.specs.cpp import (
+    GPU_HEADER_EXTENSIONS,
+    GPU_SOURCE_EXTENSIONS,
+)
 from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE_TYPES
 
 from ._common import logger
@@ -50,7 +54,7 @@ _NON_RESOLUTION_EDGES = CONTAINMENT_EDGE_TYPES | TEMPORAL_EDGE_TYPES
 _C_LANGUAGES = frozenset({"c", "cpp", "objectivec"})
 _C_EXTENSIONS = frozenset(
     {".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tcc"}
-)
+) | GPU_SOURCE_EXTENSIONS | GPU_HEADER_EXTENSIONS
 
 #: How many ``*`` re-export hops a re-routed import's names are followed through.
 _MAX_STAR_DEPTH = 16
