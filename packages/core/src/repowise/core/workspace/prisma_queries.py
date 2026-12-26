@@ -38,13 +38,15 @@ import math
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, lru_cache, partial
 from typing import Any
 
 from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
+from repowise.core.file_facts import text_digest
 
+from .kept_sites import Asked, FileSites, KeptRead, Listener, SiteReads
 from .prisma_models import PrismaModel, PrismaSchema, read_prisma_schema
 from .unread_files import UnreadFiles
 
@@ -112,6 +114,10 @@ _MAX_SCOPES = 64
 #: callers (``get``, ``list``): its arguments stay unknown. Ceiling: such a
 #: helper's sites stay open instead of reading each caller.
 _MAX_NAME_FILES = 200
+#: Names looked for in every file before the words of all files are listed.
+_FEW_NAMES = 20
+#: Files whose words are listed on their own rather than with those of all files.
+_FEW_FILES = 50
 _UNREAD = "?"  # statement_join.UNREAD_FILTER
 
 
@@ -381,34 +387,41 @@ class _Reader:
         self.texts = texts
         #: The text of the files left out: one that says a helper's name may call it.
         self.unread = unread
+        #: What each file's sites rest on in other files. Everything the reader looks up
+        #: outside the file at hand goes through :meth:`file`, :meth:`holding`,
+        #: :meth:`defined` or :meth:`callers`, which tell it.
+        self.heard = Listener()
         self.files: dict[str, _File] = {}
         self.receivers: set[str] = set()
-        self._defs: dict[str, list[str]] = {}
-        self._callers: dict[str, list[tuple[_File, Any]] | None] = {}
-        self._holding: dict[str, list[str]] = {}
+        #: The files each name looked for stands in (:meth:`holding`).
+        self.looked_for: dict[str, list[str]] = {}
         self._words: dict[str, list[str]] | None = None
         self._modules: dict[tuple[str, str], list[str] | None] = {}
         self._stems = [(p, _stem(p)) for p in texts]
-        self.parsed: set[str] = set()
         self.tables = frozenset(m.table.lower() for m in schema.models.values() if m is not None)
-        self.hooked = any(_hooks(t) for t in (*texts.values(), *unread))
+        #: Whether the client runs code around its queries (:func:`_hooks`), in any file.
+        self.hooked = any(map(_hooks, unread))
 
     def file(self, path: str) -> _File:
+        self.heard.asked.files.add(path)
         if path not in self.files:
             self.files[path] = _File(path, self.texts[path])
-            self.parsed.add(path)
         return self.files[path]
 
     # -- functions and callers ------------------------------------------------
 
     def holding(self, name: str) -> list[str]:
         """The code files that hold *name* as a word."""
-        if name not in self._holding:
-            word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
-            # Every file that holds it is listed under it; a longer word (``éname``) may be too.
-            listed = self.words().get(name, ()) if _WORD_RE.fullmatch(name) else self.texts
-            self._holding[name] = [p for p in listed if word.search(self.texts[p])]
-        return self._holding[name]
+        self.heard.asked.names.add(name)
+        if name not in self.looked_for:
+            # For a few names, looking through every file costs less than listing all words.
+            if self._words is None and len(self.looked_for) < _FEW_NAMES:
+                listed: Iterable[str] = self.texts
+            else:
+                # Every file that holds it is listed under it; a longer word (``éname``) may be too.
+                listed = self.words().get(name, ()) if _WORD_RE.fullmatch(name) else self.texts
+            self.looked_for[name] = [p for p in listed if _holds(self.texts[p], name)]
+        return self.looked_for[name]
 
     def words(self) -> dict[str, list[str]]:
         """The code files each word stands in, in the order of the files."""
@@ -419,14 +432,29 @@ class _Reader:
                     self._words.setdefault(word, []).append(path)
         return self._words
 
+    def held(self, path: str, names: Collection[str]) -> set[str]:
+        """Those of *names* the file at *path* holds, as :meth:`holding` finds them."""
+        text = self.texts[path]
+        listed = {name for name in names if not _WORD_RE.fullmatch(name)}
+        listed |= names & set(_WORD_RE.findall(text))
+        return {name for name in listed if _holds(text, name)}
+
+    def saying(self, names: Iterable[str], paths: Collection[str]) -> set[str]:
+        """Those of *paths* that hold one of *names*, as :meth:`words` splits them."""
+        wanted = set(names)
+        if self._words is None and len(paths) <= _FEW_FILES:
+            return {p for p in paths if wanted & set(_WORD_RE.findall(self.texts[p]))}
+        return {p for name in wanted for p in self.words().get(name, ())} & set(paths)
+
     def defined(self, name: str) -> list[str]:
         """The files of the functions called *name*, once per function."""
-        if name not in self._defs:
-            found: list[str] = []
-            for path in self.holding(name):
-                found += [path] * self.file(path).function_names().count(name)
-            self._defs[name] = found
-        return self._defs[name]
+        return self.heard.once(("defined", name), lambda: self._defined(name))
+
+    def _defined(self, name: str) -> list[str]:
+        found: list[str] = []
+        for path in self.holding(name):
+            found += [path] * self.file(path).function_names().count(name)
+        return found
 
     def _imported_from(self, file: _File, name: str) -> str | None:
         """The module spec *file* imports *name* from (named, default or
@@ -518,10 +546,11 @@ class _Reader:
         ``x.name(...)``, or an alias it is imported under); None when the code
         also hands it on by reference (``wrap(name)``, ``{ run: name }``),
         so it may run with arguments no call shows."""
-        if name in self._callers:
-            return self._callers[name]
+        self.heard.asked.helpers.add(name)
+        return self.heard.once(("callers", name), lambda: self._find_callers(name))
+
+    def _find_callers(self, name: str) -> list[tuple[_File, Any]] | None:
         if any(name in text for text in self.unread):
-            self._callers[name] = None
             return None
         found: list[tuple[_File, Any]] = []
         for path in self.holding(name):
@@ -532,9 +561,7 @@ class _Reader:
                     if _called_name(node, file) in names:
                         found.append((file, node))
                 elif _references(node, file, names):
-                    self._callers[name] = None
                     return None
-        self._callers[name] = found
         return found
 
     def scopes(self, file: _File, fn: Any, hops: int = 0) -> list[_Scope]:
@@ -773,23 +800,30 @@ class _Reader:
             return holder.child_by_field_name("index"), op, holder.child_by_field_name("object")
         return None
 
-    def calls(self, file: _File) -> list[tuple[Any, tuple[Any, str, Any]]]:
-        """*file*'s delegate calls; a named one teaches its receiver
-        (``prisma``, ``tx``, ``this.prisma``) as a client's."""
-        found = []
-        for node in file.walk(_OPS):
-            if node.type == "call_expression":
-                call = self.model_call(node, file)
-                if call is not None:
-                    found.append((node, call))
-                    if call[0].type == "property_identifier":
-                        self.receivers.add(file.text(call[2]))
-        return found
+    def calls(self, path: str) -> list[tuple[Any, tuple[Any, str, Any]]]:
+        """The delegate calls of the file at *path*."""
+        file = self.file(path)
+        return [
+            (node, call)
+            for node in file.walk(_OPS)
+            if node.type == "call_expression" and (call := self.model_call(node, file)) is not None
+        ]
+
+    def taught(self, path: str, calls: list[tuple[Any, tuple[Any, str, Any]]]) -> frozenset[str]:
+        """The receivers of the named delegates among a file's *calls*
+        (``prisma``, ``tx``, ``this.prisma``): each is a client."""
+        file = self.file(path)
+        return frozenset(
+            file.text(receiver)
+            for _, (delegate, _op, receiver) in calls
+            if delegate.type == "property_identifier"
+        )
 
     def sites(
-        self, file: _File, calls: list[tuple[Any, tuple[Any, str, Any]]]
+        self, path: str, calls: list[tuple[Any, tuple[Any, str, Any]]]
     ) -> list[StatementSite]:
-        """*file*'s sites, once every file's :meth:`calls` taught the receivers."""
+        """The file's sites, once every file's :meth:`calls` taught the receivers."""
+        file = self.file(path)
         out: list[StatementSite] = []
         whole_texts: set[int] = set()
         for node in file.walk(_RAW_TAGGED | _RAW_TEXT):
@@ -845,10 +879,11 @@ class _Reader:
             return [_open(file.path, line, None, None, "select" if _OPS[op] in _READS else None)]
         return _Call(self.schema, model, file.path, line, self.hooked).sites(_OPS[op], args_val)
 
-    def escapes(self, file: _File) -> list[StatementSite]:
+    def escapes(self, path: str) -> list[StatementSite]:
         """``recv.<delegate>`` handed on, not called (``repo = prisma.user``),
         or destructured (``const { user } = prisma``): any query on what it
         reaches may come from here."""
+        file = self.file(path)
         out: list[StatementSite] = []
         for node in file.walk(self.receivers):
             if node.type == "variable_declarator":
@@ -920,11 +955,12 @@ class _Reader:
                 return [site] if site is not None else []
         return []
 
-    def v8_chains(self, file: _File) -> list[StatementSite]:
+    def v8_chains(self, path: str) -> list[StatementSite]:
         """Prisma 8's query builder (``db.orm.public.User.where(...).all()``,
         ``db.sql.public.user``): its text (one statement per read, includes
         joined in) is not read, so each chain leaves the tables its model
         reaches open and none of its statements is named."""
+        file = self.file(path)
         out: list[StatementSite] = []
         lines: set[int] = set()
         for node in file.walk(_V8_ROOTS):
@@ -1667,6 +1703,16 @@ _PLAIN_EXTENSIONS = frozenset({"readReplicas", "withAccelerate", "withOptimize",
 _EXTENDS_RE = re.compile(r"\$extends\(\s*(\{|[\w$.]+\s*\(|[\w$.]+)")
 
 
+def _holds(text: str, name: str) -> bool:
+    """Whether *text* holds *name* as a word."""
+    return name in text and _word(name).search(text) is not None
+
+
+@lru_cache(maxsize=256)
+def _word(name: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$])")
+
+
 def _hooks(text: str) -> bool:
     """Whether *text* makes the client run code around its queries: ``$use``
     middleware, a ``$extends`` with a ``query`` component (or one the reader
@@ -2399,42 +2445,127 @@ def _rel_reach(call: _Call, rel: Any) -> list[StatementSite]:
 # ---------------------------------------------------------------------------
 
 
+def _read_files(
+    reader: _Reader, unread: UnreadFiles, last: KeptRead, digests: dict[str, bytes]
+) -> KeptRead:
+    """What each file of *reader* holds: read, or as in *last* where nothing it rests on
+    moved since. *digests*: each file's text; one without is read."""
+    code = reader.texts
+    changed = {p for p in code if p not in digests or digests[p] != last.texts.get(p)}
+    now = KeptRead(digests)
+    now.hooks = last.hooks - changed | {p for p in changed if _hooks(code[p])}
+    reader.hooked = reader.hooked or bool(now.hooks)
+    now.taught = {p: taught for p, taught in last.taught.items() if p not in changed}
+    calls = {}
+    for path in sorted(p for p in changed if PREFILTER_RE.search(code[p])):
+        with unread.reading(path):
+            calls[path] = reader.calls(path)
+            now.taught[path] = reader.taught(path, calls[path])
+    now.receivers = frozenset().union(*now.taught.values())
+    reader.receivers = set(now.receivers)
+    if now.receivers != last.receivers or bool(now.hooks) != bool(last.hooks):
+        changed = set(code)  # every file's sites rest on these
+    standing = last.standing(changed, reader.held)
+    for path in sorted(now.taught):
+        with unread.reading(path):
+            now.queries[path] = standing.get(path) or _read_queries(reader, path, calls.get(path))
+    now.holders = last.holders | {n: frozenset(files) for n, files in reader.looked_for.items()}
+    asked = set().union(*(kept.asked.names for kept in now.queries.values()))
+    now.holders = {name: files for name, files in now.holders.items() if name in asked}
+    now.escapes = {p: sites for p, sites in last.escapes.items() if p not in changed}
+    now.escapes |= _read_escapes(reader, unread, changed)
+    return now
+
+
+def _read_queries(reader: _Reader, path: str, calls: list[Any] | None) -> FileSites:
+    """The sites of the file at *path*. *calls*: its delegate calls, when they are read."""
+    found = reader.calls(path) if calls is None else calls
+    sites, asked = reader.heard.hear(partial(reader.sites, path, found))
+    return FileSites(tuple(dict.fromkeys(sites)), asked)
+
+
+def _read_escapes(
+    reader: _Reader, unread: UnreadFiles, paths: Collection[str]
+) -> dict[str, tuple[StatementSite, ...]]:
+    """The models those of *paths* hand on, and their query builder's chains. Either may
+    be in a file with no query of its own."""
+    handed = reader.saying({r.split(".")[0].split("[")[0] for r in reader.receivers}, paths)
+    chained = {p for p in paths if _V8_CHAIN_RE.search(reader.texts[p])}
+    found: dict[str, tuple[StatementSite, ...]] = {}
+    for path in sorted(handed | chained):
+        with unread.reading(path):
+            found[path] = (
+                *(reader.escapes(path) if path in handed else ()),
+                *(reader.v8_chains(path) if path in chained else ()),
+            )
+    return found
+
+
+def _read_whole(
+    schema: PrismaSchema,
+    code: Mapping[str, str],
+    left_out: Iterable[str],
+    unread: UnreadFiles,
+    last: KeptRead,
+    digests: dict[str, bytes],
+) -> tuple[list[StatementSite], Asked, KeptRead | None]:
+    """The sites of the files of *code*, what was read for them, and the read to keep
+    (:func:`_read_files`), None when a file had no grammar to read it. *left_out*: the
+    texts of the files *code* does not hold."""
+    reader = _Reader(schema, code, left_out)
+    now = _read_files(reader, unread, last, digests)
+    asked = reader.heard.asked
+    out: list[StatementSite] = []
+    for kept in now.queries.values():
+        out.extend(kept.sites)
+        asked.add(kept.asked)
+    for path, found in now.escapes.items():
+        out.extend(found)
+        asked.files.add(path)
+    out.extend(reader.constants(unread))
+    parsed = all(file.root is not None for file in reader.files.values())
+    return out, asked, now if parsed else None
+
+
 def read_prisma_sites(
-    texts: Mapping[str, str], inputs: dict[str, list[str]] | None, unread: UnreadFiles
+    texts: Mapping[str, str],
+    inputs: dict[str, list[str]] | None,
+    unread: UnreadFiles,
+    reads: SiteReads | None = None,
 ) -> list[StatementSite]:
     """Every Prisma and literal SQL statement site the TypeScript and
     JavaScript files of *texts* (``rel path -> source``) hold; none without a
     ``.prisma`` schema declaring a model. Pure; no ``symbol_id`` attached.
     *inputs*, when given, gains the files read and the helpers searched.
-    The files of *unread* are left out."""
+    The files of *unread* are left out. *reads*: what each file gave the last
+    read, used again where it stands (:mod:`.kept_sites`)."""
     schema = read_prisma_schema(texts, unread)
     if schema is None:
         return []
     every = {p: t for p, t in texts.items() if p.lower().endswith(SUFFIXES)}
     code = {p: t for p, t in every.items() if p not in unread}
-    reader = _Reader(schema, code, [t for p, t in every.items() if p in unread])
-    wanted = [p for p in sorted(code) if PREFILTER_RE.search(code[p])]
-    calls = {}
-    for path in wanted:
-        with unread.reading(path):
-            calls[path] = reader.calls(reader.file(path))
-    out: list[StatementSite] = []
-    for path, found in calls.items():
-        with unread.reading(path):
-            out.extend(reader.sites(reader.file(path), found))
-    # A delegate handed on may be in a file with no query of its own.
-    roots = {r.split(".")[0].split("[")[0] for r in reader.receivers}
-    for path in sorted({p for root in roots for p in reader.words().get(root, ())}):
-        with unread.reading(path):
-            out.extend(reader.escapes(reader.file(path)))
-    out.extend(reader.constants(unread))
-    for path in sorted(code):
-        if _V8_CHAIN_RE.search(code[path]):
-            with unread.reading(path):
-                out.extend(reader.v8_chains(reader.file(path)))
+    left_out = [t for p, t in every.items() if p in unread]
+    nothing = KeptRead({})
+    if reads is None or list(unread):
+        out, asked, _ = _read_whole(schema, code, left_out, unread, nothing, {})
+    else:
+        spelled = (t for path in schema.files for t in (path, texts[path]))
+        key, last = reads.last("prisma", [*spelled, *sorted(code)])
+        digests = {p: text_digest(t) for p, t in code.items()}
+        read = None
+        if last is not None:
+            again = UnreadFiles(texts)
+            read = again.attempt(lambda: _read_whole(schema, code, (), again, last, digests))
+        # Which file a failure is laid on depends on every file's own turn: with one, or
+        # with a file no grammar read, only a full read says what is there.
+        if read is None or read[2] is None:
+            read = _read_whole(schema, code, (), unread, nothing, digests)
+        out, asked, now = read
+        if now is not None:
+            reads.keep(key, now)
     if inputs is not None:
-        inputs["files"] = sorted({*inputs.get("files", ()), *schema.files, *reader.parsed})
-        inputs["helpers"] = sorted({*inputs.get("helpers", ()), *reader._callers})
+        inputs["files"] = sorted({*inputs.get("files", ()), *schema.files, *asked.files})
+        inputs["helpers"] = sorted({*inputs.get("helpers", ()), *asked.helpers})
         inputs["prisma"] = ["schema"]
     return out
 

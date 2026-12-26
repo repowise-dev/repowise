@@ -3726,7 +3726,7 @@ class HttpRoutesStamp(Base):
 class StatementSiteRow(Base):
     """One place that issues a database statement (``evidence.statement_join.StatementSite``).
 
-    Replaced whole by every read (``crud.statement_sites``). ``ordinal`` is
+    The rows are those of the last read (``crud.statement_sites``). ``ordinal`` is
     the row's place in that read. ``name`` is the table or database function,
     NULL when only known at run time; ``symbol_id`` the function holding the
     site, NULL at module level or for a database schedule. ``columns_json``

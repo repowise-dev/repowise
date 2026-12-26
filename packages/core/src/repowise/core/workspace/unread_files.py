@@ -81,6 +81,14 @@ class UnreadFiles:
         assert self._last is not None
         raise self._last
 
+    def attempt(self, read: Callable[[], T]) -> T | None:
+        """What *read* returns; None when it fails on any file."""
+        try:
+            found = self._run(read)
+        except Exception:  # no file explains it: :meth:`read` meets it again and says so
+            return None
+        return None if self._failures else found
+
     def _likely_cause(self, failure: tuple[str | None, str]) -> str:
         turn, at = failure
         own = at in self._turned and all(t != at for t, _ in self._failures)
