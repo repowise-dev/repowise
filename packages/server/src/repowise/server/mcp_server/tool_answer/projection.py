@@ -478,12 +478,21 @@ def _slim_best_guesses(payload: dict[str, Any], facts: dict[str, Any]) -> bool:
     if not isinstance(guesses, list) or not guesses:
         return False
     dropped = False
+    # A served body is the code the question names; the documents then only rank.
+    quotes = not payload.get("symbol_bodies")
     for row in guesses:
         if not isinstance(row, dict):
             continue
         dropped |= row.pop("excerpt", None) is not None
         known = facts.get(_nav_path(row))
         if not isinstance(known, dict):
+            continue
+        if quotes and known.get("passage"):
+            # The document's own words say more than its opening line, and take
+            # the room of the second comment.
+            row.pop("why_relevant", None)
+            row["passage"] = known["passage"]
+            _keep(payload, "code_rationale", 1)
             continue
         if not row.get("why_relevant") and known.get("why"):
             row["why"] = known["why"]
@@ -634,6 +643,20 @@ def _default_shape(
 _RANKED_RATIONALE_CHARS = 200
 
 
+def _passage_step(payload: dict[str, Any]) -> str | None:
+    """The next step when the first guess is a document this reply quotes."""
+    guess = _first_guess(payload) or {}
+    passage = guess.get("passage")
+    if not passage:
+        return None
+    lines = passage.get("lines")
+    at = f"{_nav_path(guess)}:{lines[0]}-{lines[1]}" if lines else f"{_nav_path(guess)}"
+    return (
+        f"The first guess quotes {at} in `passage`; read further only for what it "
+        "does not show."
+    )
+
+
 def _ranked_list_only(payload: dict[str, Any]) -> bool:
     """Keyless, weak retrieval and no body: the ranked files are the whole product."""
     return (
@@ -676,7 +699,8 @@ def _serve_ranked_list(payload: dict[str, Any], question: str) -> None:
         None,
     )
     payload.pop("code_rationale", None)
-    if row is not None:
+    # A quoted document passage takes the place of a comment that matched loosely.
+    if row is not None and not any(g.get("passage") for g in payload["best_guesses"]):
         comment = _text(row, "rationale", "comment", "quote", "source", "text")
         if len(comment) > _RANKED_RATIONALE_CHARS:
             comment = comment[:_RANKED_RATIONALE_CHARS].rstrip() + "…"
@@ -692,6 +716,9 @@ def _serve_ranked_list(payload: dict[str, Any], question: str) -> None:
     if isinstance(payload.get("_meta"), dict):
         payload["_meta"].pop("hint", None)
     anchor = answer_anchor(payload, question)
+    if step := _passage_step(payload):
+        payload["answer"] = f"No synthesis ({payload['degraded']}), weak retrieval. {step}"
+        return
     payload["answer"] = (
         f"No synthesis ({payload['degraded']}), weak retrieval: best_guesses ranks the "
         f"likeliest files. {verify_line(anchor, 'low')}"
@@ -745,7 +772,8 @@ def _set_next_step(payload: dict[str, Any], question: str, *, expanded: bool) ->
     if isinstance(meta, dict) and meta.get("hint") in _GENERIC_META_HINTS:
         meta.pop("hint")
     if "next_action_hint" not in payload:
-        payload["next_action_hint"] = verify_line(anchor, str(payload.get("confidence")))
+        step = None if payload.get("symbol_bodies") else _passage_step(payload)
+        payload["next_action_hint"] = step or verify_line(anchor, str(payload.get("confidence")))
 
 
 # Keyless replies serve source in place of prose. Past this many chars across
