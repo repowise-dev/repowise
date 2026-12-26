@@ -150,6 +150,16 @@ def test_prior_page_ids_widen_forward_resolution():
     }
 
 
+def test_the_repository_name_links_to_the_stored_overview():
+    page = _make_page("file_page", "run.sh", "Starts `shop`.")
+
+    attach_wiki_links_and_backlinks([page], prior_page_ids=["repo_overview:shop"])
+
+    assert [link["target_page_id"] for link in page.metadata["wiki_links"]] == [
+        "repo_overview:shop"
+    ]
+
+
 def test_current_run_pages_win_over_prior_ids():
     """A page regenerated this run resolves to itself, not a stale prior id."""
     pages = [
