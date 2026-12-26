@@ -154,6 +154,7 @@ SERVICES_FP_KEY = "services_fp"
 # A Compose service's settings are filled from the ``.env`` beside its file.
 # In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
 # file's constant of its name, and a comment does not hide a call's verb.
+# Axum routes registered with ``routes!`` of utoipa-axum are read.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
