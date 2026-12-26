@@ -14,6 +14,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.cost_estimator.pricing import dashed_claude_id
 from repowise.core.providers.llm.specs import ZERO_COST_MODEL_PREFIXES
 
 log = structlog.get_logger(__name__)
@@ -28,6 +29,8 @@ _PRICING: dict[str, dict[str, float]] = {
     # models the session detector surfaces from current Claude Code transcripts.
     # Opus used to be listed at $15/$75 here, which is the Opus 3 rate and
     # overstated every Opus session by 3x.
+    "claude-fable-5-1": {"input": 10.0, "output": 50.0},
+    "claude-fable-5": {"input": 10.0, "output": 50.0},
     "claude-fable-5-2": {"input": 8.0, "output": 40.0},
     "claude-opus-5-6": {"input": 4.0, "output": 20.0},
     "claude-opus-5-5": {"input": 4.0, "output": 20.0},
@@ -164,6 +167,7 @@ def billing_kind(model: str | None) -> str:
 #: the Sonnet fallback rate, which would undercount the agent savings it earned
 #: by ~5x. Ordered longest/most-specific prefix first.
 _CLAUDE_FAMILY_PRICING: tuple[tuple[str, dict[str, float]], ...] = (
+    ("claude-fable-5-1", {"input": 10.0, "output": 50.0}),
     ("claude-fable-5-2", {"input": 8.0, "output": 40.0}),
     ("claude-opus-5-6", {"input": 4.0, "output": 20.0}),
     ("claude-opus-5-5", {"input": 4.0, "output": 20.0}),
@@ -204,7 +208,7 @@ def _routed_model_leaf(model: str) -> str:
     over for a flash-lite default. ``is_local_model`` is checked first, so the
     passthrough prefixes it owns (``ollama/``, ``codex_cli/`` …) never reach here.
     """
-    return model.rsplit("/", 1)[-1]
+    return dashed_claude_id(model.rsplit("/", 1)[-1])
 
 
 def resolve_model_pricing(model: str) -> dict[str, float] | None:
@@ -223,6 +227,7 @@ def resolve_model_pricing(model: str) -> dict[str, float] | None:
     """
     if is_local_model(model):
         return {"input": 0.0, "output": 0.0}
+    model = dashed_claude_id(model)
     if model in _PRICING:
         return _PRICING[model]
     leaf = _routed_model_leaf(model)
