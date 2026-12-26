@@ -26,6 +26,7 @@ import { VerificationTag } from "../health/verification-tag";
 import { LowerPriorityTag } from "../health/lower-priority-tag";
 import { PreviewBadge } from "../health/preview-badge";
 import { formatNumber } from "../lib/format";
+import { withInlineCode } from "../shared/inline-code";
 import type { FileDetailHealth, FunctionBlameRow } from "@repowise-dev/types/files";
 import type { RefactoringOpportunity } from "@repowise-dev/types/refactoring";
 import { FileSection, Fig } from "./file-section";
@@ -260,7 +261,7 @@ export function FileHealthTab({
                     )}
                   </div>
                   <p className="text-sm leading-relaxed text-[var(--color-text-secondary)]">
-                    {f.reason}
+                    {withInlineCode(f.reason)}
                   </p>
                   <BiomarkerDetails
                     biomarkerType={f.biomarker_type}

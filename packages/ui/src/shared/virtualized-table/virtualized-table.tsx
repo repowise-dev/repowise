@@ -75,8 +75,9 @@ export function VirtualizedTable<T>({
       ...(threshold !== undefined ? { threshold } : {}),
     });
 
+  // Positioned, so screen-reader-only labels scroll inside the box and do not stretch the page.
   return (
-    <div ref={scrollRef} className={cn("overflow-auto", className)} style={{ maxHeight }}>
+    <div ref={scrollRef} className={cn("relative overflow-auto", className)} style={{ maxHeight }}>
       <table className={cn("w-full border-collapse", tableClassName)} aria-label={ariaLabel}>
         <thead className={cn(TABLE_HEAD, TABLE_HEAD_STICKY, headerClassName)}>
           {header}

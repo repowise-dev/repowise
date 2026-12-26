@@ -1,4 +1,5 @@
 import { getTranslations } from "next-intl/server";
+import { MICRO } from "@repowise-dev/ui/health/tokens";
 import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import type { ChangeNarrative } from "@repowise-dev/types/changes";
 
@@ -25,7 +26,7 @@ export async function ChangeSummary({ summary }: { summary: ChangeNarrative | nu
   ).filter(([, text]) => said(text));
   return (
     <section aria-labelledby="change-summary" className="space-y-2">
-      <h2 id="change-summary" className="text-[11px] font-medium uppercase tracking-wide text-[var(--color-text-tertiary)]">
+      <h2 id="change-summary" className={MICRO}>
         {t("summaryLabel")}
       </h2>
       <p className="text-base font-medium text-[var(--color-text-primary)]">{withInlineCode(summary.headline)}</p>

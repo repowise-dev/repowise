@@ -43,7 +43,7 @@ export function HumanNotes({
         className="mb-5 inline-flex items-center gap-1.5 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)]"
       >
         <StickyNote className="h-3.5 w-3.5" />
-        Add a note for your team — it survives regeneration
+        Add a note for your team: it survives regeneration
       </button>
     );
   }
@@ -85,7 +85,7 @@ export function HumanNotes({
             rows={4}
             autoFocus
             aria-label="Human note"
-            placeholder="Context the generated docs can't know — gotchas, history, plans…"
+            placeholder="Context the generated docs can't know: gotchas, history, plans…"
             className={cn(FIELD_CLASS, "w-full resize-y px-3 py-2 text-sm")}
           />
           <div className="flex items-center gap-2">

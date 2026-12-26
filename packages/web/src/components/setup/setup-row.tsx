@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
 import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { CommandFold, CommandLine } from "@repowise-dev/ui/shared/command-line";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { PluginMark } from "@repowise-dev/ui/shared/plugin-mark";
 import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { cn } from "@/lib/utils/cn";
@@ -90,10 +91,10 @@ export function SetupRowView({ row, action, children }: Props) {
           </span>
         </h3>
         <p className="mt-0.5 max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
-          {text(row.detail)}
+          {withInlineCode(text(row.detail))}
         </p>
         {row.note && (
-          <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{text(row.note)}</p>
+          <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{withInlineCode(text(row.note))}</p>
         )}
         {children}
       </div>

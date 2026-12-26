@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { formatScore } from "@repowise-dev/types/health";
 import { Commands } from "../constants";
 import { getBulkHealth, type FileScores } from "../core/bulkHealth";
 import type { RepowiseContext } from "../core/context";
@@ -7,7 +8,7 @@ import { openViewPanel } from "../core/webviews";
 
 /** Renders a score, or a dash when the dimension is absent from the payload. */
 function fmt(value: number | null): string {
-  return value === null ? "-" : value.toFixed(1);
+  return value === null ? "-" : formatScore(value);
 }
 
 /**
