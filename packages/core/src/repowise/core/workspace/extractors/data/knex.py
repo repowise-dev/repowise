@@ -7,6 +7,11 @@
   ``knex.select(...).from('x')``, on ``knex`` itself or on a name the file
   binds to a Knex instance (``const db = knex(config)``). The statement's own
   chain says whether it inserts, updates or deletes; anything else reads.
+  Tables a statement joins (``.join('y')`` and Knex's other join methods) are
+  read too, as ``join``: an ``update`` or ``delete`` writes its own table only,
+  the joined ones stay reads. A table name that is a constant imported from
+  another module (``knex(TABLES.grants)``) is followed the way the HTTP layer
+  follows an imported route constant.
 
 Ceiling: an instance imported from another module under another name
 (``import { db } from './db'``) is not followed; the client instances of the
@@ -22,7 +27,8 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import ScanContext, line_at
-from ..calls import Call, call_chain, call_sites, receiver_at
+from ..calls import Call, ChainLink, FileStrings, call_chain, call_sites, receiver_at
+from ..http.js_constants import ImportingStrings
 from ..langs import JS_TS
 from ..strings import Arg, match_paren
 from .dialect import dedup_consumers, dedup_emit
@@ -53,6 +59,19 @@ _INSTANCE_RE = re.compile(
     r"""(?:knex|Knex|require\s*\(\s*['"]knex['"]\s*\))\s*\("""
 )
 _TABLE_METHODS = ("from", "table", "into")
+# Every Knex join method that takes a table name as its first argument.
+_JOINS = frozenset(
+    {
+        "join",
+        "innerJoin",
+        "leftJoin",
+        "leftOuterJoin",
+        "rightJoin",
+        "rightOuterJoin",
+        "fullOuterJoin",
+        "crossJoin",
+    }
+)
 _WRITES = {
     "insert": "insert",
     "upsert": "insert",
@@ -76,6 +95,26 @@ def _queries(names: tuple[str, ...]) -> tuple[Call, ...]:
 
 def _verb(links: list[str]) -> str:
     return next((_WRITES[name] for name in links if name in _WRITES), "select")
+
+
+def _joined(
+    content: str, links: list[ChainLink], strings: FileStrings
+) -> list[tuple[str, str, int]]:
+    """The tables a statement joins, as ``(table, "join", line)``.
+
+    A join's first argument that does not resolve to a plain table name (a
+    subquery, a callback, ``knex.raw``, a name set at run time, ``.join(',')``
+    on an array) is left out.
+    """
+    out: list[tuple[str, str, int]] = []
+    for link in links:
+        if link.name not in _JOINS:
+            continue
+        joined, refused = strings.resolve(link.args[:1], _FIRST)
+        if refused or not joined:
+            continue
+        out.append((_ALIAS_RE.sub("", joined[0]), "join", line_at(content, link.offset)))
+    return out
 
 
 class KnexDialect:
@@ -108,7 +147,9 @@ class KnexDialect:
         content = ctx.content
         names = {"knex", *(m.group("name") for m in _INSTANCE_RE.finditer(content))}
         found: list[tuple[str, str, int]] = []
-        for _call, args, m, strings in call_sites(ctx, _queries(tuple(sorted(names)))):
+        for _call, args, m, strings in call_sites(
+            ctx, _queries(tuple(sorted(names))), ImportingStrings(ctx)
+        ):
             if not receiver_at(content, m.start(), _THIS_RE):
                 continue
             close = match_paren(content, m.end() - 1)
@@ -124,4 +165,5 @@ class KnexDialect:
                 continue
             verb = _verb([link.name for link in links])
             found.append((_ALIAS_RE.sub("", tables[0]), verb, line_at(content, m.start())))
+            found += _joined(content, links, strings)
         return dedup_consumers(ctx, self.name, found)
