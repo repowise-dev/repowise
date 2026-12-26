@@ -8,6 +8,7 @@ import { CouplingTable } from "./coupling-table";
 import { CouplingPairDrawer } from "./coupling-pair-drawer";
 import { segmentOf, type CouplingPair, type CouplingSegment } from "./claim";
 import { AiPromptModal, buildCouplingAiPrompt } from "../health";
+import { SlashBreaks } from "../shared/file-path";
 import { fileEntityPath } from "../shared/entity/routes";
 import { cn } from "../lib/cn";
 import { formatNumber, truncatePath } from "../lib/format";
@@ -307,10 +308,10 @@ export function CouplingExplorer({
                 <React.Fragment key={path}>
                   {i > 0 ? " ↔ " : null}
                   <span
-                    className="font-mono break-all text-[var(--color-text-secondary)]"
+                    className="font-mono [overflow-wrap:break-word] text-[var(--color-text-secondary)]"
                     title={path}
                   >
-                    {truncatePath(path, pinned.kind === "pair" ? 28 : 44)}
+                    <SlashBreaks text={truncatePath(path, pinned.kind === "pair" ? 28 : 44)} />
                   </span>
                 </React.Fragment>
               ))}
