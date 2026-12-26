@@ -1,36 +1,18 @@
 "use client";
 
 /**
- * The Refactoring surface.
+ * The Refactoring surface: the lede, the structural opportunities as a field
+ * with the top few under it, then every opportunity as hairline rows.
  *
- * Lede, then the structural opportunities as a field with the top few ranked
- * under it, then every opportunity as hairline rows. What used to be here was a
- * priority-by-effort quadrant over a grid of cards; both were replaced for
- * reasons recorded in `structural-map.tsx` and `opportunity-rows.tsx`.
+ * The default order is the diversified queue, not worst files first. By rank
+ * the head is eight interchangeable rows tied on the same deduction;
+ * diversifying rotates cause, type and area, so the head is a set of choices.
  *
- * **The list's default order is the diversified queue, not worst-files-first.**
- * Both are indexed columns, so the choice costs nothing either way and is
- * purely about the question the page answers. This page answers "what should I
- * do next", and the honest rank order puts eight interchangeable rows at the
- * head: single high-confidence extractions recovering the same quantised
- * `complex_method` deduction, tied to four decimal places and separated only by
- * file path. Diversification breaks that tie by rotating lead cause, lead type
- * and area, so the head reads as a set of choices rather than one choice typed
- * out eight times. "Worst files first" is a different question - where is the
- * damage, not what is cheap to fix - and Code Health's galaxy already answers
- * it, so it stays available here as a named order rather than becoming the
- * default and quietly making this a second, worse copy of that page.
+ * The list defaults to what Fix first would take, and the count line says how
+ * many the full inventory adds and why they were left out.
  *
- * **The list defaults to what Fix first would take.** Every per-file
- * opportunity is a lot of rows (702 on this repository), most of them below
- * the worth floor or in tests. Core's Fix-first rules decide which are worth
- * doing; the scope control switches to the full inventory, and the count line
- * says how many the default leaves out and why.
- *
- * Filters are server-owned and single-valued, which is what the queue endpoint
- * admits: one effort, one confidence. Chips toggle rather than accumulate, and
- * the confidence row is built from the confidences actually present, so it
- * disappears on a repo whose opportunities are all one confidence.
+ * Filters are server-owned and single-valued: one effort, one confidence. The
+ * confidence filter offers only the values present.
  */
 
 import * as React from "react";
@@ -39,8 +21,9 @@ import { Search } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
 
 import { Input } from "../ui/input";
-import { FilterSelect } from "../health/code-health-controls";
+import { FilterChip, FilterSelect } from "../health/code-health-controls";
 import { PaginationControls } from "../shared/pagination-controls";
+import { MoreFilters } from "../shared/more-filters";
 import { Segmented } from "../shared/segmented";
 import { exclusionPhrase } from "../health/fix-first/scope";
 import { formatNumber } from "../lib/format";
@@ -62,7 +45,7 @@ import type {
 import type { QueueCounts } from "@repowise-dev/types/queue";
 import { ACTION_LINK } from "../shared/link-styles";
 
-const PAGE_SIZE = 60;
+const DEFAULT_PAGE_SIZE = 60;
 
 const EFFORTS: EffortBucket[] = ["S", "M", "L", "XL"];
 const CONFIDENCE_ORDER: Confidence[] = ["high", "medium", "low"];
@@ -96,6 +79,8 @@ export interface RefactoringBoardServerState {
   /** The plans' count vocabulary, so the lede and the tabs name their level. */
   counts?: QueueCounts | null | undefined;
   total: number;
+  /** Rows the host asks for per page; Previous steps back by it. */
+  pageSize?: number | undefined;
   offset: number;
   nextOffset: number | null;
 }
@@ -168,12 +153,14 @@ export function RefactoringBoard({
     serverState.counts?.inventory ??
     rollupTotal ??
     serverState.total + (serverState.hidden?.total ?? 0);
-  const filtersActive =
-    serverState.query.trim() !== "" ||
-    serverState.effort !== null ||
-    serverState.confidence !== null ||
-    serverState.mechanicalOnly ||
-    serverState.status !== "open";
+  // How many of the filters behind "Filter" are set.
+  const hiddenFilters = [
+    serverState.effort !== null,
+    serverState.confidence !== null,
+    serverState.mechanicalOnly,
+    serverState.status !== "open",
+  ].filter(Boolean).length;
+  const filtersActive = serverState.query.trim() !== "" || hiddenFilters > 0;
   if (inventory === 0 && !filtersActive) {
     const analysed = summary?.status === "available";
     return (
@@ -298,13 +285,7 @@ export function RefactoringBoard({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          {/* Selects, not chip rows. Status, effort and confidence are each a
-              single choice over a closed set, which is what a select is for -
-              three rows of chips spent a third of the page saying so, and a
-              chip row implies multi-select to anyone who has used one. The
-              mechanical filter stays a chip because it is a boolean, not a
-              choice among values. */}
+        <MoreFilters active={hiddenFilters} label="Filter">
           <FilterSelect
             label="Status"
             value={serverState.status}
@@ -342,9 +323,10 @@ export function RefactoringBoard({
             onClick={() =>
               onServerStateChange({ mechanicalOnly: !serverState.mechanicalOnly, offset: 0 })
             }
-            label="Has a mechanical step"
-          />
-        </div>
+          >
+            Has a mechanical step
+          </FilterChip>
+        </MoreFilters>
 
         <div className="flex items-start justify-between gap-4">
           {worthOnly ? (
@@ -414,7 +396,7 @@ export function RefactoringBoard({
                 serverState.offset > 0
                   ? () =>
                       onServerStateChange({
-                        offset: Math.max(0, serverState.offset - PAGE_SIZE),
+                        offset: Math.max(0, serverState.offset - (serverState.pageSize ?? DEFAULT_PAGE_SIZE)),
                       })
                   : undefined
               }
@@ -428,30 +410,5 @@ export function RefactoringBoard({
         )}
       </section>
     </div>
-  );
-}
-
-function FilterChip({
-  active,
-  onClick,
-  label,
-}: {
-  active: boolean;
-  onClick: () => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
-        active
-          ? "border-[var(--color-border-hover)] bg-[var(--color-bg-selected)] text-[var(--color-text-primary)]"
-          : "border-[var(--color-border-default)] text-[var(--color-text-secondary)] hover:border-[var(--color-border-hover)] hover:text-[var(--color-text-primary)]"
-      }`}
-    >
-      {label}
-    </button>
   );
 }

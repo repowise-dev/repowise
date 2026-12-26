@@ -629,6 +629,7 @@
       "areaRail": {
         "mapTitle": "Code health map",
         "mapDescription": "Every folder is a disc sized by lines of code and coloured by the lens. Zoom in and folders open into their sub-folders, then their files. Click a folder to open it, a file to read it in the rail.",
+        "mapProductionNote": "This map covers production code; the score above also counts tests and other support files.",
         "flatMapDescription": "Every file as a node, grouped into its folders and sized by lines of code. The lens re-marks the same field rather than redrawing it. Click a folder to zoom, a file to inspect it.",
         "searchPlaceholder": "Find a file in the map…",
         "mapLoadError": "Couldn't load the map",
@@ -739,6 +740,7 @@
       "promptDescription": "A ready-to-paste plan that hands your AI coding agent the ordered steps, which of them are mechanical, the evidence behind the diagnosis, and the id to query it back.",
       "loading": "Loading refactoring opportunities",
       "loadFailed": "Couldn't load refactoring opportunities. The repo may not be indexed yet, or the API is unreachable.",
+      "planLoadFailed": "Couldn't load this plan. It may have been resolved since the last index.",
       "loadFailedTitle": "Couldn't load refactoring",
       "unavailableTitle": "Refactoring analysis has not run yet",
       "unavailableDescription": "Run repowise update in this repository to analyse it. Opportunities appear here once the health pass has finished.",

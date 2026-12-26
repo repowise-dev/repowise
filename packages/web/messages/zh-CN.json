@@ -629,6 +629,7 @@
       "areaRail": {
         "mapTitle": "代码健康地图",
         "mapDescription": "每个文件夹是一个圆盘，大小代表代码行数，颜色由当前视角决定。放大后文件夹会展开为子文件夹，再展开为文件。点击文件夹打开它，点击文件在侧栏中查看。",
+        "mapProductionNote": "此图只涵盖生产代码；上方的评分还计入测试和其他辅助文件。",
         "flatMapDescription": "每个文件是一个节点，按文件夹分组，大小代表代码行数。切换视角只会重新着色，不会重新布局。点击文件夹放大，点击文件查看详情。",
         "searchPlaceholder": "在地图中查找文件…",
         "mapLoadError": "无法加载地图",
@@ -739,6 +740,7 @@
       "promptDescription": "一份可直接粘贴的计划，把有序步骤、其中哪些是机械改动、诊断背后的证据，以及用于回查的 id 一并交给你的 AI 编码智能体。",
       "loading": "正在加载重构机会",
       "loadFailed": "无法加载重构机会。该仓库可能尚未索引，或者接口不可达。",
+      "planLoadFailed": "无法加载该计划。它可能在上次索引后已被解决。",
       "loadFailedTitle": "无法加载重构",
       "unavailableTitle": "重构分析尚未运行",
       "unavailableDescription": "在此仓库中运行 repowise update 进行分析。健康度检查完成后，重构机会会显示在这里。",

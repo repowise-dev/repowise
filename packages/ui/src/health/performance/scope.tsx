@@ -142,7 +142,7 @@ export function ScopeSentence({
           <span key={clause.text}>
             {index === 0 ? "" : scope === "now" ? ". " : ", "}
             {clause.scope ? (
-              <button type="button" onClick={() => onScope(clause.scope!)} className={ACTION_LINK}>
+              <button type="button" onClick={() => onScope(clause.scope!)} className={`${ACTION_LINK} text-left`}>
                 <span className="tabular-nums">{formatNumber(clause.count)}</span> {clause.text}
               </button>
             ) : (
