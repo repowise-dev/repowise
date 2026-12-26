@@ -5,7 +5,8 @@ reads a folder of them and reports how often the selection ran everything, the
 test time it would have saved, which failing test files fell outside it, and
 where the first failing file sat in the prioritized order, and how many
 selections had a per-test map measured at their base (fresh) rather than an
-earlier commit (stale).
+earlier commit (stale). Records that also hold the selection made from the
+map's own commit are summed up both ways, over the same runs.
 
     python scripts/impacted_tests_shadow_report.py records/
     python scripts/impacted_tests_shadow_report.py records/ --fetch   # gh download first
@@ -132,7 +133,24 @@ def summarize(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         # Records before version 3 do not say which commit their map came from.
         "map_known": sum(r.get("map_at_base") is not None for r in selected),
         "map_at_base": sum(r.get("map_at_base") is True for r in selected),
+        "from_map": _from_map(selected),
         **_ordering(failing),
+    }
+
+
+def _from_map(selected: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The selections made from the map's commit, beside the same runs' own; ``None`` without any."""
+    both = [r for r in selected if r.get("from_map")]
+    if not both:
+        return None
+    views = [{**r, **r["from_map"]} for r in both]
+    return {
+        "runs": len(views),
+        "run_all": sum(bool(v["run_all"]) for v in views),
+        "total_seconds": round(sum(v.get("total_seconds") or 0 for v in views), 1),
+        "seconds_saved": round(sum(v["estimated_seconds_saved"] for v in views), 1),
+        "seconds_saved_from_base": round(sum(r["estimated_seconds_saved"] for r in both), 1),
+        "misses": _misses(views, _elsewhere(selected)),
     }
 
 
@@ -154,6 +172,14 @@ def render(s: Mapping[str, Any]) -> str:
             f"Per-test map measured at the base: {s['map_at_base']} of {s['map_known']} runs "
             f"({_pct(s['map_at_base'], s['map_known'])}); the rest used an earlier commit's map "
             "or none."
+        )
+    if from_map := s.get("from_map"):
+        total = from_map["total_seconds"]
+        lines.append(
+            f"Selecting from the map's commit, over {from_map['runs']} runs: ran everything in "
+            f"{from_map['run_all']}, saved {_pct(from_map['seconds_saved'], total)} of test time "
+            f"({_pct(from_map['seconds_saved_from_base'], total)} selecting from the base), "
+            f"left out {len(from_map['misses'])} failing file(s)."
         )
     for m in s["misses"][:MISS_ROWS]:
         others = len(m["also_failed_on"])

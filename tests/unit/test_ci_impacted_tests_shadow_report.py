@@ -128,3 +128,26 @@ def test_summary_counts_runs_whose_map_was_measured_at_the_base() -> None:
 
     assert (s["map_at_base"], s["map_known"]) == (1, 2)
     assert "Per-test map measured at the base: 1 of 2 runs (50.0%)" in report.render(s)
+
+
+def test_the_two_selections_are_summed_over_the_same_runs() -> None:
+    from_map = {"run_all": False, "estimated_seconds_saved": 30.0, "missed": ["t/test_x.py"]}
+    full = {"run_all": True, "estimated_seconds_saved": 0.0, "missed": []}
+    s = report.summarize(
+        [
+            _record(1, "a", failing_files=["t/test_x.py"], from_map=from_map),
+            _record(2, "b", from_map=full),
+            _record(3, "c"),  # recorded before both were
+        ]
+    )
+    assert s["misses"] == []
+    assert s["from_map"] == {
+        "runs": 2,
+        "run_all": 1,
+        "total_seconds": 200.0,
+        "seconds_saved": 30.0,
+        "seconds_saved_from_base": 100.0,
+        "misses": [{"pr": 1, "sha": "a", "file": "t/test_x.py", "also_failed_on": []}],
+    }
+    assert "over 2 runs: ran everything in 1, saved 15.0% of test time (50.0%" in report.render(s)
+    assert report.summarize([_record(3, "c")])["from_map"] is None

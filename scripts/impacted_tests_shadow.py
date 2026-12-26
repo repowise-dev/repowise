@@ -6,6 +6,7 @@ failing test file fell outside it. It never fails a job: any problem becomes a
 note in the job summary and it exits 0.
 
     python scripts/impacted_tests_shadow.py --selection selection.json \
+        --selection-from-map selection-from-map.json \
         --meta selector.json --junit shard-1.xml --junit shard-2.xml \
         --out impacted-shadow.json
 
@@ -17,6 +18,11 @@ at) and each ``--junit`` one pytest
 then says which. A failure outside the selection is
 recorded, not judged: whether that test was already red on main is decided
 later, from main's own records.
+
+``--selection-from-map`` is the same command's answer for ``<map
+commit>...HEAD``: what merged since the per-test map was measured plus the
+change itself, whose old side is numbered like the map. The record keeps it
+under ``from_map``, beside the answer for the change alone.
 
     python scripts/impacted_tests_shadow.py --map-commit .repowise/wiki.db
 
@@ -33,7 +39,7 @@ import os
 import sqlite3
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -41,12 +47,13 @@ from repowise.core.ci.github import append_step_summary, notice
 from repowise.core.ci.markdown import ROW_LIMIT, code, details, more_line, plural
 from repowise.core.forges.ci import detect_ci
 
-#: Record layout version, bumped when a field changes meaning. 3: adds
+#: Record layout version, bumped when a field changes meaning. 4: adds
+#: ``from_map`` and ``map_distance``. 3: adds
 #: ``map_commit`` and ``map_at_base``, and ``index_cache`` may be ``ancestor``.
 #: 2: ``index_cache`` is ``full``, ``early``, ``older`` or ``none``; version 1
 #: said ``exact`` for the base's own index, saved once with its per-test map
 #: when there was one.
-RECORD_VERSION = 3
+RECORD_VERSION = 4
 
 
 def split_classname(dotted: str) -> tuple[str, list[str]]:
@@ -141,17 +148,75 @@ def first_rank(order: list[str], failing: set[str]) -> int | None:
     return next((i for i, path in enumerate(order, 1) if path in failing), None)
 
 
+def from_map_selection(
+    selection: Mapping[str, Any] | None,
+    from_map: Mapping[str, Any] | None,
+    meta: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    """The selection for ``<map commit>...HEAD``, or a full run saying why it cannot be trusted.
+
+    With the map measured at the base both ranges are the same, so *selection*
+    answers and the selector does not run twice.
+    """
+    measured = meta.get("map_commit")
+    if not measured:
+        return _run_everything("The index has no per-test map.")
+    if measured == meta.get("base") and selection is not None:
+        return selection
+    if measured != meta.get("base") and not meta.get("map_in_history"):
+        # ``map...HEAD`` would start at their merge-base, whose lines are not the map's.
+        return _run_everything(
+            f"The per-test map's commit {measured[:8]} is not an ancestor of the change, "
+            "or not in this clone."
+        )
+    if from_map is None:
+        return _run_everything(f"The selector gave no answer for {measured[:8]}...HEAD.")
+    if not (from_map.get("run_all") or from_map.get("map_current")):
+        return _run_everything(f"The selector did not match the map at its commit {measured[:8]}.")
+    return from_map
+
+
+def _run_everything(reason: str) -> dict[str, Any]:
+    return {"run_all": True, "reasons": [reason]}
+
+
+def outcome(
+    selection: Mapping[str, Any], ran: Mapping[str, float], failing_nodes: Collection[str]
+) -> dict[str, Any]:
+    """What running only *selection* would have kept of the run, and the failures it leaves out."""
+    whole, nodes = picks(selection)
+    run_all = bool(selection.get("run_all"))
+    outside = (
+        [] if run_all else sorted(n for n in failing_nodes if not selected_by(n, whole, nodes))
+    )
+    kept = set(ran) if run_all else ran.keys() & (whole | {file_of(n) for n in nodes})
+    # Whole files: a file picked through one node id counts all its time, so
+    # the saving is a floor.
+    kept_seconds = round(sum(ran[path] for path in kept), 1)
+    return {
+        "run_all": run_all,
+        "reasons": list(selection.get("reasons") or ()),
+        "selected_ran_files": len(kept),
+        "selected_seconds": kept_seconds,
+        "estimated_seconds_saved": round(round(sum(ran.values()), 1) - kept_seconds, 1),
+        "missed": sorted({file_of(n) for n in outside}),
+        "missed_tests": outside,
+    }
+
+
 def build_record(
     selection: Mapping[str, Any] | None,
     meta: Mapping[str, Any],
     junit: tuple[dict[str, float], set[str]] | None,
     context: Mapping[str, Any],
     *,
+    from_map: Mapping[str, Any] | None = None,
     junit_expected: int = 1,
     junit_lost: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The one-line record kept per run. Missing inputs leave their fields ``None``.
 
+    *from_map* is the selector's answer for ``<map commit>...HEAD``.
     *junit_expected* is how many shard reports the run should have and
     *junit_lost* those that could not be read; with either short, the record
     is ``complete: false`` and its misses cover only the reports read.
@@ -168,6 +233,9 @@ def build_record(
         "map_at_base": (
             (meta.get("map_commit") or None) == meta["base"] if meta.get("base") else None
         ),
+        # Commits on main from the map to the base.
+        "map_distance": meta.get("map_distance"),
+        "from_map": outcome(from_map_selection(selection, from_map, meta), ran, failing_nodes),
         "has_selection": selection is not None,
         "has_junit": junit is not None,
         "junit_expected": junit_expected,
@@ -190,24 +258,10 @@ def build_record(
     }
     if selection is None:
         return record
-    whole, nodes = picks(selection)
-    run_all = bool(selection.get("run_all"))
-    outside = [] if run_all else sorted(n for n in failing_nodes if not selected_by(n, whole, nodes))
-    picked_files = whole | {file_of(n) for n in nodes}
     order = run_order(selection.get("args") or ())
-    kept = set(ran) if run_all else ran.keys() & picked_files
-    # Whole files: a file picked through one node id counts all its time, so
-    # the saving is a floor.
-    kept_seconds = round(sum(ran[path] for path in kept), 1)
     record.update(
-        run_all=run_all,
-        reasons=list(selection.get("reasons") or ()),
+        outcome(selection, ran, failing_nodes),
         indexed_commit=selection.get("indexed_commit"),
-        selected_ran_files=len(kept),
-        selected_seconds=kept_seconds,
-        estimated_seconds_saved=round(record["total_seconds"] - kept_seconds, 1),
-        missed=sorted({file_of(n) for n in outside}),
-        missed_tests=outside,
         first_failing_rank=first_rank(order, failing),
         order_length=len(order),
     )
@@ -292,6 +346,10 @@ def render_summary(record: Mapping[str, Any]) -> str:
             "with its per-test map."
         )
     lines.append(_map_line(record))
+    # The range from the map's commit is another range only when the map is older.
+    older_map = bool(record.get("map_commit")) and not record.get("map_at_base")
+    if older_map:
+        lines.append(_from_map_line(record))
     if record.get("selector_seconds") is not None:
         lines.append(
             f"- Selector time: {record['selector_seconds']} s "
@@ -303,6 +361,10 @@ def render_summary(record: Mapping[str, Any]) -> str:
         "already red on main is decided later, from main's own records.",
         "",
         *details("Selection reasons", [code(r) for r in record["reasons"]]),
+        *details(
+            "Selection reasons, from the map's commit",
+            [code(r) for r in record["from_map"]["reasons"]] if older_map else [],
+        ),
     ]
     return "\n".join(lines)
 
@@ -315,6 +377,23 @@ def _map_line(record: Mapping[str, Any]) -> str:
         return f"- Per-test map: measured at the base ({code(measured[:8])})."
     where = f", not the base {code(base[:8])}" if base else ""
     return f"- Per-test map: measured at {code(measured[:8])}{where}."
+
+
+def _from_map_line(record: Mapping[str, Any]) -> str:
+    """The answer for the range starting at the map's commit."""
+    found = record["from_map"]
+    if found["run_all"]:
+        picked = f"run everything ({plural(len(found['reasons']), 'reason')})"
+    else:
+        picked = f"{found['selected_ran_files']} of {plural(record['ran_files'], 'test file')}"
+    if total := record["total_seconds"]:
+        picked += f", saving {100 * found['estimated_seconds_saved'] / total:.0f}% of test time"
+    missed = ", ".join(code(m) for m in found["missed"][:ROW_LIMIT]) or "none"
+    rest = more_line(len(found["missed"]) - ROW_LIMIT, "files")
+    return (
+        f"- Selecting for everything since the map's commit: {picked}. "
+        f"Failing outside it: {missed}{', ' + rest if rest else '.'}"
+    )
 
 
 def map_commit(db: str) -> str | None:
@@ -344,6 +423,12 @@ def _load(path: str | None, parse: Callable[[str], Any]) -> Any:
         return None
 
 
+def _load_selection(path: str | None) -> dict[str, Any] | None:
+    """The selector's answer at *path*; ``None`` for the error document it writes when it has none."""
+    found = _load(path, json.loads)
+    return found if isinstance(found, dict) and "error" not in found else None
+
+
 def _context(env: Mapping[str, str]) -> dict[str, Any]:
     ci = detect_ci(env)
     # HEAD_SHA is the pull request's own head; the CI's head is its merge commit.
@@ -357,7 +442,6 @@ def _context(env: Mapping[str, str]) -> dict[str, Any]:
 
 def compare(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, Any]:
     meta = _load(args.meta, json.loads)
-    selection = _load(args.selection, json.loads)
     paths = args.junit or []
     reports = [_load(path, read_junit) for path in paths]
     lost = [path for path, report in zip(paths, reports, strict=True) if report is None]
@@ -365,10 +449,11 @@ def compare(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, Any]:
     expected = max(args.expect_junit or 0, len(paths))
     lost += ["(not uploaded)"] * (expected - len(paths))
     return build_record(
-        selection if isinstance(selection, dict) else None,
+        _load_selection(args.selection),
         meta if isinstance(meta, dict) else {},
         merge_junit(r for r in reports if r is not None),
         _context(env),
+        from_map=_load_selection(args.selection_from_map),
         junit_expected=expected,
         junit_lost=lost,
     )
@@ -376,7 +461,7 @@ def compare(args: argparse.Namespace, env: Mapping[str, str]) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name in ("selection", "meta", "out"):
+    for name in ("selection", "selection-from-map", "meta", "out"):
         parser.add_argument(f"--{name}")
     parser.add_argument("--junit", action="append", help="a JUnit report; repeat per shard")
     parser.add_argument("--expect-junit", type=int, help="how many shard reports the run has")

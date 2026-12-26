@@ -578,6 +578,21 @@ jobs:
           uv run repowise impacted-tests "$BASE...HEAD" --format json --runner pytest --prioritize \
             > shadow/selection.json 2> shadow/selection.log || code=$?
           seconds=$SECONDS
+          # The same question from the map's commit: everything merged since
+          # plus this change, whose old side is numbered like the map. Asked
+          # only when the map is older than the base and in its history; the
+          # comparison turns every other case into a full run with its reason.
+          # Capped, so it can never cost the first answer its record.
+          in_history=false
+          distance=null
+          if [ -n "$map" ] && git merge-base --is-ancestor "$map" HEAD; then
+            in_history=true
+            distance=$(git rev-list --first-parent --count "$map..$BASE") || distance=null
+            if [ "$map" != "$BASE" ]; then
+              timeout 240 uv run repowise impacted-tests "$map...HEAD" --format json --runner pytest \
+                > shadow/selection-from-map.json 2> shadow/selection-from-map.log || true
+            fi
+          fi
           # full: the base's index and per-test map. early: the base's index
           # with an older map. ancestor: the full index of the nearest
           # first-parent ancestor that has one. older: an earlier commit's
@@ -587,8 +602,8 @@ jobs:
           elif [ "$CACHE_HIT" = "true" ]; then cache=full
           elif [ "$CACHE_KEY" = "repowise-index-$BASE-early" ]; then cache=early
           elif [ -n "$CACHE_KEY" ]; then cache=older; fi
-          printf '{"base": "%s", "selector_exit": %d, "selector_seconds": %d, "index_cache": "%s", "map_commit": "%s"}\n' \
-            "$BASE" "$code" "$seconds" "$cache" "$map" > shadow/selector.json
+          printf '{"base": "%s", "selector_exit": %d, "selector_seconds": %d, "index_cache": "%s", "map_commit": "%s", "map_in_history": %s, "map_distance": %s}\n' \
+            "$BASE" "$code" "$seconds" "$cache" "$map" "$in_history" "$distance" > shadow/selector.json
           tail -n 20 shadow/selection.log
           exit 0
 
@@ -650,6 +665,7 @@ jobs:
           junit=()
           for f in shadow/junit/*/junit.xml; do [ -f "$f" ] && junit+=(--junit "$f"); done
           python3 scripts/impacted_tests_shadow.py --selection shadow/selection.json \
+            --selection-from-map shadow/selection-from-map.json \
             --meta shadow/selector.json "${junit[@]}" --expect-junit "$PY312_SHARDS" --out impacted-shadow.json \
             || echo "Test selection comparison could not run." >> "$GITHUB_STEP_SUMMARY"
 

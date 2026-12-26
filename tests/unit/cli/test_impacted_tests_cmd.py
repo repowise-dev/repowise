@@ -813,3 +813,145 @@ def test_an_unreadable_index_cannot_evaluate(repo, monkeypatch) -> None:
     assert data["error"] == "index_unreadable"
     assert "repowise update" in data["message"]
     assert "SELECT" not in data["message"]
+
+
+_CALC = "def low(x):\n    return x - 1\n\n\ndef high(x):\n    return x + 1\n"
+
+
+@pytest.fixture
+def older_map(repo):
+    """``(repo, map commit)``: src/calc.py's map, measured before main moved it down two lines.
+
+    ``feat`` edits ``high``, which only tests/test_high.py runs; tests/test_low.py
+    imports the file too. tests/test_b.py covers src/b.py.
+    """
+    from repowise.core.analysis.health.coverage import TestCoverage
+    from repowise.core.persistence.crud import save_test_coverage
+    from repowise.core.persistence.models import GraphEdge, GraphNode
+
+    covers = {
+        "tests/test_low.py": ("src/calc.py", [2]),
+        "tests/test_high.py": ("src/calc.py", [6]),
+        "tests/test_b.py": ("src/b.py", [1]),
+    }
+    _land_on_main(
+        repo,
+        {
+            "src/calc.py": _CALC,
+            "tests/conftest.py": "",
+            **{t: f"import {s[:-3].replace('/', '.')}\n" for t, (s, _) in covers.items()},
+        },
+    )
+    measured = _git(repo, "rev-parse", "main")
+
+    async def index_with_map() -> None:
+        db = (repo / ".repowise" / "wiki.db").as_posix()
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db}")
+        rows = [
+            TestCoverage(
+                test_id=f"{test}::test_it|run",
+                file_path=source,
+                covered_lines=lines,
+                test_file=test,
+            )
+            for test, (source, lines) in covers.items()
+        ]
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            session.add(GraphNode(repository_id="r1", node_id="src/calc.py", node_type="file"))
+            for test, (source, _) in covers.items():
+                session.add(
+                    GraphNode(
+                        repository_id="r1",
+                        node_id=test,
+                        node_type="file",
+                        is_test=True,
+                        always_run_reason="",
+                    )
+                )
+                session.add(
+                    GraphEdge(
+                        repository_id="r1",
+                        source_node_id=test,
+                        target_node_id=source,
+                        edge_type="imports",
+                    )
+                )
+            await save_test_coverage(
+                session, "r1", rows, source_format="coverage.py", ingested_commit_sha=measured
+            )
+            await session.commit()
+        await engine.dispose()
+
+    asyncio.run(index_with_map())
+    _move_main(repo, {"src/calc.py": f"# Moved\n# down.\n{_CALC}"})
+    _git(repo, "switch", "-qC", "feat", "main")
+    _write(repo, {"src/calc.py": f"# Moved\n# down.\n{_CALC.replace('x + 1', 'x + 2')}"})
+    _git(repo, "commit", "-qam", "edit high")
+    return repo, measured
+
+
+def _selected(repo, revspec: str) -> dict:
+    result = _run(repo, revspec, "--format", "json", "--runner", "pytest")
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def test_a_range_from_the_maps_commit_is_matched_by_the_maps_own_lines(older_map) -> None:
+    repo, measured = older_map
+    data = _selected(repo, f"{measured}...feat")
+    assert (data["run_all"], data["map_current"]) == (False, True)
+    # Line 6 is high() in the map and low() at the base and the head.
+    assert data["selected"]["test_files"] == ["tests/test_high.py"]
+    # From the base the map is another commit's, so an importer cannot be left out.
+    assert _selected(repo, "main...feat")["selected"]["test_files"] == [
+        "tests/test_high.py",
+        "tests/test_low.py",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("git_args", "files", "also"),
+    [
+        ((), {"tests/test_new.py": "def test_new():\n    pass\n"}, "tests/test_new.py"),
+        ((), {"src/b.py": "B = 3\n"}, "tests/test_b.py"),
+        (("rm", "-q", "src/b.py"), {}, "tests/test_b.py"),
+        (("mv", "src/b.py", "src/c.py"), {}, "tests/test_b.py"),
+        ((), {"tests/conftest.py": "import os\n"}, "tests/test_low.py"),
+    ],
+    ids=["test-added", "source-edited", "source-deleted", "source-renamed", "conftest"],
+)
+def test_what_merged_since_the_map_adds_its_tests(older_map, git_args, files, also) -> None:
+    repo, measured = older_map
+    _git(repo, "switch", "-q", "main")
+    if git_args:
+        _git(repo, *git_args)
+    _write(repo, files)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "merged since the map")
+    _git(repo, "switch", "-q", "feat")
+    _git(repo, "rebase", "-q", "main")
+    data = _selected(repo, f"{measured}...feat")
+    assert data["run_all"] is False, data["reasons"]
+    assert {"tests/test_high.py", also} <= set(data["selected"]["test_files"])
+
+
+@pytest.mark.parametrize("path", ["uv.lock", "pytest.ini", ".github/workflows/ci.yml"])
+def test_configuration_merged_since_the_map_runs_every_test(older_map, path) -> None:
+    repo, measured = older_map
+    _move_main(repo, {path: "[pytest]\n"})
+    _git(repo, "rebase", "-q", "main")
+    data = _selected(repo, f"{measured}...feat")
+    # A lockfile or pytest config runs every Python test, CI config every test.
+    every = {"tests/test_a.py", "tests/test_b.py", "tests/test_high.py", "tests/test_low.py"}
+    assert data["run_all"] or set(data["selected"]["test_files"]) == every
+    assert any(path in reason for reason in data["reasons"])
+
+
+def test_a_cut_map_runs_everything_from_its_own_commit_too(older_map, monkeypatch) -> None:
+    from repowise.core.persistence.crud.analysis import coverage_map
+
+    repo, measured = older_map
+    monkeypatch.setattr(coverage_map, "MAX_TEST_COVERAGE_ROWS", 3)
+    data = _selected(repo, f"{measured}...feat")
+    assert data["run_all"] is True
+    assert "row cap" in data["reasons"][0]

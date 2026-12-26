@@ -116,9 +116,19 @@ pull request, beside the full run, without skipping any.
   `repowise impacted-tests <base>...HEAD --format json --runner pytest --prioritize`.
   The record's `index_cache` says which: `full`, `early`, `ancestor`, `older`
   or `none`, and `map_commit` / `map_at_base` name the commit the per-test map
-  was measured at and whether it is the base (record version 3).
+  was measured at and whether it is the base.
   `scripts/impacted_tests_shadow_report.py` counts the runs whose map was at
   the base.
+- When the map is older than the base, the same job also selects for
+  `<map commit>...HEAD`: everything merged since the map plus the pull
+  request. The old side of that diff has the map's own line numbers. The
+  record keeps this answer under `from_map` and the number of commits between
+  map and base as `map_distance` (record version 4). `from_map` is a full run
+  with its reason when the index has no map, the map's commit is not an
+  ancestor of the pull request or not in the clone, or the selector gave no
+  answer. The selector's own rules decide the rest: a map cut at its row cap is
+  a full run, and a lockfile or test config changed since the map runs every
+  test it can change.
 - `Test selection compared (recorded only)` reads the shards' JUnit reports
   and writes its job summary: selected test files out of those that ran, the
   test time the selection would have saved, every failing test the selection

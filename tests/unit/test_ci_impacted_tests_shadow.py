@@ -160,9 +160,15 @@ def test_main_writes_record(tmp_path, monkeypatch) -> None:
     junit = tmp_path / "junit.xml"
     junit.write_text(JUNIT, encoding="utf-8")
     out = tmp_path / "impacted-shadow.json"
+    meta = tmp_path / "selector.json"
+    meta.write_text(json.dumps(OLDER_MAP), encoding="utf-8")
+    from_map = tmp_path / "selection-from-map.json"
+    from_map.write_text(json.dumps(FROM_MAP), encoding="utf-8")
     args = ["--selection", str(sel), "--junit", str(junit), "--expect-junit", "1"]
+    args += ["--meta", str(meta), "--selection-from-map", str(from_map)]
     assert shadow.main([*args, "--out", str(out)]) == 0
     rec = json.loads(out.read_text(encoding="utf-8"))
+    assert rec["from_map"]["selected_ran_files"] == 2
     assert rec["missed"] == ["tests/unit/sub/test_c.py", "tests/unit/test_d.py"]
     assert rec["ran_files"] == 5
     assert rec["complete"] is True and rec["junit_lost"] == []
@@ -296,3 +302,78 @@ def test_map_commit_reads_the_newest_map_in_the_index(tmp_path, capsys) -> None:
     assert shadow.map_commit(str(db)) == "new"
     assert shadow.main(["--map-commit", str(db)]) == 0
     assert capsys.readouterr().out.strip() == "new"
+
+
+FROM_MAP = {
+    "run_all": False,
+    "map_current": True,
+    "reasons": ["why"],
+    "selected": {"tests": ["tests/unit/test_a.py", "tests/unit/test_b.py"]},
+}
+OLDER_MAP = {"base": "b0", "map_commit": "a9", "map_in_history": True, "map_distance": 3}
+
+
+def test_the_record_keeps_the_answer_from_the_maps_commit_beside_the_bases() -> None:
+    junit = shadow.read_junit(JUNIT)
+    rec = shadow.build_record(SELECTION, OLDER_MAP, junit, {}, from_map=FROM_MAP)
+    # The answer for the change alone is what it is without the second one.
+    alone = shadow.build_record(SELECTION, OLDER_MAP, junit, {})
+    assert {**rec, "from_map": None} == {**alone, "from_map": None}
+    assert rec["map_distance"] == 3
+    assert rec["from_map"] == {
+        "run_all": False,
+        "reasons": ["why"],
+        "selected_ran_files": 2,
+        "selected_seconds": 3.5,
+        "estimated_seconds_saved": 6.5,
+        "missed": ["tests/unit/sub/test_c.py", "tests/unit/test_d.py"],
+        "missed_tests": ["tests/unit/sub/test_c.py::TestC::test_err", "tests/unit/test_d.py"],
+    }
+    text = shadow.render_summary(rec)
+    assert "since the map's commit: 2 of 5 test files, saving 65% of test time" in text
+    assert "Selection reasons, from the map's commit" in text
+
+
+def test_a_map_at_the_base_answers_both_ranges_once() -> None:
+    meta = {"base": "b0", "map_commit": "b0", "map_in_history": True}
+    rec = shadow.build_record(SELECTION, meta, shadow.read_junit(JUNIT), {})
+    assert rec["from_map"] == {k: rec[k] for k in rec["from_map"]}
+    assert "since the map's commit" not in shadow.render_summary(rec)
+
+
+def test_an_answer_from_the_maps_commit_that_cannot_be_trusted_is_a_full_run() -> None:
+    def reason(meta, from_map=FROM_MAP) -> str:
+        rec = shadow.build_record(SELECTION, meta, shadow.read_junit(JUNIT), {}, from_map=from_map)
+        found = rec["from_map"]
+        assert (found["run_all"], found["missed"], found["estimated_seconds_saved"]) == (
+            True,
+            [],
+            0,
+        )
+        assert found["selected_ran_files"] == rec["ran_files"]
+        return found["reasons"][0]
+
+    assert "no per-test map" in reason({**OLDER_MAP, "map_commit": ""})
+    # Rewritten history, another branch's map, or a clone without that commit.
+    assert "not an ancestor" in reason({**OLDER_MAP, "map_in_history": False})
+    assert "gave no answer" in reason(OLDER_MAP, None)
+    assert "did not match the map" in reason(OLDER_MAP, {**FROM_MAP, "map_current": False})
+    assert (
+        reason(OLDER_MAP, {"run_all": True, "reasons": ["The map was cut."]}) == "The map was cut."
+    )
+
+
+def test_the_selectors_error_document_is_no_selection(tmp_path, monkeypatch) -> None:
+    # Read as a selection it would pick no test and save the whole run.
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    error = tmp_path / "selection.json"
+    error.write_text('{"error": "bad_range", "message": "unknown revision"}', encoding="utf-8")
+    meta = tmp_path / "selector.json"
+    meta.write_text(json.dumps(OLDER_MAP), encoding="utf-8")
+    out = tmp_path / "record.json"
+    args = ["--selection", str(error), "--selection-from-map", str(error), "--meta", str(meta)]
+    assert shadow.main([*args, "--out", str(out)]) == 0
+    rec = json.loads(out.read_text(encoding="utf-8"))
+    assert rec["has_selection"] is False
+    assert rec["from_map"]["run_all"] is True
+    assert "gave no answer" in rec["from_map"]["reasons"][0]
