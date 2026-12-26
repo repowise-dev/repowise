@@ -454,3 +454,69 @@ def test_graph_does_not_call_a_vendored_stdlib_shadow(tmp_path) -> None:
     )
     assert ("plugins/adapter/client.py::read", "plugins/adapter/helper.py::other") in edges
     assert ("plugins/adapter/client.py::read", "vendor/signal/__init__.py::getsignal") not in edges
+
+
+def test_root_package_imports_resolve_when_repo_root_has_init(tmp_path) -> None:
+    repo = tmp_path / "demo"
+    paths = {"__init__.py", "utils/nodes.py", "utils/names.py"}
+    ctx = ResolverContext(
+        path_set=paths,
+        stem_map=build_stem_map(paths),
+        graph=nx.DiGraph(),
+        repo_path=repo,
+    )
+    assert resolve_python_import("demo.utils.nodes", "__init__.py", ctx) == "utils/nodes.py"
+    assert resolve_python_import("demo.utils.names", "utils/nodes.py", ctx) == "utils/names.py"
+    assert resolve_python_import_all(_imp("demo", ["utils"]), "__init__.py", ctx) == ()
+    assert not any(n.startswith("external:") for n in ctx.graph.nodes)
+
+
+def test_root_package_fanout_resolves_root_submodule(tmp_path) -> None:
+    repo = tmp_path / "demo"
+    paths = {"__init__.py", "utils.py"}
+    ctx = ResolverContext(
+        path_set=paths,
+        stem_map=build_stem_map(paths),
+        graph=nx.DiGraph(),
+        repo_path=repo,
+    )
+    assert resolve_python_import_all(_imp("demo", ["utils"]), "__init__.py", ctx) == ("utils.py",)
+
+
+def test_root_package_strips_clone_branch_suffix(tmp_path) -> None:
+    repo = tmp_path / "sverchok-master"
+    paths = {"__init__.py", "utils/nodes.py"}
+    ctx = ResolverContext(
+        path_set=paths,
+        stem_map=build_stem_map(paths),
+        graph=nx.DiGraph(),
+        repo_path=repo,
+    )
+    assert resolve_python_import("sverchok.utils.nodes", "__init__.py", ctx) == "utils/nodes.py"
+
+
+def test_root_package_requires_root_init(tmp_path) -> None:
+    repo = tmp_path / "demo"
+    paths = {"utils/nodes.py", "utils/names.py"}
+    ctx = ResolverContext(
+        path_set=paths,
+        stem_map=build_stem_map(paths),
+        graph=nx.DiGraph(),
+        repo_path=repo,
+    )
+    assert (
+        resolve_python_import("demo.utils.names", "utils/nodes.py", ctx)
+        == "external:demo.utils.names"
+    )
+
+
+def test_root_package_never_hijacks_third_party_with_matching_tail(tmp_path) -> None:
+    repo = tmp_path / "demo"
+    paths = {"__init__.py", "utils.py"}
+    ctx = ResolverContext(
+        path_set=paths,
+        stem_map=build_stem_map(paths),
+        graph=nx.DiGraph(),
+        repo_path=repo,
+    )
+    assert resolve_python_import("requests.utils", "__init__.py", ctx) == "external:requests.utils"
