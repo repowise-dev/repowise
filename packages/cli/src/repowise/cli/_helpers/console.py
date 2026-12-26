@@ -12,10 +12,31 @@ import click
 from rich.console import Console
 from rich.errors import MarkupError, MissingStyle
 from rich.markup import RE_TAGS
+from rich.style import Style
 
 from repowise.cli.output import resolve_console_width
 from repowise.cli.ui.brand import THEME
 from repowise.cli.ui.glyphs import ascii_only
+
+
+def _escape_unopened(markup: str) -> str:
+    """*markup* with each closing tag that no open tag matches kept as text."""
+    opened: list[str] = []
+
+    def keep(found: re.Match[str]) -> str:
+        whole, backslashes, tag = found.groups()
+        name = Style.normalize(tag.partition("=")[0].removeprefix("/"))
+        if len(backslashes) % 2:
+            return whole
+        if not tag.startswith("/"):
+            opened.append(name)
+        elif at := [i for i, other in enumerate(opened) if tag == "/" or other == name]:
+            del opened[at[-1]]
+        else:
+            return f"{backslashes}\\{whole}"
+        return whole
+
+    return RE_TAGS.sub(keep, markup)
 
 
 class _CliConsole(Console):
@@ -38,16 +59,15 @@ class _CliConsole(Console):
         """*text* with only its style tags read as markup.
 
         Rich drops a tag that names no style, which cuts the folder out of
-        ``app/[id]/page.tsx``, and stops at an unopened ``[/id]``. Text whose
-        style tags do not pair is shown as it is.
+        ``app/[id]/page.tsx``, and stops at an unopened ``[/id]``.
         """
         if not (markup or (markup is None and self._markup)):
             return super().render_str(text, markup=markup, **options)
-        try:
-            literal = RE_TAGS.sub(self._literal_unless_style, text)
-            return super().render_str(literal, markup=markup, **options)
-        except MarkupError:
-            return super().render_str(text, markup=False, **options)
+        literal = RE_TAGS.sub(self._literal_unless_style, text)
+        for tried in (literal, _escape_unopened(literal)):
+            with contextlib.suppress(MarkupError):
+                return super().render_str(tried, markup=markup, **options)
+        return super().render_str(text, markup=False, **options)
 
     def _literal_unless_style(self, found: re.Match[str]) -> str:
         whole, backslashes, tag = found.groups()

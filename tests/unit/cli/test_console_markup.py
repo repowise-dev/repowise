@@ -45,6 +45,12 @@ def test_a_style_tag_around_a_bracketed_name_still_styles() -> None:
     assert _printed("[yellow]app/[id]/page.tsx[/yellow]", terminal=True).startswith("\x1b[33m")
 
 
+def test_an_unopened_closing_tag_costs_no_other_tag_its_style() -> None:
+    shown = _printed("[red]a[/red] b [/red]", terminal=True, highlight=False)
+    assert shown == "\x1b[31ma\x1b[0m b [/red]"
+    assert _printed("[bold]a[/] b [/]") == "a b [/]"
+
+
 def test_text_printed_without_markup_is_untouched() -> None:
     assert _printed("app/[id] [red]", markup=False) == "app/[id] [red]"
 
