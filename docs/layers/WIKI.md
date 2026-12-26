@@ -80,6 +80,8 @@ without a model. A model only explains them.
 - Methods that could each answer a call are listed as alternatives of one step.
 - A job or callback passed to another call is a step "handed over as a value",
   because whoever receives it decides when it runs.
+- A step that queues a Celery task ends with the name of that job. The job runs
+  separately in a worker, so it is not a step of its own.
 - Pages start from the repository's known entries: its programs first, then HTTP
   routes, commands, agent tools, background jobs, message consumers and public
   API. A route whose function is not known is listed and gets no page. A
