@@ -156,7 +156,7 @@ def test_kept_rows_still_print_their_counts(
 
     _turn_on(mono)
 
-    async def _kept(root: Path) -> repo_contracts.RepoContractsResult:
+    async def _kept(root: Path, _walked: object) -> repo_contracts.RepoContractsResult:
         return repo_contracts.RepoContractsResult(
             False, 462, 206, repo_contracts_path(root), service_links=0
         )

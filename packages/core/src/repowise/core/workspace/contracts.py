@@ -1235,7 +1235,8 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
-    held = extraction.held
+    # Table contracts read files no index holds: larger SQL dumps, and includes of any language.
+    held = None if extraction.contract_config.detect_data else extraction.held
     files = await asyncio.to_thread(
         lambda: list(
             iter_source_files(repo_path, wanted, exclude, sql_contracts=True)
