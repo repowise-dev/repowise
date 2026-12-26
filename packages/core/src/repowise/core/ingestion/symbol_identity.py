@@ -223,6 +223,9 @@ def _parameter_count(symbol: Symbol) -> str | None:
     """A callable's declared parameter count, the overload discriminator."""
     if symbol.kind not in ("function", "method"):
         return None
+    if symbol.language == "swift":
+        listed = swift.parameters(symbol.signature or "")
+        return None if listed is None else str(len(listed))
     count = signature_parameter_count(symbol.signature or "")
     return None if count is None else str(count)
 

@@ -6,6 +6,8 @@ Covers Python, TypeScript, Go, Rust, Java, C++ — one test class per language.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.ingestion.parser import ASTParser
 from tests.unit.ingestion.parser._helpers import _make_file_info
 
@@ -114,3 +116,104 @@ class TestSwiftParser:
         result = parser.parse_file(fi, src)
         assert result.parse_errors == []
         assert "fire" in {s.name for s in result.symbols if s.parent_name == "Haptics"}
+
+    def test_initialisers_deinitialiser_and_typealias_are_symbols(self, parser: ASTParser) -> None:
+        src = (
+            b"class S {\n"
+            b"    init() {}\n"
+            b"    private init?(x: Int = 0) { return nil }\n"
+            b"    init(_ y: Int, label z: [String: Int]) { setup() }\n"
+            b"    deinit {}\n"
+            b"    func setup() {}\n"
+            b"}\n"
+            b"public typealias Id = Int\n"
+        )
+        fi = _make_file_info("swift_pkg/S.swift", "swift")
+        result = parser.parse_file(fi, src)
+        assert result.parse_errors == []
+        members = {(s.name, s.start_line): s for s in result.symbols if s.parent_name == "S"}
+        inits = [members[("init", line)] for line in (2, 3, 4)]
+        assert all(s.kind == "method" for s in inits)
+        assert [s.id for s in inits] == [
+            "swift_pkg/S.swift::S::init#0",
+            "swift_pkg/S.swift::S::init#1",
+            "swift_pkg/S.swift::S::init#2",
+        ]
+        assert inits[1].signature == "init?(x: Int = 0)"
+        assert inits[1].visibility == "private"
+        assert members[("deinit", 5)].kind == "method"
+        alias = next(s for s in result.symbols if s.name == "Id")
+        assert (alias.kind, alias.visibility) == ("type_alias", "public")
+        # The call in an initialiser's body has that initialiser as its caller.
+        call = next(c for c in result.calls if c.target_name == "setup")
+        assert call.caller_symbol_id == inits[2].id
+
+    def test_an_implicitly_unwrapped_initialiser_keeps_its_mark(self, parser: ASTParser) -> None:
+        src = b"class R {\n    init!(raw: String) {}\n}\n"
+        fi = _make_file_info("swift_pkg/R.swift", "swift")
+        result = parser.parse_file(fi, src)
+        init = next(s for s in result.symbols if s.name == "init")
+        assert init.signature == "init!(raw: String)"
+
+    def test_a_single_initialiser_keeps_the_plain_id(self, parser: ASTParser) -> None:
+        src = b"class One {\n    init(a: Int) {}\n}\n"
+        fi = _make_file_info("swift_pkg/One.swift", "swift")
+        result = parser.parse_file(fi, src)
+        init = next(s for s in result.symbols if s.name == "init")
+        assert init.id == "swift_pkg/One.swift::One::init"
+
+    def test_initialisers_with_as_many_parameters_are_split_by_label_and_type(
+        self, parser: ASTParser
+    ) -> None:
+        src = (
+            b"struct Money {\n"
+            b"    init(_ v: Int) {}\n"
+            b"    init(_ v: Double = 0) {}\n"
+            b"    init(_ v: [String: Int]) {}\n"
+            b"    init(cents: Int) {}\n"
+            b"}\n"
+        )
+        fi = _make_file_info("swift_pkg/M.swift", "swift")
+        result = parser.parse_file(fi, src)
+        assert [s.id for s in result.symbols if s.name == "init"] == [
+            "swift_pkg/M.swift::Money::init#1(_:Int)",
+            "swift_pkg/M.swift::Money::init#1(_:Double)",
+            "swift_pkg/M.swift::Money::init#1(_:[String:Int])",
+            "swift_pkg/M.swift::Money::init#1(cents:Int)",
+        ]
+
+    @pytest.mark.parametrize(
+        "default",
+        [
+            '")"',
+            '", "',
+            '"a: b"',
+            r'"\")"',
+            '#"a")b"#',
+            '"""\n  a, "b")\n  """',
+            r'"\(xs.map { "a" }.joined(separator: ", "))"',
+            r'"\(f("\(g(", "))"))"',
+            r'#"\(x, "\#(f(", "))"#',
+        ],
+    )
+    def test_a_string_default_does_not_change_the_count(
+        self, parser: ASTParser, default: str
+    ) -> None:
+        src = (
+            f"struct S {{\n    init(s: String = {default}, n: Int) {{}}\n    init(s: String) {{}}\n}}\n"
+        ).encode()
+        fi = _make_file_info("swift_pkg/D.swift", "swift")
+        result = parser.parse_file(fi, src)
+        assert [s.id for s in result.symbols if s.name == "init"] == [
+            "swift_pkg/D.swift::S::init#2",
+            "swift_pkg/D.swift::S::init#1",
+        ]
+
+    def test_initialiser_after_non_ascii_text_keeps_its_parameters(self, parser: ASTParser) -> None:
+        # Two initialisers, so each id carries its parameter count.
+        src = "// héllo\nstruct S {\n    init?(x: Int) {}\n    init() {}\n}\n".encode()
+        fi = _make_file_info("swift_pkg/U.swift", "swift")
+        result = parser.parse_file(fi, src)
+        init = next(s for s in result.symbols if s.name == "init" and s.start_line == 3)
+        assert init.signature == "init?(x: Int)"
+        assert init.id == "swift_pkg/U.swift::S::init#1"
