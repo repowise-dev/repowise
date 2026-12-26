@@ -207,7 +207,7 @@ export function ResponsiveTable<T>({
     <div
       ref={virtualize ? rowWindow.scrollRef : undefined}
       className={cn(
-        virtualize ? "overflow-auto" : "overflow-x-auto",
+        virtualize ? "relative overflow-auto" : "relative overflow-x-auto",
         stacked && STACKED_TABLE_CLS[stacked],
       )}
       style={virtualize ? { maxHeight } : undefined}
@@ -319,7 +319,7 @@ export function ResponsiveTable<T>({
   const cards = stacked ? (
     <div
       ref={virtualize ? cardWindow.scrollRef : undefined}
-      className={cn(virtualize && "overflow-auto", STACKED_CARDS_CLS[stacked])}
+      className={cn(virtualize && "relative overflow-auto", STACKED_CARDS_CLS[stacked])}
       style={virtualize ? { maxHeight } : undefined}
     >
       {cardsWindow.paddingTop > 0 && <div style={{ height: cardsWindow.paddingTop }} aria-hidden />}
