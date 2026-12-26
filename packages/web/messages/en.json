@@ -285,8 +285,7 @@
   },
   "views": {
     "review": {
-      "title": "Review",
-      "description": "Pick a change, uncommitted work, a branch or a commit, to see what it reaches, which files to look at first, which tests to run and who to ask."
+      "title": "Review"
     },
     "files": {
       "title": "Files",

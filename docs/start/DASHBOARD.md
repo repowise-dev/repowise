@@ -66,9 +66,11 @@ release branch merged in).
 
 **Answers:** what does this change reach, and where should I look first?
 
-Pick uncommitted work, a branch or a commit. The page shows the code it reaches, the
-files to look at first, the tests to run, its health check and who to ask. A prompt
-hands the review to your agent.
+Pick uncommitted work, a branch or a commit. A map shows the modules it reaches, one
+column per import step: thicker lines carry more files, and red dots are files in poor
+health. Pick a module to list its files. Under the map are the tests to run, the files
+to look at first and who to ask. **Copy review prompt** and **Copy test prompt** hand
+the work to your agent, and the health check is under **More**.
 
 Reference: [Change risk](../layers/CHANGE_RISK.md).
 
