@@ -345,19 +345,16 @@ async def load_stored_file_signals(
 
 
 async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = None) -> int | None:
-    """Load the repo-wide p80 of per-function modification counts.
+    """Load the repo-wide p80 of per-function modification counts
+    (``crud.get_repo_function_mod_p80``).
 
-    Computed from the persisted ``git_function_blame`` rollup, which a FULL
-    index writes for every modified function. The incremental health pass
-    reuses this value so the Function Hotspot gate is scored against the
-    full repo rather than the churn-heavy changed-files subset (issue
-    #1484) — a hotspot verdict then no longer flips when a full ``init``
-    is later replaced by an incremental ``update``.
+    The incremental health pass scores the changed files against it rather than
+    against the percentile of those files alone; the history refresh judges them
+    again once their counts are in.
 
     Returns ``None`` when the store is unreadable, the repository row is
-    missing, or no blame rollup has been persisted (ESSENTIAL tier, or a
-    repo that has never been fully indexed) — callers fall back to the
-    walked-set computation in that case.
+    missing, or the index has no function changes (ESSENTIAL tier, or a repo that
+    has never been fully indexed): callers fall back to the walked-set computation.
     """
     log = log or _noop_log
     if not _has_store(repo_path):
@@ -369,7 +366,7 @@ async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = No
             get_session,
         )
         from repowise.core.persistence.crud import (
-            get_git_function_mod_counts,
+            get_repo_function_mod_p80,
             get_repository_by_path,
         )
         from repowise.core.persistence.database import resolve_db_url
@@ -380,23 +377,9 @@ async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = No
                 repo = await get_repository_by_path(session, str(repo_path))
                 if repo is None:
                     return None
-                # What the last full index measured over every walked function.
-                stored = getattr(repo, "function_mod_p80", None)
-                if stored:
-                    return int(stored)
-                counts = await get_git_function_mod_counts(session, repo.id)
+                return await get_repo_function_mod_p80(session, repo.id)
         finally:
             await engine.dispose()
-        if not counts:
-            return None
-        # Fallback for a store whose last full index predates the column above.
-        # The rollup is keyed by ``{path}::{name}``, so a file's same-named
-        # functions collapse to one row and this percentile is taken over a
-        # population missing those samples. Closer than the changed-files
-        # subset, still not the number a full index computes.
-        from repowise.core.stats import percentile
-
-        return percentile(counts, 0.8)
     except Exception as exc:
         log(f"[yellow]Stored function-mod percentile unavailable: {exc}[/yellow]")
         return None

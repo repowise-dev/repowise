@@ -674,6 +674,101 @@ def ensure_manifest_tracked(repo_path: Path | str) -> bool:
     return True
 
 
+#: What a team writes under ``.repowise/`` and commits. The ignore file is not one:
+#: every clone with an index has its own, and a pull would not write over it.
+SHARED_FILES = (
+    "components.yaml",
+    CONFIG_FILENAME,
+    MANIFEST_BASENAME,
+    "health-rules.json",
+    "policies.yaml",
+    "security-dismissals.yaml",
+    "teams.yaml",
+)
+
+_INDEX_IGNORE = "\n".join(
+    [
+        "# Written by repowise: the index stays out of git, the files a team shares do not.",
+        "# Edit it as you like; repowise does not write over a changed file.",
+        "*",
+        *(f"!/{name}" for name in SHARED_FILES),
+        "!/styles/",
+        "!/styles/**",
+        "",
+    ]
+)
+
+#: Every line :func:`write_private_file` has put in a ``.repowise/.gitignore`` of its own.
+_PRIVATE_FILE_LINES = frozenset(
+    {
+        "# repowise API keys (local)",
+        "/.env",
+        "# repowise owner-digest key (local)",
+        "/events.key",
+    }
+)
+
+
+def create_repowise_dir(repo_path: Path | str) -> Path:
+    """Create ``.repowise/`` with the ignore file that keeps the index out of git.
+
+    A repository that already ignores the index gets no file: the exceptions in it
+    would win over the user's own rules. Best effort: an index in a folder that
+    refuses the file still works.
+    """
+    from repowise.core.fsutils import atomic_write_text
+
+    index_dir = get_repowise_dir(repo_path)
+    index_dir.mkdir(parents=True, exist_ok=True)
+    gitignore = index_dir / ".gitignore"
+    try:
+        if gitignore.exists():
+            lines = {line.strip() for line in gitignore.read_text(encoding="utf-8").splitlines()}
+            lines.discard("")
+            if not lines or not lines <= _PRIVATE_FILE_LINES:
+                return index_dir  # current, or the user's own
+        if not is_user_config_dir(index_dir) and not _index_ignored(index_dir.parent):
+            atomic_write_text(gitignore, _INDEX_IGNORE, newline="\n")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return index_dir
+
+
+def remove_unused_repowise_dir(repo_path: Path | str) -> None:
+    """Remove a ``.repowise/`` that holds nothing but the ignore file written with it."""
+    index_dir = get_repowise_dir(repo_path)
+    gitignore = index_dir / ".gitignore"
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        if [entry.name for entry in index_dir.iterdir()] == [".gitignore"] and (
+            gitignore.read_text(encoding="utf-8") == _INDEX_IGNORE
+        ):
+            gitignore.unlink()
+        index_dir.rmdir()
+
+
+def _index_ignored(repo_path: Path | str) -> bool:
+    """Whether git already leaves the index out, by any rule.
+
+    Asked for a name of no kind, so a rule such as ``*.db``, which leaves only a
+    part of the index out, does not count.
+    """
+    import subprocess
+
+    try:
+        return (
+            subprocess.run(
+                ["git", "check-ignore", "-q", "--no-index", ".repowise/index"],
+                cwd=repo_path,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _ensure_gitignored(repo_path: Path | str, name: str, comment: str) -> None:
     """Ignore ``.repowise/<name>`` from ``.repowise/.gitignore`` unless git already does."""
     if _git_ignores(repo_path, f".repowise/{name}"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,7 @@ async def rescore_health_from_store(
     log: LogFn | None = None,
     timings: Any = None,
     snapshot: bool = False,
+    blame: Mapping[str, dict[str, Any]] | None = None,
 ) -> Any:
     """Re-score every file's health against the stored git metadata; return the report.
 
@@ -113,6 +115,8 @@ async def rescore_health_from_store(
 
     ``snapshot`` appends a health snapshot of the re-scored store, for a
     caller whose update skipped the changed-files health write that takes one.
+    ``blame`` is this update's blame of the changed files (``transient_git_signals``),
+    for the same caller: without it what is stored of them would be replayed.
     """
     import pathspec
 
@@ -123,6 +127,7 @@ async def rescore_health_from_store(
         init_db,
         upsert_repository,
     )
+    from repowise.core.persistence.crud import get_repo_function_churn, get_repo_function_mod_p80
     from repowise.core.persistence.database import resolve_db_url
     from repowise.core.pipeline.index_persistence import (
         IndexWrite,
@@ -143,9 +148,12 @@ async def rescore_health_from_store(
             repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
             with timed(stage_timings, "inputs"):
                 git_meta_map, excluded_paths = await _load_git_meta(
-                    session, repo.id, repo_path, parsed_files, exclude_spec
+                    session, repo.id, repo_path, parsed_files, exclude_spec, blame
                 )
                 stored_blame_findings = await _stored_blame_findings(session, repo.id)
+                stored_function_churn, _ = await get_repo_function_churn(session, repo.id)
+                stored_bar = await get_repo_function_mod_p80(session, repo.id)
+                _drop_outdated(blame or {}, stored_blame_findings, stored_function_churn or {})
                 coverage = await coverage_for_rescore(session, repo.id, repo_path, parsed_files)
             report = _analyze(
                 repo_path,
@@ -153,9 +161,14 @@ async def rescore_health_from_store(
                 parsed_files,
                 git_meta_map,
                 stored_blame_findings,
+                stored_function_churn,
+                stored_bar,
                 coverage,
                 stage_timings,
             )
+            if stored_function_churn is None:
+                # The changed files' blame alone is not the repository's counts.
+                report.function_churn = None
             log(
                 f"Health re-score: [cyan]{len(parsed_files)} files[/cyan], "
                 f"[yellow]{len(report.findings)} findings[/yellow]"
@@ -191,8 +204,24 @@ async def rescore_health_from_store(
     return report
 
 
+def _drop_outdated(blame: Mapping[str, Any], *stored: dict[str, Any]) -> None:
+    """Take the files this update blamed out of what the index had *stored* of them.
+
+    Also where the new blame is not one health scores: a file that is now too large, or
+    has too few commits, has no blame findings and no counts in a fresh index.
+    """
+    for path in blame:
+        for by_path in stored:
+            by_path.pop(path, None)
+
+
 async def _load_git_meta(
-    session: Any, repo_id: str, repo_path: Any, parsed_files: list, exclude_spec: Any
+    session: Any,
+    repo_id: str,
+    repo_path: Any,
+    parsed_files: list,
+    exclude_spec: Any,
+    blame: Mapping[str, dict[str, Any]] | None = None,
 ) -> tuple[dict, list[str]]:
     """Stored git metadata for the analyzer, and the excluded paths deleted from the store."""
     from sqlalchemy import select
@@ -225,7 +254,10 @@ async def _load_git_meta(
     # Every stored column, so a gate added with a new column reaches the
     # detectors here as it does on a full index.
     git_meta_map = git_meta_rows_to_map(gm for gm in git_rows if not excluded(gm.file_path))
-    # No blame index here, so Split File reads the stored commit sets,
+    for path, signals in (blame or {}).items():
+        if path in git_meta_map:
+            git_meta_map[path].update(signals)
+    # No blame index of the other files, so Split File reads the stored commit sets,
     # and blames once the candidates stored before the sets existed.
     await attach_stored_commit_shas(session, repo_id, git_meta_map)
     attach_commit_set_blame(
@@ -263,6 +295,8 @@ def _analyze(
     parsed_files: list,
     git_meta_map: dict,
     stored_blame_findings: dict[str, list[Any]],
+    stored_function_churn: dict[str, list[Any]] | None,
+    stored_bar: int | None,
     coverage: RescoreCoverage,
     stage_timings: Any,
 ) -> Any:
@@ -280,11 +314,17 @@ def _analyze(
         duplication_cache_dir=Path(repo_path) / ".repowise",
         repo_root=repo_path,
         stored_blame_findings=stored_blame_findings,
+        stored_function_churn=stored_function_churn,
     )
     analyzer_config = HealthConfig.analyzer_config(
         repo_path, [pf.file_info.path for pf in parsed_files]
     )
-    return analyzer.analyze(analyzer_config, timings=stage_timings)
+    return analyzer.analyze(
+        analyzer_config,
+        timings=stage_timings,
+        # With every file's counts the pass takes the bar from them.
+        repo_function_mod_p80=stored_bar if stored_function_churn is None else None,
+    )
 
 
 async def _save_rescore(

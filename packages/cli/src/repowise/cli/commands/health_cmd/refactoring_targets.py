@@ -127,7 +127,7 @@ def _render_stored_refactoring_targets(
         return not (module_filter and not path.startswith(module_filter))
 
     async def _read() -> dict[str, Any] | None:
-        async with repo_index_session(Path(repo_path)) as opened:
+        async with repo_index_session(Path(repo_path), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -227,7 +227,7 @@ def _render_plan_recipe(repo_path: Path, plan_id: str, *, fmt: str) -> bool:
     from .persist import _read_store
 
     async def _read() -> dict[str, Any] | None:
-        async with repo_index_session(Path(repo_path)) as opened:
+        async with repo_index_session(Path(repo_path), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
