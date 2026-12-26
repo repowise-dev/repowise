@@ -51,7 +51,7 @@ export function RepowiseUsage({
     <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--color-border-default)] pb-3">
         <div className="min-w-0">
-          <h2 className="text-[18px] font-semibold text-[var(--color-text-primary)]">{copy.usageTitle}</h2>
+          <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">{copy.usageTitle}</h2>
           <p className="mt-0.5 max-w-[80ch] text-xs text-[var(--color-text-tertiary)]">{copy.usageSub}</p>
         </div>
         {summary && summary.total_calls > 0 && !fallback && !hostBody && (

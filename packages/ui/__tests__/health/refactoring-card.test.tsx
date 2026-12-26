@@ -80,7 +80,7 @@ describe("RefactoringCard lazy findings", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Show all 3 findings/ }));
     await waitFor(() =>
-      expect(screen.getByText(/broad `except Exception`/)).toBeInTheDocument(),
+      expect(screen.getByText("except Exception", { selector: "code" })).toBeInTheDocument(),
     );
     expect(load).toHaveBeenCalledWith("packages/core/pipeline/incremental.py");
 
@@ -88,7 +88,7 @@ describe("RefactoringCard lazy findings", () => {
     fireEvent.click(screen.getByRole("button", { name: /Hide all 3 findings/ }));
     fireEvent.click(screen.getByRole("button", { name: /Show all 3 findings/ }));
     await waitFor(() =>
-      expect(screen.getByText(/broad `except Exception`/)).toBeInTheDocument(),
+      expect(screen.getByText("except Exception", { selector: "code" })).toBeInTheDocument(),
     );
     expect(load).toHaveBeenCalledTimes(1);
   });
@@ -116,7 +116,7 @@ describe("RefactoringCard lazy findings", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /Show all 3 findings/ }));
     await waitFor(() =>
-      expect(screen.getByText(/broad `except Exception`/)).toBeInTheDocument(),
+      expect(screen.getByText("except Exception", { selector: "code" })).toBeInTheDocument(),
     );
     expect(load).not.toHaveBeenCalled();
   });

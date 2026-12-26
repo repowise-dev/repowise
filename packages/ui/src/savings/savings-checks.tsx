@@ -149,7 +149,7 @@ export function SavingsChecks({
 
   const header = (
     <div className="border-b border-[var(--color-border-default)] pb-3">
-      <h2 className="text-[18px] font-semibold text-[var(--color-text-primary)]">{copy.title}</h2>
+      <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">{copy.title}</h2>
       <p className="mt-0.5 max-w-[72ch] text-xs text-[var(--color-text-tertiary)]">{copy.sub}</p>
     </div>
   );
