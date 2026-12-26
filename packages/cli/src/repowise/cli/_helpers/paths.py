@@ -135,7 +135,7 @@ def refuse_user_config_root(repo_path: Path) -> None:
 
 
 def ensure_repowise_dir(repo_path: Path) -> Path:
-    """Create ``.repowise/`` with its ignore file and return it. Once per command: it may ask git."""
+    """Create the ``.repowise/`` directory if it does not exist and return it."""
     from repowise.core.repo_config import create_repowise_dir
 
     return create_repowise_dir(repo_path)

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from repowise.cli._helpers.paths import get_repowise_dir
+from repowise.cli._helpers.paths import ensure_repowise_dir
 from repowise.cli.errors import reasoned_error
 from repowise.core.reasoning import (
     ReasoningMode,
@@ -203,7 +203,7 @@ def save_config(
     from repowise.core.providers.llm.resolve import record_index_selection
     from repowise.core.repo_config import save_repo_config
 
-    get_repowise_dir(repo_path).mkdir(parents=True, exist_ok=True)
+    ensure_repowise_dir(repo_path)
 
     # Round-trip: preserve any existing keys (e.g. exclude_patterns set via CLI).
     loaded = load_config_for_write(repo_path)
