@@ -244,7 +244,7 @@ describe("finish setup hero", () => {
     const heading = await screen.findByRole("heading", { name: "Finish setup with your agent" });
     expect(within(heading.closest("section") as HTMLElement).getByText(/Claude Code made its first call/)).toBeTruthy();
     expect(screen.getByText("repowise next --prompt setup")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("Finish setting up Repowise for this repository.");
   });

@@ -176,7 +176,7 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
 type ActionPromptLoader = (action: NextAction, flavor: AiPromptFlavor) => Promise<string>;
 
 /**
- * The row-level "Copy prompt for your agent": opens the shared prompt modal on
+ * The row-level "Copy prompt": opens the shared prompt modal on
  * one action's prompt. Render `promptModal` once beside the rows.
  */
 export function useActionPrompt(): {

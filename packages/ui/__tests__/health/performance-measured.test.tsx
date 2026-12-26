@@ -553,7 +553,7 @@ describe("PerformanceView runtime evidence", () => {
     );
     expect(await screen.findByText("Ranked by code shape.")).toBeTruthy();
     expect(screen.queryByText("Add runtime evidence to rank by measured time")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("repowise evidence setup --format json");
     unmount();
