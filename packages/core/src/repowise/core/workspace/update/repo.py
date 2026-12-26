@@ -311,7 +311,7 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    blame = transient_git_signals(git_meta_map) if rescore_health else None
+    blame = transient_git_signals(git_meta_map)
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
     drop_transient_git_signals(list(git_meta_map.values()))
 

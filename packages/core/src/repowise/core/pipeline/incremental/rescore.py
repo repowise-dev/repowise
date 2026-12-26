@@ -153,12 +153,7 @@ async def rescore_health_from_store(
                 stored_blame_findings = await _stored_blame_findings(session, repo.id)
                 stored_function_churn, _ = await get_repo_function_churn(session, repo.id)
                 stored_bar = await get_repo_function_mod_p80(session, repo.id)
-                # What the index knew of a file this update blamed is out of date, also
-                # where the new blame is not one health scores (size, too few commits).
-                for path in blame or ():
-                    stored_blame_findings.pop(path, None)
-                    if stored_function_churn is not None:
-                        stored_function_churn.pop(path, None)
+                _drop_outdated(blame or {}, stored_blame_findings, stored_function_churn or {})
                 coverage = await coverage_for_rescore(session, repo.id, repo_path, parsed_files)
             report = _analyze(
                 repo_path,
@@ -207,6 +202,17 @@ async def rescore_health_from_store(
         await engine.dispose()
     await publish_index_persistence(repo_id, Path(repo_path))
     return report
+
+
+def _drop_outdated(blame: Mapping[str, Any], *stored: dict[str, Any]) -> None:
+    """Take the files this update blamed out of what the index had *stored* of them.
+
+    Also where the new blame is not one health scores: a file that is now too large, or
+    has too few commits, has no blame findings and no counts in a fresh index.
+    """
+    for path in blame:
+        for by_path in stored:
+            by_path.pop(path, None)
 
 
 async def _load_git_meta(
