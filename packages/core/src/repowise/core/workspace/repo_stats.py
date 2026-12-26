@@ -88,6 +88,7 @@ def _read_docs_state(db_path: Path, result: dict[str, Any]) -> None:
 
 
 def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
+    from repowise.core.ingestion.languages.registry import REGISTRY
     from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
 
     from .update import synced_at_iso
@@ -104,7 +105,10 @@ def _read_counts(c: sqlite3.Cursor, result: dict[str, Any]) -> None:
         " GROUP BY language ORDER BY SUM(NOT is_test) DESC, 2 DESC, 1"
     ).fetchall()
     result["file_count"] = sum(n for _, n in files)
-    result["top_language"] = next((lang for lang, _ in files if lang), "unknown")
+    # Code before docs and config, as ``file_mix`` lists them.
+    languages = [lang for lang, _ in files if lang]
+    code = [lang for lang in languages if (spec := REGISTRY.get(lang)) and spec.is_code]
+    result["top_language"] = next(iter(code or languages), "unknown")
 
     # The raw-sqlite form of crud.count_symbols: one store per repo here.
     row = c.execute("SELECT COUNT(*) FROM wiki_symbols").fetchone()
@@ -242,7 +246,7 @@ def db_stamp(db_path: Path) -> str:
 #: Bump when a figure :func:`member_stats` returns changes what it counts. A
 #: stored row of another version no longer matches :func:`stats_stamp`: it is
 #: not served, and the next workspace refresh rewrites it.
-MEMBER_STATS_VERSION = 3
+MEMBER_STATS_VERSION = 4
 _STATS_STAMP_PREFIX = f"v{MEMBER_STATS_VERSION}|"
 
 
