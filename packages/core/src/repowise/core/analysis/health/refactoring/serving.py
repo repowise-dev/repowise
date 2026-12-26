@@ -330,14 +330,18 @@ def summary_payload(row: Any | None, *, include_unverified: bool = False) -> dic
     return payload
 
 
-def directive_from_summary(row: Any | None, *, include_unverified: bool = False) -> dict[str, Any]:
+def directive_from_summary(
+    row: Any | None, *, include_unverified: bool = False, served_total: int | None = None
+) -> dict[str, Any]:
     """The Level-0 lead from the stored summary row: one opportunity, and the
-    exact call that opens it."""
+    exact call that opens it. ``served_total`` is how many open opportunities
+    the lists hold; without it the stored count stands."""
     if row is None:
         return dict(UNAVAILABLE)
     payload = _loads_dict(field(row, "summary_json"))
     lead = payload.get("lead")
-    total = int(payload.get("opportunities_total") or 0)
+    stored = int(payload.get("opportunities_total") or 0)
+    total = stored if served_total is None else served_total
     if _gated_lead(lead, include_unverified):
         # Deliberate shortcut: the finalizer stores one lead, so a gated lead
         # is withheld rather than replaced by the best shown opportunity.
@@ -356,10 +360,10 @@ def directive_from_summary(row: Any | None, *, include_unverified: bool = False)
         # without a lead are all in tests.
         return {
             "status": "clear",
-            "reason": "only_test_file_opportunities" if total else "no_open_opportunities",
+            "reason": "only_test_file_opportunities" if stored else "no_open_opportunities",
             "detail": (
                 "Every open refactoring opportunity is in a test file; none leads."
-                if total
+                if stored
                 else "No refactoring opportunity is open for this repository."
             ),
             "opportunities_total": total,

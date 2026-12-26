@@ -624,19 +624,15 @@ async def _write_summary(
 # ---------------------------------------------------------------------------
 
 
-def _opportunity_filters(
-    repository_id: str, *, include_unverified: bool = False, **params: Any
-) -> list[Any]:
-    """The ``WHERE`` for *params*, built from the serving layer's filter table.
+def _served_rows(repository_id: str, *, include_unverified: bool = False) -> list[Any]:
+    """The ``WHERE`` for the rows any list may serve, whatever their status.
 
     Only the current model's rows are served: an older model's ids are never
     composed again, so a row of one is history, not queue. Opportunities on a
     file of a language the registry gates for refactoring are left out unless
     ``include_unverified``.
     """
-    from ....analysis.health.queue_rules import active_filters
     from ....analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
-    from ....analysis.health.refactoring.serving import FILTERS
 
     return [
         RefactoringOpportunity.repository_id == repository_id,
@@ -647,6 +643,18 @@ def _opportunity_filters(
             RefactoringOpportunity.lead_refactoring_type,
             include_unverified=include_unverified,
         ),
+    ]
+
+
+def _opportunity_filters(
+    repository_id: str, *, include_unverified: bool = False, **params: Any
+) -> list[Any]:
+    """The served rows narrowed by *params*, from the serving layer's filter table."""
+    from ....analysis.health.queue_rules import active_filters
+    from ....analysis.health.refactoring.serving import FILTERS
+
+    return [
+        *_served_rows(repository_id, include_unverified=include_unverified),
         *(
             rule_predicate(RefactoringOpportunity, rule, value)
             for rule, value in active_filters(FILTERS, params)
@@ -894,7 +902,8 @@ async def served_refactoring_rollup(
     more work than any list holds. The plan inventory (``plans_total`` and its
     evidence, unattached and design shares) stays as the index wrote it.
     """
-    from ....analysis.health.refactoring.serving import summary_payload
+    from ....analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
+    from ....analysis.health.refactoring.serving import UNAVAILABLE, summary_payload
 
     payload = summary_payload(
         await get_refactoring_summary(session, repository_id),
@@ -902,9 +911,14 @@ async def served_refactoring_rollup(
     )
     if payload["status"] != "available":
         return payload
+    if payload["refactoring_model_version"] != REFACTORING_MODEL_VERSION:
+        # The lists serve no row of an older model, so zero here would read as
+        # "nothing to do" rather than "not analysed yet".
+        return dict(UNAVAILABLE)
     o = RefactoringOpportunity
     rows = await session.execute(
         select(
+            o.status,
             o.lead_refactoring_type,
             o.effort_bucket,
             o.confidence,
@@ -913,27 +927,31 @@ async def served_refactoring_rollup(
             func.sum(o.mechanical_steps),
             func.sum(o.judgment_steps),
         )
-        .where(
-            *_opportunity_filters(
-                repository_id, status="open", include_unverified=include_unverified
-            )
-        )
+        .where(*_served_rows(repository_id, include_unverified=include_unverified))
         .group_by(
-            o.lead_refactoring_type, o.effort_bucket, o.confidence, o.addresses_primary_problem
+            o.status,
+            o.lead_refactoring_type,
+            o.effort_bucket,
+            o.confidence,
+            o.addresses_primary_problem,
         )
     )
+    by_status: Counter[str] = Counter({"open": 0})
     by_type: Counter[str] = Counter()
     by_effort: Counter[str] = Counter()
     by_confidence: Counter[str] = Counter()
     primary: Counter[str] = Counter({"yes": 0, "no": 0, "unknown": 0})
     mechanical = judgment = 0
-    for lead_type, effort, confidence, addresses, n, mechanical_n, judgment_n in rows.all():
+    for status, lead_type, effort, confidence, addresses, n, auto_n, judged_n in rows.all():
+        by_status[status] += n
+        if status != "open":
+            continue
         by_type[lead_type] += n
         by_effort[effort] += n
         by_confidence[confidence] += n
         primary["unknown" if addresses is None else "yes" if addresses else "no"] += n
-        mechanical += int(mechanical_n or 0)
-        judgment += int(judgment_n or 0)
+        mechanical += int(auto_n or 0)
+        judgment += int(judged_n or 0)
     total = by_type.total()
     return {
         **payload,
@@ -946,7 +964,7 @@ async def served_refactoring_rollup(
         "by_lead_type": dict(by_type),
         "by_effort": dict(by_effort),
         "by_confidence": dict(by_confidence),
-        "by_status": {**(payload.get("by_status") or {}), "open": total},
+        "by_status": dict(by_status),
         "addresses_primary_problem": dict(primary),
     }
 

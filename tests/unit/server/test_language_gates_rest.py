@@ -219,6 +219,7 @@ async def test_refactoring_plans_opportunities_and_rollup(client: AsyncClient, a
     assert lead is None or lead["file_path"] == PY
     # The headline counts what the list holds, not what a gate holds back.
     assert rollup["summary"]["opportunities_total"] == queue["total"] == 1
+    assert rollup["directive"]["opportunities_total"] == 1
     everything = await _get(client, f"{base}/summary", include_unverified=True)
     assert everything["summary"]["opportunities_total"] == opted["total"] == 2
 

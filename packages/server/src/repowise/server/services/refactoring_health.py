@@ -359,12 +359,15 @@ class RefactoringHealthService:
     async def directive(self) -> dict[str, Any]:
         """The Level-0 lead: one opportunity, and the exact call that opens it.
 
-        The same primary-key read the summary uses, so a bare dashboard pays one
-        statement for it and never touches the queue.
+        Its total is the one the summary and the lists show.
         """
+        rollup = await served_refactoring_rollup(
+            self._session, self._repository_id, include_unverified=self._include_unverified
+        )
         return directive_from_summary(
             await get_refactoring_summary(self._session, self._repository_id),
             include_unverified=self._include_unverified,
+            served_total=rollup.get("opportunities_total"),
         )
 
     # -- detail -----------------------------------------------------------
