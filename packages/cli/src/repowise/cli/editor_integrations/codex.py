@@ -107,8 +107,8 @@ class CodexSetup:
             return
         from repowise.core.generation.editor_files import AgentsMdGenerator
 
-        # A refresh keeps a section it wrote before current (otherwise its
-        # "Last indexed" stamp freezes at that run) and never creates one, even
+        # A refresh keeps a section it wrote before current (otherwise it
+        # freezes at that run) and never creates one, even
         # when config says ``agents_md: true``. Only this run's own
         # ``--agents-md`` asks for a new AGENTS.md.
         override = options.project_file_overrides.get(self.project_file_id)
