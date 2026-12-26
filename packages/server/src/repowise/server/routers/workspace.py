@@ -80,6 +80,12 @@ router = APIRouter(
 _log = logging.getLogger("repowise.server.routers.workspace")
 
 
+def _require_repo(ws_config: Any, repo: str | None) -> None:
+    _require_workspace(ws_config)
+    if repo and ws_config.get_repo(repo) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown repo alias '{repo}' in workspace.")
+
+
 def _require_workspace(ws_config: object) -> None:
     """Raise 404 if not in workspace mode."""
     if ws_config is None:
@@ -254,7 +260,7 @@ async def get_contracts(
         None, description="Filter: http, grpc, socket, topic, or data"
     ),
     repo: str | None = Query(None, description="Filter by repo alias"),
-    role: str | None = Query(None, description="Filter: provider or consumer"),
+    role: Literal["provider", "consumer", ""] | None = Query(None, description="Filter: provider or consumer"),
     q: str | None = Query(
         None,
         description="Case-insensitive search over id, file, symbol, repo and service. "
@@ -272,7 +278,7 @@ async def get_contracts(
     offset: int = Query(0, ge=0),
 ):
     """All detected contracts and matched links with optional filtering."""
-    _require_workspace(ws_config)
+    _require_repo(ws_config, repo)
 
     if enricher is None:
         return WorkspaceContractsResponse(
@@ -288,7 +294,7 @@ async def get_contracts(
             enricher.contract_links,
             contract_type=contract_type,
             repo=repo,
-            role=role,
+            role=role or None,
             q=q,
             linked=linked,
             include_links=include_links,
@@ -356,7 +362,7 @@ async def get_co_changes(
     limit: int = Query(50, ge=1, le=500),
 ):
     """Cross-repo co-change pairs, optionally filtered by repo and strength."""
-    _require_workspace(ws_config)
+    _require_repo(ws_config, repo)
 
     if enricher is None:
         return WorkspaceCoChangesResponse(co_changes=[], total=0, total_mined=0)
@@ -686,7 +692,7 @@ async def get_test_impact(
     Shares :func:`cross_repo_tests` with the MCP tools, so the REST answer and
     the agent answer cannot drift apart.
     """
-    _require_workspace(ws_config)
+    _require_repo(ws_config, repo)
 
     if enricher is None:
         return WorkspaceTestImpactResponse(summary={"reason": "no_contract_data"})
@@ -1061,7 +1067,7 @@ async def get_breaking_changes(
     (not 404) when no findings were detected or no report exists yet; ``generated_at``
     distinguishes those states.
     """
-    _require_workspace(ws_config)
+    _require_repo(ws_config, repo)
 
     report = enricher.get_breaking_changes() if enricher is not None else None
     if not report:
@@ -1091,7 +1097,7 @@ async def get_conformance(
     detecting circular service dependencies. Returns an empty report (not 404)
     when no rules are declared, no findings exist, or no report has been built.
     """
-    _require_workspace(ws_config)
+    _require_repo(ws_config, repo)
 
     report = enricher.get_conformance() if enricher is not None else None
     if not report:
