@@ -61,6 +61,81 @@ def _contract(line: int | None, *, role="provider", path="app/api.py") -> Contra
     )
 
 
+def _java_symbol(
+    name: str,
+    qualified: str,
+    *,
+    path: str,
+    kind: str = "method",
+    start: int = 1,
+    end: int = 1,
+    symbol_id: str | None = None,
+) -> Symbol:
+    return Symbol(
+        id=symbol_id or f"{path}::{name}",
+        name=name,
+        qualified_name=qualified,
+        kind=kind,
+        signature=f"{kind} {name}",
+        start_line=start,
+        end_line=end,
+        docstring=None,
+        visibility="public",
+    )
+
+
+def _mapper_symbols(
+    package: str,
+    methods: tuple[str, ...] = ("findOrder", "cancel"),
+    *,
+    interface: str = "OrderMapper",
+    source_root: str = "",
+) -> dict[str, list[Symbol]]:
+    """The rows ingestion holds for a JVM mapper interface: the type and its methods.
+
+    Ingestion qualifies a JVM symbol by its file's path, whose directories are
+    the package, so the interface's qualified name ends with *package* and a
+    method's with the interface's own name twice (path and type).
+    """
+    rel = f"{package.replace('.', '/')}/{interface}.java"
+    path = f"{source_root}/{rel}" if source_root else rel
+    module = path.removesuffix(".java").replace("/", ".")
+    owner = f"{module}.{interface}"
+    rows = [
+        _java_symbol(interface, owner, path=path, kind="interface", start=3, end=3 + len(methods))
+    ]
+    seen: dict[str, int] = {}
+    for i, m in enumerate(methods):
+        n = seen.get(m, 0)
+        seen[m] = n + 1
+        # An overload repeats the name; its id may not repeat.
+        symbol_id = f"{path}::{m}" if n == 0 else f"{path}::{m}({n})"
+        rows.append(
+            _java_symbol(m, f"{owner}.{m}", path=path, start=4 + i, end=4 + i, symbol_id=symbol_id)
+        )
+    return {path: rows}
+
+
+def _mybatis_row(namespace: str | None = None, statement: str | None = None) -> Contract:
+    """A data consumer row as the MyBatis dialect emits it from a mapper XML."""
+    meta: dict[str, str] = {"table": "orders", "verb": "select", "client": "mybatis"}
+    if namespace:
+        meta["namespace"] = namespace
+    if statement:
+        meta["id"] = statement
+    return Contract(
+        repo="backend",
+        contract_id="data::orders",
+        contract_type="data",
+        role="consumer",
+        file_path="src/main/resources/OrderMapper.xml",
+        symbol_name="mybatis:select orders",
+        confidence=0.85,
+        line=3,
+        meta=meta,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Binding by line
 # ---------------------------------------------------------------------------
@@ -119,9 +194,7 @@ class TestDeclaredSymbolAt:
         finally:
             await index.close()
 
-    async def test_a_match_on_a_declaration_line_names_that_symbol(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_match_on_a_declaration_line_names_that_symbol(self, tmp_path: Path) -> None:
         """A gRPC servicer class, not the first method inside it."""
         index = await make_repo_index(
             tmp_path,
@@ -182,9 +255,7 @@ class TestBindSymbolIds:
         assert all(c.symbol_id is None for c in contracts)
         assert counts == {"identity_unindexed_provider": 1, "identity_unindexed_consumer": 1}
 
-    async def test_a_file_the_parser_never_saw_is_counted_separately(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_file_the_parser_never_saw_is_counted_separately(self, tmp_path: Path) -> None:
         """A ``.sql`` file has no symbols, so no binding rule can reach it."""
         index = await make_repo_index(tmp_path, {"app/api.py": [_symbol("users", 11, 14)]})
         try:
@@ -239,6 +310,99 @@ class TestBindSymbolIds:
         try:
             counts = bind_symbol_ids([_contract(2)], index)
             assert counts == {}
+        finally:
+            await index.close()
+
+
+class TestBindMyBatisStatements:
+    """A MyBatis XML statement binds to the mapper method that runs it.
+
+    The XML has no parsed symbols, so line binding finds nothing there; the
+    mapper element's ``namespace`` names the interface by its full name,
+    package included, and the statement's ``id`` the method on it.
+    """
+
+    async def test_a_statement_binds_to_the_method_its_id_names(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            rows = [
+                _mybatis_row("com.shop.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.shop.mapper.OrderMapper", "cancel"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert [r.symbol_id for r in rows] == [
+                "com/shop/mapper/OrderMapper.java::findOrder",
+                "com/shop/mapper/OrderMapper.java::cancel",
+            ]
+        finally:
+            await index.close()
+
+    async def test_an_unknown_namespace_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("com.shop.mappers.OrderMapper", "findOrder")
+            counts = bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+            assert counts == {"identity_unindexed_consumer": 1}
+        finally:
+            await index.close()
+
+    async def test_an_overloaded_method_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", ("findOrder", "findOrder", "cancel"))
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_two_mappers_with_the_same_simple_name_bind_by_the_full_name(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(
+            tmp_path, {**_mapper_symbols("com.a.mapper"), **_mapper_symbols("com.b.mapper")}
+        )
+        try:
+            rows = [
+                _mybatis_row("com.a.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.b.mapper.OrderMapper", "findOrder"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert rows[0].symbol_id == "com/a/mapper/OrderMapper.java::findOrder"
+            assert rows[1].symbol_id == "com/b/mapper/OrderMapper.java::findOrder"
+        finally:
+            await index.close()
+
+    async def test_a_partial_package_suffix_does_not_bind(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_a_source_root_prefix_still_binds_the_full_package(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", source_root="src/main/java")
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id == "src/main/java/com/shop/mapper/OrderMapper.java::findOrder"
+        finally:
+            await index.close()
+
+    async def test_a_bare_namespace_does_not_bind_to_a_packaged_mapper(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
         finally:
             await index.close()
 
@@ -463,7 +627,10 @@ async def test_a_node_handler_from_another_module_is_not_guessed(tmp_path: Path)
         ("app.get('/x', check(schema, listUsers));", None),
         ("app.get(\n  '/x',\n  (req, res) => a(),\n);", [4, 4]),
         ("app.route('/x').get(auth, (req, res) => {\n  a();\n});", [2, 4]),
-        ("app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);", [4, 5]),
+        (
+            "app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);",
+            [4, 5],
+        ),
         ("app.get('/x', ({ query }, res) => {\n  a();\n}, );", [2, 4]),
         ("app.get('/x', async (req: Request<{ id: string }>, res) => {\n  a();\n});", [2, 4]),
         ("app.get('/x', wrap<Q>(async <T,>(q: T, cb: () => void) => {\n  a();\n}));", [2, 4]),
