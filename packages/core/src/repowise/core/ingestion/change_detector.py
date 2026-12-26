@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 import structlog
 
+from ..author_identity import clean_git_text
 from .models import FileInfo, ParsedFile, Symbol
 from .traverser import _detect_language, is_candidate_source_path, is_repowise_output
 
@@ -180,7 +181,7 @@ class ChangeDetector:
 
         Everything ``git status`` would show: staged and unstaged edits to
         tracked files (diffed against ``HEAD``) plus untracked files, which git
-        reports as additions. Gitignored paths never appear — ``untracked_files``
+        reports as additions. Gitignored paths never appear — ``git ls-files``
         applies the standard exclusions — and paths the index would skip anyway
         (``.repowise/``, ``node_modules/``, lockfiles, non-source extensions)
         are dropped here rather than travelling through the pipeline as no-op
@@ -417,14 +418,16 @@ class ChangeDetector:
     def _untracked_files(self, repo: object) -> list[str]:
         """Untracked, non-ignored files inside repo_path, relative to it.
 
-        Scoped to the module when it is nested: ``repo.untracked_files`` walks
-        the whole working tree, which for a module of a large repository is
-        most of the cost of detecting one changed file.
+        Scoped to the module when it is nested: walking the whole working tree
+        of a large repository is most of the cost of detecting one changed file.
+        Not ``repo.untracked_files``, which cannot read a name git prints quoted
+        for its space once non-ASCII bytes in it are left as they are.
         """
-        if not self._prefix:
-            return list(repo.untracked_files)
-        listing = repo.git.ls_files("--others", "--exclude-standard", "-z", "--", self._prefix)
-        return [p for p in (self._within(raw) for raw in listing.split("\0") if raw) if p]
+        scope = ("--", self._prefix) if self._prefix else ()
+        listing = repo.git.ls_files("--others", "--exclude-standard", "-z", *scope)
+        # A name that is not valid UTF-8 is in no index.
+        names = (raw for raw in listing.split("\0") if raw and clean_git_text(raw) == raw)
+        return [p for p in map(self._within, names) if p]
 
     def _file_diff_from_item(self, item: object) -> FileDiff:
         """Build a :class:`FileDiff` from one GitPython ``Diff``.

@@ -56,7 +56,7 @@ def detect_original_path(repo: Any, file_path: str, commit_limit: int) -> str | 
 
     # Paths appear newest-first; the last distinct path is the original.
     prev_path: str | None = None
-    for line in raw.splitlines():
+    for line in raw.split("\n"):
         p = (clean_git_text(line) or "").strip()
         if p and p != file_path:
             prev_path = p  # keep overwriting — last one is oldest
