@@ -124,19 +124,24 @@ def _report_reason(exc: BaseException) -> None:
         telemetry.add_command_outcome(failure_reason=reason)
 
 
-def _plain_stop(exc: BaseException) -> click.ClickException | None:
+def _plain_stop(exc: BaseException, ctx: click.Context) -> Exception | None:
     """The message alone for a failure that says what to do, else ``None``.
 
     A folder the walk could not list, or a damaged index. A traceback would bury it.
+    A run that owes stdout a JSON document gets the message as one, already printed.
     """
     # Imported here: only a failed run pays for loading them.
-    from repowise.cli.errors import reasoned_error
+    from repowise.cli.errors import failed_exit, reasoned_error
+    from repowise.cli.output import emit_json, owes_document
     from repowise.core.damaged_index import damaged_index
     from repowise.core.fs_walk import UnlistableDirectoryError
 
     if isinstance(exc, UnlistableDirectoryError):
         return reasoned_error(str(exc), reason="unlistable_folder")
     if damage := damaged_index(exc):
+        if owes_document(ctx):
+            emit_json({"error": damage[0], "remedy": damage[1]})
+            return failed_exit("store_unreadable")
         return reasoned_error(damage[0], reason="store_unreadable", next_step=damage[1])
     return None
 
@@ -373,7 +378,7 @@ class InstrumentedGroup(click.Group):
             # task group is covered and an interrupt - handled above, and not a
             # failure - never lands in the failure dimension.
             _record_group_leaves(exc)
-            stop = _plain_stop(exc)
+            stop = _plain_stop(exc, ctx)
             if stop is not None:
                 _report_reason(stop)
                 raise stop from exc

@@ -269,17 +269,20 @@ def _load_stored_report(repo_path: object) -> tuple[Any, set[str], dict[str, str
 def _read_store(read: Any) -> Any:
     """``run_async(read)``, with a store that cannot answer as one line naming the repair.
 
-    Locked, damaged or missing a table: not the same answer as "nothing
-    stored", and a raw SQLAlchemy traceback says neither what failed nor what
-    to run.
+    Locked or missing a table: not the same answer as "nothing stored", and a
+    raw SQLAlchemy traceback says neither what failed nor what to run. A damaged
+    file goes on to the root group, which names the way out.
     """
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.cli.errors import reasoned_error
+    from repowise.core.damaged_index import damaged_index
 
     try:
         return run_async(read)
     except SQLAlchemyError as exc:
+        if damaged_index(exc):
+            raise
         cause = getattr(exc, "orig", None) or type(exc).__name__
         raise reasoned_error(
             f"Could not read the stored health analysis ({cause}). Run `repowise update` "

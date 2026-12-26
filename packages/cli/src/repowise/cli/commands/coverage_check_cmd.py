@@ -320,7 +320,7 @@ async def _stored(
     from repowise.core.analysis.change_risk.features import revspec_head
     from repowise.core.analysis.patch_coverage import stored_patch_coverage
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, optional=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -440,7 +440,7 @@ async def _index_facts(root: Path, paths: list[str]) -> dict:
 
     from repowise.core.analysis.patch_coverage import read_index_facts
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, optional=True) as opened:
         if opened is None:
             return {}
         session, repo_id = opened
@@ -478,7 +478,7 @@ async def _read_hints(root: Path, pc, head: str | None):
     """``{path: hints}`` from the index; ``None`` when it cannot say."""
     from repowise.core.analysis.patch_coverage import read_test_hints
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, optional=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -928,7 +928,7 @@ async def _stored_head(root: Path):
     from repowise.core.analysis.patch_coverage import ingest_scope
     from repowise.core.persistence.crud import load_file_coverage, load_newest_ingest
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, optional=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -974,7 +974,7 @@ async def _read_history(root: Path, head, base_commit: str):
     from repowise.core.analysis.patch_coverage import history_delta
     from repowise.core.persistence.crud import load_ingest_at_commit
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, optional=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -1045,7 +1045,7 @@ async def _read_causes(root: Path, rows, changed: set[str], deleted: set[str]):
         read_indirect_causes,
     )
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, optional=True) as opened:
         if opened is None:
             return name_causes(needs_causes(rows), changed, deleted)
         session, repo_id = opened

@@ -135,11 +135,16 @@ def load_view(root: Path, keep_setup: bool = False) -> dict[str, Any] | None:
 
     The loader already reports a store missing from an older index as
     ``unavailable``; this guard is for everything else, so ``status`` can call
-    it without risking its own output.
+    it without risking its own output. A damaged index raises: "no index" would
+    name a command that cannot fix it.
     """
+    from repowise.core.damaged_index import damaged_index
+
     try:
         return run_async(_read_view(root, keep_setup))
-    except Exception:
+    except Exception as exc:
+        if damaged_index(exc):
+            raise
         return None
 
 

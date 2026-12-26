@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from repowise.core.damaged_index import damaged_index
 from repowise.server.mcp_server import _code_drift, _state
 from repowise.server.mcp_server._tool_loading import ToolImportError
 
@@ -69,6 +70,14 @@ def _shape_not_indexed() -> dict[str, Any]:
             "(in Claude Code, /mcp reconnects it), call repowise again in "
             "this session."
         ),
+    }
+
+
+def _no_index_in_the_shell() -> dict[str, Any]:
+    """:func:`_shape_not_indexed` for a person at a terminal."""
+    return {
+        "error": "This repository has no repowise index yet.",
+        "remedy": "Run `repowise init` in the repo root. With --no-prose it needs no API key.",
     }
 
 
@@ -125,7 +134,7 @@ def _is_stale_index_error(exc: Exception) -> bool:
     return any(marker in _driver_message(exc) for marker in _STALE_INDEX_MARKERS)
 
 
-def _shape_stale_index(exc: Exception) -> dict[str, Any]:
+def _shape_stale_index(exc: Exception, long_running: bool = True) -> dict[str, Any]:
     """Success-shaped response for a store whose schema predates this repowise.
 
     ``init_db`` back-fills *additive* drift on every read path, so reaching
@@ -144,14 +153,24 @@ def _shape_stale_index(exc: Exception) -> dict[str, Any]:
     answer for either cause, because it tells the caller to stop using the tool
     for the whole session when the store is very likely repairable.
     """
+    # The driver's own message: SQLAlchemy appends the whole compiled statement
+    # and its parameters, which is pages of SQL nobody can act on, and which
+    # carries the caller's own question back to them.
+    error = (
+        "This repository's repowise index predates the installed "
+        f"repowise: {_driver_message(exc).splitlines()[0].strip()}"
+    )
+    if not long_running:
+        return {
+            "error": error,
+            "remedy": (
+                "Run the command once more, since each read repairs what it can. If it says "
+                "this again, run `repowise update`, or `repowise init --force` if update "
+                "reports the same error."
+            ),
+        }
     return {
-        # The driver's own message: SQLAlchemy appends the whole compiled
-        # statement and its parameters, which is pages of SQL an agent cannot
-        # act on — and which carries the caller's own question back to them.
-        "error": (
-            "This repository's repowise index predates the installed "
-            f"repowise: {_driver_message(exc).splitlines()[0].strip()}"
-        ),
+        "error": error,
         "remedy": (
             "Retry this call once: the schema repair runs on every read and "
             "makes progress each time, so a partial repair can finish on the "
@@ -221,15 +240,21 @@ def _shape_broken_install(exc: Exception) -> dict[str, Any]:
     }
 
 
-def _shape_internal_error(tool: str, exc: Exception) -> dict[str, Any]:
+def _shape_internal_error(tool: str, exc: Exception, long_running: bool) -> dict[str, Any]:
     """Success-shaped response for an unexpected internal failure."""
+    if damage := damaged_index(exc):
+        return _shape_store_unavailable(Exception(" ".join(damage)))
+    # The driver's own words: SQLAlchemy appends the statement and its parameters.
+    cause = getattr(exc, "orig", None) or exc
     return {
-        "error": f"{tool} hit an internal error: {type(exc).__name__}: {exc}",
+        "error": f"{tool} hit an internal error: {type(exc).__name__}: {cause}",
         "guidance": (
             "Retry this call once. If it fails again, stop using this tool "
             "for the rest of the session and mention the error to the user "
             "— the other repowise tools are unaffected."
-        ),
+        )
+        if long_running
+        else "Run the command once more. If it fails again, `repowise doctor` checks the index.",
     }
 
 
@@ -252,15 +277,17 @@ def _exception_reason(exc: Exception) -> str:
 
 
 _SHAPES: dict[str, Callable[[str, Exception, bool], dict[str, Any]]] = {
-    "no_index": lambda tool, exc, long_running: _shape_not_indexed(),
+    "no_index": lambda tool, exc, long_running: (
+        _shape_not_indexed() if long_running else _no_index_in_the_shell()
+    ),
     "not_found": lambda tool, exc, long_running: _shape_unknown_repo(exc),
-    "index_behind": lambda tool, exc, long_running: _shape_stale_index(exc),
+    "index_behind": lambda tool, exc, long_running: _shape_stale_index(exc, long_running),
     "server_stale": lambda tool, exc, long_running: (
         _shape_stale_server(exc)
         if long_running and not isinstance(exc, ToolImportError)
         else _shape_broken_install(exc)
     ),
-    "internal": lambda tool, exc, long_running: _shape_internal_error(tool, exc),
+    "internal": _shape_internal_error,
 }
 
 

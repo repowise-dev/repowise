@@ -111,6 +111,11 @@ def silence_logs_for_machine_output():
 
             structlog.configure(**previous_structlog_config)
 
+#: ``ctx.meta`` key: the parameters of the command that writes a machine-readable
+#: format, for the root group, which reports its errors (``output.owes_document``).
+MACHINE_OUTPUT_KEY = "repowise.cli.machine_output"
+
+
 def silence_logs_for_machine_output_until_close() -> None:
     """Enter ``silence_logs_for_machine_output`` and restore it when the
     current click command finishes.
@@ -132,6 +137,7 @@ def silence_logs_for_machine_output_until_close() -> None:
     from repowise.cli import helpers as _facade  # patch point for tests
 
     ctx = click.get_current_context()
+    ctx.meta[MACHINE_OUTPUT_KEY] = ctx.params
     cm = _facade.silence_logs_for_machine_output()
     cm.__enter__()
     ctx.call_on_close(lambda: cm.__exit__(None, None, None))

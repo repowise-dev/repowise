@@ -950,7 +950,7 @@ async def _runtime_offer(repo_path: Path, head: str) -> list[dict] | None:
     from repowise.cli.helpers import repo_index_session
     from repowise.core.evidence.setup import load_runtime_offer
 
-    async with repo_index_session(repo_path) as opened:
+    async with repo_index_session(repo_path, optional=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -1030,7 +1030,7 @@ def _regression_causes(
 
     async def read() -> list[dict]:
         out: list[dict] = []
-        async with repo_index_session(repo_path) as opened:
+        async with repo_index_session(repo_path, optional=True) as opened:
             if opened is None:
                 return out
             session, repo_id = opened
