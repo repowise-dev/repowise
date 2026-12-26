@@ -33,8 +33,8 @@ async def refresh_unchanged_history(
     )
     from repowise.core.persistence.crud import (
         get_all_git_metadata,
+        get_detected_findings,
         get_file_language_map,
-        get_health_findings,
         get_health_metrics,
         upsert_health_findings,
         upsert_health_metrics,
@@ -53,7 +53,7 @@ async def refresh_unchanged_history(
         return 0
 
     findings_by_path: dict[str, list[Any]] = {}
-    for finding in await get_health_findings(session, repo_id, include_withheld=True):
+    for finding in await get_detected_findings(session, repo_id):
         findings_by_path.setdefault(finding.file_path, []).append(finding)
 
     cfg = HealthConfig.load(repo_path)
@@ -139,6 +139,10 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
     that re-derived the same history. Performance findings are left out: the
     rewrite skips them, so a difference in one would never settle.
     """
+    from repowise.core.analysis.health.history_refresh import REFRESHABLE_MARKERS
+
+    if _any_resolved(stored_findings, REFRESHABLE_MARKERS):
+        return True
     # By type too: a row from before the column names no dimension.
     performance = {
         f.biomarker_type
@@ -161,6 +165,14 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
     return key(refreshed.findings) != key(stored_findings)
 
 
+def _any_resolved(findings: list[Any], markers: frozenset[str]) -> bool:
+    """Whether one of the *markers* this run looked at again was marked resolved: the
+    rewrite opens the finding when it is still there, else notes that it is gone."""
+    return any(
+        getattr(f, "status", None) == "resolved" and f.biomarker_type in markers for f in findings
+    )
+
+
 async def _persist_neighbours(
     session: Any, repo_id: str, neighbours: list[Any], commit: str | None
 ) -> None:
@@ -170,7 +182,7 @@ async def _persist_neighbours(
     """
     from repowise.core.analysis.health.history_refresh import as_biomarker_result, replace_markers
     from repowise.core.persistence.crud import (
-        get_health_findings,
+        get_detected_findings,
         get_health_metrics,
         upsert_health_findings,
         upsert_health_metrics,
@@ -181,9 +193,7 @@ async def _persist_neighbours(
     paths = [n.file_path for n in neighbours]
     stored = {m.file_path: m for m in await get_health_metrics(session, repo_id, file_paths=paths)}
     findings: dict[str, list[Any]] = {}
-    for finding in await get_health_findings(
-        session, repo_id, file_paths=paths, include_withheld=True
-    ):
+    for finding in await get_detected_findings(session, repo_id, file_paths=paths):
         findings.setdefault(finding.file_path, []).append(finding)
 
     metrics, rewritten = [], []
@@ -196,7 +206,9 @@ async def _persist_neighbours(
         metrics.append(_refreshed_metric(moved, row, commit) | n.columns)
         # A rewrite gives a finding a new id, so only where one moved.
         was = [as_biomarker_result(f) for f in held if f.biomarker_type in n.markers]
-        if sorted(map(repr, was)) != sorted(map(repr, fresh)):
+        if _any_resolved(held, n.markers) or (
+            sorted(map(repr, was)) != sorted(map(repr, fresh))
+        ):
             rewritten.append(moved)
     await upsert_health_metrics(session, repo_id, metrics)
     if rewritten:
@@ -279,6 +291,7 @@ async def persist_partial_health(
     )
     from repowise.core.pipeline.persist import (
         _analyzed_commit,
+        leave_out_false_positives,
         path_liveness,
         persist_skipped_generated_placeholders,
     )
@@ -443,6 +456,8 @@ async def persist_partial_health(
                 # Never fails the run: the next update re-derives the whole thing
                 # from the stored git metadata, so nothing is stranded behind.
                 logger.debug("health_history_refresh_skipped", repo_id=repo_id, error=str(exc))
+    # For the files the refresh passes over, such as generated ones.
+    await leave_out_false_positives(session, repo_id)
     # The store now holds the merged repository, so the snapshot describes the
     # whole of it, not this run's changed files.
     from repowise.core.pipeline.persist import snapshot_health_from_store

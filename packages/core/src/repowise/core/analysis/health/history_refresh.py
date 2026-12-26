@@ -15,13 +15,16 @@ means a parse. They keep their stored findings until the file itself changes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import compress
 from typing import Any
 
 from .biomarker_names import canonical_biomarker
 from .biomarkers.base import BiomarkerResult, FileContext
 from .biomarkers.registry import registered_biomarkers
 from .complexity.languages import has_health_dialect
+from .finding_identity import finding_public_id
 from .governance import GOVERNANCE_BIOMARKERS
+from .marks import is_false_positive
 from .models import HealthFindingData, Severity
 from .rows import detail_map, field
 from .scoring import attach_impacts, file_score_fields, remap_severities, score_file
@@ -155,9 +158,15 @@ def replace_markers(
     fresh: list[BiomarkerResult],
     language: str,
 ) -> RefreshedFile:
-    """The file behind *metric* with its stored *markers* replaced by *fresh*, rescored."""
+    """The file behind *metric* with its stored *markers* replaced by *fresh*, rescored.
+
+    A false positive stays in the findings with no impact. A fresh finding is one
+    when its stored row was marked so.
+    """
     path = field(metric, "file_path", "")
+    marked = {field(f, "public_id", None) for f in stored_findings if is_false_positive(f)}
     kept: list[BiomarkerResult] = []
+    counted: list[bool] = []
     governance: list[HealthFindingData] = []
     for stored in stored_findings:
         marker = field(stored, "biomarker_type", "")
@@ -171,12 +180,16 @@ def replace_markers(
             governance.append(_carry(stored, path))
             continue
         kept.append(as_biomarker_result(stored))
+        counted.append(not is_false_positive(stored))
 
     results = kept + fresh
-    scores, deductions = score_file(results, language)
-    rescored = attach_impacts(results, deductions, language)
+    rescored = attach_impacts(results, [0.0] * len(results), language)
     for finding in rescored:
         finding.file_path = path
+    counted += [not marked or finding_public_id(f) not in marked for f in rescored[len(kept) :]]
+    scores, deductions = score_file(compress(results, counted), language)
+    for finding, deduction in zip(compress(rescored, counted), deductions, strict=True):
+        finding.health_impact = round(deduction, 3)
     numbers = file_score_fields(_analysed(language, metric), scores, rescored)
     rescored.extend(governance)
     return RefreshedFile(file_path=path, findings=rescored, **numbers)

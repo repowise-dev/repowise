@@ -27,6 +27,7 @@ from .duplication import ClonePair, DuplicationReport
 from .finding_identity import SYMBOL_INDEX_KEY, SYMBOL_KEY, SYMBOL_LINE_KEY
 from .function_blame_rollup import blame_commit_entries, commit_spans
 from .history_refresh import BLAME_MARKERS, as_biomarker_result
+from .marks import is_detected
 from .models import HealthFileMetricData, HealthFindingData, Severity
 from .pool_jobs import ExtractMethodJob, extract_method_units
 from .reexport_only import is_reexport_only
@@ -456,6 +457,8 @@ class FileEvaluator:
         out = []
         claimed: set[int] = set()  # function start lines a replayed hotspot took
         for stored in self.analyzer.stored_blame_findings.get(ctx.file_path, ()):
+            if not is_detected(stored):
+                continue
             replayed = as_biomarker_result(stored)
             if replayed.biomarker_type not in BLAME_MARKERS or replayed.biomarker_type in disabled:
                 continue

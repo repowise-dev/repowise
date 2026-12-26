@@ -24,7 +24,6 @@ when ``--full`` is passed.
 
 from __future__ import annotations
 
-import contextlib
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -684,11 +683,9 @@ async def _recompute_full_tier_health(
     from repowise.core.persistence import get_session
 
     try:
-        from repowise.core.analysis.health.trends import snapshot_fields
         from repowise.core.persistence.crud import (
             save_health_findings,
             save_health_metrics,
-            save_health_snapshot,
         )
         from repowise.core.pipeline.orchestrator import _run_health_analysis
         from repowise.core.workspace.update import get_head_commit
@@ -708,9 +705,12 @@ async def _recompute_full_tier_health(
                     health_report.metrics or [],
                     analyzed_commit=get_head_commit(repo_path),
                 )
-                if health_report.findings:
-                    await save_health_findings(session, repo_id, health_report.findings)
-                from repowise.core.pipeline.persist import persist_skipped_generated_placeholders
+                await save_health_findings(session, repo_id, health_report.findings or [])
+                from repowise.core.pipeline.persist import (
+                    leave_out_false_positives,
+                    persist_skipped_generated_placeholders,
+                    snapshot_health_from_store,
+                )
 
                 await persist_skipped_generated_placeholders(
                     session,
@@ -718,13 +718,8 @@ async def _recompute_full_tier_health(
                     repo_path=repo_path,
                     analyzed_commit=get_head_commit(repo_path),
                 )
-                kpis = health_report.kpis or {}
-                with contextlib.suppress(Exception):  # snapshot is best-effort
-                    fields = snapshot_fields(
-                        kpis, health_report.metrics or [], health_report.findings or []
-                    )
-                    if fields is not None:
-                        await save_health_snapshot(session, repo_id, **fields)
+                await leave_out_false_positives(session, repo_id)
+                await snapshot_health_from_store(session, repo_id)
             console.print(
                 f"Code health recomputed at FULL tier: "
                 f"[cyan]{len(health_report.findings)}[/cyan] findings."

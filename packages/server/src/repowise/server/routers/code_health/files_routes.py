@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.finding_registry import FILE_HOLDS, HELD_ORIGINS, split_gated
+from repowise.core.analysis.health.marks import counts_in_score
 from repowise.core.analysis.health.perf.coverage import supported_perf_languages
 from repowise.core.analysis.health.suggestions import suggestion_for as _suggestion_for
 from repowise.core.analysis.health.trends import file_trend
@@ -166,9 +167,10 @@ async def file_score_breakdown(
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
     metrics = await crud.get_health_metrics(session, repo_id, file_paths=[file_path])
-    findings = await crud.get_health_findings(
-        session, repo_id, file_path=file_path, include_unverified=True
+    detected = await crud.get_health_findings(
+        session, repo_id, file_path=file_path, status="all", include_unverified=True
     )
+    findings = [f for f in detected if f.status == "open"]
     files = {m.file_path: m for m in metrics}
     # The score counts every finding; a gated one is held back from the list
     # and the breakdown, and ``gated`` says how many. History markers are held
@@ -176,7 +178,7 @@ async def file_score_breakdown(
     # counted.
     scored, _ = split_gated(
         "health",
-        findings,
+        [f for f in detected if counts_in_score(f)],
         kind="biomarker_type",
         include_unverified=include_unverified,
         files=files,

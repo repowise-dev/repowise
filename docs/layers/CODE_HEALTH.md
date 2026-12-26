@@ -147,6 +147,10 @@ survives re-indexing, and a re-detected `resolved` finding reopens. When a file 
 index (a branch switch, a revert, an exclude), its triaged findings and its coverage are
 hidden, and they are back when the file is. They also follow a rename.
 
+A false positive does not count in the score of its file. An acknowledged finding still
+does. The score follows a mark at the next `repowise update` that has changes, or at the
+next full index.
+
 ### Detector families
 
 The 59 detectors fall into families whose caps keep any one from dominating a file.

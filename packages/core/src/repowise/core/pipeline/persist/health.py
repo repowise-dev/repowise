@@ -50,6 +50,49 @@ async def _analyzed_commit(session: Any, repo_id: str) -> str | None:
     return get_head_commit(local_path) if local_path is not None else None
 
 
+async def leave_out_false_positives(session: Any, repo_id: str) -> None:
+    """Score each file with a marked false positive again, without that finding.
+
+    An analysis scores a file before its findings meet the marks people left on
+    them, so every writer of an analysis runs this over the rows it wrote. Files
+    without such a mark are not touched.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.analysis.health.governance import GOVERNANCE_BIOMARKERS
+    from repowise.core.analysis.health.history_refresh import replace_markers
+    from repowise.core.analysis.health.scoring import SCORE_FIELDS
+    from repowise.core.persistence.crud import (
+        get_detected_findings,
+        get_file_language_map,
+        get_health_metrics,
+    )
+    from repowise.core.persistence.models import HealthFinding
+
+    marked = select(HealthFinding.file_path).where(
+        HealthFinding.repository_id == repo_id, HealthFinding.status == "false_positive"
+    )
+    paths = sorted(set((await session.execute(marked)).scalars()))
+    if not paths:
+        return
+    by_path: dict[str, list[Any]] = {}
+    for finding in await get_detected_findings(session, repo_id, file_paths=paths):
+        if finding.biomarker_type not in GOVERNANCE_BIOMARKERS:
+            by_path.setdefault(finding.file_path, []).append(finding)
+    languages = await get_file_language_map(session, repo_id)
+    for metric in await get_health_metrics(session, repo_id, file_paths=paths):
+        rows = by_path.get(metric.file_path, [])
+        if not any(row.status == "false_positive" for row in rows):
+            continue
+        language = languages.get(metric.file_path, "")
+        rescored = replace_markers(metric, rows, frozenset(), [], language)
+        for name in SCORE_FIELDS:
+            setattr(metric, name, getattr(rescored, name))
+        for row, finding in zip(rows, rescored.findings, strict=True):
+            row.health_impact = finding.health_impact
+    await session.flush()
+
+
 async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
@@ -298,6 +341,7 @@ async def _persist_health_subsystems(
     findings = list(getattr(hr, "findings", None) or [])
     async with session.begin_nested():
         await save_health_findings(session, repo_id, findings)
+        await leave_out_false_positives(session, repo_id)
         await save_refactoring_suggestions(
             session,
             repo_id,

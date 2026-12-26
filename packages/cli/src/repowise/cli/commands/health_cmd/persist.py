@@ -348,7 +348,6 @@ def _persist_health(repo_path: object, *, report: object) -> None:
     returns; the CLI does not crash.
     """
     from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
-    from repowise.core.analysis.health.trends import snapshot_fields
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -358,7 +357,6 @@ def _persist_health(repo_path: object, *, report: object) -> None:
         get_repository_by_path,
         save_health_findings,
         save_health_metrics,
-        save_health_snapshot,
     )
     from repowise.core.workspace.update import get_head_commit
 
@@ -384,9 +382,12 @@ def _persist_health(repo_path: object, *, report: object) -> None:
                 analyzed_commit=get_head_commit(repo_path),
             )
             findings = list(getattr(report, "findings", []) or [])
-            if findings:
-                await save_health_findings(session, repo_id, findings)
-            from repowise.core.pipeline.persist import persist_skipped_generated_placeholders
+            await save_health_findings(session, repo_id, findings)
+            from repowise.core.pipeline.persist import (
+                leave_out_false_positives,
+                persist_skipped_generated_placeholders,
+                snapshot_health_from_store,
+            )
 
             await persist_skipped_generated_placeholders(
                 session,
@@ -395,14 +396,9 @@ def _persist_health(repo_path: object, *, report: object) -> None:
                 analyzed_commit=get_head_commit(repo_path),
             )
 
-            kpis = getattr(report, "kpis", {}) or {}
-            metrics = getattr(report, "metrics", []) or []
-            try:
-                fields = snapshot_fields(kpis, metrics, findings)
-                if fields is not None:
-                    await save_health_snapshot(session, repo_id, **fields)
-            except Exception as exc:
-                console.print(f"[yellow]Snapshot write skipped: {exc}[/yellow]")
+            await leave_out_false_positives(session, repo_id)
+            if not await snapshot_health_from_store(session, repo_id):
+                console.print("[yellow]Snapshot write skipped.[/yellow]")
 
             await session.commit()
 

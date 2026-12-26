@@ -73,11 +73,12 @@ def _lifted(
     after: list[BiomarkerResult] = []
     for f in findings:
         # Governance is written by a later pass that deducts nothing
-        # (``history_refresh``); a stored ``resolved`` row is no longer detected;
+        # (``history_refresh``); a stored ``resolved`` row is no longer detected
+        # and a false positive never counted (``marks``);
         # an advisory row deducts nothing, and the scorer here has no language.
         if (
             field(f, "biomarker_type", "") in GOVERNANCE_BIOMARKERS
-            or field(f, "status", None) == "resolved"
+            or field(f, "status", None) in ("resolved", "false_positive")
             or finding_is_advisory(f)
         ):
             continue
