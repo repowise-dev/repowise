@@ -24,6 +24,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from ..analysis.git_cli import GIT
+from ..author_identity import clean_git_text
 from ..co_change import CO_CHANGE_DECAY_TAU
 from ..fsutils import atomic_write_text
 from .config import WorkspaceConfig, ensure_workspace_data_dir
@@ -319,7 +321,7 @@ def _parse_git_log(
     try:
         result = subprocess.run(
             [
-                "git",
+                *GIT,
                 "log",
                 f"-{commit_limit}",
                 # %x01 separator: author names may contain "|"
@@ -333,6 +335,7 @@ def _parse_git_log(
             text=True,
             timeout=60,
             encoding="utf-8",
+            errors="surrogateescape",
         )
         if result.returncode != 0:
             _log.debug("git log failed for %s: %s", repo_path, result.stderr)
@@ -344,13 +347,13 @@ def _parse_git_log(
     commits: list[_GitCommit] = []
     current: _GitCommit | None = None
 
-    for line in result.stdout.splitlines():
+    for line in result.stdout.split("\n"):
         if line.startswith("\x00") or line == "\x00":
             # Commit boundary — flush previous, parse header
             if current is not None and current.files:
                 commits.append(current)
 
-            header = line.lstrip("\x00").strip()
+            header = (clean_git_text(line) or "").lstrip("\x00").strip()
             parts = header.split("\x01", 3)
             if len(parts) >= 3:
                 email = parts[0].strip()
@@ -370,7 +373,10 @@ def _parse_git_log(
                 current = None
         elif current is not None:
             path = line.strip()
-            if path:
+            readable = clean_git_text(path)
+            if readable != path:
+                _log.debug("co-change skips a name that is not valid UTF-8: %s", readable)
+            elif path:
                 current.files.append(path)
 
     # Flush last commit

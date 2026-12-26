@@ -14,11 +14,13 @@ from repowise.core.analysis.change_risk import (
     change_risk_payload,
     extract_commit_features,
     extract_range_features,
+    extract_worktree_features,
     features_from_file_changes,
     score_change,
     score_live_change,
     working_tree_is_dirty,
 )
+from repowise.core.analysis.change_risk.baseline import baseline_samples
 from repowise.core.analysis.change_risk.model import _CONSTANTS, _sigmoid
 
 
@@ -269,6 +271,12 @@ def test_untracked_python_file_makes_the_tree_dirty(git_repo: Path) -> None:
     assert working_tree_is_dirty(str(git_repo))
 
 
+@pytest.mark.parametrize("name", ["café.py", "日本.py", "with space.py"])
+def test_an_untracked_file_git_would_quote_makes_the_tree_dirty(git_repo: Path, name: str) -> None:
+    (git_repo / name).write_text("x = 1\n", encoding="utf-8")
+    assert working_tree_is_dirty(str(git_repo))
+
+
 def test_untracked_python_directory_makes_the_tree_dirty(git_repo: Path) -> None:
     """An untracked directory holding a .py file is a code change."""
     (git_repo / "newpkg").mkdir()
@@ -335,6 +343,16 @@ def test_a_line_ending_only_change_does_not_make_the_tree_dirty(git_repo: Path) 
     assert not working_tree_is_dirty(str(git_repo))
     (git_repo / "a.py").write_bytes(b"x = 1\r\ny = 3\n")
     assert working_tree_is_dirty(str(git_repo))
+
+
+def test_a_file_with_a_non_ascii_name_counts_toward_the_change(git_repo: Path) -> None:
+    sha = _commit(git_repo, {"src/café.py": "x = 1\ny = 2\n"}, "add café")
+    f = extract_commit_features(str(git_repo), sha, extensions=(".py",))
+    assert (f.nf, f.la, f.file_churn) == (1, 2, (("src/café.py", 2),))
+    (git_repo / "src" / "café.py").write_text("x = 1\ny = 3\n", encoding="utf-8")
+    assert extract_worktree_features(str(git_repo), extensions=(".py",)).nf == 1
+    sampled = baseline_samples(str(git_repo), "HEAD", limit=1, extensions=(".py",))
+    assert len(sampled) == 1
 
 
 def test_extract_commit_features_counts_diffusion(git_repo: Path) -> None:
