@@ -140,6 +140,7 @@ def regenerate_deterministic_pages(
     degraded: list[str],
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
+    kg_data: dict | None = None,
     full_scope: bool = False,
     stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
@@ -168,6 +169,7 @@ def regenerate_deterministic_pages(
         degraded=degraded,
         dead_code_report=dead_code_report,
         prior_page_ids=prior_page_ids,
+        kg_data=kg_data,
         degrade_label="Template page refresh",
         full_scope=full_scope,
         stats_out=stats_out,
@@ -190,6 +192,7 @@ def regenerate_deterministic_page_ids(
     degraded: list[str],
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
+    kg_data: dict | None = None,
     vector_store: Any = None,
     stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
@@ -228,6 +231,7 @@ def regenerate_deterministic_page_ids(
         degraded=degraded,
         dead_code_report=dead_code_report,
         prior_page_ids=prior_page_ids,
+        kg_data=kg_data,
         degrade_label="Structural page refresh",
         only_page_ids=page_ids,
         vector_store=vector_store,
@@ -337,6 +341,7 @@ def _render_pages(
     degraded: list[str],
     dead_code_report: Any,
     prior_page_ids: dict | None,
+    kg_data: dict | None,
     degrade_label: str,
     full_scope: bool = False,
     only_page_ids: set[str] | None = None,
@@ -437,6 +442,7 @@ def _render_pages(
                     git_meta_map=git_meta_map,
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
+                    kg_data=kg_data,
                     only_page_ids=only_page_ids,
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
@@ -446,6 +452,9 @@ def _render_pages(
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )
+            refused = getattr(generator, "embed_refused_pages", 0)
+            if refused:
+                stats_out["embed_refused_pages"] = stats_out.get("embed_refused_pages", 0) + refused
             error_type = getattr(generator, "embed_error_type", None)
             if error_type and not stats_out.get("embed_error_type"):
                 stats_out["embed_error_type"] = error_type

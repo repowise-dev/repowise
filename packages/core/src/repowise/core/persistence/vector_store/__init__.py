@@ -29,6 +29,7 @@ from __future__ import annotations
 from ._base import (
     EMBED_TEXT_MAX_CHARS,
     FILE_VOCABULARY_KEY,
+    STORED_SNIPPET_CHARS,
     BatchChunkFailure,
     BatchEmbeddingError,
     VectorStore,
@@ -43,12 +44,29 @@ from ._base import (
 from .in_memory import InMemoryVectorStore
 from .numpy_store import NumpyVectorStore
 from .pgvector_store import PgVectorStore
+from .recovery import (
+    DEBT_FILENAME,
+    EmbeddingDebt,
+    EmbedOutcome,
+    debt_of,
+    debt_path,
+    embed_owed,
+    embed_pages,
+    embed_with_recovery,
+    owed_page_ids,
+    read_debt,
+    write_debt,
+)
 
 __all__ = [
+    "DEBT_FILENAME",
     "EMBED_TEXT_MAX_CHARS",
     "FILE_VOCABULARY_KEY",
+    "STORED_SNIPPET_CHARS",
     "BatchChunkFailure",
     "BatchEmbeddingError",
+    "EmbedOutcome",
+    "EmbeddingDebt",
     "InMemoryVectorStore",
     "NumpyVectorStore",
     "PgVectorStore",
@@ -56,8 +74,16 @@ __all__ = [
     "cap_embed_text",
     "consume_truncated_embed_count",
     "cosine_similarity",
+    "debt_of",
+    "debt_path",
     "embed_item",
+    "embed_owed",
+    "embed_pages",
     "embed_text_max_chars",
+    "embed_with_recovery",
+    "owed_page_ids",
+    "read_debt",
     "reset_truncated_embed_count",
     "truncated_embed_count",
+    "write_debt",
 ]

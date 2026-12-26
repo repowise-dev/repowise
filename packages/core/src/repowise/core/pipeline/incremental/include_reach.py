@@ -320,9 +320,9 @@ def _context_readers(
     every unit reaches it reads it through its own context, for an alias
     followed there; and the same for each of those in turn.
     """
-    from .affected import _MAX_SCOPE_SHARE, _SCOPE_FLOOR
+    from .affected import MAX_SCOPE_SHARE, SCOPE_FLOOR
 
-    limit = max(_SCOPE_FLOOR, _MAX_SCOPE_SHARE * len(parsed_files))
+    limit = max(SCOPE_FLOOR, MAX_SCOPE_SHARE * len(parsed_files))
     readers, pending = {header}, [header]
     while pending:
         node = pending.pop()

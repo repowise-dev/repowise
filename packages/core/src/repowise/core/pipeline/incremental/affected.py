@@ -36,12 +36,15 @@ from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE
 
 from ._common import logger
 
-# Above this share of the repository's resolvable files, a patch saves too
-# little over the full build to be worth its bookkeeping (measured: at a quarter
-# of the files the patch costs about what the full build does). A scope of a
-# few files is always cheap, whatever the repository's size.
-_MAX_SCOPE_SHARE = 0.2
-_SCOPE_FLOOR = 8
+# Above this share of the repository's resolvable files the update rebuilds the graph.
+# Not measured for every language, and a C or C++ patch can run twice, so it is low.
+MAX_SCOPE_SHARE = 0.2
+# The share where every file to redo is in one of these languages, measured on repositories
+# of each: a patch of half the files takes 60 to 75% of the time of a full build.
+_MAX_MEASURED_SCOPE_SHARE = 0.5
+_MEASURED_LANGUAGES = frozenset({"python", "typescript", "javascript", "go"})
+# A scope of a few files is always cheap, whatever the repository's size.
+SCOPE_FLOOR = 8
 
 # Edges that are not one file resolving another: containment, and git history.
 _NON_RESOLUTION_EDGES = CONTAINMENT_EDGE_TYPES | TEMPORAL_EDGE_TYPES
@@ -751,7 +754,13 @@ def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
         if language not in PATCHABLE_LANGUAGES and _resolvable(parsed):
             return f"{path}: a {language} file the edit affects is not patched"
     resolvable = sum(1 for parsed in parsed_files.values() if _resolvable(parsed))
-    if len(scope) > max(_SCOPE_FLOOR, _MAX_SCOPE_SHARE * resolvable):
+    languages = {
+        parsed_files[p].file_info.language
+        for p in scope
+        if p in parsed_files and _resolvable(parsed_files[p])
+    }
+    share = _MAX_MEASURED_SCOPE_SHARE if languages <= _MEASURED_LANGUAGES else MAX_SCOPE_SHARE
+    if len(scope) > max(SCOPE_FLOOR, share * resolvable):
         return f"the edit reaches {len(scope)} of {resolvable} files"
     return None
 

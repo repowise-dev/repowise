@@ -25,6 +25,7 @@ class FilePageContext:
     pagerank_score: float
     betweenness_score: float
     community_id: int
+    # Files that use this one and files it uses, by any link: import, type, framework.
     dependents: list[str]
     dependencies: list[str]
     is_api_contract: bool
@@ -65,6 +66,10 @@ class FilePageContext:
     kg_tour_step: dict | None = None
     kg_tags: list[str] = field(default_factory=list)
     kg_node_summary: str = ""
+    # The ``dependents`` and ``dependencies`` whose link is not an import (a type
+    # of the same package, a framework registration): text saying "import" skips them.
+    dependents_not_importing: frozenset[str] = frozenset()
+    dependencies_not_imported: frozenset[str] = frozenset()
     # The words the file's own source uses, bounded and ordered
     # most-distinguishing first. See ``context/file_vocabulary.py`` for what
     # goes in it and why, including why it is not the repo-level vocabulary in

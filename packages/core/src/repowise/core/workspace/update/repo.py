@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...ingestion.git_indexer import GIT_HISTORY_VERSION_KEY, git_history_stale
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
@@ -17,8 +17,12 @@ from ...pipeline.incremental.prune import (
     PRUNE_HOLD_MESSAGE,
     PRUNE_REFUSED_AT,
     PruneHoldError,
+    standing_hold,
 )
 from .state import commit_exists, get_head_commit, member_error, read_repo_state
+
+if TYPE_CHECKING:
+    from ...pipeline.persist import HeldPrune
 
 _log = logging.getLogger("repowise.workspace.update")
 
@@ -158,6 +162,8 @@ class RepoUpdateResult:
     graph_update: dict[str, Any] | None = None
     prune_refused: bool = False
     failed_steps: list[str] = field(default_factory=list)
+    # What a new refusal was judged on, recorded with the hold.
+    prune_held: HeldPrune | None = None
     # The state.json "pending_repair" marker this run leaves: the range a
     # range-scoped persist step failed on, so the next update re-covers it.
     # None clears the marker.
@@ -685,6 +691,14 @@ async def update_single_repo_index(
 
     alias = repo_path.name
     state = read_repo_state(repo_path)
+    if standing_hold(repo_path, state):
+        # Rebuilding would end at the same refusal and be thrown away.
+        return RepoUpdateResult(
+            alias=alias,
+            updated=False,
+            error=PRUNE_HOLD_MESSAGE,
+            prune_refused=True,
+        )
     base_ref = state.get("last_sync_commit")
     merged_excludes = await _merged_repo_excludes(repo_path, exclude_patterns)
     repo_config = load_repo_config(repo_path)
@@ -860,7 +874,7 @@ async def _try_incremental_update(
     except PruneHoldError as exc:
         return RepoUpdateResult(
             alias=repo_path.name, updated=False, error=str(exc),
-            prune_refused=True, failed_steps=list(exc.failed_steps),
+            prune_refused=True, failed_steps=list(exc.failed_steps), prune_held=exc.held,
         ), None
     except DocumentExtractionError:
         raise

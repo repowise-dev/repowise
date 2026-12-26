@@ -117,7 +117,13 @@ def _workspace_update(
     )
     failed: list[str] = []
     if not dry_run and scan.up_to_date_repos:
+        from .owed_vectors import settle_member
+
         broken = _reconcile_up_to_date(ws_root, scan.up_to_date_repos)
+        for repo_path, _head in scan.up_to_date_repos:
+            error = settle_member(repo_path, index_only=index_only, docs_flag=docs_flag)
+            if error is not None:
+                broken.setdefault(repo_path, error)
         for entry in ws_config.repos:
             error = broken.get((ws_root / entry.path).resolve())
             if error is not None:

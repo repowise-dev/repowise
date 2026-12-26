@@ -290,7 +290,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     from repowise.core.pipeline.incremental.prune import clear_prune_refusal
     from repowise.core.pipeline.index_ahead import clear_index_ahead
 
-    clear_prune_refusal(base_state)
+    clear_prune_refusal(base_state, repo_path)
     clear_index_ahead(base_state)
     base_state["last_sync_commit"] = head
     docs_mode = _docs_mode(run)

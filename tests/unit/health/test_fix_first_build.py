@@ -103,7 +103,7 @@ def test_text_quotes_the_stored_numbers() -> None:
     # The size is a fact; the why says why it matters here.
     assert core.why == (
         "run has many paths; easier to read and change once split; "
-        "its file is imported by 9 files, changed 12 times in 90 days."
+        "its file is used by 9 files, changed 12 times in 90 days."
     )
     assert ("size", "CCN 44, 50 lines, nests 4 deep") in [(f.label, f.value) for f in core.facts]
     assert core.action.steps[0].text == "Extract lines 20-35 of run into sum_rows(rows, limit) -> total"
@@ -754,9 +754,9 @@ def test_a_function_item_shows_its_own_history_never_another_functions() -> None
 
 def test_a_function_item_says_its_file_is_imported_not_that_it_is() -> None:
     core = next(i for i in _build().items if i.kind == "refactor")
-    assert core.why.endswith("its file is imported by 9 files, changed 12 times in 90 days.")
-    assert core.risk.text == "Touches 1 file; its file is imported by 9 files."
-    assert ("files that import its file", "9") in [(f.label, f.value) for f in core.facts]
+    assert core.why.endswith("its file is used by 9 files, changed 12 times in 90 days.")
+    assert core.risk.text == "Touches 1 file; its file is used by 9 files."
+    assert ("files that use its file", "9") in [(f.label, f.value) for f in core.facts]
 
 
 def test_history_matches_the_items_qualified_symbol() -> None:

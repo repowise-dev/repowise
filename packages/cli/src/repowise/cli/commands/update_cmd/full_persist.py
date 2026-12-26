@@ -364,14 +364,14 @@ DOCS_STEPS: tuple[Step, ...] = (
     Step("Retired page sweep", sweep_retired_step),
     Step("Stale-page decay", decay_stale_pages),
     DOCUMENT_SECTIONS_STEP,
-    # After the sections, which are related pages too.
-    Step("Related-pages backfill", backfill_related),
-    Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
         persist_knowledge_graph,
         when=lambda ctx: ctx.knowledge_graph_result is not None,
     ),
+    # After the sections, which are related pages too, and the layers, which place new files.
+    Step("Related-pages backfill", backfill_related),
+    Step("Page tree rebuild", rebuild_tree),
     Step("Decisions", persist_decisions, guarded=False),
     Step("Decision lifecycle", apply_lifecycle, guarded=False),
     # The index write's health step replaced every open finding of an edited file.

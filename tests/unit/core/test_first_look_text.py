@@ -65,14 +65,14 @@ _FACTS: dict[str, dict] = {
         "symbol": "build",
         "title": "Split build into 6 helpers",
         "facts": {"finding": "Complex method", "size": "CCN 49, 202 lines",
-                  "files that import its file": "1", "changes in 90 days": "3"},
+                  "files that use its file": "1", "changes in 90 days": "3"},
         "verify": "pytest tests/test_build.py",
     },
     "finding": {
         "symbol": "Big",
         "title": "Break up Big (CCN 138, 536 lines)",
         "facts": {"finding": "Complex method", "size": "CCN 138, 536 lines",
-                  "files that import its file": "75", "changes in 90 days": "6"},
+                  "files that use its file": "75", "changes in 90 days": "6"},
         "verify": None,
     },
     "lowest_health_file": {"score": 1.0, "band": "at_risk", "nloc": 300},
@@ -389,7 +389,7 @@ def test_an_intro_that_describes_its_section_is_refused() -> None:
 def test_a_functions_importers_are_its_files() -> None:
     """No file imports a function on its own: the count reads as its file's."""
     text = item_text(_item("health", "finding", "src/big.py"))
-    assert "its file is imported by 75 files" in text
+    assert "its file is used by 75 files" in text
     assert "import it" not in text
 
 

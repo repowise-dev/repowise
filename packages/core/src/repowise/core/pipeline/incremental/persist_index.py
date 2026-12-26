@@ -509,6 +509,9 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
+    from ..persist import HeldPrune
+
+    held = HeldPrune()
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -522,6 +525,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         health_report=ctx.partial_health_report,
         pruned=ctx.pruned_paths,
         left_index=_left_index(ctx),
+        held=held,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
@@ -529,7 +533,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         timings=ctx.timings,
     )
     if ctx.prune_refusals:
-        raise PruneHoldError(ctx.failed_steps or ())
+        raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
@@ -707,14 +711,14 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     ),
     Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
     DOCUMENT_SECTIONS_STEP,
-    # After the sections, which are related pages too.
-    Step("Related-pages backfill", backfill_related),
-    Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
         persist_knowledge_graph,
         when=lambda ctx: ctx.knowledge_graph_result is not None,
     ),
+    # After the sections, which are related pages too, and the layers, which place new files.
+    Step("Related-pages backfill", backfill_related),
+    Step("Page tree rebuild", rebuild_tree),
     Step("Decision purge", purge_retired_decisions),
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),

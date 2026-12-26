@@ -46,7 +46,7 @@ def test_only_a_real_embedder_that_failed_is_an_error():
     message = embed_failure_message("ollama", 5)
     assert message is not None
     assert "5 page(s)" in message
-    assert "repowise reindex" in message
+    assert "repowise update" in message
     # No reinstall advice: the store needs no package of its own, and a refused
     # dimension setting was once sent to reinstall one (issue #5738).
     assert "reinstall" not in message

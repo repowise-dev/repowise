@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
-from types import SimpleNamespace
 from typing import Any
 
 import structlog
@@ -44,23 +43,29 @@ def _co_change_partners(git_meta: dict | None) -> list[tuple[str, float]]:
 
 
 def _module_siblings(
-    module_groups: list[Any] | None, pages: list[Any]
+    module_groups: list[Any] | None, members: Iterable[list[str]]
 ) -> dict[str, list[str]]:
-    """``path -> ordered sibling paths`` from the module groups.
+    """``path -> the ordered files of its module``, itself included.
 
-    Without groups, from the members the stored module pages record.
+    From the module groups, or without them from *members*. The files of one
+    module share one list, as a module can hold thousands.
     """
     siblings: dict[str, list[str]] = {}
-    for group in _recorded_groups(pages) if module_groups is None else module_groups:
-        paths = list(getattr(group, "file_paths", ()) or ())
-        for path in paths:
+    groups = (
+        members
+        if module_groups is None
+        else [getattr(group, "file_paths", ()) or () for group in module_groups]
+    )
+    for paths in groups:
+        shared = list(paths)
+        for path in shared:
             # First group wins. The concept partition is disjoint, so this
             # only matters if a caller ever passes overlapping groups.
-            siblings.setdefault(path, [p for p in paths if p != path])
+            siblings.setdefault(path, shared)
     return siblings
 
 
-def module_of_path(pages: list[Any]) -> dict[str, str]:
+def _module_of_path(module_files: dict[str, list[str]]) -> dict[str, str]:
     """``file path -> the module page id that documents it``.
 
     Read from the pages' own recorded membership rather than from the run's
@@ -73,25 +78,53 @@ def module_of_path(pages: list[Any]) -> dict[str, str]:
     disagreed would put a page's neighbours somewhere its children are not.
     """
     out: dict[str, str] = {}
-    for page in pages:
-        if getattr(page, "page_type", "") != "module_page":
-            continue
-        for member in page.metadata.get("file_paths") or []:
-            if not isinstance(member, str):
-                continue
-            current = out.get(member)
-            if current is None or page.page_id < current:
-                out[member] = page.page_id
+    for page_id, members in module_files.items():
+        for member in members:
+            out.setdefault(member, page_id)
     return out
 
 
-def _recorded_groups(pages: list[Any]) -> list[Any]:
-    """The module groups as the stored module pages record them."""
-    return [
-        SimpleNamespace(file_paths=[p for p in members if isinstance(p, str)])
+def module_members(pages: list[Any]) -> dict[str, list[str]]:
+    """``module page id -> the files it records``, lowest page id first."""
+    return {
+        page.page_id: [p for p in members if isinstance(p, str)]
         for page in sorted(pages, key=lambda p: p.page_id)
         if page.page_type == "module_page" and (members := page.metadata.get("file_paths"))
-    ]
+    }
+
+
+def place_unlisted_files(
+    members: dict[str, list[str]],
+    files: set[str],
+    *,
+    layer_of_file: dict[str, str],
+    package_roots: Iterable[str],
+) -> tuple[dict[str, list[str]], list[list[str]]]:
+    """Where a full index would put the code files that no module page lists.
+
+    *files* are all the files a full index groups. An update leaves the module
+    pages as they are, so none lists a file it added.
+    Returns *members* with each file that a full grouping only adds to one of them,
+    and the groups that hold unlisted files alone. A file whose group would move
+    others too is in neither: it has no module until the module pages are written
+    again.
+    """
+    from .concept_tree.grouping import group_files
+
+    live = {pid: [p for p in paths if p in files] for pid, paths in members.items()}
+    module_with = {frozenset(paths): pid for pid, paths in live.items() if paths}
+    unlisted = files.difference(*live.values())
+    placed = dict(members)
+    apart: list[list[str]] = []
+    for group in group_files(files, layer_of_file=layer_of_file, package_roots=package_roots):
+        if unlisted.isdisjoint(group.members):
+            continue
+        listed = frozenset(group.members) - unlisted
+        if not listed:
+            apart.append(list(group.members))
+        elif page_id := module_with.get(listed):
+            placed[page_id] = list(group.members)
+    return placed, apart
 
 
 def _module_adjacency(
@@ -196,9 +229,10 @@ def attach_related_pages(
     import_edges: list[tuple[str, str]] | None = None,
     git_meta_map: dict[str, dict] | None = None,
     module_groups: list[Any] | None = None,
+    members: dict[str, list[str]] | None = None,
+    apart: Iterable[list[str]] = (),
     pagerank: dict[str, float] | None = None,
     prior_page_ids: Any = None,
-    kept_siblings: dict[str, list[str]] | None = None,
 ) -> None:
     """Populate ``metadata['related_pages']`` on file-backed and module pages.
 
@@ -212,10 +246,9 @@ def attach_related_pages(
     subsystem page could reach its files and its parent, and nothing across.
 
     Without ``module_groups`` (they exist only during a full generation), a
-    file's siblings are the members its module page records.
-
-    ``kept_siblings`` (``page id -> sibling page ids``) names the siblings of pages
-    whose file is in no module.
+    file's siblings are the members its module page records, or those of
+    *members* (``module page id -> files``) and *apart* (modules without a page),
+    which an update hands over (:func:`place_unlisted_files`).
 
     ``prior_page_ids`` widens resolution beyond this run's page set: on an
     incremental update only the affected pages are regenerated, so without
@@ -243,13 +276,14 @@ def attach_related_pages(
         imports_of.setdefault(src, []).append(dst)
         imported_by.setdefault(dst, []).append(src)
 
-    siblings = _module_siblings(module_groups, pages)
-    loose_siblings = kept_siblings or {}
+    if members is None:
+        members = module_members(pages)
+    siblings = _module_siblings(module_groups, [*members.values(), *apart])
 
     # Module neighbours, computed once over the whole page set rather than per
     # page. Skipped entirely when no module page is present, which is the
     # common case on a scoped file-page run.
-    module_of = module_of_path(pages)
+    module_of = _module_of_path(members)
     module_adj = (
         _module_adjacency(module_of, import_edges, git_meta_map) if module_of else {}
     )
@@ -269,6 +303,7 @@ def attach_related_pages(
             link.get("target_page_id") for link in page.metadata.get("wiki_links") or []
         }
 
+        candidates: dict[str, Iterable[tuple[str, float]]]
         if is_module:
             by_reason = module_adj.get(page.page_id, {})
             candidates = {
@@ -295,9 +330,8 @@ def attach_related_pages(
                     (p, pr.get(p, 0.0)) for p in imported_by.get(path, ())
                 ),
                 "co-changes-with": _co_change_partners((git_meta_map or {}).get(path)),
-                "same-module": [
-                    (p, 0.0) for p in siblings.get(path, loose_siblings.get(page.page_id, ()))
-                ],
+                # Read up to the cap only: the list is the whole module's.
+                "same-module": ((p, 0.0) for p in siblings.get(path, ()) if p != path),
             }
 
         seen: set[str] = {page.page_id} | prose_targets
@@ -307,8 +341,7 @@ def attach_related_pages(
             for target_path, weight in candidates[reason]:
                 if kept >= _PER_REASON_CAP or len(related) >= _TOTAL_CAP:
                     break
-                is_page_id = is_module or target_path in titles
-                target_id = target_path if is_page_id else index.resolve(target_path)
+                target_id = target_path if is_module else index.resolve(target_path)
                 if target_id is None or target_id in seen:
                     continue
                 seen.add(target_id)

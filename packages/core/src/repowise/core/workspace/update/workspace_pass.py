@@ -43,8 +43,9 @@ from ...pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     clear_prune_refusal,
     record_prune_refusal,
+    save_hold_evidence,
 )
-from ...pipeline.persist import graph_outdated
+from ...pipeline.persist import HeldPrune, graph_outdated
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
@@ -361,7 +362,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 if result.updated and result.phase_timings is None:
                     result.phase_timings = {"run": time.monotonic() - update_started}
                 if result.prune_refused:
-                    _save_prune_hold(path, result.failed_steps)
+                    _save_prune_hold(path, result.failed_steps, result.prune_held)
             finally:
                 _release_lock(path)
             result.alias = alias
@@ -435,13 +436,14 @@ def _defer_in_flight_repo(
     )
 
 
-def _save_prune_hold(path: Path, failed_steps: list[str]) -> None:
+def _save_prune_hold(path: Path, failed_steps: list[str], held: HeldPrune | None) -> None:
     """Record a refused prune in ``state.json`` without moving either pointer."""
     from ...fsutils import atomic_write_text
 
     state = read_repo_state(path)
     record_prune_refusal(state, failed_steps)
     atomic_write_text(path / ".repowise" / "state.json", _json.dumps(state, indent=2))
+    save_hold_evidence(path, held)
 
 
 def _write_repo_state(
@@ -454,7 +456,7 @@ def _write_repo_state(
     """Advance ``state.json`` to *new_head* after a successful repo update."""
     state_path = path / ".repowise" / "state.json"
     state = read_repo_state(path)
-    clear_prune_refusal(state)
+    clear_prune_refusal(state, path)
 
     # Falsy, not absent: an explicit null survives a
     # membership test and strands the pointer permanently.

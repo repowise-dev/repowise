@@ -96,6 +96,7 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
                 on_total_known=progress.on_total_known,
                 git_meta_map=run.render_git_meta,
                 repo_path=repo_path,
+                kg_data=run.kg_data,
                 on_page_ready=checkpointer.on_page_ready,
                 # A failed embed is counted in generator.embed_failed_pages and
                 # reported once the pages and state are saved, also when a
@@ -131,6 +132,7 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
     docs.full_stats = {
         "embed_failed_pages": generator.embed_failed_pages,
         "embed_error_type": getattr(generator, "embed_error_type", None),
+        "embed_refused_pages": getattr(generator, "embed_refused_pages", 0),
     }
     if checkpointer.failure:
         run.degraded.append(f"Per-page crash checkpointing: {checkpointer.failure}")
@@ -190,6 +192,7 @@ def render_stale_structure(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) 
                 degraded=run.degraded,
                 dead_code_report=run.dead_code_report,
                 prior_page_ids=docs.prior_pages,
+                kg_data=run.kg_data,
                 vector_store=docs.decision_vector_store,
                 stats_out=docs.full_stats,
             )

@@ -442,7 +442,9 @@ def test_config_embed_failure_is_counted_not_raised():
 
     pages = [_config_page("a"), _config_page("b")]
 
-    assert _embed_config_pages(_FailingStore(), pages) == (2, "ConnectionError")
+    outcome = _embed_config_pages(_FailingStore(), pages)
+
+    assert (len(outcome.failed), outcome.error_type) == (2, "ConnectionError")
 
 
 def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monkeypatch):
@@ -484,13 +486,17 @@ def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypa
     from repowise.cli.commands.update_cmd import command, deterministic
 
     calls: dict[str, bool] = {}
+    kg_data = {"layers": []}
 
     def _pages(**kwargs):
         calls["pages"] = kwargs.get("embed_during_generation", True)
+        # The stored file still holds the graph of the run before.
+        assert kwargs["kg_data"] is kg_data
         return []
 
     def _page_ids(**kwargs):
         calls["page_ids"] = kwargs.get("embed_during_generation", True)
+        assert kwargs["kg_data"] is kg_data
         return []
 
     monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", _pages)
@@ -502,6 +508,7 @@ def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypa
             name: None
             for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "git_decay_map", "cfg", "degraded", "dead_code_report"]
         },
+        kg_data=kg_data,
         affected=SimpleNamespace(regenerate=[]),
     )
 

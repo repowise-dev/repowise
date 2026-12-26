@@ -29,7 +29,6 @@ def _of(prefix: str, *columns: str) -> tuple[str, ...]:
     return tuple(prefix + column for column in columns)
 
 
-_ADDED = ("add_files", "rename_a_file", "add_a_conftest_above_untouched_tests")
 _MOVED = ("delete_a_file", "rename_a_file")
 _COUNT_CHANGED = ("add_files", *_MOVED)
 _RANK_CHANGED = (*_COUNT_CHANGED, "add_a_conftest_above_untouched_tests")
@@ -113,34 +112,16 @@ BY_DESIGN = (
             ),
         ),
     ),
+    Known(
+        "the same: an untouched page also keeps the links it gives to a changed one",
+        (
+            "wiki_pages[changed api_contract].metadata_json/backlinks",
+            "wiki_pages[changed file_page].metadata_json/backlinks",
+        ),
+    ),
 )
 
 TO_FIX = (
-    Known(
-        "the page of an added file is written before the file has a layer",
-        (
-            "page_fts[changed file_page].content",
-            *_of(
-                "wiki_pages[changed file_page].",
-                "content",
-                "metadata_json/layer_role",
-                "source_hash",
-            ),
-        ),
-        _ADDED,
-    ),
-    Known(
-        "the same, where the layer is in the first paragraph",
-        ("page_fts[changed file_page].summary", "wiki_pages[changed file_page].summary"),
-        ("add_files", "add_a_conftest_above_untouched_tests"),
-    ),
-    Known(
-        "a page an update writes is linked only with the pages of the same run",
-        (
-            "wiki_pages[changed api_contract].metadata_json/backlinks",
-            *_of("wiki_pages[changed file_page].metadata_json/", "backlinks", "related_pages"),
-        ),
-    ),
     Known(
         "a function that becomes important gets no page of its own while its file is untouched",
         ("page_fts[symbol_spotlight].+row", "wiki_pages[symbol_spotlight].+row"),

@@ -174,7 +174,7 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
     wholeFile: "Whole file",
     ccn: "Max CCN",
     lines: "Code lines",
-    importers: "Importers",
+    importers: "Used by",
     changes: "Changes 90d",
     document: "Document",
     broken: "Broken",

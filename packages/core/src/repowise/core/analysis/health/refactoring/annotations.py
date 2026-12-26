@@ -211,8 +211,8 @@ def _relocation_risk(suggestion: RefactoringSuggestion) -> PlanRisk | None:
         return None
     files = "1 file" if dependents == 1 else f"{dependents} files"
     if kind == "split_file":
-        verb = "imports" if dependents == 1 else "import"
-        text = f"{files} {verb} from this file; update them unless it re-exports what moves."
+        verb = "uses" if dependents == 1 else "use"
+        text = f"{files} {verb} this file; update them unless it re-exports what moves."
     else:
         verb = "depends" if dependents == 1 else "depend"
         text = f"{files} {verb} on this file; the class they use changes shape."

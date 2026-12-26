@@ -111,7 +111,7 @@ def test_the_giant_outranks_the_wizard_on_complexity_removed_times_reach() -> No
     giant, wizard = by_symbol["run_conversation"], by_symbol["show_status"]
     ranked = {f.factor: f.value for f in giant.why_ranked}
     assert ranked["complexity removed"] == "963"
-    assert ranked["files that import it"] == "32 (top fifth)"
+    assert ranked["files that use it"] == "32 (top fifth)"
     assert giant.rank < wizard.rank
     # The giant earns no more health credit: worth, not credit, orders the band.
     assert giant.gain.value <= wizard.gain.value

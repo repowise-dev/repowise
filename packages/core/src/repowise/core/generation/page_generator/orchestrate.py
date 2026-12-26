@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ...persistence.vector_store import embed_item
+from ...persistence.vector_store import EmbedOutcome, embed_item, embed_pages
 from ...pipeline.phase_timing import timed
 from ..context_assembler import FilePageContext
 from ..mermaid_safety import sanitize_pages
@@ -840,28 +840,8 @@ class _GenerationRun:
                     if self.on_embed is not None:
                         self.on_embed(len(embed_items), False)
                     with timed(self.timings, "generation.embed"):
-                        try:
-                            await self.vector_store.embed_batch(embed_items)
-                            if self.on_embed is not None:
-                                self.on_embed(len(embed_items), True)
-                        except Exception as e:
-                            self.gen.embed_failed_pages += len(embed_items)
-                            self.gen.embed_error_type = (
-                                getattr(self.gen, "embed_error_type", None) or type(e).__name__
-                            )
-                            log.warning(
-                                "rag.embed_batch_failed",
-                                level=level,
-                                count=len(embed_items),
-                                error=str(e),
-                                hint="semantic search will miss these pages; run `repowise reindex` to repair",
-                            )
-                            if self.on_warning is not None:
-                                self.on_warning(
-                                    f"Embedding failed for {len(embed_items)} page(s) "
-                                    f"({type(e).__name__}: {e}) — semantic search will "
-                                    "miss them; run `repowise reindex` to repair."
-                                )
+                        outcome = await embed_pages(self.vector_store, embed_items)
+                    _note_embedded(self, outcome, level)
                 pages = [r for r in results if isinstance(r, GeneratedPage)]
                 with timed(self.timings, "generation.checkpoint"):
                     if self.job_system is not None and self.job_id is not None:
@@ -1079,7 +1059,12 @@ class _GenerationRun:
                     all_pages,
                     import_edges=self._file_import_edges(),
                     git_meta_map=self.git_meta_map,
-                    module_groups=self.sel_module_groups,
+                    # Groups made from the changed files alone are not the modules.
+                    module_groups=(
+                        None
+                        if getattr(self.config, "file_pages_only", False)
+                        else self.sel_module_groups
+                    ),
                     pagerank=self.pagerank,
                     # On incremental updates only the affected pages are in
                     # all_pages; the persisted ids keep resolution repo-wide.
@@ -1206,6 +1191,22 @@ def _compute_kg_file_scores(kg_ctx: Any) -> dict[str, float]:
                     if bonus > scores.get(fp, 0.0):
                         scores[fp] = bonus
     return scores
+
+
+def _note_embedded(run: Any, outcome: EmbedOutcome, level: int) -> None:
+    """Count and report the pages of one level that got no vector."""
+    if run.on_embed is not None and outcome.embedded:
+        run.on_embed(outcome.embedded, True)
+    gen = run.gen
+    if outcome.refused_ids:
+        gen.embed_refused_pages = getattr(gen, "embed_refused_pages", 0) + len(outcome.refused_ids)
+    if outcome.failed:
+        gen.embed_failed_pages += len(outcome.failed)
+        gen.embed_error_type = getattr(gen, "embed_error_type", None) or outcome.error_type
+    for message in outcome.warnings():
+        log.warning("rag.pages_not_embedded", level=level, error=message)
+        if run.on_warning is not None:
+            run.on_warning(message)
 
 
 async def _new_vectors_only(run: Any, items: list, pages: list) -> list:
