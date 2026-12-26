@@ -21,6 +21,7 @@ place that decides the base, so the sources lint resolves them the same way.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import PurePosixPath
@@ -28,11 +29,13 @@ from typing import Any, NamedTuple
 
 from repowise.core.analysis.execution_flows import rank_by_importance
 from repowise.core.fsutils import strip_dir_prefix as relative_to
+from repowise.core.ingestion.skipped_files import read_skipped_files
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 # The diagram stays small enough to read without zooming.
 _MAX_PARTS = 9
 _MAX_PART_EDGES = 12
+_MAX_EDGE_NAMES = 4
 _MAX_KEY_FILES = 12
 _MAX_NEIGHBOURS = 6
 _MAX_NEIGHBOUR_NAMES = 6
@@ -42,6 +45,8 @@ _MAX_TESTS = 8
 _MAX_TEST_NAMES = 4
 _MAX_GIT_FILES = 4
 _MAX_FLOW_STEPS = 10
+_MAX_EXTERNAL = 8
+_MAX_UNREAD = 5
 # A traced flow earns a sequence diagram only when it starts here and enough
 # of it runs here: a flow merely passing through says little about the module.
 _MIN_FLOW_STEPS_INSIDE = 3
@@ -50,6 +55,12 @@ _MIN_FLOW_STEPS = 4
 # at every part and turn a diagram into a star, so the diagram leaves them out.
 _BARREL_STEMS = frozenset({"index", "__init__", "mod", "lib"})
 CONNECTIONS_HEADING = "How it connects"
+_CALLABLE = frozenset({"function", "method"})
+# What marks a test, by the last part of the decorator's name: JUnit ``@Test`` and
+# ``@ParameterizedTest``, NUnit ``[Test]``, xUnit ``[Fact]``, MSTest ``[TestMethod]``, Rust ``#[tokio::test]``.
+_TEST_MARK = re.compile(
+    r"[@#\[\s]*(?:\w+(?:\.|::))*(?!Before|After)(?:test|\w*(?:Test|_test|rstest)|\w*TestMethod|TestCase\w*|\w*Fact|\w*Theory)\b(?!\.|::)"
+)
 
 
 class ModuleBudget(NamedTuple):
@@ -170,7 +181,9 @@ def connections_markdown(facts: dict[str, Any]) -> str | None:
     with no neighbours, so the section is left out rather than left empty.
     """
     lines = [
-        f"- {label}: " + ", ".join(_area_ref(row["area"]) for row in facts.get(key) or ())
+        f"- {label}: "
+        + ", ".join(_area_ref(row["area"]) for row in facts.get(key) or ())
+        + (f" and {more} more" if (more := facts.get(f"{key}_not_shown")) else "")
         for key, label in (("used_by", "Used by"), ("depends_on", "Depends on"))
         if facts.get(key)
     ]
@@ -258,11 +271,28 @@ def _neighbours(counts: Counter[str], names: dict[str, Counter[str]]) -> list[di
     rows = []
     for area, n in _ranked(counts)[:_MAX_NEIGHBOURS]:
         row: dict[str, Any] = {"area": area, "imports": n}
-        top = [name for name, _ in _ranked(names.get(area, Counter()))[:_MAX_NEIGHBOUR_NAMES]]
-        if top:
-            row["names"] = top
-        rows.append(row)
+        rows.append(row | _top_names(names.get(area, Counter()), _MAX_NEIGHBOUR_NAMES))
     return rows
+
+
+def _top_names(counts: Counter[str], limit: int) -> dict[str, Any]:
+    """The names most imported, and how many the cut leaves out."""
+    names = [name for name, _ in _ranked(counts)]
+    row: dict[str, Any] = {"names": names[:limit]} if names else {}
+    if len(names) > limit:
+        row["more_names"] = len(names) - limit
+    return row
+
+
+def _code_shown(path: str, ctx: Any) -> dict[str, str]:
+    """What the page saw of a key file, when that is less than some of its code.
+
+    Said beside the name: a file known by its name alone was described from it.
+    """
+    if any(e["file"] == path for e in ctx.code_excerpts):
+        return {}
+    listed = any(line.startswith(f"`{path}`: ``") for line in ctx.declared_files)
+    return {"code": "signatures only" if listed else "not shown"}
 
 
 def _clip(text: str) -> str:
@@ -321,8 +351,8 @@ def _outside_calls(
     return calls
 
 
-def importing_tests(graph: Any, members: Iterable[str], parsed: Any) -> list[dict]:
-    """Test files that import the module, most imports first, with a few test names."""
+def _test_importers(graph: Any, members: Iterable[str]) -> Counter[str]:
+    """Test files that import the module, with how many of its files each imports."""
     counts: Counter[str] = Counter()
     for target in sorted(set(members)):
         if graph is not None and target in graph:
@@ -331,12 +361,44 @@ def importing_tests(graph: Any, members: Iterable[str], parsed: Any) -> list[dic
                 for source, _, data in graph.in_edges(target, data=True)
                 if data.get("edge_type") == "imports" and graph.nodes[source].get("is_test")
             )
+    return counts
+
+
+def importing_tests(graph: Any, members: Iterable[str], parsed: Any) -> list[dict]:
+    """Test files that import the module, most imports first, with a few test names."""
     out: list[dict] = []
-    for path, _ in _ranked(counts)[:_MAX_TESTS]:
-        symbols = getattr((parsed or {}).get(path), "symbols", ())
-        names = [s.name for s in symbols if s.name.lower().startswith("test")]
-        out.append({"file": path, "tests": names[:_MAX_TEST_NAMES]} if names else {"file": path})
+    for path, _ in _ranked(_test_importers(graph, members))[:_MAX_TESTS]:
+        names = _test_names(getattr((parsed or {}).get(path), "symbols", ()))
+        row: dict[str, Any] = {"file": path, "tests": names[:_MAX_TEST_NAMES] or "names not known"}
+        if len(names) > _MAX_TEST_NAMES:
+            row["more_tests"] = len(names) - _MAX_TEST_NAMES
+        out.append(row)
     return out
+
+
+def _test_names(symbols: Iterable[Any]) -> list[str]:
+    """The tests of a file: functions named ``test*`` or marked as one, else any ``test*`` symbol."""
+    named = [s for s in symbols if s.name.lower().startswith("test") or _is_marked_test(s)]
+    return [s.name for s in named if s.kind in _CALLABLE] or [s.name for s in named]
+
+
+def _is_marked_test(symbol: Any) -> bool:
+    return symbol.kind in _CALLABLE and any(_TEST_MARK.match(d) for d in symbol.decorators)
+
+
+def files_not_read(repo_path: Any, members: Iterable[str]) -> tuple[list[dict], int]:
+    """Files beside the module's own that indexing left out, and how many past the cap.
+
+    The page's file list holds only what was read, so a bundle skipped for its
+    size would otherwise look as if it did not exist.
+    """
+    held = {str(PurePosixPath(m).parent) for m in members}
+    rows = [
+        {"file": f.path, "size": f.size, "reason": f.reason}
+        for f in read_skipped_files(repo_path)
+        if str(PurePosixPath(f.path).parent) in held
+    ]
+    return rows[:_MAX_UNREAD], max(0, len(rows) - _MAX_UNREAD)
 
 
 def git_activity(files: Sequence[str], git_meta_map: Any, base: str) -> dict[str, Any]:
@@ -400,7 +462,7 @@ def build_module_facts(
     parts = sorted(by_part, key=lambda p: (-weight[p], -by_part[p], p))[:_MAX_PARTS]
     shown = set(parts)
     edges = [
-        {"from": a, "to": b, "imports": n, "names": [m for m, _ in _ranked(edge_names[(a, b)])[:4]]}
+        {"from": a, "to": b, "imports": n, **_top_names(edge_names[(a, b)], _MAX_EDGE_NAMES)}
         for (a, b), n in _ranked(part_edges)
         if a in shown and b in shown
     ][:_MAX_PART_EDGES]
@@ -428,6 +490,7 @@ def build_module_facts(
             "path": relative_to(fc.file_path, base),
             "summary": (ctx.file_summaries.get(fc.file_path) or "").strip(),
             "entry_point": fc.is_entry_point,
+            **_code_shown(fc.file_path, ctx),
         }
         for fc in ranked[:_MAX_KEY_FILES]
     ]
@@ -442,16 +505,30 @@ def build_module_facts(
         "parts": [{"part": p, "files": by_part[p]} for p in parts],
         "parts_not_shown": max(0, len(by_part) - len(parts)),
         "imports_between_parts": edges,
+        "imports_between_parts_not_shown": len(part_edges) - len(edges),
         "traced_flow": flow,
         "key_files": key_files,
+        "key_files_not_shown": len(ranked) - len(key_files),
+        "files_not_read": [
+            {k: v for k, v in {**f, "file": relative_to(f["file"], base)}.items() if v}
+            for f in ctx.files_not_read
+        ],
+        "files_not_read_not_shown": ctx.files_not_read_omitted,
         "entry_points": [relative_to(p, base) for p in ctx.entry_points],
         "public_api": _public_api(ctx.public_api),
         "public_api_not_listed": ctx.public_api_omitted,
         "code_excerpts": [{**e, "file": relative_to(e["file"], base)} for e in ctx.code_excerpts],
         "declared": ctx.declared_files,
+        "other_symbols_by_name_only": [
+            {**row, "file": relative_to(row["file"], base)} for row in ctx.unshown_symbols
+        ],
+        "more_files_with_other_symbols": ctx.unshown_symbols_omitted,
         "depends_on": _neighbours(depends_on, depends_names),
+        "depends_on_not_shown": max(0, len(depends_on) - _MAX_NEIGHBOURS),
         "used_by": _neighbours(used_by, used_names),
-        "external_systems": [s["name"] for s in ctx.external_systems[:8]],
+        "used_by_not_shown": max(0, len(used_by) - _MAX_NEIGHBOURS),
+        "external_systems": [s["name"] for s in ctx.external_systems[:_MAX_EXTERNAL]],
+        "external_systems_not_shown": max(0, len(ctx.external_systems) - _MAX_EXTERNAL),
         "decisions": [
             {
                 "title": d.get("title", ""),
@@ -460,10 +537,12 @@ def build_module_facts(
             }
             for d in ctx.decision_records[:_MAX_DECISIONS]
         ],
+        "decisions_not_shown": max(0, len(ctx.decision_records) - _MAX_DECISIONS),
         "child_pages": ctx.child_pages,
         "packages": [p["path"] for p in ctx.packages],
         "readmes": ctx.readmes,
         "tests": ctx.tests,
+        "tests_not_shown": max(0, len(_test_importers(graph, members)) - _MAX_TESTS),
         "change_history": ctx.git_activity,
     }
     # Empty keys are noise the model has to read past.

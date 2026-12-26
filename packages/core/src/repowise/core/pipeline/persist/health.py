@@ -128,22 +128,9 @@ def _read_skipped_head(repo_path: Any, rel_path: str) -> bytes | None:
 
 def _read_skipped_manifest_paths(repo_path: Any) -> list[str]:
     """Read paths marked as 'generated' in .repowise/skipped_files.txt."""
-    if repo_path is None:
-        return []
-    skipped_file = Path(repo_path) / ".repowise" / "skipped_files.txt"
-    if not skipped_file.is_file():
-        return []
-    paths: list[str] = []
-    try:
-        for line in skipped_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 3 and parts[2].strip() == "generated":
-                paths.append(parts[0].strip())
-    except OSError as exc:
-        logger.warning("skipped_files_manifest_read_failed", error=str(exc))
-    return paths
+    from repowise.core.ingestion.skipped_files import read_skipped_files
+
+    return [row.path for row in read_skipped_files(repo_path) if row.reason == "generated"]
 
 
 def _collect_skipped_generated_paths(

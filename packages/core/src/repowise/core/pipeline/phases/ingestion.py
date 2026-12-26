@@ -23,6 +23,7 @@ import structlog
 
 from repowise.core.cancellation import check_cancelled
 from repowise.core.file_threads import map_files
+from repowise.core.ingestion.skipped_files import SKIPPED_FILES_REPORT
 from repowise.core.pipeline.parse_pool import (
     PENDING,
     parse_timeout_s,
@@ -220,11 +221,6 @@ def _skipped_source_line(skipped_source: Any) -> str:
 # Source files named on the console before the rest are left to the report.
 _SKIPPED_SOURCES_SHOWN = 20
 _UNLISTABLE_SHOWN = 3
-
-#: Every file left out on size or as generated, one per line, rewritten by each
-#: full walk. The console names a few; this names them all.
-SKIPPED_FILES_REPORT = Path(".repowise") / "skipped_files.txt"
-
 
 def _emit_skipped_sources(progress: ProgressCallback | None, skipped_sources: list[Any]) -> None:
     if progress is None:
