@@ -374,7 +374,6 @@ async def test_a_refresh_is_not_swallowed_by_an_outcomes_read_in_flight(
     gate = asyncio.Event()
     route = _fake_build(monkeypatch, seen)
     _fake_outcomes(monkeypatch, route, refreshed, gate)
-    monkeypatch.setattr(route, "EVIDENCE_WAIT_SECONDS", 0.05)
     repo = await create_test_repo(client)
     await _seed(app, repo["id"])
     base = f"/api/repos/{repo['id']}/changes/pr-1"
@@ -382,6 +381,8 @@ async def test_a_refresh_is_not_swallowed_by_an_outcomes_read_in_flight(
     gate.set()
     await client.get(base, params={"evidence": "true"})  # full build, kept without outcomes
     gate.clear()
+    # Short only from here: the full build above has to finish within its wait.
+    monkeypatch.setattr(route, "EVIDENCE_WAIT_SECONDS", 0.05)
     waiting = (await client.get(base, params={"evidence": "true"})).json()
     assert waiting["evidence_building"] is True and refreshed == ["pr-1"]
     # The outcomes read is still running; a refresh runs its own full build.
