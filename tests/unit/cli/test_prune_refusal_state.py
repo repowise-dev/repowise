@@ -82,10 +82,18 @@ async def _seed_store(root, old):
         await engine.dispose()
 
 
-def _delete(root, paths=None):
-    for i in range(10, 40) if paths is None else paths:
+def _delete(root, paths):
+    for i in paths:
         (root / f"f{i}.py").unlink()
     return _commit(root, "delete sources")
+
+
+def _lose(root):
+    """30 of the 40 files gone from the disk and the git index, with no commit saying so."""
+    (root / "f1.py").write_text("def func1():\n    return 'changed'\n")
+    head = _commit(root, "edit f1")
+    _git(root, "rm", "-q", *(f"f{i}.py" for i in range(10, 40)))
+    return head
 
 
 def _state(root):
@@ -161,7 +169,7 @@ def _index(root, state, head):
 
 def test_index_first_and_repeated_refusal_preserve_pointers_and_rows(repo):
     root, old = repo
-    head = _delete(root)
+    head = _lose(root)
     state = _seed_state(root, old, pending_repair={"from_commit": old, "steps": ["Git persist"]})
     for _ in range(2):
         state = _index(root, state, head)
@@ -174,7 +182,7 @@ def test_index_first_and_repeated_refusal_preserve_pointers_and_rows(repo):
 
 def test_same_pointer_with_changed_dead_paths_does_not_bypass_floor(repo):
     root, old = repo
-    head = _delete(root)
+    head = _lose(root)
     state = _index(root, _seed_state(root, old), head)
     assert state["last_sync_commit"] == old
     (root / "f0.py").unlink()
@@ -187,7 +195,7 @@ def test_same_pointer_with_changed_dead_paths_does_not_bypass_floor(repo):
 def test_docs_update_refusal_keeps_both_pointers_and_other_repair_steps(repo):
     """The prune decides in the index write, so a refusal comes before any model call."""
     root, old = repo
-    _delete(root)
+    _lose(root)
     _seed_state(root, old, pending_repair={"from_commit": old, "steps": ["Symbol persist"]})
     builder, parsed = _graph(root)
     run = SimpleNamespace(
@@ -255,7 +263,7 @@ def test_held_retry_stamps_only_after_publication(repo, monkeypatch, publish_fai
 
 def test_workspace_wrapper_keeps_member_state_and_db_head(repo):
     root, old = repo
-    _delete(root)
+    _lose(root)
     _seed_state(root, old)
     freshness = _freshness(root)
     entry = RepoEntry(alias="repo", path="repo", last_commit_at_index=old)
@@ -281,6 +289,189 @@ def test_clean_index_prunes_and_advances(repo):
     assert state["last_docs_commit"] == old
     assert "pending_repair" not in state
     _assert_stale(root, head, set())
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_committed_bulk_deletion_goes_through(repo, held):
+    """30 of 40 files deleted by a commit are pruned, also by an index that already holds them."""
+    root, old = repo
+    head = _delete(root, range(10, 40))
+    hold = {
+        "prune_refused_at": old,
+        "pending_repair": {"from_commit": old, "steps": ["Deleted-file prune (refused)"]},
+    }
+    state = _index(root, _seed_state(root, old, **(hold if held else {})), head)
+    assert state["last_sync_commit"] == head
+    assert "prune_refused_at" not in state and "pending_repair" not in state
+    _assert_stale(root, head, set())
+    assert _rows(root)[1] == [{f"f{i}.py" for i in range(10)}] * 2
+
+
+@pytest.mark.parametrize("ending", ["restored", "committed"])
+def test_a_hold_clears_by_itself(repo, ending):
+    root, old = repo
+    state = _index(root, _seed_state(root, old), _lose(root))
+    assert state["prune_refused_at"] == old
+    if ending == "restored":
+        _git(root, "reset", "-q", "--hard")
+        head, left = _git(root, "rev-parse", "HEAD"), 40
+    else:
+        _git(root, "commit", "-qm", "delete sources")
+        head, left = _git(root, "rev-parse", "HEAD"), 10
+    state = _index(root, state, head)
+    assert state["last_sync_commit"] == head
+    assert "prune_refused_at" not in state
+    assert _rows(root)[1] == [{f"f{i}.py" for i in range(left)}] * 2
+
+
+def _update(root):
+    from repowise.core.update_lock import release_own_update_lock
+
+    release_own_update_lock(root)
+    return CliRunner().invoke(cli, ["update", str(root), "--index-only", "--no-workspace"])
+
+
+def test_a_background_retry_of_the_same_hold_rebuilds_nothing(repo, monkeypatch):
+    """The post-commit hook meets the same missing files on every commit."""
+    root, old = repo
+    _seed_state(root, old)
+    _lose(root)
+    rebuilds = []
+    real_rebuild = command._rebuild_index
+    monkeypatch.setattr(command, "_rebuild_index", lambda run: rebuilds.append(1) or real_rebuild(run))
+
+    result = _update(root)
+    assert result.exit_code == 1 and rebuilds == [1], (result.output, result.exception)
+    assert "f10.py" in result.output  # names a file to look for
+
+    _git(root, "commit", "-q", "--allow-empty", "--only", "-m", "another commit")
+    held = _state(root)
+    result = _update(root)
+    assert result.exit_code == 1 and rebuilds == [1], (result.output, result.exception)
+    assert "no commit deleted them" in " ".join(result.output.split())
+    assert _state(root) == held
+
+    # One file back is new evidence, so the next run judges the deletion again.
+    (root / "f10.py").write_text("def func10():\n    return 10\n")
+    assert _update(root).exit_code == 1 and rebuilds == [1, 1]
+    # So is a commit that says the files are gone, and that one goes through.
+    _commit(root, "restore one file, delete the rest")
+    result = _update(root)
+    assert result.exit_code == 0 and rebuilds == [1, 1, 1], (result.output, result.exception)
+    assert "prune_refused_at" not in _state(root)
+    assert _rows(root)[1] == [{f"f{i}.py" for i in range(11)}] * 2
+
+
+def test_a_workspace_retry_of_the_same_hold_rebuilds_nothing(repo, monkeypatch):
+    from repowise.core.workspace.update import repo as repo_module
+
+    root, old = repo
+    _seed_state(root, old)
+    _lose(root)
+    config = WorkspaceConfig(repos=[RepoEntry(alias="repo", path="repo", last_commit_at_index=old)])
+    first, = asyncio.run(update_workspace(root.parent, config, run_hooks=False))
+    assert first.prune_refused and len(first.prune_held.missing) == 30
+
+    async def rebuilt(*args, **kwargs):
+        raise AssertionError("the same hold was judged again")
+
+    monkeypatch.setattr(repo_module, "_incremental_repo_update", rebuilt)
+    for _ in range(2):
+        result, = asyncio.run(update_workspace(root.parent, config, run_hooks=False))
+        assert result.prune_refused and result.error == first.error
+
+
+@pytest.mark.parametrize("spoil", ["{", "[]", '{"head": "x"}', '{"missing": 5}', None])
+def test_an_unreadable_hold_record_means_a_full_retry(repo, spoil):
+    from repowise.core.pipeline.incremental.prune import (
+        HOLD_EVIDENCE_FILENAME,
+        save_hold_evidence,
+        standing_hold,
+    )
+    from repowise.core.pipeline.persist import HeldPrune
+
+    root, old = repo
+    _lose(root)
+    state = {"prune_refused_at": old}
+    save_hold_evidence(root, HeldPrune({"f10.py"}, room=5))
+    assert standing_hold(root, state)
+    assert not standing_hold(root, {})
+    path = root / ".repowise" / HOLD_EVIDENCE_FILENAME
+    if spoil is None:
+        (root / ".repowise/config.yaml").write_text("exclude_patterns: [gen/]\n")
+    else:
+        path.write_text(spoil)
+    assert not standing_hold(root, state)
+    # Git failed while the refusal was judged, so the next run has to ask it again.
+    save_hold_evidence(root, HeldPrune({"f10.py"}, room=5, certain=False))
+    assert not path.exists()
+
+
+def test_a_later_hold_is_not_judged_on_the_files_of_a_resolved_one(repo):
+    from repowise.cli.commands.update_cmd.persistence import save_prune_hold
+    from repowise.core.pipeline.incremental.prune import (
+        PruneHoldError,
+        clear_prune_refusal,
+        standing_hold,
+    )
+    from repowise.core.pipeline.persist import HeldPrune
+
+    root, old = repo
+    _lose(root)
+    state = {"last_sync_commit": old}
+    save_prune_hold(root, state, PruneHoldError(held=HeldPrune({"f10.py"}, room=5)))
+    # A retry that stops before the prune leaves the same hold open.
+    save_prune_hold(root, state, PruneHoldError(["Git re-index"]))
+    assert standing_hold(root, state)
+
+    clear_prune_refusal(state, root)
+    save_prune_hold(root, state, PruneHoldError(["Git re-index"]))
+    assert "prune_refused_at" in state
+    assert not standing_hold(root, state)
+
+
+def test_enough_new_files_end_a_standing_hold(repo):
+    from repowise.core.pipeline.incremental.prune import save_hold_evidence, standing_hold
+    from repowise.core.pipeline.persist import HeldPrune
+
+    root, old = repo
+    _lose(root)
+    state = {"prune_refused_at": old}
+    save_hold_evidence(root, HeldPrune({"f10.py"}, room=2))
+    for name, standing in (("one", True), ("two", False)):
+        (root / f"{name}.py").write_text("x = 1\n")
+        _git(root, "add", f"{name}.py")
+        _git(root, "commit", "-qm", name, "--only", f"{name}.py")
+        assert standing_hold(root, state) is standing
+
+
+def test_another_branch_ends_a_standing_hold(repo):
+    """Its history may hold the deletion even when its tree looks the same."""
+    from repowise.core.pipeline.incremental.prune import save_hold_evidence, standing_hold
+    from repowise.core.pipeline.persist import HeldPrune
+
+    root, old = repo
+    state = {"prune_refused_at": old}
+    _git(root, "branch", "other")
+    (root / "f1.py").write_text("x = 1\n")
+    _commit(root, "edit f1")
+    save_hold_evidence(root, HeldPrune({"never_committed.py"}, room=5))
+    assert standing_hold(root, state)
+    _git(root, "checkout", "-q", "other")
+    assert not standing_hold(root, state)
+
+
+def test_a_shallow_clone_is_asked_again(repo, tmp_path):
+    """Its next fetch can bring the commit that deleted the files."""
+    from repowise.core.pipeline.incremental.prune import save_hold_evidence, standing_hold
+    from repowise.core.pipeline.persist import HeldPrune
+
+    root, old = repo
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", root.as_uri(), str(shallow))
+    (shallow / ".repowise").mkdir(exist_ok=True)
+    save_hold_evidence(shallow, HeldPrune({"gone.py"}, room=5))
+    assert not standing_hold(shallow, {"prune_refused_at": old})
 
 
 @pytest.mark.parametrize("writer", ["git", "git_walk", "graph", "prune"])
@@ -316,7 +507,7 @@ def test_failed_retry_keeps_recorded_hold_and_rolls_back(repo, monkeypatch, writ
 
 def test_explicit_full_init_reconciles_refused_rows(repo):
     root, old = repo
-    head = _delete(root)
+    head = _lose(root)
     state = _index(root, _seed_state(root, old), head)
     assert state["last_sync_commit"] == old
     result = CliRunner().invoke(cli, [
@@ -338,7 +529,7 @@ def test_failed_explicit_init_does_not_publish_success(repo, monkeypatch):
     from repowise.cli.commands.init_cmd import persistence as init_persistence
 
     root, old = repo
-    head = _delete(root)
+    head = _lose(root)
     _index(root, _seed_state(root, old), head)
     freshness = _freshness(root)[0][:2]
 
@@ -363,7 +554,7 @@ def test_failed_explicit_init_does_not_publish_success(repo, monkeypatch):
 )
 def test_index_reuse_commands_do_not_bypass_a_prune_hold(repo, args):
     root, old = repo
-    head = _delete(root)
+    head = _lose(root)
     state = _index(root, _seed_state(root, old), head)
     assert state["prune_refused_at"] == old
     result = CliRunner().invoke(cli, [*args, str(root)])
@@ -375,7 +566,7 @@ def test_index_reuse_commands_do_not_bypass_a_prune_hold(repo, args):
 
 def test_workspace_cli_reports_refusal_as_failure(repo):
     root, old = repo
-    _delete(root)
+    _lose(root)
     _seed_state(root, old)
     entry = RepoEntry(alias="repo", path="repo", last_commit_at_index=old)
     WorkspaceConfig(repos=[entry]).save(root.parent)
@@ -398,7 +589,7 @@ def test_held_docs_retry_pays_for_no_pages(repo, monkeypatch, docs_flag):
     from repowise.core.providers.llm.mock import MockProvider
 
     root, old = repo
-    head = _delete(root)
+    head = _lose(root)
     _index(root, _seed_state(root, old, docs_mode="llm", provider="mock", model="mock-model"), head)
     assert _state(root)["prune_refused_at"] == old
 
