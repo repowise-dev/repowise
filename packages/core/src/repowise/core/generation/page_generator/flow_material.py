@@ -37,6 +37,9 @@ OPTION_LINES = 30
 _HEADS = (40, 30, 22, 16, 12, 8, 5)
 _ROOT_EXTRA = 10  # the root's head: where options are unpacked and the run is set up
 _WINDOW = 2
+_MAX_CATCHES = 4  # clauses shown for one function
+_CATCH = re.compile(r"(?:^|\})\s*(?:except|catch|rescue)\b")
+_NO_CODE = re.compile(r"\s*(?:\{?\s*$|#|//|/\*|\*)")
 # Lines above a definition: decorators and annotations, comments, attributes.
 _NOT_DEF = ("@", "#", "//", "/*", "*", "[")
 _USER_DOC_DIRS = frozenset(
@@ -89,15 +92,37 @@ def decorator_start(lines: list[str], def_ln: int) -> int:
     return first
 
 
+def _clauses(lines: list[str], start: int, end: int) -> list[int]:
+    """The ``except``, ``catch`` and ``rescue`` lines of a function."""
+    return [n for n in range(start + 1, end + 1) if _CATCH.search(lines[n - 1])]
+
+
+def _catches(lines: list[str], clauses: list[int], end: int) -> set[int]:
+    """The first of *clauses*, each with the first code line of its body.
+
+    Without them an error the function handles reads as one that ends the operation.
+    """
+    first = clauses[:_MAX_CATCHES]
+    # A brace of its own, a blank line or a comment does not say what the clause does.
+    bodies = (
+        next((n for n in range(clause + 1, end + 1) if not _NO_CODE.match(lines[n - 1])), clause)
+        for clause in first
+    )
+    return {*first, *bodies}
+
+
 def _wanted_lines(
-    step: FlowStep, start: int, end: int, child_lines: Iterable[int], head: int
+    step: FlowStep,
+    start: int,
+    end: int,
+    child_lines: Iterable[int],
+    head: int,
 ) -> set[int]:
     want = set(range(start, min(end, start + head - 1) + 1))
     for line in child_lines:
         if start <= line <= end:
             want |= set(range(max(start, line - _WINDOW), min(end, line + _WINDOW) + 1))
-    want |= {line for line in step.other_calls if start <= line <= end}
-    return want
+    return want | {line for line in step.other_calls if start <= line <= end}
 
 
 def _chunks(numbers: list[int]) -> list[tuple[int, int]]:
@@ -119,7 +144,9 @@ def excerpt(
         return "", []
     start = def_line(lines, step.start_line)
     end = min(step.end_line or start, len(lines))
-    runs = _chunks(sorted(_wanted_lines(step, start, end, child_lines, head)))
+    clauses = _clauses(lines, start, end)
+    want = _wanted_lines(step, start, end, child_lines, head) | _catches(lines, clauses, end)
+    runs = _chunks(sorted(want))
     out: list[str] = []
     for a, b in runs:
         if out:
@@ -127,6 +154,8 @@ def excerpt(
         out += [f"{n:>5} {lines[n - 1]}" for n in range(a, b + 1)]
     if runs and runs[-1][1] < end:
         out.append("    ...")
+    if hidden := len(set(clauses) - want):
+        out.append(f"    and {hidden} more catch clause{'s' if hidden > 1 else ''} not shown")
     return "\n".join(out), runs
 
 

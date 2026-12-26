@@ -34,7 +34,7 @@ Steps are in the order the code names them. `called by` names the step that call
 ```
 {% endif %}{% endfor %}
 {% if ctx.skipped %}
-Also called but not shown as steps (presentation, logging or context setup): {{ ctx.skipped | join(", ") }}.
+Also called but not shown as steps: {{ ctx.skipped | join(", ") }}.
 {% endif %}
 {% if ctx.neighbours %}
 ### Pages a reader can open next
