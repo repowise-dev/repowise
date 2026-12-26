@@ -50,6 +50,21 @@ describe("page names in bold", () => {
     expect(length).toBe(5);
   });
 
+  it("keep every link in a list inside a quote", () => {
+    const name = "**Getting Started**";
+    const { length } = namesIn(page("repo_overview:r", "Overview", { content: `> ${name}, not anything else, and ${name}.\n>\n> - ${name}\n> - ${name}` }));
+    expect(length).toBe(3);
+  });
+
+  it("go to the wiki's page when a document section has the same title", () => {
+    const section = page("document_section:s", "Getting Started");
+    const opened = page("repo_overview:r", "Overview", { content });
+    const { container } = render(
+      <DocsReader page={opened} pages={[opened, section, ...others]} repoId="r1" persona="contributor" sidebarOpen={false} buildPageHref={(id) => `?page=${id}`} LinkComponent={({ href, children, ...rest }) => <a href={href} {...rest}>{children}</a>} />,
+    );
+    expect(container.querySelector("article strong a")?.getAttribute("href")).toBe("?page=onboarding:start");
+  });
+
   it("are not a link inside a link", () => {
     expect(namesIn(page("repo_overview:r", "Overview", { content: "Not anything else: [**Getting Started**](https://example.com)." }))).toEqual([]);
   });

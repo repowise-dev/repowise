@@ -370,7 +370,8 @@ function markPlainNames() {
         said.add(name);
         return;
       }
-      for (const child of node.children ?? []) visit(child, prose, linked || node.tagName === "a");
+      const looked = /^(ul|ol|table)$/.test(node.tagName ?? "");
+      for (const child of node.children ?? []) visit(child, prose && !looked, linked || node.tagName === "a");
     };
     for (const block of tree.children ?? []) {
       if (/^h[1-6]$/.test(block.tagName ?? "")) said = new Set();

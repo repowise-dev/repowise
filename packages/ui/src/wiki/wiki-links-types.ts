@@ -125,7 +125,9 @@ const NAMED_PAGE_TYPES = new Set(["module_page", "flow_page", "repo_overview", "
  * A link for the title of every other page, for the names in bold on *page*.
  *
  * The backend stores these when it writes a page, so a page written before that,
- * or before the page it names, has none. A title that two pages share gets no link.
+ * or before the page it names, has none. A title that two
+ * of the named pages share gets no link. A document section of the same title does
+ * not count: written prose means the wiki's page, not a heading in the README.
  */
 export function linksByTitle(
   page: { id: string; page_type: string },
