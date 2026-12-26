@@ -63,7 +63,7 @@ FAILURE_REASONS: dict[str, str] = {
     "store_open_failed": "The index store could not be created or opened.",
     "db_url_unreachable": "The database REPOWISE_DB_URL names is unreachable.",
     "workspace_default_failed": "The workspace's default repo store could not open.",
-    "missing_dependency": "A module the command needs is missing from the install.",
+    "missing_dependency": "A module the command needs is missing from the install, or a PYTHONPATH folder hides it.",
     "home_folder": "The path is the home folder, which cannot hold an index.",
     "invalid_path": "The path given does not exist or is not a folder.",
     "no_source_files": "The folder has no source files to index.",

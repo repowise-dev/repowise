@@ -127,9 +127,11 @@ def _report_reason(exc: BaseException) -> None:
 def _plain_stop(exc: BaseException) -> click.ClickException | None:
     """The message alone for a failure that says what to do, else ``None``.
 
-    A folder the walk could not list, or a damaged index. A traceback would bury it.
+    A folder the walk could not list, a damaged index, or a dependency that
+    ``PYTHONPATH`` hides. A traceback would bury it.
     """
     # Imported here: only a failed run pays for loading them.
+    from repowise.cli._hidden_dependency import hidden_dependency
     from repowise.cli.errors import reasoned_error
     from repowise.core.damaged_index import damaged_index
     from repowise.core.fs_walk import UnlistableDirectoryError
@@ -138,6 +140,9 @@ def _plain_stop(exc: BaseException) -> click.ClickException | None:
         return reasoned_error(str(exc), reason="unlistable_folder")
     if damage := damaged_index(exc):
         return reasoned_error(damage[0], reason="store_unreadable", next_step=damage[1])
+    if hidden := hidden_dependency(exc):
+        what = f"Repowise cannot run this command: {hidden[0]}"
+        return reasoned_error(what, reason="missing_dependency", next_step=hidden[1])
     return None
 
 
