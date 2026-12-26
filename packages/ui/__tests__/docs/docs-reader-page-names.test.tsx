@@ -41,6 +41,15 @@ describe("page names in bold", () => {
     expect(namesIn(page("repo_overview:r", "Overview", { content, metadata }))).toContainEqual(["Health", "?page=module_page:b"]);
   });
 
+  it("link once in the text of a section, and every time in lists and tables", () => {
+    const name = "**Getting Started**";
+    const { length } = namesIn(page("repo_overview:r", "Overview", {
+      content: `${name} and ${name}, not anything else.\n\n${name} again.\n\n- ${name}\n- ${name}\n\n## Next\n\n${name} and ${name}.\n\n| Part |\n|---|\n| ${name} |`,
+    }));
+    // One in the text above the heading, two in the list, one in the text below it, one in the table.
+    expect(length).toBe(5);
+  });
+
   it("stay plain in the repository's own documents", () => {
     expect(namesIn(page("document_section:d", "Readme", { content }))).toEqual([]);
   });

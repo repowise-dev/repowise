@@ -323,9 +323,9 @@ function buildComponents(
       {children}
     </a>
   ),
-  strong: ({ children }) => {
+  strong: ({ node, children }) => {
     const name = extractText(children).trim();
-    const linked = resolve?.name(name);
+    const linked = node?.properties.dataRepeated ? null : resolve?.name(name);
     return (
       <strong className="font-semibold text-[var(--color-text-primary)]">
         {linked ? (
@@ -344,6 +344,42 @@ function buildComponents(
   },
   };
 }
+
+/** The part of a parsed page that `markRepeatedNames` reads. */
+interface TextNode {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: TextNode[];
+}
+
+/**
+ * Marks a bold name that its section has already said, so running text links a
+ * page once. Lists and tables are looked up, not read through: each name there
+ * keeps its link.
+ */
+function markRepeatedNames() {
+  return (tree: TextNode) => {
+    let said = new Set<string>();
+    const textOf = (node: TextNode): string => node.value ?? (node.children ?? []).map(textOf).join("");
+    const visit = (node: TextNode, prose: boolean) => {
+      if (node.tagName === "strong") {
+        const name = textOf(node).trim();
+        if (prose && said.has(name)) node.properties = { ...node.properties, dataRepeated: true };
+        said.add(name);
+        return;
+      }
+      for (const child of node.children ?? []) visit(child, prose);
+    };
+    for (const block of tree.children ?? []) {
+      if (/^h[1-6]$/.test(block.tagName ?? "")) said = new Set();
+      else visit(block, block.tagName === "p" || block.tagName === "blockquote");
+    }
+  };
+}
+
+const REHYPE_PLUGINS = [markRepeatedNames];
 
 function extractText(node: unknown): string {
   if (typeof node === "string") return node;
@@ -442,7 +478,7 @@ export function WikiMarkdown({
   // parent re-renders — sidebar toggles, hover state, etc. — don't re-parse it.
   return useMemo(
     () => (
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={REHYPE_PLUGINS} components={components}>
         {content}
       </ReactMarkdown>
     ),
