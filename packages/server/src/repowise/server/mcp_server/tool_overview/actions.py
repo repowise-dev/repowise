@@ -7,11 +7,12 @@ from typing import Any
 
 from repowise.core.analysis.actions.model import NEXT_ACTIONS_HEAD
 from repowise.core.analysis.actions.setup import LADDER_RUNGS
+from repowise.core.analysis.actions.summary import work
 
 logger = logging.getLogger(__name__)
 
 #: Rows per horizon. The UI previews five; an agent orienting needs the head,
-#: and ``total`` says how much sits behind it.
+#: and ``total`` says how much work sits behind it.
 _PER_HORIZON = NEXT_ACTIONS_HEAD
 
 _FIELDS = ("id", "tier", "title", "impact", "done_when")
@@ -127,8 +128,13 @@ def without_evidence(view: dict[str, Any], ids: frozenset[str]) -> dict[str, Any
 
 
 def _horizon_block(horizon: dict[str, Any], *, full: bool, lead: bool) -> dict[str, Any]:
-    """One horizon's total, and its rows when it leads or with ``full``."""
-    row: dict[str, Any] = {"total": horizon.get("total", 0)}
+    """One horizon's total, and its rows when it leads or with ``full``.
+
+    The total counts work rows only, as ``summary.work`` and every CLI
+    surface do; setup and tuning rows sit in ``by_tier`` (and setup steps
+    in ``setup.open``), not in the number an agent quotes as things to do.
+    """
+    row: dict[str, Any] = {"total": work(horizon)}
     if full:
         row["by_tier"] = horizon.get("by_tier", {})
     if full or lead:
