@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 from ....ingestion.cycles import between_folders, cycle_edges
+from ....ingestion.symbol_identity import file_of_symbol
 from .models import RefactoringContext, RefactoringSuggestion
 from .registry import RefactoringDetector, register
 
@@ -45,62 +46,174 @@ _MAX_NAMES_SHOWN = 3
 _MAX_EQUAL_CUTS = 3
 _INSIDE_LABEL = "inside one folder"
 
+_HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
 
-def _greedy_mfas(members: tuple[str, ...], edges: list[tuple[str, str]]) -> list[tuple[str, str]]:
+
+def _uncuttable_edges(
+    graph: Any, members: tuple[str, ...], edges: list[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """Return file-level edges backed by ``extends`` / ``implements`` relations."""
+    member_set = set(members)
+    uncuttable: set[tuple[str, str]] = set()
+    for u in members:
+        if u not in graph:
+            continue
+        for _, sym_u, d_def in graph.out_edges(u, data=True):
+            if d_def.get("edge_type") != "defines" or sym_u not in graph:
+                continue
+            for _, sym_v, d_sym in graph.out_edges(sym_u, data=True):
+                if d_sym.get("edge_type") not in _HERITAGE_EDGE_TYPES:
+                    continue
+                v = graph.nodes.get(sym_v, {}).get("file_path") or file_of_symbol(sym_v)
+                if v in member_set and v != u:
+                    uncuttable.add((u, v))
+    for u, v in edges:
+        data = graph.get_edge_data(u, v) or {}
+        if data.get("heritage") or (
+            data.get("edge_type") == "type_use" and data.get("origin") in _HERITAGE_EDGE_TYPES
+        ):
+            uncuttable.add((u, v))
+    return uncuttable
+
+
+def _build_mfas_graph(
+    nodes: list[str],
+    edges: list[tuple[str, str]],
+    uncuttable: set[tuple[str, str]] | frozenset[tuple[str, str]],
+) -> tuple[
+    dict[str, set[str]],
+    dict[str, set[str]],
+    dict[str, set[str]],
+    dict[str, set[str]],
+    dict[str, set[str]],
+    dict[str, set[str]],
+]:
+    """Partition member-member edges into full, cuttable, and uncuttable adjacencies."""
+    adj_out: dict[str, set[str]] = {n: set() for n in nodes}
+    adj_in: dict[str, set[str]] = {n: set() for n in nodes}
+    cut_out: dict[str, set[str]] = {n: set() for n in nodes}
+    cut_in: dict[str, set[str]] = {n: set() for n in nodes}
+    uncut_out: dict[str, set[str]] = {n: set() for n in nodes}
+    uncut_in: dict[str, set[str]] = {n: set() for n in nodes}
+    node_set = set(nodes)
+
+    for u, v in edges:
+        if u not in node_set or v not in node_set or u == v:
+            continue
+        adj_out[u].add(v)
+        adj_in[v].add(u)
+        if (u, v) in uncuttable:
+            uncut_out[u].add(v)
+            uncut_in[v].add(u)
+        else:
+            cut_out[u].add(v)
+            cut_in[v].add(u)
+    for u, v in uncuttable:
+        if u not in node_set or v not in node_set or u == v:
+            continue
+        adj_out[u].add(v)
+        adj_in[v].add(u)
+        uncut_out[u].add(v)
+        uncut_in[v].add(u)
+        cut_out[u].discard(v)
+        cut_in[v].discard(u)
+    return adj_out, adj_in, cut_out, cut_in, uncut_out, uncut_in
+
+
+def _peel_mfas_extremes(
+    remaining: set[str],
+    adj_out: dict[str, set[str]],
+    adj_in: dict[str, set[str]],
+    s1: list[str],
+    s2: list[str],
+) -> None:
+    """Move all sinks to *s2* and all sources to *s1* until none remain."""
+    progressed = True
+    while progressed:
+        progressed = False
+        for n in sorted(remaining):
+            if not (adj_out[n] & remaining):  # sink → prepend to s2
+                s2.insert(0, n)
+                remaining.discard(n)
+                progressed = True
+        for n in sorted(remaining):
+            if n in remaining and not (adj_in[n] & remaining):  # source → append to s1
+                s1.append(n)
+                remaining.discard(n)
+                progressed = True
+
+
+def _pick_mfas_node(
+    remaining: set[str],
+    cut_out: dict[str, set[str]],
+    cut_in: dict[str, set[str]],
+    uncut_out: dict[str, set[str]],
+    uncut_in: dict[str, set[str]],
+) -> tuple[str, bool] | None:
+    """Choose the next node and whether to place it on the source side (``True``)."""
+    ordered_rem = sorted(remaining)
+    eligible_s1 = [n for n in ordered_rem if not (uncut_in[n] & remaining)]
+    if not eligible_s1:
+        return None
+
+    def _delta(n: str) -> int:
+        return len(cut_out[n] & remaining) - len(cut_in[n] & remaining)
+
+    best_s1 = max(eligible_s1, key=_delta)
+    score_s1 = _delta(best_s1)
+    eligible_s2 = [n for n in ordered_rem if not (uncut_out[n] & remaining)]
+    if eligible_s2:
+        best_s2 = max(eligible_s2, key=lambda n: -_delta(n))
+        if -_delta(best_s2) > score_s1:
+            return best_s2, False
+    return best_s1, True
+
+
+def _greedy_mfas(
+    members: tuple[str, ...],
+    edges: list[tuple[str, str]],
+    *,
+    uncuttable: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+) -> list[tuple[str, str]]:
     """Approximate the minimum feedback arc set with the greedy ordering heuristic.
 
     Returns the backward edges of a greedy linear ordering — a small set whose
     removal makes the component acyclic. Deterministic: every choice breaks
     ties on sorted node order, so the same cycle always yields the same cut.
+    Edges in *uncuttable* are constrained to remain forward; if *uncuttable*
+    itself contains a cycle, no valid cut exists and ``[]`` is returned.
     """
     nodes = list(members)
-    adj_out: dict[str, set[str]] = {n: set() for n in nodes}
-    adj_in: dict[str, set[str]] = {n: set() for n in nodes}
-    node_set = set(nodes)
-    for u, v in edges:
-        if u in node_set and v in node_set and u != v:
-            adj_out[u].add(v)
-            adj_in[v].add(u)
-
+    adj_out, adj_in, cut_out, cut_in, uncut_out, uncut_in = _build_mfas_graph(
+        nodes, edges, uncuttable
+    )
     remaining = set(nodes)
     s1: list[str] = []  # sources side (front of the ordering)
     s2: list[str] = []  # sinks side (back of the ordering)
 
-    def _out_deg(n: str) -> int:
-        return len(adj_out[n] & remaining)
-
-    def _in_deg(n: str) -> int:
-        return len(adj_in[n] & remaining)
-
     while remaining:
-        progressed = True
-        while progressed:
-            progressed = False
-            for n in sorted(remaining):
-                if _out_deg(n) == 0:  # sink → prepend to s2
-                    s2.insert(0, n)
-                    remaining.discard(n)
-                    progressed = True
-            for n in sorted(remaining):
-                if n in remaining and _in_deg(n) == 0:  # source → append to s1
-                    s1.append(n)
-                    remaining.discard(n)
-                    progressed = True
-        if remaining:
-            # Pick the node most "source-like" (out-degree minus in-degree);
-            # lexicographic tie-break keeps the ordering deterministic.
-            best = max(sorted(remaining), key=lambda n: _out_deg(n) - _in_deg(n))
-            s1.append(best)
-            remaining.discard(best)
+        _peel_mfas_extremes(remaining, adj_out, adj_in, s1, s2)
+        if not remaining:
+            break
+        choice = _pick_mfas_node(remaining, cut_out, cut_in, uncut_out, uncut_in)
+        if choice is None:
+            # An uncuttable heritage cycle cannot be broken by cutting edges.
+            return []
+        node, to_front = choice
+        if to_front:
+            s1.append(node)
+        else:
+            s2.insert(0, node)
+        remaining.discard(node)
 
-    ordering = s1 + s2
-    pos = {n: i for i, n in enumerate(ordering)}
-    # Backward edges (target earlier than source in the ordering) are the cut.
-    # Both endpoints are always in ``pos`` (the ordering covers every member and
-    # ``edges`` is restricted to member-member edges) — the explicit membership
-    # check keeps a malformed edge from silently yielding an incomplete cut.
+    pos = {n: i for i, n in enumerate(s1 + s2)}
     cut = [(u, v) for (u, v) in edges if u in pos and v in pos and pos[u] > pos[v]]
     return sorted(set(cut))
+
+
+def _is_acyclic(members: tuple[str, ...], edges: list[tuple[str, str]]) -> bool:
+    """Return True when the directed graph on *members* with *edges* has no cycle."""
+    return not _greedy_mfas(members, edges)
 
 
 def _basename(path: str) -> str:
@@ -151,13 +264,24 @@ def _weight(graph: Any, u: str, v: str) -> tuple[bool, int]:
 
 
 def _lightest_cuts(
-    graph: Any, members: tuple[str, ...], edges: list[tuple[str, str]]
+    graph: Any,
+    members: tuple[str, ...],
+    edges: list[tuple[str, str]],
+    *,
+    uncuttable: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
 ) -> list[tuple[str, str]]:
     """The links that each open the loop alone and import the fewest names, sorted.
 
-    Empty when no single link opens it.
+    Respects *uncuttable* heritage edges. Empty when *uncuttable* itself
+    contains a cycle or when no single eligible link opens the cycle.
     """
-    alone = [e for e in edges if not _greedy_mfas(members, [x for x in edges if x != e])]
+    if uncuttable and not _is_acyclic(members, list(uncuttable)):
+        return []
+    alone = [
+        e
+        for e in edges
+        if e not in uncuttable and _is_acyclic(members, [x for x in edges if x != e])
+    ]
     if not alone:
         return []
     least = min(_weight(graph, *e) for e in alone)
@@ -186,8 +310,9 @@ class BreakCycleDetector(RefactoringDetector):
         edges = cycle_edges(ctx.graph, members)
         if not edges:
             return []
-        lightest = _lightest_cuts(ctx.graph, members, edges)
-        cut = lightest[:1] or _greedy_mfas(members, edges)
+        uncuttable = _uncuttable_edges(ctx.graph, members, edges)
+        lightest = _lightest_cuts(ctx.graph, members, edges, uncuttable=uncuttable)
+        cut = lightest[:1] or _greedy_mfas(members, edges, uncuttable=uncuttable)
         if not cut or len(cut) > _MAX_CUT_EDGES:
             return []
 

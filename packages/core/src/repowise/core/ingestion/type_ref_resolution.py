@@ -1304,6 +1304,8 @@ def _add_or_merge_type_use_edge(
         # are genuinely import-linked however the earlier references were found.
         if widens_scope:
             data.pop("no_scope_widening", None)
+        if origin in ("extends", "implements"):
+            data["heritage"] = True
         if hint_source != INFERRED_NAME_HINT:
             withdraw_weak_hint(data)
         return
@@ -1314,6 +1316,8 @@ def _add_or_merge_type_use_edge(
         "type_uses": [type_name],
         "imported_names": [type_name],
     }
+    if origin in ("extends", "implements"):
+        attrs["heritage"] = True
     if not widens_scope:
         attrs["no_scope_widening"] = True
     if hint_source is not None:
