@@ -202,6 +202,13 @@ def _tests_plan(r: ChangeBlastRadiusResponse) -> tuple[bool, int]:
     return False, t.total + (t.broadcast_total or 0) + (t.import_closure_total or 0)
 
 
+def _tests_unit(r: ChangeBlastRadiusResponse) -> str:
+    """What the tests to run are counted in: files for a selection, single tests otherwise."""
+    if r.review is None or r.review.tests.tests_to_run_kind == "test_id":
+        return "test"
+    return "test file"
+
+
 def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[str, str]:
     """The page's one-line verdict: a word and the fact behind it. The sections
     under it are the next steps, so it names none of its own."""
@@ -218,7 +225,7 @@ def _verdict(r: ChangeBlastRadiusResponse, reach: _Reach, total: int) -> tuple[s
         return word, f"{plural(total, 'file')} changed, the whole test suite to run."
     if not tests:
         return word, f"{plural(total, 'file')} changed, no test found to run."
-    return word, f"{plural(total, 'file')} changed, {plural(tests, 'test')} to run."
+    return word, f"{plural(total, 'file')} changed, {plural(tests, _tests_unit(r))} to run."
 
 
 def _change_name(change_id: str) -> str:
