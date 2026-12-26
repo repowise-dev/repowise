@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import hashlib
 import json
 import os
@@ -728,7 +727,7 @@ def create_repowise_dir(repo_path: Path | str) -> Path:
             lines.discard("")
             if not lines or not lines <= _PRIVATE_FILE_LINES:
                 return index_dir  # current, or the user's own
-        if not is_user_config_dir(index_dir) and not _index_ignored(str(index_dir.parent.resolve())):
+        if not is_user_config_dir(index_dir) and not _index_ignored(index_dir.parent):
             atomic_write_text(gitignore, _INDEX_IGNORE, newline="\n")
     except (OSError, UnicodeDecodeError):
         pass
@@ -747,9 +746,8 @@ def remove_unused_repowise_dir(repo_path: Path | str) -> None:
         index_dir.rmdir()
 
 
-@functools.lru_cache(maxsize=64)
-def _index_ignored(repo_path: str) -> bool:
-    """Whether git already leaves the index out, by any rule. Asked once per run.
+def _index_ignored(repo_path: Path | str) -> bool:
+    """Whether git already leaves the index out, by any rule.
 
     Asked for a name of no kind, so a rule such as ``*.db``, which leaves only a
     part of the index out, does not count.

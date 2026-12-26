@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from repowise.cli._helpers.paths import STATE_FILENAME, ensure_repowise_dir, get_repowise_dir
+from repowise.cli._helpers.paths import STATE_FILENAME, get_repowise_dir
 
 # ---------------------------------------------------------------------------
 # State file
@@ -116,7 +116,7 @@ def save_state(
     """
     from repowise.core.workspace.update import read_state_commit, restamp_changed_sync_commit
 
-    ensure_repowise_dir(repo_path)
+    get_repowise_dir(repo_path).mkdir(parents=True, exist_ok=True)
     previous = read_state_commit(Path(repo_path))
     try:
         from repowise.cli import __version__ as _pkg_version

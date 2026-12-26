@@ -129,3 +129,15 @@ def test_an_unused_folder_goes_with_its_ignore_file(repo: Path) -> None:
     (index / ".env").write_text("KEY=x", encoding="utf-8")
     remove_unused_repowise_dir(repo)
     assert {p.name for p in index.iterdir()} == {".env", ".gitignore"}
+
+
+def test_a_rule_taken_away_is_noticed_by_a_running_server(repo: Path) -> None:
+    rule = repo / ".gitignore"
+    rule.write_text(".repowise/\n", encoding="utf-8")
+    create_repowise_dir(repo)
+    assert not (repo / ".repowise" / ".gitignore").exists()
+
+    rule.unlink()
+    create_repowise_dir(repo)
+
+    assert (repo / ".repowise" / ".gitignore").exists()

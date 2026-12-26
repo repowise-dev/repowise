@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.cli._helpers.git import as_commit_id, get_head_commit
-from repowise.cli._helpers.paths import ensure_repowise_dir, get_repowise_dir
+from repowise.cli._helpers.paths import get_repowise_dir
 
 # ---------------------------------------------------------------------------
 # Queued / pending markers — coordinate the post-commit hook with a running
@@ -62,7 +62,7 @@ def write_update_queued(repo_path: Path, head: str | None) -> None:
     import time
 
     try:
-        ensure_repowise_dir(repo_path)
+        get_repowise_dir(repo_path).mkdir(parents=True, exist_ok=True)
     except OSError:
         return
     payload = {"target_commit": head, "queued_at": time.time()}
@@ -105,7 +105,7 @@ def write_update_pending(repo_path: Path, head: str | None) -> None:
     if head is None:
         return
     try:
-        ensure_repowise_dir(repo_path)
+        get_repowise_dir(repo_path).mkdir(parents=True, exist_ok=True)
     except OSError:
         return
     with contextlib.suppress(OSError):
