@@ -30,7 +30,11 @@ import posixpath
 from pathlib import Path
 
 from ...code_origin import path_origin
-from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
+from ..languages.specs.cpp import (
+    GPU_HEADER_EXTENSIONS,
+    GPU_SOURCE_EXTENSIONS,
+    INCLUDE_FRAGMENT_EXTENSIONS,
+)
 from .context import ResolverContext
 
 _SOURCE_TU_EXTS: tuple[str, ...] = (
@@ -46,6 +50,7 @@ _SOURCE_TU_EXTS: tuple[str, ...] = (
     # translation unit for its plain-C symbols too.
     ".m",
     ".mm",
+    *sorted(GPU_SOURCE_EXTENSIONS),
 )
 # Include fragments sit with the headers: ``#include "math_impl.inl"`` resolves
 # by the same rules, and a fragment is never a translation unit of its own.
@@ -57,6 +62,7 @@ _HEADER_EXTS: tuple[str, ...] = (
     ".h++",
     ".inc",
     *sorted(INCLUDE_FRAGMENT_EXTENSIONS),
+    *sorted(GPU_HEADER_EXTENSIONS),
 )
 
 

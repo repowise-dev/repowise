@@ -1056,7 +1056,7 @@ dependency surface their syntax supports.
 | Full | **Kotlin** | `.kt` `.kts` | Shares the JVM index with Java, so resolution is cross-language |
 | Full | **Go** | `.go` | Multi-module `go.mod` discovery; a package import fans out to every file in the package |
 | Full | **Rust** | `.rs` | `use crate::` / `super::` / `self::` with `Cargo.toml` |
-| Full | **C++** | `.cpp` `.cc` `.cxx` `.h` `.hh` `.hpp` `.hxx` `.inl` `.ipp` `.tpp` `.inc` | `#include` via `compile_commands.json` plus CMake and Bazel header maps, header/implementation pairing |
+| Full | **C++** | `.cpp` `.cc` `.cxx` `.h` `.hh` `.hpp` `.hxx` `.inl` `.ipp` `.tpp` `.inc`, CUDA `.cu` `.cuh` and Metal `.metal` | `#include` via `compile_commands.json` plus CMake and Bazel header maps, header/implementation pairing. CUDA's `__global__`/`__device__`/`__host__` and Metal's `kernel`/`vertex`/`fragment` are blanked before parsing in those files only; kernel launches (`f<<<...>>>()`) are not call edges yet |
 | Full | **C#** | `.cs` | `using`, `global using` and aliases via `.csproj` / `.sln`, MSBuild project graph, same-namespace and namespace-qualified type references (`Ns.Type` resolved through each enclosing namespace), `partial` class linking |
 | Full | **Scala** | `.scala` | The shared JVM index, with SBT and Mill build parsing as fallback |
 | Full | **Ruby** | `.rb` | `require` / `require_relative` with `$LOAD_PATH` probing, Gemfile externals, Rails / Zeitwerk autoloading |

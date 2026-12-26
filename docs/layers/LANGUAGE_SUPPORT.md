@@ -100,7 +100,8 @@ COBOL support covers copybooks, CICS, JCL and more:
 ## Extensions and imports
 
 Each Full and Good language claims its usual file extensions (C++ also claims
-headers such as `.hpp`, `.inl` and `.tpp`) and resolves imports through its own
+headers such as `.hpp`, `.inl` and `.tpp`, and CUDA's `.cu`/`.cuh` and Metal's
+`.metal`) and resolves imports through its own
 build files: tsconfig and Vite path aliases and workspaces, Maven and Gradle reactors,
 `go.mod`, `Cargo.toml`, `compile_commands.json`, `.csproj` / `.sln`, PSR-4,
 `pubspec.yaml`, `project.godot` and so on. The table per language is in
