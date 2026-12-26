@@ -35,6 +35,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  TextSearch,
   Users,
   Waypoints,
   Wrench,
@@ -66,6 +67,7 @@ export interface NavGroup {
 
 export const GLOBAL_NAV: NavItem[] = [
   { label: "Dashboard", labelKey: "dashboard", href: "/", icon: LayoutDashboard },
+  { label: "Code search", labelKey: "codeSearch", href: "/search", icon: TextSearch },
   { label: "Settings", labelKey: "settings", href: "/settings", icon: Settings },
 ];
 
