@@ -119,7 +119,7 @@ def test_the_end_of_a_chain_of_bases_reaches_the_callers_of_its_start(
         "use.py": "from a import A\n\ndef use(b: A):\n    b.run()\n    A().stop()\n",
     }
     _, moved = _update(tmp_path, files, {"c.py": files["c.py"].replace(old, new)})
-    assert {"a.py", "use.py"} & moved
+    assert {"a.py", "use.py"} <= moved
 
 
 def test_a_changed_type_does_not_reach_who_extends_another_of_its_name(tmp_path: Path) -> None:
