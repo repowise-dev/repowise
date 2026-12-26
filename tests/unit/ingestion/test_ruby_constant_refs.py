@@ -206,3 +206,53 @@ def test_compact_namespaced_class_is_a_node_its_references_and_methods_meet(
         _edge(graph, "app/services/report.rb", "app/models/billing/invoice.rb")["edge_type"]
         == "type_use"
     )
+
+
+def test_nested_constant_is_named_on_the_edge_to_the_file_that_defines_it(tmp_path: Path) -> None:
+    """``GatewayClient::TimeoutError`` has no file of its own: the edge to
+    ``gateway_client.rb`` names both, and still opens no scope for bare calls."""
+    root = tmp_path / "repo"
+    files = {
+        "config/application.rb": "module App; class Application; end; end\n",
+        "app/services/gateway_client.rb": (
+            "class GatewayClient\n  LIMIT = 3\n\n  class TimeoutError < StandardError; end\n\n"
+            "  module Retry\n    class Exhausted < StandardError; end\n  end\n\n"
+            "  def charge\n  end\nend\n"
+        ),
+        "app/services/refund_error.rb": "class RefundError < StandardError\nend\n",
+        "app/controllers/payments_controller.rb": (
+            "class PaymentsController\n  def create\n    charge\n"
+            "  rescue GatewayClient::TimeoutError, RefundError\n    nil\n  end\nend\n"
+        ),
+        "app/jobs/retry_job.rb": (
+            "class RetryJob\n  def perform\n    ::GatewayClient::LIMIT\n"
+            "  rescue GatewayClient::Retry::Exhausted, GatewayClient::MissingError\n"
+            "    nil\n  end\nend\n"
+        ),
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    _parsed, _sources, builder, _structure, _count = build_repo_graph(
+        root, [], collect_sources=True, read_only=True
+    )
+    graph = builder.graph()
+    client = "app/services/gateway_client.rb"
+    controller = "app/controllers/payments_controller.rb"
+
+    edge = _edge(graph, controller, client)
+    assert edge["imported_names"] == ["GatewayClient", "TimeoutError"]
+    assert edge.get("no_scope_widening")
+    assert not graph.has_edge(
+        f"{controller}::PaymentsController::create", f"{client}::GatewayClient::charge"
+    )
+    assert _edge(graph, controller, "app/services/refund_error.rb")["imported_names"] == [
+        "RefundError"
+    ]
+    # Every segment the file defines counts; ``MissingError``, which it does not, stays out.
+    assert set(_edge(graph, "app/jobs/retry_job.rb", client)["imported_names"]) == {
+        "GatewayClient",
+        "LIMIT",
+        "Retry",
+        "Exhausted",
+    }
