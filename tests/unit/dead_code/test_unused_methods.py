@@ -50,6 +50,19 @@ def test_overloads_on_one_line_are_one_finding(tmp_path: Path) -> None:
     ]
 
 
+def test_overloads_on_one_line_get_the_lowest_confidence(tmp_path: Path) -> None:
+    files = {
+        "README.md": "Call `cache.Purge(1)` to clear it.\n",
+        "Program.cs": _MAIN.format(""),
+    }
+    public, private = "public void Purge(int a) { }", "private void Purge(string s) { }"
+    for order in ((public, private), (private, public)):
+        source = f"public class Cache {{\n  {' '.join(order)}\n}}\n"
+        root = tmp_path / order[0].split()[0]
+        (found,) = _findings(root, files | {"Cache.cs": source}, 0.0)
+        assert found.confidence == 0.3
+
+
 def test_signatures_the_repository_marks_as_vendored_are_not_judged(tmp_path: Path) -> None:
     files = {
         "engine/stubs/net/list.cs": "public class List {\n  public void Sort() { }\n}\n",

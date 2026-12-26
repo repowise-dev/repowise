@@ -37,6 +37,21 @@ def _names_by_file(findings: list[DeadCodeFindingData]) -> dict[str, set[str]]:
     return out
 
 
+def _one_per_place(findings: list[DeadCodeFindingData]) -> list[DeadCodeFindingData]:
+    """One finding per kind, file, name and span, the most careful of each.
+
+    Overloads on one line are several symbols, but a reader, and the public id,
+    cannot tell their findings apart.
+    """
+    out: dict[tuple, DeadCodeFindingData] = {}
+    for f in findings:
+        place = (f.kind, f.file_path, f.symbol_name, f.start_line, f.end_line)
+        known = out.get(place)
+        if known is None or (f.safe_to_delete, f.confidence) < (known.safe_to_delete, known.confidence):
+            out[place] = f
+    return list(out.values())
+
+
 def _symbol_span(data: dict) -> dict[str, int | None]:
     """``lines``/``start_line``/``end_line`` for a symbol finding.
 
