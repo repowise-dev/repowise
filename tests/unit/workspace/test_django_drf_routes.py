@@ -996,3 +996,49 @@ def test_wrapped_plain_function_view_keeps_no_handler(tmp_path: Path) -> None:
     }
     rows = _rows(tmp_path, _repo(tmp_path, files))
     assert rows[("*", "/api/metrics")] is None
+
+
+def test_an_included_module_named_through_an_import_takes_the_prefix(tmp_path: Path) -> None:
+    # `include(shop_urls)` hands Django the module object the import binds, so
+    # it mounts `shop.urls` exactly as `include("shop.urls")` would.
+    files = {
+        "proj/urls.py": (
+            "from django.urls import include, path\n"
+            "from shop import urls as shop_urls\n"
+            "import blog.urls as blog_urls\n"
+            "from . import admin_urls\n"
+            "urlpatterns = [\n"
+            "    path('api/', include(shop_urls)),\n"
+            "    path('blog/', include(blog_urls)),\n"
+            "    path('admin/', include(admin_urls)),\n"
+            "]\n"
+        ),
+        "proj/admin_urls.py": "from django.urls import path\nurlpatterns = [path('stats/', stats)]\n",
+        "shop/urls.py": "from django.urls import path\nurlpatterns = [path('items/', items)]\n",
+        "blog/urls.py": "from django.urls import path\nurlpatterns = [path('posts/', posts)]\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+    assert {"http::*::/api/items", "http::*::/blog/posts", "http::*::/admin/stats"} <= ids
+    assert not ids & {"http::*::/items", "http::*::/posts", "http::*::/stats"}
+
+
+def test_an_included_module_bound_as_urls_mounts_only_that_module(tmp_path: Path) -> None:
+    # `from shop import urls` then `include(urls)`: read as the bare name
+    # `urls`, every urls.py in the repo (the root URLconf too) took the prefix.
+    files = {
+        "proj/urls.py": (
+            "from django.urls import include, path\n"
+            "from shop import urls\n"
+            "urlpatterns = [path('health/', health), path('api/', include(urls))]\n"
+        ),
+        "shop/urls.py": "from django.urls import path\nurlpatterns = [path('items/', items)]\n",
+        "blog/urls.py": "from django.urls import path\nurlpatterns = [path('posts/', posts)]\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+    assert ids == {"http::*::/api/items", "http::*::/health", "http::*::/posts"}
