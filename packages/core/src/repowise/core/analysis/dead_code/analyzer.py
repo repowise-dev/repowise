@@ -400,8 +400,8 @@ class DeadCodeAnalyzer:
                 if on_step:
                     on_step("unused_methods")
 
-        findings = _one_per_place(findings)
         min_conf = cfg.get("min_confidence", RISK_CAP_CONFIDENCE)
+        findings = _one_per_place(findings, min_conf)
         hidden_below_threshold = sum(1 for f in findings if f.confidence < min_conf)
         findings = [f for f in findings if f.confidence >= min_conf]
 

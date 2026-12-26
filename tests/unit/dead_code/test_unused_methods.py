@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code.finding_helpers import _one_per_place
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
@@ -61,6 +63,30 @@ def test_overloads_on_one_line_get_the_lowest_confidence(tmp_path: Path) -> None
         root = tmp_path / order[0].split()[0]
         (found,) = _findings(root, files | {"Cache.cs": source}, 0.0)
         assert found.confidence == 0.3
+        # The other overload still shows when this one is under the threshold.
+        (shown,) = _findings(root, files | {"Cache.cs": source}, 0.4)
+        assert shown.confidence > 0.3
+
+
+def test_findings_without_a_span_are_not_merged() -> None:
+    lost = DeadCodeFindingData(
+        kind=DeadCodeKind.UNUSED_EXPORT,
+        file_path="a.py",
+        symbol_name="run",
+        symbol_kind="function",
+        confidence=0.7,
+        reason="",
+        last_commit_at=None,
+        commit_count_90d=0,
+        lines=0,
+        evidence=[],
+        safe_to_delete=False,
+        primary_owner=None,
+        age_days=None,
+    )
+    assert len(_one_per_place([lost, lost], 0.4)) == 2
+    known = replace(lost, start_line=3, end_line=4)
+    assert _one_per_place([known, known], 0.4) == [known]
 
 
 def test_signatures_the_repository_marks_as_vendored_are_not_judged(tmp_path: Path) -> None:

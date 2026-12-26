@@ -37,17 +37,21 @@ def _names_by_file(findings: list[DeadCodeFindingData]) -> dict[str, set[str]]:
     return out
 
 
-def _one_per_place(findings: list[DeadCodeFindingData]) -> list[DeadCodeFindingData]:
-    """One finding per kind, file, name and span, the most careful of each.
+def _one_per_place(findings: list[DeadCodeFindingData], floor: float) -> list[DeadCodeFindingData]:
+    """One finding per kind, file, name and span, the most careful of those at *floor* or above.
 
     Overloads on one line are several symbols, but a reader, and the public id,
-    cannot tell their findings apart.
+    cannot tell their findings apart. Without a span they may stand anywhere: all stay.
     """
+
+    def rank(f: DeadCodeFindingData) -> tuple[bool, bool, float]:
+        return f.confidence < floor, f.safe_to_delete, f.confidence
+
     out: dict[tuple, DeadCodeFindingData] = {}
-    for f in findings:
-        place = (f.kind, f.file_path, f.symbol_name, f.start_line, f.end_line)
-        known = out.get(place)
-        if known is None or (f.safe_to_delete, f.confidence) < (known.safe_to_delete, known.confidence):
+    for at, f in enumerate(findings):
+        span = (f.start_line, f.end_line) if f.start_line else (None, at)
+        place = (f.kind, f.file_path, f.symbol_name, *span)
+        if place not in out or rank(f) < rank(out[place]):
             out[place] = f
     return list(out.values())
 
