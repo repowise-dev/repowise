@@ -270,6 +270,56 @@ class TestStaleWorkingTreeDiffs:
         assert ChangeDetector(repo).stale_working_tree_diffs(["main.py"], {"main.py"}) == []
 
 
+class TestUnsettledWorkingTreePaths:
+    @staticmethod
+    def _modified(path: str) -> FileDiff:
+        return FileDiff(path, "modified", path, None, None, None)
+
+    def test_a_re_read_file_that_matches_head_is_settled(self, repo: Path) -> None:
+        detector = ChangeDetector(repo)
+        assert detector.unsettled_working_tree_paths(["main.py"], [self._modified("main.py")]) == []
+
+    def test_a_file_this_run_does_not_re_read_stays(self, repo: Path) -> None:
+        # Reverted without a commit: it matches HEAD, the index does not.
+        kept = ChangeDetector(repo).unsettled_working_tree_paths(
+            ["main.py", "util.py"], [self._modified("main.py")]
+        )
+        assert kept == ["util.py"]
+
+    def test_a_file_edited_again_after_its_commit_stays(self, repo: Path) -> None:
+        (repo / "main.py").write_text("def alpha():\n    return 3\n", encoding="utf-8")
+        (repo / "new name.py").write_text("X = 1\n", encoding="utf-8")
+        paths = ["main.py", "new name.py"]
+        diffs = [self._modified(path) for path in paths]
+        assert ChangeDetector(repo).unsettled_working_tree_paths(paths, diffs) == paths
+
+    def test_both_sides_of_a_committed_rename_are_settled(self, repo: Path) -> None:
+        with gitpython.Repo(repo) as r:
+            r.git.mv("main.py", "renamed.py")
+            r.git.commit("-m", "rename")
+        diff = FileDiff("renamed.py", "renamed", "main.py", None, None, None)
+        detector = ChangeDetector(repo)
+        assert detector.unsettled_working_tree_paths(["main.py", "renamed.py"], [diff]) == []
+
+    def test_paths_of_a_nested_index_are_matched_from_the_git_root(self, repo: Path) -> None:
+        module = repo / "module"
+        module.mkdir()
+        (module / "a.py").write_text("A = 1\n", encoding="utf-8")
+        with gitpython.Repo(repo) as r:
+            r.git.add("module")
+            r.git.commit("-m", "module")
+        diffs = [self._modified("a.py")]
+        assert ChangeDetector(module).unsettled_working_tree_paths(["a.py"], diffs) == []
+        (module / "a.py").write_text("A = 2\n", encoding="utf-8")
+        assert ChangeDetector(module).unsettled_working_tree_paths(["a.py"], diffs) == ["a.py"]
+
+    def test_everything_stays_when_git_cannot_answer(self, repo: Path, monkeypatch) -> None:
+        detector = ChangeDetector(repo)
+        monkeypatch.setattr(detector, "_get_repo", lambda: None)
+        diffs = [self._modified("main.py")]
+        assert detector.unsettled_working_tree_paths(["main.py"], diffs) == ["main.py"]
+
+
 class TestIsCandidateSourcePath:
     @pytest.mark.parametrize(
         "path",
