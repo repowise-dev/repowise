@@ -275,3 +275,13 @@ def test_install_shared_steps_restores_real_full_text_search(
             persistence.__dict__["FullTextSearch"] = cached
         else:
             persistence.__dict__.pop("FullTextSearch", None)
+
+
+def test_pages_are_related_after_the_document_sections_are_written():
+    from repowise.core.pipeline.incremental.persist_index import (
+        DOCUMENT_SECTIONS_STEP,
+        PAGE_UPKEEP_STEPS,
+    )
+
+    names = [step.name for step in PAGE_UPKEEP_STEPS]
+    assert names.index("Related-pages backfill") > names.index(DOCUMENT_SECTIONS_STEP.name)
