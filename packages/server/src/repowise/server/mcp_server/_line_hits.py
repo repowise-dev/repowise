@@ -1312,9 +1312,7 @@ def _serve_lines(
         # A count, not a per-file map: the rows are under _meta.omitted, and a
         # map of mostly test files stays in the caller's context unread.
         response["lines_omitted"] = len(hidden)
-    if not reasons:
-        unmatched = response.get("unmatched") or ([] if rows or mixed else [query])
-        reasons += _spelled_in_another_case(response, unmatched)
+    reasons = reasons or _spelled_in_another_case(response, query, empty=not (rows or mixed))
     response["complete"] = not reasons
     if reasons:
         response["reasons"] = reasons
@@ -1334,12 +1332,14 @@ def _serve_lines(
         _reconcile_symbol_miss(response, literal_scan=literal_scan, query=query)
 
 
-def _spelled_in_another_case(response: dict, names: list[str]) -> list[str]:
-    """Why no line was found for each of *names* that ``results`` hold in another case.
+def _spelled_in_another_case(response: dict, query: str, *, empty: bool) -> list[str]:
+    """Why a name without lines, *query* when *empty* or a part of it, is not
+    settled: ``results`` hold it in another case.
 
     Symbols match case-blind and lines do not, so an empty list beside such a
     symbol is not the name's every use.
     """
+    names = response.get("unmatched") or ([query] if empty else [])
     indexed = {
         str(r.get("name")).lower(): r["name"]
         for r in response.get("results") or ()
