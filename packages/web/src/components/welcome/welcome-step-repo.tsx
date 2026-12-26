@@ -30,8 +30,7 @@ interface CardText {
   open: string;
 }
 
-/** Step 1: one card per lens the index measured. An odd last card spans the
- *  row, so the grid never ends on a gap. */
+/** Step 1: one entry per lens the index measured. */
 export function WelcomeStepRepo({
   repoId,
   lenses,

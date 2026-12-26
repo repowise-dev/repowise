@@ -151,7 +151,7 @@ function HighlightItem({
       <Link
         href={href}
         onClick={onNavigate}
-        className={`${row} group no-underline transition-colors hover:bg-[var(--color-bg-wash-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
+        className={`${row} group -mx-2 rounded-sm px-2 no-underline transition-colors hover:bg-[var(--color-bg-wash-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`}
       >
         {body}
         <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs font-medium leading-5 text-[var(--color-text-primary)]">

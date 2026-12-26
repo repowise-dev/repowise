@@ -71,8 +71,8 @@ export function advancesOnEnter(e: KeyboardEvent<HTMLElement>): boolean {
 
 /**
  * The three-step welcome: what repowise found, the agent that can read it
- * (waiting for its first call), and the first questions to ask it. Built on the What's new shell with a plum-to-blue
- * band. Esc or the close button ends it at any step; Enter moves on.
+ * (waiting for its first call), and the first questions to ask it. Built on the What's new
+ * shell. Esc or the close button ends it at any step; Enter moves on.
  */
 export function WelcomeDialog(props: WelcomeDialogProps) {
   const { open, onOpenChange, repoId } = props;

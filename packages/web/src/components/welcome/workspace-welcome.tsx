@@ -144,7 +144,7 @@ export function WorkspaceWelcomeDialog({
     heading.current?.focus();
   }, [index, open]);
 
-  const { setup, firstCall } = useWorkspaceFirstCall(open, open && step === "agent");
+  const { setup, reading, firstCall } = useWorkspaceFirstCall(open, open && step === "agent");
   const close = () => onOpenChange(false);
 
   return (
@@ -173,7 +173,7 @@ export function WorkspaceWelcomeDialog({
 
           <div key={step} className={`${MOMENT_GUTTER} py-6 ${MOMENT_ENTER}`}>
             {step === "repos" && <WorkspaceCards facts={facts} onNavigate={close} />}
-            {step === "agent" && <WorkspaceAgent setup={setup} firstCall={firstCall} />}
+            {step === "agent" && <WorkspaceAgent setup={setup} reading={reading} firstCall={firstCall} />}
             {step === "ask" && <WorkspaceAsk members={facts.members} />}
           </div>
         </div>
@@ -205,7 +205,7 @@ const FIRST_CALLS_SWR: SWRConfiguration<FirstCalls> = {
 function useWorkspaceFirstCall(open: boolean, watching: boolean) {
   const [waiting, setWaiting] = useState(false);
   const reread = useRef(new Set<string>());
-  const { data: loaded, mutate: readSetup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
+  const { data: loaded, isLoading: reading, mutate: readSetup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
     revalidateOnFocus: false,
     shouldRetryOnError: false,
   });
@@ -221,7 +221,7 @@ function useWorkspaceFirstCall(open: boolean, watching: boolean) {
     void readSetup();
   }, [watching, loaded, calls, readSetup]);
   const setup = useMemo(() => (loaded ? withFirstCalls(loaded, calls) : null), [loaded, calls]);
-  return { setup, firstCall: firstWorkspaceCall(setup) };
+  return { setup, reading, firstCall: firstWorkspaceCall(setup) };
 }
 
 /** A step's title and lede in the band. */
@@ -258,7 +258,7 @@ function WorkspaceStepText({
 
 const mono = (chunks: ReactNode) => <span className="font-mono text-[0.95em]">{chunks}</span>;
 
-/** Step 1: what the workspace view already measured across members. A card
+/** Step 1: what the workspace view already measured across members. One
  *  whose figure was not read is left out. */
 function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; onNavigate: () => void }) {
   const t = useTranslations("welcome.workspace");
@@ -341,9 +341,12 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
  *  for the first call on any of them. Tips show after two minutes. */
 function WorkspaceAgent({
   setup,
+  reading,
   firstCall,
 }: {
   setup: WorkspaceSetupResponse | null;
+  /** The setup is still being read: not yet a reason to say it could not be. */
+  reading: boolean;
   firstCall: string | null;
 }) {
   const t = useTranslations("welcome.agent");
@@ -365,7 +368,7 @@ function WorkspaceAgent({
         {tw("membersLabel")}
       </h3>
       {members.length === 0 ? (
-        <p className={MOMENT_CAPTION}>{tw("agentUnknown")}</p>
+        !reading && <p className={MOMENT_CAPTION}>{tw("agentUnknown")}</p>
       ) : (
         <ul className="divide-y divide-[var(--color-border-default)]">
           {members.map((r) => (

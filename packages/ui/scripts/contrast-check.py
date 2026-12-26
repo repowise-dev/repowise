@@ -154,7 +154,7 @@ LIGHT = {
     # at 10/26/50%, then accent-primary and accent-hover.
     "heat-1": "#F6EFE8", "heat-2": "#E7D6C2", "heat-3": "#D0B08A",
     "heat-4": "#A16215", "heat-5": "#824F10",
-    # Release moment ground and glow band (What's new dialog).
+    # Ground of the What's new and welcome dialogs.
     # --color-skeleton-fill → var(--color-bg-inset) in light.
     "skeleton-fill": "#F0EBE6",
     "release-ground": "#FBF6F1",

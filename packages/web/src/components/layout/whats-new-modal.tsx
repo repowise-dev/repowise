@@ -161,7 +161,7 @@ function EarlierReleases({
   const t = useTranslations("shell.whatsNewModal");
   return (
     <nav aria-label={t("earlier")} className="space-y-2">
-      <p className={MOMENT_HEADING}>{t("earlier")}</p>
+      <h4 className={MOMENT_HEADING}>{t("earlier")}</h4>
       <ul className="flex flex-wrap gap-x-5">
         {entries.map((e) => (
           <li key={e.version}>

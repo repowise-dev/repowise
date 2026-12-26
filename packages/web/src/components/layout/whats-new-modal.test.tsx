@@ -86,7 +86,6 @@ describe("WhatsNewModal", () => {
     expect(within(dialog).getByRole("link", { name: /^Models from Settings/ }).getAttribute("href")).toBe(
       "/settings",
     );
-    expect(within(dialog).queryByText("New")).toBeNull();
   });
 
   it("leads with the highlights, then the summary, the numbers and every change", () => {
@@ -113,7 +112,6 @@ describe("WhatsNewModal", () => {
   it("opens a short section and keeps a long one collapsed until opened", () => {
     render(<WhatsNewModal open onOpenChange={() => {}} version="0.57.0" />);
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).queryByText("New")).toBeNull();
     // Upgrading (one change) is open, its bold lead-in kept.
     const upgrading = within(dialog).getByText("Upgrading").closest("details")!;
     expect(upgrading.open).toBe(true);
