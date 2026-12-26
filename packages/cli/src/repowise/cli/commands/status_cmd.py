@@ -98,6 +98,37 @@ def _query_repo_counts(repo_path: Path) -> tuple[int, int]:
         return 0, 0
 
 
+def _query_repo_summary(repo_path: Path, limit: int) -> tuple[int, int, int, list[str]] | None:
+    """Return ``(files, symbols, hotspots, entry_points)`` from a repo's DB.
+
+    At most *limit* entry points, programs first. None without an index that can be read.
+    """
+    from repowise.core.entries.model import PROGRAM
+    from repowise.core.entries.store import load_entries
+    from repowise.core.persistence.crud import count_files, count_symbols
+    from repowise.core.persistence.crud.repository import read_repo_store
+    from repowise.server.services.hotspots import count_hotspots
+
+    async def _read(session: Any, repo: Any) -> tuple[int, int, int, list[str]]:
+        listed = await load_entries(session, repo.id)
+        entries = sorted(listed.entries if listed else (), key=lambda e: e.kind != PROGRAM)
+        names = dict.fromkeys(
+            e.name if e.name == e.file else f"{e.name} ({e.file})" for e in entries
+        )
+        return (
+            await count_files(session, repo.id),
+            await count_symbols(session, repo.id),
+            await count_hotspots(session, repo.id),
+            list(names)[:limit],
+        )
+
+    try:
+        return read_repo_store(repo_path, _read)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Could not read the index of %s: %s", repo_path, exc)
+        return None
+
+
 def _query_git_history_file_count(repo_path: Path) -> int | None:
     """Return the live number of indexed files with git history, if readable.
 

@@ -8,7 +8,7 @@
 | Repo | Files | Symbols | Hotspots | Role |
 |------|-------|---------|----------|------|
 {% for r in data.repos %}
-| `{{ r.alias }}` | {{ r.file_count }} | {{ r.symbol_count }} | {{ r.hotspot_count }} | {{ "default" if r.alias == data.default_repo else ("primary" if r.is_primary else "") }} |
+| `{{ r.alias }}` | {{ r.file_count if r.file_count is not none else "-" }} | {{ r.symbol_count if r.symbol_count is not none else "-" }} | {{ r.hotspot_count if r.hotspot_count is not none else "-" }} | {{ "default" if r.alias == data.default_repo else ("primary" if r.is_primary else "") }} |
 {% endfor %}
 
 {% if data.contract_links %}
