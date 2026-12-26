@@ -53,7 +53,6 @@ export function useNextActionsCopy(): NextActionsCopy {
       effort: (effort) => t(`effort.${effort}`),
       worthCheck: t("worthCheck"),
       inferred: t("inferred"),
-      openRow: (title) => t("openRow", { title }),
       moreFor: (title) => t("moreFor", { title }),
       // Same words as the attention rows' severity.
       severity: (severity) => tSeverity(severity),

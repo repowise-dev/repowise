@@ -22,13 +22,12 @@ import type {
 } from "@repowise-dev/types/actions";
 
 import type { AiPromptFlavor } from "../health/ai-prompt-builder";
-import { RowPromptAction } from "../health/row-prompt-action";
 import {
-  ACTION_ROW,
-  ActionEffort,
+  ACTION_LIST,
+  ActionItem,
   ActionMark,
-  ActionText,
   NEXT_ACTIONS_COPY,
+  actionEffort,
   actionLocation,
   renderActionTitle,
   useActionPrompt,
@@ -223,23 +222,18 @@ export function WorkspaceStepRow({
   href,
   LinkComponent,
   footer,
-  onPrompt,
-  full = false,
 }: {
   step: WorkspaceStep;
   href: string | null;
   LinkComponent?: ElementType | undefined;
   /** The repositories it belongs to, or its owner. */
   footer: ReactNode;
-  onPrompt?: (() => void) | undefined;
-  /** Give every reason, not the first alone. */
-  full?: boolean;
 }) {
   const Link = LinkComponent ?? "a";
   const Icon = step.kind === "cross" ? Link2 : (SURFACE_ICON[step.action.surface] ?? ListChecks);
   const title = renderActionTitle(step.action.title);
   return (
-    <li className="group/row grid grid-cols-[18px_minmax(0,1fr)] gap-x-3 border-b border-[var(--color-border-default)] py-3">
+    <li className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-3 border-b border-[var(--color-border-default)] py-3">
       <Icon aria-hidden className="mt-0.5 size-[18px] text-[var(--color-text-secondary)]" strokeWidth={1.75} />
       <div className="min-w-0 [overflow-wrap:anywhere]">
         <h3 className="text-[15px] font-semibold leading-snug text-[var(--color-text-primary)]">
@@ -252,16 +246,9 @@ export function WorkspaceStepRow({
           )}
         </h3>
         <p className="mt-0.5 text-[13.5px] leading-relaxed text-[var(--color-text-secondary)]">
-          {renderActionTitle(full ? step.action.impact : firstReason(step.action.impact))}
+          {renderActionTitle(firstReason(step.action.impact))}
         </p>
-        <div className="mt-1 flex min-h-6 flex-wrap items-center justify-between gap-x-3 text-xs text-[var(--color-text-primary)]">
-          <span>{footer}</span>
-          {onPrompt && (
-            <span className="print:hidden">
-              <RowPromptAction subject={step.action.title.replace(/`/g, "")} onClick={onPrompt} />
-            </span>
-          )}
-        </div>
+        <div className="mt-1 text-xs text-[var(--color-text-primary)]">{footer}</div>
       </div>
     </li>
   );
@@ -318,55 +305,39 @@ export function WorkspaceNextActions({
     ) : (
       alias
     );
-  const titleOf = (action: { title: string }, href: string | null) => {
-    const title = renderActionTitle(action.title);
-    return href ? (
-      <Link href={href} className={NAME_LINK}>
-        {title}
-      </Link>
-    ) : (
-      title
-    );
-  };
   /** `inList`: under its repository's name, so the row does not say it again. */
   const row = (step: WorkspaceStep, inList = false) =>
     step.kind === "cross" ? (
-      <li key={step.key} className={ACTION_ROW}>
-        <ActionText
-          titleAs="h3"
-          title={titleOf(step.action, contractsHref)}
-          owner={step.action.repos.map((alias, i) => (
-            <span key={alias}>
-              {i > 0 && ", "}
-              {repoLink(alias, idOf.get(alias))}
-            </span>
-          ))}
-          impact={step.action.impact}
-        />
-      </li>
+      <ActionItem
+        key={step.key}
+        title={step.action.title}
+        impact={step.action.impact}
+        owner={step.action.repos.map((alias, i) => (
+          <span key={alias}>
+            {i > 0 && ", "}
+            {repoLink(alias, idOf.get(alias))}
+          </span>
+        ))}
+        detailsHref={contractsHref}
+        LinkComponent={LinkComponent}
+        copy={rowCopy}
+      />
     ) : (
-      <li key={step.key} className={ACTION_ROW}>
-        <ActionText
-          titleAs="h3"
-          title={titleOf(step.action, hrefFor(step.repoId, step.action))}
-          mark={<ActionMark action={step.action} copy={rowCopy} />}
-          owner={inList ? null : repoLink(step.alias, step.repoId)}
-          path={actionLocation(step.action)}
-          impact={step.action.impact}
-        />
-        <div className="ml-auto flex shrink-0 items-center gap-2 print:hidden">
-          <ActionEffort action={step.action} copy={rowCopy} />
-          {promptFor && (
-            <RowPromptAction
-              subject={step.action.title.replace(/`/g, "")}
-              onClick={() => promptFor(step.action, step.repoId)}
-            />
-          )}
-        </div>
-      </li>
+      <ActionItem
+        key={step.key}
+        title={step.action.title}
+        impact={step.action.impact}
+        mark={step.action.tier === "act_now" ? <ActionMark action={step.action} copy={rowCopy} /> : null}
+        owner={inList ? null : repoLink(step.alias, step.repoId)}
+        path={actionLocation(step.action)}
+        effort={actionEffort(step.action, rowCopy)}
+        detailsHref={hrefFor(step.repoId, step.action)}
+        onPrompt={promptFor ? () => promptFor(step.action, step.repoId) : undefined}
+        LinkComponent={LinkComponent}
+        copy={rowCopy}
+      />
     );
   const listId = useId();
-  const rows = "m-0 flex list-none flex-col divide-y divide-[var(--color-border-default)] p-0";
 
   return (
     <OverviewSection
@@ -375,7 +346,7 @@ export function WorkspaceNextActions({
       {...(lead === "quarter" && steps.some((s) => s.kind === "repo") ? { description: c.fromQuarter } : {})}
     >
       {steps.length > 0 ? (
-        <ul className={rows}>
+        <ul className={ACTION_LIST}>
           {steps.map((step) => row(step))}
         </ul>
       ) : (
@@ -414,14 +385,14 @@ export function WorkspaceNextActions({
             )}
             {data.cross_repo.length > 0 && (
               <div>
-                <h3 className={LIST_HEAD}>{c.acrossRepositories}</h3>
-                <ul className={rows}>{data.cross_repo.map((x) => row(crossStep(x)))}</ul>
+                <h3 className={`mb-1 ${LIST_HEAD}`}>{c.acrossRepositories}</h3>
+                <ul className={ACTION_LIST}>{data.cross_repo.map((x) => row(crossStep(x)))}</ul>
               </div>
             )}
             {listed.map((repo) => (
               <div key={repo.alias}>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                  <h3 className={LIST_HEAD}>{repo.alias}</h3>
+                  <h3 className={`mb-1 ${LIST_HEAD}`}>{repo.alias}</h3>
                   {repo.repo_id && (
                     <Link href={repoHref(repo.repo_id, horizon)} className={`text-xs ${FOCUS} ${ACTION_LINK}`}>
                       {work(repo, horizon) <= REPO_LIST_CAP
@@ -430,7 +401,7 @@ export function WorkspaceNextActions({
                     </Link>
                   )}
                 </div>
-                <ul className={rows}>{repoSteps(repo, horizon).map((step) => row(step, true))}</ul>
+                <ul className={ACTION_LIST}>{repoSteps(repo, horizon).map((step) => row(step, true))}</ul>
               </div>
             ))}
           </>

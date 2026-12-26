@@ -3024,7 +3024,6 @@
       },
       "worthCheck": "worth a check",
       "inferred": "(inferred)",
-      "openRow": "Open {title}",
       "moreFor": "More for {title}",
       "emptyComplete": "No priority fixes found. Repowise ran {checks, plural, one {# check} other {# checks}} over this index.",
       "emptyPartial": "No priority fixes in the {checks, plural, one {# check} other {# checks}} that ran. Not checked: {missing}.",

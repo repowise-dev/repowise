@@ -2837,7 +2837,6 @@
       },
       "worthCheck": "建议核实",
       "inferred": "（推断）",
-      "openRow": "打开：{title}",
       "moreFor": "{title} 的更多操作",
       "emptyComplete": "没有发现需要优先修复的问题。Repowise 在此索引上运行了 {checks, number} 项检查。",
       "emptyPartial": "已运行的 {checks, number} 项检查中没有需要优先修复的问题。未检查：{missing}。",
