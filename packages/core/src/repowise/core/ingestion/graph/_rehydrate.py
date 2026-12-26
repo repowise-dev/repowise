@@ -171,6 +171,8 @@ class RehydrateMixin:
                 edge_attrs["deferred"] = True
             if edge.get("guarded"):
                 edge_attrs["guarded"] = True
+            if edge.get("heritage"):
+                edge_attrs["heritage"] = True
             graph.add_edge(source, target, **edge_attrs)
             edge_count += 1
 

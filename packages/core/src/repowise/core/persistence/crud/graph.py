@@ -108,6 +108,9 @@ def _update_graph_edge(existing: GraphEdge, edge_data: dict) -> None:
     guarded = edge_data.get("guarded")
     if guarded is not None:
         existing.guarded = bool(guarded)
+    heritage = edge_data.get("heritage")
+    if heritage is not None:
+        existing.heritage = bool(heritage)
     confidence = edge_data.get("confidence")
     if confidence is not None:
         # Keep the max on collision, mirroring the in-memory resolver
@@ -140,6 +143,7 @@ def _edge_content_values(e: dict) -> dict:
         "type_only": bool(e.get("type_only", False)),
         "deferred": bool(e.get("deferred", False)),
         "guarded": bool(e.get("guarded", False)),
+        "heritage": bool(e.get("heritage", False)),
     }
 
 
@@ -673,6 +677,7 @@ async def get_all_graph_edges(
                 "type_only": bool(row.type_only),
                 "deferred": bool(row.deferred),
                 "guarded": bool(row.guarded),
+                "heritage": bool(row.heritage),
             }
         )
     return edges

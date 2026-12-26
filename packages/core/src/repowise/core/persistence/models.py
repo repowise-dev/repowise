@@ -518,6 +518,12 @@ class GraphEdge(Base):
     module_form: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # True when a ``type_use`` edge reflects an ``extends`` / ``implements``
+    # relationship. Persisted so cycle-break suggestions keep treating heritage
+    # edges as uncuttable after SQL rehydration.
+    heritage: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
     )
