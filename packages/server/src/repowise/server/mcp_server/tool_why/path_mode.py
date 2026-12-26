@@ -152,7 +152,9 @@ async def _why_path(
         await annotate_response_evidence_async(
             result_data, ctx.alias, all_decisions, repo_root=ctx.path
         )
-        return _finish_path(result_data, ctx.path, episodes, collector, history=history)
+        return _finish_path(
+            result_data, ctx.path, episodes, collector, history=history, repo=repo
+        )
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,7 @@ def _finish_path(
     collector: OmissionCollector,
     *,
     history: bool,
+    repo: str | None,
 ) -> dict:
     """Cap the lanes, trim a default answer to its constraints, then fit the budget."""
     _cap_supporting_lanes(result_data, collector, label=result_data["path"])
@@ -232,7 +235,7 @@ def _finish_path(
     else:
         _cap_path_decision_lanes(result_data, collector, side_cap=_MAX_BACKGROUND)
         _drop_history_fields(result_data)
-        result_data["more"] = _history_pointer([result_data["path"]])
+        result_data["more"] = _history_pointer([result_data["path"]], repo)
     return _fit_path_response(result_data, repo_root, collector=collector)
 
 
@@ -336,8 +339,17 @@ def _drop_history_fields(result_data: dict[str, Any]) -> None:
             row["decision"] = bounded(row["decision"])
 
 
-def _history_pointer(paths: list[str]) -> str:
-    call = render_call("get_why", {"targets": paths, "include": ["history"]})
+def _why_call(arguments: dict[str, Any], repo: str | None) -> str:
+    """A follow-up ``get_why`` call, about the repository this one asked when it named one.
+
+    A file's history is read from one repository, never from ``all``.
+    """
+    named = {"repo": repo} if repo and repo != "all" else {}
+    return render_call("get_why", {**arguments, **named})
+
+
+def _history_pointer(paths: list[str], repo: str | None) -> str:
+    call = _why_call({"targets": paths, "include": ["history"]}, repo)
     return f"Origin story, commits, episodes and contributors: {call}"
 
 
@@ -668,7 +680,7 @@ async def _why_targets(targets: list[str], repo: str | None, *, history: bool = 
             ctx, repository, all_decisions, target_git, targets, authority, history=history
         ),
         "_meta": _build_meta(repository=repository, targets=targets),
-        **({} if history else {"more": _history_pointer(targets)}),
+        **({} if history else {"more": _history_pointer(targets, repo)}),
     }
     await _hydrate_response_decision_evidence(ctx, result_data, all_decisions)
     result_data = await annotate_response_evidence_async(

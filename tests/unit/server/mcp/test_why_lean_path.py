@@ -283,3 +283,14 @@ def test_a_lean_path_summary_names_only_what_was_served():
             "origin_story": {"available": True, "primary_author": "Alice"},
         }
     ) == "0 decision(s), alignment: low, author: Alice"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "asked", [{"query": "src/auth/service.py"}, {"targets": ["src/auth/service.py"]}]
+)
+async def test_the_history_pointer_names_the_repo_that_was_asked(setup_mcp, asked):
+    from repowise.server.mcp_server import get_why
+
+    assert 'repo="test-repo"' in (await get_why(**asked, repo="test-repo"))["more"]
+    assert "repo=" not in (await get_why(**asked))["more"]
