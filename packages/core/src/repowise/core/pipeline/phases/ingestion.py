@@ -264,8 +264,13 @@ def _emit_traversal_summary(
     progress: ProgressCallback | None,
     stats: Any,
     included: int,
+    *,
+    stops: bool = False,
 ) -> None:
-    """Report what the walk found and what it left out."""
+    """Report what the walk found and what it left out.
+
+    *stops*: the run ends here, before it writes the skipped-files report.
+    """
     if progress is None:
         return
 
@@ -297,8 +302,7 @@ def _emit_traversal_summary(
     # earn a name here.
     sources = sorted(getattr(stats, "skipped_source_files", []), key=lambda s: s.path)
     _emit_skipped_sources(progress, sources[:_SKIPPED_SOURCES_SHOWN])
-    # With nothing included the run may end here, before it writes that report.
-    if included and _skipped_report_rows(stats):
+    if not stops and _skipped_report_rows(stats):
         more = len(sources) - _SKIPPED_SOURCES_SHOWN
         lead = f"...and {more:,} more source files. " if more > 0 else ""
         report = SKIPPED_FILES_REPORT.as_posix()
@@ -1186,8 +1190,9 @@ async def _run_ingestion(
 
     # Reported now rather than at the end of the phase: the graph build and
     # metrics below can take minutes on a large repo.
-    _emit_traversal_summary(progress, traverser.stats, len(file_infos))
-    if require_files and not file_infos:
+    stops = require_files and not file_infos
+    _emit_traversal_summary(progress, traverser.stats, len(file_infos), stops=stops)
+    if stops:
         raise NothingToIndexError(repo_path)
 
     # Said once here rather than by every worker at a level no default run
