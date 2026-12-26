@@ -136,6 +136,6 @@ def refuse_user_config_root(repo_path: Path) -> None:
 
 def ensure_repowise_dir(repo_path: Path) -> Path:
     """Create the ``.repowise/`` directory if it does not exist and return it."""
-    d = get_repowise_dir(repo_path)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    from repowise.core.repo_config import create_repowise_dir
+
+    return create_repowise_dir(repo_path)

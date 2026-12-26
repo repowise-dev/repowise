@@ -350,7 +350,9 @@ def test_eof_after_a_key_restores_the_run(plan: Any, tmp_path: Path, monkeypatch
 
 
 def test_q_removes_the_repowise_dir_this_run_made(plan: Any, tmp_path: Path) -> None:
-    (tmp_path / ".repowise").mkdir()
+    from repowise.cli.helpers import ensure_repowise_dir
+
+    ensure_repowise_dir(tmp_path)
     run = _run(tmp_path)
     run.repowise_dir_created = True
     with pytest.raises(click.exceptions.Exit):
