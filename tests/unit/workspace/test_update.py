@@ -1186,6 +1186,26 @@ class TestUpdateWorkspace:
         state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
         assert state["last_sync_commit"] == head
 
+    @pytest.mark.parametrize("rescored", [False, True])
+    def test_write_repo_state_keeps_a_health_change_until_it_is_scored(
+        self, tmp_path: Path, rescored: bool
+    ) -> None:
+        from repowise.core.workspace.update import RepoUpdateResult, _write_repo_state
+
+        repo = _make_git_repo(tmp_path, "web")
+        state_path = repo / ".repowise" / "state.json"
+        state_path.parent.mkdir(exist_ok=True)
+        before = {"config_dependency_fingerprints": {"health": "before", "traversal": "before"}}
+        state_path.write_text(json.dumps(before), encoding="utf-8")
+
+        result = RepoUpdateResult(alias="web", updated=True, health_rescored=rescored)
+        _write_repo_state(repo, "web", get_head_commit(repo), False, result)
+
+        stamped = json.loads(state_path.read_text(encoding="utf-8"))
+        hashes = stamped["config_dependency_fingerprints"]
+        assert (hashes["health"] == "before") is not rescored
+        assert hashes["traversal"] != "before"
+
     @pytest.mark.parametrize(
         "failure_stage",
         ["start", "mkdir", "lock", "index", "state", "stamp", "pending"],
