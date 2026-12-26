@@ -55,7 +55,6 @@ class SqlAlchemyDjangoDialect:
     )
     _SQLMODEL_RE = re.compile(r"\bclass\s+(\w+)\([^)]*\btable\s*=\s*True[^)]*\)")
     _BARE_STRING_RE = re.compile(r"['\"](\w+)['\"]")
-    _SCHEMA_KWARG_RE = re.compile(r"schema\s*=\s*['\"](\w+)['\"]")
     _BARE_NAME_RE = re.compile(r"[A-Za-z_]\w*")
     _DEF_RE = re.compile(
         r"^(?P<indent>[ \t]*)(?:async[ \t]+)?def[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]*\(",
@@ -84,76 +83,108 @@ class SqlAlchemyDjangoDialect:
             if not args:
                 continue
             schema = None
+            schema_param = None
+            schema_other = False
             for arg in args[1:]:
-                match = self._SCHEMA_KWARG_RE.fullmatch(arg)
-                if match is not None:
-                    schema = match.group(1)
-                    break
+                keyword = self._KEYWORD_ARG_RE.fullmatch(arg)
+                if keyword is None or keyword.group("name") != "schema":
+                    continue
+                value = keyword.group("value")
+                literal = self._BARE_STRING_RE.fullmatch(value)
+                if literal is not None:
+                    schema = literal.group(1)
+                elif self._BARE_NAME_RE.fullmatch(value):
+                    schema_param = value
+                else:
+                    schema_other = True
+                break
             name = self._BARE_STRING_RE.fullmatch(args[0])
-            if name is not None:
-                tables = [(name.group(1), m.start())]
-            elif self._BARE_NAME_RE.fullmatch(args[0]):
+            if name is not None and schema_param is None:
+                tables = [(name.group(1), schema, m.start())]
+            elif name is not None or self._BARE_NAME_RE.fullmatch(args[0]):
                 # A helper such as ``def _make(name): op.create_table(name)``
                 # declares whatever its callers pass, so the literal
                 # arguments at the helper's same-file call sites are the
-                # tables. A name that cannot be traced that way (a module
-                # variable, an imported helper, a non-literal argument)
-                # stays skipped.
-                tables = self._helper_call_tables(content, args[0], m.start())
+                # tables. The same goes for a ``schema=`` handed in as a
+                # parameter: trace it from the same call site rather than
+                # recording the table unqualified. A name that cannot be
+                # traced that way (a module variable, an imported helper, a
+                # non-literal argument) stays skipped, as does a helper
+                # whose schema is some other expression.
+                if schema_other:
+                    continue
+                params = [args[0]] if name is None else []
+                if schema_param is not None:
+                    params.append(schema_param)
+                tables = []
+                for values, pos in self._helper_call_values(content, params, m.start()):
+                    table = name.group(1) if name is not None else values[0]
+                    traced = values[-1] if schema_param is not None else schema
+                    tables.append((table, traced, pos))
             else:
                 continue
-            for table, pos in tables:
-                if schema is not None:
-                    table = f"{schema}.{table}"
+            for table, table_schema, pos in tables:
+                if table_schema is not None:
+                    table = f"{table_schema}.{table}"
                 raw = normalize_table_name(table)
                 if raw is not None:
                     found.append((raw, ContractOrigin.DDL, line_at(content, pos)))
         return found
 
-    def _helper_call_tables(
-        self, content: str, param: str, call_pos: int
-    ) -> list[tuple[str, int]]:
-        """Literal tables passed for ``param`` at same-file call sites.
+    def _helper_call_values(
+        self, content: str, params: list[str], call_pos: int
+    ) -> list[tuple[list[str], int]]:
+        """Literal values passed for ``params`` at same-file call sites.
 
-        ``param`` is the bare name handed to ``op.create_table`` inside a
-        function defined in this file. The enclosing function's parameter
-        position (and name, for keyword calls) picks the argument out of
-        each call to that function; only string literals count.
+        Each param is a bare name handed to ``op.create_table`` (as the
+        table name or the ``schema=`` value) inside a function defined in
+        this file. The enclosing function's parameter positions (and names,
+        for keyword calls) pick the arguments out of each call to that
+        function. A call site only counts when every param resolves to a
+        string literal there, so a table and its schema always come from
+        the same call.
         """
-        enclosing = self._enclosing_function(content, param, call_pos)
+        enclosing = self._enclosing_function(content, params, call_pos)
         if enclosing is None:
             return []
-        func_name, params = enclosing
-        index = params.index(param) if param in params else None
-        tables: list[tuple[str, int]] = []
+        func_name, positional = enclosing
+        rows: list[tuple[list[str], int]] = []
         call_re = re.compile(rf"(?<![\w.]){re.escape(func_name)}\s*\(")
         for m in call_re.finditer(content):
             if content[: m.start()].rstrip().endswith("def"):
                 continue  # the definition itself, not a call
             args = call_arguments(content, m.end() - 1) or []
-            literal = None
-            keyword_seen = False
-            for arg in args:
-                keyword = self._KEYWORD_ARG_RE.fullmatch(arg)
-                if keyword is not None and keyword.group("name") == param:
-                    keyword_seen = True
-                    literal = self._BARE_STRING_RE.fullmatch(keyword.group("value"))
+            values = []
+            for param in params:
+                literal = None
+                keyword_seen = False
+                for arg in args:
+                    keyword = self._KEYWORD_ARG_RE.fullmatch(arg)
+                    if keyword is not None and keyword.group("name") == param:
+                        keyword_seen = True
+                        literal = self._BARE_STRING_RE.fullmatch(keyword.group("value"))
+                        break
+                if not keyword_seen and param in positional:
+                    index = positional.index(param)
+                    if index < len(args):
+                        literal = self._BARE_STRING_RE.fullmatch(args[index])
+                if literal is None:
                     break
-            if not keyword_seen and index is not None and index < len(args):
-                literal = self._BARE_STRING_RE.fullmatch(args[index])
-            if literal is not None:
-                tables.append((literal.group(1), m.start()))
-        return tables
+                values.append(literal.group(1))
+            else:
+                rows.append((values, m.start()))
+        return rows
 
     def _enclosing_function(
-        self, content: str, param: str, call_pos: int
+        self, content: str, params: list[str], call_pos: int
     ) -> tuple[str, list[str]] | None:
-        """The innermost same-file function around ``call_pos`` taking ``param``.
+        """The innermost same-file function around ``call_pos`` taking ``params``.
 
         Returns the function name and its positional parameter names in
-        order, or ``None`` when no enclosing definition declares ``param``.
-        A function's body runs until the first non-blank line dedented to
-        (or past) the ``def`` line's indentation.
+        order, or ``None`` when no enclosing definition declares every
+        param. A function's body runs until the first non-blank line after
+        its signature that is dedented to (or past) the ``def`` line's
+        indentation.
         """
         best: tuple[int, str, list[str]] | None = None
         lines = content.splitlines(keepends=True)
@@ -165,8 +196,8 @@ class SqlAlchemyDjangoDialect:
         for m in self._DEF_RE.finditer(content):
             if m.start() > call_pos:
                 break
-            params = []
-            takes_param = False
+            declared: set[str] = set()
+            positional: list[str] = []
             keyword_only = False
             for arg in call_arguments(content, m.end() - 1) or []:
                 stripped = arg.strip()
@@ -179,16 +210,15 @@ class SqlAlchemyDjangoDialect:
                 name = re.split(r"[:=]", stripped, maxsplit=1)[0].strip().lstrip("*")
                 if not name or name == "/":
                     continue
-                if name == param:
-                    takes_param = True
+                declared.add(name)
                 if not keyword_only:
-                    params.append(name)
-            if not takes_param:
+                    positional.append(name)
+            if not set(params) <= declared:
                 continue
             indent = len(m.group("indent"))
-            def_line = content.count("\n", 0, m.start())
+            signature_line = self._signature_end_line(content, m.end() - 1)
             body_end = len(content)
-            for i in range(def_line + 1, len(lines)):
+            for i in range(signature_line + 1, len(lines)):
                 line = lines[i]
                 if not line.strip():
                     continue
@@ -197,10 +227,47 @@ class SqlAlchemyDjangoDialect:
                     break
             if m.start() <= call_pos < body_end:
                 if best is None or m.start() > best[0]:
-                    best = (m.start(), m.group("name"), params)
+                    best = (m.start(), m.group("name"), positional)
         if best is None:
             return None
         return best[1], best[2]
+
+    @staticmethod
+    def _signature_end_line(content: str, open_paren: int) -> int:
+        """Line index of the colon ending the signature at ``open_paren``.
+
+        The body scan has to start after that colon, not after the ``def``
+        line: a multi-line signature closes with ``):`` at the ``def``
+        indentation, which would otherwise read as the end of the body.
+        Strings and comments are skipped so brackets or colons inside
+        defaults and annotations do not count.
+        """
+        depth = 0
+        i = open_paren
+        while i < len(content):
+            char = content[i]
+            if char == "#":
+                newline = content.find("\n", i)
+                if newline == -1:
+                    break
+                i = newline
+            elif char in "'\"":
+                quote = char * 3 if content.startswith(char * 3, i) else char
+                i += len(quote)
+                while i < len(content) and not content.startswith(quote, i):
+                    i += 2 if content[i] == "\\" else 1
+                i += len(quote)
+            elif char in "([{":
+                depth += 1
+                i += 1
+            elif char in ")]}":
+                depth -= 1
+                i += 1
+            elif char == ":" and depth == 0:
+                return content.count("\n", 0, i)
+            else:
+                i += 1
+        return content.count("\n", 0, open_paren)
 
     def _executed_tables(self, content: str) -> list[tuple[str, str, int]]:
         r"""``(raw_name, schema, line)`` for each relation an ``op.execute`` call declares.
