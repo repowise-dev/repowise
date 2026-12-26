@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
-import { BellOff, Check, PanelRight, X } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useState, type ElementType, type ReactNode } from "react";
+import { BellOff, Check, ChevronRight, X } from "lucide-react";
 import { toast } from "sonner";
+import { SlashBreaks } from "../shared/file-path";
 import { withInlineCode } from "../shared/inline-code";
 import {
   ACTION_TIER_LABELS,
@@ -14,18 +15,18 @@ import {
   type NextAction,
 } from "@repowise-dev/types/actions";
 
-import { useAiPromptAction } from "../health/ai-prompt-action";
+import { AGENT_PROMPT_LABEL, useAiPromptAction } from "../health/ai-prompt-action";
+import { AiPromptButton } from "../health/ai-prompt-button";
 import type { AiPromptFlavor } from "../health/ai-prompt-builder";
 import { EFFORT_LABEL } from "../health/labels";
 import type { Severity } from "../health/tokens";
-import { RowPromptAction } from "../health/row-prompt-action";
 import { SeverityMark } from "../health/severity-mark";
-import { CLICKABLE_ROW_CLS, clickableRowProps } from "../shared/responsive-table";
 import { RowOverflow } from "../shared/row-overflow";
 import { Segmented } from "../shared/segmented";
 import { ActionDrawer, type ActionDrawerProps } from "./action-drawer";
 import { OverviewSection } from "./section";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Rows shown before "Show all"; the response carries up to 20 per horizon. */
 const PREVIEW = 5;
@@ -123,7 +124,6 @@ export interface NextActionsCopy {
   effort: (effort: NextAction["effort"]) => string;
   worthCheck: string;
   inferred: string;
-  openRow: (title: string) => string;
   moreFor: (title: string) => string;
   /** Undefined keeps SeverityMark's own word. */
   severity: (severity: Severity) => string | undefined;
@@ -169,7 +169,6 @@ export const NEXT_ACTIONS_COPY: NextActionsCopy = {
   effort: (effort) => `${EFFORT_LABEL[effort]} effort`,
   worthCheck: "worth a check",
   inferred: "(inferred)",
-  openRow: (title) => `Open ${title}`,
   moreFor: (title) => `More for ${title}`,
   severity: () => undefined,
 };
@@ -351,7 +350,7 @@ function SetupLink({
   return (
     <A
       href={href}
-      className="rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      className="rounded-sm font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
     >
       {children} <span aria-hidden>→</span>
     </A>
@@ -500,18 +499,17 @@ export function NextActions({
       ) : shown.length === 0 ? (
         <EmptyActions data={data} copy={c} />
       ) : (
-        <div className="flex flex-col">
+        <div className="flex flex-col gap-4">
           {groupByTier(shown).map(([tier, items]) => (
             <div key={tier} className="flex flex-col">
-              <h3 className="pb-1 pt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] first:pt-0">
+              <h3 className="pb-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
                 {c.tier(tier)}
               </h3>
-              <ul className="flex flex-col divide-y divide-[var(--color-border-default)]">
+              <ul className={ACTION_LIST}>
                 {items.map((action) => (
                   <ActionRow
                     key={action.id}
                     action={action}
-                    selected={opened?.id === action.id}
                     onOpen={() => setOpened(action)}
                     onPrompt={loadPrompt ? () => openActionPrompt(action, loadPrompt) : undefined}
                     onAnswer={onSetState ? (state, message) => answer(action, state, message) : undefined}
@@ -529,7 +527,7 @@ export function NextActions({
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="rounded text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
           >
             {expanded ? c.showFewer : c.showAll(Math.min(rows.length, total))}
           </button>
@@ -607,93 +605,172 @@ export function groupByTier(actions: NextAction[]): [ActionTier, NextAction[]][]
   return [...groups].filter(([, items]) => items.length > 0);
 }
 
-export function ActionRow({
-  action,
-  onOpen,
-  selected = false,
-  onPrompt,
-  onAnswer,
-  copy,
-}: {
-  action: NextAction;
-  /** Open the action's drawer; the whole row is the trigger. */
-  onOpen: () => void;
-  selected?: boolean | undefined;
-  /** Open the agent prompt for this action. Omit to hide the row's prompt verb. */
+/** The list "Do next" rows sit in: plain bullets, as the pages list what changed. */
+export const ACTION_LIST = "m-0 ml-5 flex list-disc flex-col gap-1 p-0 text-[var(--color-text-secondary)]";
+
+const FOCUS =
+  "rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+
+interface ActionItemProps {
+  title: string;
+  impact: string;
+  /** Before the title, for work that cannot wait. */
+  mark?: ReactNode;
+  /** The repositories it belongs to, where the list covers more than one. */
+  owner?: ReactNode;
+  path?: string | null | undefined;
+  effort?: ReactNode;
+  /** The page that holds the evidence. */
+  detailsHref?: string | null | undefined;
+  /** Opens the full details in place, where the host has them. */
+  onDetails?: (() => void) | undefined;
+  /** Open the agent prompt. Omit to hide it. */
   onPrompt?: (() => void) | undefined;
-  onAnswer?: ((state: ActionStateValue, message: string) => void) | undefined;
-  copy?: Partial<NextActionsCopy> | undefined;
-}) {
-  const c = { ...NEXT_ACTIONS_COPY, ...copy };
-  const plainTitle = action.title.replace(/`/g, "");
-  const location = actionLocation(action);
-  const items = [
-    { label: c.openDetails, icon: PanelRight, onSelect: onOpen },
-    ...(onAnswer
-      ? [
-          {
-            label: c.markDone,
-            icon: Check,
-            onSelect: () => onAnswer("done", c.markedDone),
-          },
-          {
-            label: c.snooze,
-            icon: BellOff,
-            onSelect: () => onAnswer("snoozed", c.snoozed),
-          },
-          {
-            label: c.dismiss,
-            icon: X,
-            onSelect: () => onAnswer("dismissed", c.dismissed),
-          },
-        ]
-      : []),
-  ];
+  menu?: ReactNode;
+  LinkComponent?: ElementType | undefined;
+  copy: NextActionsCopy;
+}
+
+/**
+ * One thing to do, as a line in an `ACTION_LIST`. The line says what; why it
+ * is listed, where it is, the agent prompt and the way in open on it.
+ */
+export function ActionItem(props: ActionItemProps) {
+  const { title, impact, mark, owner, path, effort } = props;
+  const [open, setOpen] = useState(false);
+  const detailId = useId();
   return (
-    <li
-      aria-label={c.openRow(plainTitle)}
-      aria-current={selected ? "true" : undefined}
-      data-selected={selected ? "true" : undefined}
-      // On a phone the controls take a second line under the title, so a
-      // long path never competes with buttons for the same 390px.
-      className={`${CLICKABLE_ROW_CLS} group group/row flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 py-2.5 sm:flex-nowrap sm:gap-4 ${
-        selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
-      }`}
-      {...clickableRowProps(onOpen)}
-    >
-      <div className="min-w-0 flex-1 basis-full sm:basis-0">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-          {action.tier === "act_now" && (
-            <SeverityMark
-              severity={action.severity}
-              label={c.severity(action.severity)}
-              className="translate-y-[-1px]"
-            />
-          )}
-          <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:text-[var(--color-accent-primary)]">
-            {withInlineCode(action.title)}
-          </p>
-        </div>
-        {location ? (
-          <p className="mt-0.5 font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-            {location}
-          </p>
-        ) : null}
-        {/* One line of impact; the figures behind it (gain, finding, size,
-            severity) live in the drawer the row opens, so the list stays a scan. */}
-        <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
-          {withInlineCode(action.impact)}
-        </p>
-      </div>
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        <span className="text-xs text-[var(--color-text-tertiary)]">
-          {c.effort(action.effort)}
-          {action.confidence === "medium" && <>, {c.worthCheck}</>}
-        </span>
-        {onPrompt && <RowPromptAction subject={plainTitle} onClick={onPrompt} />}
-        <RowOverflow label={c.moreFor(plainTitle)} items={items} />
+    <li className="text-sm leading-relaxed [overflow-wrap:anywhere]">
+      {mark ? <span className="mr-2">{mark}</span> : null}
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={detailId}
+        onClick={() => setOpen((v) => !v)}
+        // Top, not baseline: on a wrapped title the bullet stays on its first line.
+        className={`mr-2 cursor-pointer text-left align-top hover:text-[var(--color-text-primary)] ${FOCUS}`}
+      >
+        {withInlineCode(title)}
+        <ChevronRight
+          aria-hidden
+          className={`ml-1 inline size-3 text-[var(--color-text-tertiary)] transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+        />
+      </button>
+      {owner ? <span className="text-xs text-[var(--color-text-tertiary)]">{owner}</span> : null}
+      <div id={detailId} hidden={!open} className="max-w-[80ch] pb-2 text-xs leading-relaxed">
+        {open && (
+          <>
+            <p className="m-0 [text-wrap:pretty]">{withInlineCode(impact)}</p>
+            <ActionPlace path={path} effort={effort} />
+            <ActionControls {...props} />
+          </>
+        )}
       </div>
     </li>
+  );
+}
+
+function ActionPlace({ path, effort }: Pick<ActionItemProps, "path" | "effort">) {
+  if (!path && !effort) return null;
+  return (
+    <p className="m-0 text-[var(--color-text-tertiary)]">
+      {path ? (
+        <span className="font-mono">
+          <SlashBreaks text={path} />
+        </span>
+      ) : null}
+      {path && effort ? " · " : null}
+      {effort}
+    </p>
+  );
+}
+
+function ActionControls({ title, detailsHref, onDetails, onPrompt, menu, LinkComponent, copy }: ActionItemProps) {
+  if (!onPrompt && !onDetails && !detailsHref && !menu) return null;
+  const Link = LinkComponent ?? "a";
+  const plainTitle = title.replace(/`/g, "");
+  const details = {
+    className: `text-xs ${FOCUS} ${ACTION_LINK}`,
+    "aria-label": `${copy.openDetails}: ${plainTitle}`,
+  };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 print:hidden">
+      {onPrompt ? (
+        <AiPromptButton
+          label={AGENT_PROMPT_LABEL}
+          ariaLabel={`${AGENT_PROMPT_LABEL}: ${plainTitle}`}
+          onClick={onPrompt}
+        />
+      ) : null}
+      {onDetails ? (
+        <button type="button" onClick={onDetails} {...details}>
+          {copy.openDetails}
+        </button>
+      ) : detailsHref ? (
+        <Link href={detailsHref} {...details}>
+          {copy.openDetails}
+        </Link>
+      ) : null}
+      {menu}
+    </div>
+  );
+}
+
+/** The severity before the title, only for work that cannot wait. */
+export function ActionMark({ action, copy }: { action: NextAction; copy: NextActionsCopy }) {
+  if (action.tier !== "act_now") return null;
+  return (
+    <SeverityMark
+      severity={action.severity}
+      label={copy.severity(action.severity)}
+      className="translate-y-[-1px]"
+    />
+  );
+}
+
+/** "Medium effort, worth a check". */
+export function actionEffort(action: NextAction, copy: NextActionsCopy): string {
+  const effort = copy.effort(action.effort);
+  return action.confidence === "medium" ? `${effort}, ${copy.worthCheck}` : effort;
+}
+
+function ActionRow({
+  action,
+  onOpen,
+  onPrompt,
+  onAnswer,
+  copy: c,
+}: {
+  action: NextAction;
+  /** Open the action's drawer. */
+  onOpen: () => void;
+  onPrompt?: (() => void) | undefined;
+  onAnswer?: ((state: ActionStateValue, message: string) => void) | undefined;
+  copy: NextActionsCopy;
+}) {
+  return (
+    <ActionItem
+      title={action.title}
+      impact={action.impact}
+      mark={action.tier === "act_now" ? <ActionMark action={action} copy={c} /> : null}
+      path={actionLocation(action)}
+      effort={actionEffort(action, c)}
+      onDetails={onOpen}
+      onPrompt={onPrompt}
+      menu={
+        onAnswer ? (
+          <RowOverflow
+            label={c.moreFor(action.title.replace(/`/g, ""))}
+            items={[
+              { label: c.markDone, icon: Check, onSelect: () => onAnswer("done", c.markedDone) },
+              { label: c.snooze, icon: BellOff, onSelect: () => onAnswer("snoozed", c.snoozed) },
+              { label: c.dismiss, icon: X, onSelect: () => onAnswer("dismissed", c.dismissed) },
+            ]}
+          />
+        ) : null
+      }
+      copy={c}
+    />
   );
 }
 

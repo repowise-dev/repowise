@@ -631,6 +631,23 @@ def change_revspec(repo_path: str, change_id: str) -> str | None:
     raise UnknownChangeError(f"unknown change {change_id!r}")
 
 
+def deleted_files(repo_path: str, change_id: str = WORKING_TREE_ID) -> frozenset[str]:
+    """The repo-relative paths a listed change deletes or renames away; empty when git cannot say."""
+    revspec = change_revspec(repo_path, change_id)
+    if revspec is None:
+        span = ["HEAD"]
+    elif "..." in revspec:
+        span = [revspec]
+    else:
+        span = [f"{revspec}^", revspec]
+    out = _git(
+        ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", *span, "--"],
+        cwd=repo_path,
+        check=False,
+    )
+    return frozenset(_relative(repo_path, [p for p in out.split("\0") if p]))
+
+
 def change_identity(repo_path: str, change_id: str) -> tuple[str, ...] | None:
     """The commits a listed change is read from, so an answer about it can be
     kept until one of them moves; ``None`` for uncommitted work, which moves

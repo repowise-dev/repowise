@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from functools import cache, lru_cache
 from itertools import islice, pairwise
 from pathlib import PurePosixPath
@@ -800,38 +801,57 @@ def _has_license_file(folder: str) -> bool:
 # from calling it so, as Linguist reads them; ``!attr`` leaves the rules to
 # decide. The last line naming the attribute for a path wins, and a pattern
 # ending in ``/`` matches no file, as in git. Ceiling: nested ``.gitattributes``
-# files, quoted patterns and macro attributes are not read, and the file is
-# read once per root for the process, like ``_has_license_file``.
+# files, quoted patterns and macro attributes are not read, and the rules are
+# kept per root until ``forget_linguist_rules``.
 _LINGUIST_GENERATED = "linguist-generated"
 _LINGUIST_VENDORED = "linguist-vendored"
 _LinguistRule = tuple[GitWildMatchPattern, str, bool | None]
 
 
-@lru_cache(maxsize=64)
-def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
+def forget_linguist_rules() -> None:
+    """Drop what this process concluded from ``.gitattributes``, so that a new run
+    in a process that lives on judges by the file as it is now."""
+    _linguist_rules.cache_clear()
+    is_vendored_or_generated_path.cache_clear()
+
+
+def linguist_marks(root: str | os.PathLike[str]) -> list[tuple[str, str]]:
+    """The ``(pattern, attribute)`` pairs of the root ``.gitattributes`` that say
+    what is vendored or generated, in file order. Reads the file anew, and so
+    forgets the rules read before it."""
+    forget_linguist_rules()
+    return _read_linguist_marks(os.fspath(root))
+
+
+def _read_linguist_marks(root: str) -> list[tuple[str, str]]:
     try:
         with open(os.path.join(root, ".gitattributes"), encoding="utf-8", errors="ignore") as f:
             lines = f.read().splitlines()
     except OSError:
-        return ()
-    rules: list[_LinguistRule] = []
+        return []
+    marks: list[tuple[str, str]] = []
     for line in lines:
         fields = line.split()
         if not fields or fields[0].startswith(("#", "[attr]", '"')) or fields[0].endswith("/"):
             continue
         for attr in fields[1:]:
-            name, has_value, value = attr.lstrip("-!").partition("=")
-            if name not in (_LINGUIST_GENERATED, _LINGUIST_VENDORED):
-                continue
-            flag = (
-                None
-                if attr.startswith("!")
-                else not attr.startswith("-") and not (has_value and value.lower() == "false")
-            )
-            try:
-                rules.append((GitWildMatchPattern(fields[0]), name, flag))
-            except GitWildMatchPatternError:
-                break
+            if attr.lstrip("-!").partition("=")[0] in (_LINGUIST_GENERATED, _LINGUIST_VENDORED):
+                marks.append((fields[0], attr))
+    return marks
+
+
+@lru_cache(maxsize=64)
+def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
+    rules: list[_LinguistRule] = []
+    for pattern, attr in _read_linguist_marks(root):
+        name, has_value, value = attr.lstrip("-!").partition("=")
+        flag = (
+            None
+            if attr.startswith("!")
+            else not attr.startswith("-") and not (has_value and value.lower() == "false")
+        )
+        with suppress(GitWildMatchPatternError):
+            rules.append((GitWildMatchPattern(pattern), name, flag))
     return tuple(rules)
 
 

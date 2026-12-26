@@ -15,13 +15,16 @@ means a parse. They keep their stored findings until the file itself changes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import compress
 from typing import Any
 
 from .biomarker_names import canonical_biomarker
 from .biomarkers.base import BiomarkerResult, FileContext
 from .biomarkers.registry import registered_biomarkers
 from .complexity.languages import has_health_dialect
+from .finding_identity import finding_public_id
 from .governance import GOVERNANCE_BIOMARKERS
+from .marks import is_false_positive
 from .models import HealthFindingData, Severity
 from .rows import detail_map, field
 from .scoring import attach_impacts, file_score_fields, remap_severities, score_file
@@ -102,7 +105,7 @@ def refresh_history(
     git_meta_by_path: dict[str, dict],
     languages: dict[str, str],
     repo_active_contributors_90d: int | None = None,
-    severity_overrides: dict[str, Severity] | None = None,
+    config: dict | None = None,
 ) -> list[RefreshedFile]:
     """Re-run the git-only markers over *metrics* and rescore each file.
 
@@ -111,7 +114,13 @@ def refresh_history(
     set then goes back through the shared scorer rather than having the
     organizational total patched in place: that category is capped across all
     of its markers at once, refreshed and kept alike.
+
+    *config* is the analyzer config a full index scores under, so a marker it
+    switches off or relabels is treated the same here.
     """
+    from .file_evaluator import _RunConfig  # it imports this module
+
+    run = _RunConfig.read(config)
     detectors = [b for b in registered_biomarkers() if b.name in REFRESHABLE_MARKERS]
     out: list[RefreshedFile] = []
 
@@ -133,39 +142,66 @@ def refresh_history(
             repo_active_contributors_90d=repo_active_contributors_90d,
         )
 
+        disabled = run.file_disabled(path)
         fresh: list[BiomarkerResult] = []
         for detector in detectors:
+            if detector.name in disabled:
+                continue
             try:
                 fresh.extend(detector.detect(ctx))
             except Exception:
                 continue
-        fresh = remap_severities(fresh, severity_overrides)
-
-        kept: list[BiomarkerResult] = []
-        governance: list[HealthFindingData] = []
-        for stored in findings_by_path.get(path, []):
-            marker = field(stored, "biomarker_type", "")
-            if marker in REFRESHABLE_MARKERS:
-                continue
-            if marker in GOVERNANCE_BIOMARKERS:
-                # Produced by a later pass that deducts nothing. Scoring them
-                # here would invent a deduction and charge it to the capped
-                # organizational category; dropping them would delete findings
-                # this pass has no business deciding about.
-                governance.append(_carry(stored, path))
-                continue
-            kept.append(as_biomarker_result(stored))
-
-        results = kept + fresh
-        scores, deductions = score_file(results, ctx.language)
-        rescored = attach_impacts(results, deductions, ctx.language)
-        for finding in rescored:
-            finding.file_path = path
-        numbers = file_score_fields(_analysed(ctx.language, metric), scores, rescored)
-        rescored.extend(governance)
-
-        out.append(RefreshedFile(file_path=path, findings=rescored, **numbers))
+        fresh = remap_severities(fresh, run.file_severity_overrides(path))
+        out.append(
+            replace_markers(
+                metric, findings_by_path.get(path, []), REFRESHABLE_MARKERS, fresh, ctx.language
+            )
+        )
     return out
+
+
+def replace_markers(
+    metric: Any,
+    stored_findings: list[Any],
+    markers: frozenset[str],
+    fresh: list[BiomarkerResult],
+    language: str,
+) -> RefreshedFile:
+    """The file behind *metric* with its stored *markers* replaced by *fresh*, rescored.
+
+    A false positive stays in the findings with no impact. A fresh finding is one
+    when its stored row was marked so.
+    """
+    path = field(metric, "file_path", "")
+    marked = {field(f, "public_id", None) for f in stored_findings if is_false_positive(f)}
+    kept: list[BiomarkerResult] = []
+    counted: list[bool] = []
+    governance: list[HealthFindingData] = []
+    for stored in stored_findings:
+        marker = field(stored, "biomarker_type", "")
+        if marker in markers:
+            continue
+        if marker in GOVERNANCE_BIOMARKERS:
+            # Produced by a later pass that deducts nothing. Scoring them
+            # here would invent a deduction and charge it to the capped
+            # organizational category; dropping them would delete findings
+            # this pass has no business deciding about.
+            governance.append(_carry(stored, path))
+            continue
+        kept.append(as_biomarker_result(stored))
+        counted.append(not is_false_positive(stored))
+
+    results = kept + fresh
+    rescored = attach_impacts(results, [0.0] * len(results), language)
+    for finding in rescored:
+        finding.file_path = path
+    counted += [not marked or finding_public_id(f) not in marked for f in rescored[len(kept) :]]
+    scores, deductions = score_file(compress(results, counted), language)
+    for finding, deduction in zip(compress(rescored, counted), deductions, strict=True):
+        finding.health_impact = round(deduction, 3)
+    numbers = file_score_fields(_analysed(language, metric), scores, rescored)
+    rescored.extend(governance)
+    return RefreshedFile(file_path=path, findings=rescored, **numbers)
 
 
 def _carry(stored: Any, path: str) -> HealthFindingData:

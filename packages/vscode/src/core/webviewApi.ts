@@ -8,7 +8,6 @@ import {
 } from "@repowise-dev/api-client/code-health";
 import { getFileContent, getFileDetail } from "@repowise-dev/api-client/files";
 import {
-  getArchitectureCommunityGraph,
   getCommunities,
   getCommunityDetail,
   getCommunitySlice,
@@ -306,10 +305,6 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
 
     // Architecture map
     fullGraph: (limit) => cached(`graph:full:${limit ?? ""}`, (id) => getGraph(id, limit)),
-    architectureCommunityGraph: (population) =>
-      cached(`graph:architecture:${populationKey(population)}`, (id) =>
-        getArchitectureCommunityGraph(id, 2, populationParams(population)),
-      ),
     communities: (population) =>
       cached(`graph:communities:${populationKey(population)}`, (id) =>
         getCommunities(id, populationParams(population)),

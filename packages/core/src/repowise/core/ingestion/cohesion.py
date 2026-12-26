@@ -133,6 +133,25 @@ def records_no_use(data: Any, source: str, target: str) -> bool:
     return hint == SAME_PACKAGE_HINT and source.endswith(".go") and target.endswith(".go")
 
 
+#: ``hint_source`` values on an ``imports`` edge no import statement names: the
+#: link was found by package, namespace, build target, naming convention or a
+#: fully qualified name in the code.
+UNWRITTEN_IMPORT_HINTS: frozenset[str] = NON_USE_HINTS | {
+    SAME_PACKAGE_HINT,
+    SAME_NAMESPACE_HINT,
+    "global_using",
+    "same_module",
+    "qualified_name",
+    "spec_mirror",
+    "compile_order",
+}
+
+
+def is_written_import(edge_type: str | None, hint: str | None) -> bool:
+    """True if the source file writes this link as an import statement."""
+    return edge_type == "imports" and hint not in UNWRITTEN_IMPORT_HINTS
+
+
 #: Hints that hold only until a real reference shares the edge.
 _WEAK_HINTS: frozenset[str] = frozenset({MODULE_DECLARATION_HINT, INFERRED_NAME_HINT})
 

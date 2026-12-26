@@ -238,7 +238,7 @@ export function DependenciesView({ repoId }: { repoId: string }) {
       <div className="flex flex-col gap-3 border-b border-[var(--color-border-default)] pb-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold text-[var(--color-text-primary)]">
-            <Package className="h-5 w-5 text-[var(--color-accent-primary)]" />
+            <Package className="h-5 w-5 text-[var(--color-text-secondary)]" />
             {t("dependencies.title")}
           </h1>
           <p className="max-w-3xl text-sm text-[var(--color-text-secondary)]">
@@ -257,7 +257,7 @@ export function DependenciesView({ repoId }: { repoId: string }) {
                 void setAggregateKey(null);
                 handleTableStateChange({ ...tableState, page: 1 });
               }}
-              className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
+              className="h-4 w-4 rounded border-[var(--color-border-default)] accent-[var(--color-control-selected)]"
             />
             {t("dependencies.includeAuxiliary")}
           </label>
@@ -333,7 +333,7 @@ export function DependenciesView({ repoId }: { repoId: string }) {
           renderFileLink={(path, children) => (
             <Link
               href={fileEntityPath(`/repos/${repoId}`, path)}
-              className="hover:text-[var(--color-accent-primary)] hover:underline"
+              className="hover:text-[var(--color-text-primary)] hover:underline"
             >
               {children}
             </Link>

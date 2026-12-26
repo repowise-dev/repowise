@@ -21,13 +21,13 @@ export function PrivacySection() {
   return (
     <SettingsRows>
       <SettingsRow label={t("telemetryCheckLabel")}>
-        <CopyLine value="repowise telemetry status" copyLabel={t("telemetryCheckLabel")} />
+        <CopyLine plain value="repowise telemetry status" copyLabel={t("telemetryCheckLabel")} />
       </SettingsRow>
       <SettingsRow label={t("telemetryOffLabel")} hint={t("telemetryOffHint")}>
         <div className="flex flex-col items-start gap-2">
-          <CopyLine value="repowise telemetry disable" copyLabel={t("telemetryOffLabel")} className="w-full" />
+          <CopyLine plain value="repowise telemetry disable" copyLabel={t("telemetryOffLabel")} className="w-full" />
           <AiPromptButton
-            variant="ghost"
+            variant="link"
             label={tr("copyPrompt")}
             ariaLabel={`${tr("copyPrompt")}: ${t("telemetryOffLabel")}`}
             copyText={() => t("telemetryPrompt")}

@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { SymbolDetailBody } from "../../src/symbols/symbol-detail-body.js";
 
 describe("SymbolDetailBody", () => {
-  it("labels the blame count as commits in current code and says what it counts", () => {
+  it("labels the blame count as commits in current code and says what it counts", async () => {
     render(
       <SymbolDetailBody
         data={{
@@ -16,8 +16,8 @@ describe("SymbolDetailBody", () => {
 
     expect(screen.queryByText("Modifications")).toBeNull();
     const label = screen.getByText("Commits in current code");
-    const tile = label.parentElement as HTMLElement;
-    expect(tile.textContent).toContain("4");
-    expect(tile.getAttribute("title")).toMatch(/current lines, by git blame/);
+    expect(label.closest("div")?.parentElement?.textContent).toContain("4");
+    fireEvent.focus(screen.getByRole("button", { name: "What Commits in current code means" }));
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/current lines, by git blame/);
   });
 });

@@ -14,19 +14,22 @@ import repowise.core
 from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace import repo_contracts, repo_routes
 from repowise.core.workspace.contracts import Contract, _run_extractor
-from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.base import ScanContext, select_files
 from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtractor
+from repowise.core.workspace.extractors.http.express import ExpressDialect
 from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
     ROUTE_READS_FILENAME,
     ROUTE_SOURCES,
     CallReads,
+    MountsOnly,
     RouteReads,
     World,
     _Asked,
     _Path,
 )
 from repowise.core.workspace.extractors.http.flask import FlaskDialect
+from repowise.core.workspace.extractors.http.js_clients import JsClientsDialect
 from repowise.core.workspace.extractors.http.python_clients import PythonClientsDialect
 from repowise.core.workspace.extractors.http.rust_axum import RustAxumDialect
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
@@ -407,6 +410,78 @@ def test_a_full_read_takes_nothing_from_the_store(repo: Path) -> None:
     assert routes.read
 
 
+@pytest.mark.parametrize("left_out", ["web/http.ts", "nest/src/config/prefix.ts"])
+def test_a_second_reader_shares_the_mounts_and_changes_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, left_out: str
+) -> None:
+    index = _index(repo)
+    cold = _read(repo, index)
+    routes, calls = RouteReads(repo / ".repowise", reuse=False), CallReads(repo / ".repowise")
+    HttpRouteExtractor().extract(repo, "r", repo_index=index, route_reads=routes)
+    held = dict(routes._fresh)
+    extensions = HttpExtractor.source_extensions()
+    files = [f for f in select_files(repo, extensions, None, None) if f[0] != left_out]
+    alone = [c.to_dict() for c in HttpExtractor().extract(repo, "r", files=files)]
+
+    def spy_on(dialect: type) -> list[str]:
+        collected: list[str] = []
+        collect = dialect.collect_mounts
+        monkeypatch.setattr(
+            dialect,
+            "collect_mounts",
+            lambda self, ctx: collected.append(ctx.rel_path) or collect(self, ctx),
+        )
+        return collected
+
+    of_routes, of_calls = spy_on(ExpressDialect), spy_on(JsClientsDialect)
+    shared = HttpExtractor().extract(
+        repo, "r", files=files, route_reads=MountsOnly(routes), call_reads=MountsOnly(calls)
+    )
+
+    assert [c.to_dict() for c in shared] == alone
+    assert "web/app.js" not in of_routes  # as the route table's read left it
+    assert routes._fresh == held
+    # Its call mounts serve the contracts, which still read each file's calls.
+    routes.save(), calls.save()
+    assert "web/ping.ts" in of_calls  # a file only the map had read yet
+    of_calls.clear()
+    kept = _kept(repo)
+    assert _read(repo, index, kept) == cold
+    assert (kept[0].read, kept[1].reused) == (0, 0)
+    assert set(of_calls) <= {left_out}
+
+
+def test_mounts_that_rest_on_another_answer_are_collected_again(tmp_path: Path) -> None:
+    """The second reader's world: another file, or none, behind the same import."""
+    reads = RouteReads(tmp_path)
+
+    def ask(reader: RouteReads | MountsOnly, *targets: str, collect=None) -> list[dict[str, str]]:
+        world = World(tmp_path, None, lambda: lambda *_import: targets)
+        ctx = ScanContext("r", "a.ts", ".ts", "x", imports=world.imported_file)
+        return reader.mounts(ctx, world, collect or _mounts_an_import)
+
+    assert ask(reads, "b.ts") == [{"a": "b.ts"}]
+    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]
+    assert ask(MountsOnly(reads)) == [{"a": "None"}]
+    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]  # not replaced
+
+
+def test_a_component_read_as_a_script_and_as_itself_is_kept_twice(tmp_path: Path) -> None:
+    reads = RouteReads(tmp_path)
+    world = World(tmp_path, None)
+    for suffix in (".vue", ".ts"):
+        ctx = ScanContext("r", "a.vue", suffix, "x")
+        assert reads.mounts(ctx, world, lambda ctx: [{"a": ctx.suffix}]) == [{"a": suffix}]
+
+
+def _mounts_an_import(ctx: ScanContext) -> list[dict[str, str]]:
+    return [{"a": str(ctx.imports("a.ts", "./b"))}]
+
+
+def _unasked(_ctx: ScanContext) -> list[dict[str, str]]:
+    raise AssertionError("collected again")
+
+
 def test_the_noted_answer_is_of_the_text_handed_over(tmp_path: Path) -> None:
     """A file written between two questions: the rows and the digest are of one version."""
     (tmp_path / "a.rb").write_bytes(b"old")
@@ -693,5 +768,14 @@ def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.Monke
 
 def test_only_a_repo_that_reads_its_contracts_keeps_routes(repo: Path) -> None:
     assert repo_routes._reads_for_contracts(repo, reuse=False) is not None
+    assert repo_routes._calls_for_contracts(repo) is not None
+    assert None not in repo_routes.shared_mounts(repo, None)
     (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: false\n", encoding="utf-8")
     assert repo_routes._reads_for_contracts(repo, reuse=False) is None
+    assert repo_routes._calls_for_contracts(repo) is None
+    assert repo_routes.shared_mounts(repo, None) == (None, None)
+
+
+def test_calls_an_earlier_run_kept_are_not_replaced_by_mounts(repo: Path) -> None:
+    _keep(repo)
+    assert repo_routes._calls_for_contracts(repo) is None

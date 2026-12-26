@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -79,19 +81,46 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         items[:] = keep
 
 
+@pytest.fixture(scope="session")
+def new_temp_dir(tmp_path_factory: pytest.TempPathFactory):
+    """Makes a new empty directory in the run's temp root, named *prefix* plus a number.
+
+    ``tmp_path_factory.mktemp`` lists the whole temp root to find the next
+    number, so its cost grows with every test already run: about 100 ms a test
+    by the end of a CI shard. A counter needs no listing, and no path is ever
+    used twice, so a cache keyed on a path cannot carry over between tests.
+    """
+    root = tmp_path_factory.getbasetemp()
+    numbers = itertools.count()
+
+    def make(prefix: str) -> Path:
+        path = root / f"{prefix}-{next(numbers)}"
+        path.mkdir(mode=0o700)
+        return path
+
+    return make
+
+
+@pytest.fixture
+def tmp_path(request: pytest.FixtureRequest, new_temp_dir) -> Path:
+    """pytest's ``tmp_path``, numbered by a counter (see :func:`new_temp_dir`)."""
+    return new_temp_dir(re.sub(r"\W", "_", request.node.name)[:30])
+
+
 @pytest.fixture(autouse=True)
-def _ceiling_workspace_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Keep the workspace walk inside each test's tmp_path.
+def _ceiling_workspace_walk(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Keep the workspace walk inside the run's temp root.
 
     ``find_workspace_root`` walks up to the filesystem root, so a tmp_path
     that sits below a directory holding ``.repowise-workspace.yaml`` (say
     ``~/work/.tmp``) makes unit tests find the developer's real workspace
-    instead of none. Ceiling the walk at tmp_path: the directory itself is
-    still checked, so workspaces a test creates inside it keep working.
+    instead of none. Ceiling the walk at the root of every tmp_path, which no
+    test writes to. Asking for tmp_path itself would make a directory for each
+    test, most of which never use one.
     """
     from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
 
-    monkeypatch.setenv(WORKSPACE_CEILING_ENV_VAR, str(tmp_path))
+    monkeypatch.setenv(WORKSPACE_CEILING_ENV_VAR, str(tmp_path_factory.getbasetemp()))
 
 
 @pytest.fixture(scope="session", autouse=True)

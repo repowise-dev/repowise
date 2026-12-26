@@ -54,8 +54,10 @@ import { EFFORT_LABEL } from "./labels";
 import { SEVERITY_LABEL, type Severity } from "./tokens";
 import type { CodeHealthAdapter } from "./code-health-adapter";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
+import { MoreFilters } from "../shared/more-filters";
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
 
 type GroupBy = "none" | "biomarker" | "module" | "effort";
@@ -152,16 +154,18 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
     return () => clearTimeout(t);
   }, [searchInput]);
 
+  /** How many of the filters behind "Filter" are set. */
+  const activeFilters = [
+    dimension !== "all",
+    severities.length > 0,
+    biomarker !== "all",
+    maxEffort !== "all",
+    onlyHotspots,
+    onlyUntested,
+    onlyFailing,
+  ].filter(Boolean).length;
   /** Any narrowing beyond the defaults, which is what "clear" would undo. */
-  const filtered =
-    search !== "" ||
-    dimension !== "all" ||
-    severities.length > 0 ||
-    biomarker !== "all" ||
-    maxEffort !== "all" ||
-    onlyHotspots ||
-    onlyUntested ||
-    onlyFailing;
+  const filtered = search !== "" || activeFilters > 0;
 
   const clearFilters = () => {
     setSearchInput("");
@@ -189,10 +193,8 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
     setOffset(0);
   };
 
-  // The targets list no longer ships `all_findings` — it cost 1.8 MB per
-  // request to serve two click-gated consumers. Both fetch here instead.
-  // `limit` is generous: this is one file's findings, and the worst file in a
-  // large repo carries a few hundred.
+  // The queue omits each file's findings for size, so a row and the prompt
+  // fetch them here. The worst file in a large repo carries a few hundred.
   const loadFindings = async (filePath: string) =>
     (await adapter.listFindings({
       file_path: filePath,
@@ -207,7 +209,7 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
       }),
     })) as HealthWorkItemFinding[];
 
-  // Undefined when this host cannot answer, so the card stays silent rather
+  // Undefined when this host cannot answer, so the row stays silent rather
   // than rendering "no plan" for a question it never asked.
   const loadOpportunity = adapter.getFileOpportunity
     ? (filePath: string) => adapter.getFileOpportunity!(filePath)
@@ -425,7 +427,7 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
                 setHistory((h) => (h === "include" ? "exclude" : "include"));
                 setOffset(0);
               }}
-              className="text-xs text-[var(--color-text-secondary)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
+              className={`text-xs ${ACTION_LINK}`}
             >
               {history === "include" ? "Hide history signals" : "Show history signals"}
             </button>
@@ -434,14 +436,14 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
             <button
               type="button"
               onClick={clearFilters}
-              className="ml-auto text-xs text-[var(--color-text-tertiary)] underline decoration-dotted underline-offset-2 hover:text-[var(--color-text-primary)]"
+              className={`ml-auto text-xs ${ACTION_LINK}`}
             >
               Clear filters
             </button>
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
             <input
@@ -452,6 +454,21 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
               className="text-xs pl-7 pr-2 py-1.5 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] w-56 focus:outline-none focus:border-[var(--color-border-hover)]"
             />
           </div>
+          <FilterSelect
+            label="Sort"
+            value={sort ?? "impact_per_effort"}
+            onChange={onFilterChange((v: string) =>
+              setSort(v as HealthWorkQueueQuery["sort"]),
+            )}
+            options={[
+              { value: "impact_per_effort", label: "Leverage (impact ÷ effort)" },
+              { value: "total_impact", label: "Total impact" },
+              { value: "score", label: "Worst score" },
+              { value: "finding_count", label: "Finding count" },
+            ]}
+          />
+        </div>
+        <MoreFilters active={activeFilters} label="Filter">
           <FilterSelect
             label="Dimension"
             value={dimension}
@@ -488,19 +505,6 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
             ]}
           />
           <FilterSelect
-            label="Sort"
-            value={sort ?? "impact_per_effort"}
-            onChange={onFilterChange((v: string) =>
-              setSort(v as HealthWorkQueueQuery["sort"]),
-            )}
-            options={[
-              { value: "impact_per_effort", label: "Leverage (impact ÷ effort)" },
-              { value: "total_impact", label: "Total impact" },
-              { value: "score", label: "Worst score" },
-              { value: "finding_count", label: "Finding count" },
-            ]}
-          />
-          <FilterSelect
             label="Group"
             value={groupBy}
             onChange={(v) => setGroupBy(v as GroupBy)}
@@ -511,9 +515,6 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
               { value: "effort", label: "By effort" },
             ]}
           />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
           <div
             className="flex flex-wrap items-center gap-2"
             role="group"
@@ -568,7 +569,7 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
               Below green
             </FilterChip>
           </div>
-        </div>
+        </MoreFilters>
 
         {!overview ? (
           overviewError ? (
@@ -772,9 +773,9 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
  */
 function FindingsSkeleton({ label }: { label: string }) {
   return (
-    <SkeletonRegion className="grid gap-3" label={label} showLabel>
+    <SkeletonRegion className="divide-y divide-[var(--color-border-default)]" label={label} showLabel>
       {Array.from({ length: 4 }).map((_, i) => (
-        <Skeleton key={i} className="h-28 w-full" />
+        <Skeleton key={i} className="my-3 h-20 w-full" />
       ))}
     </SkeletonRegion>
   );

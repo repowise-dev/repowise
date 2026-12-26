@@ -14,7 +14,10 @@ import os
 import shutil
 import sqlite3
 import subprocess
-from contextlib import closing
+import sys
+import time
+from contextlib import closing, suppress
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -22,6 +25,11 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
+from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
+
+from .update_parity.fixture_repo import STEPS, build, changed_files
+from .update_parity.known_differences import KNOWN, matches
+from .update_parity.store_compare import Difference, compare, unknown_files
 
 _INIT = (
     "init",
@@ -38,21 +46,8 @@ _INIT = (
     "-y",
 )
 
-# Row identity, plus the columns an update carries forward on files it did not
-# re-index: ownership, age and authorship need the full history walk (see
-# DECAY_REFRESH_KEYS), so they move only on a full index or the file's next change.
-_GIT_METADATA_SKIPPED = {
-    "id",
-    "repository_id",
-    "created_at",
-    "updated_at",
-    "age_days",
-    "top_authors_json",
-    "avg_commit_size",
-    "recent_owner_name",
-    "recent_owner_commit_pct",
-    "is_stable",
-}
+# Row identity and clocks.
+_GIT_METADATA_SKIPPED = {"id", "repository_id", "created_at", "updated_at"}
 
 _A = {
     "src/app/__init__.py": "",
@@ -247,12 +242,234 @@ def test_update_store_matches_init_at_the_same_commit(
     assert _views(incremental) == _views(control)
 
 
+def _branchy(name: str) -> str:
+    # A name of its own per condition, or the function reads as one dispatch.
+    args = "abcdefgh"
+    body = "".join(f"    if {arg} > {i}:\n        total += {arg}\n" for i, arg in enumerate(args))
+    return f"def {name}({', '.join(args)}):\n    total = 0\n{body}    return total\n"
+
+
+def _health_rows(repo: Path) -> tuple[list[tuple], list[tuple]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+        return (
+            _rows(
+                conn,
+                "SELECT file_path, has_test_file, duplication_pct, score, defect_score, "
+                "maintainability_score, "
+                "structure_deduction, history_deduction FROM health_file_metrics",
+            ),
+            _rows(
+                conn,
+                "SELECT file_path, biomarker_type, function_name, severity, health_impact, "
+                "reason, details_json FROM health_findings WHERE status = 'open'",
+            ),
+        )
+
+
+def test_a_test_added_or_removed_moves_its_unchanged_file(tmp_path: Path, monkeypatch) -> None:
+    """The files a commit's tests import are not in the commit; their verdict is."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _git(incremental, "init", "-q")
+    _write(
+        incremental,
+        {
+            "src/app/__init__.py": "",
+            "src/app/gains.py": _branchy("gains"),
+            "src/app/loses.py": _branchy("loses"),
+            "src/app/other.py": "def other():\n    return 1\n",
+            "src/inline.rs": "fn one() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {}\n",
+            "tests/test_loses.py": (
+                "from app.loses import loses\n\n\ndef test_loses():\n    assert loses(*range(8)) >= 0\n"
+            ),
+            "pyproject.toml": "[project]\nname = 'parity'\n",
+        },
+    )
+    _commit(incremental, "feat: seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+    before = {row[0]: row[1] for row in _health_rows(incremental)[0]}
+    assert (before["src/app/gains.py"], before["src/app/loses.py"]) == (0, 1)
+
+    (incremental / "tests/test_loses.py").unlink()
+    _write(
+        incremental,
+        {
+            "tests/test_gains.py": (
+                "from app.gains import gains\n\n\ndef test_gains():\n    assert gains(*range(8)) >= 0\n"
+            )
+        },
+    )
+    _commit(incremental, "test: cover gains")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+
+    metrics, findings = _health_rows(control)
+    tested = {row[0]: row[1] for row in metrics}
+    assert (tested["src/app/gains.py"], tested["src/app/loses.py"]) == (1, 0)
+    assert tested["src/inline.rs"] == 1
+    untested = {row[0] for row in findings if row[1] == "untested_complexity"}
+    assert untested == {"src/app/loses.py"}, "fixture must move a finding, not only the flag"
+    assert _health_rows(incremental) == (metrics, findings)
+
+
+def test_a_copied_assertion_block_edited_on_one_side_moves_the_other(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """New expected values leave the clone as long as it was, and the blocks no longer equal."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _git(incremental, "init", "-q")
+
+    def checks(name: str, value: int) -> str:
+        fields = ("price", "weight", "height", "width", "depth", "label", "stock", "owner")
+        body = "".join(f"    assert row.{field} == {value}\n" for field in fields)
+        return f"def test_{name}():\n    row = load(1, 2, 3)\n{body}"
+
+    _write(
+        incremental,
+        {
+            "src/app/rows.py": "def load(a, b, c):\n    return a\n",
+            "tests/test_one.py": checks("one", 7),
+            "tests/test_two.py": checks("two", 7),
+            "pyproject.toml": "[project]\nname = 'parity'\n",
+        },
+    )
+    _commit(incremental, "feat: seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+    copied = {row[0] for row in _health_rows(incremental)[1] if "assertion_block" in row[1]}
+    assert copied == {"tests/test_one.py", "tests/test_two.py"}
+
+    _write(incremental, {"tests/test_two.py": checks("two", 8)})
+    _commit(incremental, "test: new values")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+    after = _health_rows(control)
+    assert not [row for row in after[1] if "assertion_block" in row[1]]
+    assert _health_rows(incremental) == after
+
+
+def test_a_clone_added_or_removed_moves_its_unchanged_partner(tmp_path: Path, monkeypatch) -> None:
+    """Both sides of a clone read as duplicated, and a commit may touch only one."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _git(incremental, "init", "-q")
+    copied = "\n\n".join(
+        f"def {name}(rows, limit):\n    out = []\n    for row in rows:\n"
+        f"        if row.{name} > limit:\n            out.append(row.{name} * 2)\n"
+        f"        elif row.{name} == limit:\n            out.append(limit)\n"
+        f"        else:\n            out.extend([row.{name}, limit, len(rows)])\n    return out\n"
+        for name in ("price", "weight", "height")
+    )
+    plain = "def only():\n    return 1\n"
+    _write(
+        incremental,
+        {
+            "src/app/gains.py": copied,
+            "src/app/gains_copy.py": plain,
+            "src/web/loses.py": copied.replace("limit", "bound").replace("rows", "items") + plain,
+            "src/web/loses_copy.py": copied.replace("limit", "bound").replace("rows", "items"),
+            "pyproject.toml": "[project]\nname = 'parity'\n",
+        },
+    )
+    _commit(incremental, "feat: seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+    before = _health_rows(incremental)
+
+    _write(incremental, {"src/app/gains_copy.py": copied, "src/web/loses_copy.py": plain})
+    _commit(incremental, "refactor: move the copy")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+    after = _health_rows(control)
+
+    for path in ("src/app/gains.py", "src/web/loses.py"):
+        assert [r for r in before[1] if r[0] == path and r[1] == "dry_violation"] != [
+            r for r in after[1] if r[0] == path and r[1] == "dry_violation"
+        ], f"fixture must move {path}"
+    assert _health_rows(incremental) == after
+
+
 def _activity(repo: Path) -> str:
     with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
         ((content,),) = conn.execute(
             "SELECT content FROM wiki_pages WHERE target_path = 'onboarding/active_landscape'"
         ).fetchall()
     return content
+
+
+def test_a_changed_hotspot_without_a_test_keeps_its_finding(tmp_path: Path, monkeypatch) -> None:
+    """The fresh history of a changed file has no rank until the other files' rows join it."""
+    incremental = tmp_path / "incremental" / "repo"
+    _seed(incremental)
+    runner = CliRunner()
+
+    def edit(turn: int) -> None:
+        body = "".join(f"    x{i} = {turn} + {i}\n" for i in range(60))
+        _write(incremental, {"src/app/core.py": f"def core(x):\n{body}    return x\n"})
+        _commit(incremental, f"feat: core {turn}")
+
+    def use(repo: Path) -> None:
+        monkeypatch.setenv(
+            "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}"
+        )
+
+    def health(repo: Path) -> list[tuple]:
+        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+            return _rows(
+                conn,
+                "SELECT m.score, f.biomarker_type, f.severity FROM health_file_metrics m "
+                "LEFT JOIN health_findings f ON f.file_path = m.file_path "
+                "AND f.biomarker_type != 'ungoverned_hotspot' "  # not of the health pass
+                "WHERE m.file_path = 'src/app/core.py'",
+            )
+
+    for turn in range(4):
+        edit(turn)
+    user = "from app.core import core\n\n\ndef use{0}():\n    return core({0})\n"
+    _write(incremental, {f"src/app/user{i}.py": user.format(i) for i in range(5)})
+    _commit(incremental, "feat: users")
+    use(incremental)
+    _invoke(runner, incremental, *_INIT)
+    edit(4)
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    use(control)
+    _invoke(runner, control, *_INIT)
+
+    found = health(incremental)
+    assert "untested_hotspot" in {row[1] for row in found}
+    assert found == health(control)
 
 
 def test_project_activity_counts_the_same_files_on_a_full_update(tmp_path: Path, monkeypatch) -> None:
@@ -629,3 +846,193 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     assert "rebuild.metrics" in _timings(incremental)
     assert snapshot.read_bytes() != before[0]
     _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-changed")
+
+
+def test_governance_findings_follow_the_hotspots_on_an_index_update(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The update runs no page step, and the hotspot flag it acts on is ranked last."""
+    incremental = tmp_path / "incremental" / "repo"
+    _seed(incremental)
+    runner = CliRunner()
+
+    def use(repo: Path) -> None:
+        monkeypatch.setenv(
+            "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}"
+        )
+
+    def governance(repo: Path) -> list[tuple]:
+        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+            return _rows(
+                conn,
+                "SELECT file_path, biomarker_type, severity, status, details_json, public_id "
+                "FROM health_findings WHERE biomarker_type = 'ungoverned_hotspot'",
+            )
+
+    def update(name: str) -> list[str]:
+        _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+        control = tmp_path / name / "repo"
+        shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+        use(control)
+        _invoke(runner, control, *_INIT)
+        use(incremental)
+        found = governance(incremental)
+        assert found == governance(control)
+        return [row[0] for row in found]
+
+    use(incremental)
+    _invoke(runner, incremental, *_INIT)
+    assert governance(incremental) == []
+
+    for turn in range(4):
+        body = "".join(f"    x{i} = {turn} + {i}\n" for i in range(60))
+        _write(incremental, {"src/app/names.py": f"def label(x):\n{body}    return str(x)\n"})
+        _commit(incremental, f"feat: labels {turn}")
+    assert update("control-hot") == ["src/app/names.py"]
+
+    _git(incremental, "rm", "-q", "src/app/names.py")
+    _commit(incremental, "refactor: drop labels")
+    assert update("control-gone") == []
+
+
+# After each commit of a small repository, every table, page and artifact against a fresh
+# index of that commit. ``update_parity/known_differences.py`` lists what may differ.
+
+_REPO_ROOT = Path(__file__).parents[2]
+_STEPS = [step.name for step in STEPS]
+# Both replays run inside the first test that asks for them.
+_replayed = pytest.mark.timeout(900)
+
+
+class Replays:
+    """The stores of both sides at each commit, by step name (``first`` before any)."""
+
+    def __init__(self, out: Path, commits: list[str]) -> None:
+        self._stores = {
+            name: (out / "update" / commit, out / "fresh" / commit)
+            for name, commit in zip(("first", *_STEPS), commits, strict=True)
+        }
+        self._changed = {
+            step: changed_files(out / "source", *pair)
+            for step, pair in zip(_STEPS, pairwise(commits), strict=True)
+        }
+        self._found: dict[str, tuple[list[Difference], set[str]]] = {}
+
+    def stores(self, step: str) -> tuple[Path, Path]:
+        return self._stores[step]
+
+    def compared(self, step: str) -> tuple[list[Difference], set[str]]:
+        if step not in self._found:
+            self._found[step] = compare(*self._stores[step], self._changed.get(step, frozenset()))
+        return self._found[step]
+
+
+@pytest.fixture(scope="module")
+def replays(tmp_path_factory: pytest.TempPathFactory) -> Replays:
+    out = tmp_path_factory.mktemp("update_parity")
+    commits = build(out / "source")
+    env = {**os.environ, "DO_NOT_TRACK": "1", WORKSPACE_CEILING_ENV_VAR: str(out)}
+    sides = {}
+    # Two fixed hash seeds: a result that hangs on the order of a set fails on every run.
+    for seed, side in enumerate(("update", "fresh")):
+        log = out / f"{side}.log"
+        with log.open("w", encoding="utf-8") as sink:
+            sides[side] = subprocess.Popen(
+                [sys.executable, "-m", "tests.integration.update_parity.replay", side,
+                 str(out / "source"), str(out / side), *commits],
+                cwd=_REPO_ROOT,
+                env={**env, "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8"},
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+            )  # fmt: skip
+    # Both run at once, so one deadline does; it ends before pytest's, which would leave them.
+    deadline = time.monotonic() + 800
+    try:
+        for side, process in sides.items():
+            code = None  # out of time: the log below says how far it came
+            with suppress(subprocess.TimeoutExpired):
+                code = process.wait(timeout=max(1, deadline - time.monotonic()))
+            log = (out / f"{side}.log").read_text(encoding="utf-8", errors="replace")
+            assert code == 0, f"{side}:\n{log[-4000:]}"
+    finally:
+        for process in sides.values():
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    return Replays(out, commits)
+
+
+def _shown(differences: list[Difference]) -> str:
+    return "\n".join(
+        f"{d.label}  {d.row}\n    update: {str(d.left)[:300]}\n    fresh:  {str(d.right)[:300]}"
+        for d in differences[:20]
+    )
+
+
+@_replayed
+def test_two_first_indexes_are_equal(replays: Replays) -> None:
+    differences, filled = replays.compared("first")
+    assert not differences, _shown(differences)
+    assert {
+        "dead_code_findings",
+        "function_facts",
+        "git_metadata",
+        "graph_edges",
+        "health_findings",
+        "knowledge-graph.json",
+        "wiki_pages",
+    } <= filled
+
+
+@_replayed
+@pytest.mark.parametrize("step", _STEPS)
+def test_an_update_stores_what_a_fresh_index_stores(replays: Replays, step: str) -> None:
+    differences, _ = replays.compared(step)
+    new = [d for d in differences if not any(k.covers(d.label, step) for k in KNOWN)]
+    assert not new, f"{len(new)} new differences after {step}:\n{_shown(new)}"
+
+
+@_replayed
+def test_every_known_difference_still_occurs(replays: Replays) -> None:
+    found = {step: {d.label for d in replays.compared(step)[0]} for step in _STEPS}
+    gone = []
+    for known in KNOWN:
+        for pattern in known.labels:
+            steps = [s for s in _STEPS if any(matches(pattern, label) for label in found[s])]
+            if known.steps is None and not steps:
+                gone.append(pattern)
+            gone += [f"{pattern} after {s}" for s in known.steps or () if s not in steps]
+    assert not gone, "Fixed? Take these off known_differences.py:\n" + "\n".join(gone)
+
+
+@_replayed
+def test_every_stored_file_is_compared_or_a_known_cache(replays: Replays) -> None:
+    for step in ("first", *_STEPS):
+        for store in replays.stores(step):
+            assert unknown_files(store) == [], (step, store)
+
+
+@_replayed
+def test_the_commits_move_what_they_are_there_for(replays: Replays) -> None:
+    """Read from the fresh stores, so that a step cannot go quiet unnoticed."""
+
+    def rows(step: str, sql: str) -> set:
+        with closing(sqlite3.connect(replays.stores(step)[1] / "wiki.db")) as db:
+            return {row[0] for row in db.execute(sql)}
+
+    hotspots = "SELECT file_path FROM git_metadata WHERE is_hotspot"
+    assert {"shop/stock.py", "shop/tables.py"} <= rows("edit_a_body", hotspots)
+    assert not {"shop/stock.py", "shop/tables.py"} & rows("cool_untouched_hotspots", hotspots)
+
+    tested = "SELECT file_path FROM health_file_metrics WHERE has_test_file"
+    assert "shop/sales.py" in rows("test_an_untouched_file", tested) - rows("rename_a_file", tested)
+
+    clones = (
+        "SELECT file_path FROM health_findings "
+        "WHERE biomarker_type = 'dry_violation' AND status = 'open'"
+    )
+    assert "shop/sales.py" in rows("edit_one_side_of_a_clone", clones)
+    assert "shop/sales.py" not in rows("break_a_clone", clones)
+
+    generated = "SELECT file_path FROM health_file_metrics WHERE code_origin = 'generated'"
+    assert rows("mark_a_file_generated", generated) == {"shop/tables.py"}

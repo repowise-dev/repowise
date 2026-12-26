@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { cn } from "../../lib/cn";
+import { TABLE_HEAD, TABLE_HEAD_STICKY } from "../table-styles";
 import { useVirtualRows } from "./use-virtual-rows";
 
 /**
@@ -77,12 +78,7 @@ export function VirtualizedTable<T>({
   return (
     <div ref={scrollRef} className={cn("overflow-auto", className)} style={{ maxHeight }}>
       <table className={cn("w-full border-collapse", tableClassName)} aria-label={ariaLabel}>
-        <thead
-          className={cn(
-            "sticky top-0 z-10 bg-[var(--color-bg-elevated)]",
-            headerClassName,
-          )}
-        >
+        <thead className={cn(TABLE_HEAD, TABLE_HEAD_STICKY, headerClassName)}>
           {header}
         </thead>
         <tbody>

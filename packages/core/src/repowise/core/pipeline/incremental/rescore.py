@@ -281,11 +281,8 @@ def _analyze(
         repo_root=repo_path,
         stored_blame_findings=stored_blame_findings,
     )
-    hcfg = HealthConfig.load(repo_path)
-    analyzer_config = (
-        hcfg.to_analyzer_config([pf.file_info.path for pf in parsed_files])
-        if (hcfg.disabled_biomarkers or hcfg.rules)
-        else None
+    analyzer_config = HealthConfig.analyzer_config(
+        repo_path, [pf.file_info.path for pf in parsed_files]
     )
     return analyzer.analyze(analyzer_config, timings=stage_timings)
 

@@ -50,7 +50,7 @@ from repowise.core.analysis.execution_flows import (
     is_excluded_node,
     reach_set,
 )
-from repowise.core.analysis.execution_graph import is_walkable_execution_edge
+from repowise.core.analysis.execution_graph import call_line_values, is_walkable_execution_edge
 from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entries.collect import entries_of_build
 from repowise.core.entries.model import FUNCTION, PROGRAM, Entry
@@ -161,6 +161,14 @@ class _CallIndex:
     def references(self, node: str) -> list[str]:
         """Functions *node* names without calling them."""
         return self._targets(node, "references")
+
+    def jobs(self, node: str) -> list[str]:
+        """Functions *node* starts as a job, in the order of the lines that start them."""
+
+        def place(job: str) -> tuple[int, str]:
+            return min(call_line_values(self.graph.edges[node, job]), default=0), job
+
+        return sorted(self._targets(node, "starts_job"), key=place)
 
     def methods(self, node: str) -> list[str]:
         """Methods the class *node* declares."""
@@ -499,6 +507,7 @@ def _step_maker(index: _CallIndex) -> Any:
             call_line=call_line,
             one_of=tuple(map(method, one_of)),
             via=method(via) if via else None,
+            jobs=tuple(map(method, index.jobs(node))),
             **extra,
         )
 

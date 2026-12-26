@@ -11,7 +11,7 @@ import { ModelSelector } from "./model-selector";
 import { ConversationHistory } from "./conversation-history";
 import { useRepositoryChat } from "./repository-chat-provider";
 import { useChatDockHidden } from "./use-chat-dock-hidden";
-import { config, setChatDockHidden } from "@/lib/config";
+import { config } from "@/lib/config";
 import { useTranslations } from "next-intl";
 import { NoProviderReason } from "./no-provider-reason";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
@@ -29,15 +29,17 @@ const ARCHITECTURE_VIEWS_WITHOUT_CANVAS = new Set([
 ]);
 
 /**
- * Hide the minimized pill on Architecture's Map canvas only.
+ * Hide the minimized pill on the Overview and on Architecture's Map canvas.
  *
- * Sigma anchors its zoom/fit/layout stack bottom-right there, and its height
+ * The Overview has its own ask box beside the bar's Ask link. On the canvas,
+ * Sigma anchors its zoom/fit/layout stack bottom-right, and its height
  * above the viewport bottom moves with the legend footer, so no fixed lift
  * clears it. The breadcrumb's Ask link and the chat shortcut stay as the ways
  * in, and an opened dock still renders as usual. Every other page keeps the
  * pill.
  */
 export function hidesRepositoryDockPill(kind: string, view?: string) {
+  if (kind === "overview") return true;
   if (kind !== "architecture") return false;
   return !(view && ARCHITECTURE_VIEWS_WITHOUT_CANVAS.has(view));
 }
@@ -119,13 +121,13 @@ function ConnectedRepositoryChatDock({ chat }: { chat: RepositoryChatValue }) {
           : `/repos/${chat.repoId}/chat`,
       )}
       hidePill={hidePill}
-      onDismiss={() => setChatDockHidden(true)}
       unverifiedFigureCopy={{ flag: t("unverifiedFigure"), note: t("unverifiedFiguresNote") }}
       sendDisabled={!anyConfigured}
       sendDisabledReason={<NoProviderReason message="noProviderShort" onAddModel={upgrade.openSheet} />}
       modelSelectorSlot={<ModelSelector repoId={chat.repoId} activeProvider={chat.selectedProvider} activeModel={chat.selectedModel} onSelect={chat.selectModel} />}
       historySlot={
         <ConversationHistory
+          variant="icon"
           repoId={chat.repoId}
           activeConversationId={chat.conversationId}
           onSelect={chat.loadConversation}

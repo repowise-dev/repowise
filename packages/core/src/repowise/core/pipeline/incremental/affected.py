@@ -11,7 +11,8 @@ changed by name. An unchanged file can only resolve differently when
 * it spells an identifier the edit touched, or one a re-export renames it to,
   or a file-name word of an added or removed file (type references look
   files up by stem). In a language whose typed reads are kept, its bases and
-  type references are compared with those names, not its text;
+  type references are compared with those names, not its text; in Python,
+  TypeScript and JavaScript they are followed (:mod:`.moved_types`);
 * it imports a file whose default export changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
@@ -35,12 +36,15 @@ from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE
 
 from ._common import logger
 
-# Above this share of the repository's resolvable files, a patch saves too
-# little over the full build to be worth its bookkeeping (measured: at a quarter
-# of the files the patch costs about what the full build does). A scope of a
-# few files is always cheap, whatever the repository's size.
-_MAX_SCOPE_SHARE = 0.2
-_SCOPE_FLOOR = 8
+# Above this share of the repository's resolvable files the update rebuilds the graph.
+# Not measured for every language, and a C or C++ patch can run twice, so it is low.
+MAX_SCOPE_SHARE = 0.2
+# The share where every file to redo is in one of these languages, measured on repositories
+# of each: a patch of half the files takes 60 to 75% of the time of a full build.
+_MAX_MEASURED_SCOPE_SHARE = 0.5
+_MEASURED_LANGUAGES = frozenset({"python", "typescript", "javascript", "go"})
+# A scope of a few files is always cheap, whatever the repository's size.
+SCOPE_FLOOR = 8
 
 # Edges that are not one file resolving another: containment, and git history.
 _NON_RESOLUTION_EDGES = CONTAINMENT_EDGE_TYPES | TEMPORAL_EDGE_TYPES
@@ -459,6 +463,7 @@ def _rerouted_files(
     targets_of: Callable[[str], list[tuple[str, ...]]],
     edited: Collection[str],
     resolutions: dict[str, tuple],
+    unindexed_moved: bool,
 ) -> tuple[set[str], set[str]]:
     """Unedited files whose imports now land elsewhere, and the names they carry.
 
@@ -466,13 +471,18 @@ def _rerouted_files(
     alone, and only ever to a file of its own stem: it reroutes only when a
     file of that stem was added or removed. Another language's import reaches
     a C/C++ file only by spelling its path or stem, so when only C/C++ files
-    moved, an import that spells none of their stems cannot reroute.
+    moved, an import that spells none of their stems cannot reroute. A file
+    outside the index that came or went (*unindexed_moved*) may be any language's.
     """
     from repowise.core.ingestion.graph._stem import stem_key
 
     moved = {p for p in parsed_files if p not in resolutions} | {p for p in resolutions if p not in parsed_files}
     moved_stems = {stem_key(p) for p in moved}
-    only_c_moved = bool(moved) and all(PurePosixPath(p).suffix.lower() in _C_EXTENSIONS for p in moved)
+    only_c_moved = (
+        bool(moved)
+        and not unindexed_moved
+        and all(PurePosixPath(p).suffix.lower() in _C_EXTENSIONS for p in moved)
+    )
     # An import can also bind differently because a file of its own language
     # changed what it declares, whatever moved.
     edited_languages = {_family(parsed_files[p]) for p in edited if p in parsed_files}
@@ -608,6 +618,29 @@ def _files_typed_by_name(
     return found
 
 
+def _edited_targets(
+    seed: dict[str, Any], resolutions: dict[str, tuple], edited: Collection[str]
+) -> dict[str, set[str]]:
+    """``{file: the files of *edited* among its import targets}``, as resolution reads those.
+
+    Its own imports are saved; a type reference or an import a framework writes for it
+    widens them, and only the edges of the last build tell.
+    """
+    from repowise.core.ingestion.graph._scoped import is_import_target_edge
+
+    found: dict[str, set[str]] = defaultdict(set)
+    if not edited:
+        return found
+    for path, (_hash, imports, *_rest) in resolutions.items():
+        for _resolved, sources, targets in imports:
+            if led := {t for t in (*sources, *targets) if t in edited}:
+                found[path] |= led
+    for source, target, attrs in seed.get("edges", ()):
+        if target in edited and is_import_target_edge(attrs):
+            found[source].add(target)
+    return found
+
+
 def _files_under_moved_mocks(
     parsed_files: dict[str, Any], plan: Any, known: Collection[str]
 ) -> set[str]:
@@ -727,7 +760,13 @@ def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
         if language not in PATCHABLE_LANGUAGES and _resolvable(parsed):
             return f"{path}: a {language} file the edit affects is not patched"
     resolvable = sum(1 for parsed in parsed_files.values() if _resolvable(parsed))
-    if len(scope) > max(_SCOPE_FLOOR, _MAX_SCOPE_SHARE * resolvable):
+    languages = {
+        parsed_files[p].file_info.language
+        for p in scope
+        if p in parsed_files and _resolvable(parsed_files[p])
+    }
+    share = _MAX_MEASURED_SCOPE_SHARE if languages <= _MEASURED_LANGUAGES else MAX_SCOPE_SHARE
+    if len(scope) > max(SCOPE_FLOOR, share * resolvable):
         return f"the edit reaches {len(scope)} of {resolvable} files"
     return None
 
@@ -804,6 +843,7 @@ def expand_scope(
     """
     from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
 
+    from .moved_types import EXACT_TYPE_LANGUAGES, files_led_elsewhere
     from .resolution_cache import GO_CONTAINER_FIELD
     from .surface import PatchPlan
     from .surface_names import _class_index, _hierarchy, _with_inherited_members
@@ -816,7 +856,9 @@ def expand_scope(
     )
     scope |= _importers(seed, owners, plan.importers_of)
     targets_of = _import_lookup(graph_builder, resolutions)
-    rerouted, carried = _rerouted_files(parsed_files, targets_of, set(plan.scope), resolutions)
+    rerouted, carried = _rerouted_files(
+        parsed_files, targets_of, set(plan.scope), resolutions, plan.unindexed_moved
+    )
     scope |= rerouted
     # What a file passes on through its imports reaches only its importers.
     passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
@@ -843,13 +885,18 @@ def expand_scope(
     c_files = {p: pf for p, pf in parsed_files.items() if pf.file_info.language in _C_LANGUAGES}
     others = {p: pf for p, pf in parsed_files.items() if p not in c_files}
     source_map = graph_builder._source_map
-    # The calls of a file whose reads are kept are reached through those reads.
+    # The calls of a file whose reads are kept (Python, TypeScript, JavaScript, Rust) are
+    # reached through those reads (`_files_resting_on` below), on an annotated value too.
     unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
     spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
     edited = {*plan.scope, *rerouted}
     scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
-    scope |= _files_typed_by_name(kept, names, plan.stems)
+    exact = {p: pf for p, pf in kept.items() if pf.file_info.language in EXACT_TYPE_LANGUAGES}
+    targets = _edited_targets(seed, resolutions, plan.moved_types.by_file)
+    scope |= files_led_elsewhere(exact, plan.moved_types, plan.stems, targets)
+    by_name = {p: pf for p, pf in kept.items() if p not in exact}
+    scope |= _files_typed_by_name(by_name, names, plan.stems)
     scope |= _files_under_moved_mocks(kept, plan, resolutions)
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)

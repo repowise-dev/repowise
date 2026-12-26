@@ -187,10 +187,7 @@ export function DecisionAgentHero({
   return (
     <section
       aria-labelledby={headingId}
-      className={cn(
-        "grid gap-3.5 rounded-lg border border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] p-4 sm:px-5 sm:py-5",
-        className,
-      )}
+      className={cn("grid gap-3.5 border-t border-[var(--color-border-default)] pt-5", className)}
     >
       <div className="grid min-w-0 gap-1.5">
         <p className={HERO_MICRO}>{eyebrow}</p>
@@ -207,18 +204,14 @@ export function DecisionAgentHero({
       <div
         aria-label="Prompt preview"
         role="region"
-        className="relative max-h-[124px] overflow-hidden rounded-md bg-[var(--color-bg-inset)] px-3.5 py-3"
+        className="border-l border-[var(--color-border-default)] pl-3.5"
       >
-        <p className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+        <p className="max-h-[100px] overflow-hidden whitespace-pre-wrap font-mono text-xs leading-relaxed text-[var(--color-text-secondary)] [mask-image:linear-gradient(to_bottom,black_60%,transparent)] [overflow-wrap:anywhere]">
           {promptPeek(prompt.text, previewLines)}
         </p>
-        <span
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-b from-transparent to-[var(--color-bg-inset)]"
-        />
       </div>
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
-        <Button type="button" onClick={() => void copy()} className="w-full sm:w-auto">
+        <Button type="button" onClick={() => void copy()} className="flex-1 sm:flex-none">
           {result === "copied" ? <Check aria-hidden /> : <ClipboardCopy aria-hidden />}
           {copyLabel}
         </Button>
@@ -235,7 +228,7 @@ export function DecisionAgentHero({
         </span>
       </div>
       {(footnote || links) && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[var(--color-border-default)] pt-3 text-xs text-[var(--color-text-tertiary)]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--color-text-tertiary)]">
           {footnote}
           {links}
         </div>

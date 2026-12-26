@@ -31,6 +31,7 @@ function adapter(
 describe("FindingsView dimension filter", () => {
   it("offers every dimension the findings query accepts", async () => {
     render(<FindingsView adapter={adapter(async () => ({ targets: [], total: 0 }))} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Filter/ }));
     const select = await screen.findByLabelText("Dimension");
     const names = within(select)
       .getAllByRole("option")
@@ -41,6 +42,7 @@ describe("FindingsView dimension filter", () => {
   it("asks the server for the advisory dimension once it is selected", async () => {
     const load = vi.fn(async (_opts?: HealthWorkQueueQuery) => ({ targets: [], total: 0 }));
     render(<FindingsView adapter={adapter(load)} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Filter/ }));
     const select = await screen.findByLabelText("Dimension");
     await waitFor(() => expect(load).toHaveBeenCalled());
 
@@ -48,5 +50,7 @@ describe("FindingsView dimension filter", () => {
     await waitFor(() =>
       expect(load.mock.calls.at(-1)?.[0]).toMatchObject({ dimension: "advisory" }),
     );
+    // Closed or open, the button says a filter behind it is on.
+    expect(screen.getByRole("button", { name: /^Filter/ })).toHaveTextContent("1 active");
   });
 });

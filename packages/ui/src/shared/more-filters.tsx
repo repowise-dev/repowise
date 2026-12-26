@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, X } from "lucide-react";
+import { ACTION_LINK } from "./link-styles";
 
 /**
  * Secondary filters behind one disclosure that states how many are active
@@ -93,7 +94,7 @@ export function ActiveFilterChips({
           <button
             type="button"
             onClick={onClearAll}
-            className="rounded text-xs font-medium text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            className={`rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
           >
             {clearAllLabel}
           </button>

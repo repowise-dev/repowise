@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
 
@@ -33,23 +34,35 @@ class _FakePool:
     ``hang`` never finishes; ``crash`` breaks the pool, failing every
     unfinished future with ``BrokenProcessPool``; ``victim`` never finishes in
     the first pool built and finishes normally in later ones; ``slow``
-    finishes after a short delay; anything else finishes right away.
+    finishes after a short delay; ``crash unseen`` is a ``crash`` that in the
+    first pool only the next ``submit`` notices; ``last`` is a ``victim``
+    that in later pools finishes at once and leaves them broken; anything else finishes right away.
     """
 
     def __init__(self, generation: int) -> None:
         self.generation = generation
         self.pending: list[Future] = []
         self.killed = False
+        self.broken = False
 
     def submit(self, fn, item=None):
+        if self.broken:
+            raise BrokenProcessPool("worker died")
         fut: Future = Future()
         if fn is os.getpid:
             fut.set_result(0)
             return fut
         self.pending.append(fut)
-        if item == "hang" or (item == "victim" and self.generation == 0):
+        if item == "hang" or (item in ("victim", "last") and self.generation == 0):
             return fut
-        if item == "crash":
+        if item == "crash unseen" and self.generation == 0:
+            self.broken = True
+            return fut
+        if item == "last":
+            self.broken = True
+            fut.set_result(fn(item))
+            return fut
+        if item in ("crash", "crash unseen"):
             for other in self.pending:
                 if not other.done():
                     other.set_exception(BrokenProcessPool("worker died"))
@@ -89,11 +102,11 @@ def _run(items: list[str], workers: int, timeout: float | None) -> list:
 def test_timeout_requeues_the_other_in_flight_task(pools) -> None:
     # ``victim`` is still running in the first pool when ``hang`` expires, so
     # it is requeued, not blamed, and finishes in the replacement pool.
-    results = _run(["hang", "a", "victim", "b"], workers=2, timeout=0.5)
+    results = _run(["hang", "slow", "victim", "b"], workers=2, timeout=0.5)
 
     assert isinstance(results[0], ParseTimeoutError)
     assert str(results[0]) == "parse timed out after 0.5s"
-    assert results[1:] == ["A", "VICTIM", "B"]
+    assert results[1:] == ["SLOW", "VICTIM", "B"]
     assert len(pools) == 2
     assert pools[0][1].killed, "the pool holding the stuck task is killed, not awaited"
 
@@ -109,6 +122,77 @@ def test_crash_is_blamed_only_after_a_one_at_a_time_retry(pools) -> None:
     assert [workers for workers, _pool in pools] == [2, 1, 2]
 
 
+def test_a_crash_first_noticed_while_handing_out_work_is_isolated(pools) -> None:
+    results = _run(["crash unseen", "b", "c"], workers=2, timeout=5.0)
+
+    assert isinstance(results[0], ParseWorkerCrashError)
+    assert results[1:] == ["B", "C"]
+    assert [workers for workers, _pool in pools] == [2, 1, 2]
+    assert pools[0][1].killed
+
+
+def test_a_worker_that_dies_between_tasks_costs_no_file(pools) -> None:
+    results = _run(["last", "crash", "c"], workers=2, timeout=5.0)
+
+    assert results[0] == "LAST"
+    assert isinstance(results[1], ParseWorkerCrashError)
+    assert results[2] == "C"
+    # The pool ``last`` left broken blames nobody; ``crash`` gets one of its own.
+    assert [workers for workers, _pool in pools] == [2, 1, 1, 2]
+
+
+def test_a_pool_that_takes_no_task_is_left_to_the_fallback(monkeypatch, pools) -> None:
+    real_new_pool = parse_pool._new_pool
+
+    class _DiesAfterTheProbe(_FakePool):
+        def submit(self, fn, item=None):
+            fut = super().submit(fn, item)
+            self.broken = True
+            return fut
+
+    def new_pool(workers: int):
+        pool = real_new_pool(workers)
+        return pool if len(pools) == 1 else _DiesAfterTheProbe(pool.generation)
+
+    monkeypatch.setattr(parse_pool, "_new_pool", new_pool)
+    results = [PENDING] * 3
+    with pytest.raises(BrokenProcessPool):
+        run_with_deadline(_upper, ["crash unseen", "b", "c"], 2, results, timeout=5.0)
+    assert isinstance(results[0], ParseWorkerCrashError)
+    assert results[1:] == [PENDING, PENDING]
+
+
+def _run_from_one_worker(items: list[str], timeout: float | None) -> list:
+    results = [PENDING] * len(items)
+    run_with_deadline(_upper, items, 8, results, timeout=timeout, first_workers=1)
+    return results
+
+
+def test_small_work_stays_with_the_workers_it_began_with(pools) -> None:
+    assert _run_from_one_worker(["a", "b", "c"], None) == ["A", "B", "C"]
+    assert [workers for workers, _pool in pools] == [1]
+
+
+def test_files_behind_a_hanging_one_do_not_wait_for_its_deadline(monkeypatch, pools) -> None:
+    monkeypatch.setattr(parse_pool, "_NARROW_FOR_S", 0.1)
+    finished: list[tuple[int, float]] = []
+    started = time.monotonic()
+    results: list = [PENDING] * 4
+    run_with_deadline(
+        _upper,
+        ["hang", "a", "b", "c"],
+        8,
+        results,
+        timeout=2.0,
+        on_done=lambda i, _r: finished.append((i, time.monotonic() - started)),
+        first_workers=1,
+    )
+    assert isinstance(results[0], ParseTimeoutError)
+    assert results[1:] == ["A", "B", "C"]
+    assert [workers for workers, _pool in pools] == [1, 8]
+    assert max(at for i, at in finished if i) < 1.0
+
+
 def test_no_deadline_waits_for_a_slow_task(pools) -> None:
     results = _run(["slow", "a"], workers=1, timeout=None)
     assert results == ["SLOW", "A"]
@@ -119,6 +203,33 @@ def test_zero_timeout_env_means_no_deadline(monkeypatch, pools) -> None:
     monkeypatch.setenv("REPOWISE_PARSE_TIMEOUT_S", "0")
     results = _run(["slow"], workers=1, timeout=parse_pool.parse_timeout_s())
     assert results == ["SLOW"]
+
+
+@pytest.mark.parametrize("refused", ["the pool", "a task"])
+def test_no_new_process_after_a_crash_never_sends_suspects_to_the_fallback(
+    monkeypatch, pools, refused: str
+) -> None:
+    real_new_pool = parse_pool._new_pool
+
+    class _TakesNoTask(_FakePool):
+        def submit(self, fn, item=None):
+            if fn is not os.getpid:
+                raise OSError("no process left")
+            return super().submit(fn, item)
+
+    def new_pool(workers: int):
+        if not pools:
+            return real_new_pool(workers)
+        if refused == "the pool":
+            raise OSError("no process left")
+        return _TakesNoTask(1)
+
+    monkeypatch.setattr(parse_pool, "_new_pool", new_pool)
+    results = [PENDING] * 3
+    with pytest.raises(OSError, match="no process left"):
+        run_with_deadline(_upper, ["crash", "b", "c"], 1, results, timeout=5.0)
+    assert isinstance(results[0], ParseWorkerCrashError)
+    assert results[1:] == [PENDING, PENDING]
 
 
 def test_a_failed_probe_after_a_crash_never_sends_suspects_to_the_fallback(

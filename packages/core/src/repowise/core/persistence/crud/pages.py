@@ -19,6 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...utc import as_utc
 from ..batches import scalars_in
 from ..models import (
+    GitMetadata,
+    GraphNode,
+    KnowledgeGraphLayer,
     Page,
     PageVersion,
     Repository,
@@ -514,9 +517,7 @@ async def prune_page_versions(
     return deleted
 
 
-async def _trim_snapshotted(
-    session: AsyncSession, repository_id: str, page_ids: list[str]
-) -> None:
+async def _trim_snapshotted(session: AsyncSession, repository_id: str, page_ids: list[str]) -> None:
     """Hold each page that just took a snapshot to its repository's cap."""
     if not page_ids:
         return
@@ -596,9 +597,7 @@ async def upsert_pages_from_generated(
             _apply_page_upsert(
                 session,
                 existing_by_id.get(gp.page_id),
-                keep_existing_prose=_would_bury_prose(
-                    existing_by_id.get(gp.page_id), gp.metadata
-                ),
+                keep_existing_prose=_would_bury_prose(existing_by_id.get(gp.page_id), gp.metadata),
                 page_id=gp.page_id,
                 repository_id=repository_id,
                 page_type=gp.page_type,
@@ -638,21 +637,21 @@ async def backfill_related_pages(
     repository_id: str,
     *,
     import_edges: list[tuple[str, str]] | None = None,
-    git_meta_map: dict[str, dict] | None = None,
     pagerank: dict[str, float] | None = None,
-    skip_page_ids: set[str] | None = None,
 ) -> int:
-    """Recompute ``metadata['related_pages']`` across every persisted page.
+    """Recompute ``metadata['related_pages']`` and ``['backlinks']`` of every persisted page.
 
-    LLM-free, so every update flavor (docs, index-only, workspace) can heal
+    LLM-free, so an init runs it once its document sections are written, and
+    every update flavor (docs, index-only, workspace) can heal
     pages generated before related-pages shipped — or drifted by new
     imports — without a regeneration run.
 
-    Selection module groups exist only during full generation, so this
-    recompute covers the other three reasons and *preserves* any existing
-    same-module entries instead of stripping them. ``skip_page_ids`` exempts
-    pages the current run already attached (their metadata is fresher than
-    anything this recompute could produce).
+    Pages this run generated are read again too: they were linked before the
+    document sections were written, and from a selection of changed files,
+    which does not know the modules, and only with the links of the run's own pages.
+
+    Co-change partners are the stored ones of every file, which the caller has
+    written for the files it re-indexed.
 
     Returns the number of rows whose metadata changed.
     """
@@ -660,6 +659,7 @@ async def backfill_related_pages(
     # module-load time (same pattern as load_prior_pages above).
     from types import SimpleNamespace
 
+    from repowise.core.generation.interlinking import attach_backlinks
     from repowise.core.generation.related_pages import attach_related_pages
 
     # Five columns, not whole ORM rows. The recompute reads nothing but the
@@ -683,19 +683,25 @@ async def backfill_related_pages(
             Page.freshness_status != "tombstone",
         )
     )
-    skip = skip_page_ids or set()
-    rows = [r for r in result.all() if r.id not in skip]
+    rows = result.all()
     if not rows:
         return 0
+    partners = await session.execute(
+        select(GitMetadata.file_path, GitMetadata.co_change_partners_json).where(
+            GitMetadata.repository_id == repository_id
+        )
+    )
 
     shims = []
     prior_related: list[Any] = []
+    prior_backlinks: list[Any] = []
     for row in rows:
         try:
             meta = json.loads(row.metadata_json or "{}")
         except ValueError:
             meta = {}
         prior_related.append(meta.get("related_pages"))
+        prior_backlinks.append(meta.get("backlinks") or [])
         shims.append(
             SimpleNamespace(
                 page_id=row.id,
@@ -706,32 +712,29 @@ async def backfill_related_pages(
             )
         )
 
+    members, apart = await _module_files(session, repository_id, shims)
+
     attach_related_pages(
         # A link to a document opens its first section, so sections go in document order.
         sorted(shims, key=lambda s: s.metadata.get("start_line") or 0),  # type: ignore[arg-type]  # duck-typed GeneratedPage view
         import_edges=import_edges,
-        git_meta_map=git_meta_map,
+        git_meta_map={path: {"co_change_partners_json": found} for path, found in partners},
         pagerank=pagerank,
+        members=members,
+        apart=apart,
     )
 
+    # A document section is the repository's own text, which has no wiki links.
+    attach_backlinks([s for s in shims if s.page_type != "document_section"])
+
     updates: dict[str, str] = {}
-    for row, shim, before in zip(rows, shims, prior_related, strict=True):
-        after = shim.metadata.get("related_pages")
-        if after is None:
-            continue
-        # Preserve prior same-module entries — recomputing without module
-        # groups must not strip what a full generation attached.
-        if before:
-            seen_targets = {r.get("target_page_id") for r in after}
-            after.extend(
-                entry
-                for entry in before
-                if entry.get("reason") == "same-module"
-                and entry.get("target_page_id") not in seen_targets
-            )
-        if after == before:
-            continue
-        updates[row.id] = json.dumps(shim.metadata)
+    for shim, related, backlinks in zip(shims, prior_related, prior_backlinks, strict=True):
+        moved = (
+            shim.metadata.get("related_pages") != related
+            or (shim.metadata.get("backlinks") or []) != backlinks
+        )
+        if moved:
+            updates[shim.page_id] = json.dumps(shim.metadata)
 
     # ORM rows are hydrated only for the pages whose metadata actually moved,
     # which on a steady-state update is usually none of them.
@@ -742,9 +745,7 @@ async def backfill_related_pages(
         page_rows = (
             (
                 await session.execute(
-                    select(Page).where(
-                        Page.repository_id == repository_id, Page.id.in_(batch)
-                    )
+                    select(Page).where(Page.repository_id == repository_id, Page.id.in_(batch))
                 )
             )
             .scalars()
@@ -756,6 +757,61 @@ async def backfill_related_pages(
     if changed:
         await session.flush()
     return changed
+
+
+async def _module_files(
+    session: AsyncSession, repository_id: str, pages: list[Any]
+) -> tuple[dict[str, list[str]], list[list[str]]]:
+    """The files of each module page, and the modules of files that none lists."""
+    from repowise.core.generation.page_generator.helpers import is_infra_path
+    from repowise.core.generation.related_pages import module_members, place_unlisted_files
+    from repowise.core.generation.selection.selector import without_support_files
+    from repowise.core.ingestion.languages.registry import REGISTRY
+    from repowise.core.ingestion.package_roots import package_roots_from_paths
+
+    members = module_members(pages)
+    listed = set().union(*members.values())
+    documented = listed.union(p.target_path for p in pages if p.page_type == "file_page")
+    if documented == listed:
+        return members, []
+    nodes = (
+        await session.execute(
+            select(GraphNode.node_id, GraphNode.language, GraphNode.is_test).where(
+                GraphNode.repository_id == repository_id, GraphNode.node_type == "file"
+            )
+        )
+    ).all()
+    # The files the selection groups. The graph does not say which are API contracts;
+    # each of those has its own page.
+    contracts = {p.target_path for p in pages if p.page_type == "api_contract"}
+    code_languages = REGISTRY.code_languages()
+    indexed = {path for path, _, _ in nodes}
+    production = [
+        path
+        for path, language, is_test in nodes
+        if language in code_languages
+        and not is_test
+        and path not in contracts
+        and not is_infra_path(path, language, is_test=is_test)
+    ]
+    layers = await session.execute(
+        select(KnowledgeGraphLayer.layer_id, KnowledgeGraphLayer.node_ids_json).where(
+            KnowledgeGraphLayer.repository_id == repository_id
+        )
+    )
+    layer_of_file: dict[str, str] = {}
+    for layer_id, node_ids in layers:
+        for node_id in json.loads(node_ids or "[]"):
+            layer_of_file.setdefault(node_id.removeprefix("file:"), layer_id)
+    # A file that neither a module nor a page of its own documents is a near clone the
+    # selection dropped. Ceiling: a new file without a page (a pure re-export) reads as
+    # one too; the store does not tell them apart.
+    return place_unlisted_files(
+        members,
+        documented.intersection(without_support_files(production, indexed)),
+        layer_of_file=layer_of_file,
+        package_roots=package_roots_from_paths(indexed),
+    )
 
 
 async def get_page(session: AsyncSession, repository_id: str, page_id: str) -> Page | None:
@@ -1059,9 +1115,7 @@ async def get_stale_update_targets(
             Page.repository_id == repository_id,
             Page.page_type.in_(
                 sorted(
-                    _FILE_SCOPED_PAGE_TYPES
-                    | _UPDATE_WIDE_STUB_PAGE_TYPES
-                    | MODEL_FREE_PAGE_TYPES
+                    _FILE_SCOPED_PAGE_TYPES | _UPDATE_WIDE_STUB_PAGE_TYPES | MODEL_FREE_PAGE_TYPES
                 )
             ),
             Page.freshness_status.in_(["stale", "expired"]),

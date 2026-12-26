@@ -161,7 +161,9 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
         await engine.dispose()
 
 
-def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
+def stale_flow_pages(
+    run: UpdateRun, file_diffs: list | None = None, *, dry_run: bool = False
+) -> int:
     """Decay the flow pages a changed file is part of, before or after the change.
 
     A walkthrough cites its steps by line, so any edit to a step's file can move
@@ -175,8 +177,9 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     page takes. How It Works lists the same operations and takes the same two
     paths. A dry run plans the same pages and marks none. Returns how many were touched.
     """
-    changed = {fd.path for fd in run.file_diffs} | {
-        fd.old_path for fd in run.file_diffs if getattr(fd, "old_path", None)
+    file_diffs = run.file_diffs if file_diffs is None else file_diffs
+    changed = {fd.path for fd in file_diffs} | {
+        fd.old_path for fd in file_diffs if getattr(fd, "old_path", None)
     }
     if not changed:
         return 0
@@ -191,7 +194,7 @@ def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     return touched
 
 
-def stale_front_pages(run: UpdateRun) -> None:
+def stale_front_pages(run: UpdateRun, file_diffs: list | None = None) -> None:
     """Mark the overview and Getting Started stale when a file they quote or count changed.
 
     So does a change of the entry points they list. Only their keyless
@@ -209,9 +212,10 @@ def stale_front_pages(run: UpdateRun) -> None:
     from repowise.core.generation.onboarding.stated_commands import may_state_commands
     from repowise.core.ingestion.external_systems import affects_packages
 
-    paths = {p for fd in run.file_diffs for p in (fd.path, fd.old_path) if p}
+    file_diffs = run.file_diffs if file_diffs is None else file_diffs
+    paths = {p for fd in file_diffs for p in (fd.path, fd.old_path) if p}
     packages = any(map(affects_packages, paths))
-    counts = any(fd.status != "modified" for fd in run.file_diffs)
+    counts = any(fd.status != "modified" for fd in file_diffs)
     overview = packages or counts or any(map(is_readme, paths))
     started = packages or any(is_source_doc(p) or may_state_commands(p) for p in paths)
     try:

@@ -1,6 +1,7 @@
 "use client";
 
 import { EmptyState } from "../shared/empty-state";
+import { ACTION_LINK } from "../shared/link-styles";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { RefactoringOpportunity } from "@repowise-dev/types/refactoring";
 import {
@@ -10,20 +11,15 @@ import {
   type FindingStatus,
 } from "./refactoring-card";
 
-/**
- * Cards mounted per page. The queue now pages server-side at the same size, so
- * this is inert for that caller and stays as the guard for any consumer that
- * hands over a longer array: every target used to mount as a full card, which
- * was tens of thousands of DOM nodes in one commit.
- */
-const CARD_PAGE = 50;
+/** Rows mounted per step, so a consumer handing over a long array stays light. */
+const ROW_PAGE = 20;
 
 export interface HealthWorkQueueListProps {
   targets: HealthWorkItem[];
   onSelect?: ((target: HealthWorkItem) => void) | undefined;
   onStatusChange?: ((findingId: string, status: FindingStatus) => void) | undefined;
   onGeneratePrompt?: ((target: HealthWorkItem) => void) | undefined;
-  /** Per-card lazy fetch of a file's findings; see `RefactoringCardProps`. */
+  /** Per-row lazy fetch of a file's findings; see `RefactoringCardProps`. */
   onLoadFindings?:
     | ((filePath: string) => Promise<HealthWorkItemFinding[]>)
     | undefined;
@@ -35,7 +31,7 @@ export interface HealthWorkQueueListProps {
   emptyMessage?: string;
   /** Wired to the host's filter reset; shows a Clear filters action when set. */
   onClearFilters?: (() => void) | undefined;
-  /** File path of the card to flash-highlight (quadrant click). */
+  /** File path of the row to mark (a point picked on the graph). */
   highlightedPath?: string | null | undefined;
   /** Bulk triage selection, by file path. */
   selectedPaths?: ReadonlySet<string> | undefined;
@@ -56,18 +52,16 @@ export function HealthWorkQueueList({
   selectedPaths,
   onToggleSelect,
 }: HealthWorkQueueListProps) {
-  const [visible, setVisible] = useState(CARD_PAGE);
+  const [visible, setVisible] = useState(ROW_PAGE);
 
   // A new list is a new question — re-filtering or re-sorting must not leave
   // the reader several pages deep in results they have not seen.
   useEffect(() => {
-    setVisible(CARD_PAGE);
+    setVisible(ROW_PAGE);
   }, [targets]);
 
-  // A highlighted target past the window would be invisible *and* unscrollable:
-  // the quadrant highlights by file path and the card carries the only DOM
-  // anchor for it, so a click on a deep dot would silently do nothing. Open
-  // enough pages to include it.
+  // The row carries the only anchor the graph can scroll to, so open enough
+  // steps to include a highlighted row past the window.
   const highlightIndex = useMemo(
     () =>
       highlightedPath ? targets.findIndex((t) => t.file_path === highlightedPath) : -1,
@@ -75,18 +69,18 @@ export function HealthWorkQueueList({
   );
   const shown = Math.max(
     visible,
-    highlightIndex >= 0 ? Math.ceil((highlightIndex + 1) / CARD_PAGE) * CARD_PAGE : 0,
+    highlightIndex >= 0 ? Math.ceil((highlightIndex + 1) / ROW_PAGE) * ROW_PAGE : 0,
   );
 
-  // Arrow keys walk the queue. Each card's path button is the row's focus
+  // Arrow keys walk the queue. Each row's path button is its focus
   // anchor, so this moves between files without stealing Tab from the controls
-  // inside an expanded card.
-  const gridRef = useRef<HTMLDivElement | null>(null);
+  // inside an expanded row.
+  const listRef = useRef<HTMLDivElement | null>(null);
   const onArrowKey = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    const grid = gridRef.current;
-    if (!grid) return;
-    const headers = [...grid.querySelectorAll<HTMLButtonElement>("[data-work-item-header]")];
+    const list = listRef.current;
+    if (!list) return;
+    const headers = [...list.querySelectorAll<HTMLButtonElement>("[data-work-item-header]")];
     const here = headers.findIndex((h) => h.contains(e.target as Node));
     if (here === -1) return;
     // Swallowed at either end too: an arrow that scrolls the page away from
@@ -107,7 +101,11 @@ export function HealthWorkQueueList({
   const remaining = targets.length - shown;
   return (
     <>
-      <div className="grid gap-3" onKeyDown={onArrowKey} ref={gridRef}>
+      <div
+        className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]"
+        onKeyDown={onArrowKey}
+        ref={listRef}
+      >
         {targets.slice(0, shown).map((t) => (
           <HealthWorkItemCard
             key={t.file_path}
@@ -127,10 +125,10 @@ export function HealthWorkQueueList({
       {remaining > 0 ? (
         <button
           type="button"
-          onClick={() => setVisible(shown + CARD_PAGE)}
-          className="mt-3 w-full rounded-md border border-[var(--color-border-default)] px-3 py-2 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
+          onClick={() => setVisible(shown + ROW_PAGE)}
+          className={`mt-3 rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
         >
-          Show {Math.min(CARD_PAGE, remaining)} more ({remaining} remaining)
+          Show {Math.min(ROW_PAGE, remaining)} more ({remaining} remaining)
         </button>
       ) : null}
     </>

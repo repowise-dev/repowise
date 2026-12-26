@@ -5,6 +5,7 @@ import type {
   DecisionLineageEntry,
   DecisionStatusUpdate,
 } from "@repowise-dev/types/decisions";
+import type { DecisionRecordPromptKind } from "./decision-record-verbs";
 
 /** Link element the host injects (e.g. `next/link`); defaults to `<a>`. */
 export type DecisionLinkComponent = ElementType<{
@@ -70,8 +71,8 @@ export interface DecisionDetailAdapter {
   renderLinkedIssues?(): ReactNode;
   /**
    * The prompt that hands this one candidate to the reader's agent to check
-   * and then accept or dismiss. Given, a candidate's page offers "Copy prompt"
-   * in place of the generic verification prompt.
+   * and then accept or dismiss. A candidate's "Copy prompt" copies it when
+   * there is no `loadRecordPrompt`, in place of the generic verification prompt.
    */
   reviewPrompt?(decision: DecisionRecord): string;
   /**
@@ -80,8 +81,9 @@ export interface DecisionDetailAdapter {
    */
   setPinned?(pinned: boolean): Promise<void>;
   /**
-   * This record's agent prompts (change it, veto it, pin or unpin it), shown
-   * in the agent actions of a decision in force.
+   * Reads one of this record's agent prompts from the server (check it, change
+   * it, veto it, pin or unpin it). Given, the page's Copy prompt button copies
+   * the record's first prompt and the others sit under More.
    */
-  renderRecordPrompts?(): ReactNode;
+  loadRecordPrompt?(kind: DecisionRecordPromptKind): Promise<string | null | undefined>;
 }

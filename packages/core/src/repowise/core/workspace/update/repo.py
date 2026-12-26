@@ -6,9 +6,10 @@ import asyncio
 import json as _json
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...ingestion.git_indexer import GIT_HISTORY_VERSION_KEY, git_history_stale
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
@@ -16,8 +17,12 @@ from ...pipeline.incremental.prune import (
     PRUNE_HOLD_MESSAGE,
     PRUNE_REFUSED_AT,
     PruneHoldError,
+    standing_hold,
 )
 from .state import commit_exists, get_head_commit, member_error, read_repo_state
+
+if TYPE_CHECKING:
+    from ...pipeline.persist import HeldPrune
 
 _log = logging.getLogger("repowise.workspace.update")
 
@@ -54,7 +59,7 @@ def _local_settings_json(repo_path: Path) -> str | None:
     if not db_path.is_file():
         return None
     try:
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             row = conn.execute("SELECT settings_json FROM repositories LIMIT 1").fetchone()
         if row and row[0]:
             return row[0]
@@ -157,6 +162,8 @@ class RepoUpdateResult:
     graph_update: dict[str, Any] | None = None
     prune_refused: bool = False
     failed_steps: list[str] = field(default_factory=list)
+    # What a new refusal was judged on, recorded with the hold.
+    prune_held: HeldPrune | None = None
     # The state.json "pending_repair" marker this run leaves: the range a
     # range-scoped persist step failed on, so the next update re-covers it.
     # None clears the marker.
@@ -299,6 +306,7 @@ async def _incremental_repo_update(
         source_map,
         graph_builder,
         git_meta_map,
+        git_decay_map=git_decay_map,
         health=not rescore_health,
         timings=timings,
     )
@@ -319,6 +327,8 @@ async def _incremental_repo_update(
             dead_code_report,
             prior_fingerprint=(state.get("knowledge_graph") or {}).get("fingerprint"),
             changed_paths=[fd.path for fd in file_diffs],
+            git_decay_map=git_decay_map,
+            exclude_patterns=merged_excludes,
             log=_log.info,
         )
 
@@ -531,6 +541,7 @@ async def _partial_analysis(
     graph_builder: Any,
     git_meta_map: dict,
     *,
+    git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
 ) -> tuple[Any, Any, Any]:
@@ -542,6 +553,7 @@ async def _partial_analysis(
     from ...pipeline.incremental import (
         DocDriftUpdate,
         load_stored_coverage_map,
+        load_stored_file_signals,
         load_stored_function_mod_p80,
         load_stored_git_meta,
         load_stored_performance_callers,
@@ -556,6 +568,7 @@ async def _partial_analysis(
         stored_git_meta = await load_stored_git_meta(repo_path, log=_log.info)
         # Repo-wide p80, so the Function Hotspot gate scores against the full repo.
         stored_function_mod_p80 = await load_stored_function_mod_p80(repo_path, log=_log.info)
+        stored_file_signals = await load_stored_file_signals(repo_path, log=_log.info)
         performance_changed_paths = {diff.path for diff in file_diffs}
         performance_changed_paths.update(
             diff.old_path for diff in file_diffs if getattr(diff, "old_path", None)
@@ -574,8 +587,10 @@ async def _partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         coverage_map=stored_coverage_map,
         log=_log.info,
         health=health,
@@ -672,10 +687,18 @@ async def update_single_repo_index(
     - ``rescan_security=True`` rescans every file's security findings, not
       only the changed ones: the rescan a ``SECURITY_SCANNER_VERSION`` bump owes.
     """
-    from ...repo_config import load_repo_config
+    from ...repo_config import health_scores_outdated, load_repo_config
 
     alias = repo_path.name
     state = read_repo_state(repo_path)
+    if standing_hold(repo_path, state):
+        # Rebuilding would end at the same refusal and be thrown away.
+        return RepoUpdateResult(
+            alias=alias,
+            updated=False,
+            error=PRUNE_HOLD_MESSAGE,
+            prune_refused=True,
+        )
     base_ref = state.get("last_sync_commit")
     merged_excludes = await _merged_repo_excludes(repo_path, exclude_patterns)
     repo_config = load_repo_config(repo_path)
@@ -686,6 +709,7 @@ async def update_single_repo_index(
     repo_follow_renames = flag(repo_config.get("follow_renames"), False)
 
     drift = _drift_requirements(*_config_changes(repo_path, state, repo_config))
+    rescore_health = rescore_health or health_scores_outdated(repo_path, state)
     has_persisted_index = await _has_persisted_repo_index(repo_path)
     if drift.requires_full_reindex and has_persisted_index:
         _log.info(
@@ -850,7 +874,7 @@ async def _try_incremental_update(
     except PruneHoldError as exc:
         return RepoUpdateResult(
             alias=repo_path.name, updated=False, error=str(exc),
-            prune_refused=True, failed_steps=list(exc.failed_steps),
+            prune_refused=True, failed_steps=list(exc.failed_steps), prune_held=exc.held,
         ), None
     except DocumentExtractionError:
         raise

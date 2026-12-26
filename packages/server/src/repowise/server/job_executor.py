@@ -820,12 +820,21 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
         )
 
         if incremental_pages:
+            from repowise.core.generation.related_pages import file_import_edges
             from repowise.core.persistence import upsert_pages_from_generated
+            from repowise.core.persistence.crud import backfill_related_pages
 
             await upsert_pages_from_generated(session, incremental_pages, repo_id)
 
-            # These pages land after persist_pipeline_result rebuilt the tree
-            # and carry no placement, so rebuild again.
+            # These pages land after persist_pipeline_result linked the wiki and
+            # rebuilt the tree: they know the links of their own run only and
+            # carry no placement, so do both again.
+            await backfill_related_pages(
+                session,
+                repo_id,
+                import_edges=file_import_edges(result.graph_builder),
+                pagerank=result.graph_builder.pagerank(),
+            )
             from repowise.core.pipeline.page_tree_sync import rebuild_page_tree
 
             await rebuild_page_tree(session, repo_id)

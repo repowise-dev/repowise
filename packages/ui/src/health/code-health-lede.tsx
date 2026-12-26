@@ -416,10 +416,10 @@ export function CodeHealthLede({
             {healthChip.label}
           </span>
         ) : null}
-        <span className="text-xs font-medium text-[var(--color-accent-primary)] group-open/lede:hidden">
+        <span className="text-xs font-medium text-[var(--color-text-primary)] group-open/lede:hidden">
           More
         </span>
-        <span className="hidden text-xs font-medium text-[var(--color-accent-primary)] group-open/lede:inline">
+        <span className="hidden text-xs font-medium text-[var(--color-text-primary)] group-open/lede:inline">
           Less
         </span>
       </summary>

@@ -225,3 +225,22 @@ def test_the_root_group_leaves_wildcard_arguments_to_the_commands(monkeypatch) -
     monkeypatch.setattr(click.Group, "main", _main)
     cli.main(["--version"])
     assert seen["windows_expand_args"] is False
+
+
+@pytest.mark.parametrize(
+    ("command", "frozen"), [("update", True), ("init", True), ("status", False)]
+)
+def test_only_index_commands_skip_the_collections_at_exit(command: str, frozen: bool) -> None:
+    """Exit handlers still run, whichever command it was."""
+    script = (
+        "import atexit, gc, sys\n"
+        "start = gc.get_freeze_count()\n"
+        "atexit.register(lambda: print('frozen since', gc.get_freeze_count() - start))\n"
+        "from repowise.cli.main import cli\n"
+        "cli(sys.argv[1:])\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, command, "--help"], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    assert (int(done.stdout.rsplit("frozen since", 1)[1]) > 1000) is frozen

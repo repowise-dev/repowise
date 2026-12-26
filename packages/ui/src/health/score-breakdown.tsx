@@ -4,7 +4,7 @@ import {
   biomarkerLabel,
   type BiomarkerCategory,
 } from "./biomarker-glossary";
-import { SCORE_FLOOR } from "@repowise-dev/types/health";
+import { SCORE_FLOOR, formatScore } from "@repowise-dev/types/health";
 import { type Severity } from "./tokens";
 import { ImpactFigure } from "./impact-figure";
 import { SeverityMark } from "./severity-mark";
@@ -59,7 +59,7 @@ export interface ScoreBreakdownProps {
 function arithmetic(score: number, totalDeduction: number): string {
   const head = `10.0 − ${totalDeduction.toFixed(2)} = `;
   const raw = 10 - totalDeduction;
-  if (raw >= SCORE_FLOOR || score > SCORE_FLOOR) return head + score.toFixed(1);
+  if (raw >= SCORE_FLOOR || score > SCORE_FLOOR) return head + formatScore(score);
   const shown = raw.toFixed(2).replace(/^-(0\.00)$/, "$1").replace(/^-/, "−");
   return `${head}${shown}, floored at ${SCORE_FLOOR.toFixed(1)}`;
 }

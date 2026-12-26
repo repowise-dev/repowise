@@ -1,5 +1,4 @@
 import type * as React from "react";
-import { Bug } from "lucide-react";
 import { AskAboutThis } from "../chat/ask-about-this";
 import { AgentBadge, NewContributorBadge, isNewContributor } from "./agent-badge";
 import { PriorityBadge } from "./priority-badge";
@@ -10,6 +9,7 @@ import { betterSentence, commitDelta, readCommitHealth, worseSentence } from "./
 import { HealthDeltaLede, type HealthDeltaLedeCopy } from "./health-delta-lede";
 import type { HealthDeltaLabels } from "./health-delta-mark";
 import { OverviewSection } from "../overview/section";
+import { withInlineCode } from "../shared/inline-code";
 import { formatDateTime } from "../lib/format";
 import {
   NOT_RANKED,
@@ -18,6 +18,7 @@ import {
   reconcileSizeAndFixHistory,
 } from "./risk-copy";
 import type { CommitDetail } from "@repowise-dev/types/git";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Above this many files, the list starts collapsed. */
 const LONG_FILE_LIST = 10;
@@ -38,6 +39,8 @@ export interface CommitDetailCardProps {
   fileHref?: ((path: string) => string) | undefined;
   /** The file link's word; English by default. */
   openFileLabel?: string | undefined;
+  /** The bug-fix mark's word; English by default. */
+  fixLabel?: string | undefined;
   LinkComponent?: React.ElementType | undefined;
   className?: string;
 }
@@ -55,6 +58,7 @@ export function CommitDetailCard({
   ledeCopy,
   fileHref,
   openFileLabel = "Open file",
+  fixLabel = "bug fix",
   LinkComponent,
   className,
 }: CommitDetailCardProps) {
@@ -70,7 +74,7 @@ export function CommitDetailCard({
 
   return (
     <div className={className}>
-      <CommitHeader commit={c} />
+      <CommitHeader commit={c} fixLabel={fixLabel} />
 
       <div className="mt-7">
         <HealthDeltaLede
@@ -110,7 +114,7 @@ export function CommitDetailCard({
               fileHref ? (
                 <A
                   href={fileHref(g.path)}
-                  className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline focus-visible:text-[var(--color-accent-primary)]"
+                  className={`text-xs focus-visible:text-[var(--color-text-primary)] ${ACTION_LINK}`}
                 >
                   {openFileLabel}
                 </A>
@@ -175,16 +179,13 @@ export function CommitDetailCard({
   );
 }
 
-function CommitHeader({ commit: c }: { commit: CommitDetail }) {
+function CommitHeader({ commit: c, fixLabel }: { commit: CommitDetail; fixLabel: string }) {
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <span className="font-mono text-xs text-[var(--color-text-secondary)]">{c.short_sha}</span>
         {c.is_fix && (
-          <span className="inline-flex items-center gap-1 text-xs text-[var(--color-error)]">
-            <Bug className="h-3 w-3" />
-            fix
-          </span>
+          <span className="text-[11px] text-[var(--color-text-tertiary)]">{fixLabel}</span>
         )}
         {c.agent_name && (
           <AgentBadge agentName={c.agent_name} tier={c.agent_autonomy_tier} confidence={c.agent_confidence} />
@@ -201,7 +202,7 @@ function CommitHeader({ commit: c }: { commit: CommitDetail }) {
       </div>
       {/* The subject wraps: the one thing here a reader must read in full. */}
       <p className="text-base font-semibold leading-snug text-[var(--color-text-primary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
-        {c.subject || "(no subject)"}
+        {c.subject ? withInlineCode(c.subject) : "(no subject)"}
       </p>
       <p className="text-xs text-[var(--color-text-tertiary)]">
         {c.author_name || "unknown"}

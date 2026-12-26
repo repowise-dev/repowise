@@ -6,9 +6,9 @@ import { AiPromptButton } from "../health/ai-prompt-button";
 import { AGENT_PROMPT_LABEL } from "../health/ai-prompt-action";
 import { formatNumber, type RelativeTimeWords } from "../lib/format";
 import { RelativeTime } from "../shared/relative-time";
-import { Button } from "../ui/button";
 import { CHECK_PROMPTS, switchProfilePrompt } from "./check-prompts";
 import type { SavingsCheckView } from "./types";
+import { ACTION_LINK, INLINE_LINK } from "../shared/link-styles";
 
 /** The check tools, in the order the server lists them. */
 export const CHECK_TOOL_IDS = [
@@ -102,7 +102,7 @@ export interface SavingsChecksProps {
 }
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]";
-const LINK = "text-xs text-[var(--color-accent-primary)] hover:underline";
+const LINK = `text-xs ${ACTION_LINK}`;
 const LEVEL_BG: Record<"high" | "medium" | "low", string> = {
   high: "bg-[var(--color-risk-high)]",
   medium: "bg-[var(--color-risk-medium)]",
@@ -162,7 +162,7 @@ export function SavingsChecks({
         <p className="mt-5 py-1 text-[15px] text-[var(--color-text-secondary)]">
           {copy.empty}{" "}
           {connectHref && (
-            <A href={connectHref} className="text-[var(--color-accent-primary)] hover:underline">
+            <A href={connectHref} className={INLINE_LINK}>
               {copy.connect}
             </A>
           )}
@@ -296,7 +296,7 @@ function UnusedAsk({ tool, does, copy }: { tool: CheckToolId; does: string; copy
         {copy.notUsed} {does}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <q className="rounded-md bg-[var(--color-bg-inset)] px-2 py-1 text-xs text-[var(--color-text-primary)]">
+        <q className="text-xs text-[var(--color-text-secondary)]">
           {CHECK_PROMPTS[tool]}
         </q>
         <AiPromptButton variant="ghost" label={AGENT_PROMPT_LABEL} copyText={() => CHECK_PROMPTS[tool]} />
@@ -439,26 +439,18 @@ function Availability({
   copy: SavingsChecksCopy;
   A: React.ElementType;
 }) {
-  const dot = "inline-flex items-center gap-1.5 before:inline-block before:h-1.5 before:w-1.5 before:rounded-full before:border";
   const missing = copy.agentList(avail.without.map((a) => a.name));
   return (
     <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs first:mt-0.5 text-[var(--color-text-tertiary)]">
       {missingEverywhere ? (
-        <span className={`${dot} before:border-[var(--color-text-tertiary)]`}>{copy.notListedTo(missing)}</span>
+        <span>{copy.notListedTo(missing)}</span>
       ) : (
         <>
           {avail.with.map((agent) => (
-            <span
-              key={agent.id}
-              className={`${dot} before:border-[var(--color-text-secondary)] before:bg-[var(--color-text-secondary)]`}
-            >
-              {copy.hasIt(agent.name)}
-            </span>
+            <span key={agent.id}>{copy.hasIt(agent.name)}</span>
           ))}
           {avail.without.map((agent) => (
-            <span key={agent.id} className={`${dot} before:border-[var(--color-text-tertiary)]`}>
-              {copy.lacksIt(agent.name)}
-            </span>
+            <span key={agent.id}>{copy.lacksIt(agent.name)}</span>
           ))}
         </>
       )}
@@ -485,8 +477,9 @@ function AgentTools({
   A: React.ElementType;
 }) {
   const standard = profiles?.standard ?? [];
-  // Every tool any agent is listed, in the standard profile's order first.
-  const universe = [...new Set([...standard, ...agents.flatMap((agent) => agent.tools)])];
+  // In the standard profile's order, so two agents' lists compare; a tool outside it comes last.
+  const rank = (tool: string) => (standard.includes(tool) ? standard.indexOf(tool) : standard.length);
+  const byStandard = (a: string, b: string) => rank(a) - rank(b);
   const lacking = agents.find((agent) => CHECK_TOOL_IDS.some((tool) => !agent.tools.includes(tool)));
   return (
     <div className="mt-9">
@@ -515,24 +508,16 @@ function AgentTools({
                   {agent.name}
                 </td>
                 <td className="border-b border-[var(--color-border-subtle)] py-3 pr-4">
-                  <span className="inline-block whitespace-nowrap rounded-full border border-[var(--color-border-default)] px-2 font-mono text-[11px] font-medium text-[var(--color-text-secondary)]">
+                  <span className="whitespace-nowrap text-xs text-[var(--color-text-secondary)]">
                     {copy.profilePill(agent.profile ?? copy.customProfile, agent.tools.length)}
                   </span>
                 </td>
                 <td className="border-b border-[var(--color-border-subtle)] py-3 pr-4">
-                  <div className="flex flex-wrap gap-x-1.5 gap-y-1">
-                    {universe.map((tool) => {
-                      const on = agent.tools.includes(tool);
-                      return (
-                        <span
-                          key={tool}
-                          className={`rounded px-1.5 font-mono text-[11px] ${on ? "bg-[var(--color-bg-inset)] text-[var(--color-text-primary)]" : "bg-[var(--color-border-subtle)] text-[var(--color-text-tertiary)]"}`}
-                        >
-                          {tool}
-                        </span>
-                      );
-                    })}
-                  </div>
+                  <ul className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-[var(--color-text-secondary)]">
+                    {[...agent.tools].sort(byStandard).map((tool) => (
+                      <li key={tool}>{tool}</li>
+                    ))}
+                  </ul>
                 </td>
                 <td className="whitespace-nowrap border-b border-[var(--color-border-subtle)] py-3 pr-4 text-[15px] tabular-nums text-[var(--color-text-tertiary)]">
                   <RelativeTime date={agent.lastCallAt} words={copy.ago} fallback={copy.noCalls} />
@@ -543,17 +528,13 @@ function AgentTools({
         </table>
       </div>
       <div className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2.5 text-xs text-[var(--color-text-tertiary)]">
-        {agentsHref && (
-          <Button asChild size="sm">
-            <A href={agentsHref}>{copy.changeTools}</A>
-          </Button>
-        )}
         {lacking && (
-          <AiPromptButton
-            variant="ghost"
-            label={AGENT_PROMPT_LABEL}
-            copyText={() => switchProfilePrompt(lacking.name)}
-          />
+          <AiPromptButton label={AGENT_PROMPT_LABEL} copyText={() => switchProfilePrompt(lacking.name)} />
+        )}
+        {agentsHref && (
+          <A href={agentsHref} className={LINK}>
+            {copy.changeTools}
+          </A>
         )}
         <span>{lacking ? copy.switchHint : copy.changeHint}</span>
       </div>

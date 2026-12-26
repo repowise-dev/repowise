@@ -24,6 +24,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.code_origin import NON_SERVING_ORIGINS
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
+    CONTRACTS_FILENAME,
     WORKSPACE_DATA_DIR,
     WorkspaceConfig,
     ensure_workspace_data_dir,
@@ -56,8 +57,6 @@ _log = logging.getLogger("repowise.workspace.contracts")
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-
-CONTRACTS_FILENAME = "contracts.json"
 
 #: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
 INDEXED_KEY = "indexed"
@@ -1235,7 +1234,8 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
-    held = extraction.held
+    # Table contracts read files no index holds: larger SQL dumps, and includes of any language.
+    held = None if extraction.contract_config.detect_data else extraction.held
     files = await asyncio.to_thread(
         lambda: list(
             iter_source_files(repo_path, wanted, exclude, sql_contracts=True)

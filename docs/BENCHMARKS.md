@@ -151,11 +151,11 @@ against each language's own compiler or analyzer.
 
 | Language | Correct | Found | Checked against |
 |---|---:|---:|---|
-| Go | 100% | 97.3% | Go compiler |
+| Go | 99.9% | 97.5% | Go compiler |
 | PHP | 100% | 99.9% | PHPStan |
-| C# | 99.9% | 98.5% | Roslyn |
+| C# | 99.9% | 98.9% | Roslyn |
 | TypeScript, JavaScript | 99.7% | 94.8% | `tsc` |
-| Python | 99.6% | 98.3% | jedi |
+| Python | 99.8% | 98.3% | jedi |
 | Kotlin | 99.3% | 96.3% | Kotlin compiler |
 | C | 98.9% | 96.3% | clang |
 | Rust | 98.8% | 97.6% | rust-analyzer |
@@ -246,6 +246,8 @@ graph gets more of it right.
   graded run.
 - **Losses published.** Results that went against us stay on these pages. Raw data and scoring code
   are in [repowise-bench](https://github.com/repowise-dev/repowise-bench).
+  [Check or rerun a number](https://github.com/repowise-dev/repowise-bench/blob/master/repro/README.md) lists where the data for each claim is, and
+  which figures have none.
 
 The full method, versions and tables are in [How we measured](BENCHMARKS_METHODS.md).
 

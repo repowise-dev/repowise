@@ -4,6 +4,7 @@ import { formatNumber } from "../lib/format";
 import { splitPath } from "../lib/path-parts";
 import { FilePath } from "../shared/file-path";
 import { shortCount } from "./numbers";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface RecordLinks {
   fileHref?: ((path: string) => string) | undefined;
@@ -124,7 +125,7 @@ function fileRows(r: StatsRecords, file: Href): RecordRow[] {
     const c = r.most_central_file;
     rows.push(
       c.import_count != null
-        ? path("central", "Most imported file", c.path, count(c.import_count, "importers"))
+        ? path("central", "Most used file", c.path, count(c.import_count, "dependents"))
         : path("central", "Most central file", c.path, { sub: "ranked by import graph centrality" }),
     );
   }
@@ -228,7 +229,7 @@ function RecordTableRow({ row, A }: { row: RecordRow; A: React.ElementType }) {
           {row.href ? (
             <A
               href={row.href}
-              className="text-[var(--color-text-primary)] underline decoration-[var(--color-border-default)] underline-offset-4 hover:text-[var(--color-accent-primary)] hover:decoration-current focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+              className={`focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${INLINE_LINK}`}
             >
               {text}
             </A>

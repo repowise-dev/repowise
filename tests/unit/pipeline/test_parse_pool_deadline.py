@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from concurrent.futures import wait
 
 import pytest
 
@@ -73,6 +74,41 @@ def test_a_crashing_task_is_isolated() -> None:
     assert results[:2] == ["A", "B"]
     assert isinstance(results[2], ParseWorkerCrashError)
     assert results[3:] == ["C", "D"]
+
+
+def test_a_crash_noticed_while_handing_out_work_is_isolated(monkeypatch) -> None:
+    real_new_pool = parse_pool._new_pool
+
+    def new_pool(workers: int):
+        pool = real_new_pool(workers)
+        submit, crashing = pool.submit, []
+
+        def submit_after_the_crash(fn, *args):
+            wait(crashing)
+            fut = submit(fn, *args)
+            if args == ("crash",):
+                crashing.append(fut)
+            return fut
+
+        pool.submit = submit_after_the_crash
+        return pool
+
+    monkeypatch.setattr(parse_pool, "_new_pool", new_pool)
+    results = _run(["crash", "a", "b", "c"], workers=2)
+    assert isinstance(results[0], ParseWorkerCrashError)
+    assert results[1:] == ["A", "B", "C"]
+
+
+@pytest.mark.parametrize(
+    "bad,error", [("crash", ParseWorkerCrashError), ("hang", ParseTimeoutError)]
+)
+def test_the_only_worker_lost_costs_one_file(monkeypatch, bad, error) -> None:
+    """An update of a few files has one worker: losing it to a file loses no other."""
+    monkeypatch.setattr(parse_pool, "_NARROW_FOR_S", 1.0)
+    results = [PENDING] * 4
+    run_with_deadline(_task, ["a", bad, "b", "c"], 8, results, timeout=5.0, first_workers=1)
+    assert isinstance(results[1], error)
+    assert [results[0], *results[2:]] == ["A", "B", "C"]
 
 
 def test_a_pool_that_cannot_start_raises_for_the_fallback(monkeypatch) -> None:

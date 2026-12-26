@@ -121,10 +121,10 @@ describe("winsReads", () => {
     refactorings_landed: { count: 1, top: [{ file_path: "a.py", target_symbol: "run", refactoring_type: "extract_method", before_ccn: 40, after_ccn: 8 }] },
   };
 
-  it("keeps sections with wins, links their top item, and marks them good", () => {
+  it("keeps sections with wins, links their top item", () => {
     const reads = winsReads(wins, routes);
     expect(reads.map((r) => r.key)).toEqual(["findings", "refactors"]);
-    expect(reads[0]).toMatchObject({ value: "12", href: "/c/abc", good: true });
+    expect(reads[0]).toMatchObject({ value: "12", href: "/c/abc" });
     expect(reads[1]?.why).toBe("run: complexity 40 to 8.");
   });
 });

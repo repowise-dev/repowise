@@ -1,6 +1,5 @@
 "use client";
 
-import { TrendingDown } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
 import { SCORE_FLOOR, type FileHealthTrend } from "@repowise-dev/types/health";
 import { formatDate } from "../lib/format";
@@ -9,7 +8,7 @@ import { deltaColor, formatDelta, scoreTextColor } from "./tokens";
 export interface FileTrendChartProps {
   trend: FileHealthTrend | null | undefined;
   height?: number;
-  /** Hide the bordered card chrome (e.g. when embedding inside another card). */
+  /** Leave out the heading and the change since the previous run. */
   bare?: boolean;
 }
 
@@ -29,9 +28,10 @@ const plotted = (p: FileHealthTrend["points"][number]) => p.unclamped_score ?? p
  * A single file's score trajectory over the snapshot history — the per-file
  * counterpart to the repo-level `TrendChart`. Purpose-built for one series
  * (rather than overloading the 3-KPI chart): a 0-10 Y axis that extends
- * downward only when a file has sunk below the floor, a delta chip, and a
- * declining flag. Silent ("no history yet") when the file has fewer than two
- * snapshots, matching the silent-on-thin-history contract.
+ * downward only when a file has sunk below the floor, the change since the
+ * previous run, and a word when it is declining. Silent ("no history yet")
+ * when the file has fewer than two snapshots, matching the
+ * silent-on-thin-history contract.
  */
 export function FileTrendChart({ trend, height = 140, bare = false }: FileTrendChartProps) {
   const points = trend?.points ?? [];
@@ -70,10 +70,7 @@ export function FileTrendChart({ trend, height = 140, bare = false }: FileTrendC
         {points.length >= 2 && (
           <div className="flex items-center gap-2">
             {trend?.declining && (
-              <span className="inline-flex items-center gap-1 rounded bg-[var(--color-error)]/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-error)]">
-                <TrendingDown className="h-3 w-3" />
-                Declining
-              </span>
+              <span className="text-xs text-[var(--color-text-secondary)]">Declining</span>
             )}
             {delta != null && delta !== 0 && (
               <span className={`text-xs font-semibold tabular-nums ${deltaColor(delta)}`}>
@@ -132,87 +129,86 @@ function Chart({
   const fmtDate = (iso: string | null) => (iso ? formatDate(iso) : "");
 
   return (
-    <div className="rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-2">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        width="100%"
-        height={H}
-        role="img"
-        aria-label="File health score over time"
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      width="100%"
+      height={H}
+      preserveAspectRatio="xMinYMid"
+      role="img"
+      aria-label="File health score over time"
+    >
+      {ticks.map((v) => (
+        <g key={v}>
+          <line
+            x1={padL}
+            x2={W - padR}
+            y1={yScale(v)}
+            y2={yScale(v)}
+            stroke="currentColor"
+            strokeOpacity={0.08}
+          />
+          <text
+            x={padL - 5}
+            y={yScale(v) + 3}
+            fontSize={9}
+            textAnchor="end"
+            fill="currentColor"
+            opacity={0.5}
+          >
+            {v}
+          </text>
+        </g>
+      ))}
+      {/* The floor, drawn only when the line crosses it — otherwise it would
+          be a second axis rule at the bottom of every ordinary chart. */}
+      {showFloor && (
+        <>
+          <line
+            x1={padL}
+            x2={W - padR}
+            y1={yScale(SCORE_FLOOR)}
+            y2={yScale(SCORE_FLOOR)}
+            stroke="var(--color-error)"
+            strokeOpacity={0.45}
+            strokeDasharray="3 3"
+          />
+          <text
+            x={W - padR}
+            y={yScale(SCORE_FLOOR) - 3}
+            fontSize={9}
+            textAnchor="end"
+            fill="var(--color-error)"
+            opacity={0.7}
+          >
+            score floor
+          </text>
+        </>
+      )}
+      <path d={line} stroke="var(--color-text-secondary)" strokeWidth={1.8} fill="none" />
+      {coords.map(([x, y], i) => (
+        <circle key={i} cx={x} cy={y} r={2.2} fill="var(--color-text-secondary)" />
+      ))}
+      {/* Emphasize the latest point, colored by its current band. */}
+      <circle
+        cx={coords[coords.length - 1]![0]}
+        cy={coords[coords.length - 1]![1]}
+        r={3.4}
+        className={endColor}
+        fill="currentColor"
+      />
+      <text x={padL} y={H - 6} fontSize={9} fill="currentColor" opacity={0.5}>
+        {fmtDate(first.taken_at)}
+      </text>
+      <text
+        x={W - padR}
+        y={H - 6}
+        fontSize={9}
+        textAnchor="end"
+        fill="currentColor"
+        opacity={0.5}
       >
-        {ticks.map((v) => (
-          <g key={v}>
-            <line
-              x1={padL}
-              x2={W - padR}
-              y1={yScale(v)}
-              y2={yScale(v)}
-              stroke="currentColor"
-              strokeOpacity={0.08}
-            />
-            <text
-              x={padL - 5}
-              y={yScale(v) + 3}
-              fontSize={9}
-              textAnchor="end"
-              fill="currentColor"
-              opacity={0.5}
-            >
-              {v}
-            </text>
-          </g>
-        ))}
-        {/* The floor, drawn only when the line crosses it — otherwise it would
-            be a second axis rule at the bottom of every ordinary chart. */}
-        {showFloor && (
-          <>
-            <line
-              x1={padL}
-              x2={W - padR}
-              y1={yScale(SCORE_FLOOR)}
-              y2={yScale(SCORE_FLOOR)}
-              stroke="var(--color-error)"
-              strokeOpacity={0.45}
-              strokeDasharray="3 3"
-            />
-            <text
-              x={W - padR}
-              y={yScale(SCORE_FLOOR) - 3}
-              fontSize={9}
-              textAnchor="end"
-              fill="var(--color-error)"
-              opacity={0.7}
-            >
-              score floor
-            </text>
-          </>
-        )}
-        <path d={line} stroke="var(--color-accent-primary)" strokeWidth={1.8} fill="none" />
-        {coords.map(([x, y], i) => (
-          <circle key={i} cx={x} cy={y} r={2.2} fill="var(--color-accent-primary)" />
-        ))}
-        {/* Emphasize the latest point, colored by its current band. */}
-        <circle
-          cx={coords[coords.length - 1]![0]}
-          cy={coords[coords.length - 1]![1]}
-          r={3.4}
-          className={endColor}
-          fill="currentColor"
-        />
-        <text x={padL} y={H - 6} fontSize={9} fill="currentColor" opacity={0.5}>
-          {fmtDate(first.taken_at)}
-        </text>
-        <text
-          x={W - padR}
-          y={H - 6}
-          fontSize={9}
-          textAnchor="end"
-          fill="currentColor"
-          opacity={0.5}
-        >
-          {fmtDate(last.taken_at)}
-        </text>
-      </svg>
-    </div>
+        {fmtDate(last.taken_at)}
+      </text>
+    </svg>
   );
 }

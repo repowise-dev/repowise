@@ -43,8 +43,9 @@ from ...pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     clear_prune_refusal,
     record_prune_refusal,
+    save_hold_evidence,
 )
-from ...pipeline.persist import graph_outdated
+from ...pipeline.persist import HeldPrune, graph_outdated
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
@@ -252,7 +253,7 @@ async def _select_stale_repos(
 
 async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bool, str | None]:
     """Return ``(is_stale, current_head)`` for one workspace member."""
-    from ...repo_config import config_fingerprint
+    from ...repo_config import config_fingerprint, health_scores_outdated
 
     # Check staleness against stored commit in state.json
     state = read_repo_state(abs_path)
@@ -267,6 +268,8 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     if not is_stale and (
         config_state_missing
         or (stored_config_fp is not None and stored_config_fp != config_fingerprint(abs_path))
+        # Without a HEAD no state is written, so it would be stale on every pass.
+        or (current_head and health_scores_outdated(abs_path, state))
     ):
         is_stale = True
 
@@ -359,7 +362,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 if result.updated and result.phase_timings is None:
                     result.phase_timings = {"run": time.monotonic() - update_started}
                 if result.prune_refused:
-                    _save_prune_hold(path, result.failed_steps)
+                    _save_prune_hold(path, result.failed_steps, result.prune_held)
             finally:
                 _release_lock(path)
             result.alias = alias
@@ -433,13 +436,14 @@ def _defer_in_flight_repo(
     )
 
 
-def _save_prune_hold(path: Path, failed_steps: list[str]) -> None:
+def _save_prune_hold(path: Path, failed_steps: list[str], held: HeldPrune | None) -> None:
     """Record a refused prune in ``state.json`` without moving either pointer."""
     from ...fsutils import atomic_write_text
 
     state = read_repo_state(path)
     record_prune_refusal(state, failed_steps)
     atomic_write_text(path / ".repowise" / "state.json", _json.dumps(state, indent=2))
+    save_hold_evidence(path, held)
 
 
 def _write_repo_state(
@@ -452,7 +456,7 @@ def _write_repo_state(
     """Advance ``state.json`` to *new_head* after a successful repo update."""
     state_path = path / ".repowise" / "state.json"
     state = read_repo_state(path)
-    clear_prune_refusal(state)
+    clear_prune_refusal(state, path)
 
     # Falsy, not absent: an explicit null survives a
     # membership test and strands the pointer permanently.
@@ -500,6 +504,7 @@ def _write_repo_state(
         )
 
         state["config_fingerprint"] = config_fingerprint(path)
+        # Also after a re-score that failed: one try, not one on every pass.
         state["config_dependency_fingerprints"] = config_dependency_fingerprints(
             path, config=load_repo_config(path)
         )

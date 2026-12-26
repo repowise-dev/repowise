@@ -283,9 +283,11 @@ from the Fix-first builder itself.
 
 ## Counting
 
-Every plan is counted once: the rollup's `plans_total` is the steps, plus
-`evidence_total`, plus `unattached_plans_total` (plans in no opportunity, such
-as a file whose only plan is a cycle). The plan list's `structural_total`
+Every plan is counted once: the rollup's `plans_total` is the steps as indexed,
+plus `evidence_total`, plus `unattached_plans_total` (plans in no opportunity,
+such as a file whose only plan is a cycle). The opportunity and step totals
+served beside it (`served_refactoring_rollup`) count the open rows the lists
+hold, so held-back and triaged files are not in them. The plan list's `structural_total`
 leaves Break Cycle out, matching the opportunities; `by_type` still counts it.
 
 ## REST routes (local server)
