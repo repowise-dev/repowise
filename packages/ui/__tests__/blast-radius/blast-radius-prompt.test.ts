@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BlastRadiusResponse } from "@repowise-dev/types/blast-radius";
-import { buildBlastRadiusPrompt, type BlastPromptInput } from "../../src/health/ai-prompts/blast-radius-prompt.js";
+import { buildBlastRadiusPrompt, diffCommand, type BlastPromptInput } from "../../src/health/ai-prompts/blast-radius-prompt.js";
 import { blastPromptInput } from "../../src/blast-radius/blast-prompt-input.js";
 import { readReach } from "../../src/blast-radius/blast-map-model.js";
 import { readTests } from "../../src/blast-radius/review-tests.js";
@@ -145,5 +145,14 @@ describe("the review prompt for a scored change", () => {
     );
     expect(p).toContain("Run all tests. The change can reach 2,801 of the 3,488 test files, so a shorter list would save little.");
     expect(p).not.toMatch(/selection_covers/);
+  });
+});
+
+describe("the diff command", () => {
+  it("names every path, quotes the ones a shell would split, and holds no words", () => {
+    const files = ["src/my file.py", "src/$x's.py", ...Array.from({ length: 6 }, (_, i) => `src/${i}.py`)];
+    const command = diffCommand({ kind: "files", label: "8 files" }, files);
+    expect(command).toBe(`git diff HEAD -- "src/my file.py" 'src/$x'\\''s.py' ${files.slice(2).join(" ")}`);
+    expect(diffCommand({ kind: "working_tree", label: "wip" }, [])).toBe("git diff HEAD && git status --porcelain");
   });
 });

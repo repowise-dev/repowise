@@ -61,19 +61,26 @@ export interface BuildBlastPromptOptions {
 const FILE_CAP = 15;
 const LIST_CAP = 6;
 
+/** *arg* as one shell word: as it is when it is plain, else in quotes. */
+function quoted(arg: string): string {
+  if (/^[\w@%+=:,./-]+$/.test(arg)) return arg;
+  return /^[\w@%+=:,./ -]+$/.test(arg) ? `"${arg}"` : `'${arg.replaceAll("'", "'\\''")}'`;
+}
+
+/** The command that shows the change. It is run as it stands, so it names every path and holds no words. */
 export function diffCommand(c: BlastPromptChange, files: string[]): string {
   switch (c.kind) {
     case "working_tree":
-      return "git diff HEAD && git status --porcelain (untracked files are part of it)";
+      return "git diff HEAD && git status --porcelain";
     case "branch":
-      return `git diff ${c.base}...${c.label}`;
+      return `git diff ${quoted(`${c.base}...${c.label}`)}`;
     case "commit":
       return `git show ${c.sha}`;
     case "change_request":
       if (c.base_sha && c.head_sha) return `git diff ${c.base_sha}...${c.head_sha}`;
-      return `git diff HEAD -- ${files.slice(0, 5).join(" ")}${files.length > 5 ? " ..." : ""}`;
+      return `git diff HEAD -- ${files.map(quoted).join(" ")}`;
     case "files":
-      return `git diff HEAD -- ${files.slice(0, 5).join(" ")}${files.length > 5 ? " ..." : ""}`;
+      return `git diff HEAD -- ${files.map(quoted).join(" ")}`;
   }
 }
 
@@ -145,7 +152,7 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
     : [];
 
   const { closest } = i.tests;
-  const named = (closest.commands.length ? closest.withoutCommand : closest.files).slice(0, LIST_CAP);
+  const named = closest.withoutCommand.slice(0, LIST_CAP);
   const testsBody = bulletList([
     `${i.tests.head} ${i.tests.why}`,
     i.tests.hint,
