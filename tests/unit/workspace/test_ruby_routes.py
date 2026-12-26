@@ -144,6 +144,36 @@ end
             "http::GET::/profile/settings",
         }
 
+    def test_member_and_collection_routes_of_a_nested_resource_keep_the_parent(
+        self, tmp_path: Path
+    ) -> None:
+        # A member or collection route of `comments` nested in `posts` is
+        # served under /posts/:post_id/comments, not /comments.
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  namespace :api do
+    resources :posts, only: [] do
+      resources :comments, only: :index do
+        member do
+          post :like
+        end
+        collection do
+          get :search
+        end
+      end
+    end
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/api/posts/{param}/comments",
+            "http::POST::/api/posts/{param}/comments/{param}/like",
+            "http::GET::/api/posts/{param}/comments/search",
+        }
+
     def test_route_containing_draw_is_not_treated_as_draw_call(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
