@@ -198,6 +198,7 @@ def attach_related_pages(
     module_groups: list[Any] | None = None,
     pagerank: dict[str, float] | None = None,
     prior_page_ids: Any = None,
+    kept_siblings: dict[str, list[str]] | None = None,
 ) -> None:
     """Populate ``metadata['related_pages']`` on file-backed and module pages.
 
@@ -212,6 +213,9 @@ def attach_related_pages(
 
     Without ``module_groups`` (they exist only during a full generation), a
     file's siblings are the members its module page records.
+
+    ``kept_siblings`` (``page id -> sibling page ids``) names the siblings of pages
+    whose file is in no module.
 
     ``prior_page_ids`` widens resolution beyond this run's page set: on an
     incremental update only the affected pages are regenerated, so without
@@ -240,6 +244,7 @@ def attach_related_pages(
         imported_by.setdefault(dst, []).append(src)
 
     siblings = _module_siblings(module_groups, pages)
+    loose_siblings = kept_siblings or {}
 
     # Module neighbours, computed once over the whole page set rather than per
     # page. Skipped entirely when no module page is present, which is the
@@ -290,7 +295,9 @@ def attach_related_pages(
                     (p, pr.get(p, 0.0)) for p in imported_by.get(path, ())
                 ),
                 "co-changes-with": _co_change_partners((git_meta_map or {}).get(path)),
-                "same-module": [(p, 0.0) for p in siblings.get(path, ())],
+                "same-module": [
+                    (p, 0.0) for p in siblings.get(path, loose_siblings.get(page.page_id, ()))
+                ],
             }
 
         seen: set[str] = {page.page_id} | prose_targets
@@ -300,7 +307,8 @@ def attach_related_pages(
             for target_path, weight in candidates[reason]:
                 if kept >= _PER_REASON_CAP or len(related) >= _TOTAL_CAP:
                     break
-                target_id = target_path if is_module else index.resolve(target_path)
+                is_page_id = is_module or target_path in titles
+                target_id = target_path if is_page_id else index.resolve(target_path)
                 if target_id is None or target_id in seen:
                     continue
                 seen.add(target_id)

@@ -707,31 +707,33 @@ async def backfill_related_pages(
             )
         )
 
+    # No module page says who the siblings of these are: keep those no module took since.
+    has_module = module_of_path(shims)
+    loose = {row.id for row in rows if row.target_path not in has_module}
+    kept_siblings = {
+        row.id: [
+            target
+            for entry in before
+            if entry.get("reason") == "same-module"
+            and (target := entry.get("target_page_id")) in loose
+        ]
+        for row, before in zip(rows, prior_related, strict=True)
+        if before and row.id in loose
+    }
+
     attach_related_pages(
         # A link to a document opens its first section, so sections go in document order.
         sorted(shims, key=lambda s: s.metadata.get("start_line") or 0),  # type: ignore[arg-type]  # duck-typed GeneratedPage view
         import_edges=import_edges,
         git_meta_map={path: {"co_change_partners_json": found} for path, found in partners},
         pagerank=pagerank,
+        kept_siblings=kept_siblings,
     )
 
     updates: dict[str, str] = {}
-    has_module = module_of_path(shims)
-    loose = {row.id for row in rows if row.target_path not in has_module}
     for row, shim, before in zip(rows, shims, prior_related, strict=True):
         after = shim.metadata.get("related_pages")
-        if after is None:
-            continue
-        # No module page says who its siblings are: keep those no module took since.
-        if before and row.id in loose:
-            found = {r.get("target_page_id") for r in after}
-            after.extend(
-                entry
-                for entry in before
-                if entry.get("reason") == "same-module"
-                and entry.get("target_page_id") in loose - found
-            )
-        if after == before:
+        if after is None or after == before:
             continue
         updates[row.id] = json.dumps(shim.metadata)
 
