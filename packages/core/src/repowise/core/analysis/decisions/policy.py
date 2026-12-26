@@ -984,23 +984,10 @@ def _states_enabled(raw_source: Any) -> bool:
     return isinstance(raw_source, dict) and isinstance(raw_source.get("enabled"), bool)
 
 
-def resolve_policy(repo_config: dict[str, Any] | None) -> PolicyResolution:
-    """Resolve a loaded ``.repowise/config.yaml`` dict into one policy.
-
-    Accepts both the legacy shape (``session_mining: bool`` and
-    ``sources.<name>: bool``) and the current one, and resolves the legacy
-    shape to exactly the behavior it had before this module existed.
-    """
-    warnings: list[str] = []
-    legacy: list[str] = []
-
-    raw = (repo_config or {}).get("decisions")
-    if raw is None:
-        raw = {}
-    elif not isinstance(raw, dict):
-        warnings.append("`decisions:` is not a mapping; ignoring it and using defaults.")
-        raw = {}
-
+def _resolve_base(
+    raw: dict[str, Any], warnings: list[str]
+) -> tuple[str | None, dict[str, SourceSetting], bool, bool]:
+    """Preset, master switches and the preset's source baseline from ``decisions``."""
     preset_name = raw.get("preset")
     if preset_name is not None and preset_name not in PRESETS:
         warnings.append(f"Unknown preset {preset_name!r}; ignoring it.")
@@ -1018,16 +1005,18 @@ def resolve_policy(repo_config: dict[str, Any] | None) -> PolicyResolution:
         if "llm" in raw:
             warnings.append("`decisions.llm` is not a boolean; ignoring it.")
         llm = bool(base["llm"])
+    return preset_name, base["sources"], enabled, llm
 
-    sources: dict[str, SourceSetting] = dict(base["sources"])
 
-    raw_sources = raw.get("sources")
-    enumerated = isinstance(raw_sources, dict)
-    if raw_sources is None:
-        raw_sources = {}
-    elif not enumerated:
-        warnings.append("`decisions.sources:` is not a mapping; ignoring it.")
-        raw_sources = {}
+def _resolve_sources(
+    raw_sources: dict[str, Any],
+    enumerated: bool,
+    preset_name: str | None,
+    base_sources: dict[str, SourceSetting],
+    warnings: list[str],
+) -> dict[str, SourceSetting]:
+    """Per-source settings from a preset baseline and the ``decisions.sources`` block."""
+    sources: dict[str, SourceSetting] = dict(base_sources)
 
     # A `sources:` block written next to a preset is the authoritative list of
     # the sources that preset covered when it was written, because every write
@@ -1042,35 +1031,55 @@ def resolve_policy(repo_config: dict[str, Any] | None) -> PolicyResolution:
                 sources[spec.key] = SourceSetting(enabled=False, llm=spec.llm)
 
     for key, value in raw_sources.items():
-        spec = _SPECS_BY_KEY.get(str(key))
-        if spec is None or not spec.togglable:
-            if str(key) in RETIRED_SOURCES:
-                # These were documented switches. Say they are gone rather than
-                # implying the user typed something wrong.
-                warnings.append(
-                    f"`decisions.sources.{key}` names a retired source that no "
-                    "longer extracts; it has no effect."
-                )
-            else:
-                warnings.append(f"Unknown decision source {key!r} in config; ignoring it.")
-            continue
-        current = sources.get(spec.key, SourceSetting(spec.default_enabled, spec.llm))
-        if isinstance(value, bool):
-            sources[spec.key] = SourceSetting(enabled=value, llm=current.llm)
-        elif isinstance(value, dict):
-            src_enabled = _as_bool(value.get("enabled"))
-            src_llm = _as_bool(value.get("llm"))
-            for field in set(value) - {"enabled", "llm"}:
-                warnings.append(f"Unknown key `decisions.sources.{spec.key}.{field}`; ignoring it.")
-            sources[spec.key] = SourceSetting(
-                enabled=current.enabled if src_enabled is None else src_enabled,
-                llm=current.llm if src_llm is None else src_llm,
+        _apply_source_setting(sources, key, value, warnings)
+    return sources
+
+
+def _apply_source_setting(
+    sources: dict[str, SourceSetting],
+    key: Any,
+    value: Any,
+    warnings: list[str],
+) -> None:
+    """Merge one raw ``decisions.sources.<key>`` entry into *sources*."""
+    spec = _SPECS_BY_KEY.get(str(key))
+    if spec is None or not spec.togglable:
+        if str(key) in RETIRED_SOURCES:
+            # These were documented switches. Say they are gone rather than
+            # implying the user typed something wrong.
+            warnings.append(
+                f"`decisions.sources.{key}` names a retired source that no "
+                "longer extracts; it has no effect."
             )
         else:
-            warnings.append(
-                f"`decisions.sources.{spec.key}` must be a boolean or a mapping; ignoring it."
-            )
+            warnings.append(f"Unknown decision source {key!r} in config; ignoring it.")
+        return
+    current = sources.get(spec.key, SourceSetting(spec.default_enabled, spec.llm))
+    if isinstance(value, bool):
+        sources[spec.key] = SourceSetting(enabled=value, llm=current.llm)
+    elif isinstance(value, dict):
+        src_enabled = _as_bool(value.get("enabled"))
+        src_llm = _as_bool(value.get("llm"))
+        for field in set(value) - {"enabled", "llm"}:
+            warnings.append(f"Unknown key `decisions.sources.{spec.key}.{field}`; ignoring it.")
+        sources[spec.key] = SourceSetting(
+            enabled=current.enabled if src_enabled is None else src_enabled,
+            llm=current.llm if src_llm is None else src_llm,
+        )
+    else:
+        warnings.append(
+            f"`decisions.sources.{spec.key}` must be a boolean or a mapping; ignoring it."
+        )
 
+
+def _resolve_session_mining(
+    raw: dict[str, Any],
+    preset_name: str | None,
+    raw_sources: dict[str, Any],
+    sources: dict[str, SourceSetting],
+    warnings: list[str],
+) -> None:
+    """Reconcile the legacy ``session_mining`` key onto ``sources["session"]``."""
     # Legacy: session_mining gated the whole transcript miner, and it is still
     # the statement the user wrote, in both directions. It replaces the *spec
     # default* for `session` — and only that. Anything newer is a stated
@@ -1082,22 +1091,54 @@ def resolve_policy(repo_config: dict[str, Any] | None) -> PolicyResolution:
     # dropping a legacy `true` on the floor would silently read a config that
     # says on as off, which is the same defect pointed the other way.
     session_mining = raw.get("session_mining")
-    if session_mining is not None:
+    if isinstance(session_mining, bool):
+        current = sources["session"]
+        stated = bool(preset_name) or _states_enabled(raw_sources.get("session"))
+        enabled_session = current.enabled and session_mining if stated else session_mining
+        if session_mining and not enabled_session and preset_name:
+            # Written `true` and resolved off. Say so: a discarded opt-in
+            # that reads as a working switch is the defect P1f fixed.
+            warnings.append(
+                f"`decisions.session_mining: true` is overridden by "
+                f"`preset: {preset_name}`, which switches this source off."
+            )
+        sources["session"] = SourceSetting(enabled=enabled_session, llm=current.llm)
+    else:
+        warnings.append("`decisions.session_mining` is not a boolean; ignoring it.")
+
+
+def resolve_policy(repo_config: dict[str, Any] | None) -> PolicyResolution:
+    """Resolve a loaded ``.repowise/config.yaml`` dict into one policy.
+
+    Accepts both the legacy shape (``session_mining: bool`` and
+    ``sources.<name>: bool``) and the current one, and resolves the legacy
+    shape to exactly the behavior it had before this module existed.
+    """
+    warnings: list[str] = []
+    legacy: list[str] = []
+
+    raw = (repo_config or {}).get("decisions")
+    if raw is None:
+        raw = {}
+    elif not isinstance(raw, dict):
+        warnings.append("`decisions:` is not a mapping; ignoring it and using defaults.")
+        raw = {}
+
+    preset_name, base_sources, enabled, llm = _resolve_base(raw, warnings)
+
+    raw_sources = raw.get("sources")
+    enumerated = isinstance(raw_sources, dict)
+    if raw_sources is None:
+        raw_sources = {}
+    elif not enumerated:
+        warnings.append("`decisions.sources:` is not a mapping; ignoring it.")
+        raw_sources = {}
+
+    sources = _resolve_sources(raw_sources, enumerated, preset_name, base_sources, warnings)
+
+    if raw.get("session_mining") is not None:
         legacy.append("session_mining")
-        if isinstance(session_mining, bool):
-            current = sources["session"]
-            stated = bool(preset_name) or _states_enabled(raw_sources.get("session"))
-            enabled_session = current.enabled and session_mining if stated else session_mining
-            if session_mining and not enabled_session and preset_name:
-                # Written `true` and resolved off. Say so: a discarded opt-in
-                # that reads as a working switch is the defect P1f fixed.
-                warnings.append(
-                    f"`decisions.session_mining: true` is overridden by "
-                    f"`preset: {preset_name}`, which switches this source off."
-                )
-            sources["session"] = SourceSetting(enabled=enabled_session, llm=current.llm)
-        else:
-            warnings.append("`decisions.session_mining` is not a boolean; ignoring it.")
+        _resolve_session_mining(raw, preset_name, raw_sources, sources, warnings)
 
     discovery = _resolve_discovery(raw.get("discovery"), warnings)
     harnesses = _resolve_harnesses(raw.get("harnesses"), warnings)
