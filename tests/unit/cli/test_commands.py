@@ -455,6 +455,7 @@ def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monke
     monkeypatch.setattr(command, "_build_update_vector_store", lambda *a, **k: _FailingStore())
     monkeypatch.setattr(command, "_vector_refresh_required", lambda run: True)
     run = SimpleNamespace(
+        index_lost=False,
         config=SimpleNamespace(traversal_changed=False, generation_changed=True),
         repo_path=None,
         cfg={},

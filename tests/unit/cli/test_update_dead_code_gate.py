@@ -21,6 +21,7 @@ def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
         "file_diffs": [SimpleNamespace(path=p, old_path=None) for p in paths],
         "affected": SimpleNamespace(regenerate=[]),
         "stale_deterministic_ids": set(),
+        "docs_base_lost": False,
         "index_only": False,
         "source_map": {"src/a.py": b""},
         "state": {"docs_mode": "deterministic"},
