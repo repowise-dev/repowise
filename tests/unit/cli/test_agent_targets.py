@@ -1201,6 +1201,105 @@ def test_opencode_keeps_a_sibling_server_and_a_user_environment_block(tmp_path: 
     assert servers["repowise"]["command"] != ["stale"]
 
 
+def test_opencode_project_keeps_a_stored_bare_command_in_its_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli import mcp_config
+
+    opencode = _opencode()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / "opencode.jsonc"
+    config.write_text(
+        json.dumps(
+            {
+                "mcp": {
+                    "repowise": {
+                        "type": "local",
+                        "command": ["repowise", "mcp", "/old/repo", "--transport", "stdio"],
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    opencode.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    entry = json.loads(config.read_text(encoding="utf-8"))["mcp"]["repowise"]
+    args = mcp_config.generate_mcp_config(repo)["mcpServers"]["repowise"]["args"]
+    assert entry["command"] == ["repowise", *args]
+
+
+def test_opencode_project_keeps_a_live_absolute_command_in_its_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli import mcp_config
+
+    opencode = _opencode()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    live = tmp_path / "user-install" / "repowise"
+    live.parent.mkdir(parents=True)
+    live.write_text("", encoding="utf-8")
+    config = repo / "opencode.jsonc"
+    config.write_text(
+        json.dumps(
+            {
+                "mcp": {
+                    "repowise": {
+                        "type": "local",
+                        "command": [live.as_posix(), "mcp", "/old/repo", "--transport", "stdio"],
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    opencode.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    entry = json.loads(config.read_text(encoding="utf-8"))["mcp"]["repowise"]
+    args = mcp_config.generate_mcp_config(repo)["mcpServers"]["repowise"]["args"]
+    assert entry["command"] == [live.as_posix(), *args]
+
+
+def test_opencode_project_replaces_a_string_command_with_the_generated_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode stores command as a list; a stray string must not drop the mcp args."""
+    from repowise.cli import mcp_config
+
+    opencode = _opencode()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / "opencode.jsonc"
+    config.write_text(
+        json.dumps({"mcp": {"repowise": {"type": "local", "command": "repowise"}}}) + "\n",
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    opencode.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    entry = json.loads(config.read_text(encoding="utf-8"))["mcp"]["repowise"]
+    args = mcp_config.generate_mcp_config(repo)["mcpServers"]["repowise"]["args"]
+    assert entry["command"] == [generated, *args]
+
+
 def test_opencode_does_not_re_enable_a_server_the_user_disabled(tmp_path: Path) -> None:
     """``enabled`` is a switch the user flips, not a field repowise computes.
 

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from ..types import FileAction, FileWrite, WriteResult
 
@@ -181,6 +181,7 @@ def write_json_servers(
     local_type: str = "stdio",
     local_elsewhere: bool = False,
     merge: Callable[[dict, dict], object] | None = None,
+    keep_command: bool = True,
 ) -> tuple[str, FileWrite]:
     """Upsert *spec* into the ``container_key`` map of a JSON config.
 
@@ -193,6 +194,9 @@ def write_json_servers(
     *merge* defaults to :func:`~.json_merge.merge_server_entries`, which keeps
     every key the user added to an existing entry. A host with its own merge
     rule (OpenCode's ``enabled``) passes one; it updates the map in place.
+    *keep_command* is false for per-user configs, which always re-pin the
+    running install, and true for repo-shared files (see
+    :func:`merge_server_entry`).
     """
     from .json_merge import load_json_object_or_value_error, merge_server_entries, write_json_config
 
@@ -206,7 +210,10 @@ def write_json_servers(
     reason = spec.repointed_from(stored)
     if isinstance(stored, dict):
         servers[name] = spec.merge_base(stored)
-    (merge or merge_server_entries)(servers, {name: spec.entry})
+    if merge is None:
+        merge_server_entries(servers, {name: spec.entry}, keep_command=keep_command)
+    else:
+        merge(servers, {name: spec.entry})
     existing[container_key] = servers
     path.parent.mkdir(parents=True, exist_ok=True)
     return name, FileWrite(path=path, action=write_json_config(path, existing), reason=reason)
@@ -253,6 +260,92 @@ def launches_repowise(entry: Mapping) -> bool:
     if not isinstance(command, str) or not isinstance(args, list) or args[:1] != ["mcp"]:
         return False
     return re.split(r"[\\/]", command)[-1].lower() in ("repowise", "repowise.exe")
+
+
+def _is_absolute_command(command: str) -> bool:
+    return PurePosixPath(command).is_absolute() or PureWindowsPath(command).is_absolute()
+
+
+def _command_still_works(command: object) -> bool:
+    """Whether a stored ``command`` still launches, so a merge should keep it.
+
+    A bare ``repowise`` resolves through PATH at launch. An absolute path is
+    kept only when it names a ``repowise`` script that is a real file, so a
+    wrapper such as ``uv.exe`` or a directory is not paired with generated
+    args.
+    """
+    if command == LOCAL_NAME:
+        return True
+    if not isinstance(command, str) or not _is_absolute_command(command):
+        return False
+    name = PurePosixPath(command.replace("\\", "/")).name.lower()
+    if name not in (LOCAL_NAME, f"{LOCAL_NAME}.exe"):
+        return False
+    return Path(command).is_file()
+
+
+def _kept_command(stored: object, generated: object) -> object | None:
+    if isinstance(stored, list):
+        if not stored or not _command_still_works(stored[0]) or not isinstance(generated, list):
+            return None
+        return [stored[0], *generated[1:]]
+    if not isinstance(generated, list) and _command_still_works(stored):
+        return stored
+    return None
+
+
+def merge_server_entry(stored: Mapping, generated: Mapping, *, keep_command: bool = True) -> dict:
+    """Overlay *generated* onto *stored* for one MCP server entry.
+
+    Generated keys win so a moved repo or changed description takes effect,
+    but with *keep_command* a stored command that still launches is kept: a
+    bare ``repowise`` or an existing absolute path to repowise. Only a dead
+    pinned path (or a different command) is replaced, so a refresh from a
+    throwaway venv cannot overwrite a working repo-shared config with a path
+    that disappears with that venv. Per-user configs pass false so they keep
+    re-pinning the running install.
+    """
+    merged = dict(stored)
+    merged.update(generated)
+    if not keep_command or "command" not in stored or "command" not in generated:
+        return merged
+    kept = _kept_command(stored["command"], generated["command"])
+    if kept is not None:
+        merged["command"] = kept
+    return merged
+
+
+def _venv_named(path: Path) -> bool:
+    return any(
+        part.lower() in {".venv", "venv", "virtualenv", ".virtualenv"} for part in path.parts
+    )
+
+
+def _has_pyvenv_cfg(path: Path) -> bool:
+    return any((parent / "pyvenv.cfg").is_file() for parent in path.parents)
+
+
+def _under_active_env(path: Path) -> bool:
+    import os
+
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        env = os.environ.get(name, "").strip()
+        if env and path.is_relative_to(Path(env)):
+            return True
+    return False
+
+
+def pinned_in_venv(command: object) -> bool:
+    """Whether *command* is an absolute path inside a virtualenv.
+
+    Repo-shared configs may name a venv path when ``repowise`` is not on PATH
+    outside an activated environment; that path stops working when the venv
+    is removed (a release worktree or CI checkout), so writers warn.
+    """
+    if not isinstance(command, str) or not _is_absolute_command(command):
+        return False
+    path = Path(command)
+    return _venv_named(path) or _has_pyvenv_cfg(path) or _under_active_env(path)
 
 
 def read_servers(path: Path, *keys: str) -> dict:

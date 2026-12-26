@@ -163,6 +163,90 @@ def test_reregistration_refreshes_stale_absolute_command(
     assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
 
 
+def test_reregistration_pins_a_stored_bare_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-user entry never keeps a bare command: registration pins the running install."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings = home / ".claude.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"mcpServers": {"repowise": {"command": "repowise", "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(claude_config, "resolve_repowise_command", lambda: "/new/venv/bin/repowise")
+
+    settings_path = claude_config.register_with_claude_code(repo)
+
+    assert settings_path == settings
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
+
+
+def test_reregistration_moves_a_live_older_install_to_the_running_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live older absolute path is still replaced in per-user configs."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    old = tmp_path / "old-install" / "repowise"
+    old.parent.mkdir(parents=True)
+    old.write_text("", encoding="utf-8")
+    settings = home / ".claude.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"mcpServers": {"repowise": {"command": old.as_posix(), "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(claude_config, "resolve_repowise_command", lambda: "/new/venv/bin/repowise")
+
+    claude_config.register_with_claude_code(repo)
+
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
+
+
+def test_kiro_user_scope_moves_a_live_older_install_to_the_running_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli.agent_targets.targets import kiro
+    from repowise.cli.agent_targets.types import Scope
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    old = tmp_path / "old-install" / "repowise"
+    old.parent.mkdir(parents=True)
+    old.write_text("", encoding="utf-8")
+    config = kiro.mcp_config_path(Scope.USER)
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "repowise": {
+                        "command": old.as_posix(),
+                        "args": ["mcp", "--transport", "stdio"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        mcp_config, "resolve_repowise_command", lambda script="repowise": "/new/venv/bin/repowise"
+    )
+
+    kiro.write_mcp_config(Scope.USER)
+
+    saved = json.loads(config.read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
+
+
 # ---------------------------------------------------------------------------
 # Repo-shared configs keep the bare name
 # ---------------------------------------------------------------------------

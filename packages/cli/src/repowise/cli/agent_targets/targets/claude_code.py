@@ -183,7 +183,9 @@ def write_project_mcp_config(repo_path: Path) -> FileWrite:
         # every other server the user configured: a ``.mcp.json`` holding
         # ``"mcpServers": null`` or ``[]`` is exactly the case ``KEPT`` exists
         # for, and the old fallback here destroyed it instead of reporting it.
-        action = merge_json_object_member(config_path, "mcpServers", "repowise", new_entry)
+        action = merge_json_object_member(
+            config_path, "mcpServers", "repowise", new_entry, keep_command=True
+        )
     else:
         action = write_json_config(config_path, {"mcpServers": {"repowise": new_entry}})
 
@@ -274,7 +276,11 @@ def write_local_scope_server(repo_path: Path, spec: ServerSpec) -> tuple[str, Fi
     )
     config_path.parent.mkdir(parents=True, exist_ok=True)
     action = merge_json_object_member(
-        config_path, ("projects", key, "mcpServers"), name, spec.entry
+        config_path,
+        ("projects", key, "mcpServers"),
+        name,
+        spec.entry,
+        keep_command=False,
     )
     reason = spec.repointed_from(servers.get(name))
     if action is FileAction.KEPT:
