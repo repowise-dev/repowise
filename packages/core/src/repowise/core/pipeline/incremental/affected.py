@@ -39,8 +39,7 @@ from ._common import logger
 # Not measured for every language, and a C or C++ patch can run twice, so it is low.
 MAX_SCOPE_SHARE = 0.2
 # The share where every file to redo is in one of these languages, measured on repositories
-# of each: a patch of half the files takes 60 to 75% of the time of a full build and no more
-# memory, and at 80% it is still not slower.
+# of each: a patch of half the files takes 60 to 75% of the time of a full build.
 _MAX_MEASURED_SCOPE_SHARE = 0.5
 _MEASURED_LANGUAGES = frozenset({"python", "typescript", "javascript", "go"})
 # A scope of a few files is always cheap, whatever the repository's size.
