@@ -327,6 +327,8 @@ class TestFindPathRemoval:
 
         assert removal is not None
         assert removal.moved_to == []
+        # A pattern is not a path: nothing of that name was removed.
+        assert find_path_removal(str(root), "*.py") is None
 
     def test_a_path_never_committed_yields_none(self, repo: Path) -> None:
         assert find_path_removal(str(repo), "never_existed.py") is None
