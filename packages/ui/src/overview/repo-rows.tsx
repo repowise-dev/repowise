@@ -125,7 +125,8 @@ export function StatusMark({ repo, copy }: { repo: RepoRow; copy: RepoRowsCopy }
     return <Mark color="var(--color-warning)" label={copy.markNeedsIndex} />;
   }
   if (repo.indexBehind === true) {
-    return <Mark color="var(--color-caution)" label={copy.markBehind} />;
+    // Routine, and often true of every row at once: said in grey, without a dot.
+    return <span className="text-[11px] text-[var(--color-text-tertiary)]">{copy.markBehind}</span>;
   }
   return null;
 }
@@ -308,7 +309,7 @@ function IdentityCell({ repo, copy: c }: { repo: RepoRow; copy: RepoRowsCopy }) 
             title={repo.localPath}
             className={cn(
               "text-[15px] font-medium text-[var(--color-text-primary)] [overflow-wrap:anywhere]",
-              repo.href && "transition-colors group-hover:text-[var(--color-accent-primary)]",
+              repo.href && "group-hover:underline underline-offset-2",
             )}
           >
             {repo.name}

@@ -15,7 +15,9 @@ if [ -z "${REPOWISE_API_KEY+set}" ]; then
 fi
 
 # Start the FastAPI backend
+# Without a key the API trusts only the web UI port it is told about.
 echo "Starting repowise API server on port ${PORT_BACKEND}..."
+REPOWISE_UI_PORT="${PORT_FRONTEND}" \
 uvicorn repowise.server.app:create_app \
   --factory \
   --host 0.0.0.0 \

@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import { InfoTip } from "../shared/info-tip";
 import { FilePath } from "../shared/file-path";
-import { hairlineCardClass } from "../shared/hairline-card";
+import { ACTION_LINK } from "../shared/link-styles";
+import { formatScore } from "@repowise-dev/types/health";
 import {
   biomarkerInfo,
   biomarkerLabel,
@@ -53,7 +53,7 @@ export interface HealthWorkItem {
   score: number;
   nloc: number;
   module?: string | null;
-  /** A test file; labelled on the card. */
+  /** A test file; labelled on the row. */
   is_test?: boolean;
   primary_biomarker: string;
   primary_severity: Severity;
@@ -86,25 +86,22 @@ export interface HealthWorkItemCardProps {
   opportunity?: RefactoringOpportunity | null | undefined;
   /**
    * Resolve this file's opportunity on first expand, alongside the findings.
-   * Lazy for the same reason they are: a queue of hundreds of collapsed cards
-   * should not fetch a plan for every one of them.
+   * Lazy for the same reason they are: collapsed rows should not each fetch a
+   * plan.
    */
   onLoadOpportunity?:
     | ((filePath: string) => Promise<RefactoringOpportunity | null>)
     | undefined;
   refactoringOpportunityHref?: ((opportunityId: string) => string) | undefined;
   /**
-   * Fetch this file's findings, called on first expand. The list response
-   * deliberately omits them — serializing every file's findings to render a
-   * list that shows none of them cost 1.8 MB per request. Falls back to
-   * `target.all_findings` when the host does not supply this, so a card fed by
-   * an older payload still expands.
+   * Fetch this file's findings, called on first expand: the list response omits
+   * them for size. Without it the row expands from `target.all_findings`.
    */
   onLoadFindings?:
     | ((filePath: string) => Promise<HealthWorkItemFinding[]>)
     | undefined;
   expandable?: boolean;
-  /** Flash-highlight the card (e.g. after a quadrant dot click scrolled to it). */
+  /** Mark the row the page just scrolled to (a point picked on the graph). */
   highlighted?: boolean;
   /** Bulk triage: whether this row is in the selection. */
   selected?: boolean;
@@ -137,12 +134,10 @@ export function HealthWorkItemCard({
   >(undefined);
   const shownOpportunity = opportunity ?? loadedOpportunity;
 
-  // `finding_count` is on every target, so the expander's presence and its
-  // label no longer depend on shipping the findings themselves.
   const findings = target.all_findings ?? loaded;
   const hasFindings = target.finding_count > 0;
   // Led by a history marker: context for a reviewer, not something an edit
-  // clears, so the card neither rates it as a defect nor offers a fix prompt.
+  // clears, so the row neither rates it as a defect nor offers a fix prompt.
   const watch = isWatchOnlyBiomarker(target.primary_biomarker);
 
   const toggle = async () => {
@@ -150,7 +145,7 @@ export function HealthWorkItemCard({
     setExpanded(next);
     if (!next) return;
     if (onLoadOpportunity && opportunity === undefined && loadedOpportunity === undefined) {
-      // A failure here stays `undefined` rather than becoming `null`: the card
+      // A failure here stays `undefined` rather than becoming `null`: the row
       // must not claim a file has no plan when the lookup is what failed.
       void onLoadOpportunity(target.file_path)
         .then((result) => setLoadedOpportunity(result ?? null))
@@ -161,7 +156,7 @@ export function HealthWorkItemCard({
     try {
       setLoaded(await onLoadFindings(target.file_path));
     } catch {
-      // Keep the card usable: the header already carries the primary finding.
+      // Keep the row usable: the header already carries the primary finding.
       setLoadFailed(true);
     }
   };
@@ -169,38 +164,37 @@ export function HealthWorkItemCard({
     <div
       data-health-work-item={target.file_path}
       data-highlighted={highlighted || undefined}
-      className={cn("overflow-hidden", hairlineCardClass("group", { highlighted }))}
+      className={cn("space-y-1.5 px-2 py-4", highlighted && "bg-[var(--color-bg-selected)]")}
     >
-      <div className="p-4 space-y-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          {onToggleSelect && target.primary_finding_id ? (
-            <input
-              type="checkbox"
-              checked={selected}
-              onChange={() => onToggleSelect(target)}
-              aria-label={`Select the ${biomarkerLabel(target.primary_biomarker)} finding in ${target.file_path}`}
-              className="h-3.5 w-3.5 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
+      <div className="flex items-center gap-2 flex-wrap">
+        {onToggleSelect && target.primary_finding_id ? (
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={() => onToggleSelect(target)}
+            aria-label={`Select the ${biomarkerLabel(target.primary_biomarker)} finding in ${target.file_path}`}
+            className="h-3.5 w-3.5 rounded border-[var(--color-border-default)] accent-[var(--color-control-selected)]"
+          />
+        ) : null}
+        {watch ? (
+          <span className={MICRO}>{HISTORY_LABEL}</span>
+        ) : (
+          <SeverityMark severity={target.primary_severity} />
+        )}
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-text-primary)]">
+          {biomarkerLabel(target.primary_biomarker)}
+          {biomarkerInfo(target.primary_biomarker).description ? (
+            <InfoTip
+              content={biomarkerInfo(target.primary_biomarker).description}
+              label={`About ${biomarkerLabel(target.primary_biomarker)}`}
             />
           ) : null}
-          {watch ? (
-            <span className={MICRO}>{HISTORY_LABEL}</span>
-          ) : (
-            <SeverityMark severity={target.primary_severity} />
-          )}
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-text-primary)]">
-            {biomarkerLabel(target.primary_biomarker)}
-            {biomarkerInfo(target.primary_biomarker).description ? (
-              <InfoTip
-                content={biomarkerInfo(target.primary_biomarker).description}
-                label={`About ${biomarkerLabel(target.primary_biomarker)}`}
-              />
-            ) : null}
-          </span>
-          {target.module ? (
-            <span className="text-xs text-[var(--color-text-tertiary)]">{target.module}</span>
-          ) : null}
-          {target.is_test ? <span className={MICRO}>test</span> : null}
-          <PreviewBadge note={target.preview} />
+        </span>
+        {target.is_test ? (
+          <span className="text-xs text-[var(--color-text-tertiary)]">test</span>
+        ) : null}
+        <PreviewBadge note={target.preview} />
+        <span className="ml-auto inline-flex items-center gap-2">
           <AskAboutThis
             context={{
               kind: "health",
@@ -214,107 +208,104 @@ export function HealthWorkItemCard({
                 : `Explain the ${biomarkerLabel(target.primary_biomarker)} finding in ${target.file_path} and propose a safe way to address it.`
             }
             label={`Ask about the finding in ${target.file_path}`}
-            className="-my-1 ml-auto h-6 w-6"
+            className="-my-1 h-6 w-6"
           />
-        </div>
-        <button
-          type="button"
-          data-work-item-header=""
-          onClick={onSelect ? () => onSelect(target) : undefined}
-          className="group/file flex w-full items-center gap-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-default"
-          disabled={!onSelect}
-          title={onSelect ? "Open file health drawer" : undefined}
-        >
-          {/* The path once, name first; the symbol after it in the same mono. */}
-          <p className="flex min-w-0 flex-1 items-baseline font-mono text-sm text-[var(--color-text-primary)]">
-            <FilePath path={target.file_path} fold className="text-sm" />
-            {target.primary_function ? (
-              <span className="min-w-0 truncate whitespace-pre text-[var(--color-text-secondary)]">
-                {" :: "}
-                {target.primary_function}
-              </span>
-            ) : null}
-          </p>
-          {onSelect ? (
-            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] transition-transform group-hover/file:-translate-y-px group-hover/file:translate-x-px group-hover/file:text-[var(--color-text-secondary)] group-focus-visible/file:text-[var(--color-text-secondary)]" />
-          ) : null}
-        </button>
-        <p className="text-xs text-[var(--color-text-secondary)] line-clamp-2">{target.primary_reason}</p>
-        {/* The action comes from core, per marker; the card never writes one. */}
-        {target.primary_suggestion ? (
-          <p className="text-xs text-[var(--color-text-secondary)] line-clamp-3">
-            <span className={cn(MICRO, "mr-1.5")}>Action</span>
-            {target.primary_suggestion}
-          </p>
-        ) : null}
-        {watch ? (
-          <p className="text-xs text-[var(--color-text-tertiary)]">{HISTORY_EXPLAINER}</p>
-        ) : null}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1">
-          <WorkItemMeta target={target} />
           {onGeneratePrompt && !watch ? (
             <AiPromptButton
-              variant="ghost"
+              variant="link"
               label={AGENT_PROMPT_LABEL}
               ariaLabel={`${AGENT_PROMPT_LABEL}: ${target.file_path}`}
               onClick={() => onGeneratePrompt(target)}
-              className="-mr-2"
             />
           ) : null}
-        </div>
+        </span>
       </div>
-      {expandable && hasFindings ? (
-        <>
+      <button
+        type="button"
+        data-work-item-header=""
+        onClick={onSelect ? () => onSelect(target) : undefined}
+        className="group/file block max-w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-default"
+        disabled={!onSelect}
+        title={onSelect ? "Open file health" : undefined}
+      >
+        <span className="flex min-w-0 flex-wrap items-baseline font-mono text-sm text-[var(--color-text-primary)] group-enabled/file:group-hover/file:underline group-enabled/file:group-hover/file:underline-offset-[3px]">
+          <FilePath path={target.file_path} fold className="text-sm" />
+          {target.primary_function ? (
+            <span className="min-w-0 whitespace-pre-wrap break-words text-[var(--color-text-secondary)]">
+              {" :: "}
+              {target.primary_function}
+            </span>
+          ) : null}
+        </span>
+      </button>
+      <p className="max-w-[90ch] text-xs text-[var(--color-text-secondary)] line-clamp-2">
+        {target.primary_reason}
+      </p>
+      {/* The action comes from core, per marker; the row never writes one. */}
+      {target.primary_suggestion ? (
+        <p className="max-w-[90ch] text-xs text-[var(--color-text-secondary)] line-clamp-3">
+          {target.primary_suggestion}
+        </p>
+      ) : null}
+      {watch ? (
+        <p className="max-w-[90ch] text-xs text-[var(--color-text-tertiary)]">{HISTORY_EXPLAINER}</p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <WorkItemMeta target={target} />
+        {expandable && hasFindings ? (
           <button
             type="button"
             onClick={toggle}
             aria-expanded={expanded}
-            className="flex w-full items-center gap-2 border-t border-[var(--color-border-default)] px-4 py-2 text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus-ring)]"
+            className={cn(
+              "rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
+              ACTION_LINK,
+            )}
           >
-            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            {expanded ? "Hide" : "Show"} all {target.finding_count} findings
+            {expanded ? "Hide" : "Show"}{" "}
+            {target.finding_count === 1 ? "the finding" : `all ${target.finding_count} findings`}
           </button>
-          {expanded && !findings ? (
-            <p className="border-t border-[var(--color-border-default)] px-4 py-2 text-xs text-[var(--color-text-tertiary)]">
-              {loadFailed ? "Could not load findings." : "Loading findings…"}
-            </p>
-          ) : null}
-          {expanded && findings ? (
-            <ul className="divide-y divide-[var(--color-border-default)] border-t border-[var(--color-border-default)]">
-              {findings.map((f) => (
-                <li key={f.id} className="px-4 py-2 space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <SeverityMark severity={f.severity} />
-                    <span className="text-xs font-medium text-[var(--color-text-primary)]">
-                      {biomarkerLabel(f.biomarker_type)}
-                    </span>
-                    <VerificationTag verification={f.verification} />
-                    <LowerPriorityTag reason={f.lower_priority} />
-                    <PreviewBadge note={f.preview} />
-                    {f.function_name ? (
-                      <span className="text-xs font-mono text-[var(--color-text-tertiary)]">{f.function_name}</span>
-                    ) : null}
-                    <FindingLine lineStart={f.line_start} />
-                    <ImpactFigure impact={f.health_impact} className="ml-auto text-xs" />
-                  </div>
-                  <p className="text-xs text-[var(--color-text-tertiary)] line-clamp-2">{f.reason}</p>
-                  <FindingOpportunityLink
-                    opportunity={shownOpportunity}
-                    biomarkerType={f.biomarker_type}
-                    href={refactoringOpportunityHref}
-                  />
-                  {onStatusChange ? (
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      <StatusButton current={f.status} value="acknowledged" onClick={() => onStatusChange(f.id, "acknowledged")} label="Acknowledge" />
-                      <StatusButton current={f.status} value="resolved" onClick={() => onStatusChange(f.id, "resolved")} label="Resolved" />
-                      <StatusButton current={f.status} value="false_positive" onClick={() => onStatusChange(f.id, "false_positive")} label="False positive" />
-                    </div>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </>
+        ) : null}
+      </div>
+      {expandable && hasFindings && expanded && !findings ? (
+        <p role="status" className="text-xs text-[var(--color-text-tertiary)]">
+          {loadFailed ? "Could not load findings." : "Loading findings…"}
+        </p>
+      ) : null}
+      {expandable && hasFindings && expanded && findings ? (
+        <ul className="ml-1 divide-y divide-[var(--color-border-default)] border-l border-[var(--color-border-default)] pl-4">
+          {findings.map((f) => (
+            <li key={f.id} className="space-y-1 py-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <SeverityMark severity={f.severity} />
+                <span className="text-xs font-medium text-[var(--color-text-primary)]">
+                  {biomarkerLabel(f.biomarker_type)}
+                </span>
+                <VerificationTag verification={f.verification} />
+                <LowerPriorityTag reason={f.lower_priority} />
+                <PreviewBadge note={f.preview} />
+                {f.function_name ? (
+                  <span className="min-w-0 break-words text-xs font-mono text-[var(--color-text-tertiary)]">{f.function_name}</span>
+                ) : null}
+                <FindingLine lineStart={f.line_start} />
+                <ImpactFigure impact={f.health_impact} className="ml-auto text-xs" />
+              </div>
+              <p className="max-w-[90ch] text-xs text-[var(--color-text-tertiary)] line-clamp-2">{f.reason}</p>
+              <FindingOpportunityLink
+                opportunity={shownOpportunity}
+                biomarkerType={f.biomarker_type}
+                href={refactoringOpportunityHref}
+              />
+              {onStatusChange ? (
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  <StatusButton current={f.status} value="acknowledged" onClick={() => onStatusChange(f.id, "acknowledged")} label="Acknowledge" />
+                  <StatusButton current={f.status} value="resolved" onClick={() => onStatusChange(f.id, "resolved")} label="Resolved" />
+                  <StatusButton current={f.status} value="false_positive" onClick={() => onStatusChange(f.id, "false_positive")} label="False positive" />
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
       ) : null}
     </div>
   );
@@ -327,22 +318,23 @@ export type RefactoringCardProps = HealthWorkItemCardProps;
 export const RefactoringCard = HealthWorkItemCard;
 
 /**
- * The decision facts on one quiet line: score, effort, how many findings.
- * Impact, leverage and size order the list but do not decide a row, so they
- * sit behind the tip.
+ * The decision facts on one quiet line: score, effort, and how many findings
+ * are open when some are not. Impact, leverage and size order the list but do
+ * not decide a row, so they sit behind the tip.
  */
 function WorkItemMeta({ target }: { target: HealthWorkItem }) {
-  const findings =
-    target.open_finding_count != null && target.open_finding_count !== target.finding_count
-      ? `${target.open_finding_count} open of ${target.finding_count} findings`
-      : `${target.finding_count} findings`;
+  const open = target.open_finding_count;
   return (
-    <p className="flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
-      <span>Score {target.score.toFixed(1)}/10</span>
+    <p className="flex flex-wrap items-center gap-x-1.5 tabular-nums text-[var(--color-text-tertiary)]">
+      <span>Score {formatScore(target.score)}/10</span>
       <span aria-hidden>·</span>
       <span>{EFFORT_LABEL[target.effort_bucket]} effort</span>
-      <span aria-hidden>·</span>
-      <span>{findings}</span>
+      {open != null && open !== target.finding_count ? (
+        <>
+          <span aria-hidden>·</span>
+          <span>{open} open</span>
+        </>
+      ) : null}
       <InfoTip
         label="How this file ranks"
         content={`Health impact −${target.total_impact.toFixed(2)} across its findings, over ${target.nloc} lines of code. Leverage ${target.impact_per_effort.toFixed(2)}: impact per unit of effort, which orders this list.`}
@@ -381,11 +373,11 @@ function StatusButton({
     <button
       type="button"
       onClick={onClick}
-      className={`text-[10px] rounded px-1.5 py-0.5 border transition-colors ${
-        isActive
-          ? "bg-[var(--color-bg-selected)] text-[var(--color-text-primary)] border-[var(--color-border-hover)]"
-          : "border-[var(--color-border-default)] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:border-[var(--color-border-hover)]"
-      }`}
+      aria-pressed={isActive}
+      className={cn(
+        "rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
+        isActive ? "font-medium text-[var(--color-text-primary)]" : ACTION_LINK,
+      )}
     >
       {label}
     </button>

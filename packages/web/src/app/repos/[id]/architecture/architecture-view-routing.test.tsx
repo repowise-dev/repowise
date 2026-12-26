@@ -60,9 +60,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/components/architecture/graph-view", () => ({
-  GraphView: (props: { scope: string }) => (
-    <div data-testid="graph-view">canvas:{props.scope}</div>
-  ),
+  GraphView: () => <div data-testid="graph-view" />,
 }));
 
 vi.mock("@/components/architecture/code-graph-tree-view", () => ({
@@ -124,13 +122,13 @@ describe("Architecture page view routing", () => {
     expect(mocks.replace).toHaveBeenCalledWith("/repos/r1/knowledge-graph?view=code");
   });
 
-  it("still mounts the canvas for the two scopes it draws", async () => {
-    await mount("files");
-    expect(screen.getByTestId("graph-view").textContent).toBe("canvas:files");
-    cleanup();
-    await mount("communities");
-    expect(screen.getByTestId("graph-view").textContent).toBe("canvas:communities");
-    expect(screen.queryByTestId("tree-view")).toBeNull();
+  it("mounts the canvas for files and for links to the removed communities view", async () => {
+    for (const view of ["files", "communities", "map", "graph"]) {
+      cleanup();
+      await mount(view);
+      expect(screen.getByTestId("graph-view")).toBeTruthy();
+      expect(screen.queryByTestId("tree-view")).toBeNull();
+    }
   });
 
   it("keeps the tree off every non-Map tab", async () => {
@@ -144,7 +142,7 @@ describe("Architecture page view routing", () => {
 
   it("lands an absent ?view= on the canvas, not on the tree", async () => {
     await mount();
-    expect(screen.getByTestId("graph-view").textContent).toBe("canvas:files");
+    expect(screen.getByTestId("graph-view")).toBeTruthy();
     expect(screen.queryByTestId("tree-view")).toBeNull();
   });
 });

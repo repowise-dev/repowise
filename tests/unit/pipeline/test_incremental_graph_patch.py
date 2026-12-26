@@ -138,7 +138,6 @@ def _edges(graph_builder: Any) -> set[tuple]:
             bool(d.get("type_only", False)),
             bool(d.get("deferred", False)),
             bool(d.get("guarded", False)),
-            bool(d.get("module_form", False)),
         )
         for u, v, d in graph_builder.graph().edges(data=True)
     }
@@ -448,25 +447,6 @@ def test_a_handler_edit_that_unguards_an_import_matches_full_build(tmp_path: Pat
     assert patched.patch_plan.scope == ("a.py",)
     assert not patched.graph()["a.py"]["b.py"].get("guarded")
     _assert_equals_full(tree, patched, tmp_path / "guarded-oracle")
-
-
-def test_a_top_level_read_of_a_module_form_import_matches_full_build(tmp_path: Path) -> None:
-    """Adding ``X = b.B`` at the top level moves no import, yet the ``import b``
-    edge now reads ``b`` at load: the patched edge must lose ``module_form`` so
-    the cycle stops reading as static only."""
-    tree = tmp_path / "module-form"
-    files = {"a.py": "import b\nA = 1\n", "b.py": "import a\nB = 2\n"}
-    _write(tree, files)
-    original = build_repo_graph(tree, [], collect_sources=True)[2]
-    assert original.graph()["a.py"]["b.py"]["module_form"] is True
-
-    (tree / "a.py").write_text("import b\nA = b.B\n")
-
-    patched = _patched(tree, _seed_rows(original))
-
-    assert patched.patch_plan.eligible, patched.patch_plan.reason
-    assert not patched.graph()["a.py"]["b.py"].get("module_form")
-    _assert_equals_full(tree, patched, tmp_path / "module-form-oracle")
 
 
 def test_go_package_clause_change_reaches_its_importers(
@@ -1108,7 +1088,7 @@ def test_documentation_changes_are_patched_and_equal_a_full_rebuild(
             "json edits are not patched",
             id="tsconfig-edit",
         ),
-        pytest.param(_add("web/package.json", '{"name": "web"}\n'), "web/package.json: file added", id="manifest-added"),
+        pytest.param(_add("web/package.json", '{"name": "web"}\n'), "web/package.json: a graph step reads this json file as config", id="manifest-added"),
         # The TypeScript warmup reads .mdx imports from disk.
         pytest.param(
             _edit("docs/intro.mdx", "import { fmt } from '../web/view'\n\n# Intro\n"),
@@ -2256,29 +2236,27 @@ def test_an_lwc_template_edit_that_drops_a_tag_drops_its_edge(
 
 
 @pytest.mark.parametrize(
-    ("edit", "reason"),
+    "edit",
     [
         pytest.param(
             _html_replace("web/index.html", 'src="./main.js"', 'src="./greet.js"'),
-            "web/index.html: its dependency surface changed",
             id="script-src-changed",
         ),
         pytest.param(
-            _add("web/about.html", '<script src="./main.js"></script>\n'),
-            "web/about.html: file added",
-            id="page-added",
+            _add("web/about.html", '<script src="./main.js"></script>\n'), id="page-added"
         ),
     ],
 )
-def test_an_html_edit_other_files_can_see_still_rebuilds(
-    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any, reason: str
+def test_an_html_edit_other_files_can_see_is_patched(
+    html_indexed: tuple[Path, dict[str, list]], tmp_path: Path, edit: Any
 ) -> None:
     tree, seed = html_indexed
     edit(tree)
 
     patched = _patched(tree, seed)
 
-    assert patched.patch_plan.reason == reason
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.refresh
     _assert_equals_full(tree, patched, tmp_path / "html-oracle")
 
 
@@ -2321,12 +2299,15 @@ _PAGE_AS_CONFIG = '{"compilerOptions": {"baseUrl": ".", "paths": {"@choice": ["w
             "src/main/resources/META-INF/services/com.acme.html: a graph step reads this html file as config",
             id="service-descriptor",
         ),
-        # A compile database can pass any file with ``@``.
+        # A compile database can pass any file with ``@``; this one does.
         pytest.param(
-            {"compile_commands.json": "[]\n"},
-            "web/index.html",
-            _HTML_TREE["web/index.html"].replace('<div id="root"></div>', "<main></main>"),
-            "web/index.html: a compile database may pass it as a response file",
+            {
+                "compile_commands.json": '[{"file": "a.c", "command": "cc @web/flags.html -c a.c"}]\n',
+                "web/flags.html": "-Iinc/a\n",
+            },
+            "web/flags.html",
+            "-Iinc/b\n",
+            "web/flags.html: a compile database reads this file",
             id="compile-database",
         ),
     ],

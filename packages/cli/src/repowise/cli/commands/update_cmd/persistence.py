@@ -41,6 +41,7 @@ from repowise.core.pipeline.incremental.prune import (
     PruneHoldError,
     clear_prune_refusal,
     record_prune_refusal,
+    save_hold_evidence,
 )
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
@@ -383,6 +384,7 @@ def save_prune_hold(repo_path: Path, state: dict, exc: PruneHoldError) -> None:
     """Record the repair after SQL rollback, without changing either pointer."""
     record_prune_refusal(state, exc.failed_steps)
     save_state(repo_path, state)
+    save_hold_evidence(repo_path, exc.held)
     console.print(f"[yellow]{exc}[/yellow]")
 
 
@@ -892,8 +894,8 @@ def _persist_index_only_update(
     )
     if require_config_rebuild_success and len(degraded) > degraded_before_persist:
         raise RuntimeError(
-            "Configuration rebuild did not update every dependent store; "
-            "the previous fingerprint was retained so the next update retries."
+            "The rebuild did not update every dependent store; "
+            "the previous state was retained so the next update retries."
         )
     from repowise.cli.helpers import config_fingerprint
     from repowise.core.repo_config import config_dependency_fingerprints
@@ -958,7 +960,7 @@ def _persist_index_only_update(
         new_state["pending_repair"] = unchecked_repair
     # A hold recorded by an earlier run survives anything short of a run that
     # actually cleared the stale rows; only a clean persist may drop it.
-    clear_prune_refusal(new_state)
+    clear_prune_refusal(new_state, repo_path)
     if failed_steps:
         prior = {**new_state, "last_sync_commit": state.get("last_sync_commit")}
         record_repair_marker(new_state, prior, failed_steps)
@@ -1423,17 +1425,23 @@ def run_full_security_rescan(repo_path: Any, exclude_patterns: list[str]) -> boo
     this does its own full parse (``collect_sources=True``) rather than reusing
     the update's changed-files-only ``parsed_files``. Best-effort: returns True
     on success so the caller can stamp ``security_scanner_version``; a failure
-    is logged and leaves the stamp so the next update retries.
+    is logged and leaves the stamp so the next update retries. Files the scan
+    itself failed on do not count as one: the same text fails the same way, and
+    each later update would parse the whole repo again for them.
     """
     try:
-        run_async(_security_rescan_from_full_parse(repo_path, exclude_patterns))
+        not_checked = run_async(_security_rescan_from_full_parse(repo_path, exclude_patterns))
+        if not_checked:
+            console.print(not_checked, style="yellow", markup=False)
         return True
     except Exception as exc:
         console.print(f"[yellow]Full security rescan skipped: {exc}[/yellow]")
         return False
 
 
-async def _security_rescan_from_full_parse(repo_path: Any, exclude_patterns: list[str]) -> None:
+async def _security_rescan_from_full_parse(
+    repo_path: Any, exclude_patterns: list[str]
+) -> str | None:
     """Full-replace security rescan over every tracked working-tree file.
 
     Symbol-name findings (``SYMBOL_NAME_KINDS``) need the parsed symbols, so
@@ -1448,4 +1456,4 @@ async def _security_rescan_from_full_parse(repo_path: Any, exclude_patterns: lis
     parsed_files, source_map, _graph_builder, _repo_structure, _file_count = _build_repo_graph(
         repo_path, exclude_patterns, collect_sources=True
     )
-    await rescan_repo_security(repo_path, parsed_files, source_map)
+    return await rescan_repo_security(repo_path, parsed_files, source_map)

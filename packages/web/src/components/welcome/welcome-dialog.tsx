@@ -17,11 +17,10 @@ import type { WelcomeLens } from "@/lib/welcome-moment";
 import {
   MOMENT_BODY,
   MOMENT_DISPLAY,
-  MOMENT_EMPHASIS,
+  MOMENT_EYEBROW,
   MOMENT_ENTER,
   MOMENT_GROUND,
   MOMENT_GUTTER,
-  MOMENT_MICRO,
   MOMENT_SHEET,
   MomentBand,
 } from "@/components/layout/moment-shell";
@@ -72,8 +71,8 @@ export function advancesOnEnter(e: KeyboardEvent<HTMLElement>): boolean {
 
 /**
  * The three-step welcome: what repowise found, the agent that can read it
- * (waiting for its first call), and the first questions to ask it. Built on the What's new shell with a plum-to-blue
- * band. Esc or the close button ends it at any step; Enter moves on.
+ * (waiting for its first call), and the first questions to ask it. Built on the What's new
+ * shell. Esc or the close button ends it at any step; Enter moves on.
  */
 export function WelcomeDialog(props: WelcomeDialogProps) {
   const { open, onOpenChange, repoId } = props;
@@ -135,13 +134,13 @@ export function WelcomeDialog(props: WelcomeDialogProps) {
         {/* Band and body scroll; the footer and the close button stay put. */}
         <div ref={body} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <MomentBand tone="welcome">
-            <p className={`${MOMENT_MICRO} pr-10`}>{t("eyebrow")}</p>
+            <p className={`${MOMENT_EYEBROW} pr-10`}>{t("eyebrow")}</p>
             <div key={step} className={MOMENT_ENTER}>
-              <DialogTitle ref={heading} tabIndex={-1} className={`${MOMENT_DISPLAY} mt-3 outline-none`}>
+              <DialogTitle ref={heading} tabIndex={-1} className={`${MOMENT_DISPLAY} mt-1 outline-none`}>
                 <StepTitle step={step} repoName={props.repoName} />
               </DialogTitle>
               <DialogDescription
-                className={`${MOMENT_BODY} mt-3 max-w-[56ch] text-[var(--color-text-secondary)] [text-wrap:pretty]`}
+                className={`${MOMENT_BODY} mt-2 max-w-[56ch] text-[var(--color-text-secondary)] [text-wrap:pretty]`}
               >
                 <StepLede step={step} fileCount={props.fileCount} years={props.years} setup={setup} />
               </DialogDescription>
@@ -230,10 +229,9 @@ export function StepFooter({
 
 function StepTitle({ step, repoName }: { step: Step; repoName: string }) {
   const t = useTranslations("welcome");
-  const em = (chunks: ReactNode) => <span style={MOMENT_EMPHASIS}>{chunks}</span>;
-  if (step === "repo") return <>{t.rich("repo.title", { name: repoName, em })}</>;
-  if (step === "agent") return <>{t.rich("agent.title", { em })}</>;
-  return <>{t.rich("ask.title", { em })}</>;
+  if (step === "repo") return <>{t("repo.title", { name: repoName })}</>;
+  if (step === "agent") return <>{t("agent.title")}</>;
+  return <>{t("ask.title")}</>;
 }
 
 function StepLede({

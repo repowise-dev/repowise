@@ -16,7 +16,7 @@ import hashlib
 import ipaddress
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,7 +38,7 @@ from ..part_kinds import (
     store_kind,
 )
 from ..service_names import DeployedWorkload, ServiceNameMap
-from ..service_names.base import image_name
+from ..service_names.base import image_name, known_image_name
 from ..service_names.images import BROKER, IMAGE_KINDS, QUEUE, STORE
 from ..system_graph import names_whole_services, node_id, provided_id
 from .access import services_first
@@ -282,7 +282,7 @@ class _Builder:
                 self._add_unit(unit)
             elif unit.kind in (STORE, BROKER):
                 product = next((image_name(i.base) for i in unit.images), unit.name)
-                self._add_stores(unit.workloads, unit.kind, product)
+                self._add_stores(unit.workloads, unit.kind, product, unit)
             else:
                 self._not_drawn(unit.workloads)
         for image in self._deployment.outside:
@@ -321,7 +321,6 @@ class _Builder:
             self._service_name(unit.repo, service) if only else unit.name,
             "deploy_file" if workloads else "runnable_code",
             repo=unit.repo,
-            repos={unit.repo, *(i.repo for i in unit.images)},
             service_id=node_id(unit.repo, service),
             path=unit.folder,
             detail={"command": started, "schedule": schedule},
@@ -332,18 +331,75 @@ class _Builder:
         for workload in workloads:
             self._started_by(node, workload)
             self._by_workload[(workload.file, workload.name)] = node
+        self._built_from(node, unit)
+
+    def _built_from(self, node: _Node, unit: DeployedUnit) -> None:
+        """Say which repos and Dockerfiles *node* was read from beside its deploy files."""
+        node.repos.add(unit.repo)
         for image in unit.images:
+            node.repos.add(image.repo)
             says = f"starts {image.command}" if image.command else f"builds on {image.base}"
             node.evidence.add(image.repo, image.file, None, says)
 
-    def _add_stores(self, workloads: Iterable[DeployedWorkload], kind: str, product: str) -> None:
+    def _add_stores(
+        self,
+        workloads: Collection[DeployedWorkload],
+        kind: str,
+        product: str,
+        unit: DeployedUnit | None = None,
+    ) -> None:
         for workload in workloads:
             if workload.once:  # a job that fills the store, with the store's image
                 self._not_drawn([workload])
-            else:
-                self._add_store(workload, kind, product)
+                continue
+            self._add_store_read(workload, workloads, kind, product, unit)
 
-    def _add_store(self, workload: DeployedWorkload, kind: str, product: str) -> None:
+    def _add_store_read(
+        self,
+        workload: DeployedWorkload,
+        workloads: Collection[DeployedWorkload],
+        kind: str,
+        product: str,
+        unit: DeployedUnit | None,
+    ) -> None:
+        """Add the store *workload* starts, with no repo that its product is not known from."""
+        lent = self._lent(workload, workloads, product)
+        if unit is not None and unit.repo != workload.repo:
+            own = _own_entries(workload, workloads)
+            image = next(filter(None, map(_store_image, [lent] if lent else own)), "")
+            if image:
+                kind, product = IMAGE_KINDS[image], image
+            named = workload.name == product and not own
+            if image or named or self._runs(workload, product):  # the Dockerfile says no more
+                unit = None
+        node = self._add_store(workload, kind, product)
+        if lent is not None:
+            self._started_by(node, lent)
+        if unit is not None:
+            self._built_from(node, unit)
+
+    def _lent(
+        self, workload: DeployedWorkload, workloads: Collection[DeployedWorkload], product: str
+    ) -> DeployedWorkload | None:
+        """The entry of another repo that says what *workload* runs, None when its own does."""
+        if (
+            workload.name == product
+            or _own_entries(workload, workloads)
+            or self._runs(workload, product)
+        ):
+            return None
+        said = (w for w in workloads if w.name == workload.name and _says_image(w))
+        # One is enough: a store's image, else what leads to the Dockerfile that says it.
+        return min(said, key=lambda w: (not _store_image(w), w.repo is None, w.file), default=None)
+
+    def _runs(self, workload: DeployedWorkload, product: str) -> bool:
+        """Whether any deploy file of the repo of *workload* runs *product* by that name."""
+        return any(
+            (w.repo, w.name) == (workload.repo, workload.name) and _store_image(w) == product
+            for w in self._names.workloads
+        )
+
+    def _add_store(self, workload: DeployedWorkload, kind: str, product: str) -> _Node:
         key = "product" if kind == STORE else "broker"
         node = self._node(
             _Node(
@@ -356,6 +412,7 @@ class _Builder:
         )
         self._started_by(node, workload)
         self._by_workload[(workload.file, workload.name)] = node
+        return node
 
     def _not_drawn(self, workloads: Iterable[DeployedWorkload]) -> None:
         for workload in workloads:
@@ -814,6 +871,25 @@ def _around(units: list[tuple[DeployedUnit, _Node]], file: str) -> list[tuple[De
     holding = [(u, n) for u, n in units if not u.folder or file.startswith(f"{u.folder}/")]
     innermost = max((u.folder for u, _ in holding), key=len, default="")
     return [(u, n) for u, n in holding if u.folder == innermost]
+
+
+def _says_image(workload: DeployedWorkload) -> bool:
+    """Whether its own deploy file says what it runs: not for ``image: ${DB_IMAGE}``."""
+    return workload.folder is not None or bool(known_image_name(workload.image))
+
+
+def _own_entries(
+    workload: DeployedWorkload, workloads: Iterable[DeployedWorkload]
+) -> list[DeployedWorkload]:
+    """Those of *workloads* that say the image of *workload* in its own repo."""
+    own = (workload.repo, workload.name)
+    return [w for w in workloads if (w.repo, w.name) == own and _says_image(w)]
+
+
+def _store_image(workload: DeployedWorkload) -> str:
+    """The known store or broker its deploy file runs as it is, else ``""``."""
+    image = known_image_name(workload.image) if workload.folder is None else ""
+    return image if IMAGE_KINDS.get(image) in (STORE, BROKER) else ""
 
 
 def _listens(unit: DeployedUnit) -> bool:

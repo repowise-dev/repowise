@@ -192,6 +192,8 @@ class WorkspaceContractDetail(BaseModel):
     #: system graph's diagnostics.
     #: None for providers, for linked consumers, and when no graph is built.
     unmatched_reason: str | None = None
+    #: Set only when this call surely has no route.
+    missing_route: WorkspaceMissingRoute | None = None
 
 
 class WorkspaceCoChangeEvidence(BaseModel):
@@ -431,6 +433,9 @@ class WorkspaceUnmatchedConsumer(BaseModel):
     sites: int = 1
     #: Set only when the call surely has no route; absent, it is only unmatched.
     missing_route: WorkspaceMissingRoute | None = None
+    #: The HTTP path in the letter case the code writes, when the id lost it.
+    #: Read from the contract when the row is served, not stored with it.
+    path: str | None = None
 
 
 class WorkspaceUnmatchedCounts(BaseModel):
@@ -747,6 +752,27 @@ class WorkspaceDependencyCycle(BaseModel):
     async_legs: int = 0
 
 
+class WorkspaceEmptyMatcher(BaseModel):
+    """A name in a dependency rule that matches no service, so the rule has no effect."""
+
+    #: The rule, as the CLI prints it.
+    where: str
+    matcher: str
+    suggestion: str | None = None
+
+
+class WorkspaceRenamedMatcher(BaseModel):
+    """A name in a dependency rule that a service had before it was renamed."""
+
+    where: str
+    matcher: str
+    #: What those services are called now.
+    suggestion: str
+    #: What the rule covers until the name is written out.
+    covers: Literal["earlier", "current", "both", "neither"]
+    message: str
+
+
 class WorkspaceConformanceResponse(BaseModel):
     version: int = 1
     #: ``None`` when the check has not run. Zero violations means "clean" only
@@ -768,6 +794,14 @@ class WorkspaceConformanceResponse(BaseModel):
     #: anything; ``None`` on a report written before evidence was recorded.
     cycles_determined: bool | None = None
     evidence: WorkspaceGraphEvidence | None = None
+    #: The names in the rules that are not what they seem, of the whole workspace also when
+    #: *repo* narrows the findings. ``None`` on a report written before they were looked for.
+    empty_matchers: list[WorkspaceEmptyMatcher] | None = None
+    #: Why a name that matches nothing could not be told from one of a repo not read.
+    matchers_not_checked: str | None = None
+    renamed_matchers: list[WorkspaceRenamedMatcher] | None = None
+    #: What patterns cover since the last update changed service names, one sentence each.
+    pattern_changes: list[str] = []
 
 
 class WorkspaceNodeArchitectureRole(BaseModel):

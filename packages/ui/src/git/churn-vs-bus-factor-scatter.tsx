@@ -260,7 +260,7 @@ export function ChurnVsBusFactorScatter({
                 disabled={!onSelect}
                 className={cn(
                   "truncate text-left font-mono text-[var(--color-text-secondary)]",
-                  onSelect && "hover:text-[var(--color-accent-primary)] cursor-pointer",
+                  onSelect && "hover:text-[var(--color-text-primary)] cursor-pointer",
                 )}
                 title={p.file_path}
               >

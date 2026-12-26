@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import networkx as nx
 import pytest
 from sqlalchemy import text
 
@@ -22,6 +23,7 @@ from repowise.core.persistence.crud import (
     get_generation_job,
     update_job_status,
     upsert_generation_job,
+    upsert_page,
     upsert_repository,
 )
 from repowise.core.pipeline.index_persistence import index_persistence
@@ -400,6 +402,7 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
         source_map={},
         graph_builder=SimpleNamespace(graph=lambda: object(), pagerank=lambda: {}),
         repo_structure=object(),
+        knowledge_graph_result=SimpleNamespace(to_dict=lambda: {"layers": []}),
         repo_name="test-repo",
         git_meta_map={},
     )
@@ -442,6 +445,8 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
 
     generator.generate_all.assert_awaited_once()
     assert generator.generate_all.await_args.kwargs["repo_path"] == Path(repo_path)
+    # The stored file still holds the graph of the run before.
+    assert generator.generate_all.await_args.kwargs["kg_data"] == {"layers": []}
 
 
 @pytest.mark.asyncio
@@ -499,6 +504,7 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
         source_map={},
         graph_builder=SimpleNamespace(graph=lambda: object(), pagerank=lambda: {}),
         repo_structure=object(),
+        knowledge_graph_result=SimpleNamespace(to_dict=lambda: {"layers": []}),
         repo_name="test-repo",
         git_meta_map={},
     )
@@ -540,30 +546,36 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_incremental_page_regen_renders_a_new_cycle_page(tmp_path):
+async def test_incremental_page_regen_renders_a_missing_infra_page(tmp_path):
     """A sync renders structure pages the file-scoped pass cannot reach.
 
-    The same ids ``repowise update`` renders: here a cycle the store has no
-    page for, rendered from the whole parse with the ladder scoped to its id.
+    The same ids ``repowise update`` renders: here an infra page the store
+    lacks, rendered from the whole parse with the ladder scoped to its id.
     """
-    from repowise.core.generation.models import compute_page_id, scc_page_slug
+    from repowise.core.generation.models import compute_page_id
 
     repo_path = tmp_path
     (repo_path / ".repowise").mkdir()
     (repo_path / ".repowise" / "state.json").write_text(
         '{"last_sync_commit": "base-sha"}', encoding="utf-8"
     )
-    cycle = frozenset({"src/a.py", "src/b.py"})
+    dockerfile = SimpleNamespace(
+        file_info=SimpleNamespace(
+            path="Dockerfile",
+            language="dockerfile",
+            is_test=False,
+            is_api_contract=False,
+            size_bytes=100,
+        ),
+        symbols=[],
+    )
     result = SimpleNamespace(
         file_count=10,
-        parsed_files=[],
+        parsed_files=[dockerfile],
         source_map={},
-        graph_builder=SimpleNamespace(
-            graph=lambda: object(),
-            pagerank=lambda: {},
-            strongly_connected_components=lambda: [cycle],
-        ),
+        graph_builder=SimpleNamespace(graph=lambda: object(), pagerank=lambda: {}),
         repo_structure=object(),
+        knowledge_graph_result=SimpleNamespace(to_dict=lambda: {"layers": []}),
         repo_name="test-repo",
         git_meta_map={},
     )
@@ -590,11 +602,71 @@ async def test_incremental_page_regen_renders_a_new_cycle_page(tmp_path):
             Path(repo_path), result, llm_client=object(), job_config={}, progress=None
         )
 
-    cycle_id = compute_page_id("scc_page", scc_page_slug(sorted(cycle)))
     file_pass, structure_pass = generator.generate_all.await_args_list
     assert "only_page_ids" not in file_pass.kwargs
-    assert structure_pass.kwargs["only_page_ids"] == {cycle_id}
+    assert file_pass.kwargs["kg_data"] == structure_pass.kwargs["kg_data"] == {"layers": []}
+    assert structure_pass.kwargs["only_page_ids"] == {compute_page_id("infra_page", "Dockerfile")}
     assert page_generator_cls.call_args_list[1].args[2].file_pages_only is False
+
+
+@pytest.mark.asyncio
+async def test_a_sync_links_the_pages_it_wrote_to_the_stored_ones(session_factory, tmp_path):
+    """They land after the wiki was linked, with the links of their own run only."""
+    from repowise.core.generation.models import GeneratedPage
+    from repowise.core.persistence.models import Page
+    from repowise.server.job_executor import _persist_index_result
+    from tests.unit.persistence.helpers import make_page_kwargs
+
+    link = {"target_page_id": "file_page:a.py", "anchor": "a.py", "kind": "file"}
+    async with session_factory() as session:
+        repo = await upsert_repository(session, name="r", local_path=str(tmp_path), settings={})
+        await upsert_page(
+            session,
+            **make_page_kwargs(
+                repo.id, page_id="file_page:b.py", target_path="b.py", metadata={"wiki_links": [link]}
+            ),
+        )
+        await session.commit()
+    written = GeneratedPage(
+        page_id="file_page:a.py",
+        page_type="file_page",
+        title="a.py",
+        content="A.",
+        source_hash="h",
+        model_name="template",
+        provider_name="template",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        generation_level=2,
+        target_path="a.py",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+        metadata={"wiki_links": [], "backlinks": []},
+    )
+    graph = nx.DiGraph()
+    graph.add_edge("b.py", "a.py", edge_type="imports")
+    result = SimpleNamespace(
+        graph_builder=SimpleNamespace(graph=lambda: graph, pagerank=lambda: {})
+    )
+    run = SimpleNamespace(
+        spec=SimpleNamespace(repo_id=repo.id),
+        session_factory=session_factory,
+        progress=None,
+        vector_store=None,
+    )
+
+    with (
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock(return_value=[])),
+        patch("repowise.core.persistence.crud.analysis.actions.write_read_snapshots", AsyncMock()),
+    ):
+        await _persist_index_result(run, result, [written])
+
+    async with session_factory() as session:
+        page = await session.get(Page, (repo.id, "file_page:a.py"))
+        metadata = json.loads(page.metadata_json)
+    assert [b["source_page_id"] for b in metadata["backlinks"]] == ["file_page:b.py"]
+    assert [r["reason"] for r in metadata["related_pages"]] == ["imported-by"]
 
 
 # ---------------------------------------------------------------------------
@@ -1240,9 +1312,9 @@ async def test_stale_structure_lookup_degrades_only_on_a_store_failure(session_f
 
     with patch(
         "repowise.core.persistence.get_stale_update_targets",
-        AsyncMock(return_value=([], {"scc_page:scc-1"})),
+        AsyncMock(return_value=([], {"infra_page:Dockerfile"})),
     ):
-        assert await _stale_structure_ids(session_factory, "repo-id") == {"scc_page:scc-1"}
+        assert await _stale_structure_ids(session_factory, "repo-id") == {"infra_page:Dockerfile"}
 
 
 def _callback() -> JobProgressCallback:

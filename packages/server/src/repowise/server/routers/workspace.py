@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -28,6 +28,7 @@ from repowise.core.workspace.repo_stats import (
 )
 from repowise.core.workspace.store import read_member_stats, repo_stamp, store_path
 from repowise.server.deps import (
+    enforce_every_repo_scope,
     get_cross_repo_enricher,
     get_workspace_config,
     resolve_session_factory,
@@ -85,26 +86,26 @@ def _require_workspace(ws_config: object) -> None:
         raise HTTPException(status_code=404, detail="Not running in workspace mode")
 
 
-def _member_stats(ws_config, ws_root: Path, read=query_repo_stats) -> dict[str, dict]:
+def _member_stats(ws_config, ws_root: Path) -> dict[str, dict]:
     """``alias -> member stats`` for every configured repo: the workspace
-    store's row when it is current, else *read* of the repo's own ``wiki.db``.
+    store's row when it is current, else a live read of the repo's own ``wiki.db``.
     Blocking (stats and SQLite), so callers run it in a worker thread."""
     wanted = {r.alias: (ws_root / r.path).resolve() for r in ws_config.repos}
     stored = read_member_stats(store_path(ws_root), wanted)
     return {
-        alias: stored[alias] if alias in stored else _read_live(read, repo)
+        alias: stored[alias] if alias in stored else _read_live(repo)
         for alias, repo in wanted.items()
     }
 
 
-#: The last live read per ``(reader, wiki.db)``: ``(stamp, stats)``. The store's
+#: The last live read per ``wiki.db``: ``(stamp, stats)``. The store's
 #: row goes stale on the first write the server itself makes to an index, so
 #: without this every page load re-ran the aggregates (a second on a large one).
-_live_stats: dict[tuple[Callable[[Path], dict], Path], tuple[str, dict[str, Any]]] = {}
+_live_stats: dict[Path, tuple[str, dict[str, Any]]] = {}
 
 
-def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
-    """*read* of *repo*'s ``wiki.db``, kept until the index or its state file
+def _read_live(repo: Path) -> dict[str, Any]:
+    """The stats in *repo*'s ``wiki.db``, kept until the index or its state file
     moves (the same stamps that make the store's row current), or the
     checkout appears or goes."""
     db = repo_db_path(repo)
@@ -113,14 +114,14 @@ def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
         return f"{int(repo.is_dir())}|{repo_stamp(repo)}|{db_stamp(db)}"
 
     before = stamp()
-    hit = _live_stats.get((read, db))
+    hit = _live_stats.get(db)
     if hit is not None and hit[0] == before:
         return dict(hit[1])
-    stats = read(db)
+    stats = query_repo_stats(db)
     # A write that landed mid-read leaves nothing kept, and so does a read that
     # failed (an indexed repo with no repo row read): the next call reads again.
     if stamp() == before and (stats.get("status") != "indexed" or stats.get("repo_id")):
-        _live_stats[(read, db)] = (before, stats)
+        _live_stats[db] = (before, stats)
     return dict(stats)
 
 
@@ -566,7 +567,11 @@ async def get_diagnostics(
     from repowise.core.workspace.diagnostics import ExtractionDiagnostics
 
     # Through the model, so an older artifact is served in today's shape.
-    return WorkspaceExtractionDiagnostics(**ExtractionDiagnostics.from_dict(diagnostics).to_dict())
+    served = ExtractionDiagnostics.from_dict(diagnostics).to_dict()
+    paths = reads.unmatched_paths(enricher.contracts, served["unmatched_consumers"])
+    for u in served["unmatched_consumers"]:
+        u["path"] = paths.get((u["repo"], u["file_path"], u["contract_id"]))
+    return WorkspaceExtractionDiagnostics(**served)
 
 
 # ---------------------------------------------------------------------------
@@ -707,6 +712,76 @@ async def get_test_impact(
 #: Per repository, per horizon: enough to say what leads, not a second copy of
 #: each repository's own list.
 WORKSPACE_ACTIONS_PER_REPO = 2
+#: Calls with no route that the step names, per pair of repositories.
+MISSING_ROUTES_NAMED = 3
+
+
+def _missing_route_action(
+    diagnostics: dict | None, contracts: list[dict]
+) -> WorkspaceCrossRepoAction | None:
+    """The calls that surely have no route, as one step. A call that is only
+    unmatched asks for no work and is not here."""
+    rows = [u for u in (diagnostics or {}).get("unmatched_consumers", []) if u.get("missing_route")]
+    if not rows:
+        return None
+    n = len(rows)
+    return WorkspaceCrossRepoAction(
+        kind="missing_route",
+        title=f"Check {n} call{'' if n == 1 else 's'} with no route",
+        impact=" ".join([*_missing_routes_said(rows, contracts), *_missing_route_uses_said(rows)]),
+        count=n,
+        repos=sorted({repo for u in rows for repo in (u["repo"], u["missing_route"]["repo"])}),
+    )
+
+
+def _missing_routes_said(rows: list[dict], contracts: list[dict]) -> list[str]:
+    """What each repository calls, and the repository and commit that have no route for it."""
+    paths = reads.unmatched_paths(contracts, rows)
+    # A row is one file, so a call two files make counts twice and is named once.
+    asked: dict[tuple[str, str, str], Counter[str]] = {}
+    for u in rows:
+        missing = u["missing_route"]
+        key = (u["repo"], missing["repo"], (missing.get("commit") or "")[:7])
+        method, path = u["contract_id"].split("::", 2)[1:]
+        path = paths.get((u["repo"], u["file_path"], u["contract_id"]), path)
+        asked.setdefault(key, Counter())[f"`{method} {path}`"] += 1
+    said = []
+    for (caller, target, commit), calls in asked.items():
+        at = f", read at commit {commit}" if commit else ""
+        said.append(f"`{caller}` calls {_calls_listed(calls)}. No route in `{target}` fits{at}.")
+    return said
+
+
+def _calls_listed(calls: Counter[str]) -> str:
+    """The first few calls by name, and how many more there are."""
+    named = [
+        call if files == 1 else f"{call} in {files} files"
+        for call, files in list(calls.items())[:MISSING_ROUTES_NAMED]
+    ]
+    if (more := len(calls) - MISSING_ROUTES_NAMED) > 0:
+        named.append(f"{more} more")
+    return " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
+
+
+def _missing_route_uses_said(rows: list[dict]) -> list[str]:
+    """What is proven of the use of the functions that make the calls.
+
+    ``missingRouteProse`` in the UI package says it of one call: keep the two verdicts alike.
+    """
+    n = len(rows)
+    usage = Counter(u["missing_route"].get("usage") for u in rows)
+
+    def which(count: int) -> str:
+        return f"{count} of them" if count < n else "it" if n == 1 else "them"
+
+    said = []
+    if unused := usage["unused"]:
+        end = "it is probably a leftover" if unused == 1 else "they are probably leftovers"
+        said.append(f"Nothing in this workspace uses {which(unused)}, so {end}.")
+    if used := usage["used"]:
+        end = "it" if used == 1 else "they"
+        said.append(f"Code outside tests uses {which(used)}, so {end} may fail for users.")
+    return said
 
 
 def _lead_work(horizon: dict) -> list[dict]:
@@ -823,6 +898,10 @@ async def get_workspace_actions(
                 repos=impacted,
             )
         )
+    if enricher is not None:
+        missing = _missing_route_action(enricher.get_diagnostics(), enricher.contracts)
+        if missing is not None:
+            cross_repo.append(missing)
     return WorkspaceActionsResponse(repos=repos, cross_repo=cross_repo)
 
 
@@ -1154,6 +1233,7 @@ async def sync_workspace(
     from repowise.server.routers.repos import _refuse_when_indexing_is_external
     from repowise.server.schemas import WorkspaceSyncResult
 
+    await enforce_every_repo_scope(request)
     _require_workspace(ws_config)
     _refuse_when_indexing_is_external()
 
@@ -1329,6 +1409,7 @@ async def remove_workspace_repo(
     running server state (session factories, FTS, repo id mappings) so
     the change takes effect immediately without requiring a restart.
     """
+    await enforce_every_repo_scope(request)
     _require_workspace(ws_config)
 
     ws_root = getattr(request.app.state, "workspace_root", None)

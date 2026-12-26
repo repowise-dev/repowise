@@ -111,7 +111,7 @@ naming the tool for each question kind:
 
 - `AGENTS.md`, and the shared instruction block Cursor, Copilot, Kiro, opencode
   and Hermes receive (`agent_targets/instructions.py`), lead with
-  `AGENT_STEER`: call a Repowise tool first for any question about the
+  `AGENT_STEER`: call a Repowise MCP tool first for any question about the
   codebase.
 - `CLAUDE.md`, the workspace `CLAUDE.md` and the Claude Code session-start hook
   lead with `AGENT_STEER_DEFERRED`. Claude Code defers MCP tool schemas, so

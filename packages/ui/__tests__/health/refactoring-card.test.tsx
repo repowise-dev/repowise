@@ -161,10 +161,10 @@ describe("the row's labels and action", () => {
     }
   });
 
-  it("keeps score, effort and findings on the line and the ranking behind a tip", () => {
+  it("keeps score, effort and the findings count on the line, once, and the ranking behind a tip", () => {
     render(<RefactoringCard target={target()} />);
     expect(screen.getByText("Score 1.0/10")).toBeInTheDocument();
-    expect(screen.getByText("3 findings")).toBeInTheDocument();
+    expect(screen.getAllByText(/3 findings/)).toHaveLength(1);
     expect(screen.queryByText(/leverage/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/NLOC/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "How this file ranks" })).toBeInTheDocument();
@@ -182,13 +182,24 @@ describe("the row's labels and action", () => {
     expect(screen.queryByText("test")).not.toBeInTheDocument();
   });
 
-  it("shows the core action sentence as the row's action line", () => {
+  it("shows the core action sentence, unlabelled", () => {
     render(
       <RefactoringCard target={target({ primary_suggestion: "Split this function." })} />,
     );
-    expect(screen.getByText("Action").parentElement?.textContent).toBe(
-      "ActionSplit this function.",
-    );
+    expect(screen.getByText("Split this function.")).toBeInTheDocument();
+    expect(screen.queryByText("Action")).not.toBeInTheDocument();
+  });
+
+  it("rounds the score as every other surface does", () => {
+    render(<RefactoringCard target={target({ score: 1.26 })} />);
+    expect(screen.getByText("Score 1.2/10")).toBeInTheDocument();
+  });
+
+  it("says how many are open only when some are not", () => {
+    const { rerender } = render(<RefactoringCard target={target({ open_finding_count: 3 })} />);
+    expect(screen.queryByText(/ open$/)).not.toBeInTheDocument();
+    rerender(<RefactoringCard target={target({ open_finding_count: 1 })} />);
+    expect(screen.getByText("1 open")).toBeInTheDocument();
   });
 
   it("offers a checkbox for the finding the row names", () => {

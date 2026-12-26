@@ -50,6 +50,49 @@ async def _analyzed_commit(session: Any, repo_id: str) -> str | None:
     return get_head_commit(local_path) if local_path is not None else None
 
 
+async def leave_out_false_positives(session: Any, repo_id: str) -> None:
+    """Score each file with a marked false positive again, without that finding.
+
+    An analysis scores a file before its findings meet the marks people left on
+    them, so every writer of an analysis runs this over the rows it wrote. Files
+    without such a mark are not touched.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.analysis.health.governance import GOVERNANCE_BIOMARKERS
+    from repowise.core.analysis.health.history_refresh import replace_markers
+    from repowise.core.analysis.health.scoring import SCORE_FIELDS
+    from repowise.core.persistence.crud import (
+        get_detected_findings,
+        get_file_language_map,
+        get_health_metrics,
+    )
+    from repowise.core.persistence.models import HealthFinding
+
+    marked = select(HealthFinding.file_path).where(
+        HealthFinding.repository_id == repo_id, HealthFinding.status == "false_positive"
+    )
+    paths = sorted(set((await session.execute(marked)).scalars()))
+    if not paths:
+        return
+    by_path: dict[str, list[Any]] = {}
+    for finding in await get_detected_findings(session, repo_id, file_paths=paths):
+        if finding.biomarker_type not in GOVERNANCE_BIOMARKERS:
+            by_path.setdefault(finding.file_path, []).append(finding)
+    languages = await get_file_language_map(session, repo_id)
+    for metric in await get_health_metrics(session, repo_id, file_paths=paths):
+        rows = by_path.get(metric.file_path, [])
+        if not any(row.status == "false_positive" for row in rows):
+            continue
+        language = languages.get(metric.file_path, "")
+        rescored = replace_markers(metric, rows, frozenset(), [], language)
+        for name in SCORE_FIELDS:
+            setattr(metric, name, getattr(rescored, name))
+        for row, finding in zip(rows, rescored.findings, strict=True):
+            row.health_impact = finding.health_impact
+    await session.flush()
+
+
 async def snapshot_health_from_store(session: Any, repo_id: str) -> bool:
     """Append a ``HealthSnapshot`` built from the repository's stored rows.
 
@@ -128,22 +171,9 @@ def _read_skipped_head(repo_path: Any, rel_path: str) -> bytes | None:
 
 def _read_skipped_manifest_paths(repo_path: Any) -> list[str]:
     """Read paths marked as 'generated' in .repowise/skipped_files.txt."""
-    if repo_path is None:
-        return []
-    skipped_file = Path(repo_path) / ".repowise" / "skipped_files.txt"
-    if not skipped_file.is_file():
-        return []
-    paths: list[str] = []
-    try:
-        for line in skipped_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 3 and parts[2].strip() == "generated":
-                paths.append(parts[0].strip())
-    except OSError as exc:
-        logger.warning("skipped_files_manifest_read_failed", error=str(exc))
-    return paths
+    from repowise.core.ingestion.skipped_files import read_skipped_files
+
+    return [row.path for row in read_skipped_files(repo_path) if row.reason == "generated"]
 
 
 def _collect_skipped_generated_paths(
@@ -298,6 +328,7 @@ async def _persist_health_subsystems(
     findings = list(getattr(hr, "findings", None) or [])
     async with session.begin_nested():
         await save_health_findings(session, repo_id, findings)
+        await leave_out_false_positives(session, repo_id)
         await save_refactoring_suggestions(
             session,
             repo_id,
@@ -343,6 +374,35 @@ async def _persist_health_subsystems(
             )
 
 
+def _scored_nothing(report: Any) -> bool:
+    """Whether *report* comes from a broken pass: one that scored nothing is that,
+    not a clean repository, and must not replace the stored rows."""
+    return not getattr(report, "metrics", None) and not getattr(report, "findings", None)
+
+
+async def save_scores_and_findings(
+    session: Any, repo_id: str, report: Any, *, analyzed_commit: str | None, repo_path: Any
+) -> bool:
+    """Replace the metrics and findings with *report*'s and add a snapshot, for a
+    caller that rescores every file without the read models of
+    :func:`save_full_health_report`. False when a broken pass left all as it was.
+    """
+    from repowise.core.persistence.crud import save_health_findings, save_health_metrics
+
+    if _scored_nothing(report):
+        return False
+    await save_health_metrics(
+        session, repo_id, list(report.metrics or []), analyzed_commit=analyzed_commit
+    )
+    await save_health_findings(session, repo_id, list(report.findings or []))
+    await persist_skipped_generated_placeholders(
+        session, repo_id, repo_path=repo_path, analyzed_commit=analyzed_commit
+    )
+    await leave_out_false_positives(session, repo_id)
+    await snapshot_health_from_store(session, repo_id)
+    return True
+
+
 async def save_full_health_report(
     session: Any,
     repo_id: str,
@@ -379,15 +439,13 @@ async def save_full_health_report(
 
     hr = health_report
     metrics = list(getattr(hr, "metrics", None) or [])
-    findings = list(getattr(hr, "findings", None) or [])
     # Store origin for skipped generated files so origin_clause holds them out (#6303).
     skipped_paths = _collect_skipped_generated_paths(
         skipped_generated_files, traversal_stats, repo_path
     )
     existing_paths = {p for m in metrics if (p := _metric_file_path(m)) is not None}
     gen_metrics = _build_skipped_generated_metrics(skipped_paths, existing_paths, repo_path)
-    if not metrics and not findings:
-        # A pass that scored nothing is a broken pass, not a clean repository.
+    if _scored_nothing(hr):
         # Every write below replaces the repository's rows wholesale, so
         # honouring an empty report would delete every metric, resolve every
         # open plan a person has triaged, and empty both queues on the strength

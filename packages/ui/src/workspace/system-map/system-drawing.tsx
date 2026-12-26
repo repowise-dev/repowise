@@ -7,9 +7,10 @@
  * and numbers the steps.
  */
 
-import { memo, useId, useMemo, useState, type KeyboardEvent } from "react";
+import { memo, useId, useMemo, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { cn } from "../../lib/cn";
 import { OUTSIDE, OUTSIDE_ROW, connectionCounts, isLikely, type Connection } from "./connections";
+import { DOT_AT, DOT_DOWN, DOT_LINE, DOT_TEXT } from "./draw-rows";
 import { DETAIL_LINE, ICON, ICON_GAP, NAME_LINE, TITLE_LINE, TITLE_TOP, type DrawnBand, type DrawnPart, type Drawing } from "./draw-map";
 import { formatNumber } from "../../lib/format";
 import { NODE_ICON, TEXT_LINK } from "./map-styles";
@@ -24,6 +25,8 @@ const LINE = "var(--color-text-tertiary)";
 const INK = "var(--color-text-primary)";
 /** Past this many lines, those at rest step back so that a lit one stands out. */
 const MANY_LINES = 45;
+/** Past this many lit lines, each is lighter. */
+const MANY_LIT = 24;
 /** Counts drawn at once; past this they are only in the panel. */
 const MAX_LABELS = 14;
 
@@ -75,7 +78,7 @@ function litBy(lines: Drawing["lines"], id: string | null, trace: DrawnTrace | n
 }
 
 export function SystemDrawing({ drawing, stage, selected: chosen, trace, onSelect, onClear, onFold, copy }: SystemDrawingProps) {
-  const { layout, bands, lines } = drawing;
+  const { layout, bands, lines, dots } = drawing;
   const [under, setUnder] = useState<string | null>(null);
   const selected = chosen && layout.boxes.has(chosen) ? chosen : null;
   const lit = useMemo(() => litBy(lines, under && layout.boxes.has(under) ? under : selected, trace, selected), [lines, layout, under, selected, trace]);
@@ -107,20 +110,21 @@ export function SystemDrawing({ drawing, stage, selected: chosen, trace, onSelec
               <div key={band.key} role="group" aria-label={band.title ?? copy.bandServices}>
                 <BandTitle band={band} width={layout.width} onFold={() => onFold(band.key)} copy={copy} />
                 {band.row && <OutsideNames row={band.row} y={layout.boxes.get(OUTSIDE_ROW)!.y} lit={lit?.parts ?? null} onOpen={band.more ? () => onFold(band.key) : null} />}
-                {inOrder(band.parts, layout.boxes).map(({ drawn, at }) => (
-                  <PartBox
-                    key={drawn.part.id}
-                    drawn={drawn}
-                    at={at}
-                    kind={copy.kind(drawn.part.kind)}
-                    pressed={drawn.part.id === (trace?.start ?? selected)}
-                    faded={lit !== null && !lit.parts.has(drawn.part.id)}
-                    step={trace?.reached.get(drawn.part.id) ?? 0}
-                    copy={copy}
-                    onUnder={setUnder}
-                    onSelect={onSelect}
-                  />
-                ))}
+                {inOrder(band.parts, layout.boxes).map(({ drawn, at }) => {
+                  const { id } = drawn.part;
+                  const props: PartProps = {
+                    drawn,
+                    at,
+                    kind: copy.kind(drawn.part.kind),
+                    pressed: id === (trace?.start ?? selected),
+                    faded: lit !== null && !lit.parts.has(id),
+                    step: trace?.reached.get(id) ?? 0,
+                    copy,
+                    onUnder: setUnder,
+                    onSelect,
+                  };
+                  return dots ? <PartDot key={id} {...props} radius={dots.get(id)!} /> : <PartBox key={id} {...props} />;
+                })}
               </div>
             ))}
           </div>
@@ -229,7 +233,7 @@ function countLabel(line: Connection, laid: LaidLine): string {
   return there + back > 1 ? formatNumber(there + back) : "";
 }
 
-function Lines({ drawing: { layout, lines, bands }, lit, trace }: { drawing: Drawing; lit: Lit | null; trace: DrawnTrace | null }) {
+function Lines({ drawing: { layout, lines, bands, dots, crowded }, lit, trace }: { drawing: Drawing; lit: Lit | null; trace: DrawnTrace | null }) {
   const moving = trace !== null;
   const id = useId();
   const paths = useMemo(() => layout.lines.map((l) => ({ ...l, d: pathOf(l.curves), line: lines.get(l.id)! })), [layout, lines]);
@@ -243,7 +247,11 @@ function Lines({ drawing: { layout, lines, bands }, lit, trace }: { drawing: Dra
     );
     return words.flatMap((w) => (at.has(w.id) ? [{ id: w.id, text: w.text, at: at.get(w.id)! }] : []));
   }, [paths, lit, moving, layout, bands]);
-  const rest = paths.length > MANY_LINES ? 0.45 : 0.85;
+  const rest = dots ? 0.22 : paths.length > MANY_LINES ? 0.45 : 0.85;
+  // Among names, only what is looked at keeps its lines.
+  const alone = dots && (crowded || lit !== null);
+  // Lines pass behind the names there: thin, and lighter when there are many.
+  const litOpacity = !dots ? 1 : lit && lit.lines.size > MANY_LIT ? 0.4 : 0.75;
 
   return (
     <svg width={layout.width} height={layout.height} aria-hidden className="pointer-events-none absolute inset-0 overflow-visible">
@@ -252,22 +260,22 @@ function Lines({ drawing: { layout, lines, bands }, lit, trace }: { drawing: Dra
         <Marker id={`${id}-lit`} color={INK} />
       </defs>
       {paths
-        .filter((p) => !p.line.quiet || lit?.lines.has(p.id))
+        .filter((p) => (!p.line.quiet && !alone) || lit?.lines.has(p.id))
         // Lit lines go over the others.
         .sort((a, b) => Number(lit?.lines.has(a.id) ?? false) - Number(lit?.lines.has(b.id) ?? false))
         .map(({ id: key, d, line, forward, startArrow, endArrow }) => {
           const on = lit?.lines.has(key) ?? false;
           const marker = `url(#${id}-${on ? "lit" : "rest"})`;
           const color = on ? INK : LINE;
-          const width = strokeOf(line);
+          const width = dots ? 1 : strokeOf(line);
           // A path runs down the page; what a change reaches may lie above.
           const [top, bottom] = forward ? [line.from, line.to] : [line.to, line.from];
           const up = trace !== null && trace.reached.get(top)! > trace.reached.get(bottom)!;
           return (
-            <g key={key} data-line={line.role} fill="none" stroke={color} opacity={on ? 1 : lit ? 0.14 : rest}>
+            <g key={key} data-line={line.role} fill="none" stroke={color} opacity={on ? litOpacity : lit ? 0.14 : rest}>
               <path
                 d={d}
-                strokeWidth={on ? width + 0.4 : width}
+                strokeWidth={on && !dots ? width + 0.4 : width}
                 strokeDasharray={on && moving ? "6 4" : dashOf(line)}
                 className={on && moving ? cn("motion-safe:animate-[graph-marching-ants_1s_linear_infinite]", up && "[animation-direction:reverse]") : undefined}
                 markerStart={startArrow ? marker : undefined}
@@ -286,7 +294,7 @@ function Lines({ drawing: { layout, lines, bands }, lit, trace }: { drawing: Dra
   );
 }
 
-interface PartBoxProps {
+interface PartProps {
   drawn: DrawnPart;
   at: Placed;
   kind: string;
@@ -298,26 +306,62 @@ interface PartBoxProps {
   onSelect: (id: string) => void;
 }
 
-const PartBox = memo(function PartBox({ drawn: { part, kind: look, name, detail, said }, at, kind, pressed, faded, step, copy, onUnder, onSelect }: PartBoxProps) {
+/** What a part's button says and does, the same for a box and a dot. */
+function buttonProps({ drawn: { part, said }, at, kind, pressed, step, copy, onUnder, onSelect }: PartProps) {
+  return {
+    type: "button",
+    "data-part": part.id,
+    "aria-pressed": pressed,
+    // The kind is said once, also when the second line starts with it.
+    "aria-label": [part.label, said.startsWith(kind) ? null : kind, said, step ? copy.atStep(step) : null].filter(Boolean).join(", "),
+    title: [part.label, part.repo && [part.repo, part.path].filter(Boolean).join("/")].filter(Boolean).join(", "),
+    onClick: () => onSelect(part.id),
+    onPointerEnter: () => onUnder(part.id),
+    onPointerLeave: () => onUnder(null),
+    onFocus: (e: FocusEvent<HTMLButtonElement>) => e.currentTarget.matches(":focus-visible") && onUnder(part.id),
+    onBlur: () => onUnder(null),
+    style: { left: at.x, top: at.y, width: at.width, height: at.height },
+  } as const;
+}
+
+/** A part as a dot and its name, for a map with too many for boxes. */
+const PartDot = memo(function PartDot({ radius, ...props }: PartProps & { radius: number }) {
+  const { drawn, at, pressed, faded, step } = props;
+  return (
+    <button
+      {...buttonProps(props)}
+      className={cn(
+        "group absolute block cursor-pointer rounded-md text-left outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]",
+      )}
+    >
+      <svg width={at.width} height={at.height} aria-hidden className={cn("absolute inset-0 overflow-visible transition-opacity", faded && "opacity-35")}>
+        <circle cx={DOT_AT} cy={DOT_DOWN} r={radius} className={pressed ? "fill-[var(--color-accent-secondary)]" : "fill-[var(--color-text-secondary)] group-hover:fill-[var(--color-text-primary)]"} />
+      </svg>
+      <span className="absolute block w-max whitespace-pre rounded-sm bg-[var(--color-bg-root)] pr-1" style={{ left: DOT_TEXT - 3, top: DOT_DOWN - DOT_LINE / 2, paddingLeft: 3 }}>
+        {drawn.name.map((line, i) => (
+          <span key={i} data-fit className={cn("block w-max text-[13px] font-medium transition-opacity group-hover:text-[var(--color-text-primary)]", pressed ? "text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]", faded && "opacity-35")} style={{ lineHeight: `${DOT_LINE}px` }}>
+            {line}
+            {step > 0 && i === drawn.name.length - 1 && (
+              <span aria-hidden className="ml-1.5 inline-grid h-4 min-w-4 place-items-center rounded-full bg-[var(--color-text-primary)] px-1 text-[10px] font-semibold leading-none text-[var(--color-text-inverse)]">
+                {step}
+              </span>
+            )}
+          </span>
+        ))}
+      </span>
+    </button>
+  );
+});
+
+const PartBox = memo(function PartBox(props: PartProps) {
+  const { drawn: { kind: look, name, detail }, at, pressed, faded, step } = props;
   const { outline, back, detail: over, inset } = PART_SHAPES[look.shape];
   const { width, height } = at;
   const Icon = look.icon;
-  // The kind is said once, also when the second line starts with it.
-  const words = [part.label, said.startsWith(kind) ? null : kind, said, step ? copy.atStep(step) : null].filter(Boolean).join(", ");
   const solid = look.place === "data" || look.place === "outside";
   return (
     <button
-      type="button"
-      data-part={part.id}
-      aria-pressed={pressed}
-      aria-label={words}
-      title={[part.label, part.repo && [part.repo, part.path].filter(Boolean).join("/")].filter(Boolean).join(", ")}
-      onClick={() => onSelect(part.id)}
-      onPointerEnter={() => onUnder(part.id)}
-      onPointerLeave={() => onUnder(null)}
-      onFocus={(e) => e.currentTarget.matches(":focus-visible") && onUnder(part.id)}
-      onBlur={() => onUnder(null)}
-      style={{ left: at.x, top: at.y, width, height }}
+      {...buttonProps(props)}
       className={cn(
         "group absolute block cursor-pointer rounded-lg text-left outline-none transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[9px] focus-visible:outline-[var(--color-focus-ring)]",
         faded && "opacity-60",

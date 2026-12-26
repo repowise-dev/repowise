@@ -172,6 +172,14 @@ def test_a_run_all_selection_says_why_and_an_unscored_change_says_why() -> None:
     assert "## Score and tests" not in render_change_markdown(_response())
 
 
+def test_the_verdict_counts_test_files_for_a_selection_and_tests_otherwise() -> None:
+    calm = {"test_gaps": [], "cochange_warnings": [], "affected_signals": [], "transitive_affected": [], "transitive_total": 0}
+    by_file = render_change_markdown(_response(**calm, review=_review(total=3, tests_to_run_kind="test_file")))
+    assert "3 files changed, 3 test files to run." in by_file
+    by_test = render_change_markdown(_response(**calm, review=_review(total=1, tests_to_run_kind="test_id")))
+    assert "3 files changed, 1 test to run." in by_test
+
+
 def test_rendering_is_deterministic() -> None:
     assert render_change_markdown(_response()) == render_change_markdown(_response())
 
@@ -256,3 +264,11 @@ def test_the_look_first_reason_counts_the_marked_files_one_import_away() -> None
         "**Look first.** 1 changed file changes often or has poor health, "
         "and 1 file one import away does too." in text
     )
+
+
+def test_tests_are_said_as_linked_not_imported_and_old_coverage_as_old() -> None:
+    old = {**_recommendation("tests/test_core.py", "measured"), "stale": True}
+    impact = {**_response().test_impact.model_dump(), "recommendations": [old], "recommendations_total": 1}
+    text = render_change_markdown(_response(test_impact=impact))
+    assert "`tests/test_core.py` (measured before the test file changed)" in text
+    assert "inferred from imports" not in text

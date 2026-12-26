@@ -256,6 +256,8 @@ export interface GraphPath {
   path: string[];
   distance: number;
   explanation: string;
+  /** Positions of the steps (0 is from the first node to the second) that are only a guess. Absent without one. */
+  guessed_hops?: number[];
   visual_context?: unknown;
 }
 

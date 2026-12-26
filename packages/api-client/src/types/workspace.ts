@@ -1,4 +1,4 @@
-import type { ContractOriginWire, LinkStrategyWire } from "@repowise-dev/types/workspace";
+import type { ContractOriginWire, LinkStrategyWire, MissingRoute } from "@repowise-dev/types/workspace";
 
 // ---------------------------------------------------------------------------
 // Workspace
@@ -180,6 +180,8 @@ export interface WorkspaceContractDetail {
    * system graph is built.
    */
   unmatched_reason: string | null;
+  /** Set only when this call surely has no route; absent, it is only unmatched. */
+  missing_route?: MissingRoute | null;
 }
 
 export interface WorkspaceCoChangeEvidence {
@@ -294,6 +296,8 @@ export type {
   BreakingChangeSeverity,
   ConformanceRule,
   ConformanceViolation,
+  EmptyRuleMatcher,
+  RenamedRuleMatcher,
   DependencyCycle,
   ConformanceReport,
   DsmCell,

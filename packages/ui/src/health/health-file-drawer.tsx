@@ -226,7 +226,6 @@ export function HealthFileDrawer(props: HealthFileDrawerProps) {
       onInteractOutside={keepOpen}
       title={headerPath ? <FileTitle path={headerPath} /> : "Loading…"}
       titleClassName="mt-0.5 flex min-w-0 flex-col gap-0.5"
-      widthClassName="md:max-w-[560px]"
     >
       {body}
     </AdaptivePanel>

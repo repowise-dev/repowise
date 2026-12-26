@@ -2,10 +2,10 @@
 
 import * as React from "react";
 import {
-  ArrowRight,
   Box,
   ChevronLeft,
   ChevronRight,
+  ListFilter,
   Network,
   Search,
 } from "lucide-react";
@@ -16,6 +16,7 @@ import type {
   ExternalSystemsSummary,
   PackageAdvisoryRow,
 } from "@repowise-dev/types/external-systems";
+import { AdaptivePanel } from "../shared/adaptive-panel";
 import { EmptyState } from "../shared/empty-state";
 import {
   ResponsiveTable,
@@ -29,7 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
-import { Sheet, SheetContent, SheetTitle } from "../ui/sheet";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { PackageRelationshipGraph } from "./package-relationship-graph";
 import { FIELD_CLASS } from "../ui/input";
 import { cn } from "../lib/cn";
@@ -115,7 +116,7 @@ function compareEntries(
   b: ExternalSystemSummaryEntry,
   sort: ExternalDependencySort,
 ): number {
-  if (sort === "name") return a.display_name.localeCompare(b.display_name);
+  if (sort === "name") return a.name.localeCompare(b.name);
   const values: Record<Exclude<ExternalDependencySort, "name">, [number, number]> = {
     importers: [a.importing_file_count, b.importing_file_count],
     edges: [a.import_edge_count, b.import_edge_count],
@@ -124,7 +125,7 @@ function compareEntries(
     versions: [a.versions_total, b.versions_total],
   };
   const [av, bv] = values[sort];
-  return av - bv || a.display_name.localeCompare(b.display_name);
+  return av - bv || a.name.localeCompare(b.name);
 }
 
 function updateState(
@@ -134,34 +135,29 @@ function updateState(
   return { ...state, ...patch, page: patch.page ?? 1 };
 }
 
-function RoleLabel({ entry }: { entry: ExternalSystemSummaryEntry }) {
-  const role = roleOf(entry);
-  return (
-    <span className="text-xs text-[var(--color-text-secondary)]">
-      {role === "runtime" ? "Runtime" : role === "mixed" ? "Runtime + dev" : "Dev-only"}
-    </span>
-  );
-}
+const ROLE_LABEL: Record<Exclude<ExternalDependencyRole, "all">, string> = {
+  runtime: "Runtime",
+  mixed: "Runtime + dev",
+  "dev-only": "Dev-only",
+};
 
-function LinkageLabel({ entry }: { entry: ExternalSystemSummaryEntry }) {
-  const usage = usageOf(entry);
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
-      <span
-        aria-hidden
-        className={
-          usage === "observed"
-            ? "h-1.5 w-1.5 rounded-full bg-[var(--color-success)]"
-            : "h-1.5 w-1.5 rounded-full bg-[var(--color-text-tertiary)]"
-        }
-      />
-      {usage === "observed"
-        ? "Observed"
-        : usage === "linked-unobserved"
-          ? "Linked, no imports"
-          : "No graph link"}
-    </span>
-  );
+const USAGE_LABEL: Record<Exclude<ExternalDependencyUsage, "all">, string> = {
+  observed: "Imported",
+  "linked-unobserved": "Linked, no imports",
+  unlinked: "No graph link",
+};
+
+/** What a row says under the package: where it comes from, then only what sets it apart from an imported runtime package. */
+function rowFacts(entry: ExternalSystemSummaryEntry): string {
+  const role = roleOf(entry);
+  return [
+    entry.ecosystem,
+    entry.category,
+    role === "runtime" ? null : ROLE_LABEL[role].toLowerCase(),
+    usageOf(entry) === "observed" ? null : "no imports found",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function Versions({ entry }: { entry: ExternalSystemSummaryEntry }) {
@@ -267,98 +263,93 @@ function PackageInspector({
   onClose: () => void;
 }) {
   return (
-    <Sheet open={entry !== null} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent
-        side="right"
-        closeLabel="Close package details"
-        className="w-[min(92vw,440px)] sm:w-[440px]"
-      >
-        {entry ? (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <header className="border-b border-[var(--color-border-default)] px-5 py-4 pr-12">
-              <p className="font-mono text-2xs uppercase tracking-wider text-[var(--color-text-tertiary)]">
-                {entry.ecosystem} package
+    <AdaptivePanel
+      open={entry !== null}
+      onOpenChange={(open) => !open && onClose()}
+      closeLabel="Close package details"
+      eyebrow={entry ? `${entry.ecosystem} package` : undefined}
+      title={entry?.name ?? "Package"}
+      titleClassName="mt-0.5 font-mono text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [overflow-wrap:anywhere]"
+    >
+      {entry ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4">
+            {relationshipsOpen ? null : (
+              <p className="text-xs text-[var(--color-text-secondary)]">
+                {ROLE_LABEL[roleOf(entry)]} · {USAGE_LABEL[usageOf(entry)]}
               </p>
-              <SheetTitle className="mt-1 break-words text-[15px]">{entry.display_name}</SheetTitle>
-              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-                <RoleLabel entry={entry} />
-                <LinkageLabel entry={entry} />
-              </div>
-            </header>
-
-            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5">
-              {relationshipsOpen ? (
-                relationshipsLoading && !relationships ? (
-                  <div className="space-y-3" role="status">
-                    <Button variant="ghost" size="sm" onClick={onHideRelationships}>Back to package details</Button>
-                    <p className="text-xs text-[var(--color-text-tertiary)]">Loading package relationships…</p>
-                  </div>
-                ) : relationshipsError ? (
-                  <div className="space-y-3" role="alert">
-                    <Button variant="ghost" size="sm" onClick={onHideRelationships}>Back to package details</Button>
-                    <p className="text-xs text-[var(--color-text-secondary)]">{relationshipsError}</p>
-                    {onRetryRelationships ? <Button variant="outline" size="sm" onClick={onRetryRelationships}>Retry</Button> : null}
-                  </div>
-                ) : relationships ? (
-                  <PackageRelationshipGraph
-                    packageLabel={entry.display_name}
-                    graph={relationships}
-                    expandedAggregateKey={expandedAggregateKey}
-                    files={importingFiles}
-                    filesLoading={importingFilesLoading}
-                    filesError={importingFilesError}
-                    renderFileLink={renderFileLink}
-                    onBack={() => onHideRelationships?.()}
-                    onToggleAggregate={(key) => onToggleAggregate?.(key)}
-                    onFilesPageChange={(offset) => onFilesPageChange?.(offset)}
-                    onRetryFiles={onRetryImportingFiles}
-                  />
-                ) : null
-              ) : (
-                <>
-              {advisories && advisories.length > 0 ? (
-                <AdvisoryList advisories={advisories} renderFileLink={renderFileLink} />
-              ) : null}
-              <section>
-                <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">Declarations</h3>
-                <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
-                  {entry.declaration_count} declaration{entry.declaration_count === 1 ? "" : "s"} across {entry.manifest_count} manifest{entry.manifest_count === 1 ? "" : "s"}.
-                </p>
-                <div className="mt-2"><Versions entry={entry} /></div>
-                {entry.versions_truncated ? (
-                  <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">
-                    Showing {entry.versions.length} of {entry.versions_total} declared versions.
-                  </p>
-                ) : null}
-              </section>
-
-              <section>
-                <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">Import graph evidence</h3>
-                <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
-                  {entry.importing_file_count} importing file{entry.importing_file_count === 1 ? "" : "s"} and {entry.import_edge_count} import edge{entry.import_edge_count === 1 ? "" : "s"} in the persisted graph.
-                </p>
-                {entry.external_node_count > 1 ? (
-                  <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">Evidence spans {entry.external_node_count} linked graph targets.</p>
-                ) : entry.link_state === "unlinked" ? (
-                  <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">This declaration has no linked external graph target.</p>
-                ) : null}
-              </section>
-                </>
-              )}
-            </div>
-
-            {!relationshipsOpen && onShowRelationships ? (
-              <footer className="border-t border-[var(--color-border-default)] p-4">
-                <Button className="w-full" onClick={onShowRelationships}>
-                  <Network className="h-4 w-4" />
-                  Show relationships
-                </Button>
-              </footer>
+            )}
+            {relationshipsOpen ? (
+              relationshipsLoading && !relationships ? (
+                <div className="space-y-3" role="status">
+                  <Button variant="ghost" size="sm" onClick={onHideRelationships}>Back to package details</Button>
+                  <p className="text-xs text-[var(--color-text-tertiary)]">Loading package relationships…</p>
+                </div>
+              ) : relationshipsError ? (
+                <div className="space-y-3" role="alert">
+                  <Button variant="ghost" size="sm" onClick={onHideRelationships}>Back to package details</Button>
+                  <p className="text-xs text-[var(--color-text-secondary)]">{relationshipsError}</p>
+                  {onRetryRelationships ? <Button variant="outline" size="sm" onClick={onRetryRelationships}>Retry</Button> : null}
+                </div>
+              ) : relationships ? (
+                <PackageRelationshipGraph
+                  packageLabel={entry.name}
+                  graph={relationships}
+                  expandedAggregateKey={expandedAggregateKey}
+                  files={importingFiles}
+                  filesLoading={importingFilesLoading}
+                  filesError={importingFilesError}
+                  renderFileLink={renderFileLink}
+                  onBack={() => onHideRelationships?.()}
+                  onToggleAggregate={(key) => onToggleAggregate?.(key)}
+                  onFilesPageChange={(offset) => onFilesPageChange?.(offset)}
+                  onRetryFiles={onRetryImportingFiles}
+                />
+              ) : null
+            ) : (
+              <>
+            {advisories && advisories.length > 0 ? (
+              <AdvisoryList advisories={advisories} renderFileLink={renderFileLink} />
             ) : null}
+            <section>
+              <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">Declarations</h3>
+              <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
+                {entry.declaration_count} declaration{entry.declaration_count === 1 ? "" : "s"} across {entry.manifest_count} manifest{entry.manifest_count === 1 ? "" : "s"}.
+              </p>
+              <div className="mt-2"><Versions entry={entry} /></div>
+              {entry.versions_truncated ? (
+                <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">
+                  Showing {entry.versions.length} of {entry.versions_total} declared versions.
+                </p>
+              ) : null}
+            </section>
+
+            <section>
+              <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">Import graph evidence</h3>
+              <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
+                {entry.importing_file_count} importing file{entry.importing_file_count === 1 ? "" : "s"} and {entry.import_edge_count} import edge{entry.import_edge_count === 1 ? "" : "s"} in the persisted graph.
+              </p>
+              {entry.external_node_count > 1 ? (
+                <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">Evidence spans {entry.external_node_count} linked graph targets.</p>
+              ) : entry.link_state === "unlinked" ? (
+                <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">This declaration has no linked external graph target.</p>
+              ) : null}
+            </section>
+              </>
+            )}
           </div>
-        ) : null}
-      </SheetContent>
-    </Sheet>
+
+          {!relationshipsOpen && onShowRelationships ? (
+            <footer className="border-t border-[var(--color-border-default)] p-4">
+              <Button size="sm" onClick={onShowRelationships}>
+                <Network className="h-4 w-4" />
+                Show relationships
+              </Button>
+            </footer>
+          ) : null}
+        </div>
+      ) : null}
+    </AdaptivePanel>
   );
 }
 
@@ -401,7 +392,6 @@ export function ExternalDependenciesTable({
       if (
         deferredQuery &&
         !entry.name.toLowerCase().includes(deferredQuery) &&
-        !entry.display_name.toLowerCase().includes(deferredQuery) &&
         !entry.versions.some((version) => version.toLowerCase().includes(deferredQuery))
       )
         return false;
@@ -421,7 +411,6 @@ export function ExternalDependenciesTable({
   const page = Math.min(Math.max(1, state.page), pageCount);
   const pageRows = filtered.slice((page - 1) * pageSize, page * pageSize);
   const activeFilters =
-    Number(Boolean(state.query)) +
     Number(state.ecosystem !== "all") +
     Number(state.role !== "all") +
     Number(state.usage !== "all") +
@@ -446,17 +435,10 @@ export function ExternalDependenciesTable({
       cellClassName: "min-w-[220px]",
       render: (entry) => (
         <div className="min-w-0">
-          <div className="flex items-start gap-2">
-            <Box className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
-            <div className="min-w-0">
-              <p className="break-words font-mono text-sm font-medium text-[var(--color-text-primary)]">
-                {entry.display_name}
-              </p>
-              <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
-                {entry.ecosystem} · {entry.category}
-              </p>
-            </div>
-          </div>
+          <p className="font-mono text-sm font-medium text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+            {entry.name}
+          </p>
+          <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">{rowFacts(entry)}</p>
         </div>
       ),
     },
@@ -482,12 +464,6 @@ export function ExternalDependenciesTable({
       ),
     },
     {
-      key: "role",
-      header: "Role",
-      priority: 2,
-      render: (entry) => <RoleLabel entry={entry} />,
-    },
-    {
       key: "importers",
       header: "Files",
       mobileLabel: "Importing files",
@@ -504,20 +480,6 @@ export function ExternalDependenciesTable({
       align: "right",
       sortable: true,
       render: (entry) => <span className="font-mono tabular-nums">{entry.import_edge_count}</span>,
-    },
-    {
-      key: "linkage",
-      header: "Graph linkage",
-      priority: 1,
-      render: (entry) => <LinkageLabel entry={entry} />,
-    },
-    {
-      key: "open",
-      header: <span className="sr-only">Open</span>,
-      priority: 3,
-      align: "right",
-      hideInCard: true,
-      render: () => <ArrowRight className="ml-auto h-4 w-4 text-[var(--color-text-tertiary)]" aria-hidden />,
     },
   ];
 
@@ -538,9 +500,9 @@ export function ExternalDependenciesTable({
           ["Packages", data.total_packages],
           ["Declarations", data.total_declarations],
           ["Manifests", data.manifest_count],
-          ["Observed", data.observed_packages],
+          ["Imported", data.observed_packages],
           ["Dev-only", data.dev_only_packages],
-          ["No graph link", data.unlinked_packages],
+          ["No imports found", data.total_packages - data.observed_packages],
         ].map(([label, value]) => (
           <div key={String(label)} className="border-b border-[var(--color-table-divider)] px-3 py-3 last:border-b-0 sm:border-b-0 sm:border-r sm:last:border-r-0">
             <dt className="font-mono text-2xs uppercase tracking-wider text-[var(--color-text-tertiary)]">{label}</dt>
@@ -550,8 +512,8 @@ export function ExternalDependenciesTable({
       </dl>
 
       <div className="space-y-3">
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[minmax(240px,1fr)_170px_170px_190px_170px_auto]">
-          <label className="relative min-w-0">
+        <div className="flex items-center gap-2">
+          <label className="relative min-w-0 flex-1 sm:max-w-sm">
             <span className="sr-only">Search packages</span>
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--color-text-tertiary)]" />
             <input
@@ -562,41 +524,63 @@ export function ExternalDependenciesTable({
               className={cn(FIELD_CLASS, "h-9 w-full pl-9 pr-3 text-sm")}
             />
           </label>
-          <Select value={state.ecosystem} onValueChange={(ecosystem) => onStateChange(updateState(state, { ecosystem }))}>
-            <SelectTrigger aria-label="Filter by ecosystem"><SelectValue placeholder="All ecosystems" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All ecosystems</SelectItem>
-              {data.ecosystems.map((ecosystem) => <SelectItem key={ecosystem} value={ecosystem}>{ecosystem}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          <Select value={state.role} onValueChange={(role) => onStateChange(updateState(state, { role: role as ExternalDependencyRole }))}>
-            <SelectTrigger aria-label="Filter by dependency role"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Any role</SelectItem>
-              <SelectItem value="runtime">Runtime</SelectItem>
-              <SelectItem value="mixed">Runtime + dev</SelectItem>
-              <SelectItem value="dev-only">Dev-only</SelectItem>
-            </SelectContent>
-          </Select>
-          <Select value={state.usage} onValueChange={(usage) => onStateChange(updateState(state, { usage: usage as ExternalDependencyUsage }))}>
-            <SelectTrigger aria-label="Filter by graph linkage"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Any graph state</SelectItem>
-              <SelectItem value="observed">Observed imports</SelectItem>
-              <SelectItem value="linked-unobserved">Linked, no imports</SelectItem>
-              <SelectItem value="unlinked">No graph link</SelectItem>
-            </SelectContent>
-          </Select>
-          <Select value={state.category} onValueChange={(category) => onStateChange(updateState(state, { category }))}>
-            <SelectTrigger aria-label="Filter by package category"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Any category</SelectItem>
-              {categories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}
-            </SelectContent>
-          </Select>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="ghost" size="sm" className="h-9">
+                <ListFilter className="h-4 w-4" />
+                {activeFilters > 0 ? `Filter (${activeFilters})` : "Filter"}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" aria-label="Filter packages" className="flex w-60 flex-col gap-2">
+              <Select value={state.ecosystem} onValueChange={(ecosystem) => onStateChange(updateState(state, { ecosystem }))}>
+                <SelectTrigger aria-label="Filter by ecosystem"><SelectValue placeholder="All ecosystems" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All ecosystems</SelectItem>
+                  {data.ecosystems.map((ecosystem) => <SelectItem key={ecosystem} value={ecosystem}>{ecosystem}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Select value={state.role} onValueChange={(role) => onStateChange(updateState(state, { role: role as ExternalDependencyRole }))}>
+                <SelectTrigger aria-label="Filter by dependency role"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any role</SelectItem>
+                  <SelectItem value="runtime">Runtime</SelectItem>
+                  <SelectItem value="mixed">Runtime + dev</SelectItem>
+                  <SelectItem value="dev-only">Dev-only</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={state.usage} onValueChange={(usage) => onStateChange(updateState(state, { usage: usage as ExternalDependencyUsage }))}>
+                <SelectTrigger aria-label="Filter by graph linkage"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any graph state</SelectItem>
+                  <SelectItem value="observed">Imported</SelectItem>
+                  <SelectItem value="linked-unobserved">Linked, no imports</SelectItem>
+                  <SelectItem value="unlinked">No graph link</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={state.category} onValueChange={(category) => onStateChange(updateState(state, { category }))}>
+                <SelectTrigger aria-label="Filter by package category"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any category</SelectItem>
+                  {categories.map((category) => <SelectItem key={category} value={category}>{category}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </PopoverContent>
+          </Popover>
           {activeFilters > 0 ? (
-            <Button variant="ghost" size="sm" className="h-9" onClick={() => onStateChange({ ...DEFAULT_EXTERNAL_DEPENDENCY_STATE, sort: state.sort, order: state.order })}>
-              Clear {activeFilters}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-9"
+              onClick={() =>
+                onStateChange({
+                  ...DEFAULT_EXTERNAL_DEPENDENCY_STATE,
+                  query: state.query,
+                  sort: state.sort,
+                  order: state.order,
+                })
+              }
+            >
+              Clear
             </Button>
           ) : null}
         </div>

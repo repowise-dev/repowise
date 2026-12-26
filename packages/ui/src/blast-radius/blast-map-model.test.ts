@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BlastRadiusResponse, ChangeBlastRadiusResponse, TransitiveEntry } from "@repowise-dev/types/blast-radius";
-import { appendPage, hasEdges, isTestFile, moduleOf, readReach, riskySpots } from "./blast-map-model";
-import { reviewStatus, roughCount } from "./review-status";
+import { appendPage, hasEdges, isTestFile, readReach, riskySpots } from "./blast-map-model";
+import { reviewStatus } from "./review-status";
 
 function result(
   transitive: TransitiveEntry[],
@@ -35,11 +35,8 @@ describe("a paged change", () => {
     });
     const reach = readReach(page, ["src/core.py"]);
     expect(reach.files.map((f) => f.path)).toEqual(["src/a.py"]);
-    expect([reach.filesTotal, reach.testsTotal, reach.direct, reach.modules, reach.maxHop]).toEqual([900, 40, 300, 12, 3]);
+    expect([reach.filesTotal, reach.testsTotal, reach.direct, reach.modules, reach.maxHop]).toEqual([900, 40, 300, null, 3]);
     expect([...reach.imported]).toEqual(["src/core.py"]);
-    // A page alone cannot count the steps: an older server's summary leaves them uncounted.
-    expect(reach.byDepth).toEqual([]);
-    expect(readReach({ ...page, reach_summary: { ...SUMMARY, by_depth: [300, 450, 150] } }, ["src/core.py"]).byDepth).toEqual([300, 450, 150]);
     // The map waits for its edges.
     expect(hasEdges(page)).toBe(false);
   });
@@ -118,12 +115,12 @@ describe("readReach", () => {
     expect(reach.files[0]!.isHotspot).toBeNull();
   });
 
-  it("names a module from the index, else from the folder", () => {
-    expect(moduleOf("packages/ui/src/a.ts", { path: "", is_hotspot: null, health_score: null, module: "packages/ui" })).toBe(
-      "packages/ui",
-    );
-    expect(moduleOf("src/web/a.ts", undefined)).toBe("src/web");
-    expect(moduleOf("README.md", undefined)).toBe("(root)");
+  it("lets the index say what is a test, so product code named like one counts as code", () => {
+    const signal = (over: object) => ({ path: "", is_hotspot: null, health_score: null, module: null, ...over });
+    expect(isTestFile("src/test_impact.py", signal({ is_test: false }))).toBe(false);
+    expect(isTestFile("lib/odd.py", signal({ is_test: true }))).toBe(true);
+    // A file the index has not read is judged by its name.
+    expect(isTestFile("tests/test_new.py", signal({ is_test: false, indexed: false }))).toBe(true);
   });
 
   it("knows a test by its name when an older server sends no flag", () => {
@@ -194,17 +191,16 @@ describe("reviewStatus", () => {
     expect(reviewStatus(facts({ reach: near })).reason).toBe(
       "1 changed file changes often or has poor health, and 1 file one import away does too.",
     );
-    expect(near.byDepth).toEqual([1, 1]);
     const wide = readReach(
       result(Array.from({ length: 2400 }, (_, i) => ({ path: `src/m/f${i}.py`, depth: 2 }))),
       ["src/a.py"],
     );
-    expect(reviewStatus(facts({ reach: wide })).reason).toBe("2,000+ source files import the changed files.");
+    expect(reviewStatus(facts({ reach: wide })).reason).toBe("2,400 source files import the changed files.");
     expect(reviewStatus(facts({ missingPartners: 2 })).reason).toBe("2 files that usually change with these are not in it.");
   });
 
-  it("rounds big figures down to what was measured", () => {
-    expect(roughCount(999)).toBe("999");
-    expect(roughCount(2295)).toBe("2,000+");
+  it("names what is counted: tests, or test files when the selection counts those", () => {
+    expect(reviewStatus(facts({ testsUnit: "test file" })).reason).toBe("1 file changed, 2 test files to run.");
+    expect(reviewStatus(facts({ runAll: true })).reason).toBe("1 file changed, the whole test suite to run.");
   });
 });

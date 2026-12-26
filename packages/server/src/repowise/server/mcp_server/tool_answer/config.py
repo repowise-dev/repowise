@@ -78,6 +78,13 @@ _CONTAINER_KINDS = frozenset({"module", "namespace", "package"})
 # the char budget holds the prompt's growth near 2k tokens.
 _GROUNDING_MAX_BODIES = 3
 _GROUNDING_CHAR_BUDGET = 8000
+# Room for the other definitions of the shown files that share words with the
+# question, about 2.5k tokens. On 78 questions of seven repositories the
+# deciding function was shown in 43 without it, 64 at 5,000 characters, 70 at
+# 10,000 and 71 at 20,000.
+_RELATED_CHAR_BUDGET = 10_000
+# Bounds the live-file checks when a file is full of one-line definitions.
+_RELATED_MAX_BODIES = 25
 
 # Answer-by-union: when a question names a symbol with N>=2 undisambiguated defs,
 # inline the union of their bodies rather than a pointer list that triggers a

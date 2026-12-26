@@ -7,7 +7,11 @@ import { MessageSquare } from "lucide-react";
 import { Breadcrumb } from "@repowise-dev/ui/shared/breadcrumb";
 import type { BreadcrumbSegment } from "@repowise-dev/ui/shared/breadcrumb";
 import { DocsModeBadge, type DocsMode } from "@repowise-dev/ui/docs/docs-mode-badge";
-import { getRepoBreadcrumbSegmentLabel, getRepoBreadcrumbSegmentMessageKey } from "./repo-breadcrumb-label";
+import {
+  getRepoBreadcrumbSegmentLabel,
+  getRepoBreadcrumbSegmentMessageKey,
+  isRepoBreadcrumbPage,
+} from "./repo-breadcrumb-label";
 import { ROUTE_BAR, showsRouteBreadcrumb } from "./repo-breadcrumb-route";
 import { commitsViewHref } from "@/lib/changes";
 import { asSettingsGroup } from "@/components/settings/settings-groups";
@@ -64,7 +68,11 @@ export function RepoBreadcrumb({
     segments.push({
       label: segmentLabel(rest, index, tb, tg),
       // `/changes` has no page of its own: the change list is a Commits view.
-      href: currentPath === `/repos/${repoId}/changes` ? commitsViewHref(repoId, "changes") : currentPath,
+      ...(currentPath === `/repos/${repoId}/changes`
+        ? { href: commitsViewHref(repoId, "changes") }
+        : isRepoBreadcrumbPage(rest, index)
+          ? { href: currentPath }
+          : {}),
     });
   }
 
@@ -78,7 +86,7 @@ export function RepoBreadcrumb({
 
   return (
     <div className={`flex items-center justify-between gap-3 ${ROUTE_BAR}`}>
-      {showCrumbs ? <Breadcrumb segments={segments} LinkComponent={Link} /> : <span />}
+      {showCrumbs ? <Breadcrumb segments={segments} LinkComponent={Link} expandLabel={tb("expand")} /> : <span />}
       <div className="flex shrink-0 items-center gap-3">
         {showBadge && <DocsModeAction repoId={repoId} docsMode={docsMode} />}
         {!onChatPage && (

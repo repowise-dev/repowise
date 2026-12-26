@@ -24,7 +24,6 @@ when ``--full`` is passed.
 
 from __future__ import annotations
 
-import contextlib
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -250,7 +249,10 @@ async def _persist_authoritative_pages(
 ) -> list[str]:
     """Persist a full selection and retire every page outside it."""
     from repowise.core.persistence import upsert_pages_from_generated
-    from repowise.core.pipeline.persist import tombstone_pages_outside_generation
+    from repowise.core.pipeline.persist import (
+        sweep_retired_pages,
+        tombstone_pages_outside_generation,
+    )
 
     await upsert_pages_from_generated(session, generated_pages, repository_id)
     retired_page_ids = await tombstone_pages_outside_generation(
@@ -258,6 +260,8 @@ async def _persist_authoritative_pages(
         repository_id,
         {page.page_id for page in generated_pages},
     )
+    # The selection above only knows page types that are still generated.
+    retired_page_ids += await sweep_retired_pages(session, repository_id)
     if retired_page_ids and vector_store is not None:
         await vector_store.delete_many(retired_page_ids)
     return retired_page_ids
@@ -679,13 +683,8 @@ async def _recompute_full_tier_health(
     from repowise.core.persistence import get_session
 
     try:
-        from repowise.core.analysis.health.trends import snapshot_fields
-        from repowise.core.persistence.crud import (
-            save_health_findings,
-            save_health_metrics,
-            save_health_snapshot,
-        )
         from repowise.core.pipeline.orchestrator import _run_health_analysis
+        from repowise.core.pipeline.persist import save_scores_and_findings
         from repowise.core.workspace.update import get_head_commit
 
         health_report = await _run_health_analysis(
@@ -697,32 +696,18 @@ async def _recompute_full_tier_health(
         )
         if health_report is not None:
             async with get_session(sf) as session:
-                await save_health_metrics(
+                saved = await save_scores_and_findings(
                     session,
                     repo_id,
-                    health_report.metrics or [],
+                    health_report,
                     analyzed_commit=get_head_commit(repo_path),
-                )
-                if health_report.findings:
-                    await save_health_findings(session, repo_id, health_report.findings)
-                from repowise.core.pipeline.persist import persist_skipped_generated_placeholders
-
-                await persist_skipped_generated_placeholders(
-                    session,
-                    repo_id,
                     repo_path=repo_path,
-                    analyzed_commit=get_head_commit(repo_path),
                 )
-                kpis = health_report.kpis or {}
-                with contextlib.suppress(Exception):  # snapshot is best-effort
-                    fields = snapshot_fields(
-                        kpis, health_report.metrics or [], health_report.findings or []
-                    )
-                    if fields is not None:
-                        await save_health_snapshot(session, repo_id, **fields)
             console.print(
                 f"Code health recomputed at FULL tier: "
                 f"[cyan]{len(health_report.findings)}[/cyan] findings."
+                if saved
+                else "[yellow]No file was scored, so stored health results stay.[/yellow]"
             )
     except Exception as exc:
         await engine.dispose()

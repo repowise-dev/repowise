@@ -674,6 +674,8 @@ BRIEFING_WAIT_SECONDS = 5.0
 BRIEFING_THEMES = 5
 BRIEFING_THEME_CHANGES = 3
 BRIEFING_BREAKING = 8
+#: Change ids named per story.
+BRIEFING_STORY_IDS = 5
 
 
 def _briefing_change(ch: dict[str, Any]) -> dict[str, Any]:
@@ -723,6 +725,15 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
     out: dict[str, Any] = {
         # "Rebuilt" is said only when true, so the default answer does not grow.
         "window": {k: v for k, v in full["window"].items() if k != "history_rebuilt" or v},
+        "stories": [
+            {
+                "title": s["title"],
+                "change_count": s["change_count"],
+                "change_ids": [c["id"] for c in s["changes"][:BRIEFING_STORY_IDS]],
+                "paths": s["paths"],
+            }
+            for s in full["stories"]
+        ],
         "themes": [
             {
                 "component": t["component"],
@@ -748,6 +759,10 @@ async def overview_briefing(session_factory: Any, repository: Any) -> dict[str, 
     }
     if full["might_break_total"] > BRIEFING_BREAKING:
         out["might_break_total"] = full["might_break_total"]
+        out["might_break_groups"] = [
+            {"component": g["component"], "count": g["count"]}
+            for g in full["might_break_groups"][:BRIEFING_THEMES]
+        ]
     return out
 
 

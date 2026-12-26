@@ -57,7 +57,7 @@ export function SavingsMini({ data, repoId, trackable = true }: SavingsMiniProps
           </span>
           <a
             href={costsHref}
-            className="text-[10px] text-[var(--color-accent-primary)] hover:underline font-normal"
+            className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline font-normal"
           >
             View costs →
           </a>
@@ -111,7 +111,7 @@ export function SavingsMini({ data, repoId, trackable = true }: SavingsMiniProps
             </p>
             <a
               href={costsHref}
-              className="inline-block text-xs text-[var(--color-accent-primary)] hover:underline"
+              className="inline-block text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
             >
               Open the Costs page →
             </a>

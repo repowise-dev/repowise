@@ -78,6 +78,7 @@ async def _incremental_page_regen(
             result.repo_name,
             git_meta_map=result.git_meta_map,
             repo_path=repo_path,
+            kg_data=_kg_data(result),
         )
         pages += await _render_structure_pages(
             repo_path,
@@ -96,6 +97,12 @@ async def _incremental_page_regen(
     except Exception as exc:
         logger.warning("incremental_page_regen_failed", error=str(exc))
         return []
+
+
+def _kg_data(result: Any) -> dict:
+    """This run's knowledge graph, empty when it failed: the stored file is an older one."""
+    kg = result.knowledge_graph_result
+    return kg.to_dict() if kg is not None else {}
 
 
 async def _stale_page_ages(session_factory: Any | None, repo_id: str | None) -> dict[str, float]:
@@ -145,7 +152,7 @@ async def _render_structure_pages(
     vector_store: Any | None,
     prior_pages: dict[str, Any],
 ) -> list:
-    """Render the cycle, API-contract and infra pages a file-scoped pass cannot.
+    """Render the API-contract and infra pages a file-scoped pass cannot.
 
     The ids are the ones ``repowise update`` renders: stale ones, selected ones
     the store lacks, and the infra pages of changed files. Rendered from the
@@ -157,7 +164,7 @@ async def _render_structure_pages(
     from repowise.core.generation.selection.selector import structure_ids_for_incremental_run
 
     page_ids = stale_ids | structure_ids_for_incremental_run(
-        result.parsed_files, result.graph_builder, prior_pages, rendered_paths
+        result.parsed_files, prior_pages, rendered_paths, result.graph_builder
     )
     if not page_ids:
         return []
@@ -178,6 +185,7 @@ async def _render_structure_pages(
         result.repo_name,
         git_meta_map=result.git_meta_map,
         repo_path=repo_path,
+        kg_data=_kg_data(result),
         only_page_ids=page_ids,
     )
 

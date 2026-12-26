@@ -101,7 +101,7 @@ describe("PageStepBand", () => {
     mocks.identity = { signed_in: false, hints_enabled: true };
     withSetup(<OwnAsk />, []);
     expect(await screen.findByText("own ask")).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Or use repowise.dev, model included" });
+    const link = await screen.findByRole("link", { name: "Or use repowise.dev, model included" });
     expect(link.getAttribute("href")).toContain("src=local_web_docs");
     // One tip per page: no banner beside the page's ask.
     expect(screen.queryByText(/Want AI-written docs/)).toBeNull();
@@ -226,10 +226,10 @@ describe("page wiring", () => {
     expect(source).toMatch(/usePageStepBand\(\{\s*repoId,\s*view: "repo\.docs"/);
     expect(source).toContain('nudges: [hasStubs && "docs"]');
     expect(source).toContain("topSlot={docsStep.element}");
-    // The toolbar's write button steps aside only while the band is up.
+    // The tree's and the menu's write action step aside only while the band is up.
     expect(source).toContain('docsStep.shown && docsStep.step?.rule === "docs_model_ready"');
-    // One ask for the write action: the band, else the landing's notice, else the toolbar.
-    expect(source).toContain("count={writeAsked ? 0 : stubCount}");
+    // One ask for the write action: the band, else the landing's notice, else the tree and the menu.
+    expect(source).toContain("const writeCount = writeAsked ? 0 : stubCount;");
     expect(source).toContain("ownAsk: modelAskApplies");
     expect(source).toContain("link={docsStep.tipLink}");
     expect(source).toContain("actions: modelStepActions(");

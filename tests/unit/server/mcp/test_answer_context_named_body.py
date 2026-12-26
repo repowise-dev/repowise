@@ -163,6 +163,8 @@ def test_a_union_still_answers_a_question_about_its_bodies(tmp_path):
         ("Where is `beginArray` defined?", "high"),
         ("Where is beginArray defined in this repo?", "high"),
         ("where's the beginArray method?", "high"),
+        ("Where is the method beginArray defined?", "high"),
+        ("Where is the method beginArray called?", "medium"),
         ("Which implementations of beginArray exist?", "high"),
         ("List the definitions of `beginArray()` in this repo.", "high"),
         ("Where is beginArray.caller?", "medium"),
@@ -184,6 +186,7 @@ def test_a_union_is_high_only_for_a_question_about_the_definitions(
 ):
     payload = _union(tmp_path, question)
     assert payload["confidence"] == confidence
+    assert ("no verification Read" in payload["note"]) == (confidence == "high")
     # "all are inlined" stays true of the reply an agent reads.
     served = project_answer_payload(payload, question=question, include=[])
     assert len(served["symbol_bodies"]) == 2

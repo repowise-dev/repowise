@@ -198,6 +198,15 @@ def test_a_changed_test_runs_though_the_map_measured_it_before() -> None:
     assert set(_decide(checkout, change, result).test_files) == set(checkout.tracked)
 
 
+def test_a_test_only_a_js_config_names_is_selected() -> None:
+    texts = {
+        "vitest.config.ts": 'export default { test: { include: ["src/**/*.ts"] } };',
+        "src/cart.ts": "export const add = 1;\n",
+        "src/cart.vitest.ts": 'it("adds", () => {});\n',
+    }
+    assert _checkout(texts).tests[0] == ["src/cart.vitest.ts"]
+
+
 def test_an_always_run_test_stays_when_the_first_test_is_found_by_text() -> None:
     checkout = _checkout({"src/app.js": "x", "test/app.js": _CASES["test/app.js"]})
     change = _change("src/app.js")

@@ -7,11 +7,20 @@ import shutil
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.helpers import console, err_console
 from repowise.cli.main import cli
+from repowise.cli.output import NON_TTY_WIDTH
 
 
 @pytest.fixture
-def runner():
+def runner(monkeypatch):
+    """A runner whose output is as wide as a pipe's, whatever the test process's terminal.
+
+    The shared consoles take their width at import, so a ``COLUMNS=80`` or a
+    long temp path would otherwise wrap the messages these tests read.
+    """
+    monkeypatch.setattr(console, "_width", NON_TTY_WIDTH)
+    monkeypatch.setattr(err_console, "_width", NON_TTY_WIDTH)
     return CliRunner()
 
 

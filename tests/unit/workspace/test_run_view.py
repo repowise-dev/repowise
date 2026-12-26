@@ -162,6 +162,7 @@ def test_deploy_files_give_programs_stores_and_outside_systems(tmp_path: Path) -
     assert [e["says"] for e in call["evidence"]] == ["web sets ORDERS_URL to orders"]
     assert view["services_first"] == {
         "show": True,
+        "offer": True,
         "why": "3 units in the deploy files, 1 known connection",
         "running": 3,
         "connections": 1,
@@ -593,6 +594,30 @@ def test_copies_of_one_command_count_once(command: str, running: int) -> None:
     assert services_first(nodes, [])["running"] == running
 
 
+@pytest.mark.parametrize(
+    ("ends", "offer"),
+    [
+        (("app", "app"), True),
+        (("client", "app"), True),
+        (("app", "outside"), False),
+        (("app", "store"), False),
+        (("app", "unplaced"), False),
+    ],
+)
+def test_a_link_between_two_parts_of_the_code_offers_the_view(
+    ends: tuple[str, str], offer: bool
+) -> None:
+    """No deploy file starts them, so the view does not open first."""
+    nodes = [
+        {"id": str(i), "name": kind, "kind": kind, "basis": "runnable_code", "repo": "shop"}
+        for i, kind in enumerate(ends)
+    ]
+    nodes = [{**n, "path": n["id"], "detail": {}} for n in nodes]
+    kind = "uses" if ends[1] == "store" else "calls"
+    first = services_first(iter(nodes), [{"source": "0", "target": "1", "kind": kind}])
+    assert (first["show"], first["offer"]) == (False, offer)
+
+
 # -- a reader who may see some of the repos --------------------------------
 
 
@@ -639,7 +664,8 @@ def test_a_hidden_repo_leaves_no_trace(two_repos: View) -> None:
     # The compose file above the repos can name any of them, so no program or
     # store read from it is left, nor what is only listed for a link to one.
     assert view["nodes"] == [] and view["edges"] == []
-    assert view["services_first"]["running"] == 0
+    assert two_repos["services_first"]["offer"] is True
+    assert (view["services_first"]["running"], view["services_first"]["offer"]) == (0, False)
     assert repr(two_repos) == before
 
 
@@ -914,6 +940,111 @@ def test_a_program_needs_every_repo_it_was_read_from(tmp_path: Path) -> None:
     view = _view(tmp_path, files, {"cart": RepoServices(), "infra": RepoServices()})
     assert _nodes(view)["cart"]["repos"] == ["cart", "infra"]
     assert visible_run_view(view, ["cart"])["nodes"] == []
+
+
+@pytest.mark.parametrize(
+    ("db", "infra", "why"),
+    [
+        ("build: ../infra", {"Dockerfile": "FROM postgres:16\n"}, "builds on postgres:16"),
+        ("image: 'corp/infra:1'", {"Dockerfile": "FROM postgres:16\n"}, "builds on postgres:16"),
+        (
+            "image: '${DB_IMAGE}'",
+            {"compose.yml": "services:\n  db: {image: 'postgres:16'}\n"},
+            "db runs postgres:16",
+        ),
+    ],
+)
+def test_a_store_needs_every_repo_it_was_read_from(
+    tmp_path: Path, db: str, infra: dict[str, str], why: str
+) -> None:
+    files = {
+        "shop/main.go": "package main\n",
+        "shop/compose.yml": (
+            "services:\n"
+            "  web: {build: ., environment: {DB_HOST: db, CACHE_HOST: cache}}\n"
+            f"  db: {{{db}}}\n"
+            "  cache: {image: 'redis:7'}\n"
+        ),
+        **{f"infra/{name}": text for name, text in infra.items()},
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    [store] = [n for n in view["nodes"] if n["name"] == "db" and "shop" in n["repos"]]
+    assert store["repos"] == ["infra", "shop"] and store["detail"] == {"product": "postgres"}
+    assert ("infra", why) in {(e["repo"], e["says"]) for e in store["evidence"]}
+    seen = visible_run_view(view, ["shop"])
+    assert set(_nodes(seen)) == {"shop", "cache"}
+    assert set(_edges(seen)) == {("shop", "uses", "cache")}
+    assert "postgres" not in repr(seen) and "infra" not in repr(seen)
+
+
+@pytest.mark.parametrize("built", ["./postgres", "../infra/postgres"])
+def test_a_store_two_files_of_a_repo_start_is_one_store(tmp_path: Path, built: str) -> None:
+    folder = {"./postgres": "shop", "../infra/postgres": "infra"}[built]
+    files = {
+        "shop/compose.yml": f"services:\n  db: {{build: {built}}}\n",
+        "shop/compose.prod.yml": "services:\n  db: {image: 'postgres:16'}\n",
+        f"{folder}/postgres/Dockerfile": "FROM bitnami/postgresql:16\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    assert [n["repos"] for n in view["nodes"]] == [["shop"]]
+
+
+def test_a_store_known_from_several_repos_needs_one_of_them(tmp_path: Path) -> None:
+    says = "services:\n  db: {image: 'postgres:16'}\n"
+    files = {
+        "shop/compose.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+        "infra/compose.yml": says,
+        "ops/compose.yml": says,
+        "images/postgres/Dockerfile": "FROM postgres:16\n",
+    }
+    repos = ("shop", "infra", "ops", "images")
+    view = _view(tmp_path, files, {r: RepoServices() for r in repos})
+    [store] = [n for n in view["nodes"] if "shop" in n["repos"]]
+    assert store["repos"] == ["infra", "shop"]
+
+
+@pytest.mark.parametrize(
+    ("shop", "infra"),
+    [
+        (
+            {"compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n"},
+            {"compose.yml": "services:\n  postgres: {image: 'postgres:16'}\n"},
+        ),
+        (
+            {"compose.yml": "services:\n  postgres: {image: '${DB_IMAGE}'}\n"},
+            {"postgres/Dockerfile": "FROM postgres:16\nCMD postgres\n"},
+        ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+            },
+            {"compose.yml": "services:\n  db: {image: 'postgres:16'}\n"},
+        ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {image: '${DB_IMAGE}'}\n",
+            },
+            {"postgres/Dockerfile": "FROM postgres:16\n"},
+        ),
+        (
+            {
+                "compose.yml": "services:\n  db: {image: 'postgres:16'}\n",
+                "compose.prod.yml": "services:\n  db: {build: ../infra}\n",
+            },
+            {"Dockerfile": "FROM postgres:16\n"},
+        ),
+    ],
+)
+def test_a_store_its_own_repo_names_needs_no_other(
+    tmp_path: Path, shop: dict[str, str], infra: dict[str, str]
+) -> None:
+    files = {f"shop/{name}": text for name, text in shop.items()}
+    files |= {f"infra/{name}": text for name, text in infra.items()}
+    view = _view(tmp_path, files, {"shop": RepoServices(), "infra": RepoServices()})
+    [store] = visible_run_view(view, ["shop"])["nodes"]
+    assert store["repos"] == ["shop"] and store["detail"] == {"product": "postgres"}
 
 
 def test_a_repo_that_could_not_be_read_keeps_the_last_names_of_its_services(tmp_path: Path) -> None:

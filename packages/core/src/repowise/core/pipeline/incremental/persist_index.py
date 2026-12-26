@@ -27,6 +27,7 @@ from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
+from .loaders import gone_git_paths
 from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
 from .routes import refresh_routes, refresh_sites
 
@@ -144,7 +145,6 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
     # to notice it should be gone, and for a user whose updates all come from
     # the post-commit hook this is the only place a retirement can land.
     from repowise.core.pipeline.persist import (
-        sweep_absent_cycle_pages,
         sweep_absent_symbol_spotlights,
         sweep_deselected_flow_pages,
         sweep_deselected_pages,
@@ -155,14 +155,8 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
         # File-keyed pages among these may carry embeddings, hence both lists.
         hygiene = await sweep_store_hygiene(ctx.session, ctx.repo_id, ctx.parsed_files)
         ctx.swept_page_ids = list(hygiene)
-        # Same reasoning as the retirement sweep above: this path never
-        # regenerates a cycle page, so asking the rebuilt graph whether the
-        # cycle still exists is the only way a fixed cycle's page can ever be
-        # retired for a user who only runs `update`. Spotlights of removed
-        # symbols too.
-        ctx.swept_page_ids += await sweep_absent_cycle_pages(
-            ctx.session, ctx.repo_id, ctx.graph_builder
-        )
+        # Same reasoning as the retirement sweep above, for the spotlights of
+        # symbols the rebuilt graph no longer has.
         ctx.swept_page_ids += await sweep_absent_symbol_spotlights(
             ctx.session, ctx.repo_id, ctx.graph_builder
         )
@@ -240,36 +234,8 @@ async def persist_git(ctx: IncrementalPersist) -> None:
             ctx.git_decay_map,
             ctx.full_git_summary,
             keep_commit_health=not ctx.history_window_changed,
-            gone_paths=_deleted_paths(ctx),
+            gone_paths=gone_git_paths(ctx.repo_path, ctx.file_diffs),
         )
-
-
-def _deleted_paths(ctx: IncrementalPersist) -> set[str]:
-    """Paths this range deleted or renamed away that are gone from disk and git.
-
-    Keyed like ``git_metadata``: relative to the git root, which is not the
-    indexed directory when the index covers a subdirectory.
-    """
-    from repowise.core.pipeline.persist import _FileLiveness
-
-    if not ctx.repo_path:
-        return set()
-    liveness = _FileLiveness(ctx.repo_path, git_root_keyed=True)
-    top = liveness._git_toplevel()
-    try:
-        prefix = Path(ctx.repo_path).resolve().relative_to(top).as_posix() if top else ""
-    except ValueError:
-        return set()
-    candidates = {
-        f"{prefix}/{path}" if prefix else path
-        for fd in ctx.file_diffs or []
-        for path in (
-            fd.path if fd.status == "deleted" else None,
-            getattr(fd, "old_path", None) if fd.status == "renamed" else None,
-        )
-        if path
-    }
-    return {path for path in candidates if not liveness.is_live(path)}
 
 
 async def capture_commits(ctx: IncrementalPersist) -> None:
@@ -366,9 +332,11 @@ async def persist_security(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import persist_incremental_security_findings
 
     with timed(ctx.timings, "persist.security"):
-        await persist_incremental_security_findings(
+        not_checked = await persist_incremental_security_findings(
             ctx.session, ctx.repo_id, ctx.parsed_files, ctx.source_map, ctx.changed_paths
         )
+    if not_checked:
+        ctx.log(f"[yellow]{not_checked}[/yellow]")
 
 
 async def persist_edges(ctx: IncrementalPersist) -> None:
@@ -423,7 +391,6 @@ async def backfill_related(ctx: IncrementalPersist) -> None:
             ctx.session,
             ctx.repo_id,
             import_edges=file_import_edges(ctx.graph_builder),
-            git_meta_map=ctx.git_meta_map,
             pagerank=ctx.graph_builder.pagerank(),
         )
     if changed_rel:
@@ -444,7 +411,12 @@ async def refresh_externals(ctx: IncrementalPersist) -> None:
     # Gated + no LLM (see refresh_external_systems).
     with timed(ctx.timings, "persist.external_systems"):
         await refresh_external_systems(
-            ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            full_scope=ctx.reconcile_full_scope,
+            log=ctx.log,
         )
 
 
@@ -510,6 +482,15 @@ async def follow_adr_files(ctx: IncrementalPersist) -> None:
     await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
 
 
+async def refresh_governance(ctx: IncrementalPersist) -> None:
+    # Hotspots are ranked again on every update, and the steps above can retire
+    # a decision. A docs update does this after its own decision steps.
+    from repowise.core.pipeline.persist import refresh_governance_findings
+
+    with timed(ctx.timings, "persist.governance"):
+        await refresh_governance_findings(ctx.session, ctx.repo_id)
+
+
 def _files_came_or_went(ctx: IncrementalPersist) -> bool:
     """Whether a file was added, deleted or renamed: only then can an ADR move."""
     return any(fd.status != "modified" for fd in ctx.file_diffs or [])
@@ -533,6 +514,9 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
+    from ..persist import HeldPrune
+
+    held = HeldPrune()
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -546,6 +530,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         health_report=ctx.partial_health_report,
         pruned=ctx.pruned_paths,
         left_index=_left_index(ctx),
+        held=held,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
@@ -553,7 +538,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         timings=ctx.timings,
     )
     if ctx.prune_refusals:
-        raise PruneHoldError(ctx.failed_steps or ())
+        raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
@@ -730,17 +715,19 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.full_generation_page_ids is not None,
     ),
     Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
-    Step("Related-pages backfill", backfill_related),
     DOCUMENT_SECTIONS_STEP,
-    Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
         persist_knowledge_graph,
         when=lambda ctx: ctx.knowledge_graph_result is not None,
     ),
+    # After the sections, which are related pages too, and the layers, which place new files.
+    Step("Related-pages backfill", backfill_related),
+    Step("Page tree rebuild", rebuild_tree),
     Step("Decision purge", purge_retired_decisions),
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
+    Step("Governance findings", refresh_governance),
     Step(
         "Deferred page staleness",
         defer_pages,
@@ -826,9 +813,21 @@ async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
         await fts.index_many(section_fts_rows(ctx.new_doc_pages))
 
 
+def _embeds(ctx: IncrementalPersist) -> bool:
+    # Never into the delete-only store: its mock embedder writes noise vectors.
+    return ctx.vector_store is not None and not ctx.vector_store_delete_only
+
+
 async def embed_doc_sections_vector(ctx: IncrementalPersist) -> None:
     from repowise.core.ingestion.document_sections import embed_section_pages
+    from repowise.core.persistence.vector_store import DEBT_FILENAME, owe_pages
+    from repowise.core.persistence.vector_store.numpy_store import holds_real_vectors
 
+    if not _embeds(ctx):
+        if holds_real_vectors(_vectors_dir(ctx)):
+            owed = _vectors_dir(ctx).parent / DEBT_FILENAME
+            owe_pages(owed, [page.id for page in ctx.new_doc_pages])
+        return
     with timed(ctx.timings, "persist.vectors"):
         await embed_section_pages(ctx.vector_store, ctx.new_doc_pages)
 
@@ -889,12 +888,8 @@ CLEANUP_STEPS: tuple[Step, ...] = (
     Step(
         "Document sections vector embedding",
         embed_doc_sections_vector,
-        # Never into the delete-only store: its mock embedder writes noise vectors.
-        when=lambda ctx: (
-            bool(ctx.new_doc_pages)
-            and ctx.vector_store is not None
-            and not ctx.vector_store_delete_only
-        ),
+        # A run over every file that embeds nothing leaves them to the next one that does.
+        when=lambda ctx: bool(ctx.new_doc_pages) and (_embeds(ctx) or ctx.reconcile_full_scope),
     ),
 )
 

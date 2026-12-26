@@ -1,6 +1,7 @@
 "use client";
 
 import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-table";
+import { withInlineCode } from "../shared/inline-code";
 import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
 import type { CommitHealthFinding } from "@repowise-dev/types/git";
@@ -35,7 +36,7 @@ function basisNote(f: CommitHealthFinding, noun: string): string | null {
 
 function where(f: CommitHealthFinding): string {
   const at = f.line_start ? `:${f.line_start}` : "";
-  return f.symbol ? `${f.symbol} — ${f.path}${at}` : `${f.path}${at}`;
+  return f.symbol ? `${f.symbol} · ${f.path}${at}` : `${f.path}${at}`;
 }
 
 function columns(noun: string): ResponsiveColumn<CommitHealthFinding>[] {
@@ -63,7 +64,7 @@ function columns(noun: string): ResponsiveColumn<CommitHealthFinding>[] {
         const note = basisNote(f, noun);
         return (
           <span>
-            {f.reason}
+            {withInlineCode(f.reason)}
             {note && <span className="text-[var(--color-text-tertiary)]"> ({note})</span>}
           </span>
         );

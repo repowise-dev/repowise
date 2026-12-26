@@ -206,7 +206,7 @@ class WorkspaceRepoActions(BaseModel):
 
 class WorkspaceCrossRepoAction(BaseModel):
     #: ``changed_contract``: a change that may not break its consumers.
-    kind: Literal["breaking_contract", "changed_contract"]
+    kind: Literal["breaking_contract", "changed_contract", "missing_route"]
     title: str
     impact: str
     count: int

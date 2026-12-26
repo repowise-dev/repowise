@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
-import { connectionsOf, countView, filterOptions, isDrawable, startingFilter, type MapFilter } from "../../src/workspace/system-map/connections";
+import { OUTSIDE, connectionsOf, countView, filterOptions, isDrawable, startingFilter, type MapFilter } from "../../src/workspace/system-map/connections";
 import { boxDetail, drawSystem, type Drawing } from "../../src/workspace/system-map/draw-map";
+import { drawRows } from "../../src/workspace/system-map/draw-rows";
 import { dataWords } from "../../src/workspace/system-map/link-words";
 import { SYSTEM_PAGE_COPY as copy } from "../../src/workspace/system-map/page-copy";
 import { clearLeft, pointOn, type LaidLine } from "../../src/workspace/system-map/system-layout";
@@ -179,6 +180,54 @@ describe("bands and filters", () => {
     // Joined by packages alone, which is what the map would start with.
     const packages = Array.from({ length: 90 }, (_, i) => node(`mono::packages/p${i}`));
     expect(isDrawable(viewOf(packages, packages.slice(1).map((p) => edge(p.id, "mono::packages/p0", "package"))))).toBe(false);
+  });
+});
+
+describe("a map of names in rows", () => {
+  const view = buildSystemView(makeSyntheticSystemGraph({ services: 140, edges: 400, groups: 20 }));
+  const rows = (of: SystemView, options: Partial<Parameters<typeof drawRows>[1]> = {}) =>
+    drawRows(of, { filter: startingFilter(of), room: 1078, measure: estimateText, copy, ...options });
+  const all = new Set(["front", ...rows(view).bands.map((b) => b.key)]);
+
+  it("has every part once its bands are open, with no name over another", () => {
+    for (const room of [340, 730, 1078]) {
+      const { layout, bands, dots } = rows(view, { room, opened: all });
+      const parts = bands.flatMap((b) => b.parts.map((p) => p.part.id));
+      expect(new Set(parts).size).toBe(parts.length);
+      expect(parts.length).toBe(dots!.size);
+      const boxes = [...layout.boxes.values()];
+      for (const [i, a] of boxes.entries()) {
+        expect(a.x + a.width).toBeLessThanOrEqual(room);
+        expect(boxes.slice(i + 1).some((b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height)).toBe(false);
+      }
+    }
+  });
+
+  it("folds a long band behind its button, but keeps what the chosen part touches", () => {
+    const room = 340;
+    const folded = rows(view, { room });
+    const hidden = [...folded.dots!.keys()].filter((id) => !folded.layout.boxes.has(id));
+    expect(hidden.length).toBe(folded.bands.reduce((n, b) => n + b.more, 0));
+    expect(hidden.length).toBeGreaterThan(0);
+    const line = [...folded.lines.values()].find((l) => !l.quiet && hidden.includes(l.to))!;
+    const { layout } = rows(view, { room, keep: new Set([line.from]) });
+    expect([layout.boxes.has(line.from), layout.boxes.has(line.to)]).toEqual([true, true]);
+  });
+
+  it("counts all the outside systems on their button, as the map of boxes does", () => {
+    const outside = Array.from({ length: 30 }, (_, i) => node(`outside::${i}`, { kind: "outside" }));
+    const services = Array.from({ length: 90 }, (_, i) => node(`s${i}`));
+    const of = viewOf([...services, ...outside], [...services.slice(1).map((s) => edge(s.id, "s0")), ...outside.map((o, i) => edge(`s${i}`, o.id))]);
+    const band = rows(of).bands.find((b) => b.key === OUTSIDE);
+    expect(band?.more).toBe(30);
+  });
+
+  it("puts the most used first, with the biggest dot", () => {
+    const users = Array.from({ length: 90 }, (_, i) => `s${i}`);
+    const { bands, dots } = rows(viewOf(["a", "core", ...users].map((id) => node(id)), [edge("s1", "a"), ...users.map((u) => edge(u, "core"))]));
+    const band = bands.find((b) => b.parts.some((p) => p.part.id === "core"))!;
+    expect(band.parts[0]!.part.id).toBe("core");
+    expect(dots!.get("core")).toBe(Math.max(...dots!.values()));
   });
 });
 

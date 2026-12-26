@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, FlaskConical, LogIn } from "lucide-react";
 import type { FileRow } from "@repowise-dev/types/files";
 import { cn } from "../lib/cn";
 import { formatLOC } from "../lib/format";
+import { TABLE_HEAD } from "../shared/table-styles";
 import { FilePath } from "../shared/file-path";
 import { healthInk } from "../health/tokens";
 
@@ -57,7 +58,7 @@ function SortHeader({
       onClick={() => onSort(col)}
       title={title}
       className={cn(
-        "flex items-center gap-1 text-left transition-colors hover:text-[var(--color-text-primary)]",
+        "flex items-center gap-1 text-left uppercase transition-colors hover:text-[var(--color-text-primary)]",
         active ? "text-[var(--color-text-primary)]" : "text-[var(--color-text-tertiary)]",
         className,
       )}
@@ -103,12 +104,12 @@ export function FilesTable({ files, fileHref, sortKey, sortDir, onSort }: FilesT
   const visible = files.slice(start, end);
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[var(--color-border-default)]">
-      {/* Header — floating uppercase labels under a single rule, no fill. */}
+    <div>
       <div
         className={cn(
           GRID,
-          "h-10 border-b border-[var(--color-border-default)] text-[11px] font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]",
+          TABLE_HEAD,
+          "h-9 border-b border-[var(--color-border-default)]",
         )}
       >
         <SortHeader label="File" col="name" sortKey={sortKey} sortDir={sortDir} onSort={onSort} />
@@ -185,7 +186,7 @@ export function FilesTable({ files, fileHref, sortKey, sortDir, onSort }: FilesT
                     {/* File path */}
                     <span className="flex min-w-0 items-center gap-1.5">
                       {f.is_entry_point && (
-                        <LogIn className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent-primary)]" />
+                        <LogIn className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-secondary)]" />
                       )}
                       {f.is_test && (
                         <FlaskConical className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />

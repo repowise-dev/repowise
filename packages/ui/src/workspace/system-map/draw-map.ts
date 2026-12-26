@@ -66,6 +66,10 @@ export interface Drawing {
   layout: MapLayout;
   bands: DrawnBand[];
   lines: ReadonlyMap<string, Connection>;
+  /** Set when parts are dots with a name: how big each dot is. */
+  dots?: ReadonlyMap<string, number>;
+  /** Too many lines to show them all at rest. */
+  crowded?: boolean;
 }
 
 /** The second line of a box: its kind, then what it provides. Where it is stands in the panel, but for two parts of one name. */

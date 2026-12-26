@@ -36,6 +36,7 @@ from repowise.core.analysis.decisions import mining_state
 from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
+from repowise.core.pipeline.held_files import tree_of_result
 from repowise.core.settings.model import flag
 
 from ._ingest import decision_llm_client
@@ -289,7 +290,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     from repowise.core.pipeline.incremental.prune import clear_prune_refusal
     from repowise.core.pipeline.index_ahead import clear_index_ahead
 
-    clear_prune_refusal(base_state)
+    clear_prune_refusal(base_state, repo_path)
     clear_index_ahead(base_state)
     base_state["last_sync_commit"] = head
     docs_mode = _docs_mode(run)
@@ -446,7 +447,7 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
     # No step row of its own: a repo without contracts would show one for nothing.
-    refresh_repo_contracts(repo_path)
+    refresh_repo_contracts(repo_path, tree_of_result(run.result))
     if not editor_setup:
         return write_editor_project_files(
             console, repo_path, options=run.editor_options, no_editor_setup=True

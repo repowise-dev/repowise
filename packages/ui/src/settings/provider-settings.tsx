@@ -14,6 +14,7 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { ModelCombobox, type ModelChoice } from "./model-combobox";
 import { SaveIndicator, useSaveState } from "./settings-primitives";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** One provider row for the settings surface. Structurally a subset of the
  *  api-client `ProviderInfo`, redeclared here so the shared component stays
@@ -260,7 +261,8 @@ function ProviderRow({ provider, isActive, labels, validation, ...props }: RowPr
       <div className="flex items-center gap-3">
         <ProviderHeading provider={provider} isActive={isActive} labels={labels} />
         {save.state !== "error" && <SaveIndicator state={save.state} />}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Pulled out by the last button's own padding, so its label ends on the page's edge. */}
+        <div className="-mr-2 flex shrink-0 items-center gap-1.5">
           {!isActive && !settingUp && isUsable(provider) && (
             <UseButton
               provider={provider}
@@ -324,7 +326,7 @@ function ProviderHeading({
   );
 }
 
-/** One state per row, as plain words: the provider in use gets a dot and
+/** One state per row, as plain words: the provider in use says
  *  "In use"; the rest say whether a key is on file. None of these is a
  *  warning, so none takes a semantic colour. */
 function ProviderState({
@@ -342,7 +344,6 @@ function ProviderState({
     const keyMissing = provider.requires_key !== false && !provider.configured;
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-primary)]">
-        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent-primary)]" />
         {labels.active}
         {keyMissing && <span className="text-[var(--color-text-secondary)]">· {labels.noKey}</span>}
       </span>
@@ -869,7 +870,7 @@ function LocalServerPresets({
         <button
           key={preset.url}
           type="button"
-          className="font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`font-medium ${INLINE_LINK}`}
           onClick={() => onPick(preset.url)}
         >
           {preset.name}

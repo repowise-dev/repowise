@@ -236,7 +236,7 @@ def walk_file(
         name = _find_function_entry_name(fn_node, lmap)
         params = _parameter_list(fn_node)
         typed, scalar = typed_param_counts(params, lmap)
-        dispatch = dispatch_points(body, lmap)
+        dispatch = dispatch_points(body, lmap, scan.branches)
         # One memo of each statement's decision points for both guard passes.
         guard_points: dict[int, int] = {}
         fc = FunctionComplexity(
@@ -275,8 +275,8 @@ def walk_file(
             bare_called_names=bare_called,
             dispatch_share=dispatch_share(dispatch.points, ccn),
             dispatch_arm=dispatch.arm,
-            exit_guards=exit_guard_repeats(body, lmap, guard_points),
-            copy_guards=copy_guard_repeats(body, lmap, guard_points),
+            exit_guards=exit_guard_repeats(body, lmap, guard_points, scan.branches),
+            copy_guards=copy_guard_repeats(body, lmap, guard_points, scan.branches),
             terminal_share=terminal,
             deprecated=is_deprecated(fn_node, body, name, lmap, source),
             gated_off=body is not fn_node and is_gated_off(body, flags),
@@ -323,7 +323,7 @@ def walk_file(
         ),
         io_boundary_names=io_boundary_names,
         perf_fn_facts=perf_fn_facts,
-        has_inline_tests=_detect_inline_tests(source, language),
+        has_inline_tests=detect_inline_tests(source, language),
         rust_test_line_ranges=scan.rust_test_line_ranges,
     )
 
@@ -467,7 +467,7 @@ def walk_file_complexity(
 _RUST_INLINE_TEST_MARKERS = (b"#[cfg(test)]", b"#[test]")
 
 
-def _detect_inline_tests(source: bytes, language: str) -> bool:
+def detect_inline_tests(source: bytes, language: str) -> bool:
     """True when *source* carries co-located tests the filename can't reveal.
 
     Currently Rust-only. Pure substring scan (no extra parse); returns False

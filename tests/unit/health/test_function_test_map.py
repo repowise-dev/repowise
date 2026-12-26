@@ -140,6 +140,17 @@ def test_a_method_without_a_body_is_not_given_a_test() -> None:
     assert set(found) == set(methods) - {f"{source}::Base::open"}
 
 
+def test_a_generic_interface_method_is_not_given_a_test() -> None:
+    test, source = "Tests/StoreTests.cs", "src/IStore.cs"
+    case, method = f"{test}::StoreTests::Saves", f"{source}::IStore`1::Save"
+    nodes = {
+        method: {"kind": "method"},
+        f"{source}::IStore`1": {"kind": "interface", "name": "IStore", "file_path": source},
+        case: {"kind": "method", "decorators": ["[Fact]"]},
+    }
+    assert not function_test_map(_index({case: [method]}), {test}, nodes=nodes)
+
+
 def test_cpp_test_macros_map_through_the_test_files_module() -> None:
     test = "UnitTests/ShapeTests.cpp"
     index = _index(

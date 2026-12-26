@@ -543,6 +543,16 @@ describe("the queue is a table with a drawer", () => {
     expect(screen.getByRole("columnheader", { name: "Hotspots" })).toBeInTheDocument();
   });
 
+  it("draws the evidence column only when it tells the rows apart", () => {
+    const same = [record({ id: "d1" }), record({ id: "d2", title: "Second record" })];
+    const first = renderLanes("in_force", { decisions: same });
+    expect(screen.queryByRole("columnheader", { name: "Evidence" })).toBeNull();
+    first.unmount();
+
+    renderLanes("in_force", { decisions: [same[0]!, { ...same[1]!, source: "session" }] });
+    expect(screen.getByRole("columnheader", { name: "Evidence" })).toBeInTheDocument();
+  });
+
   it("states the review order only when the host fetched in it", () => {
     const first = renderLanes("candidates");
     expect(screen.queryByText(/put in force as they stand come first/)).toBeNull();
@@ -620,7 +630,8 @@ describe("reaffirming a decision whose files moved", () => {
     renderLanes("in_force", { decisions: [drifted()], onReaffirm });
 
     fireEvent.click(screen.getByText("Use JWT for authentication"));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reaffirm" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "More" }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /reaffirm/ }));
 
     expect(onReaffirm).toHaveBeenCalledTimes(1);
   });
@@ -670,19 +681,40 @@ describe("pinning a decision in force", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("offers it in the drawer, beside the record's agent prompts", () => {
+  it("offers it under More in the drawer, whose one main button copies the prompt", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
     const onPin = vi.fn();
     renderLanes("in_force", {
       decisions: [inForce()],
       onPin,
+      loadRecordPrompt: vi.fn(async (_d: DecisionRecord, kind: string) => `${kind} it`),
       recordPrompts: (d) => <span>prompts for {d.id}</span>,
     });
 
     fireEvent.click(screen.getByText("Use JWT for authentication"));
     const drawer = within(screen.getByRole("dialog"));
-    expect(drawer.getByText("prompts for d1")).toBeInTheDocument();
-    fireEvent.click(drawer.getByRole("button", { name: "Pin" }));
+    // The host's own buttons would repeat the ones the drawer draws.
+    expect(drawer.queryByText("prompts for d1")).toBeNull();
+    fireEvent.click(drawer.getByRole("button", { name: "Copy prompt" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("edit it"));
+
+    expect(drawer.queryByRole("button", { name: /^Pin/ })).toBeNull();
+    fireEvent.click(drawer.getByRole("button", { name: "More" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByRole("menuitem", { name: "Copy prompt to veto it" })).toBeInTheDocument();
+    fireEvent.click(menu.getByRole("menuitem", { name: /^Pin/ }));
     expect(onPin).toHaveBeenCalledWith(expect.objectContaining({ id: "d1" }), true);
+  });
+
+  it("draws the host's own prompt buttons where it loads no prompt", () => {
+    renderLanes("in_force", {
+      decisions: [inForce()],
+      recordPrompts: (d) => <span>prompts for {d.id}</span>,
+    });
+
+    fireEvent.click(screen.getByText("Use JWT for authentication"));
+    expect(within(screen.getByRole("dialog")).getByText("prompts for d1")).toBeInTheDocument();
   });
 
   it("is never offered on background records", () => {

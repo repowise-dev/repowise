@@ -4,11 +4,14 @@ import { ArrowRight, CornerDownRight, FilePlus2, Layers, Scissors } from "lucide
 import { getLanguageFromPath } from "../lib/language-from-path";
 import { HighlightedCodeBlock } from "../shared/code-block";
 import { FilePath, type FilePathMode } from "../shared/file-path";
+import { INLINE_LINK } from "../shared/link-styles";
 import { PlaceholderHint } from "./placeholder-hint";
 import { ProvenancePathList } from "../shared/provenance-path-list";
 import {
   blastFiles,
   cutEdges,
+  equalCuts,
+  isInsideFolder,
   cycleMembers,
   extractClassGroups,
   extractHelperDetail,
@@ -38,6 +41,11 @@ export interface PlanDetailProps {
   /** Drop the leading prose line — used when the plan is the "after" column of
    *  a before→after comparison, where the intro would be redundant. */
   hideIntro?: boolean;
+}
+
+/** `src/a.py::load` -> `load`. */
+function symbolName(symbol: string): string {
+  return symbol.split("::").pop() || symbol;
 }
 
 function shortFile(path: string): string {
@@ -83,11 +91,35 @@ function FileRef({
   return (
     <a
       href={href}
-      className={`${base} underline-offset-2 hover:text-[var(--color-accent-primary)] hover:underline`}
+      className={`${base} underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline`}
       title={title}
     >
       {inner}
     </a>
+  );
+}
+
+/** "lines 12–40", linked to the file at the first of them. The sheet's header
+ *  names the file, so the path is not repeated. */
+function LinesRef({
+  path,
+  start,
+  end,
+  fileHref,
+}: {
+  path: string;
+  start: number;
+  end: number;
+  fileHref?: PlanDetailProps["fileHref"];
+}) {
+  const text = `lines ${start}–${end}`;
+  const href = fileHref?.(path, start);
+  return href ? (
+    <a href={href} className={`font-mono text-xs tabular-nums ${INLINE_LINK}`}>
+      {text}
+    </a>
+  ) : (
+    <span className="font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">{text}</span>
   );
 }
 
@@ -147,7 +179,7 @@ function StagedExtract({
         </p>
       )}
       {shared ? (
-        <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+        <div>
           {shared.declaration_text ? (
             <HighlightedCodeBlock
               code={shared.declaration_text}
@@ -166,28 +198,21 @@ function StagedExtract({
           />
         </div>
       ) : null}
-      <ol className="space-y-2">
+      <ol className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
         {stages.map((stage, i) => (
-          <li
-            key={stage.span.start}
-            className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5"
-          >
+          <li key={stage.span.start} className="py-3">
             <details open={i === 0} className="group">
-              {/* Wraps: in the drawer's half-width column a one-line summary
-                  clipped the line range and CCN off the right edge. */}
               <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                <Scissors className="h-4 w-4 shrink-0" style={{ color: ACCENT }} aria-hidden />
-                <span className="whitespace-nowrap font-mono text-[var(--color-text-primary)]">
+                <span className="break-all font-mono text-[var(--color-text-primary)]">
                   {stage.name ?? `Stage ${i + 1}`}
                 </span>
-                <FileRef
-                  path={plan.file_path}
-                  line={stage.span.start}
-                  fileHref={fileHref}
-                  mode="full"
-                />
                 <span className="ml-auto whitespace-nowrap font-mono text-[var(--color-text-secondary)]">
-                  lines {stage.span.start}–{stage.span.end}
+                  <LinesRef
+                    path={plan.file_path}
+                    start={stage.span.start}
+                    end={stage.span.end}
+                    fileHref={fileHref}
+                  />
                   {stage.ccn ? ` · CCN ${stage.ccn}` : ""}
                 </span>
               </summary>
@@ -234,14 +259,6 @@ function StagedExtract({
   );
 }
 
-/**
- * The concrete, type-specific body of a refactoring plan: split groups as a
- * tree, the move as an arrow, clone occurrences as a list, the cycle as cut
- * edges. This is the "what exactly to do" — the heart of the surface.
- */
-/** One accent for every type. See the note in `plan-before.tsx`. */
-const ACCENT = "var(--color-accent-fill)";
-
 /** Extract Helper when one site already is a function: name it, and say what
  *  each other site does (call it, or delete a copy of it). */
 function ReuseDetail({
@@ -259,7 +276,7 @@ function ReuseDetail({
       {hideIntro ? null : (
         <p className="text-xs text-[var(--color-text-tertiary)]">{reuse.reason}</p>
       )}
-      <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+      <div>
         <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
           Existing function
         </div>
@@ -275,9 +292,9 @@ function ReuseDetail({
         <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
           Change at {reuse.sites.length} site{reuse.sites.length === 1 ? "" : "s"}
         </div>
-        <ul className="divide-y divide-[var(--color-border-default)] overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]">
+        <ul className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
           {reuse.sites.map((s, i) => (
-            <li key={i} className="space-y-1.5 px-3.5 py-2.5">
+            <li key={i} className="space-y-1.5 py-2.5">
               <div className="flex items-center justify-between gap-3">
                 <span className="min-w-0 flex-1">
                   <FileRef
@@ -297,7 +314,7 @@ function ReuseDetail({
                   Import <code>{name}</code> from <code>{reuse.file}</code> in its place.
                 </p>
               ) : s.new_text ? (
-                <code className="block whitespace-pre-wrap break-all rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-2xs text-[var(--color-text-secondary)]">
+                <code className="block whitespace-pre-wrap break-all text-2xs text-[var(--color-text-secondary)]">
                   {s.new_text}
                 </code>
               ) : null}
@@ -309,13 +326,18 @@ function ReuseDetail({
   );
 }
 
+/** The concrete, type-specific body of a plan: what exactly to do. */
 export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProps) {
-  const accent = ACCENT;
-
   if (plan.refactoring_type === "performance_fix") {
     const detail = performancePlanDetail(plan);
     const provenance =
       typeof plan.evidence?.provenance === "string" ? plan.evidence.provenance : "unresolved";
+    // One target at the intervention itself would print the same place again.
+    const [only] = detail.affectedLocations;
+    const onlyIntervention =
+      detail.affectedLocationsTotal === 1 &&
+      only?.file_path === plan.file_path &&
+      only.line_start === plan.line_start;
     return (
       <div className="space-y-4">
         {hideIntro ? null : (
@@ -332,7 +354,7 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
             path={plan.file_path}
             line={plan.line_start ?? null}
             fileHref={fileHref}
-            label={detail.interventionSymbol ?? plan.target_symbol}
+            label={symbolName(detail.interventionSymbol ?? plan.target_symbol)}
             className="mt-1 block break-all text-xs font-semibold"
           />
         </div>
@@ -352,29 +374,31 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
             </p>
           ) : null}
         </div>
-        <div>
-          <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-            Affected targets
+        {onlyIntervention ? null : (
+          <div>
+            <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+              Affected targets
+            </div>
+            <ul className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
+              {detail.affectedLocations.map((location, index) => (
+                <li key={`${location.file_path}:${location.line_start ?? index}`} className="py-2">
+                  <FileRef
+                    path={location.file_path}
+                    line={location.line_start ?? null}
+                    fileHref={fileHref}
+                    mode="full"
+                  />
+                </li>
+              ))}
+            </ul>
+            {detail.affectedLocations.length < detail.affectedLocationsTotal ? (
+              <p className="mt-2 text-2xs text-[var(--color-text-tertiary)]">
+                {detail.affectedLocations.length} shown of {detail.affectedLocationsTotal} affected
+                call sites.
+              </p>
+            ) : null}
           </div>
-          <ul className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
-            {detail.affectedLocations.map((location, index) => (
-              <li key={`${location.file_path}:${location.line_start ?? index}`} className="py-2">
-                <FileRef
-                  path={location.file_path}
-                  line={location.line_start ?? null}
-                  fileHref={fileHref}
-                  mode="full"
-                />
-              </li>
-            ))}
-          </ul>
-          {detail.affectedLocations.length < detail.affectedLocationsTotal ? (
-            <p className="mt-2 text-2xs text-[var(--color-text-tertiary)]">
-              {detail.affectedLocations.length} shown of {detail.affectedLocationsTotal} affected
-              call sites.
-            </p>
-          ) : null}
-        </div>
+        )}
       </div>
     );
   }
@@ -391,18 +415,10 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
             group's methods travel with the fields they touch.
           </p>
         )}
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
           {groups.map((g, i) => (
-            <div
-              key={i}
-              className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5"
-            >
+            <div key={i} className="border-t border-[var(--color-border-default)] pt-3">
               <div className="mb-2 flex items-center gap-2">
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: accent }}
-                  aria-hidden
-                />
                 <span className="text-xs font-semibold text-[var(--color-text-primary)]">
                   {g.name ?? `Group ${i + 1}`}
                 </span>
@@ -412,11 +428,11 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
                   <span className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
                     Fields
                   </span>
-                  <div className="mt-1 flex flex-wrap gap-1">
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
                     {g.fields.map((f) => (
                       <code
                         key={f}
-                        className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-2xs text-[var(--color-text-secondary)]"
+                        className="text-2xs text-[var(--color-text-secondary)]"
                       >
                         {f}
                       </code>
@@ -462,14 +478,14 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
           <p className="text-xs text-[var(--color-text-tertiary)]">
             The same {dupLines ? `${dupLines}-line ` : ""}block appears in {occ.length} place
             {occ.length === 1 ? "" : "s"}. Extract it once into{" "}
-            <code className="rounded bg-[var(--color-bg-elevated)] px-1 py-0.5 text-2xs text-[var(--color-text-primary)]">
+            <code className="text-2xs text-[var(--color-text-primary)]">
               {call}
             </code>
             {site ? (
               <>
                 {" "}
                 near{" "}
-                <code className="rounded bg-[var(--color-bg-elevated)] px-1 py-0.5 text-2xs text-[var(--color-text-secondary)]">
+                <code className="text-2xs text-[var(--color-text-secondary)]">
                   {site}
                 </code>
               </>
@@ -478,30 +494,11 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
           </p>
         )}
 
-        {/* Collapse at a glance: N duplicate copies → 1 shared helper. */}
-        <div className="flex items-center gap-3 rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
-          <div className="min-w-0 flex-1">
-            <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-              Today
-            </div>
-            <div className="text-xs font-semibold text-[var(--color-text-primary)]">
-              {occ.length} duplicate cop{occ.length === 1 ? "y" : "ies"}
-            </div>
-          </div>
-          <ArrowRight className="h-4 w-4 shrink-0" style={{ color: accent }} aria-hidden />
-          <div className="min-w-0 flex-1 text-right">
-            <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-              After
-            </div>
-            <code className="text-xs font-semibold text-[var(--color-text-primary)]">{call}</code>
-          </div>
-        </div>
-
         {/* The duplicated block itself, shown once (identical across sites). */}
         {detail.snippet ? (
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5 text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-              <Scissors className="h-3.5 w-3.5" style={{ color: accent }} aria-hidden />
+              <Scissors className="h-3.5 w-3.5" aria-hidden />
               The duplicated block
               {detail.snippetTruncated ? (
                 <span className="normal-case tracking-normal text-[var(--color-text-tertiary)]">
@@ -518,9 +515,9 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
           <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
             Replace at {occ.length} site{occ.length === 1 ? "" : "s"}
           </div>
-          <ul className="divide-y divide-[var(--color-border-default)] overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]">
+          <ul className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
             {occ.map((o, i) => (
-              <li key={i} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <li key={i} className="flex items-center justify-between gap-3 py-2.5">
                 <span className="min-w-0 flex-1">
                   <FileRef
                     path={o.file}
@@ -537,7 +534,7 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
                     className="h-3 w-3 text-[var(--color-text-tertiary)]"
                     aria-hidden
                   />
-                  <code className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-2xs text-[var(--color-text-secondary)]">
+                  <code className="text-2xs text-[var(--color-text-secondary)]">
                     {call}
                   </code>
                 </span>
@@ -559,35 +556,25 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
             This method leans on another class's data more than its own — move it home.
           </p>
         )}
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-4">
-          <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-3 py-2">
-            <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-              From
-            </div>
-            <code className="text-xs text-[var(--color-text-secondary)]">{mv.from_class}</code>
-          </div>
-          <div className="flex flex-col items-center text-[var(--color-text-tertiary)]">
-            <code className="mb-0.5 text-2xs text-[var(--color-text-primary)]">{mv.method}</code>
-            <ArrowRight className="h-4 w-4" style={{ color: accent }} />
-          </div>
-          <div
-            className="rounded-lg border px-3 py-2"
-            style={{
-              borderColor: accent,
-              backgroundColor: `color-mix(in srgb, ${accent} 8%, transparent)`,
-            }}
-          >
-            <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-              To
-            </div>
-            <code className="text-xs text-[var(--color-text-primary)]">{mv.to_class}</code>
+        <dl className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+          <dt className="text-[var(--color-text-tertiary)]">Move</dt>
+          <dd>
+            <code className="break-all text-[var(--color-text-primary)]">{mv.method}</code>
+          </dd>
+          <dt className="text-[var(--color-text-tertiary)]">From</dt>
+          <dd>
+            <code className="break-all text-[var(--color-text-secondary)]">{mv.from_class}</code>
+          </dd>
+          <dt className="text-[var(--color-text-tertiary)]">To</dt>
+          <dd>
+            <code className="break-all text-[var(--color-text-primary)]">{mv.to_class}</code>
             {mv.to_file ? (
               <div className="mt-0.5">
                 <FileRef path={mv.to_file} fileHref={fileHref} />
               </div>
             ) : null}
-          </div>
-        </div>
+          </dd>
+        </dl>
       </div>
     );
   }
@@ -595,26 +582,39 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
   if (plan.refactoring_type === "break_cycle") {
     const members = cycleMembers(plan);
     const edges = cutEdges(plan);
+    const equal = equalCuts(plan);
     return (
       <div className="space-y-3">
         {hideIntro ? null : (
           <p className="text-xs text-[var(--color-text-tertiary)]">
             {members.length} files import each other in a cycle. Cut {edges.length} edge
             {edges.length === 1 ? "" : "s"} to break it.
+            {isInsideFolder(plan) ? " They stay inside one folder, so this is optional." : ""}
           </p>
         )}
-        <div className="space-y-2 rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+        <div className="space-y-2">
           <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
             Cut these import edges
           </div>
           {edges.map((e, i) => (
             <div key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <Scissors className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
-              <FileRef path={e.from} fileHref={fileHref} className="flex" />
+              <Scissors className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
+              <FileRef path={e.from} label={shortFile(e.from)} fileHref={fileHref} className="break-words" />
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
-              <FileRef path={e.to} fileHref={fileHref} className="flex" />
+              <FileRef path={e.to} label={shortFile(e.to)} fileHref={fileHref} className="break-words" />
+              {e.names.length > 0 ? (
+                <span className="text-2xs text-[var(--color-text-tertiary)]">
+                  imports only <code>{e.names.join(", ")}</code>
+                </span>
+              ) : null}
             </div>
           ))}
+          {equal.length > 0 ? (
+            <div className="break-words text-2xs leading-relaxed text-[var(--color-text-tertiary)]">
+              As good a cut:{" "}
+              {equal.map((e) => `${shortFile(e.from)} → ${shortFile(e.to)}`).join(", ")}
+            </div>
+          ) : null}
           {members.length > 0 ? (
             <div className="break-words pt-1 text-2xs leading-relaxed text-[var(--color-text-tertiary)]">
               Cycle: {members.map(shortFile).join(" → ")}
@@ -652,26 +652,18 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
         )}
 
         {em.span ? (
-          <div className="flex items-center gap-2 rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
-            <Scissors className="h-4 w-4 shrink-0" style={{ color: accent }} aria-hidden />
-            <div className="min-w-0">
-              <div className="text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
-                Extract span
-              </div>
-              <FileRef
-                path={plan.file_path}
-                line={em.span.start}
-                fileHref={fileHref}
-                className="flex"
-              />
-            </div>
-            <span className="ml-auto shrink-0 font-mono text-xs text-[var(--color-text-secondary)]">
-              lines {em.span.start}–{em.span.end}
-            </span>
-          </div>
+          <p className="text-xs text-[var(--color-text-secondary)]">
+            Extract{" "}
+            <LinesRef
+              path={plan.file_path}
+              start={em.span.start}
+              end={em.span.end}
+              fileHref={fileHref}
+            />
+          </p>
         ) : null}
 
-        <div className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+        <div>
           {em.signature_text ? (
             <>
               <HighlightedCodeBlock
@@ -755,18 +747,10 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
             {shim ? ", with a back-compat shim left in the original path" : ""}.
           </p>
         )}
-        <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
           {groups.map((g, i) => (
-            <div
-              key={i}
-              className="rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5"
-            >
+            <div key={i} className="border-t border-[var(--color-border-default)] pt-3">
               <div className="mb-1 flex items-center gap-2">
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: accent }}
-                  aria-hidden
-                />
                 <span className="text-xs font-semibold text-[var(--color-text-primary)]">
                   {g.name ?? `Group ${i + 1}`}
                 </span>
@@ -784,7 +768,7 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
                     className="flex items-center gap-1.5 font-mono text-2xs text-[var(--color-text-secondary)]"
                   >
                     <CornerDownRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)]" />
-                    <span className="truncate">{s}</span>
+                    <span className="min-w-0 break-all">{s}</span>
                   </li>
                 ))}
               </ul>
@@ -793,15 +777,15 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
         </div>
 
         {residual.length > 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+          <div className="border-t border-[var(--color-border-default)] pt-3">
             <div className="mb-1.5 text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
               Stays in {originalName} (shared core)
             </div>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
               {residual.map((s) => (
                 <code
                   key={s}
-                  className="rounded bg-[var(--color-bg-elevated)] px-1.5 py-0.5 text-2xs text-[var(--color-text-secondary)]"
+                  className="text-2xs text-[var(--color-text-secondary)]"
                 >
                   {s}
                 </code>
@@ -811,7 +795,7 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
         ) : null}
 
         {blast.dependent_count > 0 ? (
-          <div className="space-y-1.5 rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] p-3.5">
+          <div className="space-y-1.5 border-t border-[var(--color-border-default)] pt-3">
             <div className="flex items-center gap-1.5 text-caption uppercase tracking-wide text-[var(--color-text-tertiary)]">
               <Layers className="h-3.5 w-3.5" />
               {blast.import_rewrites > 0

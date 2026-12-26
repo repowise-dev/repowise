@@ -865,6 +865,75 @@ class TestPersistSecurityFindings:
 
         assert asyncio.run(_run()) == []
 
+    @pytest.mark.parametrize("update", [False, True])
+    def test_a_file_the_scan_fails_on_keeps_its_rows_and_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, update: bool
+    ) -> None:
+        from repowise.core.persistence import get_session
+        from repowise.core.pipeline.persist import (
+            persist_incremental_security_findings,
+            persist_security_findings,
+        )
+
+        real = scan_source
+
+        def scan(path: str, *args: object, **kwargs: object) -> list[dict]:
+            if path == "a.py":
+                raise RecursionError
+            return real(path, *args, **kwargs)
+
+        async def _run():
+            engine, sf = await _fresh_session_factory(tmp_path)
+            async with get_session(sf) as session:
+                first = _fake_result({"a.py": SNIPPY, "b.py": SNIPPY})
+                assert await persist_security_findings(first, session, "repo-1") is None
+            before = await _rows(sf)
+            monkeypatch.setattr("repowise.core.analysis.security.scanner.scan_source", scan)
+            changed = _fake_result({"a.py": b"\n" + SNIPPY, "b.py": CLEAN})
+            async with get_session(sf) as session:
+                if update:
+                    said = await persist_incremental_security_findings(
+                        session,
+                        "repo-1",
+                        changed.parsed_files,
+                        changed.source_map,
+                        ["a.py", "b.py"],
+                    )
+                else:
+                    said = await persist_security_findings(changed, session, "repo-1")
+            after = await _rows(sf)
+            await engine.dispose()
+            return before, after, said
+
+        before, after, said = asyncio.run(_run())
+        assert after == [row for row in before if row[0] == "a.py"] != []
+        assert said is not None
+        assert "1 file(s): a.py." in said
+        assert "not checked" in said
+
+    async def test_the_index_run_tells_the_user_what_was_not_checked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.ingestion import GraphBuilder
+        from repowise.core.persistence import get_session
+        from repowise.core.pipeline.persist import persist_ingestion
+
+        def scan(*_: object, **__: object) -> list[dict]:
+            raise RecursionError
+
+        monkeypatch.setattr("repowise.core.analysis.security.scanner.scan_source", scan)
+        said: list[tuple[str, str]] = []
+        progress = SimpleNamespace(on_message=lambda level, text: said.append((level, text)))
+        result = _fake_result({"a.py": SNIPPY})
+        result.execution_flow_report = None
+        result.graph_builder = GraphBuilder()
+        engine, sf = await _fresh_session_factory(tmp_path)
+        async with get_session(sf) as session:
+            await persist_ingestion(result, session, "repo-1", progress=progress)
+        await engine.dispose()
+        assert [level for level, _ in said] == ["warning"]
+        assert "a.py" in said[0][1]
+
     def test_missing_source_map_degrades_to_symbol_scan(self, tmp_path: Path) -> None:
         """A result without source_map (resume views) must not crash and must
         still run the symbol-name scan."""

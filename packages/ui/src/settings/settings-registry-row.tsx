@@ -15,6 +15,7 @@ import type {
   RegistrySetting,
   RegistrySuggestion,
 } from "./settings-registry-types";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** Why the control is disabled, or null when this page may change the setting. */
 function readOnlyReason(setting: RegistrySetting, labels: SettingsRegistryLabels): string | null {
@@ -178,7 +179,7 @@ function RowHint({
       {link && (
         <a
           href={link.href}
-          className="mt-1 block font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`mt-1 block font-medium ${INLINE_LINK}`}
         >
           {link.label}
         </a>

@@ -446,7 +446,7 @@ def test_a_block_copied_into_other_programs_gets_no_paragraph() -> None:
 
 
 def test_the_worker_job_hands_its_clones_to_the_detector(monkeypatch, tmp_path) -> None:
-    from repowise.core.analysis.health import file_evaluator
+    from repowise.core.analysis.health import pool_jobs
     from repowise.core.analysis.health.duplication.detector import ClonePair
 
     seen = []
@@ -455,8 +455,8 @@ def test_the_worker_job_hands_its_clones_to_the_detector(monkeypatch, tmp_path) 
     path = tmp_path / "DEMO.cbl"
     path.write_bytes(source)
     clone = ClonePair("DEMO.cbl", "OTHER.cbl", 12, 23, 12, 23, 80)
-    job = file_evaluator.ExtractMethodJob(str(path), "cobol", "DEMO.cbl", source, [], (clone,))
-    file_evaluator.run_extract_method_job(job)
+    job = pool_jobs.ExtractMethodJob(str(path), "cobol", "DEMO.cbl", source, [], (clone,))
+    pool_jobs.run_extract_method_job(job)
     assert seen and seen[0].clones == [clone]
 
 

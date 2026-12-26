@@ -22,6 +22,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.code_origin import forget_linguist_rules
 from repowise.core.ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
 from repowise.core.pipeline.modes import OrchestratorMode
 from repowise.core.pipeline.progress import ProgressCallback
@@ -340,6 +341,7 @@ async def run_pipeline(
     from ._run.index import run_index_phase
     from .held_routes import hold_routes_of_run
 
+    forget_linguist_rules()
     checkpointer = await start_checkpointer(job_store, repo_path)
     try:
         await run_index_phase(run)
@@ -349,6 +351,8 @@ async def run_pipeline(
         await run_generation_phase(run)
         await trace_execution_flows(run)
     finally:
+        if run.clone_scan is not None:
+            run.clone_scan.stop()
         if checkpointer is not None:
             await checkpointer.aclose()
     return _build_result(run)
