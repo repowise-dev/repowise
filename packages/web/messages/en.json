@@ -2715,7 +2715,8 @@
       },
       "unchecked": "Part of this index predates the dependency check, so it cannot say which areas change together without an import link. Run repowise update to add it.",
       "hiddenMark": "No import link between the areas",
-      "linkedMark": "The areas also import each other"
+      "linkedMark": "Import link between the areas",
+      "otherMark": "Other area pairs"
     }
   },
   "coverage": {

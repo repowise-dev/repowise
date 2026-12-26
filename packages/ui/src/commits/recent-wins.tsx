@@ -84,7 +84,7 @@ export function winsReads(
       count: wins.files_improved.count,
       label: copy.filesLabel,
       unit: copy.filesUnit,
-      why: file ? copy.filesWhy(file.path, file.before, file.after) : "",
+      why: file ? copy.filesWhy(`\`${file.path}\``, file.before, file.after) : "",
       href: file ? routes.file(file.path) : routes.refactorings,
     },
     {

@@ -18,6 +18,7 @@ export function useAreaCouplingCopy(): AreaCouplingCopyOverrides {
       unchecked: t("unchecked"),
       hiddenMark: t("hiddenMark"),
       linkedMark: t("linkedMark"),
+      otherMark: t("otherMark"),
       showing: (shown: number, total: number) => t("showing", { shown, total }),
       filePairs: (count: number) => t("filePairs", { count }),
       coChanges: (count: number) => t("coChanges", { count }),

@@ -142,11 +142,13 @@ export function CouplingAreaPairList({
 }: CouplingAreaPairListProps) {
   const pairs = data.area_pairs ?? [];
   const hiddenRows = pairs.filter((p) => p.hidden);
-  const otherRows = pairs.filter((p) => !p.hidden);
-  // An index from before the dependency check cannot say the areas import each other.
+  const expected = pairs.filter((p) => !p.hidden);
+  const linksAreas = (p: CouplingAreaPair) => Boolean(p.linked) && p.source !== p.target;
   const groups = [
     { rows: hiddenRows, heading: copy.hiddenMark },
-    { rows: otherRows, heading: hiddenRows.length > 0 && data.totals.unlabelled_pairs === 0 ? copy.linkedMark : null },
+    { rows: expected.filter(linksAreas), heading: copy.linkedMark },
+    // One area with itself, pairs with nothing unexplained, or an index that predates the check.
+    { rows: expected.filter((p) => !linksAreas(p)), heading: copy.otherMark },
   ].filter((g) => g.rows.length > 0);
   return (
     <div className="space-y-6">
@@ -159,15 +161,10 @@ export function CouplingAreaPairList({
       />
 
       {groups.map(({ rows, heading }) => (
-        <section key={heading ?? "all"} aria-label={heading ?? undefined}>
-          {heading && (
-            <h2 className="pb-2 text-[15px] font-medium text-[var(--color-text-primary)]">
-              {heading}{" "}
-              <span className="text-xs font-normal tabular-nums text-[var(--color-text-tertiary)]">
-                {formatNumber(rows.length)}
-              </span>
-            </h2>
-          )}
+        <section key={heading} aria-label={heading}>
+          <h2 className="pb-2 text-[15px] font-medium text-[var(--color-text-primary)]">
+            {heading}
+          </h2>
           <ul className="border-t border-[var(--color-border-default)]">
             {rows.map((pair) => (
               <AreaPairRow

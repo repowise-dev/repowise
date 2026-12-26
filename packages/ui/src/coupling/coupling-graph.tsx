@@ -123,6 +123,11 @@ const LABEL_FONT = 11.5;
 const LABEL_GAP = 8;
 /** Mean glyph width of the medium label face, a little generous so a label never touches the edge. */
 const labelWidth = (text: string) => text.length * LABEL_FONT * 0.6;
+/** Space between the ring and the middle of a module's name. */
+const NAME_OFFSET = 34;
+
+/** The first path segment below the root, the band a file belongs to. */
+const moduleOf = (leaf: HierarchyNode<TreeDatum>) => leaf.ancestors().at(-2)?.data.name ?? "";
 
 /** Polar -> cartesian, with 0 rad at 12 o'clock (matches d3 cluster + lineRadial). */
 function project(angle: number, radius: number): [number, number] {
@@ -224,8 +229,7 @@ export function CouplingGraph({
     // Arc groups: the first stripped segment of each leaf (the module band).
     const groups = new Map<string, { a0: number; a1: number }>();
     for (const leaf of leaves) {
-      const top = leaf.ancestors().reverse()[1]; // child of root
-      const name = top?.data.name ?? "";
+      const name = moduleOf(leaf);
       if (!name) continue;
       const g = groups.get(name);
       if (!g) groups.set(name, { a0: leaf.x!, a1: leaf.x! });
@@ -268,6 +272,11 @@ export function CouplingGraph({
       x1 = Math.max(x1, x + LABEL_FONT);
       y0 = Math.min(y0, y - LABEL_FONT);
       y1 = Math.max(y1, y + LABEL_FONT);
+      // The module name may sit at any of its files' angles.
+      const half = labelWidth(moduleOf(leaf)) * 0.7;
+      const [mx] = project(leaf.x!, layout!.radius + NAME_OFFSET);
+      x0 = Math.min(x0, mx - half);
+      x1 = Math.max(x1, mx + half);
     }
     return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
   }, [layout, ringLabels, size]);
@@ -357,7 +366,7 @@ export function CouplingGraph({
               file) arcs are left unlabelled so their names don't pile up near
               12 o'clock; the remaining module labels are angularly well spread. */}
           {[...groups.entries()].map(([name, g]) => {
-            const [lx, ly] = project(nameAngle(g), radius + 34);
+            const [lx, ly] = project(nameAngle(g), radius + NAME_OFFSET);
             const [x0, y0] = project(g.a0 - 0.012, radius + 12);
             const [x1, y1] = project(g.a1 + 0.012, radius + 12);
             const large = g.a1 - g.a0 > Math.PI ? 1 : 0;

@@ -188,6 +188,9 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
               title={view.axis[j]}
               style={{
                 maxHeight: LABEL_MAX,
+                // Two lines of a long name fit the column.
+                lineHeight: 1.15,
+                overflowWrap: "anywhere",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "flex-start",

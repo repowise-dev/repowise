@@ -1,5 +1,5 @@
 import * as React from "react";
-import { SlashBreaks } from "../shared/file-path";
+import { withInlineCode } from "../shared/inline-code";
 import { ProportionBar, type ProportionSegment } from "../shared/proportion-bar";
 
 /** One segment of a row's split; drawn on the shared share bar. */
@@ -89,7 +89,7 @@ export function ReadsColumn({
           )}
 
           <span className="mt-1.5 block text-[11px] leading-relaxed text-[var(--color-text-tertiary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
-            <SlashBreaks text={item.why} />
+            {withInlineCode(item.why)}
           </span>
         </A>
       ))}

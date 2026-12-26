@@ -83,9 +83,11 @@ describe("CouplingAreaPairList", () => {
     expect(screen.getByText(/Test files are left out/)).toBeTruthy();
     // Said once, over the hidden pairs; the layered ones sit in their own group.
     expect(screen.getAllByText("No import link between the areas")).toHaveLength(1);
-    const linked = screen.getByRole("region", { name: "The areas also import each other" });
+    const linked = screen.getByRole("region", { name: "Import link between the areas" });
     expect(linked.textContent).toContain("9 file pairs with no direct import (90%)");
-    expect(screen.getByText("All explained")).toBeTruthy();
+    // Nothing unexplained and no import link: its own group, not a claimed import.
+    const other = screen.getByRole("region", { name: "Other area pairs" });
+    expect(other.textContent).toContain("All explained");
     expect(screen.getAllByRole("button", { name: /^Copy prompt: / })).toHaveLength(1);
     expect(screen.getByText(/Showing the top 3 of 6 area pairs/)).toBeTruthy();
 

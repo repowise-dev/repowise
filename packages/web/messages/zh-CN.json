@@ -2528,7 +2528,8 @@
       },
       "unchecked": "此索引的部分内容早于依赖检查，因此无法判断哪些区域在没有导入关联的情况下一起变更。运行 repowise update 以补充该检查。",
       "hiddenMark": "区域之间没有导入关联",
-      "linkedMark": "区域之间也有导入关联"
+      "linkedMark": "区域之间有导入关联",
+      "otherMark": "其他区域对"
     }
   },
   "coverage": {
