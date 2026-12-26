@@ -683,11 +683,8 @@ async def _recompute_full_tier_health(
     from repowise.core.persistence import get_session
 
     try:
-        from repowise.core.persistence.crud import (
-            save_health_findings,
-            save_health_metrics,
-        )
         from repowise.core.pipeline.orchestrator import _run_health_analysis
+        from repowise.core.pipeline.persist import save_scores_and_findings
         from repowise.core.workspace.update import get_head_commit
 
         health_report = await _run_health_analysis(
@@ -699,30 +696,18 @@ async def _recompute_full_tier_health(
         )
         if health_report is not None:
             async with get_session(sf) as session:
-                await save_health_metrics(
+                saved = await save_scores_and_findings(
                     session,
                     repo_id,
-                    health_report.metrics or [],
+                    health_report,
                     analyzed_commit=get_head_commit(repo_path),
-                )
-                await save_health_findings(session, repo_id, health_report.findings or [])
-                from repowise.core.pipeline.persist import (
-                    leave_out_false_positives,
-                    persist_skipped_generated_placeholders,
-                    snapshot_health_from_store,
-                )
-
-                await persist_skipped_generated_placeholders(
-                    session,
-                    repo_id,
                     repo_path=repo_path,
-                    analyzed_commit=get_head_commit(repo_path),
                 )
-                await leave_out_false_positives(session, repo_id)
-                await snapshot_health_from_store(session, repo_id)
             console.print(
                 f"Code health recomputed at FULL tier: "
                 f"[cyan]{len(health_report.findings)}[/cyan] findings."
+                if saved
+                else "[yellow]No file was scored, so stored health results stay.[/yellow]"
             )
     except Exception as exc:
         await engine.dispose()

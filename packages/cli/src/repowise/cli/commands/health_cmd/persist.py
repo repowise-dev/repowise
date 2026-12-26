@@ -353,11 +353,8 @@ def _persist_health(repo_path: object, *, report: object) -> None:
         create_session_factory,
         get_session,
     )
-    from repowise.core.persistence.crud import (
-        get_repository_by_path,
-        save_health_findings,
-        save_health_metrics,
-    )
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.pipeline.persist import save_scores_and_findings
     from repowise.core.workspace.update import get_head_commit
 
     async def _do() -> None:
@@ -373,32 +370,15 @@ def _persist_health(repo_path: object, *, report: object) -> None:
                     "before persisting health updates.[/yellow]"
                 )
                 return
-            repo_id = repo.id
-
-            await save_health_metrics(
+            saved = await save_scores_and_findings(
                 session,
-                repo_id,
-                list(getattr(report, "metrics", []) or []),
+                repo.id,
+                report,
                 analyzed_commit=get_head_commit(repo_path),
-            )
-            findings = list(getattr(report, "findings", []) or [])
-            await save_health_findings(session, repo_id, findings)
-            from repowise.core.pipeline.persist import (
-                leave_out_false_positives,
-                persist_skipped_generated_placeholders,
-                snapshot_health_from_store,
-            )
-
-            await persist_skipped_generated_placeholders(
-                session,
-                repo_id,
                 repo_path=repo_path,
-                analyzed_commit=get_head_commit(repo_path),
             )
-
-            await leave_out_false_positives(session, repo_id)
-            if not await snapshot_health_from_store(session, repo_id):
-                console.print("[yellow]Snapshot write skipped.[/yellow]")
+            if not saved:
+                console.print("[yellow]No file was scored, so stored results stay.[/yellow]")
 
             await session.commit()
 

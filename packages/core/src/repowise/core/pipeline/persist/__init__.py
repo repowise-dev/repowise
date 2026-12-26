@@ -70,6 +70,7 @@ from .health import (
     persist_skipped_generated_placeholders,
     refresh_governance_findings,
     save_full_health_report,
+    save_scores_and_findings,
     snapshot_health_from_store,
 )
 from .ingestion import (

@@ -50,7 +50,7 @@ def test_persist_health_stamps_analyzed_commit(tmp_path, monkeypatch) -> None:
 
     class _FakeReport:
         def __init__(self) -> None:
-            self.metrics: list = []
+            self.metrics: list = [object()]
             self.findings: list = []
             self.kpis: dict = {}
 
