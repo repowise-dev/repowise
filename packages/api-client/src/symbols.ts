@@ -1,3 +1,4 @@
+import type { SymbolDocumentsResponse } from "@repowise-dev/types/generated/http";
 import type { SymbolDetailResponse } from "@repowise-dev/types/symbols";
 import { apiGet } from "./client";
 import type { Paginated, SymbolResponse } from "./types";
@@ -57,6 +58,16 @@ export async function getSymbolDetail(
   symbolId: string,
 ): Promise<SymbolDetailResponse> {
   return apiGet<SymbolDetailResponse>("/api/symbols/detail", {
+    repo_id: repoId,
+    symbol_id: symbolId,
+  });
+}
+
+export async function getSymbolDocuments(
+  repoId: string,
+  symbolId: string,
+): Promise<SymbolDocumentsResponse> {
+  return apiGet<SymbolDocumentsResponse>("/api/symbols/documents", {
     repo_id: repoId,
     symbol_id: symbolId,
   });

@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
+
+
+class SymbolDocument(BaseModel):
+    file_path: str
+    line: int
+    section: str
+    matched_token: str
+
+
+class SymbolDocumentsResponse(BaseModel):
+    documents: list[SymbolDocument]
+    truncated: bool
+    unavailable: Literal["checkout_missing"] | None
 
 
 class SymbolImportanceComponents(BaseModel):
