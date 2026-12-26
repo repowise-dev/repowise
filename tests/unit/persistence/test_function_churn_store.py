@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.persistence.crud import get_repo_function_churn, set_repo_function_churn
+from repowise.core.persistence.crud import (
+    get_repo_function_churn,
+    get_repo_function_mod_p80,
+    replace_git_function_blame_for_files,
+    set_repo_function_churn,
+)
 from repowise.core.persistence.models import Repository
 from repowise.core.pipeline.incremental.health import _follow_function_churn
 from tests.unit.persistence.helpers import insert_repo
@@ -34,13 +39,20 @@ async def test_a_finding_s_details_keep_their_order(async_session) -> None:
     assert list(churn["a.py"][0][6]) == list(details)
 
 
-async def test_a_bar_is_never_emptied(async_session) -> None:
+async def test_no_function_left_leaves_no_bar(async_session) -> None:
     repo = await insert_repo(async_session)
     await set_repo_function_churn(async_session, repo.id, {"a.py": [6]}, 6)
     assert await _follow_function_churn(async_session, repo.id, {}, gone=lambda path: True) == (
         {},
-        6,
+        None,
     )
+    assert await get_repo_function_churn(async_session, repo.id) == ({}, None)
+    # Known to have none, so the rollup's older rows are not asked.
+    row = {"symbol_id": "a.py::f", "file_path": "a.py", "function_name": "f", "mod_count": 9}
+    await replace_git_function_blame_for_files(async_session, repo.id, [row])
+    assert await get_repo_function_mod_p80(async_session, repo.id) is None
+    await set_repo_function_churn(async_session, repo.id, None, None)
+    assert await get_repo_function_mod_p80(async_session, repo.id) == 9
 
 
 @pytest.mark.parametrize("stored", [None, b"not packed"])

@@ -116,7 +116,7 @@ async def rescore_health_from_store(
     ``snapshot`` appends a health snapshot of the re-scored store, for a
     caller whose update skipped the changed-files health write that takes one.
     ``blame`` is this update's blame of the changed files (``transient_git_signals``),
-    for the same caller: without it their stored blame findings would be replayed.
+    for the same caller: without it what is stored of them would be replayed.
     """
     import pathspec
 
@@ -127,7 +127,7 @@ async def rescore_health_from_store(
         init_db,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import get_repo_function_churn
+    from repowise.core.persistence.crud import get_repo_function_churn, get_repo_function_mod_p80
     from repowise.core.persistence.database import resolve_db_url
     from repowise.core.pipeline.index_persistence import (
         IndexWrite,
@@ -151,7 +151,14 @@ async def rescore_health_from_store(
                     session, repo.id, repo_path, parsed_files, exclude_spec, blame
                 )
                 stored_blame_findings = await _stored_blame_findings(session, repo.id)
-                stored_function_churn, stored_bar = await get_repo_function_churn(session, repo.id)
+                stored_function_churn, _ = await get_repo_function_churn(session, repo.id)
+                stored_bar = await get_repo_function_mod_p80(session, repo.id)
+                # What the index knew of a file this update blamed is out of date, also
+                # where the new blame is not one health scores (size, too few commits).
+                for path in blame or ():
+                    stored_blame_findings.pop(path, None)
+                    if stored_function_churn is not None:
+                        stored_function_churn.pop(path, None)
                 coverage = await coverage_for_rescore(session, repo.id, repo_path, parsed_files)
             report = _analyze(
                 repo_path,

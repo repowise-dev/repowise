@@ -375,7 +375,7 @@ def test_a_moved_hotspot_bar_judges_the_files_it_was_not_moved_by(
         _commit(incremental, f"feat: change plain {i}")
     runner = CliRunner()
 
-    def bar_and_hotspots(repo: Path) -> tuple[int, set]:
+    def bar_and_hotspots(repo: Path) -> tuple[int | None, set]:
         with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
             ((bar,),) = conn.execute("SELECT function_mod_p80 FROM repositories").fetchall()
         findings = _health_rows(repo)[1]
@@ -409,6 +409,16 @@ def test_a_moved_hotspot_bar_judges_the_files_it_was_not_moved_by(
             change("src/app/moved.py", "six", i)
             _commit(incremental, f"feat: change moved {i}")
 
+    def grow() -> None:
+        # Past the size whose blame health reads.
+        text = (incremental / "src/app/moved.py").read_text(encoding="utf-8")
+        _write(incremental, {"src/app/moved.py": text + f"# {'x' * 77}\n" * 1400})
+        _commit(incremental, "docs: notes")
+
+    def empty() -> None:
+        _write(incremental, {"src/app/moved.py": "A = 1\n", plain: "B = 1\n"})
+        _commit(incremental, "refactor: constants")
+
     def update() -> None:
         _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
 
@@ -421,6 +431,8 @@ def test_a_moved_hotspot_bar_judges_the_files_it_was_not_moved_by(
             (rename, update, (6, {"six", "eight"})),
             (delete, update, (8, {"eight"})),
             (edit, rescore_in_a_workspace, (9, {"six"})),
+            (grow, rescore_in_a_workspace, (8, set())),
+            (empty, update, (None, set())),
         )
     ):
         move()

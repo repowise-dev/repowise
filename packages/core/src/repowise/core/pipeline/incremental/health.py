@@ -144,7 +144,7 @@ async def _follow_function_churn(
         return None, bar
     churn = {path: rows for path, rows in stored.items() if not gone(path)} | measured
     if churn != stored:
-        bar = function_mod_p80(churn) or bar
+        bar = function_mod_p80(churn)
         await set_repo_function_churn(session, repo_id, churn, bar)
     return churn, bar
 

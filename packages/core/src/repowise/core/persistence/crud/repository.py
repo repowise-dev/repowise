@@ -410,7 +410,7 @@ async def set_repo_function_churn(
     session: AsyncSession, repo_id: str, churn: dict[str, list[Any]] | None, p80: int | None
 ) -> None:
     """Store each file's function changes (``analysis.health.function_churn``)
-    and their 80th percentile; no percentile keeps the stored one.
+    and their 80th percentile. Without the changes, no percentile keeps the stored one.
 
     Deliberately not folded into :func:`update_repo_git_totals`: that one
     carries whole-history git totals, and this is a health quantity that
@@ -420,8 +420,8 @@ async def set_repo_function_churn(
     if repo is None:
         return
     repo.function_churn = None if churn is None else _packed(churn)
-    if p80:
-        repo.function_mod_p80 = int(p80)
+    if p80 or churn is not None:
+        repo.function_mod_p80 = p80
 
 
 async def get_repo_function_churn(
@@ -448,10 +448,35 @@ async def get_repo_function_churn(
         return None, p80
 
 
+async def get_repo_function_mod_p80(session: AsyncSession, repo_id: str) -> int | None:
+    """The bar to judge function hotspots by before this run's changes are counted.
+
+    What the last full index measured. An index from before that was stored takes it
+    from the ``git_function_blame`` rollup, which keeps one row for a file's same-named
+    functions: closer than the changed files alone, still not the full index's number.
+    """
+    from ...stats import percentile
+    from .git import get_git_function_mod_counts
+
+    row = (
+        await session.execute(
+            select(Repository.function_mod_p80, Repository.function_churn.is_(None)).where(
+                Repository.id == repo_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    p80, uncounted = row
+    if p80 or not uncounted:
+        return p80
+    return percentile(await get_git_function_mod_counts(session, repo_id), 0.8)
+
+
 def _packed(churn: dict[str, list[Any]]) -> bytes:
     # By path, for equal bytes; the details inside keep the order a finding stores them in.
     text = json.dumps(dict(sorted(churn.items())), separators=(",", ":"), ensure_ascii=False)
-    return zlib.compress(text.encode("utf-8", "surrogatepass"), 9)
+    return zlib.compress(text.encode("utf-8", "surrogatepass"))
 
 
 async def update_repo_git_totals(

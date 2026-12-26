@@ -25,12 +25,12 @@ _TRANSIENT_KEYS = ("blame_index", "history_blame_index")
 
 
 def transient_git_signals(git_meta_map: dict[str, dict]) -> dict[str, dict]:
-    """What :func:`drop_transient_git_signals` is about to drop, by path."""
-    kept = {
+    """What :func:`drop_transient_git_signals` is about to drop, by path. Empty for a
+    file this run indexed and could not blame."""
+    return {
         path: {key: meta[key] for key in _TRANSIENT_KEYS if key in meta}
         for path, meta in git_meta_map.items()
     }
-    return {path: signals for path, signals in kept.items() if signals}
 
 
 def drop_transient_git_signals(git_metadata_list: list[dict]) -> None:
