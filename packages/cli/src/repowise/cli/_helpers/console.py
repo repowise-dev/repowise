@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import sys
 from typing import Any
 
 import click
 from rich.console import Console
+from rich.errors import MissingStyle
+from rich.markup import RE_TAGS
 
 from repowise.cli.output import resolve_console_width
 from repowise.cli.ui.brand import THEME
@@ -30,6 +33,27 @@ class _CliConsole(Console):
         if self._file is None and ascii_only():
             return "ascii"
         return super().encoding
+
+    def render_str(self, text: str, *, markup: bool | None = None, **options: Any) -> Any:
+        """*text* with only its style tags read as markup.
+
+        Rich drops a tag that names no style, which cuts the folder out of
+        ``app/[id]/page.tsx``, and stops at an unopened ``[/id]``.
+        """
+        if markup or (markup is None and self._markup):
+            text = RE_TAGS.sub(self._literal_unless_style, text)
+        return super().render_str(text, markup=markup, **options)
+
+    def _literal_unless_style(self, found: re.Match[str]) -> str:
+        whole, backslashes, tag = found.groups()
+        escaped = len(backslashes) % 2 == 1
+        if escaped or tag in ("/", "/link") or tag.startswith(("link=", "@")):
+            return whole
+        try:
+            self.get_style(tag.removeprefix("/"))
+        except MissingStyle:
+            return f"{backslashes}\\[{tag}]"
+        return whole
 
 
 # Width is pinned only when the stream is not a terminal — see
