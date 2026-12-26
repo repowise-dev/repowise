@@ -310,6 +310,33 @@ class ChangeDetector:
                 )
         return stale
 
+    def unsettled_working_tree_paths(
+        self, previous_paths: Iterable[str], file_diffs: list[FileDiff]
+    ) -> list[str]:
+        """*previous_paths* less the ones a commit-anchored run has settled.
+
+        A path is settled when this run re-reads it (it is in *file_diffs*) and
+        it matches ``HEAD``: the index then holds the committed content. A path
+        the run does not re-read stays, since the index may still hold an edit
+        that was reverted without a commit. So does everything when git cannot
+        say what is uncommitted.
+        """
+        previous = sorted({str(path).replace("\\", "/") for path in previous_paths})
+        reread = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
+        if reread.isdisjoint(previous):
+            return previous
+        repo = self._get_repo()
+        if repo is None:
+            return previous
+        try:
+            status = repo.git.status("--porcelain", "-z", "--no-renames", "--untracked-files=all")
+        except Exception as exc:
+            log.warning("working tree status failed", error=str(exc))
+            return previous
+        # Each entry is two status letters, a space and a path from the git root.
+        uncommitted = {self._within(entry[3:]) for entry in status.split("\0") if entry}
+        return [path for path in previous if path not in reread or path in uncommitted]
+
     def with_claim_changes(
         self, file_diffs: list[FileDiff], changes: ClaimChanges | None
     ) -> list[FileDiff]:
