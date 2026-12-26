@@ -350,14 +350,19 @@ export function FilePath({
     if (next) setArmed(true);
     setOpen(next);
   }, []);
-  // The hover that arms happens before the trigger exists, so Radix never
-  // sees it; that hover opens the tooltip itself, after the same delay.
+  // Arming replaces the trigger's DOM node, and a press that starts on one node
+  // and ends on another is no click. So a hover arms only once it has rested,
+  // a press cancels it, and touch, which has no hover, never starts it. Radix
+  // does not see that first hover, so it opens the tooltip too.
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cancelHover = useCallback(() => clearTimeout(hoverTimer.current), []);
-  const armOnHover = useCallback(() => {
-    setArmed(true);
-    hoverTimer.current = setTimeout(() => setOpen(true), TOOLTIP_DELAY_MS);
-  }, []);
+  const armOnHover = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      hoverTimer.current = setTimeout(() => reveal(true), TOOLTIP_DELAY_MS);
+    },
+    [reveal],
+  );
   useEffect(() => cancelHover, [cancelHover]);
   const full = pathWithLine(path, line) + (symbol ? `::${symbol}` : "");
   // `full` shows every character in reading order, and a bare top-level
@@ -396,12 +401,12 @@ export function FilePath({
   );
 
   return (
-    // The leave is caught here, on a node arming does not remount, so a pointer
-    // that leaves while the trigger moves into the tooltip still cancels it.
+    // Caught here, on a node arming does not remount.
     <span
       data-path={path}
       className={cn("inline-flex min-w-0 max-w-full items-baseline font-mono text-xs", className)}
       onPointerLeave={cancelHover}
+      onPointerDown={cancelHover}
     >
       {armed ? (
         <TooltipProvider delayDuration={TOOLTIP_DELAY_MS}>
