@@ -56,12 +56,13 @@ import json
 import logging
 import posixpath
 import re
+import sys
 from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from repowise.core.evidence.statement_join import (
     UNREAD_FILTER,
@@ -99,6 +100,9 @@ from .typeorm_queries import ENTITY_RE as _TYPEORM_ENTITY_RE
 from .typeorm_queries import PREFILTER_RE as _TYPEORM_PREFILTER_RE
 from .typeorm_queries import read_typeorm_sites
 from .unread_files import UnreadFiles
+
+if TYPE_CHECKING:
+    from .sites_ahead import SiteInputs, SitesAhead
 
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
@@ -3159,24 +3163,27 @@ def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None)
     return texts
 
 
-async def read_statement_sites(
+async def site_inputs(
     session: Any,
     repo_id: str,
     repo_path: Path,
-    inputs: dict[str, list[str]] | None = None,
     held: Mapping[str, bytes | None] | None = None,
     run_origins: Mapping[str, str] | None = None,
-) -> list[StatementSite]:
-    """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
+    calls: Iterable[tuple[str, str, float, str | None]] | None = None,
+) -> SiteInputs:
+    """What the sites of the checkout at *repo_path* are read from.
 
-    *held* is :func:`refresh_statement_sites`'s, *run_origins* its *origins*.
+    *held* is :func:`refresh_statement_sites`'s, *run_origins* its *origins*. *calls*
+    are the edges of a graph not stored yet, as :func:`graph_calls` takes them.
     """
     import asyncio
 
     from sqlalchemy import select
 
     from repowise.core.evidence.ingest import load_origins
-    from repowise.core.persistence.models import GraphEdge, WikiSymbol
+    from repowise.core.persistence.models import GraphEdge
+
+    from .sites_ahead import SiteInputs
 
     texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve(), held)
     origins = await load_origins(session, repo_id, texts)
@@ -3190,23 +3197,51 @@ async def read_statement_sites(
         if origins.get(p) not in _SKIPPED_ORIGINS
         or (origins.get(p) == "build" and posixpath.basename(p) in _JAVA_MANIFESTS)
     }
-    graph = graph_calls(
-        (
-            await session.execute(
-                select(
-                    GraphEdge.source_node_id,
-                    GraphEdge.target_node_id,
-                    GraphEdge.confidence,
-                    GraphEdge.call_lines_json,
-                ).where(
-                    GraphEdge.repository_id == repo_id,
-                    GraphEdge.edge_type == "calls",
-                    GraphEdge.confidence >= _GRAPH_FLOOR,
-                )
+    if calls is None:
+        stored = await session.execute(
+            select(
+                GraphEdge.source_node_id,
+                GraphEdge.target_node_id,
+                GraphEdge.confidence,
+                GraphEdge.call_lines_json,
+            ).where(
+                GraphEdge.repository_id == repo_id,
+                GraphEdge.edge_type == "calls",
+                GraphEdge.confidence >= _GRAPH_FLOOR,
             )
-        ).all()
-    )
-    sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins)
+        )
+        calls = stored.all()
+    return SiteInputs(texts, graph_calls(calls), origins, sys.getrecursionlimit())
+
+
+async def read_statement_sites(
+    session: Any,
+    repo_id: str,
+    repo_path: Path,
+    inputs: dict[str, Any] | None = None,
+    held: Mapping[str, bytes | None] | None = None,
+    run_origins: Mapping[str, str] | None = None,
+    ahead: SitesAhead | None = None,
+) -> list[StatementSite]:
+    """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
+
+    *held* and *ahead* are :func:`refresh_statement_sites`'s, *run_origins* its *origins*.
+    """
+    import asyncio
+
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    given = await site_inputs(session, repo_id, repo_path, held, run_origins)
+    if ahead is not None and (answer := await ahead.take(given)) is not None:
+        sites, noted = answer
+        if inputs is not None:
+            inputs.update(noted)
+    else:
+        sites = await asyncio.to_thread(
+            read_sites, given.texts, inputs, given.graph, given.origins
+        )
     reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
     files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
     spans: dict[str, list[tuple[int, int, str]]] = {}
@@ -3238,6 +3273,44 @@ async def read_statement_sites(
     return attach_functions(sites, spans)
 
 
+async def read_ahead(
+    session: Any,
+    repo_id: str,
+    repo_path: Path,
+    *,
+    changed_paths: Iterable[str],
+    held: Mapping[str, bytes | None],
+    calls: Iterable[tuple[str, str, float, str | None]],
+    graph: str,
+    origins: Mapping[str, str] | None = None,
+) -> SitesAhead | None:
+    """Begin the read :func:`refresh_statement_sites` will ask for in a process of its
+    own, when that read will run and is long enough to be worth one; else None.
+
+    *calls* are the edges of the graph the run is about to store, *graph* its code. The
+    other arguments are that function's.
+    """
+    from repowise.core.persistence.crud.statement_sites import stored_sites_stamp
+
+    from .sites_ahead import SitesAhead, worth_a_process
+
+    changed = set(changed_paths)
+    stored, used = await stored_sites_stamp(session, repo_id)
+    if used is None or used.get("unread"):  # a file left out makes the answer no use
+        return None
+    if not worth_a_process(
+        {path: len(body) for path, body in held.items() if body is not None},
+        {*(used.get("files") or ()), *(path for path in changed if sites_relevant([path]))},
+    ):
+        return None
+    if stored == sites_fingerprint(repo_path, graph) and not _touches(
+        repo_path, list(changed), used
+    ):
+        return None
+    given = await site_inputs(session, repo_id, repo_path, held, origins, calls)
+    return SitesAhead(given)
+
+
 async def refresh_statement_sites(
     session: Any,
     repo_id: str,
@@ -3247,6 +3320,7 @@ async def refresh_statement_sites(
     held: Mapping[str, bytes | None] | None = None,
     graph: str | None = None,
     origins: Mapping[str, str] | None = None,
+    ahead: SitesAhead | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
@@ -3263,7 +3337,7 @@ async def refresh_statement_sites(
     index just walked with its bytes, where it has them
     (:mod:`repowise.core.pipeline.held_files`); None walks the repo. *graph* is
     ``refresh_route_table``'s. *origins* is the ``code_origin`` by path of a run that
-    has yet to store it.
+    has yet to store it. *ahead* is this read, begun by :func:`read_ahead`.
     """
     from repowise.core.persistence.crud.statement_sites import (
         list_statement_sites,
@@ -3290,7 +3364,9 @@ async def refresh_statement_sites(
                 return None
     inputs: dict[str, Any] = {}
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs, held, origins)
+        sites = await read_statement_sites(
+            session, repo_id, repo_path, inputs, held, origins, ahead
+        )
         if changed is not None and (inputs["unread"] or inputs["given_up"]):
             unread = {path for files in inputs["unread"].values() for path in files}
             few = None if inputs["given_up"] or len(unread) > 500 else sorted(unread)
@@ -3316,6 +3392,7 @@ __all__ = [
     "STATEMENT_SUFFIXES",
     "attach_functions",
     "graph_calls",
+    "read_ahead",
     "read_python_sites",
     "read_schedule_sites",
     "read_sites",

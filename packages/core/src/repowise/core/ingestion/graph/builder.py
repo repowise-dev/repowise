@@ -213,6 +213,9 @@ class GraphBuilder(
         # The code origins this run's stored routes and statement sites were read
         # by, by table (``incremental.routes``).
         self.origins_read_by: dict[str, Any] = {}
+        # The read of the statement sites under way beside the run
+        # (``incremental.routes.begin_sites``).
+        self.sites_ahead: Any | None = None
         # Filtered-subgraph caches — rebuilt lazily; guarded by a lock because
         # the init pipeline computes metrics concurrently (asyncio.to_thread).
         import threading
@@ -260,6 +263,7 @@ class GraphBuilder(
         # Held for the run that read them only.
         state["held_routes"] = None
         state["origins_read_by"] = {}
+        state["sites_ahead"] = None
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -277,6 +281,7 @@ class GraphBuilder(
         self.__dict__.setdefault("routes_not_held", None)
         self.__dict__.setdefault("_entry_cache", {})
         self.__dict__.setdefault("origins_read_by", {})
+        self.__dict__.setdefault("sites_ahead", None)
 
     def set_tsconfig_resolver(self, resolver: Any) -> None:
         """Attach a :class:`TsconfigResolver` for TS/JS path-alias resolution."""

@@ -85,7 +85,7 @@ from .persist_index import (
 from .prune import (
     prune_deleted_files,
 )
-from .routes import refresh_routes, refresh_sites
+from .routes import begin_sites, end_sites, refresh_routes, refresh_sites
 
 __all__ = [
     "DocDriftUpdate",
@@ -106,8 +106,10 @@ __all__ = [
     "_record_structural_episodes",
     "_refreshed_metric",
     "as_full_index_git_rows",
+    "begin_sites",
     "build_filtered_changed_paths",
     "build_repo_graph",
+    "end_sites",
     "load_stored_coverage_map",
     "load_stored_function_mod_p80",
     "load_stored_git_meta",

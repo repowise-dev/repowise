@@ -2207,6 +2207,11 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         base_ref=run.base_ref,
     )
     run.dead_code_failed = dead_code and run.dead_code_report is None
+    from repowise.core.pipeline.incremental import begin_sites
+
+    # Beside what is left of the run, and after its peak of memory (the clone scan).
+    with timed(run.timings, "analysis.sites_ahead"):
+        run_async(begin_sites(repo_path, run.file_diffs, run.graph_builder, run.source_map))
     run.doc_drift_report = _run_doc_drift_partial(
         run.graph_builder,
         run.source_map,
@@ -3173,6 +3178,9 @@ def run_update(
                     run.repo_path, holding_lock=run.workspace_lock_root is not None
                 )
         finally:
+            from repowise.core.pipeline.incremental import end_sites
+
+            end_sites(run.graph_builder)
             # Only a lock this call took: a deferred call leaves the holder's.
             if run.workspace_lock_root is not None:
                 release_own_workspace_lock(run.workspace_lock_root)
