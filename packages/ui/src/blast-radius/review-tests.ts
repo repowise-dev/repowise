@@ -209,7 +209,6 @@ function closestTests({ list: listed, why, direct, changed, commands }: Found): 
   return pick(naming, "the tests that name the changed files");
 }
 
-const SKIP_REST = "the rest can be skipped";
 const ALWAYS_WHY = "because the index cannot tell what they reach";
 
 /** "3 of them reach the changed code. The other 108 run with every change, because ..." */
@@ -285,6 +284,13 @@ function behindIndex(t: ChangeTestsBlock, what: string, near: number) {
   };
 }
 
+/** How much there is to run. The suite is counted in files, so only files are set against it. */
+function sizeWords(total: number, unit: Unit, files: number | null, share: Share): { figure: string; figureNote: string; what: string } {
+  if (!share || files === null) return { figure: formatNumber(total), figureNote: `${unit}${total === 1 ? "" : "s"}`, what: count(total, unit) };
+  const [run, suite] = [formatNumber(files), formatNumber(share.suite)];
+  return { figure: run, figureNote: `of ${suite} test files`, what: `${run} of the ${suite} test files` };
+}
+
 /** The page's test facts from the change's own selection. */
 function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySet<string>): ReviewTests {
   const t = review.tests;
@@ -301,6 +307,7 @@ function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySe
   const unit = t.tests_to_run_kind === "test_id" ? ("test" as const) : ("test file" as const);
   const share = suiteShare(t);
   const files = filesIn(t, list, total, unit, share);
+  const { what, ...size } = sizeWords(total, unit, files, share);
   const commands = review.test_commands ?? [];
   const closest = closestTests({
     list: list.map((x) => x.file),
@@ -320,12 +327,10 @@ function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySe
     list,
     listNote: listNoteOf(t, list, total, files, share, runAll),
     hint: null,
-    // The suite is counted in files, so only files are set against it.
-    figure: formatNumber(share && files !== null ? files : total),
-    figureNote: share && files !== null ? `of ${formatNumber(share.suite)} test files` : `${unit}${total === 1 ? "" : "s"}`,
+    ...size,
   };
   if (runAll) return { ...base, ...wholeSuite(t, share, list.length, unit) };
-  if (t.status === "degraded") return { ...base, ...behindIndex(t, share && files !== null ? `${formatNumber(files)} of the ${formatNumber(share.suite)} test files` : count(total, unit), closest.files.length) };
+  if (t.status === "degraded") return { ...base, ...behindIndex(t, what, closest.files.length) };
   if (total === 0)
     return {
       ...base,
@@ -338,7 +343,7 @@ function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySe
   return {
     ...base,
     state: "selected",
-    head: `Run ${count(total, unit)}${unit === "test" && files !== null ? ` in ${count(files, "file")}` : ""}, ${SKIP_REST}.`,
+    head: `Run ${count(total, unit)}${unit === "test" && files !== null ? ` in ${count(files, "file")}` : ""}, the rest can be skipped.`,
     why: selectedWhy(t, list, total, apart),
   };
 }

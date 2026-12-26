@@ -44,16 +44,13 @@ function withGraph(first: ReachResult, graph: ReachResult): ReachResult {
   };
 }
 
-export function useWholeReach(first: ReachResult, changedFiles: string[], loadPage: LoadPage | undefined): WholeReach {
+/** What was read past the first answer, and how the last request for more of it went. */
+function useMore(first: ReachResult) {
   const [read, setRead] = useState<{ first: ReachResult; result: ReachResult } | null>(null);
   // Kept with the analysis it was asked for, so an old depth's failure is never shown on the new one.
   const [asking, setAsking] = useState<{ of: ReachResult; loading: boolean; error: string | null } | null>(null);
   const { loading, error } = asking?.of === first ? asking : { loading: false, error: null };
   const request = useRef(0);
-  const result = read?.first === first ? read.result : first;
-  const reaches = (first.transitive_total ?? first.transitive_affected.length) > 0;
-  const needsGraph = Boolean(loadPage) && reaches && !hasEdges(result);
-
   const run = useCallback(async (ask: () => Promise<ReachResult>, of: ReachResult) => {
     // Only the last request may write: an old depth can answer after the new one.
     const ticket = ++request.current;
@@ -67,6 +64,14 @@ export function useWholeReach(first: ReachResult, changedFiles: string[], loadPa
     }
     if (ticket === request.current) setAsking({ of, loading: false, error });
   }, []);
+
+  return { result: read?.first === first ? read.result : first, loading, error, run };
+}
+
+export function useWholeReach(first: ReachResult, changedFiles: string[], loadPage: LoadPage | undefined): WholeReach {
+  const { result, loading, error, run } = useMore(first);
+  const reaches = (first.transitive_total ?? first.transitive_affected.length) > 0;
+  const needsGraph = Boolean(loadPage) && reaches && !hasEdges(result);
 
   const readGraph = () => {
     if (loadPage)
