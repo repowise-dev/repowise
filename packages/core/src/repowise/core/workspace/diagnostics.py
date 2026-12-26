@@ -792,11 +792,11 @@ def build_diagnostics(
             )
         )
 
-    unmatched, in_service = _unmatched_consumers(
+    unmatched, in_service, in_service_contracts = _unmatched_consumers(
         consumers, matched_consumers, providers, declared_grpc_names(contracts), scripts
     )
     unmatched = _fold_repeats(unmatched)
-    orphans = _orphan_providers(providers, matched_providers)
+    orphans = _orphan_providers(providers, matched_providers, in_service_contracts)
 
     identity = {
         role: SymbolIdentity(
@@ -924,14 +924,15 @@ def _unmatched_consumers(
     providers: list[Contract],
     grpc_names: dict[tuple[str, str], str],
     scripts: SchemaScripts,
-) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer]]:
-    """Consumers that formed no link: (unmatched, served in their own service)."""
+) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer], list[Contract]]:
+    """Consumers that formed no link: (unmatched, served in their own service, their contracts)."""
     # On the ids matching reads, or a service of another repo would count as its server.
     by_id: dict[str, list[Contract]] = defaultdict(list)
     for p in providers:
         by_id[match_id(p, grpc_names)].append(p)
     unmatched: list[UnmatchedConsumer] = []
     in_service: list[UnmatchedConsumer] = []
+    in_service_contracts: list[Contract] = []
     for c in consumers:
         key = _contract_key(c.repo, c.file_path, c.contract_id)
         # A binding is wiring its queue's consumers are matched through, not a call.
@@ -945,31 +946,45 @@ def _unmatched_consumers(
             contract_type=c.contract_type,
             reason=reason,
         )
-        (in_service if reason == UnmatchedReason.INTERNAL_ONLY else unmatched).append(row)
-    return unmatched, in_service
+        if reason == UnmatchedReason.INTERNAL_ONLY:
+            in_service.append(row)
+            in_service_contracts.append(c)
+        else:
+            unmatched.append(row)
+    return unmatched, in_service, in_service_contracts
 
 
 def _orphan_providers(
-    providers: list[Contract], matched_providers: set[tuple[str, str, str]]
+    providers: list[Contract],
+    matched_providers: set[tuple[str, str, str]],
+    in_service: list[Contract] | tuple[Contract, ...] = (),
 ) -> list[OrphanProvider]:
     """Providers no consumer reaches, one row per repo, service and id.
 
     A table declared in a model and again in its migration is one endpoint, so
     the copies fold into ``other_files``. A group any consumer reached is not
-    an orphan, whichever copy the link landed on.
+    an orphan, whichever copy the link landed on; for tables, a read inside the
+    declaring service counts as reaching it too.
     """
+    in_service_tables = {
+        (c.repo, c.service, normalize_contract_id(c.contract_id))
+        for c in in_service
+        if c.contract_type == "data"
+    }
     groups: dict[tuple[str, str | None, str], list[Contract]] = {}
     for p in providers:
         key = (p.repo, p.service, normalize_contract_id(p.contract_id))
         groups.setdefault(key, []).append(p)
     orphans: list[OrphanProvider] = []
-    for members in groups.values():
+    for key, members in groups.items():
         if any(
             _contract_key(p.repo, p.file_path, p.contract_id) in matched_providers
             for p in members
         ):
             continue
         first = members[0]
+        if first.contract_type == "data" and key in in_service_tables:
+            continue
         orphans.append(
             OrphanProvider(
                 repo=first.repo,

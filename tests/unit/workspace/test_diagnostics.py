@@ -189,6 +189,74 @@ def test_orphan_provider_detected():
     assert diag.orphan_providers[0].contract_id == "http::GET::/unused"
 
 
+def test_table_read_in_own_service_is_not_an_orphan():
+    contracts = [
+        _provider("api", "data::orders", ctype="data", file="schema.sql"),
+        _provider("api", "data::audit_log", ctype="data", file="schema.sql"),
+        _consumer("api", "data::ORDERS", ctype="data", file="orders.py"),
+        _consumer("web", "http::GET::/missing"),
+    ]
+    diag = build_diagnostics(contracts, [])
+    assert [o.contract_id for o in diag.orphan_providers] == ["data::audit_log"]
+    assert [u.contract_id for u in diag.in_service_consumers] == ["data::ORDERS"]
+
+
+def test_in_service_orphan_exclusion_respects_service_and_contract_type():
+    def _ddl(service: str, cid: str) -> Contract:
+        c = _provider("mono", cid, ctype="data", file=f"{service}/schema.sql", service=service)
+        c.meta["schema"] = "create"
+        return c
+
+    contracts = [
+        # Two schema scripts in the same repo: service b reads its own database's orders
+        # table (INTERNAL_ONLY), while service a's orders table has no reader and stays an orphan.
+        _ddl("a", "data::orders"),
+        _ddl("a", "data::a_accounts"),
+        _ddl("a", "data::a_ledgers"),
+        _ddl("b", "data::orders"),
+        _ddl("b", "data::b_carts"),
+        _ddl("b", "data::b_items"),
+        _consumer("mono", "data::orders", ctype="data", file="b/read.py", service="b"),
+        _consumer("mono", "data::b_carts", ctype="data", file="b/read.py", service="b"),
+        _consumer("mono", "data::b_items", ctype="data", file="b/read.py", service="b"),
+        # HTTP, gRPC and topic providers called only inside their own service stay orphans.
+        _provider("api", "http::GET::/users", ctype="http", service="svc"),
+        _consumer("api", "http::GET::/users", ctype="http", service="svc"),
+        _provider("api", "grpc::svc/M", ctype="grpc", service="svc"),
+        _consumer("api", "grpc::svc/M", ctype="grpc", service="svc"),
+        _provider("api", "topic::events", ctype="topic", service="svc"),
+        _consumer("api", "topic::events", ctype="topic", service="svc"),
+    ]
+    diag = build_diagnostics(contracts, [])
+    assert [(o.repo, o.file_path, o.contract_id) for o in diag.orphan_providers] == [
+        ("mono", "a/schema.sql", "data::orders"),
+        ("mono", "a/schema.sql", "data::a_accounts"),
+        ("mono", "a/schema.sql", "data::a_ledgers"),
+        ("api", "h.py", "http::GET::/users"),
+        ("api", "h.py", "grpc::svc/M"),
+        ("api", "h.py", "topic::events"),
+    ]
+    assert len(diag.in_service_consumers) == 6
+
+
+def test_unlinked_data_read_does_not_hide_orphan_provider():
+    # Without schema disambiguation, b's read of data::orders could target a or b, so
+    # _unmatched_consumers classifies it as UNLINKED rather than INTERNAL_ONLY, and
+    # neither service's provider is hidden from orphan_providers.
+    contracts = [
+        _provider("mono", "data::orders", ctype="data", file="a/schema.sql", service="a"),
+        _provider("mono", "data::orders", ctype="data", file="b/schema.sql", service="b"),
+        _consumer("mono", "data::orders", ctype="data", file="b/read.py", service="b"),
+    ]
+    diag = build_diagnostics(contracts, [])
+    assert [u.reason for u in diag.unmatched_consumers] == [UnmatchedReason.UNLINKED]
+    assert diag.in_service_consumers == []
+    assert [(o.repo, o.file_path, o.contract_id) for o in diag.orphan_providers] == [
+        ("mono", "a/schema.sql", "data::orders"),
+        ("mono", "b/schema.sql", "data::orders"),
+    ]
+
+
 def test_orphan_declared_in_two_files_is_one_orphan():
     """A table in its model and its migration is one endpoint nobody reads."""
     contracts = [
