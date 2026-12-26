@@ -53,6 +53,9 @@ def test_body_without_a_start_line_has_no_range() -> None:
         "See lines 26-27.",
         "It reads the flag (`cobra.go`, lines 46 and 55).",
         "Lines 10 to 12 build it.",
+        "Defined at answer.py lines 218, 224 and 231.",
+        "It is read in `answer.py` (lines 218-224, 230, L240-L242, and 250).",
+        "See lines 218, 224, 231.",
         "The body (L40-L52) reads it.",
         "In client.py:27-29 it is set.",
         "In client.py:27–29 it is set.",
@@ -73,6 +76,8 @@ def test_values_next_to_citations_are_still_asserted() -> None:
         ("It reads max lines 500.", {"500"}),
         ("The cursor is set to line 30.", {"30"}),
         ("It waits between lines 10 and 30 seconds.", {"10", "30"}),
+        ("Set in client.py (lines 26-27, 5 retries).", {"5"}),
+        ("See lines 26, 27, 1.5 is the default.", {"1.5"}),
     ],
 )
 def test_a_number_after_line_outside_a_citation_is_asserted(text: str, values: set) -> None:

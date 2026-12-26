@@ -242,11 +242,16 @@ def _strip_list_counters(text: str) -> str:
 
     return _LIST_MARKER_RE.sub(blank, text)
 
-# "(line 27)", "`a.go`, lines 26-27", "at line 40": the prompt prints each body's
-# line range, so answers cite it in prose. Only a citation context counts, so
-# "max lines 500" or "set to line 30" still assert their number.
+# "(line 27)", "`a.go`, lines 26-27", "lines 218, 224 and 231": the prompt prints
+# each body's line range, so answers cite it in prose. Only a citation context
+# counts, so "max lines 500" or "set to line 30" still assert their number, and
+# so does a number after a comma that counts something ("lines 26-27, 5 retries").
+_LINE_SPAN = r"\d+\b(?:\s*(?:-|–|to|through)\s*L?\d+\b)?"
 _PROSE_LINE_REF_RE = re.compile(
-    r"\b(?:lines?|L)\s*\d+(?:\s*(?:-|–|to|and|through)\s*L?\d+)?\b", re.IGNORECASE
+    rf"\b(?:lines?|L)\s*{_LINE_SPAN}"
+    rf"(?:,\s*L?{_LINE_SPAN}(?=\s*(?:[,;:)\]]|\.(?!\d)|and\b|$)))*"
+    rf"(?:,?\s*and\s*L?{_LINE_SPAN})*",
+    re.IGNORECASE,
 )
 _LINE_REF_LEAD_RE = re.compile(
     r"(?:[(,]|\b(?:at|on|in|see|from|of|source)|\.\w{1,5}`?|^)\s*$", re.IGNORECASE
