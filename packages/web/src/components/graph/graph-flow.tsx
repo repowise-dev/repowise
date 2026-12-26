@@ -9,7 +9,6 @@ import {
 } from "@repowise-dev/ui/graph/graph-flow";
 import {
   useGraph,
-  useArchitectureCommunityGraph,
   useDeadCodeGraph,
   useHotFilesGraph,
   useCommunities,
@@ -22,7 +21,6 @@ import { useGraphMapCopy } from "./use-graph-map-copy";
 import type {
   GraphExport,
   CommunitySummaryItem,
-  ArchitectureGraph,
   CommunitySlice,
   GraphPopulation,
 } from "@repowise-dev/types/graph";
@@ -109,9 +107,8 @@ export function GraphFlow({
 }: GraphFlowProps) {
   const router = useRouter();
   const { flow: copy } = useGraphMapCopy();
-  // Constellation (Knowledge Graph) is the default scope.
   const [viewModeState, setViewModeState] = useState<ViewMode>(
-    initialViewMode ?? "architecture",
+    initialViewMode ?? "full",
   );
   const viewMode = controlledViewMode ?? viewModeState;
   const needsFullGraph = viewMode === "full" || viewMode === "unified";
@@ -119,9 +116,6 @@ export function GraphFlow({
     needsFullGraph ? repoId : null,
     graphLimit,
   );
-  // Constellation community super-graph — only fetched for the radial scope.
-  const { graph: constellationGraph, isLoading: constellationLoading } =
-    useArchitectureCommunityGraph(viewMode === "architecture" ? repoId : null, population);
   const { graph: deadGraph, isLoading: deadLoading } = useDeadCodeGraph(
     viewMode === "dead" ? repoId : null,
   );
@@ -131,7 +125,7 @@ export function GraphFlow({
   // The entered community's own sub-graph. Conditional inside the hook, so no
   // fetch happens until somebody drills in, and none survives leaving.
   const { slice: communitySlice, isLoading: sliceLoading } = useCommunitySlice(
-    viewMode !== "architecture" && activeCommunity != null ? repoId : null,
+    activeCommunity != null ? repoId : null,
     activeCommunity ?? null,
     population,
   );
@@ -147,8 +141,6 @@ export function GraphFlow({
       copy={copy}
       fullGraph={fullGraph as GraphExport | undefined}
       isLoadingFullGraph={fullLoading}
-      constellationGraph={constellationGraph as ArchitectureGraph | undefined}
-      isLoadingConstellationGraph={constellationLoading}
       communitySlice={communitySlice as CommunitySlice | undefined}
       isLoadingCommunitySlice={sliceLoading}
       activeCommunity={activeCommunity}

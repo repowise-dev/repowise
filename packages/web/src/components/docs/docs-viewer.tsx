@@ -82,7 +82,7 @@ function DocsSidebar({ repoId, targetPath }: { repoId: string; targetPath: strin
         {metrics.community_label && (
           <Fact label={t("viewer.community")} mono={false}>
             <Link
-              href={`/repos/${repoId}/architecture?view=communities`}
+              href={`/repos/${repoId}/architecture?community=${metrics.community_id}`}
               className="underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
             >
               {metrics.community_label}

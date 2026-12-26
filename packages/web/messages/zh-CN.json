@@ -2046,7 +2046,6 @@
       "showingAll": "显示此次索引检出中出现的全部主目录与辅助目录"
     },
     "graph": {
-      "communitiesDescription": "相互依赖程度高于对代码仓库其余部分的文件组，自动检出。圆的大小表示该组包含的代码量，越靠近中心越接近入口点。双击一个组即可查看其中的文件以及它们依赖什么。",
       "filesDescription": "每个文件按它最依赖的社区分组，社区之间的每条强连接用一条带表示。把鼠标悬停或选中某个文件，即可看到它导入了什么、又被谁导入。"
     },
     "map": {
@@ -2061,13 +2060,10 @@
       "truncation": {
         "showing": "当前显示连接最多的 <shown></shown> 个文件（共 <total></total> 个）。",
         "slowerHint": "继续加载会更慢。",
-        "seeAllGrouped": "按分组查看全部",
         "loadMore": "再加载 {count} 个"
       },
       "scope": {
         "label": "视图范围",
-        "communities": "社区",
-        "communitiesHint": "每个检测到的社区显示为一个圆",
         "files": "文件",
         "filesHint": "各个文件及其相互依赖",
         "tree": "树形",

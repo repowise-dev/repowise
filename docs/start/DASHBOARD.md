@@ -116,9 +116,9 @@ to regenerate.
 
 Four tabs, with the view in `?view=`:
 
-- **Map** (default): the dependency graph. `?view=files` (default) draws every
-  file grouped into its community and `?view=communities` draws the
-  communities alone. `?signal=dead` or `?signal=hot` lights dead code or hot
+- **Map** (default): the dependency graph. `?view=files` (default) draws
+  each file grouped into its community and `?view=tree` lists the same files
+  as an outline. `?signal=dead` or `?signal=hot` lights dead code or hot
   files, and `?module=` or `?community=` narrows the file graph. Select a file
   to see what it imports and what imports it.
 - **Coupling** (`?view=coupling`): files that keep changing together without

@@ -63,17 +63,6 @@ describe("useArchitectureData", () => {
     expect(api.communitySlice).not.toHaveBeenCalled();
   });
 
-  it("fetches the constellation with the population on the Communities scope", async () => {
-    const { host, api } = mockHost();
-    const population = { tests: true, examples: false, docs: false };
-    renderHook(() =>
-      useArchitectureData(host, 0, { ...FILES, viewMode: "architecture", population }),
-    );
-
-    await waitFor(() => expect(api.architectureCommunityGraph).toHaveBeenCalledWith(population));
-    expect(api.fullGraph).not.toHaveBeenCalled();
-  });
-
   it("fetches an entered community's slice instead of the whole file graph", async () => {
     const { host, api } = mockHost();
     renderHook(() => useArchitectureData(host, 0, { ...FILES, activeCommunity: 3 }));

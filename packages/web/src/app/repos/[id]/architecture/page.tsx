@@ -10,13 +10,10 @@
  *   - Packages  — the declared third-party dependency registry
  *   - Symbols   — the searchable symbol index
  *
- * How zoomed out the graph is — communities vs files — is a different axis and
- * has exactly one control, `GraphScopeSwitcher`, in the section header beside
- * the graph. That control carries the tree scope too, since it is a third way
- * of presenting the same file graph rather than a dataset of its own. It used
- * to be steered from here *and* from a pill cluster floating on the canvas,
- * which put "Communities" on screen twice and left "Explore" as a tab meaning
- * "the graph, but not communities".
+ * How the file graph is drawn, as a canvas or as an outline, is a different
+ * axis and has exactly one control, `GraphScopeSwitcher`, in the section header
+ * beside the graph. There used to be a third scope, one circle per community.
+ * Files draws the same groups with the files in them, so its links land there.
  *
  * The tab named "Packages" was "Dependencies", which collided with the graph
  * itself: the Map tab *is* the dependency graph, so a sibling tab called
@@ -26,17 +23,17 @@
  * ## URL state
  *
  * One param per axis, no two params saying the same thing:
- *   - `?view=`   communities | files | tree | coupling | packages | symbols
+ *   - `?view=`   files | tree | coupling | packages | symbols
  *   - `?signal=` dead | hot — which overlay is lit on the graph
  *   - `?module=` a path prefix the file scope is filtered to
  *   - `?community=` the community the file scope is drilled into. One axis with
  *     `?module=`: both narrow the file graph, so at most one is ever set.
- *   - `?show=` which non-production files the community views count
+ *   - `?show=` which non-production files an entered community counts
  *     (`tests,examples,docs`); absent means production only. `external` in
  *     the same list draws third-party modules in the Files view.
  *
- * `view=tree` is the third reading of the file graph, under the Map tab with
- * the other two: the same payload as an outline. It is a scope rather than a
+ * `view=tree` is the other reading of the file graph, under the Map tab: the
+ * same payload as an outline. It is a scope rather than a
  * tab for the reason above — tabs are datasets and this is the file dataset
  * again — and it is steered from the same `GraphScopeSwitcher` the canvas uses,
  * which both views render.
@@ -70,26 +67,28 @@ import { couplingUrlParsers } from "@/components/coupling/coupling-url";
 // The curated layered view now lives under the dedicated Knowledge Graph route.
 const KNOWLEDGE_GRAPH_VIEWS = new Set(["layers"]);
 
-/** Canonical `?view=` values. The first three are all the Map tab. */
-const CANONICAL = ["communities", "files", "tree", "coupling", "packages", "symbols"] as const;
+/** Canonical `?view=` values. The first two are the Map tab. */
+const CANONICAL = ["files", "tree", "coupling", "packages", "symbols"] as const;
 type CanonicalView = (typeof CANONICAL)[number];
 
 /** Everything `?view=` accepts, canonical values plus legacy spellings. */
-const VIEWS = [...CANONICAL, "map", "explore", "deps", "graph", "layers"] as const;
+const VIEWS = [...CANONICAL, "communities", "map", "explore", "deps", "graph", "layers"] as const;
 type ArchView = (typeof VIEWS)[number];
 
-/** Legacy `?view=` spellings → canonical. `graph` predates the tab split and
- *  `explore` was the file-graph half of the old Map/Explore pair. */
+/** Legacy `?view=` spellings → canonical. `graph` predates the tab split,
+ *  `explore` was the file-graph half of the old Map/Explore pair, and
+ *  `communities` drew one circle per community. */
 const VIEW_ALIASES: Record<string, CanonicalView> = {
-  map: "communities",
-  graph: "communities",
+  communities: "files",
+  map: "files",
+  graph: "files",
   explore: "files",
   deps: "packages",
 };
 
 /** Legacy `?viewMode=` values → the `?view=` + `?signal=` they now mean. */
 const LEGACY_VIEW_MODES: Record<string, { view: CanonicalView; signal?: "dead" | "hot" }> = {
-  architecture: { view: "communities" },
+  architecture: { view: "files" },
   // The modules scope is gone; its nearest honest destination is the file
   // graph, where "modules" is now a filter rather than a separate canvas.
   module: { view: "files" },
@@ -101,9 +100,8 @@ const LEGACY_VIEW_MODES: Record<string, { view: CanonicalView; signal?: "dead" |
   unified: { view: "files", signal: "dead" },
 };
 
-// Which tab a canonical view renders under. All three graph scopes are the Map tab.
+// Which tab a canonical view renders under. Both graph scopes are the Map tab.
 const TAB_FOR_VIEW: Record<CanonicalView, string> = {
-  communities: "map",
   files: "map",
   tree: "map",
   coupling: "coupling",
@@ -115,11 +113,9 @@ const TAB_PANEL_ID = "architecture-tab-panel";
 
 /** Landing view when a tab is clicked, and for the page with no `?view=`.
  *
- * Map opens on Files. It used to open on Communities, because Files was 1,500
- * circles with nothing to read them by. Files now draws each community as a
- * named cluster with its bands and ranked file names, and a hover shows one
- * file's real edges, so it answers "what is this repo made of" and "what does
- * this file touch" on first paint. `?view=communities` still lands there.
+ * Map opens on Files: each community is a named cluster with its bands and
+ * ranked file names, and a hover shows one file's real edges, so it answers
+ * "what is this repo made of" and "what does this file touch" on first paint.
  */
 const DEFAULT_VIEW: CanonicalView = "files";
 const DEFAULT_VIEW_FOR_TAB: Record<string, CanonicalView> = {
@@ -204,7 +200,7 @@ export default function ArchitecturePage({
   );
 
   const handleScopeChange = useCallback(
-    (next: "communities" | "files" | "tree") => {
+    (next: "files" | "tree") => {
       void setView(next);
     },
     [setView],
@@ -244,7 +240,6 @@ export default function ArchitecturePage({
         {activeTab === "map" && view !== "tree" && (
           <GraphView
             repoId={repoId}
-            scope={view === "files" ? "files" : "communities"}
             onScopeChange={handleScopeChange}
           />
         )}
