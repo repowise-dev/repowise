@@ -16,7 +16,7 @@ export const VIEW = {
   ledeAccepted: "In force",
   ledeConfirmed: "Confirmed",
   ledeEmptyBefore:
-    "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself — below, or with ",
+    "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself, below or with ",
   ledeEmptyCode: "repowise decision add",
   ledeEmptyAfter: ". Each one keeps the quote it was drawn from and the files it governs.",
   ledeNoGovernance:

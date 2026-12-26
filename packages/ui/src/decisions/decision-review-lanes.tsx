@@ -374,7 +374,7 @@ export function DecisionReviewLanes({
       {filterNote && (
         <div className="text-xs text-[var(--color-text-secondary)]">{filterNote}</div>
       )}
-      <p role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:hidden">
+      <p role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:sr-only">
         {/* The open drawer says it itself. */}
         {open ? "" : copies.note}
       </p>
@@ -646,7 +646,7 @@ function buildColumns(ctx: ColumnContext): ResponsiveColumn<DecisionRecord>[] {
       header: "Decision",
       priority: 1,
       // Takes what the other columns leave, so the titles get the room.
-      cellClassName: "w-full min-w-[280px] align-top",
+      cellClassName: "w-full md:min-w-[280px] align-top",
       render: renderDecisionCell,
     },
     ...(ctx.showEvidence ? [EVIDENCE_COLUMN] : []),
@@ -722,7 +722,7 @@ const EVIDENCE_COLUMN: ResponsiveColumn<DecisionRecord> = {
 /** The evidence column tells rows apart, or carries the only row's quote. */
 function evidenceVaries(rows: readonly DecisionRecord[]): boolean {
   const said = new Set(
-    rows.map((d) => d.evidence_preview?.source_quote ?? decisionSourceLabel(d.source)),
+    rows.map((d) => d.evidence_preview?.source_quote || decisionSourceLabel(d.source)),
   );
   return said.size > 1 || (rows.length === 1 && Boolean(rows[0]!.evidence_preview?.source_quote));
 }

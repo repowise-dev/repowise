@@ -258,7 +258,7 @@ function DrawerVerbs(props: VerbProps) {
           { key: "manual", label: "Do it yourself", items: manual },
         ]}
       />
-      <span role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:hidden">
+      <span role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:sr-only">
         {copies?.note}
       </span>
     </>

@@ -211,7 +211,7 @@ export function DecisionAgentHero({
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
-        <Button type="button" onClick={() => void copy()} className="w-full sm:w-auto">
+        <Button type="button" onClick={() => void copy()} className="flex-1 sm:flex-none">
           {result === "copied" ? <Check aria-hidden /> : <ClipboardCopy aria-hidden />}
           {copyLabel}
         </Button>

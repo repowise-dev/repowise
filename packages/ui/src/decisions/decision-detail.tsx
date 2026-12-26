@@ -188,14 +188,15 @@ function RecordVerbs({
   const active = status === "active";
 
   const agentItems: DocsMenuItem[] = promptMenuItems(others, (kind) => copies.copy(decision, kind));
+  // A candidate's own prompt already asks for the check.
+  if (status !== "proposed") {
+    agentItems.push({
+      key: "verify",
+      label: "Check it against the code",
+      onSelect: () => onOpenPrompt("verify"),
+    });
+  }
   if (active) {
-    if (primary) {
-      agentItems.push({
-        key: "verify",
-        label: "Check it against the code",
-        onSelect: () => onOpenPrompt("verify"),
-      });
-    }
     agentItems.push({
       key: "enforce",
       label: "Enforce it in the code",
@@ -247,7 +248,7 @@ function RecordVerbs({
           { key: "manual", label: "Do it yourself", items: manualItems },
         ]}
       />
-      <span role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:hidden">
+      <span role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:sr-only">
         {copies.note}
       </span>
     </>
@@ -739,13 +740,9 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
             >
               {PUT_IN_FORCE_LABEL}
             </Button>
-            {/* Dismissing a proposal and deprecating a decision are not the
-                same act, and this button used to send `deprecated` for both.
-                A dismissal says the proposal was never right, so the engine
-                never raises it again; deprecation says a real decision has
-                been retired, and the record keeps being re-derived and keeps
-                its row. Sending the wrong one meant a dismissed proposal came
-                back on the next index. */}
+            {/* `dismissed`, not `deprecated`: a dismissed proposal is never
+                raised again, while a deprecated record keeps being re-derived
+                and would come back on the next index. */}
             <Button
               variant="ghost"
               size="sm"

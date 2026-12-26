@@ -205,7 +205,7 @@ export function useRecordPromptCopy(load: RecordPromptLoader | undefined) {
   return { copy, copied, note };
 }
 
-export async function copyPending(pending: Promise<string | null | undefined>): Promise<boolean> {
+async function copyPending(pending: Promise<string | null | undefined>): Promise<boolean> {
   const text = pending.then((t) => {
     if (!t) throw new Error("No prompt for this record.");
     return t;
