@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { DollarSign } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { Segmented } from "@repowise-dev/ui/shared/segmented";
@@ -113,6 +114,7 @@ export default function CostsPage() {
 
   return (
     <PageShell
+      icon={<DollarSign />}
       title={t("title")}
       description={t("description")}
       actions={

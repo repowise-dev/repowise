@@ -98,7 +98,7 @@ export function ChurnVsBusFactorScatter({
           Not enough churn variation to plot.
         </p>
         <p>
-          The repo&apos;s churn percentile is uniform — likely a fresh clone,
+          The repo&apos;s churn percentile is uniform: likely a fresh clone,
           shallow history, or a repository where all tracked files have the
           same recent commit pattern. Try re-indexing once more history is
           available.

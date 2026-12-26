@@ -15,7 +15,7 @@ from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
 
 #: More than get an edge each from the method they override.
-_MANY = 40
+_MANY = 60
 
 
 def _findings(root: Path, files: dict[str, str]) -> list[Any]:

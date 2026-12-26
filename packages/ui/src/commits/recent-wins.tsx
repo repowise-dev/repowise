@@ -1,5 +1,6 @@
 import * as React from "react";
 import type { WinsResponse } from "@repowise-dev/types/history";
+import { formatScore } from "@repowise-dev/types/health";
 import { ReadsColumn, type ReadItem } from "../overview/reads-column";
 import { CollapsibleSection } from "../shared/collapsible-section";
 import { formatNumber } from "../lib/format";
@@ -39,7 +40,7 @@ const DEFAULT_COPY: RecentWinsCopy = {
   findingsWhy: (subject, resolved) => `Most in one commit: ${subject} (${resolved}).`,
   filesLabel: "Files got healthier",
   filesUnit: "score rose",
-  filesWhy: (path, before, after) => `Biggest gain: ${path}, ${before.toFixed(1)} to ${after.toFixed(1)}.`,
+  filesWhy: (path, before, after) => `Biggest gain: ${path}, ${formatScore(before)} to ${formatScore(after)}.`,
   refactorsLabel: "Refactorings landed",
   refactorsUnit: "planned and done",
   refactorsWhy: (symbol, before, after) =>

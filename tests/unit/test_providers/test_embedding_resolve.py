@@ -206,7 +206,6 @@ def test_init_persistence_preserves_config_only_pinned_embedding_model(tmp_path)
         return 0
 
     with (
-        patch("repowise.cli.commands.init_cmd.persistence.get_head_commit", return_value="abc1234"),
         patch("repowise.cli.commands.init_cmd.persistence.record_decision_lanes"),
         patch("repowise.cli.commands.init_cmd.persistence.apply_git_history_coverage_state"),
         patch("repowise.cli.commands.init_cmd.persistence.run_async", side_effect=_fake_run_async),
@@ -217,6 +216,7 @@ def test_init_persistence_preserves_config_only_pinned_embedding_model(tmp_path)
         ),
     ):
         save_full_state_and_config(
+            indexed_commit="abc1234",
             repo_path=repo,
             result=SimpleNamespace(generated_pages=[]),
             provider=SimpleNamespace(provider_name="ollama", model_name="qwen2.5-coder"),

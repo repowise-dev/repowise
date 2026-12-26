@@ -140,6 +140,20 @@ describe("SetupPage", () => {
   });
 });
 
+describe("a check's text", () => {
+  it("sets a command it names in code, without the backticks", async () => {
+    renderPage(
+      setupFixture({
+        checks: [{ id: "stale-pages", name: "Stale pages", level: "fail", detail: "12 stale. `repowise update --full` rewrites them.", fix: null }],
+      }),
+    );
+    await screen.findByText("Stale pages");
+    const row = document.querySelector("[data-row='check-stale-pages']") as HTMLElement;
+    expect(within(row).getByText("repowise update --full", { selector: "p code" })).toBeTruthy();
+    expect(row.querySelector("p")!.textContent).not.toContain("`");
+  });
+});
+
 describe("agent hook scripts row", () => {
   it("lists a hook that cannot find its script under Index maintenance with its fix", async () => {
     renderPage(
@@ -230,7 +244,7 @@ describe("finish setup hero", () => {
     const heading = await screen.findByRole("heading", { name: "Finish setup with your agent" });
     expect(within(heading.closest("section") as HTMLElement).getByText(/Claude Code made its first call/)).toBeTruthy();
     expect(screen.getByText("repowise next --prompt setup")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("Finish setting up Repowise for this repository.");
   });

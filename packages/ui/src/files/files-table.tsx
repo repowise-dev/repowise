@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { ArrowDown, ArrowUp, FlaskConical, LogIn } from "lucide-react";
 import type { FileRow } from "@repowise-dev/types/files";
+import { formatScore } from "@repowise-dev/types/health";
 import { cn } from "../lib/cn";
 import { formatLOC } from "../lib/format";
 import { TABLE_HEAD } from "../shared/table-styles";
@@ -217,7 +218,7 @@ export function FilesTable({ files, fileHref, sortKey, sortDir, onSort }: FilesT
                       className="flex justify-end tabular-nums"
                       style={{ color: scoreInk(f.defect_score) }}
                     >
-                      {f.defect_score != null ? f.defect_score.toFixed(1) : "—"}
+                      {f.defect_score != null ? formatScore(f.defect_score) : "—"}
                     </span>
 
                     {/* Churn */}

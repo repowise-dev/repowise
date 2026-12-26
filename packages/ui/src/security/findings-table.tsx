@@ -203,7 +203,7 @@ export function SecurityFindingsTable({
         headerClassName: "w-28",
         priority: 3,
         render: (f) => (
-          <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
+          <span className="whitespace-nowrap text-xs tabular-nums text-[var(--color-text-tertiary)]">
             {formatDate(f.detected_at)}
           </span>
         ),

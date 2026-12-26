@@ -22,7 +22,9 @@ def runner():
 
 def test_generate_state_preserves_sync_commit_when_head_is_unavailable():
     state = {"last_sync_commit": "known-good-commit"}
-    outcome = SimpleNamespace(total_pages=1, remaining_template_pages=0, generated_pages=[])
+    outcome = SimpleNamespace(
+        total_pages=1, remaining_template_pages=0, generated_pages=[], has_model_page=True
+    )
     provider = SimpleNamespace(provider_name="mock", model_name="mock")
 
     with (

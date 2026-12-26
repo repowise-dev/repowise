@@ -411,7 +411,7 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
       <div className="space-y-3">
         {hideIntro ? null : (
           <p className="text-xs text-[var(--color-text-tertiary)]">
-            Split into {groups.length} cohesive group{groups.length === 1 ? "" : "s"} — each
+            Split into {groups.length} cohesive group{groups.length === 1 ? "" : "s"}: each
             group's methods travel with the fields they touch.
           </p>
         )}
@@ -553,7 +553,7 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
       <div className="space-y-3">
         {hideIntro ? null : (
           <p className="text-xs text-[var(--color-text-tertiary)]">
-            This method leans on another class's data more than its own — move it home.
+            This method leans on another class's data more than its own: move it home.
           </p>
         )}
         <dl className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
@@ -742,7 +742,7 @@ export function PlanDetail({ plan, fileHref, hideIntro = false }: PlanDetailProp
       <div className="space-y-3">
         {hideIntro ? null : (
           <p className="text-xs text-[var(--color-text-tertiary)]">
-            Split into {groups.length} cohesive module{groups.length === 1 ? "" : "s"} — each
+            Split into {groups.length} cohesive module{groups.length === 1 ? "" : "s"}: each
             group's symbols move to a new file
             {shim ? ", with a back-compat shim left in the original path" : ""}.
           </p>

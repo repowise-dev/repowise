@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import click
 import pytest
 from rich.console import Console
 
 from repowise.cli.commands import upgrade_flow
 from repowise.cli.helpers import load_state, save_state
+from repowise.core.index_scope import resolve_index_scope
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -35,6 +38,7 @@ def _provider(monkeypatch: pytest.MonkeyPatch) -> None:
         "resolve_provider",
         lambda *a, **k: SimpleNamespace(provider_name="mock", model_name="mock-model"),
     )
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._provider.verify_provider", lambda *a: None)
     monkeypatch.setattr(upgrade_flow, "try_acquire_update_lock", lambda *a, **k: None)
     monkeypatch.setattr(upgrade_flow, "release_update_lock", lambda *a, **k: None)
 
@@ -82,6 +86,82 @@ def test_upgrade_failure_keeps_prior_scope_and_is_retryable(
         "last_docs_commit",
     ):
         assert state[key] == prior[key]
+
+
+@pytest.mark.parametrize("one_was_written", [False, True])
+def test_an_upgrade_whose_pages_all_failed_claims_no_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_was_written: bool
+) -> None:
+    import asyncio
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.crud import upsert_page
+
+    repo = _repo(tmp_path)
+    _provider(monkeypatch)
+    out = io.StringIO()
+    monkeypatch.setattr(upgrade_flow, "console", Console(file=out, width=200))
+
+    async def store() -> None:
+        engine = create_engine(get_db_url_for_repo(repo))
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            row = await upsert_repository(session, name="r", local_path=str(repo))
+            for name, provider in (("a", "template"), ("b", "mock" if one_was_written else "template")):
+                await upsert_page(
+                    session,
+                    page_id=f"module_page:{name}",
+                    repository_id=row.id,
+                    page_type="module_page",
+                    title=name,
+                    content="# Page",
+                    summary="Page",
+                    target_path=name,
+                    source_hash="h",
+                    model_name="m",
+                    provider_name=provider,
+                )
+        await engine.dispose()
+
+    asyncio.run(store())
+    failed = 1 if one_was_written else 2
+
+    async def run_upgrade(*args, **kwargs):
+        outcome = {
+            "git_history_coverage": None,
+            "file_pages": {"configured_cap": None},
+            "search": {"full_text": "available", "semantic": "available", "next_command": None},
+            "embedding_error": None,
+            "stub_fallbacks": failed,
+            "stub_reasons": ["401"],
+        }
+        return ["page a", "page b"], 2, outcome
+
+    monkeypatch.setattr(upgrade_flow, "_run_upgrade", run_upgrade)
+    expected = contextlib.nullcontext() if one_was_written else pytest.raises(click.ClickException)
+    with expected as error:
+        upgrade_flow.upgrade_to_full(
+            repo, provider_name=None, model=None, reasoning=None, concurrency=1, yes=True
+        )
+
+    scope = resolve_index_scope(load_state(repo))
+    assert f"{2 - failed} documentation pages written" in out.getvalue()
+    if one_was_written:
+        assert load_state(repo)["docs_mode"] == "llm"
+        assert scope["provider"]["name"] == "mock"
+    else:
+        assert error.value.reason == "all_pages_failed"
+        assert load_state(repo)["docs_mode"] == "deterministic"
+        assert scope["content_provenance"] == "template"
+        assert scope["upgrade"]["status"] == "pending"
+        assert scope["provider"]["name"] is None
 
 
 def test_upgrade_stamps_full_only_after_all_stages(
