@@ -204,7 +204,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
         ),
         expansion_argument="include",
         # ``measured`` and ``errors`` are at most three rows or groups the
-        # protected ``answer`` names.
+        # protected ``answer`` names; the ``identifiers_*`` pair is bounded where
+        # it is built.
         protected=(
             "answer",
             "confidence",
@@ -213,6 +214,8 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
             "degraded",
             "measured",
             "errors",
+            "identifiers_elsewhere",
+            "identifiers_not_found",
         ),
         requested_projections=(
             (

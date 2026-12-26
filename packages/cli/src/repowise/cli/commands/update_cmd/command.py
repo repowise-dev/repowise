@@ -73,6 +73,7 @@ from repowise.core.ingestion.git_indexer import (
     git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.held_files import tree_of_build
 from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.prune import (
     PRUNE_HOLD_MESSAGE,
@@ -93,6 +94,7 @@ from .decision_passes import _run_decision_evolution as _run_decision_evolution
 from .decision_passes import run_decision_passes
 from .incremental import (
     _build_update_vector_store,
+    _load_stored_file_signals,
     _load_stored_function_mod_p80,
     _load_stored_git_meta,
     _load_stored_performance_callers,
@@ -143,6 +145,8 @@ from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
 from .workspace import _print_member_error, _workspace_update
 
 if TYPE_CHECKING:
+    from repowise.core.workspace.repo_contracts import WalkedTree
+
     from .full_persist import IndexSave
 
 log = structlog.get_logger(__name__)
@@ -242,10 +246,11 @@ def _finish_outcome(
     *,
     write: bool = True,
     timings: PhaseTimings | None = None,
+    walked: WalkedTree | None = None,
 ) -> None:
     """Every update outcome ends here: the shared decision copies, the stored
     read views, then the editor files that quote them. ``write=False`` (a dry
-    run) skips the first two."""
+    run) skips the first two. *walked* is the files the run's rebuild read."""
     if write:
         with timed(timings, "orphan_vectors"):
             prune_orphan_vectors(repo_path)
@@ -256,7 +261,7 @@ def _finish_outcome(
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
-            refresh_repo_contracts(repo_path)
+            refresh_repo_contracts(repo_path, walked)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 
@@ -2217,6 +2222,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_git_meta = _load_stored_git_meta(repo_path)
         stored_performance_callers = _load_stored_performance_callers(repo_path, run.file_diffs)
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
+        stored_file_signals = _load_stored_file_signals(repo_path)
     dead_code = not _dead_code_unchanged(run)
     run.partial_health_report, run.dead_code_report = _run_partial_analysis(
         repo_path,
@@ -2226,8 +2232,10 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         run.file_diffs,
         run.source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=run.git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         timings=run.timings,
         dead_code=dead_code,
         base_ref=run.base_ref,
@@ -2358,7 +2366,13 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     repo_path = run.repo_path
     # The persist closed ``run`` at its state write; what follows counts as well.
     run.timings.start("run")
-    _finish_outcome(repo_path, opts.agents_md, run.degraded, timings=run.timings)
+    _finish_outcome(
+        repo_path,
+        opts.agents_md,
+        run.degraded,
+        timings=run.timings,
+        walked=tree_of_build(run.graph_builder, run.source_map),
+    )
     run.timings.stop("run")
     _record_timings(repo_path, run.timings)
     consume_update_pending(repo_path, run.head)
@@ -2670,7 +2684,13 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         repo_path, run.state, run.parsed_files, run.graph_builder, run.persisted_git_meta
     )
     save_state(repo_path, run.state)
-    _finish_outcome(repo_path, opts.agents_md, run.degraded, timings=run.timings)
+    _finish_outcome(
+        repo_path,
+        opts.agents_md,
+        run.degraded,
+        timings=run.timings,
+        walked=tree_of_build(run.graph_builder, run.source_map),
+    )
     _save_docs_state(run, docs)
 
     # A pending marker is kept only when it names a newer commit.

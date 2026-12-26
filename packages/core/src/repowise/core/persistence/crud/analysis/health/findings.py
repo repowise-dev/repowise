@@ -172,6 +172,27 @@ async def save_health_findings(
     await _insert_keeping_triage(session, repository_id, findings, scope)
 
 
+async def _stored_as_is(
+    session: AsyncSession, repository_id: str, findings: list[Any], scope: list[Any]
+) -> bool:
+    """Whether *scope* already holds exactly *findings*.
+
+    An update asks on every run, and a rewrite would give each row a new id and age.
+    A triaged row whose finding is gone waits for it, and a resolved one whose
+    finding is back has to reopen.
+    """
+    fresh = [_health_finding_row_kwargs(f, repository_id) for f in findings]
+    found = {values["public_id"] for values in fresh}
+    stored = (await session.execute(select(HealthFinding).where(*scope))).scalars()
+    rows = [row for row in stored if row.status == "open" or row.public_id in found]
+    if len(rows) != len(fresh) or any(row.status == "resolved" for row in rows):
+        return False
+    columns = sorted({name for values in fresh for name in values} - _NOT_REFRESHED)
+    return sorted(repr([values.get(c) for c in columns]) for values in fresh) == sorted(
+        repr([getattr(row, c) for c in columns]) for row in rows
+    )
+
+
 async def replace_governance_findings(
     session: AsyncSession,
     repository_id: str,
@@ -197,13 +218,14 @@ async def replace_governance_findings(
     ``save_health_findings`` are untouched.
 
     Accepts ``HealthFindingData`` dataclasses or plain dicts (same protocol
-    as ``save_health_findings``).
+    as ``save_health_findings``). Rows that already say the same stay as they are.
     """
-    # Delete existing open governance findings for this repo only.
     scope = [
         HealthFinding.repository_id == repository_id,
         HealthFinding.biomarker_type.in_(list(GOVERNANCE_BIOMARKERS)),
     ]
+    if await _stored_as_is(session, repository_id, findings, scope):
+        return
     await _delete_open(session, scope)
     await _insert_keeping_triage(session, repository_id, findings, scope)
 
@@ -222,8 +244,10 @@ async def upsert_health_findings(
     Used by the incremental ``repowise update`` path so unchanged files
     keep their findings instead of being wiped on every partial re-index.
     *dimension* replaces that dimension's findings alone; *keep_dimension*
-    replaces all but that one's.
+    replaces all but that one's. Governance findings are never touched:
+    :func:`replace_governance_findings` owns them.
     """
+    findings = [f for f in findings if field(f, "biomarker_type") not in GOVERNANCE_BIOMARKERS]
     kept_types = {
         field(f, "biomarker_type")
         for f in findings
@@ -235,6 +259,7 @@ async def upsert_health_findings(
         predicates = [
             HealthFinding.repository_id == repository_id,
             HealthFinding.file_path.in_(chunk),
+            HealthFinding.biomarker_type.not_in(GOVERNANCE_BIOMARKERS),
         ]
         if dimension is not None:
             predicates.append(HealthFinding.dimension == dimension)

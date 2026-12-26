@@ -130,7 +130,7 @@ REPOWISE_PARSE_WORKERS=4 repowise init --yes --no-prose --no-editor-setup \
 |---|---|
 | `--no-prose` | Builds every page from code, with no model and no key. Add the model-written concept pages later with `repowise generate`. |
 | `--commit-limit 25000` | Reads the newest 25,000 commits for file history, ownership, co-change and the commit list. Set it above `git rev-list --count HEAD` to read the full history. Saved to config. |
-| `REPOWISE_PARSE_WORKERS=4` | Parse processes, the main memory lever. The default is the CPU count, at most 8. |
+| `REPOWISE_PARSE_WORKERS=4` | Parse processes, the main memory lever. The default is the CPU count, at most 8, and fewer to begin with when there is little source to parse. |
 | `--no-editor-setup` | On a server, writes nothing outside `.repowise/`. Drop it on a developer machine to wire up editors and agents. |
 | `--yes` | Takes every default without asking. |
 

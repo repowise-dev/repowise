@@ -15,6 +15,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 from typing import Any
 
@@ -339,6 +340,11 @@ def _emit_traversal_summary(
 # *and* multiplies the memory. The same reasoning caps the betweenness pool
 # (see ``ingestion/graph/_betweenness.py``).
 _MAX_PARSE_WORKERS = 8
+
+# How much source each worker the pool begins with has to have. Starting one
+# costs about a second of CPU, as much as parsing 700 KB, so for the few files
+# of an update a second worker only adds to the wait.
+_BYTES_PER_PARSE_WORKER = 512 * 1024
 
 # Escape hatch for hosts this default judges wrong in either direction.
 _PARSE_WORKERS_ENV = "REPOWISE_PARSE_WORKERS"
@@ -727,6 +733,7 @@ def parse_guarded(
             pool_items = [_with_facts(to_parse[i][1], macro_facts) for i in pool_indices]
             pool_results = [PENDING] * len(pool_indices)
             workers = parse_pool_workers(len(pool_indices))
+            source_bytes = sum(len(to_parse[i][1][1]) for i in pool_indices)
             pool_done = (
                 None
                 if on_done is None
@@ -740,6 +747,7 @@ def parse_guarded(
                     pool_results,
                     timeout=parse_timeout_s(),
                     on_done=pool_done,
+                    first_workers=max(1, ceil(source_bytes / _BYTES_PER_PARSE_WORKER)),
                 )
             finally:
                 for sub_i, res in enumerate(pool_results):

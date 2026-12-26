@@ -391,7 +391,6 @@ async def backfill_related(ctx: IncrementalPersist) -> None:
             ctx.session,
             ctx.repo_id,
             import_edges=file_import_edges(ctx.graph_builder),
-            git_meta_map=ctx.git_meta_map,
             pagerank=ctx.graph_builder.pagerank(),
         )
     if changed_rel:
@@ -476,6 +475,15 @@ async def follow_adr_files(ctx: IncrementalPersist) -> None:
     from repowise.core.analysis.decisions.adr_presence import apply_adr_presence
 
     await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
+
+
+async def refresh_governance(ctx: IncrementalPersist) -> None:
+    # Hotspots are ranked again on every update, and the steps above can retire
+    # a decision. A docs update does this after its own decision steps.
+    from repowise.core.pipeline.persist import refresh_governance_findings
+
+    with timed(ctx.timings, "persist.governance"):
+        await refresh_governance_findings(ctx.session, ctx.repo_id)
 
 
 def _files_came_or_went(ctx: IncrementalPersist) -> bool:
@@ -698,8 +706,9 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.full_generation_page_ids is not None,
     ),
     Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
-    Step("Related-pages backfill", backfill_related),
     DOCUMENT_SECTIONS_STEP,
+    # After the sections, which are related pages too.
+    Step("Related-pages backfill", backfill_related),
     Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
@@ -709,6 +718,7 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     Step("Decision purge", purge_retired_decisions),
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
+    Step("Governance findings", refresh_governance),
     Step(
         "Deferred page staleness",
         defer_pages,

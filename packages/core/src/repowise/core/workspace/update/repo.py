@@ -300,6 +300,7 @@ async def _incremental_repo_update(
         source_map,
         graph_builder,
         git_meta_map,
+        git_decay_map=git_decay_map,
         health=not rescore_health,
         timings=timings,
     )
@@ -534,6 +535,7 @@ async def _partial_analysis(
     graph_builder: Any,
     git_meta_map: dict,
     *,
+    git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
 ) -> tuple[Any, Any, Any]:
@@ -545,6 +547,7 @@ async def _partial_analysis(
     from ...pipeline.incremental import (
         DocDriftUpdate,
         load_stored_coverage_map,
+        load_stored_file_signals,
         load_stored_function_mod_p80,
         load_stored_git_meta,
         load_stored_performance_callers,
@@ -559,6 +562,7 @@ async def _partial_analysis(
         stored_git_meta = await load_stored_git_meta(repo_path, log=_log.info)
         # Repo-wide p80, so the Function Hotspot gate scores against the full repo.
         stored_function_mod_p80 = await load_stored_function_mod_p80(repo_path, log=_log.info)
+        stored_file_signals = await load_stored_file_signals(repo_path, log=_log.info)
         performance_changed_paths = {diff.path for diff in file_diffs}
         performance_changed_paths.update(
             diff.old_path for diff in file_diffs if getattr(diff, "old_path", None)
@@ -577,8 +581,10 @@ async def _partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         coverage_map=stored_coverage_map,
         log=_log.info,
         health=health,

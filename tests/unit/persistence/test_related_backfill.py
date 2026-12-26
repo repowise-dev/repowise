@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
+import networkx as nx
 from sqlalchemy import select
 
-from repowise.core.persistence.crud import backfill_related_pages, upsert_page
+from repowise.core.generation.related_pages import file_import_edges
+from repowise.core.persistence.crud import (
+    backfill_related_pages,
+    upsert_git_metadata_bulk,
+    upsert_page,
+)
 from repowise.core.persistence.models import Page
 from tests.unit.persistence.helpers import insert_repo, make_page_kwargs
 
@@ -42,50 +49,81 @@ async def test_backfill_heals_pages_without_related_metadata(async_session):
     assert [(r["reason"], r["target_page_id"]) for r in rel] == [("imports", "file_page:b.py")]
 
 
-async def test_backfill_preserves_same_module_entries(async_session):
-    """Recomputing without module groups keeps prior same-module entries."""
+async def test_backfill_reads_siblings_from_the_module_page(async_session):
+    """A page an update wrote again has lost them; its module page has not."""
     repo = await insert_repo(async_session)
-    await _insert_page(
+    for path in ("a.py", "b.py", "m.py"):
+        await _insert_page(async_session, repo.id, path)
+    await upsert_page(
         async_session,
-        repo.id,
-        "a.py",
-        metadata={
-            "related_pages": [
-                {
-                    "target_page_id": "file_page:m.py",
-                    "title": "m.py",
-                    "reason": "same-module",
-                    "weight": 0.0,
-                }
-            ]
-        },
+        **make_page_kwargs(
+            repo.id,
+            page_id="module_page:m",
+            page_type="module_page",
+            target_path="m",
+            metadata={"file_paths": ["a.py", "m.py"]},
+        ),
     )
+
+    await backfill_related_pages(async_session, repo.id, import_edges=[("a.py", "b.py")])
+
+    assert [
+        (r["reason"], r["target_page_id"])
+        for r in await _related_of(async_session, "file_page:a.py")
+    ] == [("imports", "file_page:b.py"), ("same-module", "file_page:m.py")]
+
+
+async def test_backfill_keeps_siblings_no_module_page_records(async_session):
+    repo = await insert_repo(async_session)
+    sibling = {
+        "target_page_id": "file_page:m.py",
+        "title": "m.py",
+        "reason": "same-module",
+        "weight": 0.0,
+    }
+    await _insert_page(async_session, repo.id, "a.py", metadata={"related_pages": [sibling]})
     await _insert_page(async_session, repo.id, "b.py")
     await _insert_page(async_session, repo.id, "m.py")
 
     await backfill_related_pages(async_session, repo.id, import_edges=[("a.py", "b.py")])
 
     rel = await _related_of(async_session, "file_page:a.py")
-    reasons = {(r["reason"], r["target_page_id"]) for r in rel}
-    assert ("imports", "file_page:b.py") in reasons
-    assert ("same-module", "file_page:m.py") in reasons
+    assert [r["reason"] for r in rel] == ["imports", "same-module"]
+    assert rel[1] == sibling
 
 
-async def test_backfill_skips_current_run_pages(async_session):
-    """Pages in skip_page_ids keep their metadata untouched."""
+async def test_backfill_drops_siblings_that_left(async_session):
+    """A sibling that is gone, or that a module page now places, is not kept."""
     repo = await insert_repo(async_session)
-    await _insert_page(async_session, repo.id, "a.py")
-    await _insert_page(async_session, repo.id, "b.py")
 
-    changed = await backfill_related_pages(
+    def sibling(path):
+        return {
+            "target_page_id": f"file_page:{path}",
+            "title": path,
+            "reason": "same-module",
+            "weight": 0.0,
+        }
+
+    stale = {"related_pages": [sibling("gone.py"), sibling("m.py")]}
+    await _insert_page(async_session, repo.id, "loose.py", metadata=stale)
+    await _insert_page(
+        async_session, repo.id, "n.py", metadata={"related_pages": [sibling("x.py")]}
+    )
+    for path in ("m.py", "x.py"):
+        await _insert_page(async_session, repo.id, path)
+    await _insert_page(
         async_session,
         repo.id,
-        import_edges=[("a.py", "b.py")],
-        skip_page_ids={"file_page:a.py"},
+        "mod",
+        page_type="module_page",
+        metadata={"file_paths": ["m.py", "n.py"]},
     )
 
-    assert changed == 1  # only b.py (imported-by)
-    assert await _related_of(async_session, "file_page:a.py") is None
+    await backfill_related_pages(async_session, repo.id, import_edges=[])
+
+    assert await _related_of(async_session, "file_page:loose.py") == []
+    of_n = await _related_of(async_session, "file_page:n.py")
+    assert [r["target_page_id"] for r in of_n] == ["file_page:m.py"]
 
 
 async def test_backfill_idempotent(async_session):
@@ -137,3 +175,30 @@ async def test_backfill_links_a_document_by_its_first_section(async_session):
     await backfill_related_pages(async_session, repo.id, import_edges=[("README.md", "src/a.py")])
     related = await _related_of(async_session, "file_page:src/a.py")
     assert [r["target_page_id"] for r in related] == ["document_section:README.md#shop"]
+
+
+async def test_backfill_reads_every_files_stored_co_change_partners(async_session):
+    """An update hands over no history, and its unchanged files still have partners."""
+    repo = await insert_repo(async_session)
+    for path in ("a.py", "b.py"):
+        await _insert_page(async_session, repo.id, path)
+    partners = json.dumps([{"file_path": "b.py", "co_change_count": 4}])
+    await upsert_git_metadata_bulk(
+        async_session, repo.id, [{"file_path": "a.py", "co_change_partners_json": partners}]
+    )
+
+    await backfill_related_pages(async_session, repo.id)
+
+    related = await _related_of(async_session, "file_page:a.py")
+    assert [(r["reason"], r["target_page_id"]) for r in related] == [
+        ("co-changes-with", "file_page:b.py")
+    ]
+
+
+def test_only_import_edges_make_an_import():
+    graph = nx.DiGraph()
+    graph.add_edge("a.py", "b.py", edge_type="imports")
+    graph.add_edge("a.py", "c.py", edge_type="co_changes")
+    graph.add_edge("a.py", "a.py::f", edge_type="contains")
+
+    assert file_import_edges(SimpleNamespace(graph=lambda: graph)) == [("a.py", "b.py")]

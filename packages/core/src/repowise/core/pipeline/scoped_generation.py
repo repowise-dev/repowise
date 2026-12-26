@@ -304,8 +304,7 @@ async def execute_scoped_generation(
         await rebuild_page_tree(session, repo_id)
         # Dependents this run did not regenerate go stale, not wrong.
         marked_stale = await mark_page_ids_stale(session, repo_id, plan.stale_ids)
-        # Heal backlinks + related-pages across the whole wiki, LLM-free. The
-        # pages this run just wrote already carry fresh metadata, so skip them.
+        # Heal related-pages across the whole wiki, LLM-free.
         # O(total pages), same as the incremental-update path's heal; a narrow
         # scope on a huge wiki pays for the whole table. Upgrade path if that
         # ever bites: scope the heal to the regenerated pages' import
@@ -318,9 +317,7 @@ async def execute_scoped_generation(
                 session,
                 repo_id,
                 import_edges=file_import_edges(rehydrated.graph_builder),
-                git_meta_map=rehydrated.git_meta_map,
                 pagerank=rehydrated.graph_builder.pagerank(),
-                skip_page_ids={p.page_id for p in generated_pages},
             )
         except Exception as exc:
             logger.debug("related_pages_backfill_skipped", error=str(exc))

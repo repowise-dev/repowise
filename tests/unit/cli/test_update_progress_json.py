@@ -325,7 +325,7 @@ class TestRunUpdateSequence:
         state_file = repo / ".repowise" / "state.json"
         persisted: dict = {}
 
-        def _slow_contracts(_repo) -> None:
+        def _slow_contracts(_repo, _walked) -> None:
             persisted.update(json.loads(state_file.read_text(encoding="utf-8")))
             os.utime(state_file, (1_000_000_000, 1_000_000_000))
             persisted["mtime"] = state_file.stat().st_mtime_ns

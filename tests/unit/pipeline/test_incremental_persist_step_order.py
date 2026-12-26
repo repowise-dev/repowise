@@ -40,6 +40,7 @@ HAPPY_ORDER = [
     "rebuild_page_tree",
     "persist_kg",
     "purge_proposed_decisions_by_source",
+    "refresh_governance_findings",
     # After the session closes.
     "refresh_commit_health_after_update",
     "fts.ensure_index",
@@ -178,6 +179,7 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         "rebuild_page_tree",
         "persist_kg",
         "purge_proposed_decisions_by_source",
+        "refresh_governance_findings",
         "refresh_commit_health_after_update",
         "fts.ensure_index",
         "vectors.delete_many",
@@ -193,6 +195,7 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
                 "Page tree rebuild",
                 "Knowledge-graph persist",
                 "Decision purge",
+                "Governance findings",
             )
         ),
         f"Tombstone full-text removal: {FAILURE}",
@@ -270,3 +273,13 @@ def test_install_shared_steps_restores_real_full_text_search(
             persistence.__dict__["FullTextSearch"] = cached
         else:
             persistence.__dict__.pop("FullTextSearch", None)
+
+
+def test_pages_are_related_after_the_document_sections_are_written():
+    from repowise.core.pipeline.incremental.persist_index import (
+        DOCUMENT_SECTIONS_STEP,
+        PAGE_UPKEEP_STEPS,
+    )
+
+    names = [step.name for step in PAGE_UPKEEP_STEPS]
+    assert names.index("Related-pages backfill") > names.index(DOCUMENT_SECTIONS_STEP.name)
