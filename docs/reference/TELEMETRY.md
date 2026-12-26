@@ -347,7 +347,6 @@ Sent on `command_run` when a failure ends the run.
 | `embedder_unavailable` | The embedder named could not start (key or package missing). |
 | `embedder_failed` | The embedder failed on consecutive batches, so the run stopped. |
 | `embed_failed` | Embedding failed for every item, so nothing was stored. |
-| `embedder_cannot_refresh` | The index needs an embedder to refresh and this run has none. |
 | `mock_would_replace_store` | Test vectors would replace a store a real embedder built. |
 | `no_real_embedder` | The step needs a real embedder, not the mock. |
 | `no_vector_store` | The step needs a vector store and there is none. |

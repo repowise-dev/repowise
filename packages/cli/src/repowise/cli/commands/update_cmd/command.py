@@ -13,7 +13,7 @@ import contextlib
 import os
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -101,11 +101,11 @@ from .incremental import (
     _load_stored_performance_callers,
     _rebuild_graph_and_git,
     _refresh_knowledge_graph,
-    _refuse_unsafe_vector_refresh,
     _replace_changed_model,
     _run_doc_drift_partial,
     _run_partial_analysis,
     _vector_refresh_required,
+    _waits_for_another_model,
 )
 from .mode import _resolve_index_only_mode
 from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
@@ -205,7 +205,8 @@ def _settle_embeddings(run: UpdateRun, stats: dict[str, Any] | None = None) -> N
 
     *stats* counts what this run's own pages lost. After a failure the owed
     pages wait for the next update: the provider would fail them too. With
-    ``--defer-docs`` they wait as well, since that run embeds nothing.
+    ``--defer-docs`` or without an embedder they wait as well, since that run
+    embeds nothing.
     """
     from rich.markup import escape
 
@@ -215,7 +216,7 @@ def _settle_embeddings(run: UpdateRun, stats: dict[str, Any] | None = None) -> N
     repo_path = run.repo_path
     embedder = embedder_of_run(repo_path, run.cfg, index_only=run.index_only)
     failed, error_type = stats.get("embed_failed_pages") or 0, stats.get("embed_error_type")
-    if not failed and not run.defer_docs:
+    if not failed and not run.defer_docs and not stats.get("unembedded"):
         try:
             outcome = embed_owed_pages(repo_path, embedder)
         except Exception as exc:
@@ -2453,6 +2454,10 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
         )
 
     if out.pages:
+        # Before the pages are stored: a run stopped in between is still owed them.
+        # A config run embeds after the store, which settles them again.
+        if out.render_stats.get("unembedded") or run.config.generation_changed:
+            _owe_vectors(run, out.pages, silent=run.config.generation_changed)
         # Its own session, so its own timing row.
         with timed(run.timings, "render.persist"):
             run.state["total_pages"] = persist_deterministic_pages(
@@ -2466,6 +2471,23 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
             f"  [green]✓[/green] Rebuilt [bold]{len(out.pages):,}[/bold] "
             "documentation pages from code"
         )
+
+
+def _owe_vectors(
+    run: UpdateRun, pages: list, prior: dict | None = None, *, silent: bool = False
+) -> None:
+    """Record *pages* as owed over a real embedder's vectors, which stay as they are."""
+    from repowise.cli.providers.vector_store import say_vectors_kept
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+    from .owed_vectors import holds_real_vectors, owe_vectors
+    from .page_generation import _load_prior_pages
+
+    if not holds_real_vectors(run.repo_path):
+        return
+    owe_vectors(run.repo_path, pages, _load_prior_pages(run) if prior is None else prior)
+    if not silent:
+        say_vectors_kept(vectors_dir(run.repo_path))
 
 
 def _render_template_page_set(
@@ -2536,8 +2558,9 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     )
     config_vector_store = _config_vector_store(run, pages)
     # Render-time embedding is off on a config run, so any count is the re-embed's.
-    config_embed_failed = config.generation_changed and _store_left_behind(
-        pages.render_stats, config_vector_store
+    config_embed_failed = config.generation_changed and (
+        _store_left_behind(pages.render_stats, config_vector_store)
+        or _waits_for_another_model(run)
     )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
@@ -2615,6 +2638,8 @@ def _config_vector_store(run: UpdateRun, pages: _TemplatePages):
         run.degraded,
         required=_vector_refresh_required(run),
     )
+    if vector_store is None:
+        pages.render_stats["unembedded"] = True
     if config.generation_changed and pages.pages and vector_store is not None:
         _replace_changed_model(run, vector_store)
         outcome = _embed_config_pages(vector_store, pages.pages)
@@ -2700,6 +2725,9 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     run_decision_passes(opts, run, docs)
     generate_pages(opts, run, docs)
     render_stale_structure(opts, run, docs)
+    if docs.decision_vector_store is None:
+        docs.full_stats["unembedded"] = True
+        _owe_vectors(run, docs.generated_pages, docs.prior_pages)
 
     from repowise.cli.providers import flush_cost_tracker
 
@@ -3346,10 +3374,13 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if _config_change_only(run):
         return _config_only_update(opts, run)
 
-    if not opts.dry_run:
-        _refuse_unsafe_vector_refresh(
-            run, can_prompt=not run.index_only and _docs_provider_prompt_allowed(run.emitter)
+    if not (opts.dry_run or run.index_only) and _waits_for_another_model(run):
+        console.print(
+            "[yellow]The wiki waits for the embedding model the config names, which this run "
+            "cannot reach. Updating the code index only.[/yellow]"
         )
+        opts = replace(opts, index_only=True, defer_docs=True)
+        run.index_only = run.defer_docs = True
     try:
         return _apply_update(opts, run)
     except PruneHoldError as exc:

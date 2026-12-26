@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,6 +92,40 @@ def _owes(repo_path: Path) -> bool:
     )
 
 
+def holds_real_vectors(repo_path: Path) -> bool:
+    """Whether the store holds vectors of a real embedder, which a keyless run must not replace."""
+    from repowise.core.persistence.vector_store import numpy_store
+
+    return numpy_store.holds_real_vectors(numpy_store.vectors_dir(repo_path))
+
+
+def owe_vectors(repo_path: Path, pages: list[Any], prior: Mapping[str, Any]) -> None:
+    """Record the pages whose text this run changes as owed a vector.
+
+    *prior* is the stored pages before the run. Their vectors stay as they are;
+    the first run with a working embedder embeds these pages.
+    """
+
+    def text(page: Any) -> tuple[str, ...]:
+        return page.title or "", page.summary or "", page.content or "", page.digest or ""
+
+    changed = {
+        page.page_id
+        for page in pages
+        if page.page_id not in prior or text(prior[page.page_id]) != text(page)
+    }
+    owe_ids(repo_path, changed)
+
+
+def owe_ids(repo_path: Path, page_ids: Collection[str]) -> None:
+    """Record *page_ids* as owed a vector, in a store that holds a real embedder's."""
+    from repowise.core.persistence.vector_store import DEBT_FILENAME, owe_pages
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+    if page_ids and holds_real_vectors(repo_path):
+        owe_pages(vectors_dir(repo_path).parent / DEBT_FILENAME, page_ids)
+
+
 async def _embed_owed(repo_path: Path, store: NumpyVectorStore) -> EmbedOutcome | None:
     from sqlalchemy import func, select
 
@@ -99,28 +134,41 @@ async def _embed_owed(repo_path: Path, store: NumpyVectorStore) -> EmbedOutcome 
     from repowise.core.persistence.models import Page
     from repowise.core.persistence.vector_store import (
         STORED_SNIPPET_CHARS,
+        debt_path,
         embed_owed,
         owed_page_ids,
+        read_debt,
     )
+
+    debt = read_debt(debt_path(store))
+    named = debt.failed if debt is not None else ()
 
     async with repo_index_session(repo_path) as opened:
         if opened is None:
             return None
         session, repository_id = opened
         rows = await session.execute(
-            select(Page.id, Page.title, func.substr(Page.content, 1, STORED_SNIPPET_CHARS)).where(
+            select(
+                Page.id, Page.title, func.substr(Page.content, 1, STORED_SNIPPET_CHARS), Page.page_type
+            ).where(
                 Page.repository_id == repository_id,
                 Page.freshness_status != "tombstone",
-                Page.page_type != "document_section",
             )
         )
-        openings = {page_id: (title or "", text or "") for page_id, title, text in rows}
+        # A document section counts only when a run named it: most runs embed none.
+        openings = {
+            page_id: (title or "", text or "")
+            for page_id, title, text, page_type in rows
+            if page_type != "document_section" or page_id in named
+        }
         owed = await owed_page_ids(store, openings)
         if not openings or owed is None:
             return None
         pages = await get_pages(session, repository_id, owed) if owed else []
         items = _page_items(repo_path, pages)
-        items += await _missing_decisions(session, repository_id, await store.list_page_ids())
+        items += await _missing_decisions(
+            session, repository_id, await store.list_page_ids() - set(named)
+        )
     try:
         return await embed_owed(store, items)
     finally:
@@ -156,7 +204,7 @@ def _page_items(repo_path: Path, pages: list[Any]) -> list[EmbeddingItem]:
 async def _missing_decisions(
     session: Any, repository_id: str, stored: set[str]
 ) -> list[EmbeddingItem]:
-    """The decisions a stopped or partly failed reindex left without a vector."""
+    """The decisions with no vector in *stored*: a reindex stopped, or a run had no embedder."""
     from sqlalchemy import select
 
     from repowise.core.analysis.decision_semantic_match import (

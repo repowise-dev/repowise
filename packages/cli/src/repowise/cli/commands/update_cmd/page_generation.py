@@ -79,9 +79,16 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
     progress = _PageProgress(run.emitter, docs.cost_tracker)
 
     # Each page is persisted as it lands, so a rerun after a crash re-bills nothing.
+    from .owed_vectors import owe_vectors
     from .persistence import PageCheckpointer
 
     checkpointer = PageCheckpointer(repo_path, repo_name)
+
+    def on_page_ready(page: Any) -> None:
+        if docs.decision_vector_store is None:
+            # First: a rerun after a stop reuses the stored page and would not owe it.
+            owe_vectors(repo_path, [page], docs.prior_pages)
+        checkpointer.on_page_ready(page)
 
     async def _generate_with_checkpoint() -> list:
         await checkpointer.start()
@@ -97,7 +104,7 @@ def generate_pages(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
                 git_meta_map=run.render_git_meta,
                 repo_path=repo_path,
                 kg_data=run.kg_data,
-                on_page_ready=checkpointer.on_page_ready,
+                on_page_ready=on_page_ready,
                 # A failed embed is counted in generator.embed_failed_pages and
                 # reported once the pages and state are saved, also when a
                 # config change asked for the re-render: the vectors are

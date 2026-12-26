@@ -356,7 +356,8 @@ def _render_pages(
 
     ``stats_out["embed_failed_pages"]`` accumulates the pages whose vectors
     failed to land, so the caller can fail the run instead of reporting a
-    healthy semantic index.
+    healthy semantic index. ``stats_out["unembedded"]`` says the run had no
+    store to embed them into.
 
     A configuration-driven rebuild embeds the finalized pages at persistence.
     It disables generation-time embedding to avoid embedding the same pages
@@ -449,6 +450,8 @@ def _render_pages(
                 )
             )
         if stats_out is not None:
+            if embed_during_generation and resolved_vector_store is None:
+                stats_out["unembedded"] = True
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )
