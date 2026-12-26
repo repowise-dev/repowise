@@ -83,7 +83,7 @@ jobs:
 
       - name: Install uv
         if: steps.keys.outputs.found == 'true'
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.9"
           enable-cache: true
