@@ -1190,6 +1190,19 @@ async def test_an_alternation_names_the_parts_that_match_nowhere(tree):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["authSERVICE", "authSERVICE|GREETING"])
+async def test_a_name_spelled_in_another_case_is_not_complete(tree, query):
+    """The symbol stage finds it case-blind while no line spells it so."""
+    out = await search_codebase(query)
+
+    assert "AuthService" in {r.get("name") for r in out["results"]}
+    assert out["complete"] is False
+    assert out["reasons"] == [
+        "authSERVICE is spelled AuthService in the index, and lines match case: search that"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_an_alternation_of_indexed_names_is_not_reported_missing(tree):
     out = await search_codebase("AuthService|User", mode="hybrid")
 

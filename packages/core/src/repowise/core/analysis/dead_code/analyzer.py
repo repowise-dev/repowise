@@ -79,6 +79,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
     _csharp_exports,
     _is_synthetic_node,
     _names_by_file,
+    _one_per_place,
     _symbol_span,
 )
 from .go_name_uses import drop_go_package_uses
@@ -400,6 +401,7 @@ class DeadCodeAnalyzer:
                     on_step("unused_methods")
 
         min_conf = cfg.get("min_confidence", RISK_CAP_CONFIDENCE)
+        findings = _one_per_place(findings, min_conf)
         hidden_below_threshold = sum(1 for f in findings if f.confidence < min_conf)
         findings = [f for f in findings if f.confidence >= min_conf]
 
