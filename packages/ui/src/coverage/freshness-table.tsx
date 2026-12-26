@@ -41,6 +41,64 @@ export interface FreshnessTableProps {
   onRegenerate?: (pageId: string) => Promise<void>;
 }
 
+function FreshnessTableRow({
+  page,
+  hasModels,
+  pending,
+  onRegenerate,
+}: {
+  page: FreshnessRow;
+  hasModels: boolean;
+  pending: boolean;
+  onRegenerate: ((id: string) => void) | undefined;
+}) {
+  const status = page.freshness_status as FreshnessStatus;
+  return (
+      <tr className="border-b border-[var(--color-table-divider)] align-top text-xs text-[var(--color-text-tertiary)] transition-colors last:border-0 hover:bg-[var(--color-bg-elevated)]">
+        <td className="py-2.5 pr-6">
+          <PathText path={page.target_path} />
+          <p className="mt-0.5">{getPageTypeLabel(page.page_type)}</p>
+        </td>
+        <td className="py-2.5 pr-6">
+          {/* Only a page that is behind is marked. */}
+          {status === "fresh" ? (
+            <span className="sr-only">{statusLabel(status)}</span>
+          ) : (
+            <span className="text-[var(--color-text-primary)]">{statusLabel(status)}</span>
+          )}
+        </td>
+        <td className="hidden py-2.5 pr-6 tabular-nums md:table-cell">
+          {formatConfidence(page.confidence)}
+        </td>
+        {hasModels && (
+          <td className="hidden py-2.5 pr-6 [overflow-wrap:anywhere] md:table-cell">
+            {page.model_name}
+          </td>
+        )}
+        <td
+          className="hidden whitespace-nowrap py-2.5 pr-6 md:table-cell"
+          title={formatDateTime(page.updated_at)}
+        >
+          <RelativeTime date={page.updated_at} />
+        </td>
+        {onRegenerate && (
+          <td className="py-2 text-right">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={pending}
+              aria-label={pending ? "Regenerating" : `Regenerate ${page.target_path}`}
+              onClick={() => onRegenerate(page.id)}
+              className="h-6 px-2 text-xs"
+            >
+              {pending ? "…" : "Regenerate"}
+            </Button>
+          </td>
+        )}
+      </tr>
+  );
+}
+
 export function FreshnessTable({
   pages,
   onRegenerate,
@@ -132,54 +190,14 @@ export function FreshnessTable({
               )}
             </tr>
           }
-          renderRow={(page) => {
-            const status = page.freshness_status as FreshnessStatus;
-            const pending = regenerating.has(page.id);
-            return (
-              <tr className="border-b border-[var(--color-table-divider)] align-top text-xs text-[var(--color-text-tertiary)] transition-colors last:border-0 hover:bg-[var(--color-bg-elevated)]">
-                <td className="py-2.5 pr-6">
-                  <PathText path={page.target_path} />
-                  <p className="mt-0.5">{getPageTypeLabel(page.page_type)}</p>
-                </td>
-                <td className="py-2.5 pr-6">
-                  {/* Only a page that is behind is marked. */}
-                  {status === "fresh" ? (
-                    <span className="sr-only">{statusLabel(status)}</span>
-                  ) : (
-                    <span className="text-[var(--color-text-primary)]">{statusLabel(status)}</span>
-                  )}
-                </td>
-                <td className="hidden py-2.5 pr-6 tabular-nums md:table-cell">
-                  {formatConfidence(page.confidence)}
-                </td>
-                {hasModels && (
-                  <td className="hidden py-2.5 pr-6 [overflow-wrap:anywhere] md:table-cell">
-                    {page.model_name}
-                  </td>
-                )}
-                <td
-                  className="hidden whitespace-nowrap py-2.5 pr-6 md:table-cell"
-                  title={formatDateTime(page.updated_at)}
-                >
-                  <RelativeTime date={page.updated_at} />
-                </td>
-                {onRegenerate && (
-                  <td className="py-2 text-right">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={pending}
-                      aria-label={pending ? "Regenerating" : `Regenerate ${page.target_path}`}
-                      onClick={() => handleRegenerate(page.id)}
-                      className="h-6 px-2 text-xs"
-                    >
-                      {pending ? "…" : "Regenerate"}
-                    </Button>
-                  </td>
-                )}
-              </tr>
-            );
-          }}
+          renderRow={(page) => (
+            <FreshnessTableRow
+              page={page}
+              hasModels={hasModels}
+              pending={regenerating.has(page.id)}
+              onRegenerate={onRegenerate ? handleRegenerate : undefined}
+            />
+          )}
         />
       )}
     </div>

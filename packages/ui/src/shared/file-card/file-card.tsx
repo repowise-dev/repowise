@@ -123,9 +123,73 @@ function findingFacts({ deadCode, security }: FileCardData): (Fact | null)[] {
   ];
 }
 
+/** The one main action, with the file's own page beside it. */
+function CardActions({
+  fileHref,
+  onCopyPrompt,
+}: {
+  fileHref: string | undefined;
+  onCopyPrompt: (() => void) | undefined;
+}) {
+  if (!onCopyPrompt && !fileHref) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+      {onCopyPrompt && <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={onCopyPrompt} />}
+      {fileHref &&
+        (onCopyPrompt ? (
+          <a href={fileHref} className={ACTION_LINK}>
+            Open file page
+          </a>
+        ) : (
+          <Button asChild size="sm" variant="outline">
+            <a href={fileHref}>Open file page</a>
+          </Button>
+        ))}
+    </div>
+  );
+}
+
+function CardSymbols({ symbols }: { symbols: FileCardData["symbols"] }) {
+  if (!symbols || symbols.total === 0) return null;
+  return (
+    <DetailSection title={count(symbols.total, "symbol")}>
+      {symbols.top && symbols.top.length > 0 && (
+        <FoldedList limit={5} total={symbols.total}>
+          {symbols.top.map((s) => (
+            <li key={s.id} className="flex items-baseline justify-between gap-4 py-2 text-xs">
+              <span className="min-w-0 font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+                {s.name}
+              </span>
+              {s.kind && (
+                <span className="shrink-0 text-[var(--color-text-tertiary)]">{s.kind}</span>
+              )}
+            </li>
+          ))}
+        </FoldedList>
+      )}
+    </DetailSection>
+  );
+}
+
+function CardDecisions({ decisions }: { decisions: FileCardData["decisions"] }) {
+  if (!decisions || decisions.count === 0) return null;
+  return (
+    <DetailSection title={count(decisions.count, "decision")}>
+      {decisions.titles && decisions.titles.length > 0 && (
+        <FoldedList limit={5} total={decisions.count}>
+          {decisions.titles.map((title, i) => (
+            <li key={i} className="py-2 text-xs text-[var(--color-text-primary)]">
+              {title}
+            </li>
+          ))}
+        </FoldedList>
+      )}
+    </DetailSection>
+  );
+}
+
 /** One file at a glance: what brought the reader here, one action, then plain facts. */
 export function FileCard({ data, links, onCopyPrompt, className }: FileCardProps) {
-  const { symbols, decisions } = data;
   const elsewhere = LINKS.filter(({ key }) => links?.[key]);
 
   return (
@@ -137,21 +201,7 @@ export function FileCard({ data, links, onCopyPrompt, className }: FileCardProps
         </p>
       )}
 
-      {(onCopyPrompt || links?.file) && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-          {onCopyPrompt && <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={onCopyPrompt} />}
-          {links?.file &&
-            (onCopyPrompt ? (
-              <a href={links.file} className={ACTION_LINK}>
-                Open file page
-              </a>
-            ) : (
-              <Button asChild size="sm" variant="outline">
-                <a href={links.file}>Open file page</a>
-              </Button>
-            ))}
-        </div>
-      )}
+      <CardActions fileHref={links?.file} onCopyPrompt={onCopyPrompt} />
 
       <FactList
         facts={[
@@ -162,38 +212,8 @@ export function FileCard({ data, links, onCopyPrompt, className }: FileCardProps
         ]}
       />
 
-      {symbols && symbols.total > 0 && (
-        <DetailSection title={count(symbols.total, "symbol")}>
-          {symbols.top && symbols.top.length > 0 && (
-            <FoldedList limit={5} total={symbols.total}>
-              {symbols.top.map((s) => (
-                <li key={s.id} className="flex items-baseline justify-between gap-4 py-2 text-xs">
-                  <span className="min-w-0 font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-                    {s.name}
-                  </span>
-                  {s.kind && (
-                    <span className="shrink-0 text-[var(--color-text-tertiary)]">{s.kind}</span>
-                  )}
-                </li>
-              ))}
-            </FoldedList>
-          )}
-        </DetailSection>
-      )}
-
-      {decisions && decisions.count > 0 && (
-        <DetailSection title={count(decisions.count, "decision")}>
-          {decisions.titles && decisions.titles.length > 0 && (
-            <FoldedList limit={5} total={decisions.count}>
-              {decisions.titles.map((title, i) => (
-                <li key={i} className="py-2 text-xs text-[var(--color-text-primary)]">
-                  {title}
-                </li>
-              ))}
-            </FoldedList>
-          )}
-        </DetailSection>
-      )}
+      <CardSymbols symbols={data.symbols} />
+      <CardDecisions decisions={data.decisions} />
 
       {elsewhere.length > 0 && (
         <nav aria-label="This file elsewhere" className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
