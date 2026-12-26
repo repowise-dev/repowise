@@ -53,12 +53,12 @@ const SheetContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "panel-surface fixed z-[var(--z-modal)] flex flex-col shadow-2xl",
+        "fixed z-[var(--z-modal)] flex flex-col shadow-2xl",
         "transition ease-in-out",
         "data-[state=open]:animate-in data-[state=closed]:animate-out",
         "data-[state=closed]:duration-200 data-[state=open]:duration-300",
         side === "left" && [
-          "inset-y-0 left-0 h-full w-[280px] border-r bg-[var(--color-bg-surface)] border-[var(--color-border-default)]",
+          "panel-surface inset-y-0 left-0 h-full w-[280px] border-r bg-[var(--color-bg-surface)] border-[var(--color-border-default)]",
           "data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left",
         ],
         side === "right" && [

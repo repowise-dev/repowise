@@ -21,6 +21,7 @@ describe("Breadcrumb", () => {
     expect(["step-0", "step-5", "step-6"].map(hidden)).toEqual([false, false, false]);
 
     fireEvent.click(screen.getByRole("button", { name: "Show the whole path" }));
+    expect(screen.getByRole("navigation")).toHaveFocus();
     expect(hidden("step-3")).toBe(false);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });

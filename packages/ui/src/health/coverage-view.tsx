@@ -613,7 +613,7 @@ function CoverageGap({
               {paths.unmatched_sample[0] ? (
                 <>
                   {" "}(for example{" "}
-                  <span className="font-mono">{paths.unmatched_sample[0]}</span>). Set{" "}
+                  <span className="font-mono [overflow-wrap:anywhere]">{paths.unmatched_sample[0]}</span>). Set{" "}
                   <span className="font-mono">coverage.strip_prefix</span> or{" "}
                   <span className="font-mono">coverage.path_prefix</span> if the
                   paths are off

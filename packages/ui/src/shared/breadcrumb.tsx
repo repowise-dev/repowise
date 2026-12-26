@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../lib/cn";
 
@@ -46,6 +46,7 @@ export function Breadcrumb({
   LinkComponent = "a",
 }: BreadcrumbProps) {
   const [expanded, setExpanded] = useState(false);
+  const nav = useRef<HTMLElement>(null);
   if (segments.length === 0) return null;
 
   const Link = LinkComponent;
@@ -79,8 +80,10 @@ export function Breadcrumb({
 
   return (
     <nav
+      ref={nav}
+      tabIndex={-1}
       aria-label="Breadcrumb"
-      className={cn("flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-sm", className)}
+      className={cn("flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-sm outline-none", className)}
     >
       {segments.map((segment, i) => (
         <span
@@ -96,7 +99,11 @@ export function Breadcrumb({
               <button
                 type="button"
                 aria-label={expandLabel}
-                onClick={() => setExpanded(true)}
+                onClick={() => {
+                  // The button goes away with the fold, so the trail takes its focus.
+                  nav.current?.focus();
+                  setExpanded(true);
+                }}
                 className={cn(STEP_LINK, "px-1 sm:hidden")}
               >
                 …
