@@ -29,6 +29,7 @@ class PipelineRun:
     include_submodules: bool
     include_nested_repos: bool
     derive_environment_facts: bool
+    require_files: bool
     llm_client: Any
     embedder: Any
     vector_store: Any

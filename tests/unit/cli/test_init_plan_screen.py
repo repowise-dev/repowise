@@ -349,30 +349,34 @@ def test_eof_after_a_key_restores_the_run(plan: Any, tmp_path: Path, monkeypatch
     assert run.is_interactive is False
 
 
-def test_q_removes_the_repowise_dir_this_run_made(plan: Any, tmp_path: Path) -> None:
+def _quit_a_real_init(repo: Path, monkeypatch: Any, typed_key: str | None = None) -> None:
+    from repowise.cli.commands.init_cmd import command
     from repowise.cli.helpers import ensure_repowise_dir
 
-    ensure_repowise_dir(tmp_path)
-    run = _run(tmp_path)
-    run.repowise_dir_created = True
-    with pytest.raises(click.exceptions.Exit):
-        plan.drive(run, QUIT)
+    def prepare(_opts: Any, repo_path: Path, _start: float) -> None:
+        index_dir = ensure_repowise_dir(repo_path)
+        if typed_key:
+            (index_dir / ".env").write_text(typed_key, encoding="utf-8")
+        raise click.exceptions.Exit(0)
+
+    monkeypatch.setattr(command, "_prepare_single_repo", prepare)
+    result = CliRunner().invoke(cli, ["init", str(repo)])
+    assert result.exit_code == 0, result.output
+
+
+def test_quitting_removes_the_repowise_dir_this_run_made(tmp_path: Path, monkeypatch: Any) -> None:
+    _quit_a_real_init(tmp_path, monkeypatch)
     assert not (tmp_path / ".repowise").exists()
 
 
-def test_q_keeps_a_repowise_dir_that_was_there_or_holds_a_key(
-    plan: Any, tmp_path: Path
-) -> None:
+def test_quitting_keeps_a_repowise_dir_that_was_there(tmp_path: Path, monkeypatch: Any) -> None:
     (tmp_path / ".repowise").mkdir()
-    with pytest.raises(click.exceptions.Exit):
-        plan.drive(_run(tmp_path), QUIT)
+    _quit_a_real_init(tmp_path, monkeypatch)
     assert (tmp_path / ".repowise").is_dir()
 
-    (tmp_path / ".repowise" / ".env").write_text("GEMINI_API_KEY=x\n")
-    run = _run(tmp_path)
-    run.repowise_dir_created = True
-    with pytest.raises(click.exceptions.Exit):
-        plan.drive(run, QUIT)
+
+def test_quitting_keeps_a_key_typed_into_the_picker(tmp_path: Path, monkeypatch: Any) -> None:
+    _quit_a_real_init(tmp_path, monkeypatch, typed_key="GEMINI_API_KEY=x\n")
     assert (tmp_path / ".repowise" / ".env").exists()
 
 
