@@ -266,6 +266,55 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "api")
         assert [c for c in contracts if c.contract_id.startswith("data::")] == []
 
+    def test_alembic_create_table_with_schema_none(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def upgrade():\n"
+            '    op.create_table("owners", schema=None)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::owners" in {c.contract_id for c in contracts}
+
+    def test_alembic_helper_schema_default_when_omitted(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            'def _make(name, schema="core"):\n'
+            "    op.create_table(name, schema=schema)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("owners")\n'
+            '    _make("jobs", None)\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts}
+        assert {"data::core.owners", "data::jobs"} <= ids
+        assert "data::owners" not in ids
+
+    def test_alembic_helper_column_zero_lines_keep_the_body(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "alembic/versions/abc_init.py",
+            "from alembic import op\n"
+            "\n"
+            "def _make(name):\n"
+            "# a column-zero comment\n"
+            '    text = """\n'
+            "column-zero string content\n"
+            '"""\n'
+            "    op.create_table(name)\n"
+            "\n"
+            "def upgrade():\n"
+            '    _make("runs")\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert "data::runs" in {c.contract_id for c in contracts}
+
     def test_alembic_create_table_records_the_schema_keyword(self, tmp_path: Path) -> None:
         # `schema=` trails the column list, so the name has to come off the
         # call's argument list rather than the string right after the paren.
