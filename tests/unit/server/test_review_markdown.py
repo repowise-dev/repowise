@@ -13,6 +13,7 @@ from repowise.server.review_markdown import (
     CHANGED_LIMIT,
     DEPENDENTS_LIMIT,
     TESTS_LIMIT,
+    _read,
     render_change_markdown,
 )
 from repowise.server.schemas.blast_radius import (
@@ -170,6 +171,20 @@ def test_a_run_all_selection_says_why_and_an_unscored_change_says_why() -> None:
     unscored = render_change_markdown(_response(review_unavailable="This server has no checkout."))
     assert "## Score and tests\n\nNot scored: This server has no checkout." in unscored
     assert "## Score and tests" not in render_change_markdown(_response())
+
+
+def test_the_flag_of_a_signal_wins_over_the_path() -> None:
+    reach = _read(
+        _response(
+            affected_signals=[{"path": "tests/fixtures/app.py", "is_test": False, "indexed": True}],
+            transitive_affected=[
+                {"path": "tests/fixtures/app.py", "depth": 1, "via": "src/core.py"},
+                {"path": "tests/test_api.py", "depth": 1, "via": "src/core.py"},
+            ],
+        )
+    )
+    assert [f.marks.path for f in reach.files] == ["tests/fixtures/app.py"]
+    assert reach.tests == ["tests/test_api.py"]
 
 
 def test_rendering_is_deterministic() -> None:

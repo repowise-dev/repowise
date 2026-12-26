@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.pr_blast import PRBlastRadiusAnalyzer
+from repowise.core.analysis.risk_semantics import STRUCTURAL_REACH_MODERATE_DEPENDENTS
 from repowise.core.persistence.models import (
     GitCommit,
     GitCommitFile,
@@ -202,6 +203,49 @@ async def test_counts_tests_apart_and_names_the_changed_files_owner(client, sess
     assert signals["tests/test_core.py"]["is_test"] is True
     assert signals["core.py"]["is_test"] is False
     assert body["changed_owners"] == [{"email": "bo@example.com", "name": "Bo Chen", "files": 1}]
+
+
+async def test_signals_flag_a_test_by_its_code_origin(session, client, tmp_path):
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    session.add(
+        HealthFileMetric(
+            repository_id=rid, file_path="src/checks/verify.py", score=8.0, code_origin="test"
+        )
+    )
+    await session.commit()
+    paths = ["spec/models/user_spec.rb", "src/checks/verify.py", "src/spec/models.py"]
+
+    result = await PRBlastRadiusAnalyzer(session, rid).analyze_files(paths, with_graph=True)
+
+    signals = {s["path"]: s["is_test"] for s in result["affected_signals"]}
+    assert signals == {
+        "spec/models/user_spec.rb": True,
+        "src/checks/verify.py": True,
+        "src/spec/models.py": False,
+    }
+
+
+async def test_dependents_flagged_as_tests_do_not_raise_the_band(session, client, tmp_path, monkeypatch):
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    paths = [f"src/checks/c{i}.py" for i in range(STRUCTURAL_REACH_MODERATE_DEPENDENTS + 1)]
+    analyzer = PRBlastRadiusAnalyzer(session, rid)
+
+    async def reached(*_args, **_kwargs):
+        return [{"path": p, "depth": 1, "via": "src/core.py"} for p in paths]
+
+    monkeypatch.setattr(analyzer, "_transitive_affected", reached)
+    monkeypatch.setattr(analyzer, "_compute_overall_risk", lambda *_: 0.0)
+    before = await analyzer.analyze_files(["src/core.py"], with_graph=True)
+    session.add_all(
+        HealthFileMetric(repository_id=rid, file_path=p, score=8.0, code_origin="test") for p in paths
+    )
+    await session.commit()
+    after = await analyzer.analyze_files(["src/core.py"], with_graph=True)
+
+    assert before["structural_impact_band"] == "moderate"
+    assert after["structural_impact_band"] == "localized"
 
 
 async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):

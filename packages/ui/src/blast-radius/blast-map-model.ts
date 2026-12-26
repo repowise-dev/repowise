@@ -98,12 +98,11 @@ export function moduleOf(path: string, signal: AffectedSignal | undefined): stri
 const TEST_PATH = /(^|\/)(tests?|__tests__|specs?)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rb)$|\.(test|spec)\.[cm]?[jt]sx?$/;
 
 /**
- * Whether a path is a test: the index says so, or it is named the way every
- * common runner names tests (an older server sends no flag, and an index can
- * miss a suite its config does not declare).
+ * Whether a path is a test: the server's flag says so, or, when there is no
+ * flag (an older server), it is named the way every common runner names tests.
  */
 export function isTestFile(path: string, signal: AffectedSignal | undefined): boolean {
-  return Boolean(signal?.is_test) || TEST_PATH.test(path);
+  return signal?.is_test ?? TEST_PATH.test(path);
 }
 
 export function isWeak(m: FileMarks): boolean {
