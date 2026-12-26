@@ -635,7 +635,7 @@ class _Turn:
             content["text"],
             [
                 *_artifact_sources(self.tool_calls),
-                *((part["source"]["artifact_id"], part) for part in self.views.parts),
+                *_view_sources(self.views.parts),
             ],
             self.question,
             _artifact_sources(self.prior_calls),
@@ -660,6 +660,22 @@ def _artifact_sources(tool_calls: list[dict[str, Any]]) -> list[tuple[str | None
         if isinstance(artifact, dict) and "data" in artifact:
             sources.append((artifact.get("id"), artifact["data"]))
     return sources
+
+
+#: Keys ``finish_part`` adds to a view: ids, a commit and a schema number. A digit
+#: run inside a random id would otherwise verify a figure no result holds.
+_VIEW_PROVENANCE = frozenset({"id", "source", "as_of", "schema_version"})
+
+
+def _view_sources(parts: list[dict[str, Any]]) -> list[tuple[str | None, Any]]:
+    """``(artifact_id, content)`` of each view, without its provenance."""
+    return [
+        (
+            part["source"]["artifact_id"],
+            {k: v for k, v in part.items() if k not in _VIEW_PROVENANCE},
+        )
+        for part in parts
+    ]
 
 
 def _stored_tool_call(
@@ -1016,9 +1032,7 @@ class ChatSession:
         content = turn.reply_content()
         await turn.check_figures(content)
         title = conversation_title(message, tool_names(turn.tool_calls)) if opening else None
-        message_id = await self.store.add_reply(
-            self.id, content, title=title, usage=turn.usage
-        )
+        message_id = await self.store.add_reply(self.id, content, title=title, usage=turn.usage)
         await self.hooks.on_usage(self.principal, conversation, turn.usage)
         outcome.result = _result_from_content(
             content,
