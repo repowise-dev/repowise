@@ -219,7 +219,7 @@ export function GenerationProgress({
           <span>Cost: ${actualCost.toFixed(4)}</span>
           {isRunning && (
             <span className="inline-flex items-center gap-0.5 rounded bg-[var(--color-model)]/15 px-1 py-px text-[10px] font-medium text-[var(--color-model)]">
-              <ActivityDot className="h-1.5 w-1.5" />
+              <ActivityDot className="h-1.5 w-1.5 bg-current" />
               live
             </span>
           )}

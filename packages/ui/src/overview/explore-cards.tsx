@@ -1,6 +1,7 @@
 import * as React from "react";
 import { CopyLine } from "../settings/settings-primitives";
 import type { ExploreEntry } from "./explore-list";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface ExploreCard {
   key: string;
@@ -49,7 +50,7 @@ export function ExploreCards({
               href={c.href}
               className="flex flex-1 flex-col gap-1 rounded-sm py-3 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
             >
-              <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] group-hover:text-[var(--color-accent-primary)]">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] group-hover:text-[var(--color-text-primary)]">
                 {c.label}
                 <span aria-hidden className="text-[var(--color-text-tertiary)] transition-transform group-hover:translate-x-0.5">
                   →
@@ -80,7 +81,7 @@ export function ExploreCards({
               key={e.key}
               href={e.href}
               title={e.description}
-              className="font-medium text-[var(--color-accent-primary)] hover:underline"
+              className={`font-medium ${INLINE_LINK}`}
             >
               {e.label}
             </A>

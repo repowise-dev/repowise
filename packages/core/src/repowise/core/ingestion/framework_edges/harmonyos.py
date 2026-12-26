@@ -59,7 +59,9 @@ def _iter_profile_pages(
         return
     profile_file = module_dir / "resources" / "base" / "profile" / f"{profile_name}.json"
     try:
-        data = parse_json5(profile_file.read_text(encoding="utf-8", errors="ignore"))
+        data = parse_json5(
+            profile_file.read_text(encoding="utf-8", errors="ignore"), profile_file
+        )
     except OSError:
         return
     srcs = data.get("src") if data else None
@@ -99,7 +101,7 @@ def _iter_entries_for_manifest(
 ) -> Iterator[str]:
     """Yield every ability and page entry declared in a single ``module.json5``."""
     try:
-        data = parse_json5(manifest.read_text(encoding="utf-8", errors="ignore"))
+        data = parse_json5(manifest.read_text(encoding="utf-8", errors="ignore"), manifest)
     except OSError:
         return
     module_cfg = data.get("module") if data else None

@@ -15,7 +15,6 @@ from repowise.cli.commands._page_freshness import stale_page_count
 from repowise.cli.commands.doctor_cmd import repo_checks
 from repowise.cli.helpers import CommandTarget
 from repowise.core.persistence import (
-    get_stale_update_targets,
     load_stale_structural_file_paths,
     load_stale_update_targets,
 )
@@ -105,49 +104,6 @@ def test_load_stale_structural_file_paths(tmp_path: Path) -> None:
 
     stale = load_stale_structural_file_paths(repo_path)
     assert stale == ["bar.py"]
-
-
-def test_stale_cycle_is_an_exact_update_target_not_a_file_path(tmp_path: Path) -> None:
-    """A stale SCC wakes update without being mistaken for a source path."""
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_session,
-        upsert_page,
-        upsert_repository,
-    )
-
-    repo_path, _ = asyncio.run(_setup_repo_with_pages(tmp_path, []))
-
-    async def _add_stale_cycle_page() -> tuple[list[str], set[str]]:
-        engine = create_engine(f"sqlite+aiosqlite:///{repo_path / '.repowise' / 'wiki.db'}")
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            repo = await upsert_repository(session, name="test_repo", local_path=str(repo_path))
-            await upsert_page(
-                session,
-                page_id="scc_page:scc-current",
-                repository_id=repo.id,
-                page_type="scc_page",
-                title="Cycle: current",
-                content="# cycle\n",
-                summary="Summary",
-                target_path="scc-current",
-                source_hash="hash",
-                model_name="mock",
-                provider_name="mock",
-                freshness_status="stale",
-            )
-            await session.commit()
-            targets = await get_stale_update_targets(session, repo.id)
-        await engine.dispose()
-        return targets
-
-    paths, page_ids = asyncio.run(_add_stale_cycle_page())
-    assert paths == []
-    assert page_ids == {"scc_page:scc-current"}
-    assert load_stale_structural_file_paths(repo_path) == []
-    assert load_stale_update_targets(repo_path) == ([], {"scc_page:scc-current"})
 
 
 def test_load_stale_structural_file_paths_spotlight(tmp_path: Path) -> None:
@@ -448,7 +404,7 @@ def test_doctor_stale_guidance_names_each_owner() -> None:
         {
             "module_page": 4,
             "onboarding": 1,
-            "scc_page": 2,
+            "infra_page": 2,
             "file_page": 3,
         },
         "llm",

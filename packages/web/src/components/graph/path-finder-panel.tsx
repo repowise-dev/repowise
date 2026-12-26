@@ -31,7 +31,19 @@ export function PathFinderPanel({
       onClose={onClose}
       initialFrom={initialFrom}
       initialTo={initialTo}
-      copy={{ nameMatch: t("nameMatch"), nameMatchHint: t("nameMatchHint") }}
+      copy={{
+        title: t("title"),
+        fromPlaceholder: t("fromPlaceholder"),
+        toPlaceholder: t("toPlaceholder"),
+        topHeading: t("topHeading"),
+        submit: t("submit"),
+        noPath: t("noPath"),
+        hops: (count) => t("hops", { count }),
+        clear: t("clear"),
+        close: t("close"),
+        nameMatch: t("nameMatch"),
+        nameMatchHint: t("nameMatchHint"),
+      }}
     />
   );
 }

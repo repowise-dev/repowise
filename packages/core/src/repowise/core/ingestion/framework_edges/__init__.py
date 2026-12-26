@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import structlog
+
 from . import (
     alembic_runner,
     android_manifest,
@@ -76,6 +78,8 @@ if TYPE_CHECKING:
 
     from ..models import ParsedFile
     from ..resolvers import ResolverContext
+
+log = structlog.get_logger(__name__)
 
 # Ordered exactly as the original ``add_framework_edges`` invoked them — the
 # order is load-bearing because ``_add_edge_if_new`` is first-wins.
@@ -163,8 +167,16 @@ def add_framework_edges(
 
     count = 0
     for handler in _HANDLERS:
-        if handler.detect(dctx):
-            count += handler.add_edges(graph, parsed_files, ctx, path_set)
+        # One framework's failure leaves the edges of the others.
+        try:
+            if handler.detect(dctx):
+                count += handler.add_edges(graph, parsed_files, ctx, path_set)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            log.warning(
+                "framework_edges_failed", framework=type(handler).__name__, error=str(exc)
+            )
     return count
 
 

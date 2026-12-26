@@ -38,6 +38,7 @@ from .function_blame import (
     build_blame_index,
     top_blame_identity,
 )
+from .line_history import LineHistory
 from .records import (
     _LOG_FORMAT,
     _RECORD_SEP,
@@ -65,15 +66,27 @@ def _body_carries_decision(subject: str, body: str) -> bool:
 
 logger = structlog.get_logger(__name__)
 
-__all__ = ["DECAY_REFRESH_KEYS", "decay_meta", "index_file", "new_meta"]
+__all__ = ["DECAY_REFRESH_KEYS", "blamed_size", "decay_meta", "index_file", "new_meta"]
 
-# The anchor-dependent window/decay fields: the only git-metadata columns that
-# recover as the repo's newest-commit anchor advances. An incremental update
+# The fields that move for a file nobody touched, as the repo's newest-commit
+# anchor advances or its people resolver learns another name. An update
 # recomputes just these for idle files off the repo-wide walk and persists a
-# decay-only partial row; ownership, age and authorship need full history and
-# come only from the init walk. The co-change, entropy and prior-defect keys are
-# merged onto the metadata after the per-file pass, so they refresh together.
+# partial row. The primary owner is left out: blame decides it, and an idle file
+# is not blamed. The co-change, entropy and prior-defect keys are merged onto
+# the metadata after the per-file pass, so they refresh together.
 DECAY_REFRESH_KEYS = (
+    "commit_count_total",
+    "commit_count_capped",
+    "first_commit_at",
+    "last_commit_at",
+    "age_days",
+    "avg_commit_size",
+    "is_stable",
+    "contributor_count",
+    "bus_factor",
+    "top_authors_json",
+    "recent_owner_name",
+    "recent_owner_commit_pct",
     "commit_count_90d",
     "commit_count_30d",
     "lines_added_90d",
@@ -320,6 +333,7 @@ def index_file(
     forge: ForgeKind = ForgeKind.GENERIC,
     shallow_roots: frozenset[str] = frozenset(),
     resolve: IdentityResolver | None = None,
+    line_history: LineHistory | None = None,
 ) -> dict:
     """Index a single file's git history. Runs in executor.
 
@@ -348,10 +362,11 @@ def index_file(
     *resolve* is the repo's people resolver (:func:`.records.repo_people`):
     every author figure keys on it. Without one, the file's own authors are
     merged by the same rules.
+
+    *line_history* is the run's one-pass blame; a file it cannot answer is
+    blamed on its own.
     """
     now = _window_anchor(as_of_ts)
-    ninety_days_ago_ts = (now - timedelta(days=90)).timestamp()
-    thirty_days_ago_ts = (now - timedelta(days=30)).timestamp()
 
     meta = new_meta(file_path)
     meta["history_only"] = history_only
@@ -375,24 +390,19 @@ def index_file(
     if not commits:
         return meta
 
-    meta["commit_count_total"] = len(commits)
     authored = _authored(commits, shallow_roots)
-    meta["commit_count_capped"] = _history_capped(commits, authored, commit_limit)
+    _add_counts(meta, commits, authored, commit_limit)
 
     # Each step writes its fields in turn, so a failure keeps the fields
     # the earlier steps already wrote.
     try:
-        _add_span(meta, commits, authored, now)
-        authors = _Authors.tally(authored, ninety_days_ago_ts, resolve)
-        _add_windows(meta, authored, ninety_days_ago_ts, thirty_days_ago_ts)
-        _add_ownership(meta, authors)
-        meta["is_stable"] = _is_stable(meta)
+        authors = _add_history(meta, commits, authored, now, resolve)
         if history_only:
             return meta
         _add_agent_rollup(meta, commits)
         meta["temporal_hotspot_score"] = _temporal_hotspot_score(authored, now)
         if include_blame:
-            _add_blame_ownership(meta, repo, repo_path, now, authors, authored)
+            _add_blame_ownership(meta, repo, repo_path, now, authors, authored, line_history)
         _add_commit_messages(meta, authored, forge)
         # Only the per-file ``--follow`` walk reports an original path.
         if orig_path:
@@ -401,6 +411,34 @@ def index_file(
         logger.debug("git_indexer_partial_failure", file_path=file_path, exc_info=True)
 
     return meta
+
+
+def _add_counts(
+    meta: dict[str, Any],
+    commits: list[_CommitRec],
+    authored: list[_CommitRec],
+    commit_limit: int,
+) -> None:
+    meta["commit_count_total"] = len(commits)
+    meta["commit_count_capped"] = _history_capped(commits, authored, commit_limit)
+
+
+def _add_history(
+    meta: dict[str, Any],
+    commits: list[_CommitRec],
+    authored: list[_CommitRec],
+    now: datetime,
+    resolve: IdentityResolver | None,
+) -> _Authors:
+    """Span, windows and commit ownership: what the file's commits alone give."""
+    ninety_days_ago_ts = (now - timedelta(days=90)).timestamp()
+    thirty_days_ago_ts = (now - timedelta(days=30)).timestamp()
+    _add_span(meta, commits, authored, now)
+    authors = _Authors.tally(authored, ninety_days_ago_ts, resolve)
+    _add_windows(meta, authored, ninety_days_ago_ts, thirty_days_ago_ts)
+    _add_ownership(meta, authors)
+    meta["is_stable"] = _is_stable(meta)
+    return authors
 
 
 def _authored(commits: list[_CommitRec], shallow_roots: frozenset[str]) -> list[_CommitRec]:
@@ -422,23 +460,21 @@ def decay_meta(
     commits: list[_CommitRec],
     as_of_ts: float | None,
     shallow_roots: frozenset[str] = frozenset(),
+    resolve: IdentityResolver | None = None,
+    *,
+    commit_limit: int,
 ) -> dict:
-    """A code file's window and decay fields, as :func:`index_file` computes them.
+    """A code file's :data:`DECAY_REFRESH_KEYS`, as :func:`index_file` computes them.
 
-    The idle refresh keeps only :data:`DECAY_REFRESH_KEYS`, so it skips the
-    span, ownership, provenance and commit-message work it would discard.
+    Skips the provenance and commit-message work the idle refresh would discard.
     """
     now = _window_anchor(as_of_ts)
     meta = new_meta(file_path)
-    commits = _authored(commits, shallow_roots)
     if commits:
-        _add_windows(
-            meta,
-            commits,
-            (now - timedelta(days=90)).timestamp(),
-            (now - timedelta(days=30)).timestamp(),
-        )
-        meta["temporal_hotspot_score"] = _temporal_hotspot_score(commits, now)
+        authored = _authored(commits, shallow_roots)
+        _add_counts(meta, commits, authored, commit_limit)
+        _add_history(meta, commits, authored, now, resolve)
+        meta["temporal_hotspot_score"] = _temporal_hotspot_score(authored, now)
     return meta
 
 
@@ -626,6 +662,19 @@ def _bus_factor(author_counts: Counter[str], total_commits: int) -> int:
     return bus
 
 
+def blamed_size(repo_path: Path, file_path: str) -> int | None:
+    """The size of a file the FULL tier blames, or ``None`` for one it does not."""
+    try:
+        size = (repo_path / file_path).stat().st_size
+    except OSError:
+        return None
+    if size > _MAX_BLAME_SIZE_BYTES and (
+        size > _MAX_FUNCTION_BLAME_SIZE_BYTES or path_origin(file_path) != "production"
+    ):
+        return None
+    return size
+
+
 def _add_blame_ownership(
     meta: dict[str, Any],
     repo: Any,
@@ -633,6 +682,7 @@ def _add_blame_ownership(
     now: datetime,
     authors: _Authors,
     commits: list[_CommitRec],
+    line_history: LineHistory | None = None,
 ) -> None:
     """Blame ownership plus the per-line ``BlameIndex`` (FULL tier), best effort.
 
@@ -658,14 +708,16 @@ def _add_blame_ownership(
     """
     file_path = meta["file_path"]
     try:
-        size = (repo_path / file_path).stat().st_size
-        oversize = size > _MAX_BLAME_SIZE_BYTES
-        if oversize and (
-            size > _MAX_FUNCTION_BLAME_SIZE_BYTES or path_origin(file_path) != "production"
-        ):
+        size = blamed_size(repo_path, file_path)
+        if size is None:
             return
+        oversize = size > _MAX_BLAME_SIZE_BYTES
         blame_idx = build_blame_index(
-            repo, file_path, repo_path=repo_path, max_size_bytes=_MAX_FUNCTION_BLAME_SIZE_BYTES
+            repo,
+            file_path,
+            repo_path=repo_path,
+            max_size_bytes=_MAX_FUNCTION_BLAME_SIZE_BYTES,
+            line_history=line_history,
         )
         if not blame_idx.lines:
             return

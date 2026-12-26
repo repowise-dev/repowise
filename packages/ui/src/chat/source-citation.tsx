@@ -52,7 +52,7 @@ export function SourceCitation({
   const baseCls =
     "group inline-flex items-center gap-1.5 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-[10px] text-[var(--color-text-secondary)]";
   const interactiveCls =
-    "hover:border-[var(--color-accent-primary)] hover:text-[var(--color-accent-primary)] hover:bg-[var(--color-accent-muted)] transition-all";
+    "hover:border-[var(--color-border-hover)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-wash-hover)] transition-all";
 
   if (href) {
     return (

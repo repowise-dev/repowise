@@ -200,6 +200,11 @@ class TestShippedTables:
 # ---------------------------------------------------------------------------
 
 
+class TestImportLoopPageRetirement:
+    def test_a_page_per_import_loop_hands_off_to_the_overview(self):
+        assert repo_wide_successor_type("scc_page:scc-c643247e56f2") == "repo_overview"
+
+
 class TestArchitectureDiagramRetirement:
     def test_the_retired_page_resolves_to_the_overview(self):
         assert resolve_superseded("architecture_diagram:repowise") == "repo_overview:repowise"

@@ -137,17 +137,6 @@ class TestBuildGenerationPlan:
         plans = build_generation_plan([pf], builder, FakeConfig(), skip_tests=True)
         assert not any(p.page_type == "symbol_spotlight" for p in plans)
 
-    def test_scc_pages_counted(self):
-        fi1 = FakeFileInfo(path="a.py", language="python")
-        fi2 = FakeFileInfo(path="b.py", language="python")
-        pf1 = FakeParsedFile(file_info=fi1, symbols=[FakeSymbol(name="a_func")])
-        pf2 = FakeParsedFile(file_info=fi2, symbols=[FakeSymbol(name="b_func")])
-        builder = _make_graph_builder([pf1, pf2])
-        builder.strongly_connected_components.return_value = [frozenset({"a.py", "b.py"})]
-
-        plans = build_generation_plan([pf1, pf2], builder, FakeConfig())
-        assert any(p.page_type == "scc_page" and p.count == 1 for p in plans)
-
     def test_folder_coverage_pin_raises_the_file_page_count(self):
         """The plan shares select_pages, so folder pins must move the estimate
         (additive floor, issue #633)."""
@@ -198,7 +187,7 @@ class TestEstimateCost:
         assert est.estimated_output_tokens > 0
 
     def test_structural_page_types_cost_nothing(self):
-        # The five types rendered from structure make no provider call, so
+        # The four types rendered from structure make no provider call, so
         # however many are produced they price to zero. Counted as pages,
         # billed as nothing.
         plans = [
@@ -206,10 +195,9 @@ class TestEstimateCost:
             PageTypePlan("symbol_spotlight", 300, 1),
             PageTypePlan("api_contract", 20, 0),
             PageTypePlan("infra_page", 10, 7),
-            PageTypePlan("scc_page", 5, 3),
         ]
         est = estimate_cost(plans, "anthropic", "claude-sonnet-4-6")
-        assert est.total_pages == 835
+        assert est.total_pages == 830
         assert est.estimated_cost_usd == 0.0
         assert est.estimated_input_tokens == 0
         assert est.estimated_output_tokens == 0

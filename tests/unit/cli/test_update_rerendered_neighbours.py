@@ -283,8 +283,131 @@ def test_a_full_render_ranks_hotspots_over_every_stored_row(tmp_path, monkeypatc
         exclude_patterns=[],
         full_generation=scope == "full_generation",
         renderer_changed=scope == "renderer_changed",
+        index_only=True,
     )
 
     _analyze_changes(run)
 
     assert run.render_git_meta == ({"every": {}} if scope else {"some": {}})
+
+
+@pytest.mark.parametrize(
+    ("index_only", "working_tree_only", "shown"),
+    [
+        (True, False, {"a.py": 4, "b.py": 1}),
+        # Uncommitted edits store no rows: the page shows the stored ones.
+        (True, True, {"a.py": 3, "b.py": 1}),
+        # A model run reads what it always read.
+        (False, False, {"a.py": 4, "b.py": 9}),
+    ],
+)
+def test_a_page_built_from_code_reads_the_rows_its_update_stores(
+    tmp_path, monkeypatch, index_only, working_tree_only, shown
+) -> None:
+    from repowise.cli.commands.update_cmd import command, deterministic
+
+    monkeypatch.setattr(deterministic, "hydrate_symbol_complexity", lambda *a: None)
+    monkeypatch.setattr(command, "_run_partial_analyses", lambda run: None)
+    _seed(
+        tmp_path,
+        git_rows=[
+            {"file_path": "a.py", "commit_count_90d": 3},
+            {"file_path": "b.py", "commit_count_90d": 9, "is_hotspot": True},
+        ],
+        pages=[],
+    )
+    aged = {"file_path": "b.py", "commit_count_90d": 1, "is_hotspot": False}
+    run = SimpleNamespace(
+        repo_path=tmp_path,
+        parsed_files=[],
+        affected=SimpleNamespace(regenerate=["a.py", "b.py"]),
+        file_diffs=[],
+        index_only=index_only,
+        working_tree_only=working_tree_only,
+        git_meta_map={"a.py": {"file_path": "a.py", "commit_count_90d": 4}},
+        git_decay_map={"b.py": aged},
+        exclude_patterns=[],
+        full_generation=False,
+        renderer_changed=False,
+    )
+
+    command._analyze_changes(run)
+
+    rows = run.render_git_meta
+    assert {path: row["commit_count_90d"] for path, row in rows.items()} == shown
+    assert rows["b.py"]["is_hotspot"] is not index_only
+    assert run.git_decay_map == {"b.py": aged}
+
+
+def _plan_moved(tmp_path: Path, *, paged=("a.py", "b.py", "c.py"), defer=False, **over):
+    """a.py is planned. The run takes the flag of b.py, and its full read gives c.py one."""
+    from repowise.cli.commands.update_cmd.command import _add_moved_hotspots
+
+    def parsed(name: str) -> SimpleNamespace:
+        info = SimpleNamespace(
+            path=name,
+            is_entry_point=False,
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_infra=False,
+            language="python",
+            size_bytes=9000,
+        )
+        return SimpleNamespace(file_info=info, symbols=[object()] * 5)
+
+    names = ["a.py", "b.py", "c.py", "d.py"]
+    _seed(
+        tmp_path,
+        git_rows=[{"file_path": name, "is_hotspot": name in ("b.py", "d.py")} for name in names],
+        pages=[(f"file_page:{path}", path) for path in paged],
+    )
+    defaults = {
+        "repo_path": tmp_path,
+        "index_only": True,
+        "working_tree_only": False,
+        "state": {"docs_mode": "deterministic"},
+        "git_meta_map": {
+            "a.py": {"is_hotspot": True},
+            "c.py": {"is_hotspot": True},
+            "d.py": {"is_hotspot": True},
+        },
+        "git_decay_map": {"b.py": {"is_hotspot": False}},
+        "parsed_files": [parsed(name) for name in names],
+        "affected": AffectedPages(regenerate=["a.py"], rename_patch=[], decay_only=["b.py"]),
+    }
+    run = SimpleNamespace(**{**defaults, **over})
+    _add_moved_hotspots(SimpleNamespace(defer_docs=defer), run)
+    return run.affected.regenerate, run.affected.decay_only
+
+
+def test_a_moved_hotspot_flag_plans_the_page(tmp_path: Path) -> None:
+    assert _plan_moved(tmp_path) == (["a.py", "b.py", "c.py"], [])
+
+
+def test_a_moved_flag_plans_only_pages_that_exist(tmp_path: Path) -> None:
+    assert _plan_moved(tmp_path, paged=["a.py", "c.py"]) == (["a.py", "c.py"], ["b.py"])
+
+
+def test_moved_pages_are_planned_when_the_stored_ones_are_unknown(tmp_path, monkeypatch) -> None:
+    from repowise.cli.commands.update_cmd import persistence
+
+    async def unreadable(_path):
+        return None
+
+    monkeypatch.setattr(persistence, "_load_page_paths_and_hotspots", unreadable)
+
+    assert _plan_moved(tmp_path) == (["a.py", "b.py", "c.py", "d.py"], [])
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"index_only": False},
+        {"state": {"docs_mode": "llm"}},
+        {"defer": True},
+        {"working_tree_only": True},
+    ],
+)
+def test_a_moved_flag_plans_no_page_a_model_may_write(tmp_path: Path, over: dict) -> None:
+    assert _plan_moved(tmp_path, **over) == (["a.py"], ["b.py"])

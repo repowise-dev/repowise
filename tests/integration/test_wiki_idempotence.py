@@ -294,15 +294,13 @@ class TestStructuralKeys:
 
         checked = 0
         for page in two_indexes["second_pages"]:
-            if page.page_type not in ("module_page", "scc_page"):
+            if page.page_type != "module_page":
                 continue
             members = page.metadata.get("file_paths") or []
             assert members, f"{page.page_id} recorded no members"
             # module_page rows are minted by the concept tree, which keys them
-            # on the "concept" prefix (STRUCTURAL_KEY_PREFIX); scc pages keep
-            # their own prefix.
-            prefix = "concept" if page.page_type == "module_page" else "scc"
-            assert page.structural_key == member_structural_key(members, prefix=prefix)
+            # on the "concept" prefix (STRUCTURAL_KEY_PREFIX).
+            assert page.structural_key == member_structural_key(members, prefix="concept")
             checked += 1
         assert checked, "sample repo produced no member-keyed pages"
 

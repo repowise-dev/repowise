@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -598,6 +599,25 @@ _IMPORTS_DJANGO_RE = re.compile(
 )
 
 
+@cache
+def _class_query(language: Any) -> Any:
+    from tree_sitter import Query
+
+    return Query(language, "(class_definition) @class")
+
+
+def _class_nodes(root: Node, path: str) -> list[Node]:
+    """Every class of a parsed Python file in source order, nested ones too."""
+    from tree_sitter import QueryCursor
+
+    from repowise.core.ingestion.parser import _get_language, grammar_tag_for
+
+    query = _class_query(_get_language(grammar_tag_for("python", path)))
+    # By start: a class starts before the classes inside it.
+    found = QueryCursor(query).captures(root).get("class", [])
+    return sorted(found, key=lambda node: node.start_byte)
+
+
 def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
     """Every class the file at repo-relative *path* declares, as the Django
     reader reads it; empty when the file does not parse."""
@@ -608,12 +628,11 @@ def scan_django_classes(path: str, source: bytes) -> list[DjangoClass]:
         return []
     root, _lmap = parsed
     django_file = _IMPORTS_DJANGO_RE.search(source) is not None
-    out = [
+    return [
         _django_class(node, name, path, django_file)
-        for node in walk(root)
-        if node.type == "class_definition" and (name := field_text(node, "name"))
+        for node in _class_nodes(root, path)
+        if (name := field_text(node, "name"))
     ]
-    return sorted(out, key=lambda c: c.line)
 
 
 @dataclass(frozen=True, slots=True)

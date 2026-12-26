@@ -36,6 +36,7 @@ def _item(
     weight: float = 0.0,
     fingerprint: str = "f1",
     line: int | None = 3,
+    place: int | None = None,
 ) -> Item:
     return Item(
         id=item_id(section, rule, path),
@@ -52,6 +53,7 @@ def _item(
         fingerprint=fingerprint,
         priority=priority,
         weight=weight,
+        place=place,
     )
 
 
@@ -120,6 +122,20 @@ def test_do_these_first_takes_act_now_then_one_per_section() -> None:
     report = _report(secret, secret2, perf, health, dead)
     sections = [report.item(i).section for i in report.top]
     assert sections == ["security", "performance", "health"]
+
+
+def test_do_these_first_follows_do_nexts_order() -> None:
+    hot = _item("health", "fragile_file", "h.py", priority=0.5, place=0)
+    fix = _item("health", "finding", "f.py", priority=3.0, place=1)
+    perf = _item("performance", "io_in_loop", "p.py", basis="measured", priority=9.0)
+    same_file = _item("tests", "fragile_measured_coverage", "h.py", priority=9.0, place=2)
+    docs = _item("docs", "broken_doc_refs", "d.md", priority=0.1, place=5)
+    report = _report(perf, fix, hot, same_file, docs)
+    # Do next's items in its order, one per section and file, then the rest.
+    assert [report.item(i).rule for i in report.top] == [
+        "fragile_file", "broken_doc_refs", "io_in_loop",
+    ]
+    assert "place" not in report.item(hot.id).to_json()
 
 
 def test_do_these_first_ranks_act_now_items_across_sections() -> None:

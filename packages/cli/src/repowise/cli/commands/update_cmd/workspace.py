@@ -316,7 +316,7 @@ def _repo_staleness(
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
     from repowise.core.ingestion.change_detector import has_working_tree_changes
-    from repowise.core.repo_config import config_fingerprint
+    from repowise.core.repo_config import config_fingerprint, health_scores_outdated
     from repowise.core.workspace import check_repo_staleness
 
     is_stale, head, behind = check_repo_staleness(abs_path, stored)
@@ -327,6 +327,7 @@ def _repo_staleness(
         and (
             repo_state.get("config_fingerprint") is None
             or repo_state.get("config_fingerprint") != config_fingerprint(abs_path)
+            or (head and health_scores_outdated(abs_path, repo_state))
         )
     )
     prune_held = PRUNE_REFUSED_AT in repo_state

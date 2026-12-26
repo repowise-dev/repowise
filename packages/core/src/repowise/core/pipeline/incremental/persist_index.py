@@ -27,6 +27,7 @@ from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
+from .loaders import gone_git_paths
 from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
 from .routes import refresh_routes, refresh_sites
 
@@ -144,7 +145,6 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
     # to notice it should be gone, and for a user whose updates all come from
     # the post-commit hook this is the only place a retirement can land.
     from repowise.core.pipeline.persist import (
-        sweep_absent_cycle_pages,
         sweep_absent_symbol_spotlights,
         sweep_deselected_flow_pages,
         sweep_deselected_pages,
@@ -155,14 +155,8 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
         # File-keyed pages among these may carry embeddings, hence both lists.
         hygiene = await sweep_store_hygiene(ctx.session, ctx.repo_id, ctx.parsed_files)
         ctx.swept_page_ids = list(hygiene)
-        # Same reasoning as the retirement sweep above: this path never
-        # regenerates a cycle page, so asking the rebuilt graph whether the
-        # cycle still exists is the only way a fixed cycle's page can ever be
-        # retired for a user who only runs `update`. Spotlights of removed
-        # symbols too.
-        ctx.swept_page_ids += await sweep_absent_cycle_pages(
-            ctx.session, ctx.repo_id, ctx.graph_builder
-        )
+        # Same reasoning as the retirement sweep above, for the spotlights of
+        # symbols the rebuilt graph no longer has.
         ctx.swept_page_ids += await sweep_absent_symbol_spotlights(
             ctx.session, ctx.repo_id, ctx.graph_builder
         )
@@ -240,36 +234,8 @@ async def persist_git(ctx: IncrementalPersist) -> None:
             ctx.git_decay_map,
             ctx.full_git_summary,
             keep_commit_health=not ctx.history_window_changed,
-            gone_paths=_deleted_paths(ctx),
+            gone_paths=gone_git_paths(ctx.repo_path, ctx.file_diffs),
         )
-
-
-def _deleted_paths(ctx: IncrementalPersist) -> set[str]:
-    """Paths this range deleted or renamed away that are gone from disk and git.
-
-    Keyed like ``git_metadata``: relative to the git root, which is not the
-    indexed directory when the index covers a subdirectory.
-    """
-    from repowise.core.pipeline.persist import _FileLiveness
-
-    if not ctx.repo_path:
-        return set()
-    liveness = _FileLiveness(ctx.repo_path, git_root_keyed=True)
-    top = liveness._git_toplevel()
-    try:
-        prefix = Path(ctx.repo_path).resolve().relative_to(top).as_posix() if top else ""
-    except ValueError:
-        return set()
-    candidates = {
-        f"{prefix}/{path}" if prefix else path
-        for fd in ctx.file_diffs or []
-        for path in (
-            fd.path if fd.status == "deleted" else None,
-            getattr(fd, "old_path", None) if fd.status == "renamed" else None,
-        )
-        if path
-    }
-    return {path for path in candidates if not liveness.is_live(path)}
 
 
 async def capture_commits(ctx: IncrementalPersist) -> None:
@@ -313,13 +279,6 @@ async def persist_doc_drift(ctx: IncrementalPersist) -> None:
         await replace_doc_drift_guarded(ctx.session, ctx.repo_id, ctx.doc_drift_report)
 
 
-def _origin_rules_changed(ctx: IncrementalPersist) -> bool:
-    return any(
-        ".gitattributes" in (diff.path, diff.old_path)
-        for diff in getattr(ctx, "file_diffs", None) or ()
-    )
-
-
 async def persist_nodes(ctx: IncrementalPersist) -> None:
     # Re-persist graph_nodes so symbol-level PageRank / betweenness /
     # community ids stay in sync with the current graph build. Without this,
@@ -345,7 +304,6 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
                 ctx.session,
                 ctx.repo_id,
                 repo_root=ctx.repo_path,
-                origin_rules_changed=_origin_rules_changed(ctx),
             )
 
 
@@ -357,7 +315,6 @@ async def persist_health(ctx: IncrementalPersist) -> None:
             ctx.partial_health_report,
             ctx.repo_path,
             timings=ctx.timings,
-            origin_rules_changed=_origin_rules_changed(ctx),
         )
     ctx.health_written = True
 
@@ -387,9 +344,11 @@ async def persist_security(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import persist_incremental_security_findings
 
     with timed(ctx.timings, "persist.security"):
-        await persist_incremental_security_findings(
+        not_checked = await persist_incremental_security_findings(
             ctx.session, ctx.repo_id, ctx.parsed_files, ctx.source_map, ctx.changed_paths
         )
+    if not_checked:
+        ctx.log(f"[yellow]{not_checked}[/yellow]")
 
 
 async def persist_edges(ctx: IncrementalPersist) -> None:
@@ -444,7 +403,6 @@ async def backfill_related(ctx: IncrementalPersist) -> None:
             ctx.session,
             ctx.repo_id,
             import_edges=file_import_edges(ctx.graph_builder),
-            git_meta_map=ctx.git_meta_map,
             pagerank=ctx.graph_builder.pagerank(),
         )
     if changed_rel:
@@ -529,6 +487,15 @@ async def follow_adr_files(ctx: IncrementalPersist) -> None:
     from repowise.core.analysis.decisions.adr_presence import apply_adr_presence
 
     await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
+
+
+async def refresh_governance(ctx: IncrementalPersist) -> None:
+    # Hotspots are ranked again on every update, and the steps above can retire
+    # a decision. A docs update does this after its own decision steps.
+    from repowise.core.pipeline.persist import refresh_governance_findings
+
+    with timed(ctx.timings, "persist.governance"):
+        await refresh_governance_findings(ctx.session, ctx.repo_id)
 
 
 def _files_came_or_went(ctx: IncrementalPersist) -> bool:
@@ -751,8 +718,9 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.full_generation_page_ids is not None,
     ),
     Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
-    Step("Related-pages backfill", backfill_related),
     DOCUMENT_SECTIONS_STEP,
+    # After the sections, which are related pages too.
+    Step("Related-pages backfill", backfill_related),
     Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
@@ -762,6 +730,7 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     Step("Decision purge", purge_retired_decisions),
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
+    Step("Governance findings", refresh_governance),
     Step(
         "Deferred page staleness",
         defer_pages,

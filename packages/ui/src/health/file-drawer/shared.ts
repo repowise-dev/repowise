@@ -26,7 +26,7 @@ export const STATUS_LABEL: Record<string, string> = Object.fromEntries(
 /** Closed statuses leave "What's wrong": the reader already decided on them. */
 export const CLOSED_STATUSES = new Set(["resolved", "false_positive"]);
 
-/** A link in ink, not accent: the accent belongs to the one primary action. */
+/** A standalone link: secondary ink, primary and underlined on hover. */
 export const QUIET_LINK =
   "inline-flex w-fit items-center gap-1.5 rounded-sm text-xs font-medium text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 

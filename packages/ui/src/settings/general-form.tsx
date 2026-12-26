@@ -7,6 +7,7 @@ import { Input } from "../ui/input";
 import { DEFAULT_WIKI_STYLE, WIKI_STYLES } from "@repowise-dev/types";
 import type { RepoSettingsValue, WikiStyle } from "@repowise-dev/types/settings";
 import { CopyLine, SettingsRow, SettingsRows, useSaveState } from "./settings-primitives";
+import { ACTION_LINK } from "../shared/link-styles";
 
 const SUGGESTIONS = [
   "vendor/",
@@ -308,7 +309,7 @@ function Suggestions({ patterns, onAdd }: { patterns: string[]; onAdd: (pattern:
           type="button"
           onClick={() => onAdd(suggestion)}
           aria-label={`Add ${suggestion}`}
-          className="rounded-sm font-mono text-[var(--color-text-secondary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] transition-colors hover:text-[var(--color-text-primary)] hover:decoration-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className={`rounded-sm font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
         >
           {suggestion}
         </button>
@@ -347,10 +348,10 @@ function StylePicker({
             <span
               aria-hidden
               className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
-                selected ? "border-[var(--color-accent-primary)]" : "border-[var(--color-border-hover)]"
+                selected ? "border-[var(--color-control-selected)]" : "border-[var(--color-border-hover)]"
               }`}
             >
-              {selected && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-accent-primary)]" />}
+              {selected && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-control-selected)]" />}
             </span>
             <span className="min-w-0">
               <span className="block text-sm font-medium text-[var(--color-text-primary)]">{style.label}</span>

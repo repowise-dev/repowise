@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pytest
 from repowise.core import generation
 from repowise.core.generation.flow_given import body_code, given_site, is_read
 from repowise.core.generation.flow_pages import FlowPlan, _CallIndex, trace_steps
-from repowise.core.generation.flow_trace import FlowStep
+from repowise.core.generation.flow_trace import FlowStep, Implementation
 from repowise.core.generation.onboarding.subkinds.how_it_works import _called, _first_calls
 from repowise.core.generation.page_generator.flow import flow_context, flow_diagram
 
@@ -203,6 +204,13 @@ def test_a_class_further_down_opens_nothing():
     assert list(_steps(g, "app.py::run")) == ["run", "Client"]
 
 
+def _templates() -> jinja2.Environment:
+    return jinja2.Environment(
+        loader=jinja2.FileSystemLoader(Path(generation.__file__).parent / "templates"),
+        undefined=jinja2.StrictUndefined,
+    )
+
+
 def _told(*steps: tuple[str, str, str], under=None) -> tuple[str, str, str]:
     """The keyless page, the diagram and How It Works of a flow of (name, relation, context).
 
@@ -218,11 +226,7 @@ def _told(*steps: tuple[str, str, str], under=None) -> tuple[str, str, str]:
         rows.append(FlowStep(f"app.py::{name}", name, "app.py", 9, 9, 2, len(rows) - 1, 9,
                              context=context, relation=relation))
     plan = FlowPlan(rows[0].symbol_id, "Run", tuple(rows), 1, 1.0)
-    env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(Path(generation.__file__).parent / "templates"),
-        undefined=jinja2.StrictUndefined,
-    )
-    page = env.get_template("stub/flow_page.j2").render(ctx=flow_context(plan, nx.DiGraph(), {}, {}))
+    page = _templates().get_template("stub/flow_page.j2").render(ctx=flow_context(plan, nx.DiGraph(), {}, {}))
     return page, flow_diagram(plan, {}), " ".join(_first_calls(plan))
 
 
@@ -406,3 +410,57 @@ def test_a_class_with_many_methods_leaves_room_for_what_they_do(methods, opened)
     steps = _steps(_class_with(methods), "client.py::Client").values()
     assert sum(s.relation == "has_method" for s in steps) == opened
     assert {"leaf0", "leaf1", "leaf2"} <= {s.name for s in steps}
+
+
+@pytest.mark.parametrize("calls", [2, 9])
+def test_a_step_names_the_jobs_it_starts_and_the_walk_stays_the_same(calls):
+    g = _graph()
+    for i in range(calls):
+        g.add_node(f"p{i}.py::call{i}", node_type="symbol", name=f"call{i}", kind="function",
+                   file_path=f"p{i}.py", start_line=1, end_line=2)
+        g.add_edge("app.py::run", f"p{i}.py::call{i}", edge_type="calls", confidence=1.0, call_lines=[2])
+    before = list(_steps(g, "app.py::run").values())
+    for name, line in (("work", 9), ("load", 4)):
+        g.add_edge("app.py::run", f"app.py::{name}", edge_type="starts_job", confidence=1.0,
+                   call_lines=[line])
+    after = list(_steps(g, "app.py::run").values())
+    assert [job.name for job in after[0].jobs] == ["load", "work"]
+    assert [replace(s, jobs=()) for s in after] == before
+
+
+def test_a_job_that_is_also_called_is_a_step_and_is_still_named():
+    g = _graph()
+    g.add_edge("app.py::run", "app.py::load", edge_type="calls", confidence=1.0, call_lines=[2])
+    g.add_edge("app.py::run", "app.py::work", edge_type="starts_job", confidence=1.0, call_lines=[3])
+    g.add_edge("app.py::load", "app.py::work", edge_type="calls", confidence=1.0, call_lines=[21])
+    steps = _steps(g, "app.py::run")
+    assert [job.name for job in steps["run"].jobs] == ["work"]
+    assert steps["work"].relation == "calls"
+
+
+@pytest.mark.parametrize(
+    ("jobs", "said"),
+    [
+        (("a",), "Starts job `a`, which runs separately."),
+        (("a", "b"), "Starts jobs `a` and `b`, which run separately."),
+        (("a", "b", "c"), "Starts jobs `a`, `b` and `c`, which run separately."),
+        (("a", "b", "c", "d", "e"), "Starts jobs `a`, `b`, `c` and 2 more, which run separately."),
+        # Two apps can each have a ``send``.
+        (("a", "b", "b"), "Starts jobs `a`, `b` (`t1.py`) and `b` (`t2.py`), which run separately."),
+    ],
+)
+def test_the_page_ends_a_step_with_the_jobs_it_starts(jobs, said):
+    jobs = tuple(Implementation(f"t{n}.py::{j}", j, f"t{n}.py", 1) for n, j in enumerate(jobs))
+    root = FlowStep("app.py::run", "run", "app.py", 1, 2, 0, -1, None, jobs=jobs)
+    load = FlowStep("app.py::load", "load", "app.py", 3, 4, 1, 0, 2, jobs=jobs)
+    plan = FlowPlan("app.py::run", "Run", (root, load), 1, 1.0)
+    g = nx.DiGraph()
+    g.add_node("app.py::load", docstring="Load it.")
+    ctx = flow_context(plan, g, {}, {})
+    page = _templates().get_template("stub/flow_page.j2").render(ctx=ctx)
+    assert f"1. `run` `app.py:1-2`. {said}\n" in page
+    assert f"2. `load` `app.py:3-4`, called by step 1: Load it. {said}\n" in page
+    prompt = _templates().get_template("flow_page.j2").render(
+        ctx=ctx | {"steps": [row | {"code": ""} for row in ctx["steps"]]}, style_states_length=True
+    )
+    assert prompt.count(f"\n{said}\n") == 2

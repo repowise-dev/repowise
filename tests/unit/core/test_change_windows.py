@@ -598,6 +598,35 @@ async def test_what_might_break_is_the_difference_between_the_windows_two_ends(s
 
 
 @pytest.mark.asyncio
+async def test_the_compare_reads_what_the_index_parsed(store, monkeypatch):
+    from repowise.core.analysis.change_health import analyzer
+    from repowise.core.ingestion import compute_content_hash
+    from repowise.core.ingestion.parse_cache import ParseCache
+
+    r, factory, repo_id = store
+    old, new = "def keep():\n    pass\n\n\ndef old():\n    pass\n", "def keep():\n    pass\n"
+    _write(r, {"src/api.py": old}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": new}, "refactor: drop (#2)", at=T0)
+    parse, parsed = analyzer._parse_one, []
+    monkeypatch.setattr(
+        analyzer, "_parse_one", lambda info, raw, c: parsed.append(raw) or parse(info, raw, c)
+    )
+    cache = ParseCache(r.root / ".repowise")
+    info = analyzer._file_info("src/api.py", "python", new.encode())
+    cache.put(parse(info, new.encode(), None), compute_content_hash(new.encode()))
+    cache._path.parent.mkdir(exist_ok=True)
+    cache.save()
+    before = cache._path.read_bytes()
+
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [b["symbol"] for b in out["might_break"]] == ["old"]
+    # Only the older side is parsed, and the index's file is left as it was.
+    assert parsed == [old.encode()]
+    assert cache._path.read_bytes() == before
+
+
+@pytest.mark.asyncio
 async def test_a_break_inside_a_merged_branch_is_named_by_the_change_that_carried_it(store):
     r, factory, repo_id = store
     two = "def one():\n    pass\n\n\ndef two():\n    pass\n"

@@ -85,6 +85,13 @@ def _pages(repo: Path) -> set[tuple[str, str]]:
     return {(page_type, path) for page_type, path in rows}
 
 
+def _router_page(repo: Path) -> tuple[str, int]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+        return conn.execute(
+            "SELECT content, version FROM wiki_pages WHERE page_type = 'api_contract'"
+        ).fetchone()
+
+
 def test_keyless_init_writes_the_route_file_api_contract_page(tmp_path: Path, monkeypatch) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -103,3 +110,41 @@ def test_keyless_init_writes_the_route_file_api_contract_page(tmp_path: Path, mo
     _write_and_commit(repo, {_ROUTER: edited}, "feat: create items")
     _invoke(runner, repo, "update", "--no-workspace", "--no-agents")
     assert _pages(repo) == expected
+
+
+def test_the_route_page_lists_full_paths_and_follows_a_prefix_moved_elsewhere(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _write_and_commit(repo, _FILES, "seed")
+    db = repo / ".repowise" / "wiki.db"
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{db}")
+    runner = CliRunner()
+
+    _invoke(runner, repo, *_INIT)
+    content, first = _router_page(repo)
+    assert "- `GET /items` → `list_items`" in content
+
+    # The prefix is written in main.py; the router file does not change.
+    moved = _FILES["app/main.py"].replace("/items", "/v2/items")
+    _write_and_commit(repo, {"app/main.py": moved}, "feat: move items")
+    _invoke(runner, repo, "update", "--no-workspace", "--no-agents")
+    content, second = _router_page(repo)
+    assert "- `GET /v2/items` → `list_items`" in content
+    assert second == first + 1
+
+    # A page from before routes were listed: the next update writes it, once.
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "UPDATE wiki_pages SET content = 'old', metadata_json = '{}' "
+            "WHERE page_type = 'api_contract'"
+        )
+        conn.commit()
+    for name in ("one", "two"):
+        _write_and_commit(repo, {f"app/{name}.py": f"def {name}():\n    return 1\n"}, name)
+        _invoke(runner, repo, "update", "--no-workspace", "--no-agents")
+        content, version = _router_page(repo)
+        assert "GET /v2/items" in content
+        assert version == second + 1

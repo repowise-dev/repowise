@@ -139,6 +139,53 @@ def test_a_break_cited_on_an_unrelated_change_is_replaced():
     )
 
 
+def _bullet(line: str, known: set[str], material: str | None = None) -> str:
+    reply = f"## The short version\n- {line}\n\n## What is different now\n- a"
+    held = br.hold_prose(reply, known, material=material)
+    return _section(held, br.SHORT_SECTION).strip().removeprefix("- ")
+
+
+@pytest.mark.parametrize(
+    ("line", "held"),
+    [
+        ("Faster [pr-7, pr-8]", "Faster [pr-7] [pr-8]"),
+        ("Faster [pr-7; pr-99 range noted above].", "Faster [pr-7]."),
+        ("Faster [pr-7 and commit-ab12cd]", "Faster [pr-7] [commit-ab12cd]"),
+        ("Faster [pr-98, pr-99], safer [pr-8]", "Faster, safer [pr-8]"),
+        ("Faster [pr-99 noted above], safer [see pr-98, #7].", "Faster, safer."),
+        ("The [opt-in only] mode and [pr-7](https://x.dev)", None),
+    ],
+)
+def test_each_citation_is_one_change_of_the_window(line, held):
+    assert _bullet(line, {"pr-7", "pr-8", "commit-ab12cd"}) == (held or line)
+
+
+@pytest.mark.parametrize(
+    ("line", "held"),
+    [
+        ("40 fixes, with 8 features", "Fixes, with features"),
+        ("Search got about 12 small fixes and 1,200 commits", "Search got small fixes and commits"),
+        ("The 40 changes", "The changes"),
+        ("20 of the 58 changes touch search", "Some of the changes touch search"),
+        # Given by the material, in its words or as the same count of changes.
+        ("58 changes, and 32 of 58 changes went to search", None),
+        ("58 PRs merged, 3 features in one", None),
+        ("5 changes on calls by type", None),
+        # A limit the product has, code, a link's text, a year.
+        ("Reads up to 500 commits, `3 fixes`, [the 4 fixes](https://x.dev), 2025 features", None),
+        ("Codes, e.g. 4 fixes, moved. 6 fixes too", "Codes, e.g. fixes, moved. Fixes too"),
+        # Not a count of changes.
+        ("Python 3 fixes land, #40 fixes a crash, 0.12 changes the default, 5 retries", None),
+    ],
+)
+def test_a_count_of_changes_the_material_does_not_give_is_taken_out(line, held):
+    material = (
+        "Numbers: 58 changes\nSearch: 32 of 58 changes, 5 of them on “calls”"
+        "\n- [pr-7] feat: 3 features for Python 3, limit 500 (#40)"
+    )
+    assert _bullet(line, set(), material) == (held or line)
+
+
 def test_the_measured_sections_are_never_the_models():
     # Acceptance (round 2): the model cites every right change and still denies the break.
     denial = "Both changes keep compatibility for existing callers [pr-7] [pr-9]."
@@ -387,6 +434,7 @@ async def test_a_window_is_ranked_and_its_shapes_read_once(seeded, monkeypatch):
     theme = done["themes"][0]
     assert theme["highlight"] and [c["id"] for c in theme["changes"]] == ["pr-7"]
     assert theme["signals"]["lines"] == 4 and theme["signals"]["files_added"] == 1
+    assert theme["signals"]["breaking"] == 1  # the window's own compare, not a second one
     assert done["shape"]["files"]["added"] == 1
     assert [r["symbol"] for r in done["might_break"]] == ["a"]
     assert done["might_break"][0]["change_id"] == "pr-7"
@@ -500,6 +548,78 @@ async def test_a_failed_structure_read_is_kept_as_unknown_and_not_read_again(see
     assert [r["symbol"] for r in got["might_break"]] == ["a"]
     await br.briefing(factory, repo_id, root, br.Request(), wait=None)
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_returns_what_was_read_and_the_next_call_goes_on(seeded, monkeypatch):
+    import asyncio
+    import time
+
+    import repowise.core.changes.collect as collect
+    from repowise.core.changes import interface
+
+    factory, repo_id, root, _newest = seeded
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+    monkeypatch.setattr("repowise.core.changes.ranking.CONCURRENCY", 1)
+    read, real, real_compare = [], collect.change_structure, interface.compare_window
+    month = br.Request(window="30d")
+
+    async def second_hangs(session, rid, where, row, **k):
+        read.append(row.change_id)
+        if len(read) > 1:
+            await asyncio.sleep(60)
+        return await real(session, rid, where, row, **k)
+
+    async def slow_compare(*a, **k):
+        await asyncio.sleep(60)
+
+    # Past already: nothing is read, and the briefing still says so.
+    none = await br.window_briefing(factory, repo_id, root, month, deadline=time.monotonic() - 1)
+    assert none.briefing["coverage"]["structure_pending"] == 3  # two shapes and the compare
+    assert none.briefing["coverage"]["api_pending"] > 0
+
+    # Cut in the second change: the first is kept.
+    monkeypatch.setattr(collect, "change_structure", second_hangs)
+    began = time.monotonic()
+    cut = await br.window_briefing(factory, repo_id, root, month, deadline=began + 3)
+    assert time.monotonic() - began < 20
+    assert len(read) == 2 and cut.briefing["coverage"]["structure_pending"] == 2
+    assert cut.briefing["coverage"]["structure_read"] == 1
+    assert await br.prose_from(_Provider("x"), cut) is None  # no prose from half a window
+
+    # Cut in the interface compare: every shape is kept, the breaks are pending.
+    monkeypatch.setattr(collect, "change_structure", real)
+    monkeypatch.setattr(interface, "compare_window", slow_compare)
+    late = await br.window_briefing(
+        factory, repo_id, root, month, deadline=time.monotonic() + 5
+    )
+    assert late.briefing["coverage"]["structure_pending"] == 1
+    assert late.briefing["coverage"]["api_pending"] > 0
+
+    # Time enough: whole, and the same as one that never had a deadline.
+    monkeypatch.setattr(interface, "compare_window", real_compare)
+    whole = await br.window_briefing(
+        factory, repo_id, root, month, deadline=time.monotonic() + 600
+    )
+    assert whole.briefing["coverage"]["complete"]
+    assert whole == await br.window_briefing(factory, repo_id, root, month)
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_be_written_is_tried_once(seeded, monkeypatch):
+    from repowise.core.persistence import crud
+
+    factory, repo_id, root, _newest = seeded
+    tried = []
+
+    async def locked(*a, **k):
+        tried.append(1)
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(crud, "keep_change_shapes", locked)
+    got = await br.window_briefing(factory, repo_id, root, br.Request(window="30d"))
+    # Once for the two shapes, once for the interface compare.
+    assert len(tried) == 2 and got.briefing["coverage"]["structure_pending"] == 3
 
 
 @pytest.mark.asyncio
@@ -617,7 +737,6 @@ def test_a_link_lands_in_its_importers_component_and_is_said_as_either_direction
         files=[{"kind": "file", "status": "added", "path": "core/new.py"}],
         dependencies=[dep],
         links=links,
-        api=[],
     )
     changes = [ChangeFacts("pr-1", "t", when, {"core": 40}, shape=shape)]
     component_of = {"cli/cmd.py": "cli", "web/api.py": "web"}
@@ -666,19 +785,91 @@ def test_the_material_gives_numbers_upgrade_notes_and_the_largest_others():
     ]
     changes = [
         ChangeFacts("pr-1", "notes", when, {}, shape=None),
-        ChangeFacts("pr-2", "small", when, {"(outside components)": 3}, shape=Shape(api=[])),
+        ChangeFacts("pr-2", "small", when, {"(outside components)": 3}, shape=Shape()),
         ChangeFacts("pr-3", "big", when, {"(outside components)": 900}, shape=None),
     ]
     facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(3, 1, 0), interface=Interface([]))
     text = br.material(facts, [], "plain")
     assert "Numbers: 3 changes, 2 to production code" in text and "1 of the 2" in text
-    assert "Kinds: fix 2, feature 1." in text
+    assert "Summaries: 0 of 3 changes. A change without one" in text
     assert "Checked all 2 production changes" in text
     # The structural totals the model reads carry their scope.
     assert "totals: In the 1 of 3 changes read for structure:" in text
     assert "[pr-1] (fix) notes | edited docs/UPGRADING.md" in text
     others = text.split("### Other changes", 1)[1]
     assert others.index("[pr-3]") < others.index("[pr-2]")  # largest first, not newest
+
+
+def test_what_might_break_is_counted_by_component_over_every_row():
+    from repowise.core.changes.interface import Interface
+    from repowise.core.changes.ranking import Coverage, WindowFacts
+
+    when = datetime(2026, 3, 1, tzinfo=UTC)
+    rows = [
+        {
+            "change_id": "pr-1",
+            "symbol_id": f"{path}::f{i}",
+            "symbol": f"f{i}",
+            "path": path,
+            "change": "removed",
+            "certainty": "measured",
+        }
+        for path, n in (("web/a.ts", 1), ("ui/a.ts", 30), ("loose.ts", 2))
+        for i in range(n)
+    ]
+    facts = WindowFacts(
+        [SimpleNamespace(change_id="pr-1", forge_ref="#1", merged_at=when, files_json="[]")],
+        [],
+        {"web/a.ts": "web", "ui/a.ts": "ui"},
+        {"ui": {"title": "UI kit", "root": "ui"}},
+        {},
+        Coverage(1, 0, 0),
+        interface=Interface(rows),
+    )
+    built = br.build_briefing(br.Window("7d", when, anchor=when), facts, [], "plain")
+    assert len(built["might_break"]) == br.FACT_ROWS and built["might_break_total"] == 33
+    assert built["might_break_groups"] == [
+        {"component": "ui", "title": "UI kit", "count": 30},
+        {"component": "(outside components)", "title": None, "count": 2},
+        {"component": "web", "title": None, "count": 1},
+    ]
+
+
+def test_the_briefing_carries_its_stories_with_every_change_counted():
+    from repowise.core.changes.ranking import ChangeFacts, Coverage, WindowFacts
+
+    when = datetime(2026, 3, 1, tzinfo=UTC)
+    names = [f"Lang{chr(97 + i)}" for i in range(12)]
+    rows = [
+        SimpleNamespace(change_id=f"pr-{i}", forge_ref=f"#{i}", merged_at=when, files_json="[]")
+        for i in range(12)
+    ]
+    changes = [
+        ChangeFacts(
+            f"pr-{i}", f"feat(parser): {n} streams tokens", when, {"core": 50 - i, "web": 1},
+            category="feature", files={"core/tokens.py": 50 - i},
+        )
+        for i, n in enumerate(names)
+    ]
+    facts = WindowFacts(rows, changes, {}, {}, {}, Coverage(12, 0, 0))
+    window = br.Window("7d", when, anchor=when)
+    [story] = br.build_briefing(window, facts, [], "plain")["stories"]
+    assert story["title"] == "Parser" and story["paths"] == []
+    assert story["why"] == "12 of 12 changes (100%), 12 of them on “streams tokens”."
+    assert story["change_count"] == 12 and len(story["changes"]) == br.STORY_CHANGES
+    assert story["changes"][0] == {"id": "pr-0", "title": changes[0].title, "ref": "#0"}
+    assert story["components"] == ["core", "web"]  # most lines first
+    # The model reads the story first, and each of its changes once.
+    from repowise.core.changes.ranking import RankedComponent
+
+    ranked = [RankedComponent("core", 1.0, True, {"lines": 1, "changes": 1}, ["pr-0", "pr-11"])]
+    text = br.material(facts, ranked, "plain")
+    assert "12 changes merged from 2026-03-01 to 2026-03-01; 1 component changed." in text
+    told = text.index("Parser: 12 of 12 changes")
+    core = text.index("### core (rank 1: 1 production line, 1 change)")
+    assert told < text.index("- [pr-0]") < core
+    assert text.count("feat(parser): Langa streams tokens") == 1
+    assert "[pr-11]" in text[core:] and "- also, listed above: [pr-0]" in text[core:]
 
 
 def test_the_upgrade_notes_a_change_added_are_read_for_the_model(tmp_path):

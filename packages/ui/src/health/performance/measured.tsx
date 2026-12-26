@@ -72,6 +72,7 @@ import {
 import { ErrorsGroup, type ErrorsCopy } from "./errors";
 import { EvidenceWordTag } from "./tags";
 import { TestsGroup } from "./test-costs";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * What stored profile runs measured, on the Performance tab: the run's status
@@ -418,7 +419,7 @@ function RowsFooter({
     <p className="mt-2.5 pl-10 text-xs text-[var(--color-text-tertiary)]">
       {caption}{" "}
       {showAll ? (
-        <button type="button" onClick={showAll.onClick} className={QUIET_LINK_CLS}>
+        <button type="button" onClick={showAll.onClick} className={ACTION_LINK}>
           Show all {formatNumber(showAll.count)}
         </button>
       ) : null}

@@ -3,6 +3,8 @@ non-code files had a history tier."""
 
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import select
 
 from repowise.core.ingestion.git_indexer import GitIndexer
@@ -39,6 +41,40 @@ async def test_decay_rows_refresh_stored_rows_and_never_insert(async_session) ->
     assert rows["a.py"].commit_count_90d == 3
     assert rows["a.py"].commit_count_total == 5
     assert rows["a.py"].primary_owner_name == "Alice"
+
+
+async def test_an_idle_files_owner_takes_the_name_its_authors_have_now(async_session) -> None:
+    """Health compares the owner's name with the recent owner's: one person under
+    two names would read as an owner who left."""
+    repo = await insert_repo(async_session)
+    owner = {"primary_owner_name": "Jane Doe", "primary_owner_email": "jane@example.com"}
+    await upsert_git_metadata_bulk(
+        async_session,
+        repo.id,
+        [
+            {"file_path": "a.py", "recent_owner_name": "Jane Doe", **owner},
+            {"file_path": "b.py", "recent_owner_name": "Jane Doe", **owner},
+        ],
+    )
+    authors = json.dumps([{"name": "Jane M. Doe", "email": "jane@example.com"}])
+    decay = {
+        "a.py": {
+            "file_path": "a.py",
+            "top_authors_json": authors,
+            "recent_owner_name": "Jane M. Doe",
+        },
+        # Nobody in the last 90 days: the stored name has to go.
+        "b.py": {"file_path": "b.py", "recent_owner_name": None},
+    }
+
+    await persist_git_refresh(async_session, repo.id, {}, decay, None)
+
+    rows = await _rows(async_session, repo.id)
+    assert (rows["a.py"].primary_owner_name, rows["a.py"].recent_owner_name) == (
+        "Jane M. Doe",
+        "Jane M. Doe",
+    )
+    assert (rows["b.py"].primary_owner_name, rows["b.py"].recent_owner_name) == ("Jane Doe", None)
 
 
 async def test_update_gives_a_pre_tier_store_the_native_history_rows(

@@ -37,7 +37,11 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.fsutils import atomic_write_text
-from repowise.core.workspace.config import WORKSPACE_DATA_DIR, ensure_workspace_data_dir
+from repowise.core.workspace.config import (
+    BREAKING_CHANGES_FILENAME,
+    WORKSPACE_DATA_DIR,
+    ensure_workspace_data_dir,
+)
 from repowise.core.workspace.contract_schema import ContractSchema, SchemaField
 from repowise.core.workspace.contracts import (
     INDEXED_KEY,
@@ -54,7 +58,6 @@ _log = logging.getLogger("repowise.workspace.breaking_change")
 # Constants (single source of truth)
 # ---------------------------------------------------------------------------
 
-BREAKING_CHANGES_FILENAME = "breaking_changes.json"
 BREAKING_CHANGES_VERSION = 1
 
 #: Severity levels. ``breaking`` = wire/contract-incompatible (consumers break);

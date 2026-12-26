@@ -6,9 +6,12 @@ interface Props {
   params: Promise<{ id: string; slug: string[] }>;
 }
 
+/** The page id. Next hands the segments over percent-encoded. */
+const pageIdOf = (slug: string[]) => slug.map(decodeURIComponent).join("/");
+
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, slug } = await params;
-  const pageId = slug.join("/");
+  const pageId = pageIdOf(slug);
   try {
     const page = await getPageById(pageId, id);
     return { title: page.title };
@@ -25,6 +28,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
  */
 export default async function WikiPageRoute({ params }: Props) {
   const { id, slug } = await params;
-  const pageId = slug.join("/");
+  const pageId = pageIdOf(slug);
   redirect(`/repos/${id}/docs?page=${encodeURIComponent(pageId)}`);
 }

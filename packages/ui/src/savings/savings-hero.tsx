@@ -10,11 +10,11 @@ const LEDE_MIN_FILES = 10;
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]";
 
-/** The faint two-corner wash on the one contained object. Derived from the
- *  accent and model tokens so it follows the theme; never a raw colour. */
+/** The faint corner wash on the one contained object. Derived from the
+ *  model token so it follows the theme; never a raw colour. */
 const HERO_WASH: React.CSSProperties = {
   backgroundImage:
-    "radial-gradient(70% 120% at 0% 0%, color-mix(in srgb, var(--color-accent-primary) 5%, transparent), transparent 65%), radial-gradient(60% 120% at 100% 100%, color-mix(in srgb, var(--color-model) 5%, transparent), transparent 65%)",
+    "radial-gradient(60% 120% at 100% 100%, color-mix(in srgb, var(--color-model) 5%, transparent), transparent 65%)",
 };
 
 /**

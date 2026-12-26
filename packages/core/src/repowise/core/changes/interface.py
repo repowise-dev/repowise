@@ -21,12 +21,15 @@ from collections import defaultdict
 from collections.abc import Container, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from repowise.core.changes import structure as st
 from repowise.core.single_flight import SingleFlight
+
+if TYPE_CHECKING:
+    from repowise.core.ingestion.parse_cache import ParseCache
 
 logger = structlog.get_logger(__name__)
 
@@ -183,6 +186,16 @@ def missing_history(root: str, ends: Ends, rows: Sequence[Any]) -> str | None:
     return None
 
 
+def _index_parses(root: str) -> ParseCache:
+    """The parses the last index kept: most files of the window's newest side.
+    Read only, and empty when there are none or another parser made them."""
+    from repowise.core.ingestion.parse_cache import ParseCache
+
+    cache = ParseCache(Path(root) / ".repowise")
+    cache.load()
+    return cache
+
+
 async def compare_window(
     session: Any, repo_id: str, repo_root: Path | str, ends: Ends, rows: Sequence[Any]
 ) -> Interface:
@@ -199,7 +212,13 @@ async def compare_window(
     origins = await file_origins(session, repo_id, paths)
     production = [p for p in paths if origins[p] == "production"]
     inputs = await st.api_inputs(
-        session, repo_id, source, pair, production, max_files=MAX_WINDOW_FILES
+        session,
+        repo_id,
+        source,
+        pair,
+        production,
+        max_files=MAX_WINDOW_FILES,
+        open_cache=lambda: _index_parses(root),
     )
     if isinstance(inputs, str):
         return Interface(reason=inputs)

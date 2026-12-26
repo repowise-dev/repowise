@@ -24,6 +24,7 @@ from collections.abc import Callable
 from typing import Any
 
 from repowise.server.mcp_server import _code_drift, _state
+from repowise.server.mcp_server._tool_loading import ToolImportError
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +246,7 @@ def _exception_reason(exc: Exception) -> str:
         return "not_found"
     if _is_stale_index_error(exc):
         return "index_behind"
-    if is_stale_server_error(exc, rescan=False):
+    if isinstance(exc, ToolImportError) or is_stale_server_error(exc, rescan=False):
         return "server_stale"
     return "internal"
 
@@ -255,7 +256,9 @@ _SHAPES: dict[str, Callable[[str, Exception, bool], dict[str, Any]]] = {
     "not_found": lambda tool, exc, long_running: _shape_unknown_repo(exc),
     "index_behind": lambda tool, exc, long_running: _shape_stale_index(exc),
     "server_stale": lambda tool, exc, long_running: (
-        _shape_stale_server(exc) if long_running else _shape_broken_install(exc)
+        _shape_stale_server(exc)
+        if long_running and not isinstance(exc, ToolImportError)
+        else _shape_broken_install(exc)
     ),
     "internal": lambda tool, exc, long_running: _shape_internal_error(tool, exc),
 }

@@ -10,7 +10,7 @@ import { RelativeTime } from "@repowise-dev/ui/shared/relative-time";
 const STATUS_INK: Record<string, string> = {
   completed: "var(--color-success)",
   failed: "var(--color-error)",
-  running: "var(--color-accent-primary)",
+  running: "var(--color-text-primary)",
   pending: "var(--color-text-tertiary)",
   cancelled: "var(--color-text-tertiary)",
   paused: "var(--color-text-tertiary)",

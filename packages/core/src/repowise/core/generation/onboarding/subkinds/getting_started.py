@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from repowise.core.config_text import load_json
+
 from ...entry_points import orientation_entry_points
 from ..docs import (
     DocSection,
@@ -158,7 +160,7 @@ def _manifest_scripts(source_map: dict[str, bytes]) -> list[ManifestScript]:
     scripts: list[ManifestScript] = []
     for path, data in manifests:
         try:
-            payload = json.loads(data.decode("utf-8"))
+            payload = load_json(data.decode("utf-8"), path)
         except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         declared = payload.get("scripts") if isinstance(payload, dict) else None

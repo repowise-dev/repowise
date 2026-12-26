@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,132 @@ async def load_stored_git_meta(
         return None
 
 
+async def load_stored_git_rows(
+    repo_path: Any, paths: list[str] | None
+) -> dict[str, dict[str, Any]] | None:
+    """The whole stored git rows of *paths* (``None``: every file's); ``None`` when unreadable."""
+    from repowise.core.pipeline.resume.rehydrate import stored_git_meta_for
+
+    return await _read_git(
+        repo_path, lambda session, repo: stored_git_meta_for(session, repo, paths)
+    )
+
+
+async def _read_git(
+    repo_path: Any, read: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
+) -> dict[str, dict[str, Any]] | None:
+    """What *read* finds for the repository in its store; ``None`` when unreadable."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.database import resolve_db_url
+
+    if not _has_store(repo_path):
+        return None
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            return None if repo is None else await read(session, repo.id)
+    except (SQLAlchemyError, OSError):
+        return None
+    finally:
+        await engine.dispose()
+
+
+def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]:
+    """Paths this range deleted or renamed away that are gone from disk and git.
+
+    Keyed like ``git_metadata``: relative to the git root, which is not the
+    indexed directory when the index covers a subdirectory.
+    """
+    from repowise.core.pipeline.persist import _FileLiveness
+
+    removed = {
+        path
+        for fd in file_diffs or []
+        for path in (
+            fd.path if fd.status == "deleted" else None,
+            getattr(fd, "old_path", None) if fd.status == "renamed" else None,
+        )
+        if path
+    }
+    if not repo_path or not removed:
+        return set()
+    liveness = _FileLiveness(repo_path, git_root_keyed=True)
+    top = liveness._git_toplevel()
+    try:
+        prefix = Path(repo_path).resolve().relative_to(top).as_posix() if top else ""
+    except ValueError:
+        return set()
+    candidates = {f"{prefix}/{path}" if prefix else path for path in removed}
+    return {path for path in candidates if not liveness.is_live(path)}
+
+
+async def rank_fresh_git_rows(
+    repo_path: Any,
+    fresh: Mapping[str, dict],
+    git_decay_map: MutableMapping[str, dict],
+    file_diffs: Iterable[Any],
+) -> None:
+    """Give the *fresh* rows the hotspot flag and percentiles the store will give them.
+
+    An update reads the history of its changed files only, and a rank needs every
+    file's: the others come from the store, aged by *git_decay_map*, without the
+    files *file_diffs* removed, as ``persist_git_refresh`` ranks them later. An idle
+    file whose hotspot flag moves gets the new one in its *git_decay_map* row. Raises
+    when the store cannot be read.
+    """
+    from repowise.core.ingestion.git_indexer import compute_percentiles
+    from repowise.core.persistence.crud import get_ranked_git_fields
+
+    if not (fresh or git_decay_map):
+        return
+    stored = await _read_git(repo_path, get_ranked_git_fields)
+    if stored is None:
+        raise LookupError("the stored git history is unreadable")
+    idle = {
+        path: {**row, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
+        for path, row in stored.items()
+        if path not in fresh
+    }
+    gone = gone_git_paths(repo_path, file_diffs)
+    compute_percentiles([row for path, row in {**idle, **fresh}.items() if path not in gone])
+    for path, row in idle.items():
+        if path not in gone and row["is_hotspot"] != bool(stored[path]["is_hotspot"]):
+            git_decay_map.setdefault(path, {"file_path": path})["is_hotspot"] = row["is_hotspot"]
+
+
+def as_full_index_git_rows(
+    repo_path: Any,
+    rows: Mapping[str, dict],
+    fresh: Collection[str],
+    git_decay_map: Mapping[str, dict],
+    exclude_patterns: list[str] | None,
+) -> dict[str, dict]:
+    """*rows* as a full index has them: this run's for the *fresh* paths, stored for the rest.
+
+    An update indexes git for its changed files only, and the store still holds the
+    rows of files removed or excluded since.
+    *git_decay_map* holds what this run found of the idle files, whose commits leave
+    the 90 days unseen. Hotspots are ranked again over all of them.
+    """
+    from repowise.core.ingestion.git_indexer import GitIndexer, compute_percentiles
+
+    indexed = GitIndexer(repo_path, exclude_patterns=exclude_patterns).with_row(
+        rows.keys() - set(fresh)
+    )
+    # Copies: the caller's rows are stored after this.
+    out = {
+        path: {**meta, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
+        for path, meta in rows.items()
+        if path in fresh or path in indexed
+    }
+    compute_percentiles(list(out.values()))
+    return out
+
+
 async def load_stored_performance_callers(
     repo_path: Any,
     changed_paths: set[str],
@@ -136,6 +263,84 @@ async def load_stored_performance_callers(
         return callers
     except Exception as exc:
         log(f"[yellow]Stored performance callers unavailable: {exc}[/yellow]")
+        return None
+
+
+async def load_stored_file_signals(
+    repo_path: Any, *, log: LogFn | None = None
+) -> dict[str, Any] | None:
+    """Each file's :class:`~.neighbours.StoredFile`; ``None`` when unreadable."""
+    log = log or _noop_log
+    if not _has_store(repo_path):
+        return None
+    try:
+        from sqlalchemy import select
+
+        from repowise.core.analysis.health.neighbours import (
+            CLONE_MARKERS,
+            DRY_VIOLATION,
+            StoredFile,
+        )
+        from repowise.core.analysis.health.rows import detail_map
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.database import resolve_db_url
+        from repowise.core.persistence.models import HealthFileMetric, HealthFinding
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                if repo is None:
+                    return None
+                rows = await session.execute(
+                    select(
+                        HealthFinding.file_path,
+                        HealthFinding.biomarker_type,
+                        HealthFinding.details_json,
+                        HealthFinding.line_start,
+                        HealthFinding.line_end,
+                        HealthFinding.status,
+                        HealthFinding.updated_at,
+                    ).where(
+                        HealthFinding.repository_id == repo.id,
+                        HealthFinding.biomarker_type.in_(CLONE_MARKERS),
+                        # Marked as fixed: finding it again reopens it.
+                        HealthFinding.status != "resolved",
+                    )
+                )
+                dry: dict[str, tuple[dict[str, Any], bool]] = {}
+                partners: dict[str, set[str]] = {}
+                # The open row last, then the latest: it says what stands now.
+                for row in sorted(rows, key=lambda row: (row.status == "open", row.updated_at)):
+                    details = detail_map(row)
+                    if row.biomarker_type != DRY_VIOLATION.name:
+                        # A triaged row outlives its clone, and would name a file long gone.
+                        if row.status == "open" and (partner := details.get("partner_file")):
+                            partners.setdefault(row.file_path, set()).add(partner)
+                        continue
+                    lines = {"line_start": row.line_start, "line_end": row.line_end}
+                    dry[row.file_path] = ({**details, **lines}, row.status != "open")
+                files = await session.execute(
+                    select(
+                        HealthFileMetric.file_path,
+                        HealthFileMetric.has_test_file,
+                        HealthFileMetric.duplication_pct,
+                    ).where(HealthFileMetric.repository_id == repo.id)
+                )
+                return {
+                    path: StoredFile(
+                        bool(tested),
+                        pct,
+                        *dry.get(path, (None, False)),
+                        frozenset(partners.get(path, ())),
+                    )
+                    for path, tested, pct in files
+                }
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        log(f"[yellow]Stored file signals unavailable: {exc}[/yellow]")
         return None
 
 

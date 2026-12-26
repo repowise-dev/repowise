@@ -5,6 +5,7 @@ from ..spec import LanguageSpec
 SPEC = LanguageSpec(
     tag="ruby",
     display_name="Ruby",
+    file_loops_ordinary=True,
     import_support="full",
     test_stem_suffixes=("_spec",),
     test_fixture_stems=("spec_helper", "test_helper"),

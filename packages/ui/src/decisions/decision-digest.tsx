@@ -4,6 +4,7 @@ import * as React from "react";
 import type { DecisionRecord } from "@repowise-dev/types/decisions";
 import { cn } from "../lib/cn";
 import { formatDate, formatNumber, formatRelativeTimeOrNull, parseDateOrNull, stripMarkdown } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface DecisionDigestProps {
   /**
@@ -45,7 +46,7 @@ const ACTION_CELL = "col-start-2 row-span-2 row-start-1 flex items-center gap-1.
 const HEAD = "flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1";
 const H = "text-base font-semibold text-[var(--color-text-primary)]";
 const TEXT_BUTTON =
-  "whitespace-nowrap rounded text-xs text-[var(--color-accent-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  `whitespace-nowrap rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`;
 
 /**
  * The decisions page's digest, for the person auditing what agents maintain:

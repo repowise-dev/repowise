@@ -15,15 +15,25 @@ import pytest
 from click.testing import CliRunner
 from sqlalchemy import text
 
+from repowise.cli.commands.update_cmd.workspace import _repo_staleness
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core import code_origin
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.persistence.crud import http_routes
 from repowise.core.pipeline import held_routes
+from repowise.core.pipeline.full_index import index_repo_full
+from repowise.core.pipeline.incremental import rescore
+from repowise.core.repo_config import config_dependency_fingerprints, config_fingerprint
 from repowise.core.workspace import repo_routes, statement_sites
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import CONTRACTS_VERSION
-from repowise.core.workspace.update import update_single_repo_index
+from repowise.core.workspace.update import (
+    RepoUpdateResult,
+    update_single_repo_index,
+    update_workspace,
+)
+from repowise.core.workspace.update.workspace_pass import _repo_is_stale
 
 _APP = """\
 from flask import Flask, request
@@ -81,6 +91,22 @@ def _stored(repo: Path) -> dict[str, object]:
     }
 
 
+def _stored_classifications(repo: Path) -> dict[str, tuple[bool, bool, str]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        rows = db.execute(
+            "SELECT graph.node_id, graph.is_test, health.is_test, health.code_origin "
+            "FROM graph_nodes AS graph "
+            "JOIN health_file_metrics AS health "
+            "ON health.repository_id = graph.repository_id "
+            "AND health.file_path = graph.node_id "
+            "WHERE graph.node_type = 'file' AND health.code_origin IS NOT NULL"
+        )
+        return {
+            path: (bool(graph_test), bool(health_test), origin)
+            for path, graph_test, health_test, origin in rows
+        }
+
+
 def _contracts(repo: Path) -> list[tuple[str, str, str]]:
     store = json.loads((repo / ".repowise" / "contracts.json").read_text(encoding="utf-8"))
     return sorted((c["role"], c["contract_id"], c["file_path"]) for c in store["contracts"])
@@ -131,22 +157,30 @@ def _update_as_a_workspace_member(repo: Path) -> None:
     assert result.health_rescored and result.security_rescanned
 
 
-def test_attribute_only_updates_refresh_stored_health_origins(repo: Path) -> None:
+def test_changed_pytest_testpaths_refreshes_unchanged_health_classifications(repo: Path) -> None:
+    config = repo / "pytest.ini"
+    config.write_text("[pytest]\ntestpaths = checks\n", encoding="utf-8")
+    checks = repo / "checks"
+    tests = repo / "tests"
+    checks.mkdir()
+    tests.mkdir()
+    (checks / "test_pay.py").write_text("def test_pay():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    (tests / "test_other.py").write_text("def test_other():\n    assert True\n", encoding="utf-8")
+    _git(repo, "add", "pytest.ini", "checks", "tests")
+    _git(repo, "commit", "-qm", "configure test paths")
     _run("init", repo)
-    assert _stored(repo)["origins"]["web/app.py"] == "production"
 
-    attributes = repo / ".gitattributes"
-    attributes.write_text("web/app.py linguist-vendored\n", encoding="utf-8")
-    _git(repo, "add", ".gitattributes")
-    _git(repo, "commit", "-qm", "mark vendored")
-    _run("update", repo)
-    assert _stored(repo)["origins"]["web/app.py"] == "vendored"
+    assert _stored_classifications(repo)["checks/test_pay.py"] == (True, True, "test")
+    assert _stored_classifications(repo)["tests/test_other.py"] == (True, True, "test")
 
-    attributes.write_text("", encoding="utf-8")
-    _git(repo, "add", ".gitattributes")
-    _git(repo, "commit", "-qm", "remove attribute")
+    config.write_text("[pytest]\ntestpaths = tests\n", encoding="utf-8")
+    _git(repo, "add", "pytest.ini")
+    _git(repo, "commit", "-qm", "move test paths")
     _run("update", repo)
-    assert _stored(repo)["origins"]["web/app.py"] == "production"
+
+    classifications = _stored_classifications(repo)
+    assert classifications["checks/test_pay.py"] == (False, False, "production")
+    assert classifications["tests/test_other.py"] == (True, True, "test")
 
 
 @pytest.fixture
@@ -333,3 +367,90 @@ def test_an_update_drops_the_contracts_of_a_nested_example(repo: Path) -> None:
     assert any(path.startswith("web/samples/") for *_, path in _contracts(repo))
     _run("update", repo)
     assert {path for *_, path in _contracts(repo)} == {"web/app.py"}
+
+
+@pytest.mark.parametrize("how", ["update", "workspace", "index"])
+def test_a_gitattributes_edit_reaches_the_file_it_marks(repo: Path, how: str) -> None:
+    """The file itself has no change, and this process read the rules before the edit."""
+    _run("init", repo)
+    assert _stored(repo)["origins"]["web/app.py"] == "production"
+    assert not code_origin.is_vendored_or_generated_path("web/app.py", repo_root=repo)
+
+    (repo / ".gitattributes").write_text("web/app.py linguist-generated\n", encoding="utf-8")
+    if how == "update":  # not committed yet
+        _run("update", repo)
+    elif how == "index":
+        asyncio.run(index_repo_full(repo))
+    else:
+        _git(repo, "add", ".gitattributes")
+        _git(repo, "commit", "-qm", "mark")
+        assert asyncio.run(update_single_repo_index(repo)).health_rescored
+    assert _stored(repo)["origins"]["web/app.py"] == "generated"
+    assert code_origin.is_vendored_or_generated_path("web/app.py", repo_root=repo)
+
+
+def _update_workspace_of(repo: Path) -> RepoUpdateResult:
+    members = WorkspaceConfig(repos=[RepoEntry(path=repo.name, alias="shop")])
+    (result,) = asyncio.run(update_workspace(repo.parent, members, run_hooks=False))
+    return result
+
+
+def test_a_workspace_scores_a_member_whose_only_change_is_a_mark(repo: Path) -> None:
+    """The mark is not committed, so HEAD and the config say the member is up to date."""
+    _run("init", repo)
+    head = json.loads((repo / ".repowise" / "state.json").read_text("utf-8"))["last_sync_commit"]
+
+    def update() -> RepoUpdateResult:
+        return _update_workspace_of(repo)
+
+    assert update().skipped_reason == "up_to_date"
+    assert not _repo_staleness(repo, head, False).is_stale
+
+    (repo / ".gitattributes").write_text("web/app.py linguist-generated\n", encoding="utf-8")
+    assert _repo_staleness(repo, head, False).is_stale
+    assert update().health_rescored
+    assert _stored(repo)["origins"]["web/app.py"] == "generated"
+    assert update().skipped_reason == "up_to_date"
+    assert not _repo_staleness(repo, head, False).is_stale
+
+
+def test_a_marked_member_without_a_head_is_not_stale(tmp_path: Path) -> None:
+    """Its state is never written, so it would be updated on every pass."""
+    (tmp_path / ".repowise").mkdir()
+    state = {
+        "config_fingerprint": config_fingerprint(tmp_path),
+        "config_dependency_fingerprints": config_dependency_fingerprints(tmp_path),
+    }
+    (tmp_path / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (tmp_path / ".gitattributes").write_text("web/** linguist-generated\n", encoding="utf-8")
+
+    assert not asyncio.run(_repo_is_stale(tmp_path, False))[0]
+    assert not _repo_staleness(tmp_path, None, False).is_stale
+
+
+@pytest.mark.parametrize("member", ["scoring fails", "docs only"])
+def test_a_workspace_scores_a_marked_member_once(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, member: str
+) -> None:
+    """Whatever comes of the score, the next pass has nothing to do."""
+    tries: list[str] = []
+    real = rescore.rescore_health_from_store
+
+    async def tried(*args: Any, **kwargs: Any) -> Any:
+        tries.append(member)
+        if member == "scoring fails":
+            raise RuntimeError("no score")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(rescore, "rescore_health_from_store", tried)
+    if member == "docs only":
+        _git(repo, "rm", "-rq", "web")
+        (repo / "README.md").write_text("# Shop\n", encoding="utf-8")
+        _git(repo, "add", "README.md")
+        _git(repo, "commit", "-qm", "docs only")
+    _run("init", repo)
+    (repo / ".gitattributes").write_text("web/** linguist-generated\n", encoding="utf-8")
+
+    assert _update_workspace_of(repo).updated
+    assert _update_workspace_of(repo).skipped_reason == "up_to_date"
+    assert tries == [member]

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["can_mask", "drop_jvm_comments", "mask_source"]
+__all__ = ["can_mask", "drop_jvm_comments", "mask_source", "split_jvm_comments"]
 
 _JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs"})
 
@@ -49,6 +49,12 @@ _JVM_TOKEN = re.compile(
 def drop_jvm_comments(text: str) -> str:
     """Java, Kotlin or Scala *text* with a space for each comment; offsets move, strings stay."""
     return _JVM_TOKEN.sub(lambda m: " " if m[0][0] == "/" else m[0], text)
+
+
+def split_jvm_comments(text: str) -> tuple[str, str]:
+    """The code of a Java, Kotlin or Scala *text* and its comments, one below the other."""
+    comments = [m[0] for m in _JVM_TOKEN.finditer(text) if m[0][0] == "/"]
+    return drop_jvm_comments(text), "\n".join(comments)
 
 
 def _blanked(text: str, spans: list[tuple[int, int]]) -> str:

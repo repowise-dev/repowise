@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,92 @@ def test_evidence_counts_question_words_in_a_line_or_name() -> None:
     nouns = ["fts", "search", "leg"]
     assert value_lines._evidence(nouns, "wait_for(ctx.fts.search(q), timeout=5.0)") == {"fts", "search"}
     assert value_lines._evidence(nouns, "_safe_fts_search") == {"fts", "search"}
+
+
+_APP = "def settings():\n    return dict(max_facet_size=30)\n"
+_NO_VALUE = "def settings():\n    return {}\n"
+_PAD = "a();" * 600
+# Every word of the question, each in another statement than the number.
+_SCATTERED = f"function f() {{ facet(); size(); editor(); {_PAD} return {{maxDepth: 9}}; }}\n"
+_GENERATED = "src/__generated__/limits.js"
+
+
+def _one_line(value: str) -> str:
+    return f"function f() {{ {_PAD} {value}; {_PAD} }}\n"
+
+
+async def _led(factory, session, repo_id, tmp_path, app, path, text) -> list[dict]:
+    from repowise.core.persistence.models import WikiSymbol
+
+    _git_repo(tmp_path, {"pkg/app.py": app, path: text})
+    rows = (("pkg/app.py", "settings", 2), (path, "f", text.count("\n")))
+    for file_path, name, end in rows:
+        session.add(
+            WikiSymbol(
+                repository_id=repo_id,
+                file_path=file_path,
+                symbol_id=f"{file_path}::{name}",
+                name=name,
+                qualified_name=name,
+                kind="function",
+                signature=name,
+                start_line=1,
+                end_line=end,
+                language="python" if file_path.endswith(".py") else "javascript",
+            )
+        )
+    await session.flush()
+    ctx = SimpleNamespace(path=str(tmp_path), session_factory=factory)
+    hits = [{"target_path": "docs.py", "score": 1.0}]
+    question = "What is the max facet size of the editor?"
+    hits = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, set(), hits)
+    return hits
+
+
+@pytest.mark.parametrize(
+    ("app", "path", "text", "leads"),
+    [
+        (_APP, "static/editor.min.js", _SCATTERED, "pkg/app.py"),
+        (_NO_VALUE, "static/editor.min.js", _SCATTERED, "docs.py"),
+        # The only place that sets the value leads, generated or not.
+        (_NO_VALUE, _GENERATED, _one_line("return {maxFacetSize: 9}"), _GENERATED),
+    ],
+    ids=["own-code", "no-value", "generated"],
+)
+async def test_a_minified_line_counts_the_words_beside_its_number(
+    factory, session, repo_id, tmp_path, app, path, text, leads
+) -> None:
+    hits = await _led(factory, session, repo_id, tmp_path, app, path, text)
+    assert hits[0]["target_path"] == leads
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "return {maxFacetSize: 9000}",
+        "maxFacetSize: number = 9000",
+        '"maxFacetSize": {"type": "integer", "default": 9000}',
+        f"maxFacetDepth = 9; {_PAD} maxFacetSize = 9000",
+        f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
+        f"maxFacetSize = {' ' * 200}9000",
+    ],
+    ids=["plain", "annotated", "nested", "second", "name-before", "aligned"],
+)
+def test_the_words_beside_a_number_of_a_minified_line_count(value) -> None:
+    text = _one_line(f"maxDepth = 1; {_PAD} {value}; {_PAD} maxAge = 2")
+    found = value_lines._minified_evidence(["facet", "size", "editor"], ["max"], text)
+    assert found == {"facet", "size"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["max" * 30_000, "max:a " * 20_000, "max" + " " * 200_000],
+    ids=["letters", "words", "spaces"],
+)
+def test_a_long_line_without_a_number_is_searched_in_linear_time(text) -> None:
+    started = time.perf_counter()
+    assert value_lines._minified_evidence(["facet"], ["max"], text) == set()
+    assert time.perf_counter() - started < 5
 
 
 def test_a_question_without_a_value_word_is_untouched() -> None:

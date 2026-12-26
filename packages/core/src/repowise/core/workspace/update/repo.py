@@ -6,6 +6,7 @@ import asyncio
 import json as _json
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -54,7 +55,7 @@ def _local_settings_json(repo_path: Path) -> str | None:
     if not db_path.is_file():
         return None
     try:
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             row = conn.execute("SELECT settings_json FROM repositories LIMIT 1").fetchone()
         if row and row[0]:
             return row[0]
@@ -299,6 +300,7 @@ async def _incremental_repo_update(
         source_map,
         graph_builder,
         git_meta_map,
+        git_decay_map=git_decay_map,
         health=not rescore_health,
         timings=timings,
     )
@@ -319,6 +321,8 @@ async def _incremental_repo_update(
             dead_code_report,
             prior_fingerprint=(state.get("knowledge_graph") or {}).get("fingerprint"),
             changed_paths=[fd.path for fd in file_diffs],
+            git_decay_map=git_decay_map,
+            exclude_patterns=merged_excludes,
             log=_log.info,
         )
 
@@ -443,7 +447,9 @@ async def _rescan_repo_security(repo_path: Path, parsed_files: Any, source_map: 
     from ...pipeline.persist import rescan_repo_security
 
     try:
-        await rescan_repo_security(repo_path, parsed_files, source_map)
+        not_checked = await rescan_repo_security(repo_path, parsed_files, source_map)
+        if not_checked:
+            _log.warning("%s", not_checked)
     except Exception:
         _log.warning("Full security rescan failed for %s", repo_path, exc_info=True)
         return False
@@ -529,6 +535,7 @@ async def _partial_analysis(
     graph_builder: Any,
     git_meta_map: dict,
     *,
+    git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
 ) -> tuple[Any, Any, Any]:
@@ -540,6 +547,7 @@ async def _partial_analysis(
     from ...pipeline.incremental import (
         DocDriftUpdate,
         load_stored_coverage_map,
+        load_stored_file_signals,
         load_stored_function_mod_p80,
         load_stored_git_meta,
         load_stored_performance_callers,
@@ -554,6 +562,7 @@ async def _partial_analysis(
         stored_git_meta = await load_stored_git_meta(repo_path, log=_log.info)
         # Repo-wide p80, so the Function Hotspot gate scores against the full repo.
         stored_function_mod_p80 = await load_stored_function_mod_p80(repo_path, log=_log.info)
+        stored_file_signals = await load_stored_file_signals(repo_path, log=_log.info)
         performance_changed_paths = {diff.path for diff in file_diffs}
         performance_changed_paths.update(
             diff.old_path for diff in file_diffs if getattr(diff, "old_path", None)
@@ -572,8 +581,10 @@ async def _partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         coverage_map=stored_coverage_map,
         log=_log.info,
         health=health,
@@ -670,7 +681,7 @@ async def update_single_repo_index(
     - ``rescan_security=True`` rescans every file's security findings, not
       only the changed ones: the rescan a ``SECURITY_SCANNER_VERSION`` bump owes.
     """
-    from ...repo_config import load_repo_config
+    from ...repo_config import health_scores_outdated, load_repo_config
 
     alias = repo_path.name
     state = read_repo_state(repo_path)
@@ -684,6 +695,7 @@ async def update_single_repo_index(
     repo_follow_renames = flag(repo_config.get("follow_renames"), False)
 
     drift = _drift_requirements(*_config_changes(repo_path, state, repo_config))
+    rescore_health = rescore_health or health_scores_outdated(repo_path, state)
     has_persisted_index = await _has_persisted_repo_index(repo_path)
     if drift.requires_full_reindex and has_persisted_index:
         _log.info(

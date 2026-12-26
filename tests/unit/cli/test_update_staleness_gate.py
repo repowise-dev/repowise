@@ -55,7 +55,7 @@ def stale_pages(monkeypatch: pytest.MonkeyPatch) -> None:
     """The store holds stale pages an update can render (the cascade budget overflow)."""
 
     def load(run, opts):
-        run.stale_db_paths, run.stale_deterministic_ids = ["a.cpp", "b.h"], {"scc_page:1"}
+        run.stale_db_paths, run.stale_deterministic_ids = ["a.cpp", "b.h"], {"flow_page:1"}
         return 0
 
     monkeypatch.setattr(command, "health_analyzer_changed", lambda state: False)
@@ -166,14 +166,14 @@ def test_a_model_free_page_waits_for_the_full_catch_up(
     landscape = "onboarding:onboarding/active_landscape"
     monkeypatch.setattr(
         "repowise.core.persistence.load_stale_update_targets",
-        lambda _path: ([], {landscape, "scc_page:1"}),
+        lambda _path: ([], {landscape, "flow_page:1"}),
     )
     monkeypatch.setattr(stale_targets, "can_regenerate_pages", lambda run, opts: True)
     run = _run(tmp_path, wiki_rebuild=False)
     opts = SimpleNamespace(cascade_budget=UNCAPPED_CASCADE if full else None)
 
     assert stale_targets.load_actionable_stale_targets(run, opts) == 0
-    assert run.stale_deterministic_ids == ({landscape, "scc_page:1"} if full else {"scc_page:1"})
+    assert run.stale_deterministic_ids == ({landscape, "flow_page:1"} if full else {"flow_page:1"})
 
 
 def test_pages_planned_notice_warns_a_code_wiki_with_a_provider_of_the_model_run(

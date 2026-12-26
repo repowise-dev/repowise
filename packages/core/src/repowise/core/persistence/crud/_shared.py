@@ -410,14 +410,17 @@ async def _refresh_held_rows(
 
 @cache
 def _insert_columns(model: type[Any]) -> tuple[tuple[str, Any, bool], ...]:
-    """Per mapped column: attribute key, Python default, server-default-only flag."""
+    """Per mapped column: attribute key, Python default, and whether only the
+    database can fill it (a server default, or the key it counts up)."""
+    counted = model.__table__.autoincrement_column
     return tuple(
         (
             prop.key,
-            prop.columns[0].default,
-            prop.columns[0].default is None and prop.columns[0].server_default is not None,
+            column.default,
+            column.default is None and (column.server_default is not None or column is counted),
         )
         for prop in inspect(model).column_attrs
+        for column in prop.columns[:1]
     )
 
 
@@ -446,6 +449,19 @@ def _column_values(model: type[Any], values: dict[str, Any]) -> dict[str, Any]:
         unknown = sorted(set(values) - {c[0] for c in _insert_columns(model)})
         raise TypeError(f"{unknown!r} are not columns of {model.__name__}")
     return row
+
+
+async def _bulk_insert(session: AsyncSession, model: type[Any], rows: list[dict[str, Any]]) -> None:
+    """INSERT *rows*, one statement per batch, as a flush of the same values would store them.
+
+    Left to itself the ORM drops every None from its row, and the batch splits
+    into another statement wherever the next row has other Nones. A column only
+    the database has a default for still splits it, so a caller names its value.
+    """
+    stmt = insert(model).execution_options(render_nulls=True)
+    for start in range(0, len(rows), _BATCH_SIZE):
+        batch = [_column_values(model, row) for row in rows[start : start + _BATCH_SIZE]]
+        await session.execute(stmt, batch)
 
 
 async def _batch_delete_in(

@@ -87,7 +87,7 @@ function StartList({ groups, onOpenPage }: { groups: StartGroup[]; onOpenPage: O
                   type="button"
                   onClick={() => onOpenPage(file.pageId!)}
                   className={cn(
-                    "max-w-full break-all rounded-sm text-left font-mono text-[15px] text-[var(--color-text-primary)] underline decoration-[var(--color-border-active)] underline-offset-4 transition-colors hover:text-[var(--color-accent-primary)] hover:decoration-[var(--color-accent-primary)]",
+                    "max-w-full break-all rounded-sm text-left font-mono text-[15px] text-[var(--color-text-primary)] underline decoration-[var(--color-text-tertiary)] underline-offset-4 transition-colors hover:decoration-current",
                     FOCUS,
                   )}
                 >
@@ -119,7 +119,7 @@ function SourceLink({ slide, onOpenPage }: { slide: PresentSlide; onOpenPage: Op
           type="button"
           onClick={() => onOpenPage(slide.sourcePageId!)}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-sm font-medium text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-accent-primary)]",
+            "inline-flex items-center gap-1.5 rounded-sm font-medium text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)]",
             FOCUS,
           )}
         >

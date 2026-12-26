@@ -41,6 +41,10 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 - **A service goes by its package name**, not its folder. A dependency rule in `.repowise-workspace.yaml` written with the folder name still applies. Run `repowise workspace check` to see the name to write. When an old name could mean two services, a rule with `allow` covers neither until you name one ([how rules follow a name](../scale/WORKSPACES.md#architecture-conformance)).
 - **A repo outside a workspace reads its own contracts by default**, without a model. A workspace already links those of its members. Set `contracts.in_repo: false` to turn them off ([CONFIG.md](CONFIG.md#the-contracts-block)).
 
+### 0.66.0: a new default OpenAI model
+
+- **`openai` defaults to `gpt-6-luna`.** A config that names a model keeps it. Without one, `repowise update --full` or a new `repowise init` writes the model-written pages again once. Set `model: gpt-5.6-luna` to stay.
+
 ### 0.65.0: one refresh on update
 
 - Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health, rescans security, re-walks git history, re-parses each file and re-extracts routes, and contracts where they are on.

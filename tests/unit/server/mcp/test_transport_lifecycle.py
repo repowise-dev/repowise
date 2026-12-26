@@ -259,7 +259,7 @@ def test_a_startup_fault_is_never_read_as_a_clean_close(
     exited 0, which is the failure this whole module exists to prevent.
     """
 
-    def boom(_names):
+    def boom(_names, **_kwargs):
         raise EOFError("compressed file ended before the end-of-stream marker")
 
     monkeypatch.setattr("repowise.server.mcp_server.ensure_surface", boom)
@@ -271,7 +271,7 @@ def test_a_startup_fault_is_never_read_as_a_clean_close(
 def test_a_grouped_startup_fault_is_not_a_closure_either(
     monkeypatch: pytest.MonkeyPatch, isolated_run_mcp: None
 ) -> None:
-    def boom(_names):
+    def boom(_names, **_kwargs):
         raise ExceptionGroup("startup", [EOFError("truncated artifact")])
 
     monkeypatch.setattr("repowise.server.mcp_server.ensure_surface", boom)

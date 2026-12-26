@@ -15,7 +15,6 @@ from .contexts import (
     InfraPageContext,
     ModulePageContext,
     RepoOverviewContext,
-    SccPageContext,
     SymbolSpotlightContext,
     _TopFile,
 )
@@ -27,7 +26,6 @@ __all__ = [
     "InfraPageContext",
     "ModulePageContext",
     "RepoOverviewContext",
-    "SccPageContext",
     "SymbolSpotlightContext",
     "_TopFile",
     "_symbol_to_dict",

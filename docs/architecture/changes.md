@@ -22,6 +22,7 @@ All paths are under `packages/core/src/repowise/core/`.
 | `changes/period.py` | Every change of a period with its checklist, for `changes export` and `report changes` |
 | `changes/summary.py`, `summary_job.py` | The plain-words summary, and the detached process that writes it |
 | `changes/ranking.py` | Ranks the components a window touched |
+| `changes/stories.py` | The areas a window worked on, and the main thread of each |
 | `changes/briefing.py`, `brief_text.py` | The briefing, and its plain-text form |
 | `suspects/` | The suspects ranking ([measurement](bug-history.md#suspects-ranking-measured)) |
 | `report/` | Reports over stored findings ([below](#reports)) |
@@ -187,18 +188,34 @@ drown the rest.
 - A link between components counts when either end is an added file, and it counts for both
   components. A version change of a
   dependency is not counted.
-- Only `measured` API rows count. An `uncertain` one never lifts a component.
+- API rows are the window's own (["What might break"](#what-might-break)). Only `measured` ones count:
+  an `uncertain` one never lifts a component.
 - Production code no component covers (a Go repository's root package, for example) is ranked as
   one more component, `(outside components)`.
 - At most 7 components lead, and never more than half of those the window touched (one when it
   touched one). Each comes with its changes, largest first.
 
+### Main stories
+
+`changes/stories.py` says which areas of the code the window worked on, with no model.
+
+- **The area is the author's own word**, when at least half of the titles declare one: `fix(workspace):`,
+  `[material-ui]` or `parser:`. A type (`fix:`), a version (`[5.2.x]`) or a revert is no area.
+- **Otherwise it is a folder**: the deepest one that holds most of a change's code. A folder is left out when it
+  holds more than half of the window, or when its name says nothing (`src`, `core`, a segment most of the
+  paths share). It gives way to the folders inside it when they hold half of its changes.
+- An area needs 3 changes and 5% of the window, and is left out when half or more of its changes are docs, tests,
+  chores, builds or dependency bumps. The largest 3 are shown.
+- Its **main thread** is the phrase its titles share ("resolve … calls by type"), over at least 3 titles
+  and 10% of the area. Language names may differ between them, and read as "…". The thread's changes come first in `changes`, and `why` names it.
+
+A window under 10 changes has no stories: its changes are the list.
+
 ### What is read for structure
 
-Shape facts cost a git read and a parse per change. They are read once each, and kept, for the
-window's 30 largest changes and every change that edits a dependency manifest. A change's kept
-checklist supplies them when it has one. A window's ranking reads kept structure only for those
-changes, so opening another window never changes it.
+Shape facts cost a git read per change. They are read once each, and kept, for the
+window's 30 largest changes and every change that edits a dependency manifest. A window's
+ranking reads kept structure only for those changes, so opening another window never changes it.
 
 - The shape's counts are over those changes only (`shape.read` of them), and every surface says
   so: "In the 34 of 243 changes read for structure: ...".
@@ -223,6 +240,10 @@ size of the change that touched them (`interface.compare_window`), by the public
 - Each row names the window's newest change whose own patch touches the symbol's declaration in its
   file, else a line naming the symbol, else the file. A break in a file no change of the window
   touched came with a commit outside it: it is left out, and counted in `coverage.api_outside`.
+- A file the last index parsed is read from its parse cache (`.repowise/parse_cache.pkl`), never written
+  there. That is most of the newest side when the index is at that commit. SQL is always parsed, since the
+  index reads it in the repository's `sql_dialect`. A checkout with CRLF line endings gains nothing, since
+  its bytes are not the commit's.
 - The compare is kept under its two ends and its changes, so the same window reads it back. One that
   failed is made again after ten minutes.
 - A file that parses at one end only is compared at neither. The production changes that touched it
@@ -230,30 +251,10 @@ size of the change that touched them (`interface.compare_window`), by the public
 - A window with over 5,000 production code files, one with a change that is not on the main line of
   this clone, or one that starts before a shallow clone's history is not compared, and
   `coverage.api_reason` says so. A window that starts with the repository has nothing to break.
+- The ranking counts the same rows. When the compare could not run, or is still to run, no component
+  gets a "breaking" count, and `coverage.api_reason` or `coverage.api_pending` says so.
 - `coverage.api_checked` of `coverage.api_eligible` says how many production changes the compare
   covered: all of them, or none.
-
-### Symbols born inside the window
-
-The ranking still reads each change's own interface. There, a removed symbol the window's reader
-never had reads `uncertain` ("added inside this window"). Two kinds of evidence count.
-
-**The row's own history** (`structure.api_history`). When a change on the main line is read, so is
-the main line's history of each measured symbol's file up to that change.
-
-- The versions where a line naming the symbol was added or removed find the commit that last gained
-  it (at most 20). The versions before it are checked to lack it, with no wildcard import, no import,
-  export or export alias of the name and, for a member, no bases on its class.
-- A row reads born when that gain is one of the window's own changes and the file lacked the symbol
-  in the version the window started on, whichever of the window's changes were read.
-- A row with a history is decided by it. A gain before the window, or one where the symbol may have
-  been reachable just before (a file the commit changed named it, or the version before fails the
-  check), keeps it measured. A history that cannot be read cleanly says nothing.
-
-**An earlier change of the window** (`ranking.mark_born`), for a row with no history, or whose gain
-inside the window no change of it names. An earlier read change must have brought the symbol into
-being on clear evidence: no earlier change of the window left unread or partly compared in that file,
-no earlier removal of the same symbol, and no two changes sharing a merge time.
 
 ### Prose
 
@@ -261,7 +262,12 @@ The repository's model writes the briefing over the stored summaries and the mea
 same switch and gate as the summaries. Spend is recorded under `change_briefing`.
 
 - It cites change ids, which every surface shows as the forge names them (`#12`, `!12` on GitLab,
-  `PR 12` on Azure DevOps).
+  `PR 12` on Azure DevOps). A bracket with several ids is split into one each, and an id outside the
+  window is dropped with any words beside it.
+- The window's stories are its outline, and each change is told once, under its story or component.
+- It counts nothing itself: a number of fixes or features the material does not give, or of changes the
+  material never names, is taken out of its sentence. A change with no summary is known by its title alone,
+  and the prompt says so.
 - "Shape of the code" and "Might break for you" are written from the measured facts and placed in the
   prose, so no wording can drop, understate or contradict a measured break. "Might break for you" lists
   the measured rows, then the possible ones as not confirmed, then how many production changes the
@@ -278,6 +284,11 @@ same switch and gate as the summaries. Spend is recorded under `change_briefing`
 The REST route answers at once with what is ready and carries on reading in the background
 (`coverage.structure_pending`, `prose_status: "writing"`). The CLI waits for all of it. Nothing runs
 during an index or update.
+
+A caller with limited time passes `window_briefing(..., deadline=<time.monotonic() value>)`. It waits for no
+structure read or interface compare past it (the parses under way end on their own, so a process that exits then waits for them) and returns the window with `coverage.structure_pending` and `coverage.api_pending`
+set. Each change's structure is kept as soon as it is read, so the next call goes on from there. The interface
+compare comes last and is kept whole or not at all.
 
 ### The reader's place
 
@@ -341,8 +352,10 @@ counts.
 | Field | Holds |
 |---|---|
 | `window` | The window, with `cursor` and `history_reset` |
+| `stories` | Up to 3 areas, largest first: `title`, `change_count`, `changes` (`{id, title, ref}`, 10 of them, main thread first), `components`, `paths` (folders) and `why` |
 | `themes` | The top components with their `signals` and changes |
-| `might_break`, `might_break_total` | Rows with `ref`, `qualified` (`Class.method`) and `certainty` |
+| `might_break`, `might_break_total` | The first 20 rows with `ref`, `qualified` (`Class.method`) and `certainty`, and how many there are |
+| `might_break_groups` | All of those rows by component (`{component, title, count}`), most first |
 | `shape` | The shape of the code, with `links_total` |
 | `ranked` | Every touched component with its `score` and `highlight` |
 | `roots` | Every component's directory, touched or not |
@@ -359,7 +372,7 @@ counts.
   changes with `changes_scope: "file"` and the reason when git cannot walk them.
 - `get_overview(include=["changes"])` counts changes by category and by week over the 90 days to the newest
   change, with the agent share when attribution is on. Its `briefing` holds the last 7 days at the technical
-  depth: the top 5 themes with 3 changes each, up to 8 `might_break` rows with `symbol_id`
+  depth: up to 3 stories (`title`, `change_count`, 5 `change_ids`, `paths`), the top 5 themes with 3 changes each, up to 8 `might_break` rows with `symbol_id`
   (`uncertain: true` on rows not measured), `shape` and `coverage`. Facts only: no prose is read or written.
   The call waits up to 5 seconds for structure reads.
 - `get_change_risk(include=["evidence"])` returns the kept checklist when the revspec names a stored change.

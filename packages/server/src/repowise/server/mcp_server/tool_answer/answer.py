@@ -58,8 +58,6 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._answer_context import (
     _MAX_CHARS_PER_HIT_EXCERPT,
 )
@@ -250,6 +248,7 @@ from repowise.server.mcp_server.tool_answer.synthesis import (
     _normalize_scope,
     _resolve_provider_for_answer,
     _resolve_reasoning_for_answer,
+    has_small_window,
     synthesize,
 )
 from repowise.server.mcp_server.tool_answer.value_lines import value_line_anchor_hits
@@ -908,13 +907,20 @@ async def _user_prompt(
     graph_callers,
     other_repo_lines: list[dict],
     tests: str | None = None,
+    *,
+    related: bool = True,
 ) -> str:
-    """The synthesis prompt; decisions (why questions) and prelude drop out when empty."""
+    """The synthesis prompt; decisions (why questions) and prelude drop out when empty.
+
+    *related* also shows the definitions that share words with the question.
+    """
     # Prompt-only material, so it is fetched here and not in retrieval: a
     # keyless reply never pays for it.
     try:
         async with get_session(ask.ctx.session_factory) as session:
-            await attach_grounding_bodies(session, ask.repo_id, hits, ask.ctx, ask.question)
+            await attach_grounding_bodies(
+                session, ask.repo_id, hits, ask.ctx, ask.question, related=related
+            )
     except Exception:
         _log.warning("get_answer: grounding body lookup failed", exc_info=True)
     top_paths = [h["target_path"] for h in hits if h.get("target_path")]
@@ -1353,7 +1359,12 @@ async def get_answer(
         )
 
     prompt = await _user_prompt(
-        ask, hits, graph_callers, retrieved.other_repo_lines, tests
+        ask,
+        hits,
+        graph_callers,
+        retrieved.other_repo_lines,
+        tests,
+        related=not await asyncio.to_thread(has_small_window, provider),
     )
     # The episode check's git queries run while the model writes.
     episode_verdicts = _prefetch_episodes(ask, hits, fallback_targets)
@@ -1409,18 +1420,6 @@ _get_answer_raw = get_answer
 _projected_get_answer = projected_answer(_get_answer_raw)
 
 
-@mcp.tool(
-    surface_order=10,
-    artifact_type="answer",
-    presentation="answer",
-    recipes=(
-        ToolRecipe(
-            "answer_question",
-            'get_answer(question="how does X work?")',
-            ("get_answer",),
-        ),
-    ),
-)
 async def get_answer(
     question: str,
     scope: str | None = None,
@@ -1428,23 +1427,13 @@ async def get_answer(
     include: list[str] | None = None,
     identifiers: list[str] | None = None,
 ) -> dict:
-    """Answer a how, where, or why question in one evidence-grounded call.
-
-    High confidence may be used directly; medium and low lead with the
-    evidence to verify. `candidate_files` ranks files worth opening that
-    the citations do not name.
-
-    Args:
-        question: One question about one subject; split a multi-part task.
-        scope: Repository-relative path prefix; several, comma-separated, search their union.
-        repo: Usually omitted.
-        include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
-        identifiers: Up to 12 names you believe are involved: functions, classes, config keys.
-    """
-    return await _projected_get_answer(
-        question=question,
-        scope=scope,
-        repo=repo,
-        include=include,
-        identifiers=identifiers,
-    )
+    """Answer ``get_answer``. Agents read the signature and text in ``_declared.tool_answer``."""
+    # One memo for the whole call: retrieval and the projection grep the same tree.
+    with line_read_memo():
+        return await _projected_get_answer(
+            question=question,
+            scope=scope,
+            repo=repo,
+            include=include,
+            identifiers=identifiers,
+        )

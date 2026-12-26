@@ -119,7 +119,7 @@ export function TestsReachingList({
               <button
                 type="button"
                 onClick={() => onSelect(t)}
-                className="w-full truncate py-1.5 text-left font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
+                className="w-full truncate py-1.5 text-left font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)]"
                 title={t}
               >
                 {t}

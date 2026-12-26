@@ -9,13 +9,13 @@ repo hold".
 
 from __future__ import annotations
 
-import json
 import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.config_text import load_json
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.test_paths import is_test_related_path
 
@@ -161,7 +161,7 @@ def parse_composer(data: object, rel_dir: str = "") -> ComposerManifest | None:
 def read_composer(path: Path, rel_dir: str = "") -> ComposerManifest | None:
     """Read one ``composer.json``; None when it is missing or not valid JSON."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        data = load_json(path.read_text(encoding="utf-8", errors="ignore"), path)
     except (OSError, ValueError):
         return None
     return parse_composer(data, rel_dir)

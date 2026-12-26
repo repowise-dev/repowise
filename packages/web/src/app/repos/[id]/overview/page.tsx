@@ -24,6 +24,7 @@ import { WelcomeMoment } from "@/components/welcome/welcome-moment";
 import { welcomeFigures } from "@/lib/welcome-moment";
 import { overviewBodyCopy, overviewRelativeTime } from "./overview-copy";
 import {
+  hasActNow,
   indexFreshness,
   OverviewBody,
   RepoIdentityHeader,
@@ -252,6 +253,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
       now={now}
       LinkComponent={Link}
       copy={await overviewBodyCopy()}
+      actNow={hasActNow(view)}
       slots={{
         header: (
           <>
@@ -270,7 +272,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
         ),
         // The change in progress leads, right under the identity.
         currentChange: <ReviewNudgeHost repoId={id} initial={changes} />,
-        // Asking comes after "Do next" and the briefing, once the reader has met something to ask about.
+        // Asking comes after the briefing and "Do next", once the reader has met something to ask about.
         ask: <AskAnythingRow repoId={id} suggestions={overviewAskSuggestions(summary, tOverview, repo.name)} />,
         // A returning reader gets what changed since their last visit in
         // place of the seven-day line; a first visit keeps the line too.

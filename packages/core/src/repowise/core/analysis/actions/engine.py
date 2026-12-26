@@ -102,7 +102,7 @@ def _priority(action: dict[str, Any]) -> float:
     )
 
 
-def _order(actions: list[Ranked]) -> list[Ranked]:
+def _order(actions: list[Ranked], hotspots: Mapping[str, float]) -> list[Ranked]:
     # Priority orders a tier; rule rank and the rule's own weight only break ties.
     ranked = sorted(
         actions,
@@ -130,22 +130,35 @@ def _order(actions: list[Ranked]) -> list[Ranked]:
             else:
                 rest.append(r)
         out.extend(head + rest)
-    return _reserve_fix_first(out)
+    return _lead_with_hotspot(_lead_with_fix_first(out), hotspots)
 
 
-def _reserve_fix_first(ordered: list[Ranked]) -> list[Ranked]:
-    """The Fix first lead first in its tier's block, so Do next and Fix first
-    lead with the same work. It never moves across tiers: an ``act_now`` row
-    stays above a ``plan`` lead. The rule emits only due items, and its
-    priorities follow the queue's order, so the lead has the highest."""
+def _lead_with_fix_first(ordered: list[Ranked]) -> list[Ranked]:
+    """The Fix first lead first in its tier's block. The rule emits only due
+    items, and its priorities follow the queue's order, so the lead has the
+    highest."""
     leads = [
         (_priority(r.action), r.weight, -i)
         for i, r in enumerate(ordered)
         if r.action["rule"] == "fix_first"
     ]
-    if not leads:
-        return ordered
-    at = -max(leads)[2]
+    return _open_tier(ordered, -max(leads)[2]) if leads else ordered
+
+
+def _lead_with_hotspot(ordered: list[Ranked], hotspots: Mapping[str, float]) -> list[Ranked]:
+    """The work on the file bug fixes land in hardest first in its tier's block,
+    ahead of the Fix first lead: repeated failures outrank complexity alone.
+    Several actions on that file keep their order, so Fix first names the step
+    when it holds one there."""
+    leads = [
+        (hotspots[r.action["id"]], -i) for i, r in enumerate(ordered) if r.action["id"] in hotspots
+    ]
+    return _open_tier(ordered, -max(leads)[1]) if leads else ordered
+
+
+def _open_tier(ordered: list[Ranked], at: int) -> list[Ranked]:
+    """*ordered* with the action at *at* first in its tier's block. It never
+    moves across tiers: an ``act_now`` row stays above a ``plan`` lead."""
     tier = ordered[at].action["tier"]
     first = next(i for i, r in enumerate(ordered) if r.action["tier"] == tier)
     out = list(ordered)
@@ -214,6 +227,9 @@ def rule_actions(facts: RepoFacts) -> dict[str, Any]:
         },
         "rules": [o.as_dict() for o in outcomes],
         "actions": [(a.weight, a.as_dict()) for o in outcomes for a in o.actions],
+        "hotspots": {
+            a.action_id: a.hotspot for o in outcomes for a in o.actions if a.hotspot is not None
+        },
     }
 
 
@@ -242,10 +258,12 @@ def rank_actions(
         for weight, action in ruled["actions"]
     ]
     states = states or {}
+    # A view stored before hotspots were leads on the Fix first item alone.
+    hotspots = ruled.get("hotspots") or {}
     horizons: dict[str, Any] = {}
     for horizon in HORIZONS:
         pool = [r for r in actions if horizon in r.action["horizons"]]
-        horizons[horizon] = _horizon(pool, states, now, keep_setup)
+        horizons[horizon] = _horizon(pool, states, now, keep_setup, hotspots)
 
     view = {
         "status": "available",
@@ -295,7 +313,11 @@ def _landing(action: Mapping[str, Any]) -> dict[str, str | None]:
 
 
 def _horizon(
-    pool: list[Ranked], states: Mapping[str, ActionStateRecord], now: datetime, keep_setup: bool
+    pool: list[Ranked],
+    states: Mapping[str, ActionStateRecord],
+    now: datetime,
+    keep_setup: bool,
+    hotspots: Mapping[str, float],
 ) -> dict[str, Any]:
     """One horizon of the view: its visible actions ranked, capped, and counted."""
     # A folder action speaks for the fragile files inside it, in the time
@@ -311,7 +333,7 @@ def _horizon(
         if not (r.action["rule"] == "fragile_file" and r.action["target"]["path"] in absorbed)
     ]
     visible = [r for r in pool if not _hidden(r.action, states.get(r.action["id"]), now)]
-    ordered = _order(visible)
+    ordered = _order(visible, hotspots)
     by_tier: dict[str, int] = {}
     for r in ordered:
         by_tier[r.action["tier"]] = by_tier.get(r.action["tier"], 0) + 1
@@ -360,6 +382,17 @@ def _shown_rungs(
 
 def _anchor(iso: str | None) -> datetime | None:
     return datetime.fromisoformat(iso) if iso else None
+
+
+def do_next_places(view: Mapping[str, Any]) -> dict[str, int]:
+    """Each listed action's place in *view* (:func:`rank_actions`), by id: the
+    week's order, then what only the quarter lists. Do next opens on the week,
+    so place 0 is the item it leads with."""
+    places: dict[str, int] = {}
+    for horizon in HORIZONS:
+        for action in view["horizons"][horizon]["actions"]:
+            places.setdefault(action["id"], len(places))
+    return places
 
 
 def compose_actions(

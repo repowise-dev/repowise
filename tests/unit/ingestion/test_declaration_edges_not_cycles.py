@@ -17,10 +17,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.cohesion import MODULE_DECLARATION_HINT, OWN_TYPE_NAME_HINT
 from repowise.core.ingestion.cycles import cycle_graph
+
+pytestmark = pytest.mark.usefixtures("loops_in_every_language")
 
 
 def _build(repo: Path, files: dict[str, str]) -> GraphBuilder:

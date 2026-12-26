@@ -84,7 +84,7 @@ export function ReviewNudge({
       <Link
         href={href(changeLinkParam(change.id))}
         aria-label={c.reviewLabel(name)}
-        className="ml-auto inline-flex items-center gap-1 rounded-sm font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className="ml-auto inline-flex items-center gap-1 rounded-sm font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
       >
         {c.review}
         <ArrowRight aria-hidden className="size-3.5" />

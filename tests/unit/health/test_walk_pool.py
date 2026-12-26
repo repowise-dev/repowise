@@ -99,7 +99,7 @@ def test_a_pool_that_cannot_start_falls_back_to_threads(tmp_path: Path, monkeypa
 def test_a_walk_job_is_picklable(language: str) -> None:
     import pickle
 
-    job = engine_mod._WalkJob("x", language, b"", frozenset(), None, True)
+    job = engine_mod.WalkJob("x", language, b"", frozenset(), None, True)
     assert pickle.loads(pickle.dumps(job)) == job
 
 

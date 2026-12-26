@@ -20,6 +20,7 @@ _PRELUDE_TYPES = frozenset(
 SPEC = LanguageSpec(
     tag="rust",
     display_name="Rust",
+    file_loops_ordinary=True,
     import_support="full",
     entry_stems=("mod",),
     # Cargo conventions: src/bin/ holds extra binaries; workspace binary

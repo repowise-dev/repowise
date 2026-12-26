@@ -5,6 +5,7 @@ import { FolderGit2 } from "lucide-react";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { AddRepoDialog } from "@/components/repos/add-repo-dialog";
 import { useTranslations } from "next-intl";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * First-run state for the dashboard's repository list: a one-click path into
@@ -30,7 +31,7 @@ export function EmptyReposState() {
               href="https://github.com/repowise-dev/repowise#quick-start"
               target="_blank"
               rel="noreferrer"
-              className="text-[var(--color-accent-primary)] hover:underline"
+              className={INLINE_LINK}
             >
               {chunks}
             </a>

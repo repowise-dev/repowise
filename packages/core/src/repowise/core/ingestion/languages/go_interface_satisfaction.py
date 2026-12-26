@@ -309,6 +309,37 @@ class _FileFacts:
         self.type_kind: dict[str, str] = {}
 
 
+def _add_type(facts: _FileFacts, node: Node, src: bytes, sp: _Spelling | None) -> None:
+    """Add the type a ``type_spec`` declares."""
+    name_node = node.child_by_field_name("name")
+    type_node = node.child_by_field_name("type")
+    if name_node is None or type_node is None:
+        return
+    name = src[name_node.start_byte : name_node.end_byte].decode("utf-8", "ignore")
+    if type_node.type != "interface_type":
+        facts.type_kind[name] = "concrete"
+        return
+    iface = _interface_facts(type_node, src, sp)
+    if node.child_by_field_name("type_parameters") is not None:
+        iface.open = True  # ``I[T]``: method types depend on T
+    facts.interfaces[name] = iface
+    facts.type_kind[name] = "interface"
+
+
+def _add_method(facts: _FileFacts, node: Node, src: bytes, sp: _Spelling | None) -> None:
+    """Add the method a ``method_declaration`` declares."""
+    recv = _receiver_type_name(node, src)
+    name_node = node.child_by_field_name("name")
+    if recv is None or name_node is None:
+        return
+    mname = src[name_node.start_byte : name_node.end_byte].decode("utf-8", "ignore")
+    facts.concrete_methods.setdefault(recv, set()).add(mname)
+    if sp is not None:
+        # A generic receiver's fit depends on the instantiation.
+        shape = ((_UNKNOWN,), ()) if _generic_receiver(node) else _shape(node, sp)
+        facts.concrete_shapes.setdefault(recv, {}).setdefault(mname, set()).add(shape)
+
+
 def _extract_file_facts(root: Node, src: bytes, sp: _Spelling | None = None) -> _FileFacts:
     """The file's package-level types and its methods.
 
@@ -316,41 +347,17 @@ def _extract_file_facts(root: Node, src: bytes, sp: _Spelling | None = None) -> 
     out: it would otherwise merge with a package-level type of the same name.
     """
     facts = _FileFacts()
-
-    def walk(node: Node) -> None:
+    # A long expression nests deeper than Python calls may.
+    pending = [root]
+    while pending:
+        node = pending.pop()
         if node.type == "block":
-            return
+            continue
         if node.type == "type_spec":
-            name_node = node.child_by_field_name("name")
-            type_node = node.child_by_field_name("type")
-            if name_node is not None and type_node is not None:
-                name = src[name_node.start_byte : name_node.end_byte].decode(
-                    "utf-8", "ignore"
-                )
-                if type_node.type == "interface_type":
-                    iface = _interface_facts(type_node, src, sp)
-                    if node.child_by_field_name("type_parameters") is not None:
-                        iface.open = True  # ``I[T]``: method types depend on T
-                    facts.interfaces[name] = iface
-                    facts.type_kind[name] = "interface"
-                else:
-                    facts.type_kind[name] = "concrete"
+            _add_type(facts, node, src, sp)
         elif node.type == "method_declaration":
-            recv = _receiver_type_name(node, src)
-            name_node = node.child_by_field_name("name")
-            if recv is not None and name_node is not None:
-                mname = src[name_node.start_byte : name_node.end_byte].decode(
-                    "utf-8", "ignore"
-                )
-                facts.concrete_methods.setdefault(recv, set()).add(mname)
-                if sp is not None:
-                    # A generic receiver's fit depends on the instantiation.
-                    shape = ((_UNKNOWN,), ()) if _generic_receiver(node) else _shape(node, sp)
-                    facts.concrete_shapes.setdefault(recv, {}).setdefault(mname, set()).add(shape)
-        for child in node.children:
-            walk(child)
-
-    walk(root)
+            _add_method(facts, node, src, sp)
+        pending.extend(reversed(node.children))
     return facts
 
 

@@ -20,7 +20,7 @@ from .....analysis.health.complexity.languages import has_health_dialect
 from .....analysis.health.ranking import sort_metrics_worst_first
 from .....analysis.health.scope import scores_language
 from .....analysis.health.scoring import SCORE_FIELDS
-from .....code_origin import clear_linguist_rules_cache, code_origin
+from .....code_origin import code_origin
 from .....copied_code import read_head
 from .....git_refs import project_name
 from .....test_paths import is_test_related_path
@@ -213,8 +213,6 @@ def _refreshed_origin(
     graph_test: bool,
     root: Path | None,
     project: str | None,
-    *,
-    origin_rules_changed: bool,
 ) -> str:
     source = None
     if root:
@@ -224,9 +222,9 @@ def _refreshed_origin(
             source_path = None
         if source_path is not None and source_path.is_relative_to(root) and source_path.is_file():
             source = read_head(str(source_path), 4096)
-    # Stored origins can come from either content or attributes. When the
-    # attributes change, re-evaluate them even if the file is unavailable.
-    if not origin_rules_changed and source is None and origin in {"generated", "vendored"}:
+    # Preserve known generated and vendored origins when the source is no
+    # longer available; the graph does not carry that distinction.
+    if source is None and origin in {"generated", "vendored"}:
         return origin
     return code_origin(path, source, is_test=graph_test, project=project, repo_root=root)
 
@@ -236,7 +234,6 @@ async def refresh_health_classifications(
     repository_id: str,
     *,
     repo_root: Any = None,
-    origin_rules_changed: bool = False,
 ) -> int:
     """Align stored health rows with the current graph, including unchanged files.
 
@@ -244,8 +241,6 @@ async def refresh_health_classifications(
     contents. Preserve content-derived origins and leave rows without a graph
     node alone. Only write rows whose classification moved.
     """
-    if origin_rules_changed:
-        clear_linguist_rules_cache()
     rows = (
         await session.execute(
             select(
@@ -270,9 +265,7 @@ async def refresh_health_classifications(
     project = None
     changed = []
     for row_id, path, stored_test, stored_origin, graph_test in rows:
-        if not origin_rules_changed and _classification_matches(
-            stored_test, stored_origin, graph_test
-        ):
+        if _classification_matches(stored_test, stored_origin, graph_test):
             continue
         if root and project is None:
             project = project_name(root)
@@ -282,7 +275,6 @@ async def refresh_health_classifications(
             graph_test,
             root,
             project,
-            origin_rules_changed=origin_rules_changed,
         )
         if stored_test != graph_test or stored_origin != origin:
             changed.append({"id": row_id, "is_test": graph_test, "code_origin": origin})
