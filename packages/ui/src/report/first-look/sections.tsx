@@ -189,7 +189,7 @@ export function ItemRow({ item, h }: { item: FirstLookLivingItem; h: SectionHand
 }
 
 const TH =
-  "border-b border-[var(--color-border-default)] pb-1.5 pr-2.5 pt-2 text-left font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-[var(--color-text-tertiary)] align-bottom sm:whitespace-nowrap";
+  "border-b border-[var(--color-border-default)] pb-1.5 pr-2.5 pt-2 text-left font-mono text-[10px] font-normal uppercase tracking-[0.04em] text-[var(--color-text-tertiary)] align-bottom sm:whitespace-nowrap";
 const TD = "border-b border-[var(--color-border-default)] py-2 pr-2.5 align-baseline";
 const NUM = "text-right font-mono text-xs tabular-nums";
 

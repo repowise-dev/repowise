@@ -179,13 +179,13 @@ export function CoChangeTable({ coChanges, compact = false, onSelect, selectedKe
 
   return (
     <div className="overflow-x-auto">
-      {/* Fixed on a phone, so both files of a pair fit and their names wrap. */}
-      <table className="w-full border-collapse max-md:table-fixed" aria-label="Cross-repo co-changed files">
+      {/* Fixed, so both files of a pair get the room the figures leave and their names wrap. */}
+      <table className="w-full table-fixed border-collapse" aria-label="Cross-repo co-changed files">
         <thead>
           <tr className="border-b border-[var(--color-border-default)]">
             <th className={cn(MICRO, "px-3 py-2 text-left font-normal")}>File</th>
             <th className={cn(MICRO, "px-3 py-2 text-left font-normal")}>Changes with</th>
-            <th className={cn(MICRO, "px-3 py-2 text-right font-normal max-md:w-[5.75rem]")}>
+            <th className={cn(MICRO, "px-3 py-2 text-right font-normal w-[5.75rem] md:w-28")}>
               <span className="inline-flex items-center gap-1">
                 Strength
                 <span className={HIDE_BELOW_MD}>
@@ -195,16 +195,16 @@ export function CoChangeTable({ coChanges, compact = false, onSelect, selectedKe
             </th>
             {compact ? null : (
               <>
-                <th className={cn(MICRO, "px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
+                <th className={cn(MICRO, "w-28 px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
                   <span className="inline-flex items-center gap-1">
                     Sessions
                     <InfoTip content={SESSIONS_DEFINITION} label="What a shared session is" />
                   </span>
                 </th>
-                <th className={cn(MICRO, "px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
+                <th className={cn(MICRO, "w-36 whitespace-nowrap px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
                   Last together
                 </th>
-                <th className={cn(MICRO, "px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
+                <th className={cn(MICRO, "w-44 px-3 py-2 text-right font-normal", HIDE_BELOW_MD)}>
                   <span className="inline-flex items-center gap-1">
                     Evidence
                     <InfoTip

@@ -10,6 +10,8 @@ import { HealthDeltaLede, type HealthDeltaLedeCopy } from "./health-delta-lede";
 import type { HealthDeltaLabels } from "./health-delta-mark";
 import { OverviewSection } from "../overview/section";
 import { withInlineCode } from "../shared/inline-code";
+import { SlashBreaks } from "../shared/file-path";
+import { FoldedList } from "../shared/folded-list";
 import { formatDateTime } from "../lib/format";
 import {
   NOT_RANKED,
@@ -92,16 +94,16 @@ export function CommitDetailCard({
           description={betterSentence(delta)}
         >
           {improvedFiles.length > 0 && (
-            <ul className="space-y-1 font-mono text-[11px] text-[var(--color-text-secondary)]">
+            <FoldedList plain className="font-mono text-[11px] text-[var(--color-text-secondary)]">
               {improvedFiles.map((f) => (
-                <li key={f.path} className="[overflow-wrap:anywhere]">
-                  {f.path}{" "}
+                <li key={f.path} className="py-0.5 [overflow-wrap:break-word]">
+                  <SlashBreaks text={f.path} />{" "}
                   <span className="tabular-nums text-[var(--color-success)]">
                     {f.before?.toFixed(1)} to {f.after?.toFixed(1)}
                   </span>
                 </li>
               ))}
-            </ul>
+            </FoldedList>
           )}
         </OverviewSection>
       )}

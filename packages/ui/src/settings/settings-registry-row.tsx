@@ -15,6 +15,7 @@ import type {
   RegistrySetting,
   RegistrySuggestion,
 } from "./settings-registry-types";
+import { withInlineCode } from "../shared/inline-code";
 import { INLINE_LINK } from "../shared/link-styles";
 
 /** Why the control is disabled, or null when this page may change the setting. */
@@ -163,7 +164,7 @@ function RowHint({
         {setting.key}
         {envName && ` · ${envName}`}
       </span>
-      {setting.description}
+      {withInlineCode(setting.description)}
       <RowMarks setting={setting} suggestion={suggestion} labels={labels} />
       {setting.problem && (
         <span role="note" className="mt-1 block text-[var(--color-warning)]">

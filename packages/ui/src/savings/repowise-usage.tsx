@@ -106,7 +106,7 @@ function UsageBody({
                   (h, i) => (
                     <th
                       key={i}
-                      className={`whitespace-nowrap border-b border-[var(--color-border-default)] pb-2.5 pt-3 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--color-text-tertiary)] ${i === 0 ? "text-left" : "pl-4 text-right"}`}
+                      className={`whitespace-nowrap border-b border-[var(--color-border-default)] pb-2.5 pt-3 font-mono text-[10px] font-normal uppercase tracking-[0.12em] text-[var(--color-text-tertiary)] ${i === 0 ? "text-left" : "pl-4 text-right"}`}
                     >
                       {h}
                     </th>

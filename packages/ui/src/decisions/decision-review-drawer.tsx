@@ -10,7 +10,9 @@ import {
 import { DocsMoreMenu } from "../docs/docs-more-menu";
 import { formatDate, parseDateOrNull, stripMarkdown } from "../lib/format";
 import { Button } from "../ui/button";
-import { Sheet, SheetContent, SheetTitle } from "../ui/sheet";
+import { AdaptivePanel } from "../shared/adaptive-panel";
+import { SlashBreaks } from "../shared/file-path";
+import { DetailSection, SHEET_HEADING_CLASS, SheetHeading } from "../shared/sheet-parts";
 import { describeRecordStaleness } from "./decision-staleness";
 import { VerificationBadge } from "./verification-badge";
 import {
@@ -77,9 +79,6 @@ export interface DecisionReviewDrawerProps {
 /** Quote provenance as quiet row meta, matching the queue table. */
 const EVIDENCE_META = "text-2xs text-[var(--color-text-tertiary)]";
 
-const MICRO_LABEL =
-  "font-mono text-caption uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
-
 export function DecisionReviewDrawer({
   decision: d,
   reviewable,
@@ -97,35 +96,41 @@ export function DecisionReviewDrawer({
   marks,
 }: DecisionReviewDrawerProps) {
   return (
-    <Sheet open={d !== null} onOpenChange={(o) => (!o ? onClose() : undefined)}>
-      <SheetContent
-        side="right"
-        closeLabel="Close"
-        className="w-full md:max-w-[680px]"
-        aria-describedby={undefined}
-      >
-        {d && (
-          <DrawerBody
-            // Keyed so a reason typed for one record never carries to the next.
-            key={d.id}
-            d={d}
-            reviewable={reviewable}
-            onAccept={onAccept}
-            onDismiss={onDismiss}
-            onReaffirm={onReaffirm}
-            onPin={onPin}
-            copies={copies}
-            prompts={prompts}
-            readOnlyReason={readOnlyReason}
-            pending={pending}
-            href={href}
-            Link={Link}
-            marks={marks}
-          />
-        )}
-      </SheetContent>
-    </Sheet>
+    <AdaptivePanel
+      open={d !== null}
+      onOpenChange={(o) => (!o ? onClose() : undefined)}
+      title={d ? <SheetHeading name={stripMarkdown(d.title)} /> : null}
+      titleClassName={SHEET_HEADING_CLASS}
+      eyebrow={d ? recordedLine(d) : undefined}
+      closeLabel="Close"
+    >
+      {d && (
+        <DrawerBody
+          // Keyed so a reason typed for one record never carries to the next.
+          key={d.id}
+          d={d}
+          reviewable={reviewable}
+          onAccept={onAccept}
+          onDismiss={onDismiss}
+          onReaffirm={onReaffirm}
+          onPin={onPin}
+          copies={copies}
+          prompts={prompts}
+          readOnlyReason={readOnlyReason}
+          pending={pending}
+          href={href}
+          Link={Link}
+          marks={marks}
+        />
+      )}
+    </AdaptivePanel>
   );
+}
+
+/** Where the record came from and when it was recorded. */
+function recordedLine(d: DecisionRecord): string {
+  const source = decisionSourceLabel(d.source);
+  return parseDateOrNull(d.created_at) ? `${source} · recorded ${formatDate(d.created_at)}` : source;
 }
 
 type BodyProps = Omit<DecisionReviewDrawerProps, "decision" | "onClose"> & {
@@ -142,15 +147,15 @@ function DrawerBody(props: BodyProps) {
   const askReason = reviewable && !!onAccept && needsReason && otherGaps.length === 0;
   return (
     <>
-      <DrawerHeader {...props} blockers={blockers} typedReason={askReason ? typed : ""} />
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4 text-sm">
-        <Field label="Decision">
+      <DrawerActions {...props} blockers={blockers} typedReason={askReason ? typed : ""} />
+      <div className="space-y-6 px-4 pb-6 pt-5 text-sm">
+        <DetailSection title="Decision">
           <p className="text-[var(--color-text-primary)]">{stripMarkdown(d.decision || d.title)}</p>
-        </Field>
+        </DetailSection>
         {reason && (
-          <Field label="Why">
+          <DetailSection title="Why">
             <p className="text-[var(--color-text-secondary)]">{reason}</p>
-          </Field>
+          </DetailSection>
         )}
         <DecisionOrigin decision={d} />
         <DecisionAppliedLine decision={d} />
@@ -172,7 +177,8 @@ function DrawerBody(props: BodyProps) {
   );
 }
 
-function DrawerHeader({
+/** The record's marks and its verbs, above everything it says. */
+function DrawerActions({
   d,
   marks,
   href,
@@ -181,36 +187,18 @@ function DrawerHeader({
 }: BodyProps & { blockers: string[]; typedReason: string }) {
   const flagged = d.verification && d.verification !== "exact" ? d.verification : null;
   return (
-    // Room on the right for the sheet's own close button.
-    <header className="border-b border-[var(--color-border-default)] py-4 pl-5 pr-14">
-      <div className="min-w-0 space-y-1.5">
-        <p className={MICRO_LABEL}>
-          {decisionSourceLabel(d.source)}
-          {parseDateOrNull(d.created_at) ? ` · recorded ${formatDate(d.created_at)}` : ""}
-        </p>
-        <SheetTitle className="break-words text-base font-medium leading-snug text-[var(--color-text-primary)]">
-          {stripMarkdown(d.title)}
-        </SheetTitle>
-        {(marks || flagged) && (
-          <div className="flex flex-wrap items-center gap-2">
-            {marks}
-            {flagged && <VerificationBadge verification={flagged} />}
-          </div>
-        )}
-        {/* In the header, not a footer: the chat dock floats over the
-            bottom-right corner of every overlay, which is where a footer's
-            primary verb would sit. */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
-          <DrawerVerbs d={d} {...verbs} />
-          <Link
-            href={href}
-            className={`text-xs ${ACTION_LINK}`}
-          >
-            Open and edit the full record
-          </Link>
-        </div>
+    <div className="space-y-3 border-b border-[var(--color-border-default)] px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden">
+        {marks}
+        {flagged && <VerificationBadge verification={flagged} />}
       </div>
-    </header>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <DrawerVerbs d={d} {...verbs} />
+        <Link href={href} className={`text-xs ${ACTION_LINK}`}>
+          Open and edit the full record
+        </Link>
+      </div>
+    </div>
   );
 }
 
@@ -298,7 +286,7 @@ function EvidenceField({ d }: { d: DecisionRecord }) {
     ? ` · ${evidence.evidence_file}${evidence.evidence_line != null ? `:${evidence.evidence_line}` : ""}`
     : "";
   return (
-    <Field label="Evidence">
+    <DetailSection title="Evidence">
       <figure className="space-y-1 border-l border-[var(--color-border-default)] pl-3">
         <blockquote className="whitespace-pre-wrap text-xs italic text-[var(--color-text-secondary)]">
           &ldquo;{stripMarkdown(evidence.source_quote)}&rdquo;
@@ -309,7 +297,7 @@ function EvidenceField({ d }: { d: DecisionRecord }) {
           {more > 0 ? ` · ${more} more` : ""}
         </figcaption>
       </figure>
-    </Field>
+    </DetailSection>
   );
 }
 
@@ -326,7 +314,7 @@ function ScopeField({ d }: { d: DecisionRecord }) {
       ? "Scope"
       : `Scope · ${plural(scope.length, "path", "paths")}${hot.size ? ` · ${plural(hot.size, "hotspot", "hotspots")}` : ""}`;
   return (
-    <Field label={label}>
+    <DetailSection title={label}>
       {scope.length === 0 ? (
         <p className="text-[var(--color-text-secondary)]">
           {d.kind === "agreement"
@@ -337,7 +325,9 @@ function ScopeField({ d }: { d: DecisionRecord }) {
         <ul className="space-y-0.5">
           {scope.map((p) => (
             <li key={p} className="flex items-baseline gap-2 font-mono text-xs">
-              <span className="min-w-0 break-all text-[var(--color-text-secondary)]">{p}</span>
+              <span className="min-w-0 text-[var(--color-text-secondary)] [overflow-wrap:break-word]">
+                <SlashBreaks text={p} />
+              </span>
               {hot.has(p) && <span className="shrink-0 text-[var(--color-text-tertiary)]">hotspot</span>}
             </li>
           ))}
@@ -346,15 +336,6 @@ function ScopeField({ d }: { d: DecisionRecord }) {
       {staleness.kind === "moved" && (
         <p className="mt-1.5 text-xs text-[var(--color-text-tertiary)]">{staleness.sentence}</p>
       )}
-    </Field>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <section className="space-y-1.5">
-      <h3 className={MICRO_LABEL}>{label}</h3>
-      {children}
-    </section>
+    </DetailSection>
   );
 }

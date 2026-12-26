@@ -101,13 +101,13 @@ function useCopyResult(): [CopyResult, (result: Exclude<CopyResult, null>) => vo
  * Canonical "hand this to your agent" affordance, used everywhere a prompt
  * can be generated so the action reads the same on every screen. Quiet on
  * purpose: neutral ink on a soft fill, with a copy icon. The host owns the
- * click (typically opening the shared AiPromptModal, so the label defaults to
- * "Agent prompt"), or passes `copyText` to copy straight away ("Copy prompt").
+ * click (typically opening the shared AiPromptModal), or passes `copyText` to
+ * copy straight away.
  */
 export function AiPromptButton({
   onClick,
   copyText,
-  label = copyText ? "Copy prompt" : "Agent prompt",
+  label = "Copy prompt",
   copiedLabel = "Copied",
   failedLabel = "Couldn't copy",
   variant = "default",

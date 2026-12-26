@@ -53,6 +53,18 @@ export interface FilePathProps {
   copiedLabel?: string;
 }
 
+/** A segment longer than this may also wrap after an underscore, so it never breaks inside a word. */
+const LONG_SEGMENT = 24;
+
+function UnderscoreBreaks({ text }: { text: string }) {
+  return text.split(/(?<=_)/).map((part, i) => (
+    <React.Fragment key={i}>
+      {i > 0 ? <wbr /> : null}
+      {part}
+    </React.Fragment>
+  ));
+}
+
 /** A slash-separated string that may wrap only after its slashes. `<wbr>`, so copying stays clean. */
 export function SlashBreaks({ text }: { text: string }) {
   const segments = text.split("/");
@@ -60,7 +72,7 @@ export function SlashBreaks({ text }: { text: string }) {
     <>
       {segments.map((segment, i) => (
         <React.Fragment key={i}>
-          {segment}
+          {segment.length > LONG_SEGMENT ? <UnderscoreBreaks text={segment} /> : segment}
           {i < segments.length - 1 ? (
             <>
               /<wbr />

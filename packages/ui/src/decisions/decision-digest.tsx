@@ -4,6 +4,7 @@ import * as React from "react";
 import type { DecisionRecord } from "@repowise-dev/types/decisions";
 import { cn } from "../lib/cn";
 import { formatDate, formatNumber, formatRelativeTimeOrNull, parseDateOrNull, stripMarkdown } from "../lib/format";
+import { SlashBreaks } from "../shared/file-path";
 import { ACTION_LINK } from "../shared/link-styles";
 
 export interface DecisionDigestProps {
@@ -161,8 +162,8 @@ function HotspotRow({ hot, action }: { hot: readonly string[]; action?: React.Re
       </p>
       <p className={META}>
         {hot.slice(0, 2).map((path) => (
-          <span key={path} className="font-mono text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
-            {path}
+          <span key={path} className="font-mono text-[var(--color-text-secondary)] [overflow-wrap:break-word]">
+            <SlashBreaks text={path} />
           </span>
         ))}
         {hot.length > 2 && <span className="font-mono tabular-nums">+{formatNumber(hot.length - 2)}</span>}
