@@ -59,10 +59,10 @@ _ALPINE_REGISTER_RE = re.compile(
     r"""['"][^'"]+['"]\s*,\s*([A-Za-z_$][\w$]*)""",
 )
 
-# Any declaration, at any depth: what narrows the files worth a closer look.
+# Declarations at any depth: what narrows the files worth a closer look.
 _DEF_RE = re.compile(
-    r"^[ \t]*(?:export\s+)?(?:default\s+)?"
-    r"(?:(?:async\s+)?function\b\s*\*?|class\b|(?:const|let|var)\b)\s*([A-Za-z_$][\w$]*)",
+    r"^\s*(?:export\s+)?(?:default\s+)?"
+    r"(?:(?:function|class)\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=)",
     re.MULTILINE,
 )
 _ES_MODULE_RE = re.compile(r"^[ \t]*(?:import|export)\b(?!\s*\()", re.MULTILINE)
@@ -100,12 +100,6 @@ class _Script:
     def is_module(self) -> bool:
         return _ES_MODULE_RE.search(self.code) is not None
 
-    def declares(self, name: str) -> bool:
-        """Whether *name* is the file's own, past any function around its use."""
-        # In a list of declarations, or with a default: `let a = 1, name = 2`.
-        listed = rf"[,{{]\s*{re.escape(name)}\s*=(?![=>])"
-        return name in self.scopes.top_level or re.search(listed, self.code) is not None
-
     def exports_own(self, name: str) -> bool:
         refs = (ref for said in self.exports.names.values() for ref in said)
         return any(ref.spec is None and ref.name == (name,) for ref in refs)
@@ -120,8 +114,8 @@ class _Scripts:
         self._modules: dict[str, list[str]] = {}
         for rel, text in texts.items():
             self._modules.setdefault(module_key(rel), []).append(rel)
-            for name in _DEF_RE.findall(text):
-                self._declaring.setdefault(name, {})[rel] = None
+            for m in _DEF_RE.finditer(text):
+                self._declaring.setdefault(m[1] or m[2], {})[rel] = None
 
     def targets(self, rel: str) -> list[str]:
         """The files whose definitions *rel* registers."""
@@ -136,7 +130,7 @@ class _Scripts:
             met.add(name)
             if name in script.imports:
                 found |= dict.fromkeys(sorted(candidates & self._imported(rel, name)))
-            elif not script.declares(name):
+            elif name not in script.scopes.top_level:
                 found |= dict.fromkeys(self._global(rel, name, candidates))
         return list(found)
 
@@ -191,24 +185,13 @@ class _Scripts:
         return steps or None
 
     def _module(self, importer: str, spec: str) -> list[str]:
-        """The files *spec* can name from *importer*.
-
-        A path alias or a URL (``@/ui/menu``, ``$lib/menu``, ``/js/menu.js``) names the
-        module whose path ends with it, the nearest one to the importer. A bare word is
-        a package. Upgrade path: the graph's own import resolution, which knows the
-        declared aliases.
-        """
+        """The files *spec* can name from *importer*."""
         spec = spec.partition("?")[0]
         if spec.startswith("."):
             key = resolve_module(importer, spec)
-            key = "index" if key == "." else key
         else:
-            tail = "/" + module_key(re.sub(r"^[@~#$]?/?", "", spec))
-            ending = [k for k in self._modules if f"/{k}".endswith(tail)] if "/" in spec else []
-            shared = [len(posixpath.commonprefix([k.split("/"), importer.split("/")])) for k in ending]
-            nearest = [k for k, n in zip(ending, shared, strict=True) if n == max(shared)]
-            key = nearest[0] if len(nearest) == 1 else None
-        paths = self._modules.get(key or "", [])
+            key = self._aliased(importer, spec)
+        paths = self._modules.get("index" if key == "." else key or "", [])
         # The file as written, then ``ui.js`` before ``ui/index.js``.
         names = {path: posixpath.basename(path) for path in paths}
         return (
@@ -216,6 +199,25 @@ class _Scripts:
             or [path for path in paths if not names[path].startswith("index.")]
             or paths
         )
+
+    def _aliased(self, importer: str, spec: str) -> str | None:
+        """The module a path alias or a URL names (``@/ui/menu``, ``$lib/menu``,
+        ``/js/menu.js``): the one whose path ends with it, nearest to *importer*.
+
+        A bare word is a package. Upgrade path: the graph's own import resolution,
+        which knows the declared aliases.
+        """
+        if "/" not in spec:
+            return None
+        tail = "/" + module_key(re.sub(r"^[@~#$]?/?", "", spec))
+        folders = importer.split("/")
+        near: dict[int, list[str]] = {}
+        for key in self._modules:
+            if f"/{key}".endswith(tail):
+                shared = len(posixpath.commonprefix([key.split("/"), folders]))
+                near.setdefault(shared, []).append(key)
+        nearest = near[max(near)] if near else []
+        return nearest[0] if len(nearest) == 1 else None
 
 
 class AlpineDynamicHints(DynamicHintExtractor):

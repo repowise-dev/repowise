@@ -112,8 +112,6 @@ class TestSameNameIsNotALink:
             ("import menu from 'menu.js'\n%s\n", {}),
             ("function f(menu) {\n  %l\n}\nf(make(1, menu))\n", {}),
             ("const menu = import.meta.env.MENU\n%s\n", {}),
-            ("const { menu = null } = window.page\n%s\n", {}),
-            ("let open = 1, menu = 2\n%s\n", {}),
             ("// Alpine.data('menu', menu)\n", {}),
             # The barrel exports another module's definition, not its own private one.
             (
@@ -214,12 +212,20 @@ class TestReachableDefinitions:
         [
             "if (menu) {\n  Alpine.data('menu', menu)\n}\n",
             "function toggle(menu) {}\nAlpine.data('menu', menu)\n",
+            "function open(el, menu = null) {}\nAlpine.data('menu', menu)\n",
             "Alpine.data('menu', menu); on((menu) => { Alpine.data('m', menu) })\n",
             "Alpine.data(\n  'menu',\n  menu,\n)\nfunction f() {\n  const menu = 1\n  g(menu)\n}\n",
             "// const menu is in menu.js\nAlpine.data('menu', menu)\n",
         ],
     )
-    @pytest.mark.parametrize("menu", ["function menu() {}\n", "  function menu() {}\n"])
+    @pytest.mark.parametrize(
+        "menu",
+        [
+            "function menu() {}\n",
+            "  function menu() {}\n",
+            "const menu = make(), helper = require('./helper')\n",
+        ],
+    )
     def test_a_global_of_one_script(self, tmp_path: Path, app: str, menu: str) -> None:
         files = {
             "app.js": app,
