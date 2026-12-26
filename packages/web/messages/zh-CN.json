@@ -1112,19 +1112,17 @@
       "loadErrorTitle": "无法加载文档页面",
       "loadErrorBody": "后端没有返回此仓库的页面，请刷新后重试。",
       "title": "文档新鲜度",
-      "header": "{count} 页文档的新鲜度",
-      "freshPct": "{pct}% 的页面是新鲜的",
       "fresh": "新鲜",
       "stale": "陈旧",
       "outdated": "过期",
-      "pctOfPages": "{pct}% 的页面",
-      "distribution": "分布"
+      "unit": "的页面是新鲜的（共 {count} 页）",
+      "behind": "{count} 页已落后：页面生成后源代码又有改动。可在下方列表中重新生成。",
+      "allFresh": "每个页面都与其源代码一致。"
     },
     "overview": {
       "title": "概览"
     },
     "modules": {
-      "breadcrumb": "代码健康度",
       "notFoundTitle": "未找到模块",
       "notFoundDescription": "该仓库的索引中不存在请求的模块路径。"
     },
@@ -1782,7 +1780,7 @@
       "community": "社区",
       "calledBy": "被调用（{count}）",
       "calls": "调用（{count}）",
-      "hotspot": "热点 · 前 {pct}%",
+      "hotspot": "热点，前 {pct}%",
       "stable": "稳定",
       "busFactorOne": "巴士系数 1",
       "bugMagnetTitle": "反复修复缺陷，最近一次在 {age}。",

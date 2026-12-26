@@ -1298,19 +1298,17 @@
       "loadErrorTitle": "Couldn't load documentation pages",
       "loadErrorBody": "The backend did not return this repository's pages. Reload to try again.",
       "title": "Doc freshness",
-      "header": "Freshness across {count} pages",
-      "freshPct": "{pct}% of pages are fresh",
       "fresh": "Fresh",
       "stale": "Stale",
       "outdated": "Outdated",
-      "pctOfPages": "{pct}% of pages",
-      "distribution": "Distribution"
+      "unit": "of {count} pages are fresh",
+      "behind": "{count, plural, one {# page is} other {# pages are}} behind: the source changed after {count, plural, one {the page was} other {the pages were}} built. Regenerate {count, plural, one {it} other {them}} from the list below.",
+      "allFresh": "Every page matches the source it was built from."
     },
     "overview": {
       "title": "Overview"
     },
     "modules": {
-      "breadcrumb": "Code Health",
       "notFoundTitle": "Module not found",
       "notFoundDescription": "The requested module path doesn't exist in this repository's index."
     },
@@ -1969,7 +1967,7 @@
       "community": "Community",
       "calledBy": "Called by ({count})",
       "calls": "Calls ({count})",
-      "hotspot": "Hotspot · top {pct}%",
+      "hotspot": "Hotspot, top {pct}%",
       "stable": "Stable",
       "busFactorOne": "Bus factor 1",
       "bugMagnetTitle": "Repeatedly bug-fixed, most recently {age}.",

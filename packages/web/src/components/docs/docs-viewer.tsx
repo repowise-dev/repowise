@@ -3,7 +3,6 @@
 import { useCallback } from "react";
 import Link from "next/link";
 import useSWR from "swr";
-import { Flame, Bug } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { getGitMetadata } from "@/lib/api/git";
 import { summarizeFixHistory } from "@repowise-dev/ui/lib/fix-history";
@@ -13,7 +12,6 @@ import { docsPagePath, fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { topPercent } from "@repowise-dev/ui/lib/format";
 import { isModelWrittenType } from "@repowise-dev/ui/lib/page-types";
 import { PageGenerateButton } from "./page-generate-button";
-import { Badge } from "@repowise-dev/ui/ui/badge";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
 import { VersionHistoryWrapper } from "@/components/wiki/version-history";
 import { SecurityPanelWrapper } from "@/components/wiki/security-panel";
@@ -90,9 +88,7 @@ function DocsSidebar({ repoId, targetPath }: { repoId: string; targetPath: strin
           </Fact>
         )}
         {metrics.is_entry_point && (
-          <Badge variant="outline" className="mt-1 text-[10px]">
-            {t("viewer.entryPoint")}
-          </Badge>
+          <p className="text-xs text-[var(--color-text-secondary)]">{t("viewer.entryPoint")}</p>
         )}
       </div>
 
@@ -159,41 +155,22 @@ function AtAGlance({ repoId, targetPath }: { repoId: string; targetPath: string 
     data.last_fix_at,
     data.bug_magnet,
   );
+  const marks = [
+    data.is_hotspot && t("viewer.hotspot", { pct: churnTop }),
+    data.is_stable && !data.is_hotspot && t("viewer.stable"),
+    data.bus_factor === 1 && t("viewer.busFactorOne"),
+    fix?.magnet && t("viewer.bugMagnet"),
+  ].filter(Boolean);
   return (
     <div>
-      {/* Leads the Signals list: the chips are the fastest read on the page,
-          and they carry their own meaning without a header over them. */}
-      <div className="flex flex-wrap gap-1.5">
-        {data.is_hotspot && (
-          <Badge variant="outline" className="text-[10px] border-[var(--color-warning)]/40 text-[var(--color-warning)]">
-            <Flame className="h-2.5 w-2.5 mr-1" />
-            {t("viewer.hotspot", { pct: churnTop })}
-          </Badge>
-        )}
-        {data.is_stable && !data.is_hotspot && (
-          <Badge variant="outline" className="text-[10px]">
-            {t("viewer.stable")}
-          </Badge>
-        )}
-        {data.bus_factor === 1 && (
-          <Badge variant="outline" className="text-[10px] border-[var(--color-warning)]/40 text-[var(--color-warning)]">
-            {t("viewer.busFactorOne")}
-          </Badge>
-        )}
-        {/* Plain outline, like every other chip in this row. It used to carry
-            --color-error, which made it the loudest mark on the panel and put
-            it in the same colour vocabulary the health bands use. */}
-        {fix?.magnet && (
-          <Badge
-            variant="outline"
-            className="text-[10px]"
-            title={t("viewer.bugMagnetTitle", { age: fix.age ?? "" })}
-          >
-            <Bug className="h-2.5 w-2.5 mr-1" />
-            {t("viewer.bugMagnet")}
-          </Badge>
-        )}
-      </div>
+      {marks.length > 0 && (
+        <p
+          className="text-xs text-[var(--color-text-secondary)]"
+          title={fix?.magnet ? t("viewer.bugMagnetTitle", { age: fix.age ?? "" }) : undefined}
+        >
+          {marks.join(" · ")}
+        </p>
+      )}
       <div className="mt-2 space-y-1.5 first:mt-0">
         {data.primary_owner_name && (
           <Fact label={t("viewer.owner")} mono={false}>
