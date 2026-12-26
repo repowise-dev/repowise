@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from repowise.cli.helpers import (
@@ -107,9 +109,6 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
     resolves; re-keying vectors needs the store open, which seeding avoids. Best-effort: an unmatched row means the base index is
     unusual, and falling through leaves today's (pre-fix) behavior.
     """
-    import sqlite3
-    from contextlib import closing
-
     db = repowise_dir / "wiki.db"
     with closing(sqlite3.connect(db)) as conn:
         row = conn.execute(
@@ -141,6 +140,63 @@ def _adopt_repository_identity(repowise_dir: Path, *, src_repo: Path, dest_repo:
         ):
             conn.execute(sql, params)
         conn.commit()
+
+
+def _snapshot_database(source: Path, target: Path) -> None:
+    """Copy committed rows, including any not yet checkpointed from the WAL."""
+    deadline = time.monotonic() + 5
+
+    def check_busy(status: int, _remaining: int, _total: int) -> None:
+        # backup() retries a locked source even after the connection timeout.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+            raise TimeoutError(f"Database busy while seeding {source}")
+
+    def snapshot(mode: str) -> None:
+        uri = f"{source.absolute().as_uri()}?mode={mode}"
+        with (
+            closing(sqlite3.connect(uri, uri=True)) as reader,
+            closing(sqlite3.connect(target)) as writer,
+        ):
+            reader.backup(writer, progress=check_busy)
+
+    try:
+        snapshot("ro")
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode != sqlite3.SQLITE_READONLY_ROLLBACK:
+            raise
+        # Only SQLite can safely roll back a crashed writer's hot journal.
+        # rw permits recovery without creating a missing source.
+        snapshot("rw")
+    shutil.copymode(source, target)
+
+
+def _copy_seed_tree(source: Path, target: Path) -> None:
+    # SQLite can remove sidecars between scandir and copyfile when a session
+    # closes. Never copy them separately from the database they belong to.
+    databases: set[Path] = set()
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        skipped = {UPDATE_LOCK_FILENAME, UPDATE_QUEUED_FILENAME}
+        for name in names:
+            if not name.endswith(".db"):
+                continue
+            db = Path(directory) / name
+            if not db.is_file():
+                continue
+            with db.open("rb") as f:
+                if f.read(16) != b"SQLite format 3\x00":
+                    continue
+            databases.add(db)
+            skipped.update(name + suffix for suffix in ("-wal", "-shm", "-journal"))
+        return skipped
+
+    def copy(src: str, dst: str) -> None:
+        if Path(src) in databases:
+            _snapshot_database(Path(src), Path(dst))
+        else:
+            shutil.copy2(src, dst)
+
+    shutil.copytree(source, target, dirs_exist_ok=True, ignore=ignore, copy_function=copy)
 
 
 def seed_index_from_base(
@@ -228,12 +284,7 @@ def seed_index_from_base(
 
             # The base's update markers belong to the base: a copied lock
             # would defer this checkout's update to a run that never covers it.
-            shutil.copytree(
-                src_repo / ".repowise",
-                temp_dir,
-                dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns(UPDATE_LOCK_FILENAME, UPDATE_QUEUED_FILENAME),
-            )
+            _copy_seed_tree(src_repo / ".repowise", temp_dir)
 
             # Since config.yaml is copied atomically alongside state.json, the
             # config_fingerprint remains valid.

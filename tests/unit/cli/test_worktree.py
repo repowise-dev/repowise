@@ -182,6 +182,140 @@ def test_seed_accepts_a_base_past_the_fork_point(base_repo: Path, tmp_path: Path
     assert not (seeded / ".update.queued").exists()
 
 
+@pytest.mark.parametrize("close_writer", [False, True])
+def test_seed_snapshots_live_session_database(
+    base_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_writer: bool
+) -> None:
+    """The last session may close between directory enumeration and the copy."""
+    import os
+    import sqlite3
+    from contextlib import closing, contextmanager
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    sessions = base_repo / ".repowise" / "sessions"
+    sessions.mkdir()
+    db = sessions / "sessions.db"
+    (sessions / "keep.db").write_text("keep", encoding="utf-8")
+    directory = sessions / "archive.db"
+    directory.mkdir()
+    (directory / "note").write_text("keep", encoding="utf-8")
+    with closing(sqlite3.connect(db)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE visits (id INTEGER)")
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        writer.execute("INSERT INTO visits VALUES (42)")
+        writer.commit()
+        assert (sessions / "sessions.db-wal").stat().st_size > 0
+
+        scandir = os.scandir
+        closed = False
+
+        @contextmanager
+        def scan(path):
+            nonlocal closed
+            with scandir(path) as entries:
+                yield entries
+            # copytree has listed the session files but has yet to copy them.
+            if close_writer and not isinstance(path, int) and Path(path) == sessions:
+                writer.close()
+                assert not (sessions / "sessions.db-wal").exists()
+                closed = True
+
+        monkeypatch.setattr(os, "scandir", scan)
+        assert seed_index_from_base(
+            root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+        )
+        assert closed == close_writer
+        copied = wt / ".repowise" / "sessions"
+        assert sorted(p.name for p in copied.iterdir()) == ["archive.db", "keep.db", "sessions.db"]
+        assert (copied / "archive.db" / "note").read_text(encoding="utf-8") == "keep"
+        with closing(sqlite3.connect(copied / db.name)) as reader:
+            assert reader.execute("SELECT id FROM visits").fetchall() == [(42,)]
+
+
+def test_snapshot_stops_when_the_writer_keeps_its_lock(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from repowise.cli.worktree import _snapshot_database
+
+    source = tmp_path / "busy.db"
+    with closing(sqlite3.connect(source)) as writer:
+        writer.execute("PRAGMA journal_mode=DELETE")
+        writer.execute("CREATE TABLE visits (id INTEGER)")
+        writer.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(TimeoutError, match="Database busy"):
+            _snapshot_database(source, tmp_path / "copy.db")
+
+
+def test_snapshot_does_not_create_a_missing_database(tmp_path: Path) -> None:
+    import sqlite3
+
+    from repowise.cli.worktree import _snapshot_database
+
+    source = tmp_path / "gone.db"
+    with pytest.raises(sqlite3.OperationalError):
+        _snapshot_database(source, tmp_path / "copy.db")
+    assert not source.exists()
+
+
+def test_seed_recovers_a_hot_rollback_journal(base_repo: Path, tmp_path: Path) -> None:
+    """A crashed writer left uncommitted pages in the base database."""
+    import sqlite3
+    import sys
+    from contextlib import closing
+
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    db = base_repo / ".repowise" / "sessions.db"
+    # Spill the transaction to disk and exit without letting SQLite roll it back.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA journal_mode=DELETE")
+db.execute("PRAGMA cache_size=2")
+db.execute("CREATE TABLE visits (value BLOB)")
+db.execute("INSERT INTO visits VALUES ('committed')")
+db.commit()
+db.execute("UPDATE visits SET value=zeroblob(500000)")
+os._exit(0)
+""",
+            str(db),
+        ],
+        check=True,
+    )
+    assert db.with_suffix(".db-journal").stat().st_size > 0
+    assert seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    with closing(sqlite3.connect(wt / ".repowise" / db.name)) as reader:
+        assert reader.execute("SELECT value FROM visits").fetchall() == [("committed",)]
+
+
+def test_failed_snapshot_preserves_existing_checkout(base_repo: Path, tmp_path: Path) -> None:
+    from repowise.cli.worktree import seed_index_from_base
+
+    wt, _ = _base_moved_past_worktree(base_repo, tmp_path)
+    target = wt / ".repowise"
+    target.mkdir()
+    (target / "keep").touch()
+    (base_repo / ".repowise" / "broken.db").write_bytes(b"SQLite format 3\x00" + bytes(1024))
+
+    assert not seed_index_from_base(
+        root=wt, repo_paths=[wt], seed_base=base_repo, require_ancestor=False
+    )
+    assert list(target.iterdir()) == [target / "keep"]
+    assert not list(wt.glob(".repowise-seed-*"))
+
+
 def test_dry_run_seed_leaves_backups_and_seed_dirs(base_repo: Path, tmp_path: Path) -> None:
     import os
     import time
