@@ -8,7 +8,7 @@ import { formatNumber } from "../lib/format";
 import { writeClipboard } from "../health/ai-prompt-button";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { ACTION, BODY, DIM, FOCUS, H2, INK, PathRef, SECTION, SMALL, useShowAll } from "./review-parts";
-import type { ReviewTests } from "./review-tests";
+import { closestRun, type ReviewTests } from "./review-tests";
 import { count } from "./review-status";
 
 const FIRST = 12;
@@ -70,9 +70,10 @@ function commandsWords(t: ReviewTests): string {
   return `${run} all ${formatNumber(t.total)}.`;
 }
 
-function closestWords({ files, commands, withoutCommand, packages }: ReviewTests["closest"]): string {
+function closestWords(closest: ReviewTests["closest"]): string {
+  const { commands, withoutCommand, packages } = closest;
   const missing = withoutCommand.length;
-  const run = `${commands.length === 1 ? "Runs" : `These ${commands.length} commands run`} the ${count(files.length - missing, "closest test file")}.`;
+  const run = `${commands.length === 1 ? "Runs" : `These ${commands.length} commands run`} ${closestRun(closest)}.`;
   if (missing === 0) return run;
   return packages.length > 0 ? `${run} A command for a whole package may run the other ${formatNumber(missing)}.` : `${run} No command is known for ${count(missing, "more")}.`;
 }

@@ -15,7 +15,7 @@ import { FOCUS } from "./review-parts";
 import type { HealthCheckState } from "./health-check-panel";
 import { COPY_WORDS, PROMPT_TITLE, PromptPanel, type CopyState, type PromptKind } from "./prompt-panel";
 import { count } from "./review-status";
-import type { ReviewTests } from "./review-tests";
+import { closestRun, type ReviewTests } from "./review-tests";
 
 const SIZE = "h-[34px] gap-2 rounded-lg px-3.5 text-xs [&_svg]:size-3.5 max-sm:h-10";
 const FLASH_MS = 1400;
@@ -91,9 +91,9 @@ function ItemText({ label, note }: { label: string; note: string }) {
 /** The command to copy: the closest tests first, else the whole list's. */
 function commandOf(t: ReviewTests | null): { text: string; note: string } | null {
   if (!t) return null;
-  const { files, commands, withoutCommand } = t.closest;
+  const { commands } = t.closest;
   if (commands.length > 0)
-    return { text: commands.join("\n"), note: `Runs the ${count(files.length - withoutCommand.length, "closest test file")}` };
+    return { text: commands.join("\n"), note: `Runs ${closestRun(t.closest)}` };
   const own = t.commands.length > 0;
   const whole = own ? t.commands : t.closest.packages;
   if (whole.length === 0) return null;

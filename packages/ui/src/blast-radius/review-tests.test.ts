@@ -37,6 +37,16 @@ const runAll = makeReview({
   commands: [],
 });
 
+const promptInput = (tests: ChangeTestPromptInput["tests"]): ChangeTestPromptInput => ({
+  change: { kind: "commit", label: "abc", sha: "b".repeat(40), title: "Fix it" },
+  changedFiles: ["src/a.py"],
+  changedTotal: 1,
+  changedTests: 0,
+  tests,
+  reach: { files: 134, direct: 2, maxHop: 3 },
+  newFiles: [],
+});
+
 describe("the test line", () => {
   it("whole suite: says so, how many to start with, and why, never by the server's code", () => {
     const t = readTests(runAll, blast(["tests/test_a.py"], ["pytest tests/test_a.py"]), ["src/a.py"]);
@@ -105,16 +115,16 @@ describe("the test line", () => {
       figure: "0",
       head: "No test needs to run for this change.",
     });
-    expect(readTests(undefined, blast([]), []).why).toBe("No test in the index runs or imports them.");
+    expect(readTests(undefined, blast([]), []).why).toBe("No test in the index reaches them.");
     // Without coverage an empty list proves nothing, and the line says so.
     expect(readTests(undefined, NONE, []).why).toMatch(/does not mean none are needed/);
   });
 
-  it("no selection: the tests the blast radius found, said as found by imports", () => {
+  it("no selection: the tests the blast radius found, said as linked, never as importing", () => {
     expect(readTests(null, blast(["tests/test_a.py"]), [])).toMatchObject({
       state: "inferred",
       head: "Run 1 test.",
-      why: "They import these files. No coverage data confirms that they run them.",
+      why: "The index links them to these files through imports, calls or shared fixtures. No coverage data confirms that they run them.",
     });
   });
 });
@@ -194,13 +204,7 @@ it("spells out a reason code it does not know", () => {
 
 describe("the test prompt", () => {
   const input = (over: Partial<ChangeTestPromptInput>): ChangeTestPromptInput => ({
-    change: { kind: "commit", label: "abc", sha: "b".repeat(40), title: "Fix it" },
-    changedFiles: ["src/a.py"],
-    changedTotal: 1,
-    changedTests: 0,
-    tests: readTests(runAll, blast(["tests/test_a.py"], ["pytest tests/test_a.py"]), ["src/a.py"]),
-    reach: { files: 134, direct: 2, maxHop: 3 },
-    newFiles: [],
+    ...promptInput(readTests(runAll, blast(["tests/test_a.py"], ["pytest tests/test_a.py"]), ["src/a.py"])),
     ...over,
   });
 
@@ -259,4 +263,52 @@ describe("the test prompt", () => {
     expect(p).toContain("1. No test is known to reach this change.");
     expect(p).toContain("1 changed file is newer than the index, so what it reaches is not known:\n- `src/a.py`");
   });
+});
+
+describe("a command that names single tests", () => {
+  const review = makeReview({ tests: { tests_to_run: ["tests/a.py::one"], tests_to_run_kind: "test_id", total: 1 }, commands: ["pytest tests/a.py::one"] });
+  const two = blast(["tests/a.py::two"], ["pytest tests/a.py::two"]);
+  two.test_impact!.recommendations[0]!.test_file = "tests/a.py";
+
+  it("covers only those tests, so another test of the file keeps its own command", () => {
+    expect(narrowCommands(["pytest tests/a.py::one"], ["tests/a.py::one", "tests/a.py::two"])).toEqual({
+      commands: ["pytest tests/a.py::one"],
+      missing: ["tests/a.py::two"],
+    });
+    expect(narrowCommands(["pytest tests/a.py::one"], ["tests/a.py"]).missing).toEqual(["tests/a.py"]);
+    const t = readTests(review, two, ["src/a.py"]);
+    const prompt = buildChangeTestPrompt(promptInput(t));
+    expect(prompt).toContain("tests/a.py::one");
+    expect(prompt).toContain("tests/a.py::two");
+  });
+});
+
+describe("tests the evidence is old for", () => {
+  function measured(reason: string): BlastRadiusResponse {
+    const r = blast(["tests/gone.py"], ["pytest tests/gone.py"]);
+    Object.assign(r.test_impact!.recommendations[0]!, { basis: "measured", stale: true, stale_reason: reason });
+    r.test_impact!.recommendations_by_primary_basis = { measured: 1, inferred: 0 };
+    return r;
+  }
+
+  it("never names a test file that no longer exists", () => {
+    const t = readTests(null, measured("test_file_missing"), ["src/a.py"]);
+    expect(t).toMatchObject({ total: 0, commands: [], list: [], measured: false });
+    expect(JSON.stringify(t)).not.toContain("gone.py");
+    expect(JSON.stringify(readTests(makeReview(), measured("test_file_missing"), ["src/a.py"]))).not.toContain("gone.py");
+  });
+
+  it("says when the test changed after its coverage was measured, on the page and in the prompt", () => {
+    const t = readTests(null, measured("test_file_changed"), ["src/a.py"]);
+    expect(t.why).toBe("Coverage shows that they run these files. 1 test changed after that coverage was measured, so for it it may be out of date.");
+    expect(t.list[0]!.why).toBe("ran the changed code before this test changed");
+    expect(buildChangeTestPrompt(promptInput(t))).toContain("changed after that coverage was measured");
+  });
+});
+
+it("says how the tests left apart are tied to the change: by a conftest.py, or through other files", () => {
+  const why = (tests: object) => readTests(makeReview({ tests }), NONE, []).why;
+  expect(why({ broadcast_total: 12, import_closure_total: 0 })).toContain("12 run under a conftest.py that reaches it.");
+  expect(why({ broadcast_total: 12, import_closure_total: 0 })).not.toContain("import");
+  expect(why({ broadcast_total: 0, import_closure_total: 1 })).toContain("1 imports it only through other files.");
 });

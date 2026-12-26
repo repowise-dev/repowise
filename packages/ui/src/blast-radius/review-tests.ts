@@ -32,10 +32,12 @@ export interface ListedTest {
 /** The few tests to run first, and the part of a known command that runs them. */
 export interface ClosestTests {
   files: string[];
+  /** What to run in them: a file whole, or the single tests known in it. */
+  tests: string[];
   /** What they are: "the tests changed here". */
   what: string;
   commands: string[];
-  /** Files among them no known command names. */
+  /** Tests among them no known command names. */
   withoutCommand: string[];
   /** For those: the commands that run whole packages, and may run them too. */
   packages: string[];
@@ -138,40 +140,64 @@ function splitCommand(command: string): { head: string; args: string[]; folder: 
 
 const unquote = (token: string) => token.replace(/^["']|["']$/g, "");
 
-/** The test file a command argument names, from the repository root. */
-function argFile(arg: string, folder: string): string {
-  const path = fileOf(unquote(arg));
-  return folder ? `${folder}/${path}` : path;
+/** A command's arguments as tests, from the repository root: a file, or one test in it. */
+function testArgs(command: string): { head: string; args: { arg: string; test: string }[] } {
+  const parts = splitCommand(command);
+  if (!parts) return { head: command, args: [] };
+  const from = parts.folder ? `${parts.folder}/` : "";
+  return { head: parts.head, args: parts.args.map((arg) => ({ arg, test: `${from}${unquote(arg)}` })) };
 }
 
-/** *commands* cut to the arguments that run *files*, and the files none of them runs. */
-export function narrowCommands(commands: string[], files: string[]): { commands: string[]; missing: string[] } {
-  const wanted = new Set(files.map(fileOf));
-  const covered = new Set<string>();
+/**
+ * *commands* cut to the arguments that run *tests*, and the tests none of them
+ * runs whole. A file runs every test in it; a single test runs only itself.
+ */
+export function narrowCommands(commands: string[], tests: string[]): { commands: string[]; missing: string[] } {
+  const files = new Set(tests.map(fileOf));
+  const left = new Set(tests);
+  const ran = new Set<string>();
   const cut: string[] = [];
   for (const command of commands) {
-    const parts = splitCommand(command);
-    // Every test of a wanted file, unless an earlier command runs that file.
-    const kept = (parts?.args ?? [])
-      .map((arg) => ({ arg, file: argFile(arg, parts!.folder) }))
-      .filter(({ file }) => wanted.has(file) && !covered.has(file));
-    for (const k of kept) covered.add(k.file);
-    if (parts && kept.length > 0) cut.push([parts.head, ...kept.map((k) => k.arg)].join(" "));
+    const { head, args } = testArgs(command);
+    const kept = args.filter(({ test }) => {
+      const file = fileOf(test);
+      if (ran.has(file) || ran.has(test)) return false;
+      const hits = test === file ? files.has(file) : left.has(test) || left.has(file);
+      if (!hits) return false;
+      ran.add(test);
+      return true;
+    });
+    for (const t of tests) if (ran.has(t) || ran.has(fileOf(t))) left.delete(t);
+    if (kept.length > 0) cut.push([head, ...kept.map((k) => k.arg)].join(" "));
   }
-  return { commands: cut, missing: files.filter((f) => !covered.has(fileOf(f))) };
+  return { commands: cut, missing: tests.filter((t) => left.has(t)) };
 }
 
 /** The commands that name none of *files*: they run whole packages (Go, Rust, JVM, Ruby, .NET). */
-const packageCommands = (commands: string[], files: string[]) => commands.filter((c) => narrowCommands([c], files).commands.length === 0);
+function packageCommands(commands: string[], files: string[]): string[] {
+  const known = new Set(files);
+  return commands.filter((c) => !testArgs(c).args.some((a) => known.has(fileOf(a.test))));
+}
+
+/** *commands* without the arguments that name a file in *gone*; one that named nothing else goes too. */
+function withoutFiles(commands: string[], gone: ReadonlySet<string>): string[] {
+  if (gone.size === 0) return commands;
+  return commands.flatMap((c) => {
+    const { head, args } = testArgs(c);
+    const kept = args.filter((a) => !gone.has(fileOf(a.test)));
+    if (kept.length === args.length) return [c];
+    return kept.length > 0 ? [[head, ...kept.map((k) => k.arg)].join(" ")] : [];
+  });
+}
 
 /** What *commands* say about the listed tests. */
 function commandFacts(commands: string[], list: ListedTest[]): Pick<ReviewTests, "commands" | "packages" | "commanded"> {
-  const files = list.map((t) => t.file);
-  return { commands, packages: packageCommands(commands, files), commanded: files.length - narrowCommands(commands, files).missing.length };
+  const { missing } = narrowCommands(commands, list.map((t) => t.path));
+  return { commands, packages: packageCommands(commands, list.map((t) => t.file)), commanded: list.length - missing.length };
 }
 
 interface Found {
-  /** Files of the listed tests, in run order. */
+  /** The listed tests, in run order. */
   list: string[];
   why: Record<string, string>;
   /** Tests the blast radius ties straight to a changed file. */
@@ -186,16 +212,19 @@ interface Found {
  * the ones tied straight to a changed file. A change with neither gets the
  * tests that name its files. Never a test that only runs with every change.
  */
-function closestTests({ list: listed, why, direct, changed, commands }: Found): ClosestTests {
-  const list = [...new Set(listed)];
+function closestTests({ list: listed, why, direct: tied, changed, commands }: Found): ClosestTests {
+  const [list, direct] = [listed, tied].map((tests) => [...new Set(tests.map(fileOf))]) as [string[], string[]];
+  const all = [...new Set([...listed, ...tied])];
   const known = new Set([...list, ...direct]);
   const pick = (files: string[], what: string): ClosestTests => {
-    const { commands: cut, missing } = narrowCommands(commands, files);
+    // A file listed whole already runs each test named in it.
+    const tests = files.flatMap((f) => (all.includes(f) ? [f] : all.filter((t) => fileOf(t) === f)));
+    const { commands: cut, missing } = narrowCommands(commands, tests);
     const packages = missing.length > 0 ? packageCommands(commands, [...known]) : [];
-    return { files, what, commands: cut, withoutCommand: missing, packages };
+    return { files, tests, what, commands: cut, withoutCommand: missing, packages };
   };
   const edited = [...changed].filter((p) => known.has(p));
-  const others = [...new Set(direct)].filter((p) => !changed.has(p));
+  const others = direct.filter((p) => !changed.has(p));
   if (others.length > 0 && others.length + edited.length <= CLOSEST_MAX)
     return pick(
       [...edited, ...others],
@@ -220,7 +249,9 @@ function selectedWhy(t: ChangeTestsBlock, list: ListedTest[], total: number, apa
   const what = naming > 0 && naming === own ? "the changed files" : "the changed code";
   const parts: string[] = [];
   if (own > 0) parts.push(own === total ? `${own === 1 ? "It" : "They"} ${verb} ${what}.` : `${formatNumber(own)} of them ${verb} ${what}.`);
-  if (apart > 0) parts.push(`${formatNumber(apart)} import it only through other files.`);
+  const [scoped, closure] = [t.broadcast_total ?? 0, t.import_closure_total ?? 0];
+  if (scoped > 0) parts.push(`${formatNumber(scoped)} ${scoped === 1 ? "runs" : "run"} under a conftest.py that reaches it.`);
+  if (closure > 0) parts.push(`${formatNumber(closure)} ${closure === 1 ? "imports" : "import"} it only through other files.`);
   if (always > 0) parts.push(`${own + apart > 0 ? "The other" : "These"} ${formatNumber(always)} run with every change, ${ALWAYS_WHY}.`);
   return parts.join(" ");
 }
@@ -250,10 +281,21 @@ function listNoteOf(t: ChangeTestsBlock, list: ListedTest[], total: number, file
 
 type Result = BlastRadiusResponse;
 
-const recFile = (r: { test_file?: string | null; test_id: string }) => r.test_file ?? fileOf(r.test_id);
+type Recommendation = NonNullable<Result["test_impact"]>["recommendations"][number];
 
-function blastDirect(result: Result): string[] {
-  return (result.test_impact?.recommendations ?? []).map(recFile);
+/** A recommended test with its file in front, so it can be found and compared: `tests/a.py::test_x`. */
+function testOf(r: Recommendation): string {
+  return !r.test_file || r.test_id === r.test_file || r.test_id.startsWith(`${r.test_file}::`) ? r.test_id : `${r.test_file}::${r.test_id}`;
+}
+
+/** The recommended tests that can still run, one row each, and the commands for them. */
+function blastTests(result: Result): { recs: Map<string, Recommendation>; gone: Recommendation[]; commands: string[] } {
+  const all = result.test_impact?.recommendations ?? [];
+  // A current server leaves these out itself; an older one lists a test whose file is deleted.
+  const gone = all.filter((r) => r.stale_reason === "test_file_missing");
+  const files = new Set(gone.map((r) => fileOf(testOf(r))));
+  const recs = new Map(all.filter((r) => !gone.includes(r)).map((r) => [testOf(r), r]));
+  return { recs, gone, commands: withoutFiles(result.test_commands ?? [], files) };
 }
 
 /** Every test has to run: why, and which go first. */
@@ -309,12 +351,13 @@ function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySe
   const files = filesIn(t, list, total, unit, share);
   const { what, ...size } = sizeWords(total, unit, files, share);
   const commands = review.test_commands ?? [];
+  const blast = blastTests(result);
   const closest = closestTests({
-    list: list.map((x) => x.file),
+    list: list.map((x) => x.path),
     why,
-    direct: blastDirect(result),
+    direct: [...blast.recs.keys()],
     changed,
-    commands: [...new Set([...commands, ...(result.test_commands ?? [])])],
+    commands: [...new Set([...commands, ...blast.commands])],
   });
   const base = {
     total,
@@ -354,20 +397,29 @@ export function testsLimited(impact: Result["test_impact"]): boolean {
   return ["unavailable", "degraded"].includes(impact.coverage.status) || impact.analysis.partial || impact.analysis.stale;
 }
 
+const LINKED = "imports, calls or shared fixtures";
+
+/** Why the blast radius recommends its tests: only coverage shows that one runs the change. */
+function foundWhy(total: number, measured: number, edited: number): string {
+  if (measured === 0) return `The index links them to these files through ${LINKED}. No coverage data confirms that they run them.`;
+  const ran = measured === total ? "Coverage shows that they run these files." : `Coverage shows that ${formatNumber(measured)} of them run these files, the rest are linked to them through ${LINKED}.`;
+  return edited > 0 ? `${ran} ${count(edited, "test")} changed after that coverage was measured, so for ${edited === 1 ? "it" : "them"} it may be out of date.` : ran;
+}
+
+function foundWords(r: Recommendation, file: string, changed: ReadonlySet<string>): string | null {
+  if (changed.has(file)) return WHY["changed-test"]!;
+  if (r.basis !== "measured") return null;
+  return r.stale ? "ran the changed code before this test changed" : WHY.coverage!;
+}
+
 /** The same facts from the tests the blast radius found, for a change without a selection. */
 function fromBlast(result: Result, changed: ReadonlySet<string>): ReviewTests {
   const impact = result.test_impact;
-  const recs = impact?.recommendations ?? [];
-  const total = Math.max(impact?.recommendations_total ?? 0, recs.length);
-  const measured = impact?.recommendations_by_primary_basis?.measured ?? 0;
-  const commands = result.test_commands ?? [];
-  // One row per test: a file with several tests in the list names each of them.
-  const byId = new Map(recs.map((r) => [r.test_id, r]));
-  const list = [...byId.values()].map((r) => ({
-    path: r.test_id,
-    file: recFile(r),
-    why: changed.has(recFile(r)) ? WHY["changed-test"]! : r.basis === "measured" ? WHY.coverage! : null,
-  }));
+  const { recs, gone, commands } = blastTests(result);
+  const total = Math.max((impact?.recommendations_total ?? 0) - gone.length, recs.size);
+  const measured = (impact?.recommendations_by_primary_basis?.measured ?? 0) - gone.filter((r) => r.basis === "measured").length;
+  const edited = [...recs.values()].filter((r) => r.basis === "measured" && r.stale).length;
+  const list = [...recs].map(([path, r]) => ({ path, file: fileOf(path), why: foundWords(r, fileOf(path), changed) }));
   const base = {
     total,
     unit: "test" as const,
@@ -375,7 +427,7 @@ function fromBlast(result: Result, changed: ReadonlySet<string>): ReviewTests {
     hint: null,
     reasons: [],
     moreReasons: 0,
-    closest: closestTests({ list: list.map((x) => x.file), why: {}, direct: blastDirect(result), changed, commands }),
+    closest: closestTests({ list: list.map((x) => x.path), why: {}, direct: [...recs.keys()], changed, commands }),
     ...commandFacts(commands, list),
     list,
     listNote: total > list.length ? `The first ${formatNumber(list.length)} of ${formatNumber(total)} are listed.` : null,
@@ -389,7 +441,7 @@ function fromBlast(result: Result, changed: ReadonlySet<string>): ReviewTests {
       head: "No test found for these files.",
       why: testsLimited(impact)
         ? "Coverage data is limited here, so that does not mean none are needed."
-        : "No test in the index runs or imports them.",
+        : "No test in the index reaches them.",
     };
   return {
     ...base,
@@ -397,10 +449,7 @@ function fromBlast(result: Result, changed: ReadonlySet<string>): ReviewTests {
     figure: formatNumber(total),
     figureNote: total === 1 ? "test" : "tests",
     head: `Run ${count(total, "test")}.`,
-    why:
-      measured > 0
-        ? `Coverage shows ${measured === total ? "that they run" : `that ${formatNumber(measured)} of them run`} these files${measured === total ? "." : ", the rest import them."}`
-        : "They import these files. No coverage data confirms that they run them.",
+    why: foundWhy(total, measured, edited),
   };
 }
 
@@ -408,4 +457,9 @@ function fromBlast(result: Result, changed: ReadonlySet<string>): ReviewTests {
 export function readTests(review: ChangeReview | null | undefined, result: Result, changedFiles: string[]): ReviewTests {
   const changed = new Set(changedFiles);
   return review ? fromSelection(review, result, changed) : fromBlast(result, changed);
+}
+
+/** "the 2 closest test files", or the single tests where only those are known: what the closest commands run. */
+export function closestRun({ tests, withoutCommand }: ClosestTests): string {
+  return `the ${count(tests.length - withoutCommand.length, tests.some((t) => t.includes("::")) ? "closest test" : "closest test file")}`;
 }

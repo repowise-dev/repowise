@@ -72,9 +72,9 @@ function listStep(t: ReviewTests): string[] {
   const unlisted = Math.max(0, t.total - t.list.length);
   if (left.length + unlisted === 0) return [];
   const head = `${done.size > 0 ? "The other " : ""}${count(left.length + unlisted, t.unit)}.`;
-  const { commands, missing } = narrowCommands(t.commands, left.map((x) => x.file));
+  const { commands, missing } = narrowCommands(t.commands, left.map((x) => x.path));
   const without = new Set(missing);
-  const names = left.filter((x) => without.has(x.file)).map((x) => x.path);
+  const names = left.filter((x) => without.has(x.path)).map((x) => x.path);
   // Step 1 already gives the package commands when it needs them.
   const packages = t.packages.filter((c) => !t.closest.packages.includes(c));
   const out = [head];
