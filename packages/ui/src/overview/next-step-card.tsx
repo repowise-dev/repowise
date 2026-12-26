@@ -37,15 +37,15 @@ export interface NextStepCopy {
   /** Under the agent step while sync is open too. */
   agentThen: string;
   /** The agent step's copy button, when the host passes its prompt. */
-  copyPrompt: string;
-  copied: string;
-  copyFailed: string;
+  copyPrompt?: string;
+  copied?: string;
+  copyFailed?: string;
   syncTitle: string;
   syncBody: string;
   syncAction: string;
 }
 
-export const NEXT_STEP_COPY: NextStepCopy = {
+export const NEXT_STEP_COPY: Required<NextStepCopy> = {
   next: "Next",
   stepOf: (step, total) => `Step ${step} of ${total}`,
   progress: (done, total) => `${done} of ${total} setup steps done`,

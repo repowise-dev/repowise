@@ -46,6 +46,36 @@ describe("NextStepHost", () => {
     expect(await copied()).toContain("repowise agents add");
   });
 
+  it("says nothing about installed agents before Setup has listed them, then names the one here", async () => {
+    const first = firstSetup({ state: "none" });
+    const { rerender } = render(<NextStepHost repoId="r1" repoName="orbit" first={first} />);
+    const early = await copied();
+    expect(early).toContain("`repowise agents add`");
+    expect(early).not.toContain("No coding agent");
+
+    writeText.mockClear();
+    const known = setupFixture({ setup: stepsFixture([], { agent: { state: "none" } }) });
+    read.data = {
+      ...known,
+      agents: (known.agents ?? []).map((a) => ({ ...a, connected: false, installed: a.id === "cursor" })),
+    };
+    rerender(<NextStepHost repoId="r1" repoName="orbit" first={first} />);
+    expect(screen.getByRole("heading", { name: "Connect your agent" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Cop(y prompt|ied)/ }));
+    await waitFor(() => expect(writeText.mock.calls[0]?.[0]).toContain("Cursor is installed but not connected"));
+  });
+
+  it("keeps the first paint's choice when Setup reads the hook as off but lists no sync step", () => {
+    const first = firstSetup({ state: "called" });
+    const { container, rerender } = render(<NextStepHost repoId="r1" repoName="orbit" first={first} />);
+    read.data = setupFixture({
+      sync: { installed: false, detail: "" },
+      setup: stepsFixture([], { agent: { state: "called" } }),
+    });
+    rerender(<NextStepHost repoId="r1" repoName="orbit" first={first} />);
+    expect(container.textContent).toBe("");
+  });
+
   it("leaves the place empty from the start when both steps are done", () => {
     const { container } = render(
       <NextStepHost repoId="r1" repoName="orbit" first={firstSetup({ state: "called" })} />,

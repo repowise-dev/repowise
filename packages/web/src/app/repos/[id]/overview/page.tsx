@@ -12,6 +12,7 @@ import type { ChangeCandidatesResponse } from "@repowise-dev/types/blast-radius"
 import { getProviders } from "@/lib/api/providers";
 import { getCommitHealthSummary } from "@/lib/api/git";
 import { NextStepHost } from "@/components/overview/next-step-host";
+import { syncStepOpen } from "@/components/setup/setup-rows";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
@@ -287,7 +288,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
               view?.setup
                 ? {
                     setup: view.setup,
-                    syncOpen: setupActions.some((a) => a.rule === "sync_hook_missing"),
+                    syncOpen: syncStepOpen(setupActions),
                     indexUpToDate: indexFreshness(repo) === "current",
                   }
                 : null

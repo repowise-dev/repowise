@@ -322,6 +322,8 @@
           "other": "其他工作"
         }
       },
+      "loadErrorTitle": "无法加载提交",
+      "loadErrorBody": "无法从服务器读取提交列表。请重新加载页面重试。",
       "emptyTitle": "此索引中没有提交",
       "emptyAction": "前往概览",
       "title": "提交",

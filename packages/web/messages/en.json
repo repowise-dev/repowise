@@ -322,6 +322,8 @@
           "other": "other work"
         }
       },
+      "loadErrorTitle": "Could not load commits",
+      "loadErrorBody": "The commit list could not be read from the server. Reload the page to try again.",
       "emptyTitle": "No commits in this index",
       "emptyAction": "Go to overview",
       "title": "Commits",

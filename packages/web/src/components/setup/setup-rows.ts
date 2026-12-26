@@ -394,9 +394,16 @@ function agentOffRow(c: AgentCtx): SetupRow {
   };
 }
 
-/** The prompt that connects an agent, naming the one installed here when it is known. */
-export function connectAgentPrompt(agents: SetupAgent[], repoName: string): SetupPromptRow {
-  return agentOffRow(agentCtx(agents, repoName)).prompt;
+/** The prompt that connects an agent, naming the one installed here. Null *agents* are not read
+ *  yet: the prompt then says nothing about them, and the command finds the installed ones itself. */
+export function connectAgentPrompt(agents: SetupAgent[] | null, repoName: string): SetupPromptRow {
+  if (agents) return agentOffRow(agentCtx(agents, repoName)).prompt;
+  return agentCtx([], repoName).prompt("No agent has called this index yet.");
+}
+
+/** Whether the sync step is among the open setup steps. */
+export function syncStepOpen(steps: readonly { rule: string }[]): boolean {
+  return steps.some((s) => s.rule === "sync_hook_missing");
 }
 
 function agentRow(s: SetupResponse, o: DeriveOptions): SetupRow {

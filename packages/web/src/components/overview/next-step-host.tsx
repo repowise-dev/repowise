@@ -26,6 +26,7 @@ import {
   ladderFacts,
   ladderProgress,
   rungDone,
+  syncStepOpen,
   type LadderFacts,
 } from "@/components/setup/setup-rows";
 import { useSetupData } from "@/components/setup/use-setup";
@@ -74,13 +75,15 @@ interface StepFacts {
 
 function factsFromSetup(data: SetupResponse): StepFacts {
   const ladder = ladderFacts(data);
-  // With the steps unreadable, the calls still say whether an agent has called.
+  // With the steps unreadable, the calls and the hook still say what is done.
   const called = ladder ? rungDone(ladder, 2) : data.calls.first_call_at ? true : data.calls_available ? false : null;
+  const { setup } = data;
   return {
     ladder,
-    agentConnected: data.setup?.onboarding_step?.stage === "connect_agent" ? false : called,
-    agentWaiting: data.setup?.agent?.state === "configured",
-    syncOpen: data.sync.installed === false || (data.setup?.actions ?? []).some((a) => a.rule === "sync_hook_missing"),
+    // The steps are the list the page read, so both reads choose the same step.
+    agentConnected: setup?.agent ? setup.agent.state === "called" : called,
+    agentWaiting: setup?.agent?.state === "configured",
+    syncOpen: setup ? syncStepOpen(setup.actions ?? []) : data.sync.installed === false,
   };
 }
 
@@ -126,7 +129,7 @@ export function NextStepHost({
   const agentPrompt = () =>
     agentWaiting
       ? firstPrompts(repoName, { hotspot: hotspotPath })[hotspotPath ? 1 : 0]!
-      : buildSetupAiPrompt(connectAgentPrompt(data?.agents ?? [], repoName));
+      : buildSetupAiPrompt(connectAgentPrompt(data?.agents_available ? (data.agents ?? []) : null, repoName));
   return (
     <NextStepCard
       step={nextStep({ agentConnected, syncOpen })}
