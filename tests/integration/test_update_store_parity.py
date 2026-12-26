@@ -1004,8 +1004,9 @@ def test_every_known_difference_still_occurs(replays: Replays) -> None:
 
 @_replayed
 def test_every_stored_file_is_compared_or_a_known_cache(replays: Replays) -> None:
-    for store in replays.stores(_STEPS[-1]):
-        assert unknown_files(store) == []
+    for step in ("first", *_STEPS):
+        for store in replays.stores(step):
+            assert unknown_files(store) == [], (step, store)
 
 
 @_replayed

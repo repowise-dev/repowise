@@ -186,17 +186,17 @@ class _Store:
             rows[name][row] += 1
         return columns, rows
 
-    def file(self, name: str) -> Counter[tuple[str, str]] | None:
+    def file(self, name: str) -> list[tuple[str, str]] | None:
         path = self.folder / name
         if not path.exists():
             return None
         text = path.read_text(encoding="utf-8")
         if not name.endswith(".json"):
-            return Counter(("", line) for line in text.splitlines())
+            return [("", line) for line in text.splitlines()]
         data = _without_clocks(json.loads(text))
         if name == "state.json":
             data = {k: v for k, v in data.items() if k not in STATE_RUN_KEYS}
-        return Counter((where, self.value(leaf)) for where, leaf in _leaves(data))
+        return [(where, self.value(leaf)) for where, leaf in _leaves(data)]
 
 
 def _quoted(columns: Iterable[str]) -> str:
@@ -220,11 +220,11 @@ def _without_clocks(data: Any) -> Any:
 
 
 def _leaves(data: Any, path: str = "") -> Iterator[tuple[str, str]]:
-    """Every leaf with its path. A list is a bag of whole items."""
+    """Every leaf with its path. The items of a list stay whole."""
     if data in ({}, []):
         yield path, json.dumps(data)
     elif isinstance(data, dict):
-        for key, value in data.items():
+        for key, value in sorted(data.items()):
             yield from _leaves(value, f"{path}/{key}")
     elif isinstance(data, list):
         yield from ((f"{path}[]", json.dumps(item, sort_keys=True)) for item in data)
@@ -287,10 +287,14 @@ def _file_differences(name: str, left: _Store, right: _Store) -> Iterator[Differ
         if ours is not theirs:
             yield Difference(name, "the file", ours is not None, theirs is not None)
         return
-    for where, value in (ours - theirs).elements():
+    mine, other = Counter(ours), Counter(theirs)
+    for where, value in (mine - other).elements():
         yield Difference(f"{name}:{where}", where, value, None)
-    for where, value in (theirs - ours).elements():
+    for where, value in (other - mine).elements():
         yield Difference(f"{name}:{where}", where, None, value)
+    if mine == other and ours != theirs:
+        moved = next((a, b) for a, b in zip(ours, theirs, strict=True) if a != b)
+        yield Difference(f"{name}: order", moved[0][0], *moved)
 
 
 def compare(
