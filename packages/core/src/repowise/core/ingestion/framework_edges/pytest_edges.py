@@ -134,7 +134,7 @@ def _test_class_globs(repo_path: Path | None) -> tuple[str, ...]:
     """
     if repo_path is None:
         return _DEFAULT_TEST_CLASS_GLOBS
-    for name in ("pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg"):
+    for name in ("pyproject.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"):
         try:
             text = (repo_path / name).read_text(encoding="utf-8", errors="ignore")
         except OSError:
