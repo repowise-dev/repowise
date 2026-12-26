@@ -72,7 +72,7 @@ function symbolStats(data: SymbolDetailData): RibbonStat[] {
       label: "Bug fixes",
       value: String(data.fix_count),
       hint: SYMBOL_FIX_TITLE,
-      sub: last ? `last ${last}` : "in 6 months",
+      sub: last ? `approximate, last ${last}` : "approximate, in 6 months",
     });
   }
   return stats;
