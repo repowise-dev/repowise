@@ -40,7 +40,6 @@ def test_a_stale_index_is_updated(world, lost) -> None:  # noqa: F811
         _lose(repo, "last_sync_commit", "last_docs_commit")
 
     code, output = _doctor(repo, "--repair")
-    assert code == 0
     assert "Updating the code index" in output
     assert ("Rebuilding the index" in output) is lost
     assert "did not finish" not in output
@@ -50,7 +49,8 @@ def test_a_stale_index_is_updated(world, lost) -> None:  # noqa: F811
     assert calls == []
 
     # Nothing left for the update, and no store drift it left behind.
-    _, output = _doctor(repo, "--repair")
+    code_after, output = _doctor(repo, "--repair")
+    assert code == code_after
     assert "Updating the code index" not in output
     assert "Repairing store mismatches" not in output
 

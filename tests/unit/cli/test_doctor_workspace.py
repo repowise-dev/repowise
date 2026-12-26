@@ -77,7 +77,7 @@ def test_workspace_checks_repair_syncs_drift(tmp_path: Path) -> None:
     )
     cfg.save(tmp_path)
 
-    _run_workspace_checks(tmp_path, cfg, repair=True)
+    assert _run_workspace_checks(tmp_path, cfg, repair=True) == []
     assert cfg.get_repo("backend").last_commit_at_index == real_sha
 
 
@@ -96,7 +96,7 @@ def test_workspace_checks_repair_drops_dead_entries(tmp_path: Path) -> None:
     )
     cfg.save(tmp_path)
 
-    _run_workspace_checks(tmp_path, cfg, repair=True)
+    assert _run_workspace_checks(tmp_path, cfg, repair=True) == []
     aliases = cfg.repo_aliases()
     assert "backend" in aliases
     assert "ghost" not in aliases

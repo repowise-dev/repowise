@@ -2209,7 +2209,7 @@ repowise reindex --embedder gemini --batch-size 50
 
 Check the install, the index and every agent's wiring: the git repo and `.repowise/`, settings, the database and its
 sync with the vector and full-text stores, providers, the post-commit and agent hooks, the Claude Code MCP server
-(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1. A `warn` does not.
+(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1. A `warn` does not. After `--repair`, doctor checks again, shows the rows that changed or still fail, and exits by that result.
 
 ```bash
 repowise doctor --workspace --repair

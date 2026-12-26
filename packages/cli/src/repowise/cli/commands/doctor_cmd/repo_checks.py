@@ -43,7 +43,7 @@ from ._checks.stores import (
     _is_stub_fallback_row,
     store_checks,
 )
-from ._render import render_checks
+from ._render import render_after_repair, render_checks
 from ._repair import run_repair
 from ._types import DoctorCheck
 
@@ -100,7 +100,7 @@ def _run_repo_checks(
 ) -> tuple[bool, list[DoctorCheck]]:
     """Run the standard health checks against one repo.
 
-    Returns ``(all_ok, checks)``. Extracted so workspace mode can iterate
+    Returns ``(all_ok, checks)``, read again after a repair. Extracted so workspace mode can iterate
     over every repo without duplicating the full check body. When
     ``fmt != "table"`` the table and advisory lines are not printed (repair
     is also skipped; callers must not pass ``repair=True`` with a
@@ -114,5 +114,11 @@ def _run_repo_checks(
 
     render_checks(ctx, checks, all_ok)
     if repair:
-        all_ok = run_repair(ctx, repo_ok=all_ok) and all_ok
+        repairable = ctx.repairable()
+        finished = run_repair(ctx, repo_ok=all_ok)
+        if repairable:
+            before = checks
+            ctx, checks = _collect(repo_path, quick=quick)
+            all_ok = finished and all(c.ok for c in checks)
+            render_after_repair(ctx, before, checks, all_ok)
     return all_ok, checks

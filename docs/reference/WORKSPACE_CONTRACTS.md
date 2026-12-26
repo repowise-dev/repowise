@@ -295,6 +295,7 @@ The [breaking-change guard](../scale/WORKSPACES.md#breaking-change-guard) report
 
 - Fields are compared for proto, for typed signatures and for OpenAPI `3.0.x` to `3.2.x` within the boundary below.
 - Only repos read in both runs are compared. A repo whose index is missing or cannot be opened is left out with a warning in the log, not reported as removed.
+- The first update after an upgrade that reads contracts in a new way reports nothing for a repo still at the same commit. In a repo with new commits it reports removed routes, methods and topics, and does not compare fields.
 - A widened request enum is compatible and stays quiet. A rename reads as a removal and an addition.
 - `GET /api/workspace/breaking-changes` takes `repo` and `severity`.
 
