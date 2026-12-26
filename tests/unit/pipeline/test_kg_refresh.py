@@ -479,6 +479,7 @@ async def test_an_unreadable_store_keeps_the_prior_artifact(tmp_path):
     repo = _repo()
     _write_kg_json(tmp_path, {"nodes": [], "layers": [], "tour": []})
     (tmp_path / ".repowise" / "wiki.db").write_bytes(b"not a database" * 100)
+    failures: list[str] = []
 
     assert (
         await refresh_knowledge_graph(
@@ -490,6 +491,8 @@ async def test_an_unreadable_store_keeps_the_prior_artifact(tmp_path):
             None,
             prior_fingerprint="0000000000000000",
             changed_paths=["src/a.py"],
+            failures=failures,
         )
         is None
     )
+    assert failures == ["stored git history unreadable"]

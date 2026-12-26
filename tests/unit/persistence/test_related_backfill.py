@@ -15,7 +15,7 @@ from repowise.core.persistence.crud import (
     upsert_git_metadata_bulk,
     upsert_page,
 )
-from repowise.core.persistence.models import Page
+from repowise.core.persistence.models import GraphNode, Page
 from tests.unit.persistence.helpers import insert_repo, make_page_kwargs
 
 
@@ -74,88 +74,178 @@ async def test_backfill_reads_siblings_from_the_module_page(async_session):
     ] == [("imports", "file_page:b.py"), ("same-module", "file_page:m.py")]
 
 
-async def test_backfill_keeps_siblings_no_module_page_records(async_session):
+async def test_siblings_count_towards_the_caps(async_session):
+    """No page lists more than 5 pages per reason and 12 in all, siblings too."""
     repo = await insert_repo(async_session)
-    sibling = {
-        "target_page_id": "file_page:m.py",
-        "title": "m.py",
-        "reason": "same-module",
-        "weight": 0.0,
-    }
-    await upsert_page(  # shares its path with the sibling, and is read first
-        async_session,
-        **make_page_kwargs(
-            repo.id, page_id="api_contract:m.py", page_type="api_contract", target_path="m.py"
-        ),
-    )
-    await _insert_page(async_session, repo.id, "a.py", metadata={"related_pages": [sibling]})
-    await _insert_page(async_session, repo.id, "b.py")
-    await _insert_page(async_session, repo.id, "m.py")
-
-    await backfill_related_pages(async_session, repo.id, import_edges=[("a.py", "b.py")])
-
-    rel = await _related_of(async_session, "file_page:a.py")
-    assert [r["reason"] for r in rel] == ["imports", "same-module"]
-    assert rel[1] == sibling
-
-
-async def test_kept_siblings_count_towards_the_caps(async_session):
-    """No page lists more than 5 pages per reason and 12 in all, with kept siblings too."""
-    repo = await insert_repo(async_session)
-    kept = [
-        {
-            "target_page_id": f"file_page:s{n}.py",
-            "title": f"s{n}.py",
-            "reason": "same-module",
-            "weight": 0.0,
-        }
-        for n in range(5)
-    ]
-    await _insert_page(async_session, repo.id, "a.py", metadata={"related_pages": kept})
-    for n in range(5):
-        for path in (f"i{n}.py", f"u{n}.py", f"s{n}.py"):
-            await _insert_page(async_session, repo.id, path)
+    paths = ["a.py", *(f"{kind}{n}.py" for kind in "ius" for n in range(5))]
+    for path in paths:
+        await _insert_page(async_session, repo.id, path)
+        async_session.add(GraphNode(repository_id=repo.id, node_id=path, language="python"))
     edges = [("a.py", f"i{n}.py") for n in range(5)] + [(f"u{n}.py", "a.py") for n in range(5)]
 
     await backfill_related_pages(async_session, repo.id, import_edges=edges)
 
     rel = await _related_of(async_session, "file_page:a.py")
     assert Counter(r["reason"] for r in rel) == {"imports": 5, "imported-by": 5, "same-module": 2}
-    assert rel[10:] == kept[:2]
 
 
-async def test_backfill_drops_siblings_that_left(async_session):
-    """A sibling that is gone, or that a module page now places, is not kept."""
+async def _siblings_after_an_update(session, modules, added, tests=(), contracts=(), unpaged=()):
+    """``path -> same-module links`` once *added* are pages that no module page lists.
+
+    *contracts* have an API page instead, and *unpaged* no page of their own.
+    """
+    repo = await insert_repo(session)
+    listed = [path for members in modules.values() for path in members]
+    for path in (*listed, *added, *contracts, *unpaged):
+        if path in contracts:
+            await upsert_page(
+                session,
+                **make_page_kwargs(
+                    repo.id,
+                    page_id=f"api_contract:{path}",
+                    page_type="api_contract",
+                    target_path=path,
+                ),
+            )
+        elif path not in unpaged:
+            await _insert_page(session, repo.id, path)
+        language = "markdown" if path.endswith(".md") else "python"
+        session.add(
+            GraphNode(
+                repository_id=repo.id, node_id=path, language=language, is_test=path in tests
+            )
+        )
+    for target, members in modules.items():
+        await upsert_page(
+            session,
+            **make_page_kwargs(
+                repo.id,
+                page_id=f"module_page:{target}",
+                page_type="module_page",
+                target_path=target,
+                metadata={"file_paths": [*members, f"{target}/deleted.py"]},
+            ),
+        )
+
+    await backfill_related_pages(session, repo.id)
+
+    found = {}
+    for path in (*listed, *added):
+        related = await _related_of(session, f"file_page:{path}")
+        found[path] = [r["target_page_id"].removeprefix("file_page:") for r in related]
+    return found
+
+
+async def test_a_new_file_joins_the_module_a_full_index_puts_it_in(async_session):
+    """An update leaves the module page as it is, so the page does not list the file."""
+    found = await _siblings_after_an_update(
+        async_session,
+        {"shop": ["shop/a.py", "shop/c.py"]},
+        ["shop/b.py", "shop/test_a.py", "shop/notes.md"],
+        tests=("shop/test_a.py",),
+    )
+
+    assert found == {
+        "shop/a.py": ["shop/b.py", "shop/c.py"],
+        "shop/b.py": ["shop/a.py", "shop/c.py"],
+        "shop/c.py": ["shop/a.py", "shop/b.py"],
+        "shop/test_a.py": [],
+        "shop/notes.md": [],
+    }
+
+
+async def test_a_new_file_joins_a_wiki_of_support_files_alone(async_session):
+    found = await _siblings_after_an_update(
+        async_session, {"docs": ["docs/a.py", "docs/c.py"]}, ["docs/b.py"]
+    )
+
+    assert found["docs/b.py"] == ["docs/a.py", "docs/c.py"]
+
+
+async def test_a_new_file_a_full_index_groups_otherwise_has_no_siblings(async_session):
+    """Two modules that a full index would now make one: no guess, and theirs stay."""
+    found = await _siblings_after_an_update(
+        async_session,
+        {"shop": ["shop/a.py", "shop/c.py"], "web": ["web/x.py", "web/y.py"]},
+        ["shop/b.py"],
+    )
+
+    assert found["shop/b.py"] == []
+    assert found["shop/a.py"] == ["shop/c.py"]
+
+
+async def test_an_api_contract_is_not_the_code_a_wiki_of_support_files_lacks(async_session):
+    """A full index sets contracts aside first, so here too the examples are the subject."""
+    found = await _siblings_after_an_update(
+        async_session,
+        {"examples": ["examples/a.py", "examples/c.py"]},
+        ["examples/b.py"],
+        contracts=("api.py",),
+    )
+
+    assert found["examples/b.py"] == ["examples/a.py", "examples/c.py"]
+
+
+async def test_a_near_clone_without_a_page_does_not_split_a_module(async_session):
+    """A full index groups without the clones it drops; with this one the module is too big."""
+    listed = [f"shop/{part}/m{n:02}.py" for part, size in (("a", 7), ("b", 6)) for n in range(size)]
+
+    found = await _siblings_after_an_update(
+        async_session, {"shop": listed}, ["shop/a/new.py"], unpaged=("shop/a/clone.py",)
+    )
+
+    assert found["shop/a/new.py"] == listed[:5]
+
+
+async def test_new_files_that_make_a_module_of_their_own_are_siblings(async_session):
+    """Its page is not written yet; the siblings are those a full index gives them."""
+    modules = {"shop": [f"shop/a{n:02}.py" for n in range(30)]}
+    added = [f"web/b{n:02}.py" for n in range(30)]
+
+    found = await _siblings_after_an_update(async_session, modules, added)
+
+    assert found["web/b00.py"] == added[1:6]
+    assert found["shop/a00.py"] == modules["shop"][1:6]
+
+
+async def test_backlinks_come_from_the_links_of_every_stored_page(async_session):
+    """A page written alone has none from the pages the run left as they were."""
     repo = await insert_repo(async_session)
 
-    def sibling(path):
-        return {
-            "target_page_id": f"file_page:{path}",
-            "title": path,
-            "reason": "same-module",
-            "weight": 0.0,
-        }
+    def link(path, anchor):
+        return {"target_page_id": f"file_page:{path}", "anchor": anchor, "kind": "file"}
 
-    stale = {"related_pages": [sibling("gone.py"), sibling("m.py")]}
-    await _insert_page(async_session, repo.id, "loose.py", metadata=stale)
-    await _insert_page(
-        async_session, repo.id, "n.py", metadata={"related_pages": [sibling("x.py")]}
-    )
-    for path in ("m.py", "x.py"):
-        await _insert_page(async_session, repo.id, path)
+    await _insert_page(async_session, repo.id, "a.py", metadata={"backlinks": []})
     await _insert_page(
         async_session,
         repo.id,
-        "mod",
-        page_type="module_page",
-        metadata={"file_paths": ["m.py", "n.py"]},
+        "b.py",
+        metadata={"wiki_links": [link("a.py", "z"), link("a.py", "a"), link("gone.py", "g")]},
+    )
+    await _insert_page(
+        async_session,
+        repo.id,
+        "gone.py",
+        freshness_status="tombstone",
+        metadata={"wiki_links": [link("a.py", "a.py")]},
     )
 
-    await backfill_related_pages(async_session, repo.id, import_edges=[])
+    assert await backfill_related_pages(async_session, repo.id) == 2
 
-    assert await _related_of(async_session, "file_page:loose.py") == []
-    of_n = await _related_of(async_session, "file_page:n.py")
-    assert [r["target_page_id"] for r in of_n] == ["file_page:m.py"]
+    row = (
+        (await async_session.execute(select(Page).where(Page.id == "file_page:a.py")))
+        .scalars()
+        .one()
+    )
+    assert json.loads(row.metadata_json)["backlinks"] == [
+        {
+            "source_page_id": "file_page:b.py",
+            "source_title": "b.py",
+            "source_page_type": "file_page",
+            "anchor": "a",
+        }
+    ]
+    assert await backfill_related_pages(async_session, repo.id) == 0
 
 
 async def test_backfill_idempotent(async_session):

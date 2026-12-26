@@ -711,14 +711,14 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     ),
     Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
     DOCUMENT_SECTIONS_STEP,
-    # After the sections, which are related pages too.
-    Step("Related-pages backfill", backfill_related),
-    Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
         persist_knowledge_graph,
         when=lambda ctx: ctx.knowledge_graph_result is not None,
     ),
+    # After the sections, which are related pages too, and the layers, which place new files.
+    Step("Related-pages backfill", backfill_related),
+    Step("Page tree rebuild", rebuild_tree),
     Step("Decision purge", purge_retired_decisions),
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),

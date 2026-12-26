@@ -24,6 +24,7 @@ async def refresh_knowledge_graph(
     git_decay_map: Mapping[str, dict] | None = None,
     exclude_patterns: list[str] | None = None,
     log: LogFn | None = None,
+    failures: list[str] | None = None,
 ) -> Any | None:
     """Rebuild the KG skeleton + curation when the graph shape changed.
 
@@ -48,7 +49,8 @@ async def refresh_knowledge_graph(
 
     Returns the refreshed or patched result, or ``None`` when nothing moved
     (the persisted artifact is already current) or the rebuild failed (keep
-    the prior artifact rather than export a broken one).
+    the prior artifact rather than export a broken one). *failures* gets the
+    reason of a failed one, which a caller cannot tell from ``None``.
     """
     log = log or _noop_log
     changed_paths = set(changed_paths)
@@ -100,6 +102,8 @@ async def refresh_knowledge_graph(
             )
         elif prior_kg is not None and _has_store(repo_path):
             log("[yellow]Knowledge graph kept: stored git history unreadable[/yellow]")
+            if failures is not None:
+                failures.append("stored git history unreadable")
             return None
 
         kg = build_knowledge_graph_skeleton(
@@ -149,6 +153,8 @@ async def refresh_knowledge_graph(
         return kg
     except Exception as exc:
         log(f"[yellow]Knowledge-graph refresh skipped: {exc}[/yellow]")
+        if failures is not None:
+            failures.append(str(exc) or type(exc).__name__)
         return None
 
 

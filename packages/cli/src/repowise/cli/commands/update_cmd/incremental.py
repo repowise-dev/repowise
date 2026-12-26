@@ -262,12 +262,13 @@ def _refresh_knowledge_graph(
     changed_paths: list[str],
     git_decay_map: dict[str, dict],
     exclude_patterns: list[str] | None,
+    failures: list[str],
 ) -> Any | None:
     """Rebuild the KG skeleton + curation when the graph shape changed.
 
     Delegates to :mod:`repowise.core.pipeline.incremental`. Returns ``None``
     when the graph fingerprint is unchanged (artifact already current) or the
-    rebuild failed (keep the prior artifact).
+    rebuild failed (keep the prior artifact; the reason goes to *failures*).
     """
     from repowise.core.pipeline.incremental import refresh_knowledge_graph
 
@@ -284,6 +285,7 @@ def _refresh_knowledge_graph(
             git_decay_map=git_decay_map,
             exclude_patterns=exclude_patterns,
             log=console.print,
+            failures=failures,
         )
     )
 
