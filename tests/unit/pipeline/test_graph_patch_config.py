@@ -169,6 +169,10 @@ def test_a_config_edit_builds_the_call_resolver_only_for_registrations(
         pytest.param({"go.mod": _GO_MOD.replace("v1.0.0", "v1.2.0")}, id="go-require-bump"),
         pytest.param({"src/locales/en.json": '{"hi": "hi there"}\n'}, id="imported-data-json"),
         pytest.param({".github/workflows/ci.yml": "on: [push, pull_request]\n"}, id="ci-workflow"),
+        pytest.param(
+            {".github/workflows/ci.yml": None, ".github/workflows/test.yml": "on: push\n"},
+            id="workflow-renamed",
+        ),
         pytest.param({"requirements.txt": "httpx==0.2\n"}, id="requirements-txt"),
         pytest.param({"cmd/testdata/eval.test": "eval instant at 2m up\n  up 2\n"}, id="test-data"),
         pytest.param({"cmd/parser/expr.y": "%token NUMBER STRING\n%%\nexpr: NUMBER | STRING;\n"}, id="yacc-grammar"),
@@ -240,11 +244,6 @@ def test_edits_no_graph_step_reads_are_patched(
         ),
         pytest.param({"requirements-dev.txt": "pytest\n"}, "added or removed", id="unindexed-added"),
         pytest.param({"requirements.txt": None}, "added or removed", id="unindexed-removed"),
-        pytest.param(
-            {".github/workflows/ci.yml": None, ".github/workflows/test.yml": "on: push\n"},
-            "file removed",
-            id="workflow-renamed",
-        ),
         pytest.param({"web/package.json": '{"name": "w"}\n'}, "web/package.json", id="manifest-added"),
         pytest.param({"go.mod": None}, "go.mod: a field", id="go-mod-removed"),
         # The test-runner handler reads any jest./vitest./vite./playwright. json.
@@ -1169,6 +1168,10 @@ def assets(tmp_path: Path) -> tuple[Path, dict[str, list]]:
         pytest.param({".github/CODEOWNERS": "* @team\n"}, id="codeowners-added"),
         pytest.param({".editorconfig": None, ".env.example": "KEY=\n"}, id="repo-metadata"),
         pytest.param({"dist/agents.toml": "x = 1\n"}, id="unindexed-toml-added"),
+        pytest.param({"dist/data.json": "{}\n"}, id="unindexed-json-added"),
+        # No language of this tree has a resolver that looks at directories.
+        pytest.param({"public/img/new.png": "PNG\n"}, id="creates-its-directory"),
+        pytest.param({"public/fonts/a.woff2": None}, id="empties-its-directory"),
         pytest.param(
             {"cmd/testdata/eval.test": None, "cmd/testdata/eval2.test": "eval instant at 1m up\n"},
             id="test-data-renamed",
@@ -1194,14 +1197,9 @@ def test_unindexed_files_no_step_looks_for_are_added_and_removed_by_patch(
 @pytest.mark.parametrize(
     ("edits", "path"),
     [
-        # Resolvers decide from which directories exist.
-        pytest.param({"public/img/new.png": "PNG\n"}, "public/img/new.png", id="creates-its-directory"),
-        pytest.param({"public/fonts/a.woff2": None}, "public/fonts/a.woff2", id="empties-its-directory"),
         # Android resource readers list res/ directories.
         pytest.param({"app/res/drawable/b.png": "PNG\n"}, "app/res/drawable/b.png", id="under-res"),
         pytest.param({"Cargo.lock": "# lock\n"}, "Cargo.lock", id="lockfile"),
-        # tsconfig extends and package.json entries probe JSON by path.
-        pytest.param({"dist/data.json": "{}\n"}, "dist/data.json", id="unindexed-json"),
         pytest.param({"dist/gen.py": "def made():\n    return 1\n"}, "dist/gen.py", id="unindexed-source"),
     ],
 )
@@ -1231,7 +1229,10 @@ def test_unindexed_files_a_step_may_look_for_fall_back_when_added_or_removed(
         ("yarn.lock", False),
         ("app/res/drawable/a.png", False),
         ("tsconfig.base.json", False),
-        ("configs/base.json", False),
+        # A tsconfig may extend it: the record of what the last build read says so.
+        ("configs/base.json", True),
+        ("dist/gen.ts", True),
+        ("dist/page.html", True),
         ("dist/gen.py", False),
         (".gitignore", False),
     ],
