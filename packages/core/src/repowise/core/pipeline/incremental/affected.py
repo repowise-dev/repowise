@@ -868,7 +868,8 @@ def expand_scope(
     c_files = {p: pf for p, pf in parsed_files.items() if pf.file_info.language in _C_LANGUAGES}
     others = {p: pf for p, pf in parsed_files.items() if p not in c_files}
     source_map = graph_builder._source_map
-    # The calls of a file whose reads are kept are reached through those reads.
+    # The calls of a file whose reads are kept (Python, TypeScript, JavaScript, Rust) are
+    # reached through those reads (`_files_resting_on` below), on an annotated value too.
     unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
     spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
