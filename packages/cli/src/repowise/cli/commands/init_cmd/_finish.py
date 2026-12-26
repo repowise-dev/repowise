@@ -414,10 +414,9 @@ def _record_init_outcome(run: InitRun) -> None:
             top_language = max(lang_dist.items(), key=lambda kv: kv[1])[0]
 
         pages = getattr(result, "generated_pages", None) or []
-        if not run.effective_index_only and run.provider is not None:
-            docs_mode = "llm"
-        else:
-            docs_mode = "deterministic" if pages else "none"
+        docs_mode = _docs_mode(run)
+        if docs_mode == "deterministic" and not pages:
+            docs_mode = "none"
         buckets = {
             "file_count": getattr(result, "file_count", 0) or 0,
             "symbol_count": getattr(result, "symbol_count", 0) or 0,
@@ -621,6 +620,7 @@ def complete_setup(run: InitRun) -> None:
         result=run.result,
         start=run.start,
         effective_index_only=run.effective_index_only,
+        kept_docs=run.keep_written_docs,
         run_mode=opts.run_mode,
         provider=run.provider,
         setup=setup_outcome,
@@ -651,7 +651,7 @@ def _gaps(run: InitRun) -> list[str]:
         embed_error=embed_failure_message(
             run.scope_embedder, getattr(result, "embed_failed_pages", 0)
         ),
-        from_code=run.effective_index_only,
+        from_code=_docs_mode(run) != "llm",
     )
 
 

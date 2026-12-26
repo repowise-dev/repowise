@@ -44,15 +44,18 @@ def announce_index_only(run: InitRun) -> None:
             console.print("Building documentation from code [dim](no model, no spend).[/dim]")
 
 
+def _without_model(run: InitRun) -> tuple[str, str]:
+    """What a run no model writes does with the documentation, and the command that writes it."""
+    if run.go_on_without_model():
+        return "documentation kept as written", "repowise update"
+    return BUILT_FROM_CODE, MODEL_COMMAND
+
+
 def _leave_found_key(run: InitRun, provider: str) -> None:
     """Go on without the model *provider*'s key could reach: nobody chose it."""
     run.no_provider = True
     run.unused_provider = provider
-    run.keep_written_docs = run.prior_docs_mode == "llm"
-    if run.keep_written_docs:
-        mode, command = "documentation kept as written", "repowise update"
-    else:
-        mode, command = BUILT_FROM_CODE, MODEL_COMMAND
+    mode, command = _without_model(run)
     console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
     console.print(f"  {unused_key_note(provider, run.repo_path, command)}", soft_wrap=True)
 
@@ -90,12 +93,17 @@ def _resolve_or_fall_back(run: InitRun) -> None:
         if opts.provider_name is not None:
             raise
         run.no_provider = True
+        mode, command = _without_model(run)
         if not run.is_interactive:
-            console.print(f"[bold]repowise init[/bold] · {BUILT_FROM_CODE} · {run.repo_path}")
+            console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
+        instead = (
+            "The documentation a model already wrote stays as it is."
+            if run.keep_written_docs
+            else "Building documentation from code instead (no key, no spend)."
+        )
         console.print(
-            f"[{WARN}]No model configured.[/] Building documentation from "
-            "code instead (no key, no spend).\n"
-            f"[dim]Set a key (or pass --provider) and run [bold]{MODEL_COMMAND}"
+            f"[{WARN}]No model configured.[/] {instead}\n"
+            f"[dim]Set a key (or pass --provider) and run [bold]{command}"
             "[/bold] to have a model write it.[/dim]"
         )
         # A provider that was configured but could not be built is a different

@@ -218,6 +218,17 @@ def test_written_documentation_is_kept_when_the_key_is_not_used(
     (repo / ".repowise" / "config.yaml").write_text("embedder: mock\n", encoding="utf-8")
     before, pages = load_state(repo), _pages(repo)
     calls.clear()
+    _commit(repo)
+
+    result = _init(repo, *flags)
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    _assert_kept(repo, pages, before)
+    assert "repowise update --provider anthropic" in " ".join(result.output.split())
+
+
+def _commit(repo: Path) -> None:
     (repo / "pkg" / "util.py").write_text("def helper():\n    return 2\n", encoding="utf-8")
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "two"],
@@ -226,18 +237,129 @@ def test_written_documentation_is_kept_when_the_key_is_not_used(
         capture_output=True,
     )
 
-    result = _init(repo, *flags)
 
-    assert result.exit_code == 0, result.output
-    assert calls == []
-    assert _pages(repo) == pages
+def _assert_kept(repo: Path, pages: list[tuple], before: dict[str, Any]) -> None:
+    """The pages are untouched, and the next model update starts from the commit they describe."""
     after = load_state(repo)
+    assert _pages(repo) == pages
     assert after["docs_mode"] == "llm"
     assert after["total_pages"] == before["total_pages"]
     assert after["last_sync_commit"] != before["last_sync_commit"]
-    # The next model update starts from the commit the pages describe.
     assert after["last_docs_commit"] == before["last_sync_commit"]
-    assert "repowise update --provider anthropic" in " ".join(result.output.split())
+
+
+@pytest.fixture
+def written(repo: Path, key: None, calls: list[str], monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repo whose wiki a model wrote, one commit ago. Its provider setting and key are gone."""
+    assert _init(repo, "--yes", "--provider", "anthropic").exit_code == 0
+    (repo / ".repowise" / "config.yaml").unlink()
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    _commit(repo)
+    calls.clear()
+    return repo
+
+
+@pytest.fixture
+def sibling(tmp_path: Path) -> Path:
+    """A second repo beside ``repo``, first in the alphabet, so the workspace's primary."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "main.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=other, check=True, capture_output=True)
+    return other
+
+
+def _init_workspace(root: Path, *flags: str) -> Any:
+    args = ["init", str(root), "--all", "--no-editor-setup", "--no-save-key", *flags]
+    return CliRunner().invoke(cli, args)
+
+
+def test_written_documentation_is_kept_with_no_provider_left(written: Path) -> None:
+    pages, before = _pages(written), load_state(written)
+
+    result = _init(written, "--yes")
+
+    assert result.exit_code == 0, result.output
+    _assert_kept(written, pages, before)
+    out = " ".join(result.output.split())
+    assert "No model configured. The documentation a model already wrote stays as it is." in out
+    assert "from code" not in out
+    assert f"{before['total_pages']} pages kept as written" in out
+
+
+@pytest.mark.parametrize("flags", [["--no-prose"], ["--index-only"]])
+def test_a_request_for_documentation_from_code_replaces_written_pages(
+    written: Path, sibling: Path, flags: list[str]
+) -> None:
+    assert _init_workspace(written.parent, "--yes", *flags).exit_code == 0
+    assert load_state(written)["docs_mode"] == "deterministic"
+
+
+def test_a_workspace_keeps_the_pages_of_a_repo_that_is_not_the_primary(
+    written: Path, sibling: Path
+) -> None:
+    pages, before = _pages(written), load_state(written)
+
+    result = _init_workspace(written.parent, "--yes")
+
+    assert result.exit_code == 0, result.output
+    _assert_kept(written, pages, before)
+    assert load_state(sibling)["docs_mode"] == "deterministic"
+    assert "documentation skipped" not in result.output
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_a_declined_cost_keeps_written_pages(
+    written: Path, sibling: Path, calls: list[str], monkeypatch: pytest.MonkeyPatch, workspace: bool
+) -> None:
+    pages, before = _pages(written), load_state(written)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
+    monkeypatch.setattr(cost_gate, "COST_GATE_USD", -1.0)
+
+    if workspace:
+        result = _init_workspace(written.parent, "--provider", "anthropic")
+    else:
+        result = _init(written, "--provider", "anthropic")
+
+    assert result.exit_code == 2, result.output
+    _assert_kept(written, pages, before)
+    out = " ".join(result.output.split())
+    assert "documentation kept as it was" in out
+    if workspace:
+        assert load_state(sibling)["docs_mode"] == "deterministic"
+    else:
+        assert "Building documentation from code" not in out
+
+
+def test_a_failed_generation_leaves_a_workspace_repo_written(
+    written: Path, sibling: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli.commands.init_cmd import workspace
+
+    pages, before = _pages(written), load_state(written)
+
+    def fail(**_kwargs: Any) -> None:
+        raise RuntimeError("the model went away")
+
+    monkeypatch.setattr(workspace, "run_repo_generation", fail)
+
+    result = _init_workspace(written.parent, "--yes", "--provider", "anthropic")
+
+    assert result.exit_code == 2, result.output
+    _assert_kept(written, pages, before)
+
+
+def test_kept_documentation_is_reported_as_written(
+    written: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli.commands.init_cmd import _finish
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(_finish, "record_index_outcome", lambda **fields: seen.update(fields))
+
+    assert _init(written, "--yes").exit_code == 0
+
+    assert seen["docs_mode"] == "llm"
 
 
 def test_kept_documentation_keeps_what_it_still_owes(
@@ -319,12 +441,8 @@ def test_a_login_is_named_and_never_used(
 
 
 def test_a_workspace_leaves_a_found_key_alone(
-    tmp_path: Path, repo: Path, key: None, calls: list[str]
+    tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str]
 ) -> None:
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "main.py").write_text("def run():\n    return 1\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=other, check=True, capture_output=True)
     # One member already has documentation a model wrote.
     assert _init(repo, "--yes", "--prose").exit_code == 0
     (repo / ".repowise" / "config.yaml").unlink()
@@ -340,16 +458,12 @@ def test_a_workspace_leaves_a_found_key_alone(
     assert _NAMED in " ".join(result.output.split())
     assert load_state(repo)["docs_mode"] == "llm"
     assert _pages(repo) == pages
-    assert load_state(other)["docs_mode"] == "deterministic"
+    assert load_state(sibling)["docs_mode"] == "deterministic"
 
 
 def test_a_workspace_uses_the_key_with_prose(
-    tmp_path: Path, repo: Path, key: None, calls: list[str]
+    tmp_path: Path, repo: Path, sibling: Path, key: None, calls: list[str]
 ) -> None:
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "main.py").write_text("def run():\n    return 1\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=other, check=True, capture_output=True)
 
     CliRunner().invoke(
         cli, ["init", str(tmp_path), "--yes", "--prose", "--no-editor-setup", "--no-save-key"]
@@ -369,7 +483,13 @@ def test_a_workspace_uses_the_key_with_prose(
     ],
 )
 def test_a_seeded_worktree_updates_without_a_found_key(
-    repo: Path, key: None, docs_mode: str, asked: bool, saved: bool, index_only: bool
+    repo: Path,
+    key: None,
+    capsys: pytest.CaptureFixture[str],
+    docs_mode: str,
+    asked: bool,
+    saved: bool,
+    index_only: bool,
 ) -> None:
     from repowise.cli.commands.init_cmd._options import InitOptions
 
@@ -381,6 +501,8 @@ def test_a_seeded_worktree_updates_without_a_found_key(
     opts = InitOptions(**{**fields, "index_only": False, "prose": True if asked else None})
 
     assert _seed._leave_found_key(opts, [repo]).index_only is index_only
+    named = _NAMED in " ".join(capsys.readouterr().out.split())
+    assert named is not (asked or saved)
 
 
 @pytest.mark.parametrize(

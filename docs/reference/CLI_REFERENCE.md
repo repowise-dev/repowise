@@ -166,15 +166,18 @@ Piped stdin takes the defaults.
 
 **A found key is not a choice.** A run that cannot ask (`--yes`, no terminal, `--progress json`, `--resume`) uses a model
 only with `--provider`, `--model` or `--prose`, or when a provider is configured: in the repo's `config.yaml`, as the
-global default, or in `REPOWISE_PROVIDER`. An API key it only finds gets one line with the command that uses it, and
-documentation a model already wrote stays as it is. `update --full` follows the same rule with `--yes` or no terminal.
+global default, or in `REPOWISE_PROVIDER`. An API key it only finds gets one line with the command that uses it.
+`update --full` follows the same rule with `--yes` or no terminal.
+
+**Written pages stay.** Documentation a model already wrote is left as it is by every run that ends up without a model:
+a key that is only found, no provider, a declined cost. This is decided per repo in a workspace. `--no-prose` replaces it.
 
 **Page volume.** File pages cost no tokens. Over **2,000** documentable files the `e` step offers the top 2,000 by
 importance. Over **4,500** file pages every run caps at 4,500 and says so. `--max-file-pages` sets `max_file_pages` in
 `config.yaml`, which `update --full` and `generate` honour.
 
 **Cost gate.** Confirms the estimate before spending (Yes up to $25, No above). With no terminal it declines, keeps
-the index and renders the structural wiki.
+the index and renders the structural wiki, unless a model already wrote one.
 
 **Exit codes.**
 

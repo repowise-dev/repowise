@@ -11,6 +11,7 @@ from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console, load_state, unchosen_provider, unused_key_note
 from repowise.cli.ui import OK, WARN
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.index_scope import FAST_TO_FULL_COMMAND, MODEL_COMMAND
 
 from ._options import InitOptions
 
@@ -89,22 +90,33 @@ def _keep_run_choices(opts: InitOptions, repo_paths: list[Path]) -> None:
             )
 
 
+#: ``docs_mode`` -> the command that has a model write such a repo, the one to name first.
+_MODEL_COMMANDS = {
+    "llm": "repowise update",
+    "deterministic": MODEL_COMMAND,
+    "none": FAST_TO_FULL_COMMAND,
+}
+
+
 def _leave_found_key(opts: InitOptions, repo_paths: list[Path]) -> InitOptions:
     """*opts* without the model pass when only a found key would write the pages.
 
     The seeded pages stay as they are, and update brings the index up to date.
+    Any other repo is updated from code whatever keys are set, so only the
+    note is printed for it.
     """
     if opts.index_only or opts.asked_for_model:
         return opts
+    found: dict[str, tuple[str, Path]] = {}
     for path in repo_paths:
-        # Any other repo is updated from code whatever keys are set.
-        if resolve_docs_mode(load_state(path)) != "llm":
-            continue
-        found = unchosen_provider(path, opts.provider_name, opts.model)
-        if found is not None:
-            console.print(f"  {unused_key_note(found, path, 'repowise update')}", soft_wrap=True)
-            return replace(opts, index_only=True)
-    return opts
+        provider = unchosen_provider(path, opts.provider_name, opts.model)
+        if provider is not None:
+            found.setdefault(resolve_docs_mode(load_state(path)), (provider, path))
+    for mode, command in _MODEL_COMMANDS.items():
+        if mode in found:
+            console.print(f"  {unused_key_note(*found[mode], command)}", soft_wrap=True)
+            break
+    return replace(opts, index_only=True) if "llm" in found else opts
 
 
 def _run_seeded_update(opts: InitOptions, repo_path: Path, scan: Any) -> None:
