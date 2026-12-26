@@ -194,6 +194,17 @@ _TOOL_TO_COMMAND = {
     "search_codebase": "repowise search",
 }
 
+#: The same for a tool name typed as a command (``_usage_hints``). The added names
+#: are common in user code, so prose is not searched for them.
+TOOL_TO_COMMAND = {
+    **_TOOL_TO_COMMAND,
+    "get_risk": "repowise risk --target <file>",
+    "get_change_risk": "repowise risk",
+    "get_health": "repowise health",
+    "get_dead_code": "repowise dead-code",
+    "list_repos": "repowise workspace list",
+}
+
 
 def as_cli_prose(text: str) -> str:
     """Rewrite MCP tool names in a message meant for a human at a terminal.
