@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import os
 import subprocess
 import threading
@@ -20,7 +19,6 @@ class GiveUpError(Exception):
     """The pass cannot answer for this repository; the files are blamed one by one."""
 
 
-@functools.cache
 def _program() -> str | None:
     """The git to start, ``None`` when the real one is not found.
 
@@ -76,7 +74,11 @@ class StopSignal:
 
 
 class Git:
-    """git at *cwd* with one deadline and one stop signal for every call together."""
+    """git at *cwd* with one deadline and one stop signal for every call together.
+
+    *program* is the git another one of the same pass already found; without it
+    the first call looks, which starts a process on Windows.
+    """
 
     def __init__(
         self,
@@ -84,11 +86,13 @@ class Git:
         deadline: float,
         env: Mapping[str, str] | None = None,
         stop: StopSignal | None = None,
+        program: str | None = None,
     ) -> None:
         self.cwd = str(cwd)
         self.deadline = deadline
         self.env = env
         self.stop = stop or StopSignal()
+        self.program = program
 
     def left(self) -> float:
         """Seconds to the deadline; raises :class:`GiveUpError` once the pass must end."""
@@ -127,12 +131,12 @@ class Git:
         self, args: Sequence[str], stdin: int, stderr: int
     ) -> Iterator[subprocess.Popen[bytes]]:
         left = self.left()
-        program = _program()
-        if program is None:
+        self.program = self.program or _program()
+        if self.program is None:
             raise GiveUpError("only a launcher of git")
         try:
             proc = subprocess.Popen(
-                [program, *_PACK_OPTIONS, *args],
+                [self.program, *_PACK_OPTIONS, *args],
                 cwd=self.cwd,
                 env=self.env,
                 stdin=stdin,

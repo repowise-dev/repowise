@@ -21,7 +21,6 @@ OpenAPI document merged, so neither can go stale here.
 from __future__ import annotations
 
 import copy
-import hashlib
 import io
 import sys
 from collections.abc import Callable, Iterator, Mapping
@@ -30,7 +29,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from repowise.core.file_facts import FileFacts, fact_fingerprint
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -78,11 +77,6 @@ ROUTE_SOURCES = (
     "symbol_spans.py",
     "test_paths.py",
 )
-
-
-def _digest(text: str | bytes) -> bytes:
-    raw = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
-    return hashlib.sha1(raw, usedforsecurity=False).digest()
 
 
 @dataclass
@@ -195,7 +189,7 @@ class _Path:
         except OSError:
             self._asked.disk[key] = None
             raise
-        self._asked.disk[key] = _digest(raw)
+        self._asked.disk[key] = text_digest(raw)
         return io.TextIOWrapper(io.BytesIO(raw), encoding=encoding, errors=errors).read()
 
     def _real(self) -> Path:
@@ -246,14 +240,14 @@ class World:
             # As the whole map has them, in its order: a dialect may take the first
             # match, and a key a client dialect gives another value is dropped.
             entries = [(key, value) for key, value in self.mounts.items() if key in keys]
-            self._every_mount[listed] = _digest(repr(entries))
+            self._every_mount[listed] = text_digest(repr(entries))
         return self._every_mount[listed]
 
     def symbols(self, accessor: str, argument: str) -> bytes:
         key = (accessor, argument)
         if key not in self._symbols:
             found = getattr(self.index, accessor)(argument) if self.index is not None else None
-            self._symbols[key] = _digest(repr(None if found is None else list(found)))
+            self._symbols[key] = text_digest(repr(None if found is None else list(found)))
         return self._symbols[key]
 
     def disk(self, question: str, rel: str) -> bool | bytes | None:
@@ -264,7 +258,7 @@ class World:
                 self._disk[key] = path.is_file()
             else:
                 try:
-                    self._disk[key] = _digest(path.read_bytes())
+                    self._disk[key] = text_digest(path.read_bytes())
                 except OSError:
                     self._disk[key] = None
         return self._disk[key]
@@ -431,7 +425,7 @@ class MountsOnly:
 def _key(ctx: ScanContext) -> tuple[str, str, str, bytes]:
     # The alias stands in every row, and a checkout can be moved or copied with its store.
     # A component is read as ``.ts`` by one reader and as itself by another.
-    return ctx.repo_alias, ctx.rel_path, ctx.suffix, _digest(ctx.content)
+    return ctx.repo_alias, ctx.rel_path, ctx.suffix, text_digest(ctx.content)
 
 
 __all__ = [
