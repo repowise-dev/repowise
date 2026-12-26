@@ -242,12 +242,7 @@ def push(
         for attempt in range(_RATE_RETRIES):
             status, body = client.post_json(path, item.payload or {}, timeout=timeout)
             text = _reason(body)
-            if (
-                wait
-                and status == 429
-                and _CAP_MARKER not in text
-                and attempt + 1 < _RATE_RETRIES
-            ):
+            if wait and status == 429 and _CAP_MARKER not in text and attempt + 1 < _RATE_RETRIES:
                 wait = _wait_for_next_window(now)
                 if on_wait is not None:
                     on_wait(wait)
@@ -367,6 +362,23 @@ def _stamp(value: Any) -> Any:
 _NOT_IN_FORCE = "not in force"
 
 
+def can_retire_missing(payload: dict[str, Any]) -> bool:
+    rows = payload.get("decisions")
+    total = payload.get("total")
+    if payload.get("index_read") is not True or not isinstance(rows, list):
+        return False
+    if type(total) is not int or total != len(rows):
+        return False
+    valid_ids = {
+        row["id"] for row in rows if isinstance(row, dict) and _valid_hosted_id(row.get("id"))
+    }
+    return len(valid_ids) == total
+
+
+def _valid_hosted_id(value: Any) -> bool:
+    return isinstance(value, str) and _HOSTED_ID_RE.fullmatch(value) is not None
+
+
 def parse_pull(payload: dict[str, Any]) -> tuple[list[Any], list[tuple[str, str]]]:
     """The route's decisions as store-ready records, and the ones that are not.
 
@@ -394,12 +406,16 @@ def parse_pull(payload: dict[str, Any]) -> tuple[list[Any], list[tuple[str, str]
 
 def _pull_refusal(hosted_id: Any, seq: Any, currency: str, title: str) -> str | None:
     """Why :func:`parse_pull` refuses a row, ``None`` when it can be kept."""
-    if not isinstance(hosted_id, str) or not _HOSTED_ID_RE.match(hosted_id):
+    from repowise.core.analysis.decisions.lifecycle import HISTORY_CURRENCIES
+
+    if not _valid_hosted_id(hosted_id):
         return "not a decision id this store can hold"
     if type(seq) is not int or seq < 0:
         return "no acceptance version"
-    if currency not in ("active", "needs_review"):
+    if currency in HISTORY_CURRENCIES:
         return _NOT_IN_FORCE
+    if currency not in ("active", "needs_review"):
+        return "missing or unknown currency"
     if not title:
         return "no title"
     return None
@@ -455,4 +471,4 @@ def unreadable_ids(refused: list[tuple[str, str]]) -> set[str]:
 
     A row with one bad field is not a retirement, so its copy must stay.
     """
-    return {i for i, reason in refused if reason != _NOT_IN_FORCE and _HOSTED_ID_RE.match(i)}
+    return {i for i, reason in refused if reason != _NOT_IN_FORCE and _valid_hosted_id(i)}

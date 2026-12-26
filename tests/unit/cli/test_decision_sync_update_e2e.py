@@ -109,9 +109,7 @@ def _signed_in_with_sync(repo: Path) -> None:
             "refresh_token": "rt-1",
         }
     )
-    (repo / ".repowise" / "config.yaml").write_text(
-        "decisions:\n  sync: true\n", encoding="utf-8"
-    )
+    (repo / ".repowise" / "config.yaml").write_text("decisions:\n  sync: true\n", encoding="utf-8")
 
 
 def test_a_network_failure_never_fails_the_update(repo: Path, monkeypatch) -> None:
@@ -147,3 +145,35 @@ def test_a_pulled_decision_reaches_the_committed_file_in_the_same_update(
     assert "received 1" in output
     data = yaml.safe_load((repo / ".repowise" / "decisions.yaml").read_text(encoding="utf-8"))
     assert [e["id"] for e in data["decisions"]] == [HOSTED]
+
+
+def test_short_pull_preserves_active_decisions_in_the_manifest(repo: Path, monkeypatch) -> None:
+    _signed_in_with_sync(repo)
+    rows = [_pulled(), _pulled("g" * 32, title="Keep audit logs")]
+
+    def fake_get(_self, path, *, params=None, timeout=None):
+        if path == "repos/acme/widget/latest":
+            return 200, {"short_id": "snap1", "status": "ready"}
+        return 200, {"index_read": True, "decisions": rows, "total": 2}
+
+    monkeypatch.setattr(PlatformClient, "get_json", fake_get)
+    monkeypatch.setattr(PlatformClient, "post_json", lambda *a, **k: pytest.fail("posted"))
+    runner = CliRunner()
+    pull = runner.invoke(cli, ["decision", "pull", str(repo)])
+    assert pull.exit_code == 0, pull.output
+    export = runner.invoke(cli, ["decision", "export", str(repo), "--force"])
+    assert export.exit_code == 0, export.output
+    manifest = repo / ".repowise" / "decisions.yaml"
+    _git(repo, "add", "-f", ".repowise/decisions.yaml")
+    _commit_change(repo)
+
+    missing = rows.pop()
+    rows[0] = _pulled(seq=2, reason="Use a longer backoff")
+    output = _update(repo)
+    assert "updated 1" in output
+    assert "retired" not in output
+    decisions = yaml.safe_load(manifest.read_text(encoding="utf-8"))["decisions"]
+    assert {d["id"]: d["currency"] for d in decisions} == {
+        HOSTED: "active",
+        missing["id"]: "active",
+    }
