@@ -135,6 +135,19 @@ export function App({ host, repo, refreshToken }: ViewProps<"home">) {
     load();
   }, [load, refreshToken]);
 
+  // On its own: the answer can take seconds, and the rest of Home does not wait.
+  const [agentMissing, setAgentMissing] = useState(false);
+  useEffect(() => {
+    let current = true;
+    host.api
+      .agentMissing()
+      .catch(() => false)
+      .then((missing) => current && setAgentMissing(missing));
+    return () => {
+      current = false;
+    };
+  }, [host, refreshToken]);
+
   // The host acks update completion whether it succeeded or failed; a success
   // also lands as a refresh, so this reload mostly re-reads the fresh cache.
   useEffect(
@@ -163,6 +176,7 @@ export function App({ host, repo, refreshToken }: ViewProps<"home">) {
       />
       <NextSteps
         summary={summary}
+        agentMissing={agentMissing}
         defaultBranch={repo.defaultBranch}
         onOpen={(view) => host.openView(view)}
         onConnectAgent={() =>
@@ -398,16 +412,18 @@ function Freshness({
 
 /**
  * What to look at next, each row phrased as the question its dashboard
- * answers. Two rows at most; the full list follows. While no agent reaches
- * the index, connecting one comes first.
+ * answers. Two rows at most; the full list follows. While no agent is set up
+ * to read the index, a row to connect one comes before them.
  */
 function NextSteps({
   summary,
+  agentMissing,
   defaultBranch,
   onOpen,
   onConnectAgent,
 }: {
   summary: HomeSummary | null;
+  agentMissing: boolean;
   defaultBranch: string | null;
   onOpen: (view: PanelViewId) => void;
   onConnectAgent: () => void;
@@ -437,7 +453,7 @@ function NextSteps({
       className="flex flex-col border-t border-[var(--color-border-default)] pt-3"
     >
       <p className={`${MICRO_LABEL} px-1 pb-1.5`}>Next</p>
-      {summary?.agentMissing ? (
+      {agentMissing ? (
         <NextStep
           title="Connect your agent"
           detail="Copy a prompt that adds the Repowise tools"

@@ -223,6 +223,9 @@ export interface HostApi {
   changeHealthCheck(changeId: string): Promise<ChangeHealthCheckResponse>;
   // Sidebar home
   homeSummary(): Promise<HomeSummary>;
+  /** This editor cannot register the MCP server itself, and no agent is set up to
+   *  read the index. Its own call: the server's first setup read takes seconds. */
+  agentMissing(): Promise<boolean>;
   // Settings panel
   /** Current value of every allowlisted setting. */
   getSettings(): Promise<SettingsValues>;
@@ -262,8 +265,6 @@ export interface HomeSummary {
     branch: string | null;
     lastIndexedAt: string | null;
   };
-  /** This editor cannot register the MCP server itself, and no agent reaches the index. */
-  agentMissing: boolean;
 }
 
 /**

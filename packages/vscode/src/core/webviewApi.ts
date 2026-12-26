@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { getActions } from "@repowise-dev/api-client/actions";
+import { getRepoSetup } from "@repowise-dev/api-client/setup";
 import {
   getChurnComplexity,
   getHealthOverview,
@@ -61,6 +61,7 @@ import {
   type SettingValue,
 } from "../shared/webviewMessages";
 import type { RepowiseContext } from "./context";
+import { agentMissing } from "./agentMissing";
 import { hasMcpProviderApi } from "./hostApi";
 import { commitsMatch, getCurrentBranchName, resolveLiveHead } from "./gitApi";
 import { opportunityPrompt, planPrompt } from "./planPrompt";
@@ -234,10 +235,7 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
    */
   async function homeSummary(): Promise<HomeSummary> {
     const id = repoId();
-    // With the provider API the extension registers the MCP server itself, so
-    // only an editor without it can be left with no agent on the index.
-    const registered = hasMcpProviderApi();
-    const [overview, trend, refactor, decisions, liveCommit, branch, actions] =
+    const [overview, trend, refactor, decisions, liveCommit, branch] =
       await Promise.allSettled([
         cached("health:overview:25", () => getHealthOverview(id, 25)),
         cached("health:trend:20", () => getHealthTrend(id, 20)),
@@ -251,8 +249,6 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
         ),
         resolveLiveHead(ctx.workspace.repoRoot ?? ""),
         getCurrentBranchName(ctx.workspace.repoRoot ?? ""),
-        // Not cached: connecting an agent moves no commit, so the row would stay.
-        registered ? null : getActions(id),
       ]);
 
     const summary = overview.status === "fulfilled" ? overview.value.summary : null;
@@ -296,8 +292,6 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
             ? (overview.value.meta?.last_indexed_at ?? null)
             : null,
       },
-      agentMissing:
-        actions.status === "fulfilled" && actions.value?.setup?.agent?.state === "none",
     };
   }
 
@@ -433,6 +427,14 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
 
     // Sidebar home
     homeSummary,
+    // Not cached: connecting an agent moves no commit, so the answer would stay.
+    agentMissing: () =>
+      agentMissing({
+        registersServer: hasMcpProviderApi(),
+        readSetup: () => getRepoSetup(repoId()),
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        now: Date.now,
+      }),
 
     // Settings panel
     getSettings: async () => readSettings(),
