@@ -11,6 +11,7 @@ looks it up.
 
 from __future__ import annotations
 
+import shutil
 import time
 from typing import Any
 
@@ -29,10 +30,12 @@ from repowise.cli.helpers import (
 from repowise.cli.ui import WARN
 from repowise.core.analysis.health.coverage import PARSERS as COVERAGE_PARSERS
 from repowise.core.cache_seal import sweep_orphan_temps
+from repowise.core.fs_walk import NothingToIndexError
 from repowise.core.generation.folder_coverage import parse_folder_coverage
 from repowise.core.generation.languages import SUPPORTED_LANGUAGES
 from repowise.core.generation.styles import list_styles, resolve_style
 from repowise.core.reasoning import REASONING_MODES
+from repowise.core.repo_config import remove_unused_repowise_dir
 from repowise.core.update_lock import (
     describe_stuck_lock,
     init_in_progress,
@@ -611,6 +614,26 @@ def _run_init(opts: InitOptions) -> None:
     if not opts.no_workspace:
         suggest_workspace(repo_path)
 
+    index_dir = get_repowise_dir(repo_path)
+    dir_created = not index_dir.exists()
+    try:
+        _run_locked(opts, repo_path, start)
+    except NothingToIndexError as exc:
+        # An index of nothing helps no one. A key typed into the picker stays.
+        if dir_created and not (index_dir / ".env").exists():
+            shutil.rmtree(index_dir, ignore_errors=True)
+        raise reasoned_error(
+            f"No source files to index in {repo_path} (.gitignore and excludes applied). "
+            "Run init in a code repository: repowise init <path>",
+            reason="no_source_files",
+        ) from exc
+    finally:
+        if dir_created:  # a run that was quit before it wrote anything
+            remove_unused_repowise_dir(repo_path)
+
+
+def _run_locked(opts: InitOptions, repo_path: Any, start: float) -> None:
+    """Index one repo while holding the init marker and the update lock."""
     with init_in_progress(repo_path):
         # HOLD BOTH LOCKS (#5512): the init marker alone is not mutual exclusion,
         # because `update` learns of it only in `_acquire_update_lock` — a run
@@ -659,13 +682,6 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
             include_submodules=opts.include_submodules,
         )
     index_repository(run)
-    # Before anything is written for an agent: an index of nothing helps no one.
-    if not opts.resume and not getattr(run.result, "file_count", 0):
-        raise reasoned_error(
-            f"No source files to index in {repo_path} (.gitignore and excludes applied). "
-            "Run init in a code repository: repowise init <path>",
-            reason="no_source_files",
-        )
     # Each one is an analysis step the pipeline skipped on an error.
     if run.run_warnings:
         from repowise.cli.platform import telemetry

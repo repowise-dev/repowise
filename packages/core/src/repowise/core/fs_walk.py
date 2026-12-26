@@ -75,6 +75,10 @@ class UnlistableDirectoryError(RuntimeError):
     """
 
 
+class NothingToIndexError(RuntimeError):
+    """The walk found no file the index can hold, and the caller asked for at least one."""
+
+
 # The default skip-directory policy lives here and nowhere else. Two sets:
 #
 # - :data:`PRUNED_DIRS`: never-source directories (VCS metadata, build caches,
