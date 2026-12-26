@@ -915,6 +915,35 @@ def test_ruby_spec_mirror_edge_survives_a_body_patch(tmp_path: Path) -> None:
     _assert_equals_full(tree, patched, tmp_path / "ruby-oracle")
 
 
+@pytest.mark.parametrize("before, after", [(False, True), (True, False)], ids=["added", "removed"])
+def test_ruby_nested_constant_edge_follows_the_file_that_defines_it(
+    tmp_path: Path, before: bool, after: bool
+) -> None:
+    """An unchanged file's edge names ``Client::TimeoutError`` only while ``client.rb`` defines it."""
+    nested = "  class TimeoutError < StandardError; end\n"
+    client = "class Client\n{}  def go\n    1\n  end\nend\n"
+    tree = tmp_path / "ruby"
+    _write(
+        tree,
+        {
+            "config/application.rb": "module App; class Application; end; end\n",
+            "app/services/client.rb": client.format(nested if before else ""),
+            "app/jobs/sync_job.rb": (
+                "class SyncJob\n  def perform\n    Client.new\n"
+                "  rescue Client::TimeoutError\n    nil\n  end\nend\n"
+            ),
+        },
+    )
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    (tree / "app/services/client.rb").write_text(client.format(nested if after else ""))
+
+    patched = _patched(tree, seed)
+
+    names = patched.graph()["app/jobs/sync_job.rb"]["app/services/client.rb"]["imported_names"]
+    assert ("TimeoutError" in names) is after
+    _assert_equals_full(tree, patched, tmp_path / "ruby-oracle")
+
+
 def test_registration_edge_survives_a_registrar_body_patch(tmp_path: Path) -> None:
     tree = tmp_path / "registrars"
     registrar_path = "registry.py"

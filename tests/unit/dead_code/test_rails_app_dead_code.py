@@ -43,3 +43,39 @@ def test_only_the_orphan_is_unreachable(tmp_path: Path) -> None:
 
     unreachable = sorted(f.file_path for f in report.findings if f.kind.value == "unreachable_file")
     assert unreachable == ["app/services/orphan_report_service.rb"]
+
+
+def test_a_nested_class_is_unused_only_when_no_other_file_names_it(tmp_path: Path) -> None:
+    """``rescue GatewayClient::TimeoutError`` uses the nested class, not only ``GatewayClient``."""
+    root = tmp_path / "repo"
+    files = {
+        "config/application.rb": "module App; class Application; end; end\n",
+        "app/services/gateway_client.rb": (
+            "class GatewayClient\n  class TimeoutError < StandardError; end\n"
+            "  class DeclinedError < StandardError; end\nend\n"
+        ),
+        "app/controllers/payments_controller.rb": (
+            "class PaymentsController\n  def create\n    GatewayClient.new\n"
+            "  rescue GatewayClient::TimeoutError\n    nil\n  end\nend\n"
+        ),
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    _parsed, source_map, builder, _structure, _count = build_repo_graph(
+        root, [], collect_sources=True, read_only=True
+    )
+    report = DeadCodeAnalyzer(
+        builder.graph(),
+        {},
+        parsed_files=builder._parsed_files,
+        source_map=source_map,
+        repo_root=root,
+    ).analyze({"min_confidence": 0.0})
+
+    unused = {
+        f.symbol_name
+        for f in report.findings
+        if f.kind.value == "unused_export" and f.file_path == "app/services/gateway_client.rb"
+    }
+    assert unused == {"DeclinedError"}

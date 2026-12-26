@@ -1148,11 +1148,13 @@ def _resolve_ruby_type_refs(
     Rails code names its dependencies as constants and lets Zeitwerk load
     them, so ``ConversationFinder.new`` is the only sign the controller uses
     ``app/finders/conversation_finder.rb``. ``Foo::BAR`` names ``Foo``: an
-    unresolved path is retried without its last segment. A repo without
-    ``config/application.rb`` has no index and gets no edges.
+    unresolved path is retried without its last segment. The edge then carries
+    ``Foo`` and each dropped segment that ``Foo``'s file defines, so a nested
+    class or constant reads as used. A repo without ``config/application.rb``
+    has no index and gets no edges.
     """
     from .resolvers.ruby_rails import get_or_build_rails_index
-    from .type_names import bare_type_name, type_qualifier
+    from .type_names import bare_type_name, scoped_type_segments, type_qualifier
 
     if not parsed.type_refs:
         return 0
@@ -1171,15 +1173,18 @@ def _resolve_ruby_type_refs(
                     break
         if target is None or target == from_path or not graph.has_node(target):
             continue
-        _add_or_merge_type_use_edge(
-            graph,
-            src=from_path,
-            dst=target,
-            # The class name the target defines, as the unused-export pass reads it.
-            type_name=bare_type_name(constant),
-            origin=ref.origin,
-            widens_scope=ref.origin in _RUBY_SCOPE_ORIGINS,
-        )
+        dropped = scoped_type_segments(ref.type_name)[len(scoped_type_segments(constant)) :]
+        defined = defined_names.get(target, _EMPTY_NAMES)
+        # Bare names the target defines, as the unused-export pass reads them.
+        for name in (bare_type_name(constant), *(n for n in dropped if n in defined)):
+            _add_or_merge_type_use_edge(
+                graph,
+                src=from_path,
+                dst=target,
+                type_name=name,
+                origin=ref.origin,
+                widens_scope=ref.origin in _RUBY_SCOPE_ORIGINS,
+            )
         emitted += 1
     return emitted
 
