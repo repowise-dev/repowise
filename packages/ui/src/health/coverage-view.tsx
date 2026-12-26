@@ -19,7 +19,6 @@
  */
 
 import { useMemo, useState } from "react";
-import { ArrowUpRight } from "lucide-react";
 import useSWR from "swr";
 import type {
   CoverageFileRow,
@@ -36,6 +35,7 @@ import { formatNumber } from "../lib/format";
 import { ApiError } from "../shared/api-error";
 import { toFriendlyMessage } from "../lib/errors";
 import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-table";
+import { FilePath } from "../shared/file-path";
 import { ResultsFooter } from "../shared/results-footer";
 import { OverviewSection } from "../overview/section";
 
@@ -350,10 +350,9 @@ function CoverageBody({
       priority: 1,
       sortable: true,
       render: (f) => (
-        <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--color-text-primary)]">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{f.file_path}</span>
-          <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)]" />
-        </span>
+        <div className="max-w-[420px] max-sm:max-w-44">
+          <FilePath path={f.file_path} fold className="text-xs text-[var(--color-text-primary)]" />
+        </div>
       ),
     },
     {
@@ -522,7 +521,6 @@ function CoverageBody({
             sortOrder={sortOrder}
             onSort={onSort}
             stacked="sm"
-            bare
             empty={
               search ? (
                 <EmptyState
@@ -618,7 +616,7 @@ function CoverageGap({
               {paths.unmatched_sample[0] ? (
                 <>
                   {" "}(for example{" "}
-                  <span className="font-mono">{paths.unmatched_sample[0]}</span>). Set{" "}
+                  <span className="font-mono [overflow-wrap:anywhere]">{paths.unmatched_sample[0]}</span>). Set{" "}
                   <span className="font-mono">coverage.strip_prefix</span> or{" "}
                   <span className="font-mono">coverage.path_prefix</span> if the
                   paths are off
@@ -636,7 +634,6 @@ function CoverageGap({
           rowKey={(f) => f.file_path}
           onRowClick={(f) => onOpenFile(f.file_path)}
           stacked="sm"
-          bare
           empty={
             map.files_total > 0 ? (
               <EmptyState
@@ -672,9 +669,7 @@ const gapColumns: ResponsiveColumn<ReachedFileRow>[] = [
     header: "File",
     priority: 1,
     render: (f) => (
-      <span className="block font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-        {f.file_path}
-      </span>
+      <FilePath path={f.file_path} fold className="text-xs text-[var(--color-text-primary)]" />
     ),
   },
   {

@@ -2,6 +2,8 @@ import * as React from "react";
 import { bandForScore, formatScore, HEALTH_BAND_LABEL } from "@repowise-dev/types/health";
 import type { FileDetailResponse } from "@repowise-dev/types/files";
 import { AskAboutThis } from "../chat/ask-about-this";
+import { EntityHeader, PathIdentity } from "../shared/entity/entity-header";
+import { withInlineCode } from "../shared/inline-code";
 import { PageLede } from "../shared/page-lede";
 import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { healthBandColor, coverageTextColor } from "../health/tokens";
@@ -18,33 +20,17 @@ export interface FilePageHeaderProps {
   /**
    * Deep link into the docs reading surface for this file's page.
    *
-   * It lives in the header rather than in the Doc tab, where it used to be the
-   * only way to reach the wiki from here: a reader on Health or Dependencies
-   * had no idea a documentation page existed, and the one link to it was
-   * behind the tab that already shows the page. Omitted when the file has no
-   * page: the docs reader tells a reader that the page they asked for was
-   * never written, which is a fine answer to a question they asked and a poor
-   * one to a link they were offered. Rule 21.
-   *
-   * Named for the surface the nav names ("Docs"), not for the tab. The tab is
-   * "Documentation" and sits forty pixels below this; two controls with near
-   * enough the same name, one staying on the page and one leaving it, is the
-   * two-verbs-one-subject problem relocated rather than fixed.
+   * In the header, so it is reachable from every tab. Omitted when the file has
+   * no page. Named "Docs" for the place it goes, not for the Documentation tab.
    */
   wikiHref?: string | undefined;
   LinkComponent?: React.ElementType | undefined;
 }
 
 /**
- * The file page's opening: the house micro-label eyebrow, the path as identity,
- * and a `PageLede`-shaped figure carrying the defect score with its canonical
- * band.
- *
- * This is a **server** component and stays one. It was `EntityHeader` before,
- * whose eyebrow ran `text-xs font-semibold uppercase tracking-wider` against
- * the house `font-mono text-[10px] uppercase tracking-[0.12em]`, and whose
- * identity ran `text-lg` against `RepoIdentityHeader`'s `text-xl sm:text-2xl` —
- * a different face and two different sizes from every other surface.
+ * The file page's opening: the shared heading, the health score with its band
+ * and the sentences that explain it, then the headline figures. Stays a server
+ * component.
  */
 export function FilePageHeader({
   data,
@@ -54,21 +40,14 @@ export function FilePageHeader({
 }: FilePageHeaderProps) {
   const A = LinkComponent ?? "a";
   const score = data.health.metric?.score;
-  const dir = data.file_path.slice(0, data.file_path.lastIndexOf("/") + 1);
-  const name = data.file_path.slice(dir.length);
 
   return (
     <header className="flex flex-col gap-6">
-      <div>
-        {/* Eyebrow left, the one door out right. The pairing is deliberate:
-            both are page-level, neither is about the file's numbers, and
-            putting the link here means it is on screen from whichever tab you
-            arrive on rather than only from the one that duplicates it. */}
-        <div className="flex items-baseline justify-between gap-4">
-          <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-            File
-          </p>
-          <div className="flex shrink-0 items-center gap-2">
+      <EntityHeader
+        eyebrow="FILE"
+        identity={<PathIdentity path={data.file_path} />}
+        actions={
+          <>
             {wikiHref && (
               <A
                 href={wikiHref}
@@ -88,17 +67,9 @@ export function FilePageHeader({
               label="Ask about this file"
               className="self-center"
             />
-          </div>
-        </div>
-        {/* `break-all`, never an ellipsis: a path is the identity of this page
-            and rule 6 puts no truncation in the primary column. The directory
-            is set quieter than the leaf so a deep path still reads as one
-            thing you can find your place in. */}
-        <h1 className="mt-2 font-mono text-xl font-semibold tracking-tight text-[var(--color-text-primary)] break-all sm:text-2xl">
-          {dir && <span className="font-normal text-[var(--color-text-tertiary)]">{dir}</span>}
-          {name}
-        </h1>
-      </div>
+          </>
+        }
+      />
 
       {score != null ? (
         <PageLede
@@ -160,7 +131,7 @@ function FileProse({
 
   return (
     <>
-      <p>{fileSummary(data)}</p>
+      <p>{withInlineCode(fileSummary(data))}</p>
       {findings > 0 && (
         <p className="mt-3">
           {findings === 1 ? "One open finding deducts" : `${formatNumber(findings)} open findings deduct`}
@@ -225,6 +196,6 @@ export function fileSummary(data: FileDetailResponse): string {
   if (!data.wiki_page && isMarkdownPath(data.file_path)) return `Markdown file ${name}.`;
   const langPart = lang ? `${lang} ` : "";
   return `Undocumented ${langPart}file ${name}${
-    symbols ? ` — ${symbols} symbol${symbols === 1 ? "" : "s"}` : ""
+    symbols ? `, ${symbols} symbol${symbols === 1 ? "" : "s"}` : ""
   }.`;
 }

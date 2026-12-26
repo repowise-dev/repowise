@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { ResponsiveTable, type ResponsiveColumn } from "@repowise-dev/ui/shared/responsive-table";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { HealthDeltaMark } from "@repowise-dev/ui/commits/health-delta-mark";
 import { formatLOC } from "@repowise-dev/ui/lib/format";
 import type { ChangeEvidenceSummary, ChangeListItem } from "@/lib/api/changes";
@@ -55,7 +56,7 @@ export function ChangesTable({ repoId, rows }: { repoId: string; rows: ChangeLis
             href={`/repos/${repoId}/changes/${encodeURIComponent(c.id)}`}
             className="min-w-0 rounded-sm text-xs text-[var(--color-text-primary)] [text-wrap:pretty] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
           >
-            {c.title}
+            {withInlineCode(c.title)}
           </Link>
         </div>
       ),

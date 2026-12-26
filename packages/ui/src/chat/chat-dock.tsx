@@ -227,6 +227,10 @@ function HeaderButton({ icon: Icon, label, title, onClick }: { icon: LucideIcon;
   );
 }
 
+/** A sheet or dialog has its own actions at the foot, so the pill steps aside for it. Radix popovers are dialogs too, and do not count. */
+const UNDER_A_DIALOG =
+  "[body:has([role$=dialog][data-state=open]:not([data-radix-popper-content-wrapper]_*))_&]:hidden";
+
 /** Portable persistent dock. Hosts provide one existing chat controller. */
 export function ChatDock({
   storageKey,
@@ -420,7 +424,10 @@ export function ChatDock({
     return (
       <div
         style={dockOffsetStyle}
-        className="fixed bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-[calc(var(--z-toast)-1)]"
+        className={cn(
+          "fixed bottom-[max(var(--chat-dock-bottom-offset),env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-[calc(var(--z-toast)-1)]",
+          UNDER_A_DIALOG,
+        )}
       >
         <button
           ref={minimizedButtonRef}

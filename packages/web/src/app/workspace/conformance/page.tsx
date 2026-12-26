@@ -8,6 +8,7 @@ import type {
 import { getTranslations } from "next-intl/server";
 import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede, LedeLink } from "@repowise-dev/ui/shared/page-lede";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { OverviewSection, SectionLink } from "@repowise-dev/ui/overview";
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
@@ -236,7 +237,7 @@ export default async function ConformancePage() {
                   <span className="font-mono text-[var(--color-warning)]">
                     {v.rule_source} !&gt; {v.rule_target}
                   </span>
-                  {v.rule_description ? ` — ${v.rule_description}` : ""}
+                  {v.rule_description ? <>: {withInlineCode(v.rule_description)}</> : null}
                 </p>
               </li>
             ))}
@@ -389,7 +390,7 @@ async function ViolationsEmptyState({
       <EmptyState
         className="p-6"
         title={t("emptyNoRulesDeclaredTitle")}
-        description={t("emptyNoRulesDeclaredDescription")}
+        description={withInlineCode(t("emptyNoRulesDeclaredDescription"))}
       />
     );
   }
@@ -398,7 +399,7 @@ async function ViolationsEmptyState({
       <EmptyState
         className="p-6"
         title={t("emptyNotCheckedTitle")}
-        description={t("emptyNotCheckedDescription")}
+        description={withInlineCode(t("emptyNotCheckedDescription"))}
       />
     );
   }

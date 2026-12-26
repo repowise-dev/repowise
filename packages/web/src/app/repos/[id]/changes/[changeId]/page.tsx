@@ -125,7 +125,7 @@ export default async function ChangeDetailPage({ params }: Props) {
   const prompt = changePromptInput(t, change);
 
   return (
-    <PageShell icon={<GitPullRequest />} title={change.title}>
+    <PageShell icon={<GitPullRequest />} title={change.title.replaceAll("`", "")}>
       <div className="-mt-2">
         <MetaLine change={change} />
       </div>

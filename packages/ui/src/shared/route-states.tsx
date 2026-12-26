@@ -3,7 +3,6 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { cn } from "../lib/cn";
 import { Button } from "../ui/button";
 import { IllustrationSlot } from "./illustration";
-import { OrbLoader, ORB_STATE } from "./orb-loader";
 
 /** Square px a host illustration gets on a route-level state. */
 const ROUTE_ILLUSTRATION_SIZE = 128;
@@ -105,7 +104,7 @@ export interface RouteNotFoundProps {
   description?: string;
   /** Mono micro-label above the title. Default "404". */
   code?: string;
-  /** Replaces the default searching orb, and any host illustration. */
+  /** Shown above the title, in place of any host illustration. */
   icon?: React.ReactNode;
   /** Useful next steps: host links (`<Link>`), rendered as a short list. */
   links?: RouteLinkElement[];
@@ -129,14 +128,10 @@ export function RouteNotFound({
 }: RouteNotFoundProps) {
   return (
     <div className={cn(FRAME, "gap-5", className)}>
-      <span aria-hidden className="inline-flex text-[var(--color-text-tertiary)]">
+      <span aria-hidden className="inline-flex text-[var(--color-text-tertiary)] empty:hidden">
         {icon ?? (
-          <IllustrationSlot
-            kind="notFound"
-            title={title}
-            size={ROUTE_ILLUSTRATION_SIZE}
-            fallback={<OrbLoader state={ORB_STATE.searching} size={64} />}
-          />
+          // No fallback: nothing is being looked for, so no loader stands here.
+          <IllustrationSlot kind="notFound" title={title} size={ROUTE_ILLUSTRATION_SIZE} fallback={null} />
         )}
       </span>
       <div className="max-w-[52ch] space-y-1.5">

@@ -258,8 +258,8 @@ export function CouplingTable({
               }
               return (
                 <span className="break-words text-[var(--color-text-secondary)]">
-                  {a ?? "—"} <span className="text-[var(--color-text-tertiary)]">↔</span>{" "}
-                  {b ?? "—"}
+                  {a ?? "no module"} <span className="text-[var(--color-text-tertiary)]">↔</span>{" "}
+                  {b ?? "no module"}
                 </span>
               );
             },

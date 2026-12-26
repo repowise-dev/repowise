@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
+import { withInlineCode } from "../shared/inline-code";
 import { disambiguateBasenames } from "../lib/format";
 import type { CommitHealthFinding } from "@repowise-dev/types/git";
 import { attributionKind, groupFindingsByFile, movedFromLabel } from "./health-delta";
@@ -66,7 +67,7 @@ function FindingRow({ f, l }: { f: CommitHealthFinding; l: FindingsByFileLabels 
     <li className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5">
       <SeverityMark severity={f.severity as Severity} className="w-16" />
       <span className="min-w-[12rem] flex-1 text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-        {f.reason}
+        {withInlineCode(f.reason)}
         {f.change_kind === "worsened" && f.severity_before && (
           <span className="text-[var(--color-text-tertiary)]"> ({l.was(f.severity_before)})</span>
         )}

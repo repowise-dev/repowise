@@ -62,11 +62,7 @@ export function RefactoringDrawer({
 }: RefactoringDrawerProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        closeLabel="Close plan"
-        className="w-full md:max-w-[680px]"
-      >
+      <SheetContent side="right" closeLabel="Close plan">
         {plan ? (
           <DrawerBody
             plan={plan}

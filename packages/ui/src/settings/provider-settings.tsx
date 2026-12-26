@@ -261,7 +261,8 @@ function ProviderRow({ provider, isActive, labels, validation, ...props }: RowPr
       <div className="flex items-center gap-3">
         <ProviderHeading provider={provider} isActive={isActive} labels={labels} />
         {save.state !== "error" && <SaveIndicator state={save.state} />}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Pulled out by the last button's own padding, so its label ends on the page's edge. */}
+        <div className="-mr-2 flex shrink-0 items-center gap-1.5">
           {!isActive && !settingUp && isUsable(provider) && (
             <UseButton
               provider={provider}
@@ -325,7 +326,7 @@ function ProviderHeading({
   );
 }
 
-/** One state per row, as plain words: the provider in use gets a dot and
+/** One state per row, as plain words: the provider in use says
  *  "In use"; the rest say whether a key is on file. None of these is a
  *  warning, so none takes a semantic colour. */
 function ProviderState({
@@ -343,7 +344,6 @@ function ProviderState({
     const keyMissing = provider.requires_key !== false && !provider.configured;
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-primary)]">
-        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-control-selected)]" />
         {labels.active}
         {keyMissing && <span className="text-[var(--color-text-secondary)]">· {labels.noKey}</span>}
       </span>

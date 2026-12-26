@@ -42,7 +42,7 @@ export interface FilePathProps {
   symbol?: string | null | undefined;
   /** `distinguishing` and `stacked`: labels from `disambiguateBasenames(siblings)`, computed once per set. */
   labels?: ReadonlyMap<string, string> | undefined;
-  /** Print `packages/<x>/src/` as an `<x>` chip and drop a namespace that repeats it. Display only. */
+  /** Print `packages/<x>/src/` as a grey `<x>` and drop a namespace that repeats it. Display only. */
   fold?: boolean;
   /** A copy-path button beside the path. Not inside a link or button: it is a button itself. */
   copyable?: boolean;
@@ -87,10 +87,12 @@ const DIM = "text-[var(--color-text-tertiary)]";
 // `tabindex="-1"` would open every tooltip in a drawer at once.
 const HOST = 'a[href],button,summary,[role=option],[role=row],[role=menuitem],[tabindex="0"]';
 
-function PackageChip({ pkg }: { pkg: string }) {
+/** The package a folded path starts in: a quiet word, parted from the text that follows it. */
+function PackageTag({ pkg, leads }: { pkg: string; leads: boolean }) {
   return (
-    <span className={cn("shrink-0 rounded-sm bg-[var(--color-bg-inset)] px-1 text-[10px] leading-4", DIM)}>
+    <span className={cn("shrink-0 whitespace-nowrap", DIM)}>
       {pkg}
+      {leads ? " ·" : null}
     </span>
   );
 }
@@ -139,7 +141,7 @@ function DirStart({ dir, keep }: { dir: string; keep: number }) {
 interface PieceProps {
   dir: string;
   name: string;
-  chip: React.ReactNode;
+  pkg: string | null;
   line: FilePathProps["line"];
   nameClass: string | undefined;
   symbol: FilePathProps["symbol"];
@@ -148,10 +150,10 @@ interface PieceProps {
 }
 
 /** Every segment, wrapping only after a slash; the name at reading weight. */
-function FullPieces({ dir, name, chip, line, nameClass }: PieceProps) {
+function FullPieces({ dir, name, pkg, line, nameClass }: PieceProps) {
   return (
     <span className="[word-break:normal] [overflow-wrap:break-word]">
-      {chip ? <span className="mr-1 inline-block">{chip}</span> : null}
+      {pkg ? <><PackageTag pkg={pkg} leads /> </> : null}
       {dir ? (
         <span className={DIM}>
           <SlashBreaks text={`${dir}/`} />
@@ -170,15 +172,15 @@ function FullPieces({ dir, name, chip, line, nameClass }: PieceProps) {
  */
 const NAME_CLS = "max-w-full shrink-0 whitespace-normal [overflow-wrap:break-word]";
 
-/** The name first, then the package chip and a directory that clips. */
-function NameFirstPieces({ dir, name, chip, line, nameClass }: PieceProps) {
+/** The name first, then the package and a directory that clips. */
+function NameFirstPieces({ dir, name, pkg, line, nameClass }: PieceProps) {
   return (
     <span className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
       <span className={cn(NAME_CLS, nameClass)}>
         {name}
         <LineSuffix line={line} />
       </span>
-      {chip}
+      {pkg ? <PackageTag pkg={pkg} leads={dir !== ""} /> : null}
       {dir ? (
         <span className="flex min-w-0">
           <DirClip dir={dir} />
@@ -189,7 +191,7 @@ function NameFirstPieces({ dir, name, chip, line, nameClass }: PieceProps) {
 }
 
 /** The name on its own line, with the symbol; the directory quieter below. */
-function StackedPieces({ dir, name, chip, line, nameClass, symbol, keep }: PieceProps) {
+function StackedPieces({ dir, name, pkg, line, nameClass, symbol, keep }: PieceProps) {
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className={cn("[overflow-wrap:anywhere]", nameClass)}>
@@ -197,9 +199,9 @@ function StackedPieces({ dir, name, chip, line, nameClass, symbol, keep }: Piece
         <LineSuffix line={line} />
         {symbol ? <span className="text-[var(--color-text-secondary)]"> <SymbolBreaks text={symbol} /></span> : null}
       </span>
-      {dir || chip ? (
+      {dir || pkg ? (
         <span className="flex min-w-0 items-baseline whitespace-nowrap text-[11px]">
-          {chip ? <span className="mr-1 flex shrink-0">{chip}</span> : null}
+          {pkg ? <span className="mr-1.5 flex shrink-0"><PackageTag pkg={pkg} leads={dir !== ""} /></span> : null}
           {dir ? <DirStart dir={dir} keep={keep} /> : null}
         </span>
       ) : null}
@@ -208,10 +210,10 @@ function StackedPieces({ dir, name, chip, line, nameClass, symbol, keep }: Piece
 }
 
 /** Path order on one line: distinguishing labels and middle-ellipsis mentions. */
-function InlinePieces({ dir, name, chip, line, nameClass }: PieceProps) {
+function InlinePieces({ dir, name, pkg, line, nameClass }: PieceProps) {
   return (
     <span className="flex min-w-0 items-baseline whitespace-nowrap">
-      {chip ? <span className="mr-1 flex shrink-0">{chip}</span> : null}
+      {pkg ? <span className="mr-1.5 flex shrink-0"><PackageTag pkg={pkg} leads /></span> : null}
       {dir ? <DirClip dir={dir} trailingSlash /> : null}
       {/* One line: the name stays whole and unwrapped; the directory clips first. */}
       <span className={cn("shrink-0 whitespace-nowrap", nameClass)}>{name}</span>
@@ -249,7 +251,7 @@ function Visual({
   return (
     <Pieces
       {...splitPath(rest)}
-      chip={pkg ? <PackageChip pkg={pkg} /> : null}
+      pkg={pkg}
       line={line}
       nameClass={accent ? INLINE_LINK : undefined}
       symbol={symbol}
@@ -350,14 +352,20 @@ export function FilePath({
     if (next) setArmed(true);
     setOpen(next);
   }, []);
-  // The hover that arms happens before the trigger exists, so Radix never
-  // sees it; that hover opens the tooltip itself, after the same delay.
+  // Arming replaces the trigger's DOM node, and a press that starts on one node
+  // and ends on another is no click. So a hover arms only once it has rested,
+  // a press cancels it, and touch, which has no hover, never starts it. Radix
+  // does not see that first hover, so it opens the tooltip too.
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cancelHover = useCallback(() => clearTimeout(hoverTimer.current), []);
-  const armOnHover = useCallback(() => {
-    setArmed(true);
-    hoverTimer.current = setTimeout(() => setOpen(true), TOOLTIP_DELAY_MS);
-  }, []);
+  const armOnHover = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      cancelHover();
+      hoverTimer.current = setTimeout(() => reveal(true), TOOLTIP_DELAY_MS);
+    },
+    [cancelHover, reveal],
+  );
   useEffect(() => cancelHover, [cancelHover]);
   const full = pathWithLine(path, line) + (symbol ? `::${symbol}` : "");
   // `full` shows every character in reading order, and a bare top-level
@@ -396,12 +404,12 @@ export function FilePath({
   );
 
   return (
-    // The leave is caught here, on a node arming does not remount, so a pointer
-    // that leaves while the trigger moves into the tooltip still cancels it.
+    // Caught here, on a node arming does not remount.
     <span
       data-path={path}
       className={cn("inline-flex min-w-0 max-w-full items-baseline font-mono text-xs", className)}
       onPointerLeave={cancelHover}
+      onPointerDown={cancelHover}
     >
       {armed ? (
         <TooltipProvider delayDuration={TOOLTIP_DELAY_MS}>

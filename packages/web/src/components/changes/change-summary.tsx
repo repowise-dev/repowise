@@ -1,4 +1,5 @@
 import { getTranslations } from "next-intl/server";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import type { ChangeNarrative } from "@repowise-dev/types/changes";
 
 /** A field the model answered "none" says nothing, so it is not shown. */
@@ -27,16 +28,16 @@ export async function ChangeSummary({ summary }: { summary: ChangeNarrative | nu
       <h2 id="change-summary" className="text-[11px] font-medium uppercase tracking-wide text-[var(--color-text-tertiary)]">
         {t("summaryLabel")}
       </h2>
-      <p className="text-base font-medium text-[var(--color-text-primary)]">{summary.headline}</p>
+      <p className="text-base font-medium text-[var(--color-text-primary)]">{withInlineCode(summary.headline)}</p>
       {said(summary.before_after) && (
-        <p className="max-w-3xl text-sm text-[var(--color-text-secondary)]">{summary.before_after}</p>
+        <p className="max-w-3xl text-sm text-[var(--color-text-secondary)]">{withInlineCode(summary.before_after)}</p>
       )}
       {rows.length > 0 && (
         <dl className="max-w-3xl space-y-1 text-xs text-[var(--color-text-secondary)]">
           {rows.map(([key, text]) => (
             <div key={key} className="grid grid-cols-[7rem_1fr] gap-x-3">
               <dt className="text-[var(--color-text-tertiary)]">{t(key)}</dt>
-              <dd>{text}</dd>
+              <dd>{withInlineCode(text ?? "")}</dd>
             </div>
           ))}
         </dl>

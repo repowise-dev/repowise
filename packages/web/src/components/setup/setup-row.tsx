@@ -1,35 +1,31 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
 import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
+import { CommandFold, CommandLine } from "@repowise-dev/ui/shared/command-line";
 import { PluginMark } from "@repowise-dev/ui/shared/plugin-mark";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { cn } from "@/lib/utils/cn";
-import type { PluginStep, SetupMsg, SetupRow, SetupTone } from "./setup-rows";
-import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
+import type { SetupMsg, SetupRow, SetupTone } from "./setup-rows";
 
-/**
- * Status dots from the palette's fixed jobs: green done, amber attention,
- * violet model work. A step that is ready or optional is a neutral mark,
- * never a colour of its own.
- */
-const DOT: Record<SetupTone, string> = {
-  done: "bg-[var(--color-success)]",
+/** Only a step that needs a look gets a dot; the rest say their state in words. */
+const DOT: Partial<Record<SetupTone, string>> = {
   waiting: "bg-[var(--color-warning)]",
   attention: "bg-[var(--color-warning)]",
-  off: "bg-[var(--color-text-tertiary)]",
-  found: "bg-[var(--color-text-secondary)]",
-  model: "bg-[var(--color-model)]",
+  failed: "bg-[var(--color-error)]",
 };
 
 /** Hidden until the row is hovered or focused; always shown where there is no hover. */
 const REVEAL =
   "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100";
 
-/** The same quiet underlined toggle as "Show files". */
-const TOGGLE =
-  `text-xs font-medium ${INLINE_LINK}`;
+/** A Setup row's own action (connect, change the model), as a plain link. */
+export const SETUP_ACTION = cn(
+  "whitespace-nowrap rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60",
+  ACTION_LINK,
+);
 
 /** A `SetupMsg` in the reader's locale; doctor text passes through as is. */
 export function useSetupText() {
@@ -38,198 +34,130 @@ export function useSetupText() {
 }
 
 export function StatusDot({ tone, className }: { tone: SetupTone; className?: string }) {
+  if (!DOT[tone]) return null;
   return (
     <span aria-hidden className={cn("inline-block h-[7px] w-[7px] shrink-0 rounded-full", DOT[tone], className)} />
   );
 }
 
-/** The terminal command a row stands for, in mono. */
-export function SetupCommand({ command }: { command: string }) {
-  return (
-    <code className="max-w-full rounded bg-[var(--color-bg-inset)] px-1.5 py-px font-mono text-[11px] text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-      {command}
-    </code>
-  );
-}
-
 interface Props {
   row: SetupRow;
-  /** The row's one primary action (a button or switch), if it has one. */
+  /** The row's own action (a link or a button), if it has one. */
   action?: ReactNode;
   /** Extra content under the detail, e.g. the skipped files. */
   children?: ReactNode;
 }
 
 /**
- * One Setup row, the same for every rung: a status dot (or a plugin's mark)
- * and the title, one line of detail (the rest behind "Show details"), then
- * the terminal command; actions sit on the right. The status word is for
- * screen readers; the dot carries it on screen. Every row's prompt is the
- * same quiet copy button: shown on a row whose step is the prompt, revealed
- * on hover, focus and touch elsewhere.
+ * One Setup row, the same for every rung: a plugin's mark and the title, the
+ * detail, then the terminal command folded away; actions sit on the right. A
+ * row that needs a look says so beside its title, and the status word is
+ * otherwise for screen readers. Every row's prompt is the same copy link:
+ * shown on a row whose step is the prompt, revealed on hover, focus and touch
+ * elsewhere, to the left of the row's own action so the right edge holds.
  */
 export function SetupRowView({ row, action, children }: Props) {
   const text = useSetupText();
   const attention = row.action?.kind === "prompt";
   const title = text(row.title);
+  const marked = row.tone in DOT;
   return (
     <div
       id={row.id}
       data-row={row.id}
-      className="group/row relative flex scroll-mt-24 flex-col gap-2 border-t border-[var(--color-border-default)] py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 data-[linked=true]:bg-[var(--color-selection-wash)] motion-safe:transition-colors motion-safe:duration-700"
+      className="group group/row relative grid scroll-mt-24 grid-cols-[minmax(0,1fr)] border-t border-[var(--color-border-default)] py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-6 data-[linked=true]:bg-[var(--color-selection-wash)] motion-safe:transition-colors motion-safe:duration-700"
     >
       {/* Rule ids as extra anchors, so `#sync_hook_missing` lands here too. */}
       {row.anchors?.map((rule) => (
         <span key={rule} id={rule} aria-hidden className="absolute top-0 scroll-mt-24" />
       ))}
-      <div className="min-w-0 flex-1">
-        <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
-          {row.mark ? <PluginMark mark={row.mark} title={title} size={20} className="rounded" /> : <StatusDot tone={row.tone} />}
-          <span className="min-w-0">{title}</span>
-          <span className="sr-only">: {text(row.status)}</span>
+      <div className="min-w-0">
+        <h3 className="flex flex-wrap items-center gap-x-2 text-sm font-medium text-[var(--color-text-primary)]">
+          {row.mark && <PluginMark plain mark={row.mark} title={title} size={16} />}
+          <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+          <span
+            className={
+              marked
+                ? cn(
+                    "inline-flex items-center gap-1.5 text-xs font-normal text-[var(--color-text-tertiary)]",
+                    row.tone === "failed" && "text-[var(--color-error)]",
+                  )
+                : "sr-only"
+            }
+          >
+            <StatusDot tone={row.tone} />
+            {text(row.status)}
+          </span>
         </h3>
-        <RowDetail detail={text(row.detail)} />
+        <p className="mt-0.5 max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
+          {text(row.detail)}
+        </p>
         {row.note && (
           <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{text(row.note)}</p>
         )}
         {children}
-        {row.steps ? (
-          <PluginSteps steps={row.steps} />
-        ) : (
-          <div className="mt-1.5">
-            <SetupCommand command={row.command} />
-          </div>
-        )}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        {!attention && action}
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 sm:row-span-2 sm:mt-0 sm:self-start">
         <SetupPrompt row={row} quiet={!attention} />
+        {!attention && action}
+      </div>
+      <div className="min-w-0 sm:col-start-1">
+        <RowCommands row={row} />
       </div>
     </div>
   );
 }
 
-type Grouped = PluginStep | { kind: "fills"; commands: string[] };
-
-/** Runs of settings with a placeholder, folded into one group. */
-function groupFills(steps: readonly PluginStep[]): Grouped[] {
-  const out: Grouped[] = [];
-  for (const step of steps) {
-    const last = out[out.length - 1];
-    if (step.kind !== "fill") out.push(step);
-    else if (last?.kind === "fills") last.commands.push(step.command);
-    else out.push({ kind: "fills", commands: [step.command] });
-  }
-  return out;
-}
+const STEP_NOTE = "mt-2 text-xs leading-relaxed text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]";
 
 /**
- * A plugin's steps in the order they are taken: install, settings, the
- * secret, the first sync. Settings with a placeholder wait behind "Show
- * command" with a note that the person fills them in, so the row never leads
- * with a command that runs wrong as printed; the prompt leads instead.
+ * The row's command, or a plugin's steps in the order they are taken: install,
+ * settings the person fills in, the secret they set in their own terminal, and
+ * the first sync.
  */
-function PluginSteps({ steps }: { steps: readonly PluginStep[] }) {
-  return groupFills(steps).map((step) => {
-    if (step.kind === "fills") return <FillLine key={step.commands.join(" ")} commands={step.commands} />;
-    if (step.kind === "secret") return <SecretLine key={step.command} secret={step} />;
-    return (
-      <div key={step.command} className="mt-1.5">
-        <SetupCommand command={step.command} />
-      </div>
-    );
-  });
-}
-
-/** Settings the person fills in, behind a toggle, with who fills them. */
-function FillLine({ commands }: { commands: string[] }) {
+function RowCommands({ row }: { row: SetupRow }) {
   const t = useTranslations("setup.step");
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="mt-1.5 flex flex-col items-start gap-1">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={TOGGLE}>
-        {open ? t("hideCommand") : t("showCommand")}
-      </button>
-      {open && (
-        <>
-          <p className="text-xs text-[var(--color-text-tertiary)]">{t("fillNote", { placeholder: "<value>" })}</p>
-          {commands.map((command) => (
-            <SetupCommand key={command} command={command} />
-          ))}
-        </>
-      )}
-    </div>
-  );
-}
-
-/** A secret the person sets in their own terminal, said to be on purpose. */
-function SecretLine({ secret }: { secret: { key: string; command: string } }) {
-  const t = useTranslations("setup.row.plugin");
-  return (
-    <div className="mt-1.5 flex flex-col items-start gap-1">
-      <p className="text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{t("secret", { key: secret.key })}</p>
-      <SetupCommand command={secret.command} />
-    </div>
-  );
-}
-
-/**
- * The detail on one line, with a toggle when it runs longer. Overflow is
- * measured, so a short line never grows a toggle it does not need.
- */
-function RowDetail({ detail }: { detail: string }) {
-  const t = useTranslations("setup");
-  const ref = useRef<HTMLParagraphElement>(null);
-  const [open, setOpen] = useState(false);
-  const [overflows, setOverflows] = useState(false);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || open) return;
-    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [detail, open]);
-
-  if (!detail) return null;
+  const tp = useTranslations("setup.row.plugin");
+  const steps = row.steps ?? [{ kind: "run" as const, command: row.command }];
   return (
     <>
-      <p
-        ref={ref}
-        className={cn(
-          "mt-0.5 text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]",
-          !open && "line-clamp-1",
-        )}
-      >
-        {detail}
-      </p>
-      {(overflows || open) && (
-        <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={cn(TOGGLE, "mt-1")}>
-          {open ? t("hideDetails") : t("showDetails")}
-        </button>
+      {/* The prompt leaves this step to the person, so it stays in view. */}
+      {steps.map((step) =>
+        step.kind === "secret" ? (
+          <p key={step.command} className={STEP_NOTE}>
+            {tp("secret", { key: step.key })}
+          </p>
+        ) : null,
       )}
+      <CommandFold labels={{ show: t("showCommand"), hide: t("hideCommand") }}>
+        {steps.map((step, i) => (
+          <div key={step.command}>
+            {step.kind === "fill" && steps[i - 1]?.kind !== "fill" && (
+              <p className={STEP_NOTE}>{t("fillNote", { placeholder: "<value>" })}</p>
+            )}
+            <CommandLine plain command={step.command} />
+          </div>
+        ))}
+      </CommandFold>
     </>
   );
 }
 
 /**
- * Copies the row's prompt; the button itself says "Copied". One label and one
+ * Copies the row's prompt; the link itself says "Copied". One label and one
  * weight on every Setup row; `quiet` reveals it on hover and focus.
  */
 export function SetupPrompt({ row, quiet = false }: { row: SetupRow; quiet?: boolean }) {
   const t = useTranslations("setup");
   return (
     <AiPromptButton
-      variant="ghost"
+      variant="link"
       label={t("copyPrompt")}
       copiedLabel={t("copied")}
       failedLabel={t("copyFailed")}
       ariaLabel={`${t("copyPrompt")}: ${row.prompt.title}`}
       copyText={() => (row.buildPrompt ? row.buildPrompt() : buildSetupAiPrompt(row.prompt))}
-      className={cn("whitespace-nowrap", quiet && REVEAL)}
+      {...(quiet ? { className: REVEAL } : {})}
     />
   );
 }

@@ -13,7 +13,6 @@ import {
   isRetiredDecisionSource,
 } from "@repowise-dev/types/decisions";
 import type {
-  DecisionAgentPromptKind,
   DecisionCurrency,
   DecisionLane,
   DecisionRecord,
@@ -30,15 +29,17 @@ import { Button } from "../ui/button";
 import { cn } from "../lib/cn";
 import { VerificationBadge } from "./verification-badge";
 import { describeRecordStaleness } from "./decision-staleness";
+import { DecisionReviewDrawer } from "./decision-review-drawer";
 import {
-  DecisionReviewDrawer,
-  PIN_LABEL,
-  PIN_TITLE,
   PUT_IN_FORCE_LABEL,
   PinnedMark,
-  UNPIN_LABEL,
-  UNPIN_TITLE,
-} from "./decision-review-drawer";
+  RECORD_PROMPT_MENU_LABEL,
+  inForceManualItems,
+  promptMenuItems,
+  recordPromptKinds,
+  useRecordPromptCopy,
+  type DecisionRecordPromptKind,
+} from "./decision-record-verbs";
 import { shortGap, type DecisionAcceptOptions } from "./decision-confirm";
 import { DecisionAppliedLine, DecisionOrigin, acceptedLine } from "./decision-origin";
 import { Check, ClipboardCopy } from "lucide-react";
@@ -93,6 +94,9 @@ import {
  */
 export type { DecisionLane, DecisionSection };
 export { DECISION_LANES, DECISION_SECTIONS };
+// Hosts import these from here.
+export { RECORD_PROMPT_MENU_LABEL, recordPromptKinds };
+export type { DecisionRecordPromptKind };
 
 /** The section names. The same words as `repowise decision status` and the docs. */
 export const SECTION_LABEL: Record<DecisionSection, string> = {
@@ -144,46 +148,6 @@ export const REVIEW_WITH_AGENT_LABEL = "Check with your agent";
 
 /** The agent action for recording decisions nobody wrote down yet. */
 export const ADD_WITH_AGENT_LABEL = "Add decisions with your agent";
-
-/** The prompts the server renders about one record. */
-export type DecisionRecordPromptKind = Extract<
-  DecisionAgentPromptKind,
-  "review" | "edit" | "veto" | "pin" | "unpin"
->;
-
-/** The currencies of a decision that has left force. */
-const RETIRED_CURRENCIES: ReadonlySet<string> = new Set(["superseded", "dismissed", "stale"]);
-
-/**
- * Which prompts a record gets, primary first: a background record the check;
- * a decision in force change, veto, and pin or unpin; a retired or dismissed
- * one none, since it was settled and checking it again would undo that.
- */
-export function recordPromptKinds(
-  d: Pick<DecisionRecord, "currency" | "pinned" | "status">,
-): DecisionRecordPromptKind[] {
-  if (d.currency == null) return d.status === "proposed" ? ["review"] : [];
-  if (RETIRED_CURRENCIES.has(d.currency)) return [];
-  return ["edit", "veto", d.pinned ? "unpin" : "pin"];
-}
-
-/** Each record prompt as a menu item names it. */
-export const RECORD_PROMPT_MENU_LABEL: Record<DecisionRecordPromptKind, string> = {
-  review: "Copy prompt to check it",
-  edit: "Copy prompt to change it",
-  veto: "Copy prompt to veto it",
-  pin: "Copy prompt to pin it",
-  unpin: "Copy prompt to unpin it",
-};
-
-/** What a copied record prompt asks, for the status line. */
-const RECORD_PROMPT_VERB: Record<DecisionRecordPromptKind, string> = {
-  review: "check",
-  edit: "change",
-  veto: "veto",
-  pin: "pin",
-  unpin: "unpin",
-};
 
 export interface DecisionReviewLanesProps {
   lane: DecisionSection;
@@ -252,8 +216,8 @@ export interface DecisionReviewLanesProps {
    */
   onPin?: (decision: DecisionRecord, pinned: boolean) => void;
   /**
-   * The agent prompts for one record (pin, veto, change it), shown in its
-   * drawer. A render prop, so the host can fetch them for the open record.
+   * @deprecated Drawn in the drawer only without `loadRecordPrompt`, which
+   * gives it one Copy prompt button and puts the other prompts under More.
    */
   recordPrompts?: (decision: DecisionRecord) => React.ReactNode;
   /**
@@ -274,8 +238,8 @@ export interface DecisionReviewLanesProps {
   reviewPrompt?: () => string;
   /**
    * Reads one record's prompt from the server. Given, each row's primary
-   * action copies its first prompt (the check for a background record, the
-   * change for one in force) and its menu offers the rest. Resolve `null`
+   * action, and its drawer's, copies its first prompt (the check for a
+   * background record, the change for one in force) and the menu offers the rest. Resolve `null`
    * when the server has none; the row reports that the copy failed.
    */
   loadRecordPrompt?: (
@@ -358,6 +322,7 @@ export function DecisionReviewLanes({
   const columns = buildColumns({
     lane,
     showHotspots: rows.some((d) => Array.isArray(d.hotspot_files)),
+    showEvidence: evidenceVaries(rows),
     onAccept,
     onDismiss,
     onReaffirm,
@@ -409,8 +374,9 @@ export function DecisionReviewLanes({
       {filterNote && (
         <div className="text-xs text-[var(--color-text-secondary)]">{filterNote}</div>
       )}
-      <p role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:hidden">
-        {copies.note}
+      <p role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:sr-only">
+        {/* The open drawer says it itself. */}
+        {open ? "" : copies.note}
       </p>
 
       {error ? (
@@ -460,7 +426,8 @@ export function DecisionReviewLanes({
         onAccept={onAccept ? (d, options) => actAndAdvance(onAccept, d, options) : undefined}
         onDismiss={onDismiss ? (d) => actAndAdvance(onDismiss, d) : undefined}
         onPin={inForce && onPin ? onPin : undefined}
-        prompts={open && recordPrompts ? recordPrompts(open) : null}
+        copies={loadRecordPrompt ? copies : undefined}
+        prompts={open && recordPrompts && !loadRecordPrompt ? recordPrompts(open) : null}
         readOnlyReason={readOnlyReason}
         pending={open ? (pendingIds?.has(open.id) ?? false) : false}
         href={open ? `${prefix}/decisions/${open.id}` : prefix}
@@ -614,6 +581,7 @@ type LinkLike = React.ElementType<{
 interface ColumnContext {
   lane: DecisionSection;
   showHotspots: boolean;
+  showEvidence: boolean;
   onAccept?: ((decision: DecisionRecord, options?: DecisionAcceptOptions) => void) | undefined;
   onDismiss?: ((decision: DecisionRecord) => void) | undefined;
   onReaffirm?: ((decision: DecisionRecord) => void) | undefined;
@@ -677,16 +645,11 @@ function buildColumns(ctx: ColumnContext): ResponsiveColumn<DecisionRecord>[] {
       key: "decision",
       header: "Decision",
       priority: 1,
-      cellClassName: "min-w-[240px] align-top",
+      // Takes what the other columns leave, so the titles get the room.
+      cellClassName: "w-full md:min-w-[280px] align-top",
       render: renderDecisionCell,
     },
-    {
-      key: "evidence",
-      header: "Evidence",
-      priority: 2,
-      cellClassName: "w-[30%] max-w-[320px] align-top",
-      render: renderEvidenceCell,
-    },
+    ...(ctx.showEvidence ? [EVIDENCE_COLUMN] : []),
     {
       key: "scope",
       header: "Scope",
@@ -746,6 +709,22 @@ function hasRowVerbs(ctx: ColumnContext): boolean {
   return (
     IN_FORCE_SECTIONS.has(ctx.lane) && Boolean(ctx.onPin || ctx.onReaffirm || ctx.copyPrompt)
   );
+}
+
+const EVIDENCE_COLUMN: ResponsiveColumn<DecisionRecord> = {
+  key: "evidence",
+  header: "Evidence",
+  priority: 2,
+  cellClassName: "min-w-[220px] max-w-[280px] align-top",
+  render: renderEvidenceCell,
+};
+
+/** The evidence column tells rows apart, or carries the only row's quote. */
+function evidenceVaries(rows: readonly DecisionRecord[]): boolean {
+  const said = new Set(
+    rows.map((d) => d.evidence_preview?.source_quote || decisionSourceLabel(d.source)),
+  );
+  return said.size > 1 || (rows.length === 1 && Boolean(rows[0]!.evidence_preview?.source_quote));
 }
 
 /** Who put a recent decision in force, and where. */
@@ -957,40 +936,6 @@ function backgroundManualItems(
   return items;
 }
 
-/** The person's own verbs on a decision in force: pin or unpin, and reaffirm where its files moved. */
-function inForceManualItems(
-  d: DecisionRecord,
-  ctx: ColumnContext,
-  pending: boolean,
-): DocsMenuItem[] {
-  const items: DocsMenuItem[] = [];
-  const { onPin } = ctx;
-  if (onPin) {
-    const pinned = d.pinned === true;
-    items.push({
-      key: "pin",
-      label: pinned ? UNPIN_LABEL : PIN_LABEL,
-      description: pinned ? UNPIN_TITLE : PIN_TITLE,
-      disabled: pending,
-      // The row stays, so focus goes back to its menu button.
-      restoresFocus: true,
-      onSelect: () => onPin(d, !pinned),
-    });
-  }
-  const reaffirm = d.currency === "needs_review" ? ctx.onReaffirm : undefined;
-  if (reaffirm) {
-    items.push({
-      key: "reaffirm",
-      label: "Still holds (reaffirm)",
-      description: "Still right after re-reading it: mark it current again",
-      disabled: pending,
-      restoresFocus: true,
-      onSelect: () => reaffirm(d),
-    });
-  }
-  return items;
-}
-
 const ROW_COPY_CLS =
   "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--color-border-default)] px-2 text-xs font-medium text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-border-hover)] hover:bg-[var(--color-action-soft-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
@@ -1023,14 +968,7 @@ function RowActions({ d, ctx }: { d: DecisionRecord; ctx: ColumnContext }) {
     {
       key: "agent",
       label: "Hand to your agent",
-      items: copy
-        ? kinds.map((kind) => ({
-            key: `prompt-${kind}`,
-            label: RECORD_PROMPT_MENU_LABEL[kind],
-            restoresFocus: true,
-            onSelect: () => copy(d, kind),
-          }))
-        : [],
+      items: copy ? promptMenuItems(kinds, (kind) => copy(d, kind)) : [],
     },
     {
       key: "manual",
@@ -1067,7 +1005,8 @@ function RowActions({ d, ctx }: { d: DecisionRecord; ctx: ColumnContext }) {
           ) : (
             <ClipboardCopy aria-hidden className="h-3.5 w-3.5" />
           )}
-          {copied ? "Copied" : "Copy prompt"}
+          {/* The icon alone on a phone, so the title keeps the row. */}
+          <span className="max-sm:hidden">{copied ? "Copied" : "Copy prompt"}</span>
         </button>
       )}
       <DocsMoreMenu
@@ -1117,6 +1056,7 @@ export function DecisionRecordActions({
   const ctx: ColumnContext = {
     lane: section,
     showHotspots: false,
+    showEvidence: false,
     onAccept,
     onDismiss,
     onReaffirm,
@@ -1136,78 +1076,6 @@ export function DecisionRecordActions({
       </span>
     </>
   );
-}
-
-/**
- * Copies one record's prompt, which the host reads from the server, and says
- * so on the status line. The write starts inside the click with the text
- * still on its way, because Safari only lets a page write the clipboard
- * during the gesture; a browser without promised items takes the plain write.
- */
-function useRecordPromptCopy(load: DecisionReviewLanesProps["loadRecordPrompt"]) {
-  const [note, setNote] = React.useState("");
-  const [copied, setCopied] = React.useState<string | null>(null);
-  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The latest copy wins: a slower earlier read must not report over a later
-  // one, or the line would name a record the clipboard does not hold.
-  const latest = React.useRef(0);
-  React.useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  const copy = React.useCallback(
-    (d: DecisionRecord, kind: DecisionRecordPromptKind) => {
-      if (!load) return;
-      const title = stripMarkdown(d.title);
-      const run = ++latest.current;
-      void copyPending(load(d, kind)).then((ok) => {
-        if (run !== latest.current) return;
-        setCopied(ok ? d.id : null);
-        setNote(
-          ok
-            ? `Copied the prompt to ${RECORD_PROMPT_VERB[kind]} "${title}". Paste it into your agent.`
-            : `Couldn't copy the prompt for "${title}".`,
-        );
-        if (timer.current) clearTimeout(timer.current);
-        timer.current = setTimeout(() => {
-          setCopied(null);
-          setNote("");
-        }, 4000);
-      });
-    },
-    [load],
-  );
-  return { copy, copied, note };
-}
-
-async function copyPending(pending: Promise<string | null | undefined>): Promise<boolean> {
-  const text = pending.then((t) => {
-    if (!t) throw new Error("No prompt for this record.");
-    return t;
-  });
-  // Observed here so a refused read never surfaces as an unhandled rejection.
-  text.catch(() => undefined);
-  try {
-    if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
-      try {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })),
-          }),
-        ]);
-        return true;
-      } catch {
-        // No promised clipboard items here: the plain write below. Safari has
-        // let go of the gesture by then, so it reports false there.
-      }
-    }
-    await navigator.clipboard.writeText(await text);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -1232,7 +1100,7 @@ function Provenance({ decision }: { decision: DecisionRecord }) {
 }
 
 /**
- * A currency the reader cannot infer from the row, as a dot plus the word.
+ * A currency the reader cannot infer from the row, as a grey word.
  *
  * Deliberately not semantic colour. `needs_review` is not a warning and
  * `uncheckable` is not an error: both describe decisions somebody accepted,
@@ -1243,13 +1111,9 @@ function Provenance({ decision }: { decision: DecisionRecord }) {
 function CurrencyMark({ currency }: { currency: DecisionCurrency }) {
   return (
     <span
-      className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[var(--color-text-tertiary)]"
+      className="whitespace-nowrap text-xs text-[var(--color-text-tertiary)]"
       title={DECISION_CURRENCY_DESCRIPTIONS[currency]}
     >
-      <span
-        aria-hidden
-        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-text-tertiary)]"
-      />
       {DECISION_CURRENCY_LABELS[currency]}
     </span>
   );

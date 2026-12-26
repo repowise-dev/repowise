@@ -39,6 +39,9 @@ vi.mock("@/components/model-upgrade/model-upgrade", () => ({
 import { SetupPage } from "./setup-page";
 import { hostedCardVisible } from "./hosted-setup-card";
 
+const showCommand = (row: HTMLElement) =>
+  fireEvent.click(within(row).getByRole("button", { name: "Show command" }));
+
 function renderPage(setup: SetupResponse) {
   mocks.getRepoSetup.mockResolvedValue(setup);
   return render(
@@ -95,7 +98,7 @@ describe("SetupPage", () => {
     expect(hrefs).toContain("/repos/r1/settings/agents");
   });
 
-  it("gives a row that needs a look the copy action on its own rung, a status for screen readers and no preview box", async () => {
+  it("gives a row that needs a look the copy action on its own rung, its status in words and no preview box", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     const s = setupFixture();
@@ -105,9 +108,9 @@ describe("SetupPage", () => {
     expect(screen.queryByText("Prompt preview")).toBeNull();
     const row = document.querySelector("[data-row='index-parse']") as HTMLElement;
     expect(row.className).not.toMatch(/warning-muted/);
-    expect(row.querySelector("h3 .sr-only")?.textContent).toContain("1");
+    expect(within(row).getByText("1 file skipped").className).not.toContain("sr-only");
 
-    const copy = screen.getByRole("button", { name: "Copy prompt for your agent: Files that could not be parsed" });
+    const copy = screen.getByRole("button", { name: "Copy prompt: Files that could not be parsed" });
     fireEvent.click(copy);
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const prompt = writeText.mock.calls[0]![0] as string;
@@ -117,25 +120,23 @@ describe("SetupPage", () => {
     expect(await screen.findByText("Copied", { selector: "[aria-live='polite']" })).toBeTruthy();
   });
 
-  it("clamps long doctor detail to one line behind a Show details toggle", async () => {
-    // jsdom does not lay out text, so report the clamped line as overflowing.
-    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(40);
+  it("shows a failed check's whole detail and marks it, and leaves a warning in the group quiet", async () => {
     renderPage(
       setupFixture({
         checks: [
           { id: "vector-store", name: "Vector store", level: "fail", detail: "missing (run repowise reindex)", fix: "repowise reindex" },
+          { id: "stale-pages", name: "Stale pages", level: "warn", detail: "12 stale", fix: null },
         ],
       }),
     );
     await screen.findByText("Vector store");
-    const row = within(document.querySelector("[data-row='check-vector-store']") as HTMLElement);
-    const toggle = row.getByRole("button", { name: "Show details" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    // The "(run X)" hint repeats the command chip, so it is gone from the detail.
-    expect(row.getByText("missing")).toBeTruthy();
-    fireEvent.click(toggle);
-    expect(row.getByRole("button", { name: "Hide details" }).getAttribute("aria-expanded")).toBe("true");
-    height.mockRestore();
+    const failed = document.querySelector("[data-row='check-vector-store']") as HTMLElement;
+    // The "(run X)" hint repeats the row's command, so it is gone from the detail.
+    expect(within(failed).getByText("missing")).toBeTruthy();
+    expect(within(failed).getByText("Failed").className).not.toContain("sr-only");
+    expect(within(failed).getByText("Failed").className).toContain("--color-error");
+    const warned = document.querySelector("[data-row='check-stale-pages']") as HTMLElement;
+    expect(within(warned).getByText("Warning").className).toContain("sr-only");
   });
 });
 
@@ -155,9 +156,11 @@ describe("agent hook scripts row", () => {
       }),
     );
     await screen.findByText("Agent hook scripts");
-    const row = within(document.querySelector("[data-row='check-agent-hook-scripts']") as HTMLElement);
+    const el = document.querySelector("[data-row='check-agent-hook-scripts']") as HTMLElement;
+    const row = within(el);
     expect(row.getByText(/Add C:\/env\/Scripts to PATH\./)).toBeTruthy();
     // No single command fixes a PATH problem, so the row falls back to doctor.
+    showCommand(el);
     expect(row.getByText("repowise doctor --format json")).toBeTruthy();
   });
 });
@@ -283,7 +286,9 @@ describe("rows a setup rule raises", () => {
         ]),
       }),
     );
-    const row = within((await screen.findByText("Running system")).closest("[data-row]") as HTMLElement);
+    const el = (await screen.findByText("Running system")).closest("[data-row]") as HTMLElement;
+    const row = within(el);
+    showCommand(el);
     expect(row.getByText("repowise evidence setup")).toBeTruthy();
     fireEvent.click(row.getByRole("button", { name: /Copy prompt/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
@@ -302,8 +307,8 @@ describe("rows a setup rule raises", () => {
     renderPage(setupFixture({ setup: stepsFixture([]) }));
     const row = (await screen.findByText("Running system")).closest("[data-row]") as HTMLElement;
     await waitFor(() => expect(row.textContent).toContain("measured at another commit"));
-    expect(row.querySelector("h3 .sr-only")?.textContent).toContain("Needs a refresh");
-    expect(within(row).getByRole("button", { name: /^Copy prompt for your agent/ })).toBeTruthy();
+    expect(within(row).getByText("Needs a refresh")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: /^Copy prompt/ })).toBeTruthy();
   });
 
   it("shows a suggested plugin with its mark, payoff, prompt, command and the secret set in the terminal", async () => {
@@ -329,12 +334,16 @@ describe("rows a setup rule raises", () => {
         ),
       }),
     );
-    const row = within((await screen.findByRole("img", { name: "Sentry" })).closest("[data-row]") as HTMLElement);
+    const el = (await screen.findByRole("img", { name: "Sentry" })).closest("[data-row]") as HTMLElement;
+    const row = within(el);
+    expect(row.queryByText("repowise plugins add sentry")).toBeNull();
+    // The prompt leaves the secret to the person, so its note shows unopened.
+    expect(row.getByText(/set in your terminal on purpose/)).toBeTruthy();
+    showCommand(el);
     expect(row.getByText("Each production error names its function.")).toBeTruthy();
     expect(row.getByText("repowise plugins add sentry")).toBeTruthy();
-    expect(row.getByText(/set in your terminal on purpose/)).toBeTruthy();
     expect(row.getByText("repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN")).toBeTruthy();
-    fireEvent.click(row.getByRole("button", { name: /^Copy prompt for your agent/ }));
+    fireEvent.click(row.getByRole("button", { name: /^Copy prompt/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("I set REPOWISE_PLUGIN_SENTRY_TOKEN myself");
     expect(writeText.mock.calls[0]![0]).not.toContain("`repowise config set-secret");
@@ -342,7 +351,7 @@ describe("rows a setup rule raises", () => {
     expect(screen.getByRole("link", { name: "See every plugin" }).getAttribute("href")).toBe("/repos/r1/settings/plugins");
   });
 
-  it("orders a plugin's steps install, settings, secret, sync, with placeholders behind Show command", async () => {
+  it("orders a plugin's steps install, settings, secret, sync, folded behind Show command", async () => {
     renderPage(
       setupFixture({
         setup: stepsFixture([
@@ -352,6 +361,7 @@ describe("rows a setup rule raises", () => {
             command: "repowise config set plugins.sentry.org '<value>'",
             commands: [
               { purpose: "Org", mcp: null, cli: "repowise config set plugins.sentry.org '<value>'" },
+              { purpose: "Project", mcp: null, cli: "repowise config set plugins.sentry.project '<value>'" },
               { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
               { purpose: "First sync", mcp: null, cli: "repowise sources sync --source sentry" },
             ],
@@ -362,11 +372,12 @@ describe("rows a setup rule raises", () => {
     const el = (await screen.findByText("Connect production errors from Sentry")).closest("[data-row]") as HTMLElement;
     const row = within(el);
     expect(row.queryByText("repowise config set plugins.sentry.org '<value>'")).toBeNull();
+    showCommand(el);
     const text = el.textContent!;
-    expect(text.indexOf("Show command")).toBeLessThan(text.indexOf("set-secret"));
+    expect(text.indexOf("plugins.sentry.org")).toBeLessThan(text.indexOf("set-secret"));
     expect(text.indexOf("set-secret")).toBeLessThan(text.indexOf("sources sync"));
-    fireEvent.click(row.getByRole("button", { name: "Show command" }));
-    expect(row.getByText(/Replace <value> with your own/)).toBeTruthy();
+    // Once over a run of settings.
+    expect(row.getAllByText(/Replace <value> with your own/)).toHaveLength(1);
     expect(row.getByText("repowise config set plugins.sentry.org '<value>'")).toBeTruthy();
   });
 
@@ -429,6 +440,7 @@ describe("rows a setup rule raises", () => {
     expect(await screen.findByText("Tune")).toBeTruthy();
     const row = document.getElementById("always_load_suggested")?.closest("[data-row]") as HTMLElement;
     expect(row.textContent).toContain("Load the four read tools up front");
+    showCommand(row);
     expect(row.textContent).toContain("repowise config set mcp.always_load true");
   });
 });

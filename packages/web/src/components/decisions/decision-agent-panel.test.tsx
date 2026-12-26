@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { SWRConfig } from "swr";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +44,12 @@ function renderPanel() {
   );
 }
 
+/** The page's one More menu, which holds every prompt but the main one. */
+function openMore() {
+  fireEvent.click(screen.getByRole("button", { name: "More" }));
+  return within(screen.getByRole("menu"));
+}
+
 describe("DecisionAgentPanel", () => {
   afterEach(cleanup);
 
@@ -55,24 +61,27 @@ describe("DecisionAgentPanel", () => {
     expect(
       await screen.findByRole("heading", { name: "Check 3 background records on the busiest files" }),
     ).toBeTruthy();
-    // The add pass is offered beside it; agreements has no text, so no link.
-    expect(await screen.findByRole("button", { name: "Record missed decisions" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Move working agreements to CLAUDE.md" })).toBeNull();
+    // The add pass is one click deeper; agreements has no text, so no item.
+    expect(screen.queryByRole("button", { name: "Record missed decisions" })).toBeNull();
+    const more = openMore();
+    expect(await more.findByRole("menuitem", { name: "Record missed decisions" })).toBeTruthy();
+    expect(more.queryByRole("menuitem", { name: "Move working agreements to CLAUDE.md" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(prompts.discover.text));
   });
 
-  it("offers the whole-queue prompt beside the main button and copies it", async () => {
+  it("offers the whole-queue prompt under More and copies it", async () => {
     const writeText = vi.fn(async () => undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     renderPanel();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Review all records" }));
+    await screen.findByRole("button", { name: "Copy prompt for your agent" });
+    fireEvent.click(await openMore().findByRole("menuitem", { name: "Review all records" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Check every background record"));
   });
 
-  it("hides the whole-queue button when the server refuses the kind or has nothing left", async () => {
+  it("leaves the whole-queue prompt out when the server refuses the kind or has nothing left", async () => {
     prompts.reviewAll = null;
     const refused = renderPanel();
     await screen.findByRole("button", { name: "Copy prompt for your agent" });
@@ -84,13 +93,13 @@ describe("DecisionAgentPanel", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(screen.queryByRole("button", { name: "Review all records" })).toBeNull();
+    expect(openMore().queryByRole("menuitem", { name: "Review all records" })).toBeNull();
     refused.unmount();
 
     prompts.reviewAll = { kind: "review_all", text: "", ids: [], count: 0 };
     renderPanel();
     await screen.findByRole("button", { name: "Copy prompt for your agent" });
-    expect(screen.queryByRole("button", { name: "Review all records" })).toBeNull();
+    expect(openMore().queryByRole("menuitem", { name: "Review all records" })).toBeNull();
   });
 
   it("becomes the add pass on a store with nothing to check, and keeps the manual path", async () => {
@@ -100,9 +109,10 @@ describe("DecisionAgentPanel", () => {
     expect(
       await screen.findByRole("heading", { name: "Record the decisions this repository already follows" }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Record missed decisions" })).toBeNull();
+    const more = openMore();
+    expect(more.queryByRole("menuitem", { name: "Record missed decisions" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Add one by hand" }));
+    fireEvent.click(more.getByRole("menuitem", { name: "Add one by hand" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 });

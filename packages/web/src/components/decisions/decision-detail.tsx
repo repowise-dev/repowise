@@ -15,6 +15,7 @@ import {
   type DecisionDetailAdapter,
 } from "@repowise-dev/ui/decisions";
 import {
+  getDecisionAgentPrompt,
   getDecisionEvidence,
   getDecisionLineage,
   listDecisions,
@@ -24,7 +25,6 @@ import {
 import { listModuleHealth } from "@/lib/api/modules";
 import type { DecisionRecordResponse } from "@/lib/api/types";
 import type { DecisionLinkedIssue } from "@repowise-dev/types/decisions";
-import { DecisionRecordPrompts, useDecisionAgentPrompt } from "./add-decision-button";
 
 interface DecisionDetailProps {
   decision: DecisionRecordResponse;
@@ -33,11 +33,6 @@ interface DecisionDetailProps {
 
 export function DecisionDetail({ decision, repoId }: DecisionDetailProps) {
   const prefix = `/repos/${repoId}`;
-  const review = useDecisionAgentPrompt(
-    repoId,
-    decision.currency == null ? "review" : null,
-    decision.id,
-  );
 
   const adapter: DecisionDetailAdapter = {
     cacheKey: `${repoId}:${decision.id}`,
@@ -67,11 +62,11 @@ export function DecisionDetail({ decision, repoId }: DecisionDetailProps) {
     },
     hotspotsHref: () => `${prefix}/code-health`,
     LinkComponent: Link,
-    ...(review ? { reviewPrompt: () => review.text } : {}),
     setPinned: async (pinned) => {
       await setDecisionPinned(repoId, decision.id, pinned);
     },
-    renderRecordPrompts: () => <DecisionRecordPrompts repoId={repoId} decision={decision} />,
+    loadRecordPrompt: (kind) =>
+      getDecisionAgentPrompt(repoId, kind, decision.id).then((r) => r.text),
     ...(decision.linked_issues?.length
       ? { renderLinkedIssues: () => <LinkedIssues issues={decision.linked_issues ?? []} /> }
       : {}),

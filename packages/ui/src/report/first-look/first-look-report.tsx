@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Bot, ChevronLeft } from "lucide-react";
+import { ChevronLeft, EyeOff, HeartPulse, ListChecks, type LucideIcon } from "lucide-react";
 import type { AgentPromptFlavor } from "@repowise-dev/types/agent-prompts";
 import type {
   FirstLookLivingItem,
@@ -12,10 +12,13 @@ import { cn } from "../../lib/cn";
 import { formatCost, formatDate, formatNumber } from "../../lib/format";
 import { healthMark } from "../../health/tokens";
 import { renderActionTitle as inline } from "../../overview/next-actions";
-import { ContourPattern } from "./contour-pattern";
-import { BUTTON, CONTROL, ShareMenu, copyLater, type ShareAction } from "./controls";
+import { SlashBreaks } from "../../shared/file-path";
+import { ACTION_LINK } from "../../shared/link-styles";
+import { Button } from "../../ui/button";
+import { PageSection } from "../../workspace/page-section";
+import { BODY, CONTROL, ShareMenu, copyLater, type ShareAction } from "./controls";
 import { FIRST_LOOK_COPY_EN, type FirstLookCopy } from "./copy";
-import { PAIRED, isClosed, progress, resolvedBySection, startHereItems, stripValue, type Progress } from "./living";
+import { ASIDE, progress, resolvedBySection, startHereItems, stripValue, type Progress } from "./living";
 import {
   ReportSection,
   sectionHref,
@@ -139,9 +142,9 @@ function ExportNote({ copy, onExit }: { copy: FirstLookCopy; onExit: () => void 
   return (
     <div className="flex flex-wrap items-center justify-center gap-2.5 bg-[var(--color-bg-inset)] p-2 text-xs print:hidden">
       {copy.exportNote}
-      <button type="button" className={BUTTON} onClick={onExit}>
+      <Button size="sm" variant="secondary" onClick={onExit}>
         {copy.exitExport}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -162,20 +165,18 @@ function TopBar({
   hasMarkdown: boolean;
 }) {
   return (
-    <div className={cn(CONTROL, "sticky top-0 z-[5] bg-[color-mix(in_srgb,var(--color-bg-root)_88%,transparent)] backdrop-blur-sm")}>
-      <div className="mx-auto flex max-w-[900px] items-center gap-3 px-4 py-3">
-        <Link
-          href={overviewHref}
-          className="flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
-        >
-          <ChevronLeft aria-hidden className="size-4" />
-          {copy.back}
-        </Link>
-        <span className="flex-1" />
-        <button type="button" className={BUTTON} aria-label={copy.handToAgent} onClick={onHandToAgent}>
-          <Bot aria-hidden className="size-4" />
-          <span className="hidden sm:inline">{copy.handToAgent}</span>
-        </button>
+    <div className={cn(CONTROL, "flex flex-wrap items-center justify-between gap-x-6 gap-y-3")}>
+      <Link
+        href={overviewHref}
+        className="flex items-center gap-1.5 rounded-sm text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+      >
+        <ChevronLeft aria-hidden className="size-4" />
+        {copy.back}
+      </Link>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={onHandToAgent}>
+          {copy.handToAgent}
+        </Button>
         <ShareMenu copy={copy} onAction={onShare} hasMarkdown={hasMarkdown} />
       </div>
     </div>
@@ -237,35 +238,25 @@ function Unavailable({
   const entries = Object.entries(report.unavailable ?? {});
   if (!entries.length) return null;
   return (
-    <section aria-labelledby="fl-unavailable" className="mt-11">
-      <h2 id="fl-unavailable" className="m-0 font-serif text-[22px] font-semibold">
-        {copy.notInReport}
-      </h2>
-      <ul className="m-0 mt-3.5 list-none border-t border-[var(--color-border-default)] p-0">
+    <PageSection icon={EyeOff} title={copy.notInReport}>
+      <ul className="m-0 list-none p-0">
         {entries.map(([key, reason]) => {
           const name = title(key);
           const to = href(key);
           return (
-            <li
-              key={key}
-              className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-[var(--color-border-default)] py-3"
-            >
-              <span className="font-medium">{name}</span>
-              <span className="min-w-0 flex-1 text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{reason}</span>
+            <li key={key} className="border-b border-[var(--color-border-default)] py-3">
+              <h3 className="text-[15px] font-semibold leading-snug">{name}</h3>
+              <p className={cn("mt-0.5", BODY)}>{reason}</p>
               {to ? (
-                <Link
-                  href={to}
-                  className={cn(CONTROL, "inline-flex items-center gap-1 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline")}
-                >
+                <Link href={to} className={cn(CONTROL, "mt-1 block w-fit text-xs", ACTION_LINK)}>
                   {copy.openSection(name)}
-                  <ArrowUpRight aria-hidden className="size-4" />
                 </Link>
               ) : null}
             </li>
           );
         })}
       </ul>
-    </section>
+    </PageSection>
   );
 }
 
@@ -385,7 +376,6 @@ export function FirstLookReport({
 
   const resolved = resolvedBySection(report);
   const title = (key: string) => sectionTitle(key, prose.titles, copy);
-  const has = (key: string) => report.sections.some((s) => s.key === key);
   const renderSection = (key: string) => {
     const s = report.sections.find((x) => x.key === key);
     return s ? (
@@ -399,38 +389,54 @@ export function FirstLookReport({
       />
     ) : null;
   };
-  const paired = PAIRED.every(has);
+  const keys = report.sections.map((s) => s.key);
+  const headline = prose.headline;
+  // A section that opens with the headline already says it.
+  const headlineSaid = headline && Object.values(prose.sections ?? {}).some((s) => s.includes(headline));
 
   return (
-    <div data-export={exporting || undefined} className="text-[15px] leading-[1.55] text-[var(--color-text-primary)]">
-      <style>{"[data-export] .first-look-control{display:none!important}[data-export] [data-decoration]{display:none}"}</style>
+    <div
+      data-export={exporting || undefined}
+      className="text-[15px] leading-[1.55] text-[var(--color-text-primary)]"
+    >
+      <style>{"[data-export] .first-look-control{display:none!important}"}</style>
       {exporting ? <ExportNote copy={copy} onExit={() => setExporting(false)} /> : null}
-      <TopBar
-        copy={copy}
-        Link={Link}
-        overviewHref={overviewHref}
-        onHandToAgent={() => copyPrompt(null)}
-        onShare={(action) => share[action]?.()}
-        hasMarkdown={Boolean(markdownHref)}
-      />
-      <main className="mx-auto max-w-[900px] px-4 pb-16">
+      <main className="mx-auto max-w-[1280px] p-[var(--page-pad,1rem)]">
+        <TopBar
+          copy={copy}
+          Link={Link}
+          overviewHref={overviewHref}
+          onHandToAgent={() => copyPrompt(null)}
+          onShare={(action) => share[action]?.()}
+          hasMarkdown={Boolean(markdownHref)}
+        />
         <Header
           report={report}
           copy={copy}
           rewrite={canRewrite && onRewrite ? { onRewrite, cost: rewriteCost ?? null, running: rewriting } : null}
         />
-        <Strip report={report} copy={copy} />
-        <Insight report={report} copy={copy} />
-        <StartHere report={report} copy={copy} text={text} />
-        {report.sections.map((s) => (paired && PAIRED.includes(s.key) ? null : renderSection(s.key)))}
-        {paired ? <div className="grid gap-x-10 md:grid-cols-2">{PAIRED.map(renderSection)}</div> : null}
-        <Unavailable
-          report={report}
-          copy={copy}
-          title={title}
-          href={unavailableHref ?? ((key) => sectionHref(key, hrefFor))}
-          Link={Link}
-        />
+        <Figures report={report} copy={copy} />
+        {headline && !headlineSaid ? (
+          <p className={cn("-mt-1 mb-6 max-w-[66ch]", BODY)}>
+            {inline(headline)} <span className="text-[var(--color-text-tertiary)]">({copy.measured})</span>
+          </p>
+        ) : null}
+        <div className="grid gap-x-12 gap-y-7 lg:grid-cols-[1.3fr_1fr]">
+          <div className="flex min-w-0 flex-col gap-7">
+            <StartHere report={report} copy={copy} text={text} />
+            {keys.filter((key) => !ASIDE.has(key)).map(renderSection)}
+          </div>
+          <div className="flex min-w-0 flex-col gap-7">
+            {keys.filter((key) => ASIDE.has(key)).map(renderSection)}
+            <Unavailable
+              report={report}
+              copy={copy}
+              title={title}
+              href={unavailableHref ?? ((key) => sectionHref(key, hrefFor))}
+              Link={Link}
+            />
+          </div>
+        </div>
         <Footer report={report} copy={copy} sinceCommand={sinceCommand} />
       </main>
       <Toast message={toast} />
@@ -452,123 +458,127 @@ export function ProgressBar({ p, className }: { p: Progress; className?: string 
   );
 }
 
-/** "14 resolved · 3 acknowledged · 3 new since the first look", with its bar. */
+/** "14 resolved · 3 acknowledged · 3 new since the first look". A zero acknowledged count is left out. */
 export function ProgressLine({ p, copy, tail }: { p: Progress; copy: FirstLookCopy; tail?: string | undefined }) {
-  const b = (n: number) => <b className="font-semibold tabular-nums text-[var(--color-text-primary)]">{formatNumber(n)}</b>;
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--color-text-secondary)]">
-      <ProgressBar p={p} />
-      <span>
-        {b(p.resolved)} {copy.resolved} · {b(p.acknowledged)} {copy.acknowledged} · {b(p.added)} {tail ?? copy.newSince}
-      </span>
-    </div>
+    <span className="tabular-nums">
+      {formatNumber(p.resolved)} {copy.resolved}
+      {p.acknowledged ? ` · ${formatNumber(p.acknowledged)} ${copy.acknowledged}` : ""}
+      {` · ${formatNumber(p.added)} ${tail ?? copy.newSince}`}
+    </span>
   );
+}
+
+/** A text's first sentence and the rest, which the header sets a step quieter. */
+function splitLead(text: string): [string, string] {
+  const m = /^([\s\S]+?[.!?])\s+(?=[\p{Lu}`])([\s\S]+)$/u.exec(text);
+  return m ? [m[1]!, m[2]!] : [text, ""];
 }
 
 function Header({ report, copy, rewrite }: { report: FirstLookLivingReport; copy: FirstLookCopy; rewrite: Rewrite }) {
   const { repo, stamp } = report;
   const first = report.baseline?.stamp ?? null;
   const sha = (stamp.commit ?? "").slice(0, 7);
+  const [lead, rest] = splitLead(report.prose?.summary ?? "");
+  const facts = [
+    sha ? (repo.branch ? `${repo.branch} @ ${sha}` : sha) : null,
+    copy.writtenOn(formatDate(stamp.created_at)),
+    repo.files != null ? copy.files(formatNumber(repo.files)) : null,
+    first ? copy.firstLookOn(formatDate(first.created_at)) : null,
+  ].filter(Boolean);
   return (
-    <header className="relative isolate grid gap-3.5 pt-9">
-      <ContourPattern sha={stamp.commit} />
-      <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">{copy.eyebrow}</div>
-      <h1 className="m-0 font-serif text-[22px] font-semibold leading-[1.25] [overflow-wrap:anywhere] [text-wrap:balance]">
-        {repo.name}
-      </h1>
-      <div className="flex flex-wrap gap-x-3.5 gap-y-1 font-mono text-xs text-[var(--color-text-secondary)]">
-        {sha ? <span>{repo.branch ? `${repo.branch} @ ${sha}` : sha}</span> : null}
-        <span>{copy.writtenOn(formatDate(stamp.created_at))}</span>
-        {repo.files != null ? <span>{copy.files(formatNumber(repo.files))}</span> : null}
-        {first ? <span>{copy.firstLookOn(formatDate(first.created_at))}</span> : null}
+    <header className="mb-5 mt-5">
+      <div className="text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+        {copy.eyebrow} · <h1 className="m-0 inline text-xs font-semibold text-[var(--color-text-primary)]">{repo.name}</h1>
+        {facts.length ? ` · ${facts.join(" · ")}` : null}
       </div>
-      <ProseSource report={report} copy={copy} rewrite={rewrite} />
-      {first ? <ProgressLine p={progress(report)} copy={copy} /> : null}
-      {report.prose?.summary ? (
-        <p className="m-0 mt-1 max-w-[66ch]">{inline(report.prose.summary)}</p>
+      {lead ? (
+        <p className="m-0 mt-3 max-w-[36em] text-[22px] font-semibold leading-[1.3] [overflow-wrap:anywhere] [text-wrap:pretty]">
+          {inline(lead)}
+          {rest ? <span className="font-normal text-[var(--color-text-secondary)]"> {inline(rest)}</span> : null}
+        </p>
       ) : null}
+      <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-[var(--color-text-secondary)]">
+        {first ? <ProgressLine p={progress(report)} copy={copy} /> : null}
+        <ProseSource report={report} copy={copy} rewrite={rewrite} />
+      </div>
     </header>
   );
 }
 
-const TILE = "grid gap-[3px] border-b border-r border-[var(--color-border-default)] px-3 pb-[11px] pt-3 md:border-b-0 md:last:border-r-0";
-
-/** The ribbon's first tile: the repository's health score and band, as Overview shows it. */
-function HealthTile({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
-  const score = report.repo.health?.score;
-  if (score == null) return null;
-  const mark = healthMark(score);
+/** One figure under its hairlines: the icon, the number, what it counts. */
+function Figure({
+  icon: Icon,
+  title,
+  value,
+  unit,
+  color,
+}: {
+  icon: LucideIcon;
+  title: string;
+  value: string;
+  unit: string;
+  color?: string | undefined;
+}) {
   return (
-    <div className={TILE}>
-      <span className="text-xs text-[var(--color-text-secondary)]">{copy.healthTile}</span>
-      <span className="text-[22px] font-semibold tabular-nums tracking-[-0.01em]" style={{ color: mark.color }}>
-        {mark.value}
+    <span className="relative flex flex-col pl-8">
+      <span className="text-xs text-[var(--color-text-secondary)]">
+        <Icon aria-hidden className="absolute left-0 top-1 size-[22px] text-[var(--color-text-secondary)]" strokeWidth={1.75} />
+        {title}
       </span>
-      <span className="text-xs leading-[1.3] text-[var(--color-text-tertiary)]">
-        {report.repo.health?.band_label || mark.label}
+      {/* Read after its title, seen above it. */}
+      <span className="order-first text-[22px] font-semibold leading-tight tabular-nums" style={color ? { color } : undefined}>
+        {value}
       </span>
-    </div>
+      <span className="text-xs leading-[1.3] text-[var(--color-text-tertiary)]">{unit}</span>
+    </span>
   );
 }
 
-function Strip({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
+function Figures({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
   if (!report.sections.length) return null;
-  const tiles = report.sections.length + (report.repo.health?.score != null ? 1 : 0);
+  const score = report.repo.health?.score;
+  const mark = score == null ? null : healthMark(score);
   return (
     <nav
       aria-label={copy.eyebrow}
-      className="mt-[22px] grid grid-cols-2 overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] min-[441px]:grid-cols-4 md:[grid-template-columns:repeat(var(--n),minmax(0,1fr))]"
-      style={{ ["--n" as string]: tiles }}
+      className="mb-6 grid grid-cols-2 gap-x-5 gap-y-4 border-y border-[var(--color-border-default)] py-3.5 sm:grid-cols-4 xl:[grid-template-columns:repeat(var(--n),minmax(0,1fr))]"
+      style={{ ["--n" as string]: report.sections.length + (mark ? 1 : 0) }}
     >
-      <HealthTile report={report} copy={copy} />
-      {report.sections.map((s) => {
-        const Icon = sectionIcon(s.key);
-        const hot = s.key === "security" && s.items.some((i) => !isClosed(i));
-        return (
-          <a
-            key={s.key}
-            href={`#${s.key}`}
-            className={cn(TILE, "hover:bg-[var(--color-bg-inset)]")}
-          >
-            <span className={cn("flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]", hot && "text-[var(--color-error)]")}>
-              <Icon aria-hidden className="size-4" />
-              {copy.stripTitle[s.key] ?? s.key}
-            </span>
-            <span className="text-[22px] font-semibold tabular-nums tracking-[-0.01em]">{stripValue(s, copy.countOf)}</span>
-            <span className="text-xs leading-[1.3] text-[var(--color-text-tertiary)]">{copy.stripUnit[s.key] ?? ""}</span>
-          </a>
-        );
-      })}
+      {mark ? (
+        <Figure
+          icon={HeartPulse}
+          title={copy.healthTile}
+          value={mark.value}
+          unit={report.repo.health?.band_label || mark.label}
+          color={mark.color}
+        />
+      ) : null}
+      {report.sections.map((s) => (
+        <a
+          key={s.key}
+          href={`#${s.key}`}
+          className="rounded-sm hover:underline hover:underline-offset-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        >
+          <Figure
+            icon={sectionIcon(s.key)}
+            title={copy.stripTitle[s.key] ?? s.key}
+            value={stripValue(s, copy.countOf)}
+            unit={copy.stripUnit[s.key] ?? ""}
+          />
+        </a>
+      ))}
     </nav>
   );
 }
 
-function Insight({ report, copy }: { report: FirstLookLivingReport; copy: FirstLookCopy }) {
-  const headline = report.prose?.headline;
-  if (!headline) return null;
-  const lift = report.repo.headline_facts?.find((f) => typeof f.lift === "number")?.lift as number | undefined;
-  return (
-    <div className="mt-[18px] flex flex-col gap-1 rounded-[10px] border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-3.5 py-3 min-[441px]:flex-row min-[441px]:items-baseline min-[441px]:gap-3">
-      {lift != null ? (
-        <span className="whitespace-nowrap font-mono font-medium text-[var(--color-accent-primary)]">{lift.toFixed(1)}×</span>
-      ) : null}
-      <p className="m-0">
-        {inline(headline)}{" "}
-        <span className="whitespace-nowrap rounded border border-[var(--color-border-default)] px-[5px] py-px font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--color-text-tertiary)]">
-          {copy.measured}
-        </span>
-      </p>
-    </div>
-  );
-}
-
 /** An item's first place, `path:line`, on its own quiet line. */
-export function ItemPlace({ item }: { item: FirstLookLivingItem }) {
+function ItemPlace({ item }: { item: FirstLookLivingItem }) {
   const loc = item.locations[0];
   if (!loc) return null;
   return (
-    <span className="mt-0.5 block font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-      {loc.path}
+    <span className="mt-1 block font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+      <SlashBreaks text={loc.path} />
       {loc.line ? `:${loc.line}` : ""}
     </span>
   );
@@ -578,34 +588,30 @@ function StartHere({ report, copy, text }: { report: FirstLookLivingReport; copy
   const top = startHereItems(report);
   if (!top.length) return null;
   return (
-    <section aria-labelledby="fl-start" className="mt-[34px]">
-      <h2 id="fl-start" className="m-0 font-serif text-[22px] font-semibold">
-        {copy.startHere}
-      </h2>
-      <ol className="m-0 mt-3.5 list-none border-t border-[var(--color-border-default)] p-0">
-        {top.map((item, n) => {
+    <PageSection icon={ListChecks} title={copy.startHere}>
+      <ol className="m-0 list-none p-0">
+        {top.map((item) => {
           const Icon = sectionIcon(item.section);
+          const sentence = text(item);
+          const loc = item.locations[0];
+          const named = loc && !loc.line && sentence.includes(loc.path);
           return (
             <li
               key={item.id}
-              className="grid grid-cols-[22px_minmax(0,1fr)] items-baseline gap-x-2.5 gap-y-1 border-b border-[var(--color-border-default)] py-3 md:grid-cols-[28px_120px_minmax(0,1fr)]"
+              className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-3 border-b border-[var(--color-border-default)] py-3"
             >
-              <span className="font-mono text-xs text-[var(--color-text-tertiary)]">{n + 1}</span>
-              <a
-                href={`#${item.id}`}
-                className="flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
-              >
-                <Icon aria-hidden className="size-4" />
-                {copy.stripTitle[item.section] ?? item.section}
-              </a>
-              <span className="col-start-2 md:col-start-auto">
-                {inline(text(item))}
-                <ItemPlace item={item} />
-              </span>
+              <Icon aria-hidden className="mt-0.5 size-[18px] text-[var(--color-text-secondary)]" strokeWidth={1.75} />
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <span className="font-medium">{inline(sentence)}</span>
+                {named ? null : <ItemPlace item={item} />}
+                <a href={`#${item.id}`} className={cn(CONTROL, "mt-1 block w-fit text-xs", ACTION_LINK)}>
+                  {copy.stripTitle[item.section] ?? item.section}
+                </a>
+              </div>
             </li>
           );
         })}
       </ol>
-    </section>
+    </PageSection>
   );
 }

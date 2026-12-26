@@ -53,7 +53,7 @@ describe("DsmMatrixView", () => {
     expect(screen.getByRole("grid", { name: /dependency-structure matrix/i })).toBeInTheDocument();
     // each service appears as a row + column header
     expect(screen.getAllByText("api").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText(/3/)).toBeInTheDocument(); // 3 services summary
+    expect(screen.getByText("2 dependencies")).toBeInTheDocument();
   });
 
   it("shows the empty state for an empty graph", () => {

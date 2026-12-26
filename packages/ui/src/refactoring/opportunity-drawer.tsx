@@ -107,11 +107,7 @@ export function OpportunityDrawer({
   const resolved = detail?.found ? detail : null;
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        closeLabel="Close refactoring plan"
-        className="w-full md:max-w-[680px]"
-      >
+      <SheetContent side="right" closeLabel="Close refactoring plan">
         {resolved ? (
           <DrawerBody
             detail={resolved}

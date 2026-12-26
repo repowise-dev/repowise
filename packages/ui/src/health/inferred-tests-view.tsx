@@ -268,7 +268,6 @@ export function InferredTestsView({
             rowKey={(f) => f.file_path}
             onRowClick={(f) => onOpenFile(f.file_path)}
             stacked="sm"
-            bare
           />
           {ranked.length > 0 ? (
             <ResultsFooter

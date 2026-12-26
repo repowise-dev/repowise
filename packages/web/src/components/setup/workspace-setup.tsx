@@ -19,7 +19,7 @@ type Cell = { tone: SetupTone; key: string };
 
 const NA: Cell = { tone: "off", key: "na" };
 
-/** One member's cells, as words and dots; only what needs a look is marked. */
+/** One member's cells, as words; only what needs a look is marked. */
 export function workspaceSetupCells(r: WorkspaceSetupRepo): Record<
   "index" | "agent" | "sync" | "coverage" | "evidence",
   Cell
@@ -152,7 +152,7 @@ function ladderCell(r: WorkspaceSetupRepo): string {
 function WorkspaceSetupTable({ repos }: { repos: WorkspaceSetupRepo[] }) {
   const t = useTranslations("setup.workspace");
   return (
-    <div className="overflow-x-auto rounded-lg border border-[var(--color-border-default)]">
+    <div className="overflow-x-auto border-y border-[var(--color-border-default)]">
       <table className="w-full min-w-[560px] text-sm">
         <thead>
           <tr className="text-left">

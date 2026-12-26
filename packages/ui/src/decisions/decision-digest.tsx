@@ -130,7 +130,7 @@ function MovedRow({ moved, onReview }: { moved: number; onReview?: (() => void) 
   return (
     <div className={ROW}>
       <p className="min-w-0 text-sm text-[var(--color-text-primary)]">
-        <Dot tone="warning" />
+        <WarningDot />
         <span className="font-mono font-semibold tabular-nums">{formatNumber(moved)}</span>{" "}
         {one
           ? "decision in force names code that changed after it was accepted."
@@ -154,7 +154,6 @@ function HotspotRow({ hot, action }: { hot: readonly string[]; action?: React.Re
   return (
     <div className={ROW}>
       <p className="min-w-0 text-sm text-[var(--color-text-primary)]">
-        <Dot tone="neutral" />
         <span className="font-mono font-semibold tabular-nums">{formatNumber(hot.length)}</span>{" "}
         {hot.length === 1
           ? "churn hotspot file has no decision in force."
@@ -256,14 +255,11 @@ function RecentRow({
   );
 }
 
-function Dot({ tone }: { tone: "warning" | "neutral" }) {
+function WarningDot() {
   return (
     <span
       aria-hidden
-      className={cn(
-        "mr-2 inline-block h-[7px] w-[7px] rounded-full align-[1px]",
-        tone === "warning" ? "bg-[var(--color-warning)]" : "bg-[var(--color-text-tertiary)]",
-      )}
+      className="mr-2 inline-block h-[7px] w-[7px] rounded-full bg-[var(--color-warning)] align-[1px]"
     />
   );
 }

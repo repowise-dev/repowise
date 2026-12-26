@@ -204,14 +204,14 @@ export function DecisionAgentHero({
       <div
         aria-label="Prompt preview"
         role="region"
-        className="rounded-lg border border-[var(--color-border-default)] px-3.5 py-3"
+        className="border-l border-[var(--color-border-default)] pl-3.5"
       >
         <p className="max-h-[100px] overflow-hidden whitespace-pre-wrap font-mono text-xs leading-relaxed text-[var(--color-text-secondary)] [mask-image:linear-gradient(to_bottom,black_60%,transparent)] [overflow-wrap:anywhere]">
           {promptPeek(prompt.text, previewLines)}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
-        <Button type="button" onClick={() => void copy()} className="w-full sm:w-auto">
+        <Button type="button" onClick={() => void copy()} className="flex-1 sm:flex-none">
           {result === "copied" ? <Check aria-hidden /> : <ClipboardCopy aria-hidden />}
           {copyLabel}
         </Button>

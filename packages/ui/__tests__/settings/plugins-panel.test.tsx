@@ -109,6 +109,9 @@ const forge: AvailableRow = {
 };
 const catalog = { ...data, available: [forge, linear, sentry] };
 
+const showCommands = (row: HTMLElement) =>
+  fireEvent.click(within(row).getByRole("button", { name: "Show commands" }));
+
 describe("PluginsPanel", () => {
   it("shows each plugin's state, settings without values, and the command to finish setup", () => {
     render(
@@ -130,7 +133,10 @@ describe("PluginsPanel", () => {
     );
     expect(screen.queryByRole("link", { name: "REPOWISE_PLUGIN_PGSTAT_TOKEN" })).toBeNull();
     expect(screen.getByText("secret, not set")).toBeInTheDocument();
-    expect(screen.getAllByText("repowise config set-secret REPOWISE_PLUGIN_PGSTAT_TOKEN").length).toBeGreaterThan(0);
+    expect(screen.queryByText("repowise plugins check")).toBeNull();
+    const installed = screen.getByRole("region", { name: "Installed plugins" });
+    within(installed).getAllByRole("button", { name: "Show commands" }).forEach((b) => fireEvent.click(b));
+    expect(screen.getByText("repowise config set-secret REPOWISE_PLUGIN_PGSTAT_TOKEN")).toBeInTheDocument();
     expect(screen.getByText("repowise plugins check")).toBeInTheDocument();
     expect(screen.queryByText("No plugins installed")).toBeNull();
   });
@@ -216,6 +222,7 @@ describe("PluginsPanel", () => {
       "href",
       "/guide",
     );
+    showCommands(build);
     expect(within(build).getByText("repowise plugins new <seam>")).toBeInTheDocument();
   });
 
@@ -229,7 +236,7 @@ describe("PluginsPanel", () => {
 });
 
 describe("PluginsPanel catalog", () => {
-  it("groups suggested cards first, then the rest, then connected", () => {
+  it("groups suggested rows first, then the rest, then connected", () => {
     const groups = catalogGroups([forge, linear, sentry]);
     expect(groups.suggested.map((r) => r.id)).toEqual(["sentry"]);
     expect(groups.available.map((r) => r.id)).toEqual(["linear"]);
@@ -246,13 +253,16 @@ describe("PluginsPanel catalog", () => {
     expect(titles.at(-1)).toBe("Build your own plugin");
   });
 
-  it("shows a card's mark, reason, payoff, state and commands", () => {
+  it("shows a row's mark, reason, payoff and state, with its commands and guide folded", () => {
     render(<PluginsPanel data={catalog} guideHref="/guide" />);
     const card = screen.getByRole("listitem", { name: "Sentry" });
     expect(within(card).getByRole("img", { name: "Sentry" })).toBeInTheDocument();
     expect(within(card).getByText("Found sentry-sdk in requirements.txt")).toBeInTheDocument();
     expect(within(card).getByText(sentry.unlocks)).toBeInTheDocument();
     expect(within(card).getByText("Needs a setting")).toBeInTheDocument();
+    expect(within(card).queryByText(/repowise /)).toBeNull();
+    expect(within(card).queryByRole("link")).toBeNull();
+    showCommands(card);
     // A missing secret is set in the terminal, on purpose.
     expect(within(card).getByText(/set in your terminal, on purpose/)).toBeInTheDocument();
     expect(
@@ -263,12 +273,12 @@ describe("PluginsPanel catalog", () => {
     expect(within(card).getByRole("link", { name: "Setup guide" })).toHaveAttribute("href", sentry.docs);
   });
 
-  it("puts a setting with a placeholder behind Show command, with who fills it in", () => {
+  it("says who fills in a command with a placeholder", () => {
     const needsOrg = { ...sentry, next_command: "repowise config set plugins.sentry.org '<value>'" };
     render(<PluginsPanel data={{ ...catalog, available: [needsOrg] }} guideHref="/guide" />);
     const card = within(screen.getByRole("listitem", { name: "Sentry" }));
     expect(card.queryByText(needsOrg.next_command)).toBeNull();
-    fireEvent.click(card.getByRole("button", { name: "Show command" }));
+    fireEvent.click(card.getByRole("button", { name: "Show commands" }));
     expect(card.getByText(/Replace <value> with your own/)).toBeInTheDocument();
     expect(card.getByText(needsOrg.next_command)).toBeInTheDocument();
   });
@@ -282,10 +292,11 @@ describe("PluginsPanel catalog", () => {
     expect(screen.getByRole("listitem", { name: "Sentry" })).toBeInTheDocument();
   });
 
-  it("falls back to the install command and keeps connected cards free of actions", () => {
+  it("falls back to the install command and keeps connected rows free of actions", () => {
     const bare = { ...linear, next_command: null };
     render(<PluginsPanel data={{ ...catalog, available: [bare, forge] }} guideHref="/guide" />);
     const card = screen.getByRole("listitem", { name: "Linear" });
+    showCommands(card);
     expect(within(card).getByText("repowise plugins add linear")).toBeInTheDocument();
     expect(within(card).queryByText(/set in your terminal/)).toBeNull();
     const done = screen.getByRole("listitem", { name: "GitHub or GitLab issues" });
@@ -298,7 +309,7 @@ describe("PluginsPanel catalog", () => {
     Object.assign(navigator, { clipboard: { writeText } });
     render(<PluginsPanel data={catalog} guideHref="/guide" />);
     fireEvent.click(
-      screen.getByRole("button", { name: "Copy prompt for your agent to connect Sentry" }),
+      screen.getByRole("button", { name: "Copy prompt to connect Sentry" }),
     );
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const prompt = writeText.mock.calls[0]![0] as string;
@@ -316,7 +327,7 @@ describe("PluginsPanel catalog", () => {
     Object.assign(navigator, { clipboard: { writeText } });
     render(<PluginsPanel data={{ ...catalog, available: [linear] }} guideHref="/guide" />);
     fireEvent.click(
-      screen.getByRole("button", { name: "Copy prompt for your agent to connect Linear" }),
+      screen.getByRole("button", { name: "Copy prompt to connect Linear" }),
     );
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const prompt = writeText.mock.calls[0]![0] as string;
@@ -335,11 +346,12 @@ describe("PluginsPanel catalog", () => {
     const card = screen.getByRole("listitem", { name: "GitHub or GitLab issues" });
     expect(within(card).getByText("Nothing to read here")).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /Copy prompt/ })).toBeNull();
+    showCommands(card);
     expect(within(card).getByText("git remote add origin <url>")).toBeInTheDocument();
     expect(within(card).queryByText(/plugins add/)).toBeNull();
   });
 
-  it("puts the host's extra line under the cards, never above them", () => {
+  it("puts the host's extra line under the catalog, never above them", () => {
     render(<PluginsPanel data={catalog} guideHref="/guide" catalogExtra={<p>hosted tip</p>} />);
     const tip = screen.getByText("hosted tip");
     const connected = screen.getByRole("region", { name: "Connected" });
