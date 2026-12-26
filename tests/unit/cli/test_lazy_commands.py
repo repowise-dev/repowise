@@ -64,6 +64,18 @@ def test_every_lazy_name_matches_the_real_command_name(name: str, target: str) -
     assert command.name == name
 
 
+def test_the_listing_starts_with_the_commands_to_start_with() -> None:
+    from repowise.cli._instrumented_group import START_HERE
+
+    output = CliRunner().invoke(cli, []).output
+
+    start, listing = output.index("Start here:"), output.index("Commands:")
+    assert start < listing
+    for command, _text in START_HERE:
+        assert f"repowise {command}" in output[start:listing]
+        assert CliRunner().invoke(cli, [*command.split(), "--help"]).exit_code == 0
+
+
 def test_help_lists_every_registered_command() -> None:
     result = CliRunner().invoke(cli, ["--help"])
     assert result.exit_code == 0

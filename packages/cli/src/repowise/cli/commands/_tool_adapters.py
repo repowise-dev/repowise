@@ -180,18 +180,24 @@ def run(
         )
 
 
-#: MCP tool name -> the CLI command that now does the same thing.
+#: MCP tool name -> the CLI command that now does the same thing. Also what the
+#: usage hint answers for a tool name typed as a command.
 #:
 #: The tools write their hints for an agent holding the MCP surface, so a
 #: not-found from ``get_symbol`` reads "Use get_context to list available
 #: symbols" — advice naming something a CLI user cannot run. Rewriting the
 #: names is cheaper and more honest than forking the messages.
-_TOOL_TO_COMMAND = {
+TOOL_TO_COMMAND = {
     "get_answer": "repowise ask",
     "get_context": "repowise context",
     "get_symbol": "repowise symbol",
     "get_why": "repowise why",
     "search_codebase": "repowise search",
+    "get_risk": "repowise risk",
+    "get_change_risk": "repowise risk",
+    "get_health": "repowise health",
+    "get_dead_code": "repowise dead-code",
+    "list_repos": "repowise workspace list",
 }
 
 
@@ -202,7 +208,7 @@ def as_cli_prose(text: str) -> str:
     projection and is better served by the tool's own vocabulary, so the
     payload keeps the names it was given.
     """
-    for tool, command in _TOOL_TO_COMMAND.items():
+    for tool, command in TOOL_TO_COMMAND.items():
         text = text.replace(tool, command)
     return text
 
