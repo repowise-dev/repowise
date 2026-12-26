@@ -23,9 +23,11 @@ _KOA_ROUTER_IMPORT_RE = re.compile(
 )
 
 # What the module is bound to: `import Router from '@koa/router'`,
-# `const Router = require('koa-router')`.
+# `const Router = require('koa-router')`, and the two TypeScript spellings
+# `import * as Router from 'koa-router'` and `import Router = require('koa-router')`.
 _IMPORT_RE = re.compile(
-    r"""(?:\bimport\s+(?P<imp>[\w$]+)\s+from|\b(?:const|let|var)\s+(?P<req>[\w$]+)\s*=\s*require\s*\()"""
+    r"""(?:\bimport\s+(?:\*\s*as\s+)?(?P<imp>[\w$]+)\s+from"""
+    r"""|\b(?:(?:const|let|var)\s+(?P<req>[\w$]+)|import\s+(?P<teq>[\w$]+))\s*=\s*require\s*\()"""
     r"""\s*['"](?:@koa/router|koa-router)['"]"""
 )
 # `require('koa-router')(...)`: the module called as a factory in place.
@@ -53,7 +55,9 @@ def koa_routers(content: str) -> dict[str, str | None]:
     """
     if not koa_router_file(content):
         return {}
-    ctors = {m.group("imp") or m.group("req") for m in _IMPORT_RE.finditer(content)}
+    ctors = {
+        m.group("imp") or m.group("req") or m.group("teq") for m in _IMPORT_RE.finditer(content)
+    }
     alts = [re.escape(c) for c in sorted(ctors)] + [_INLINE_FACTORY]
     bind_re = re.compile(
         r"(?<![\w$.])(?P<var>[\w$]+)\s*(?::[^=;\n]+)?=\s*(?:new\s+)?(?:"
