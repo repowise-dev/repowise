@@ -112,6 +112,14 @@ def test_the_rules_of_a_repo_that_ignores_the_index_still_decide(repo: Path, whe
     assert _added(repo) - {".gitignore"} == {".repowise/decisions.yaml"}
 
 
+def test_a_rule_for_a_part_of_the_index_is_not_enough(repo: Path) -> None:
+    (repo / ".gitignore").write_text("*.db\n*.json\n", encoding="utf-8")
+
+    create_repowise_dir(repo)
+
+    assert (repo / ".repowise" / ".gitignore").exists()
+
+
 def test_an_unused_folder_goes_with_its_ignore_file(repo: Path) -> None:
     create_repowise_dir(repo)
     remove_unused_repowise_dir(repo)

@@ -749,13 +749,17 @@ def remove_unused_repowise_dir(repo_path: Path | str) -> None:
 
 @functools.lru_cache(maxsize=64)
 def _index_ignored(repo_path: str) -> bool:
-    """Whether git already leaves the index out, by any rule. Asked once per run."""
+    """Whether git already leaves the index out, by any rule. Asked once per run.
+
+    Asked for a name of no kind, so a rule such as ``*.db``, which leaves only a
+    part of the index out, does not count.
+    """
     import subprocess
 
     try:
         return (
             subprocess.run(
-                ["git", "check-ignore", "-q", "--no-index", ".repowise/wiki.db"],
+                ["git", "check-ignore", "-q", "--no-index", ".repowise/index"],
                 cwd=repo_path,
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
