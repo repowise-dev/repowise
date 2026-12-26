@@ -128,7 +128,8 @@ def test_no_terminal_and_no_scope_flag_removes_nothing_and_exits_non_zero(repo: 
     assert (repo / ".repowise").exists()
     assert (repo / ".mcp.json").exists()
     # It still says where it looked, which is the half that makes the refusal useful.
-    assert str(repo / ".repowise") in result.output
+    assert str(repo) in result.output
+    assert "│ .repowise " in result.output
     assert "--all" in result.output
 
 
@@ -406,7 +407,8 @@ def test_the_inventory_is_printed_even_when_nothing_is_there(repo: Path) -> None
     """A trust command that prints nothing on a clean machine has proven nothing."""
     result = _invoke(["uninstall", str(repo), "--all", "--dry-run"])
 
-    assert str(repo / ".repowise") in result.output
+    assert str(repo) in result.output
+    assert "│ .repowise " in result.output
     assert "pip uninstall repowise" in result.output or "uninstall repowise" in result.output
 
 
@@ -780,3 +782,19 @@ class TestPostCommitHookRemoval:
         assert hook_row["action"] == "kept"
         assert "could not be read" in hook_row["reason"]
         assert (hooks_dir / "post-commit").exists()
+
+
+@pytest.mark.parametrize("args", [["--all", "--dry-run"], ["--all"]])
+def test_paths_are_shown_from_the_repo_and_the_home_folder(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    _wire_everything(repo)
+    monkeypatch.setattr("repowise.cli.commands.uninstall_cmd.console._width", 80)
+
+    shown = _invoke(["uninstall", str(repo), *args]).output
+
+    assert "…" not in shown
+    for path in (".claude/CLAUDE.md", ".mcp.json", ".repowise", "~/.repowise"):
+        assert f"│ {path} " in shown
+    # Named once, above the table.
+    assert shown.count(str(repo)) == 1

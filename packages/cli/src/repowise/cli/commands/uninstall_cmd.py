@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
@@ -37,6 +38,9 @@ from repowise.cli.output import emit_json, format_option
 from repowise.cli.uninstall import build_plan, execute
 from repowise.cli.uninstall.inventory import ALL_GROUPS, DEFAULT_GROUPS, Group, Plan
 from repowise.cli.uninstall.runner import EXIT_NEEDS_SCOPE, Outcome
+
+if TYPE_CHECKING:
+    from rich.table import Table
 
 _ACTION_STYLE = {
     FileAction.REMOVED.value: "green",
@@ -97,12 +101,31 @@ def _human_size(size: float) -> str:
     raise AssertionError("unreachable: the GB arm always returns")
 
 
+def _shown_path(path: Path | str, repo_path: Path) -> str:
+    """*path* from the repo or the home folder, so rows differ where the column ends."""
+    from rich.markup import escape
+
+    for base, prefix in ((repo_path, ""), (Path.home(), "~/")):
+        try:
+            return escape(prefix + Path(path).relative_to(base).as_posix())
+        except ValueError:
+            continue
+    return escape(str(path))
+
+
+def _print_table(table: Table, repo_path: Path) -> None:
+    from rich.markup import escape
+
+    console.print(f"Paths are from {escape(str(repo_path))}, ~ is your home folder.", soft_wrap=True)
+    console.print(table)
+
+
 def _render_plan(plan: Plan, groups: frozenset[Group], *, heading: str) -> None:
     from rich.table import Table
 
     table = Table(title=heading)
     table.add_column("Group", style="cyan")
-    table.add_column("Path")
+    table.add_column("Path", overflow="fold")
     table.add_column("Note")
 
     for group in Group:
@@ -115,22 +138,22 @@ def _render_plan(plan: Plan, groups: frozenset[Group], *, heading: str) -> None:
                 note = "[dim]not found[/dim]"
             else:
                 note = _human_size(item.size) if item.size else ""
-            table.add_row(group.value, str(item.path), note)
-    console.print(table)
+            table.add_row(group.value, _shown_path(item.path, plan.repo_path), note)
+    _print_table(table, plan.repo_path)
 
 
-def _render_outcome(outcome: Outcome) -> None:
+def _render_outcome(outcome: Outcome, repo_path: Path) -> None:
     from rich.table import Table
 
     table = Table(title="Uninstall")
     table.add_column("Group", style="cyan")
     table.add_column("Action")
-    table.add_column("Path")
+    table.add_column("Path", overflow="fold")
 
     for result in outcome.results:
         style = _ACTION_STYLE.get(result.action.value, "")
         action = f"[{style}]{result.action.value}[/{style}]" if style else result.action.value
-        cell = str(result.path)
+        cell = _shown_path(result.path, repo_path)
         if result.reason:
             cell = f"{cell}\n[dim]{result.reason}[/dim]"
         elif result.action is FileAction.KEPT:
@@ -139,7 +162,7 @@ def _render_outcome(outcome: Outcome) -> None:
 
     # Printed even when every row is not-found. A trust command that prints
     # nothing on a clean machine has proven nothing about where it looked.
-    console.print(table)
+    _print_table(table, repo_path)
 
 
 def _print_advisories(plan: Plan, outcome: Outcome | None) -> None:
@@ -265,7 +288,7 @@ def uninstall_command(
             }
         )
     else:
-        _render_outcome(outcome)
+        _render_outcome(outcome, plan.repo_path)
         _print_advisories(plan, outcome)
         if outcome.complete:
             console.print("[green]Everything selected is gone.[/green]")
