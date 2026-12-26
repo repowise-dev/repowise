@@ -64,6 +64,8 @@ export function WorkspaceOverviewView({
   const connections = useConnections(shown?.links ?? NO_LINKS, aliases);
   const facts = new Map((shown?.repos ?? []).map((r) => [r.alias, r]));
 
+  // The slots come from the server page. React cannot mark a streamed element as a
+  // fixed child and asks it for a key, so each one stands alone in a fragment.
   return (
     <>
       <header className="grid items-start gap-x-14 gap-y-7 lg:grid-cols-[1.35fr_1fr]">
@@ -73,7 +75,7 @@ export function WorkspaceOverviewView({
           </h1>
           <About briefing={shown} connections={connections} aliases={aliases} ids={ids} />
           <p className="mt-2.5 text-xs text-[var(--color-text-tertiary)]">{status}</p>
-          {notice}
+          <>{notice}</>
         </div>
         {/* Holds the picture's room until the first answer, so the page does not jump. */}
         <div className={shown || error ? "min-w-0" : "min-h-56 min-w-0"}>
@@ -93,10 +95,10 @@ export function WorkspaceOverviewView({
           onKind={setKind}
           onRetry={reload}
         />
-        {next}
+        <>{next}</>
       </div>
 
-      <PageSection icon={Layers} title={t("reposTitle")} action={sync}>
+      <PageSection icon={Layers} title={t("reposTitle")} action={<>{sync}</>}>
         <WorkspaceRepoRows
           LinkComponent={Link}
           copy={{
@@ -122,7 +124,7 @@ export function WorkspaceOverviewView({
             };
           })}
         />
-        {footer}
+        <>{footer}</>
       </PageSection>
     </>
   );
