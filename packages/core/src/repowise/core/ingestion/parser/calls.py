@@ -85,7 +85,8 @@ def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallRecei
     """*inner* with the receiver java.scm captures for the same call outside a chain.
 
     ``Outer.Inner.m()``, ``new Foo().m()``, ``((Foo) x).m()``, ``this.field.m()``
-    and ``a.b.m()``. Either way the call is marked as one on an expression.
+    and ``a.b.m()``. The call is marked as one on an expression, which its name alone may
+    answer, unless ``new`` or a cast writes the type: the method is that type's or no one's.
     """
     obj = node.child_by_field_name("object")
     if obj is None:
@@ -100,7 +101,8 @@ def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallRecei
             name = path
     else:
         name = _java_written_object_type(obj, src)
-    return replace(inner, receiver_name=name, unnamed_object=True)
+    by_name = name is None or obj.type == "field_access"
+    return replace(inner, receiver_name=name, unnamed_object=by_name)
 
 
 def _java_written_object_type(obj: Node, src: str) -> str | None:
@@ -120,6 +122,21 @@ def _java_written_object_type(obj: Node, src: str) -> str | None:
     if written.type == "type_identifier" or _JAVA_MEMBER_TYPE_PATH.fullmatch(name):
         return name
     return None
+
+
+def _java_calls_own_body(site_node: Node, src: str) -> bool:
+    """Is this ``new Foo() { void m() {} }.m()``, which runs the body's ``m`` and not ``Foo``'s?"""
+    obj = site_node.child_by_field_name("object")
+    if obj is None or obj.type != "object_creation_expression":
+        return False
+    called = _node_text(site_node.child_by_field_name("name"), src)
+    return any(
+        member.type == "method_declaration"
+        and _node_text(member.child_by_field_name("name"), src) == called
+        for body in obj.named_children
+        if body.type == "class_body"
+        for member in body.named_children
+    )
 
 
 def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
@@ -478,6 +495,8 @@ def _call_from_match(
 
     site_node = site_nodes[0]
     if language == "tcl" and (is_tcl_switch_arm(site_node) or is_tcl_package_operand(site_node)):
+        return None
+    if language == "java" and _java_calls_own_body(site_node, src):
         return None
     names = _call_names(
         capture_dict, site_node, target_nodes[0], config, language, src, call_builtins

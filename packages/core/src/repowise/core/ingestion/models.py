@@ -400,7 +400,7 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
-    # Java: called on an expression (``a[0].m()``, ``new Foo().m()``), so with no receiver
+    # Java: called on an expression (``a[0].m()``, ``this.f.m()``), so with no receiver
     # that resolves it is still no bare ``m()``.
     unnamed_object: bool = False
 

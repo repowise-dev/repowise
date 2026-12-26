@@ -1657,6 +1657,44 @@ class TestInheritedTypedReceiver:
         files["Caller.java"] = self._caller("")
         assert self._targets(tmp_path, files, parents) == ["Mid.java::Mid::get"]
 
+    def test_a_type_written_at_the_call_reaches_the_ancestor(self, tmp_path: Path) -> None:
+        source = "class Caller { void run() { ((Child) null).get(0); org.vendor.Child.get(0); } }"
+        assert self._targets(tmp_path, {"Caller.java": source}) == ["Base.java::Base::get"]
+
+    @pytest.mark.parametrize(
+        ("cls", "declared", "callees"),
+        [
+            pytest.param("Child", "get", [], id="inherited"),
+            pytest.param("Base", "get", [], id="own"),
+            pytest.param("Child", "other", ["Base.java::Base::get"], id="not-in-the-body"),
+        ],
+    )
+    def test_a_call_on_an_anonymous_class_reaches_only_what_its_body_lacks(
+        self, tmp_path: Path, cls: str, declared: str, callees: list[str]
+    ) -> None:
+        body = f"{{ public Object {declared}(int i) {{ return 1; }} }}"
+        source = f"class Caller {{ void run() {{ new {cls}() {body}.get(0); }} }}"
+        targets = self._targets(tmp_path, {"Caller.java": source})
+        assert targets == [f"{cls}.java::{cls}", *callees]
+
+    def test_a_member_type_written_at_the_call_keeps_its_scope(self, tmp_path: Path) -> None:
+        """``Kid`` is a member of ``Caller``'s superclass, so its package is known."""
+        outer = "class Outer {\n    static class Kid extends Base {}\n}\n"
+        caller = "class Caller extends Outer {\n    void run() { ((Kid) null).get(0); }\n}\n"
+        files = {
+            "Base.java": self._BASE.partition("\n")[2],
+            "Outer.java": outer,
+            "Caller.java": caller,
+        }
+        parsed = _parse_all(tmp_path, {k: ("java", f"package p;\n{v}") for k, v in files.items()})
+        parents = {
+            "Caller.java::Caller": {"Outer.java::Outer"},
+            "Outer.java::Outer::Kid": {"Base.java::Base"},
+        }
+        assert _edges(parsed, tmp_path, heritage_parents=parents) == [
+            ("Caller.java::Caller::run", "Base.java::Base::get", 0.90, "receiver_same_package")
+        ]
+
     def test_two_declaring_interfaces_give_no_edge(self, tmp_path: Path) -> None:
         files = {
             "A.java": "public interface A {\n    Object get(int i);\n}\n",
@@ -1703,6 +1741,16 @@ class TestInheritedTypedReceiver:
         }
         parents = {"Child.kt::Child": {"Base.kt::Base"}}
         assert self._targets(tmp_path, files, parents, language="kotlin") == ["Base.kt::Base::get"]
+
+    def test_a_pascal_type_name_does_not_walk_ancestors(self, tmp_path: Path) -> None:
+        source = (
+            "unit Caller;\ninterface\ntype\n"
+            "  TBase = class\n    procedure F;\n  end;\n  TChild = class(TBase)\n  end;\n"
+            "implementation\nprocedure TBase.F; begin end;\n"
+            "procedure Run;\nbegin\n  TChild.F();\nend;\nend.\n"
+        )
+        parents = {"Caller.pas::TChild": {"Caller.pas::TBase"}}
+        assert self._targets(tmp_path, {"Caller.pas": source}, parents, language="pascal") == []
 
     def test_a_partial_csharp_type_of_the_same_name_does_not_break_a_kotlin_receiver(
         self, tmp_path: Path
@@ -2330,6 +2378,20 @@ class TestJavaQualifiedTypeReceiver:
         assert [rc.callee_id for rc in resolver.resolve_file("p/Use.java", calls)] == [
             "p/Color.java::Color::m"
         ]
+
+
+class TestJavaChainOnAWrittenType:
+    @pytest.mark.parametrize("head", ["new BigDecimal(1)", "((BigDecimal) o)"])
+    def test_a_chain_on_an_outside_type_reaches_no_method_of_the_name(
+        self, tmp_path: Path, head: str
+    ) -> None:
+        """``b`` is ``Order``'s alone, but not what a ``BigDecimal`` answers to."""
+        files = {
+            "Order.java": "class Order { native Order b(); }\n",
+            "Use.java": f"class Use {{ void go(Object o) {{ {head}.b().b(); }} }}\n",
+        }
+        parsed = _parse_all(tmp_path, {k: ("java", v) for k, v in files.items()})
+        assert _edges(parsed, tmp_path) == []
 
 
 class TestOwnerAwareModuleTier:
