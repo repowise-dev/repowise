@@ -13,6 +13,7 @@ from repowise.core.git_refs import (
     branch_with_path,
     changed_files,
     commit_file_sets,
+    committed_deletions,
     current_branch,
     default_base,
     default_branch,
@@ -399,3 +400,92 @@ def test_deleted_paths_is_none_outside_a_repository(tmp_path):
     from repowise.core.git_refs import deleted_paths
 
     assert deleted_paths(str(tmp_path)) is None
+
+
+class TestCommittedDeletions:
+    @pytest.fixture
+    def tree(self, tmp_path: Path) -> Path:
+        """``pkg/`` with a deleted, a renamed, a staged-out and a kept file; ``top.txt`` deleted."""
+        root = tmp_path / "tree"
+        (root / "pkg").mkdir(parents=True)
+        _run(root, "init", "-b", "main")
+        for name in ("top.txt", "pkg/gone é.txt", "pkg/old.txt", "pkg/staged.txt", "pkg/kept.txt"):
+            _commit(root, name, f"{name}\n", name)
+        _run(root, "rm", "-q", "top.txt", "pkg/gone é.txt")
+        _run(root, "mv", "pkg/old.txt", "pkg/new.txt")
+        _run(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "move things")
+        _run(root, "rm", "-q", "pkg/staged.txt")
+        return root
+
+    @pytest.mark.parametrize("base", ["HEAD~1", None, "0" * 40])
+    def test_only_what_a_commit_removed(self, tree: Path, base: str | None) -> None:
+        asked = ["gone é.txt", "old.txt", "staged.txt", "kept.txt", "never.txt"]
+        assert committed_deletions(str(tree / "pkg"), asked, base)[0] == {"gone é.txt", "old.txt"}
+        assert committed_deletions(str(tree), ["top.txt", "pkg/old.txt", "gone é.txt"], base)[0] == {
+            "top.txt",
+            "pkg/old.txt",
+        }
+
+    def test_a_submodule_takes_its_files_with_it(self, tree: Path) -> None:
+        sha = _run(tree, "rev-parse", "HEAD").strip()
+        commit = ("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm")
+        _run(tree, "update-index", "--add", "--cacheinfo", f"160000,{sha},lib")
+        _run(tree, *commit, "add lib")
+        assert committed_deletions(str(tree), ["lib/a.py"], "HEAD~1")[0] == frozenset()
+        _run(tree, "rm", "-q", "--cached", "lib")
+        _run(tree, *commit, "drop lib")
+        assert committed_deletions(str(tree), ["lib/a.py", "other/a.py"], "HEAD~1")[0] == {"lib/a.py"}
+
+    def test_a_commit_that_deletes_the_last_files(self, tree: Path) -> None:
+        _run(tree, "rm", "-rq", ".")
+        _run(tree, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "empty")
+        assert committed_deletions(str(tree), ["pkg/kept.txt", "never.txt"], "HEAD~1") == (
+            {"pkg/kept.txt"},
+            True,
+        )
+
+    def test_a_tree_git_cannot_finish_names_nothing(self, tree: Path, monkeypatch) -> None:
+        """A partial clone offline prints part of the tree and then fails."""
+        import subprocess as sp
+
+        from repowise.core.analysis import git_cli
+
+        real = git_cli.run_git
+
+        def cut_short(args, cwd=None, **kw):
+            proc = real(args, cwd, **kw)
+            if args[0] == "ls-tree":
+                return sp.CompletedProcess(proc.args, 128, proc.stdout[: len(proc.stdout) // 2], "")
+            return proc
+
+        monkeypatch.setattr(git_cli, "run_git", cut_short)
+        assert committed_deletions(str(tree), ["top.txt"], "HEAD~1") == (frozenset(), False)
+
+    @pytest.mark.parametrize("fails", ["exit code", "timeout"])
+    def test_a_history_git_cannot_finish_is_not_an_answer(
+        self, tree: Path, monkeypatch, fails: str
+    ) -> None:
+        import subprocess as sp
+
+        from repowise.core import git_refs
+
+        def cut_short(args, cwd=None, **kw):
+            if fails == "timeout":
+                raise sp.TimeoutExpired(args, 1)
+            return sp.CompletedProcess(args, 128, "", "")
+
+        assert committed_deletions(str(tree), ["top.txt"]) == ({"top.txt"}, True)
+        monkeypatch.setattr(git_refs, "run_git", cut_short)
+        assert committed_deletions(str(tree), ["top.txt"]) == (frozenset(), False)
+
+    def test_a_shallow_clone_without_the_deletion_names_nothing(
+        self, tree: Path, tmp_path: Path
+    ) -> None:
+        shallow = tmp_path / "shallow"
+        _run(tmp_path, "clone", "-q", "--depth", "1", tree.as_uri(), str(shallow))
+        assert committed_deletions(str(shallow), ["top.txt"], "f" * 40)[0] == frozenset()
+
+    def test_no_readable_head_names_nothing(self, tree: Path, tmp_path: Path) -> None:
+        _run(tree, "checkout", "-q", "--orphan", "empty")
+        assert committed_deletions(str(tree), ["top.txt"], "main")[0] == frozenset()
+        assert committed_deletions(str(tmp_path / "missing"), ["top.txt"])[0] == frozenset()

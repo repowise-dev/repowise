@@ -81,6 +81,7 @@ from .prune import (
     _PRUNE_CHUNK,
     _PRUNE_FLOOR_MIN_ROWS,
     _PRUNE_MAX_FRACTION,
+    HeldPrune,
     _FileLiveness,
     _git_tracked_paths,
     _prune_stale_file_rows,

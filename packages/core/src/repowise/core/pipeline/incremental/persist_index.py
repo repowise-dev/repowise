@@ -509,6 +509,9 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
+    from ..persist import HeldPrune
+
+    held = HeldPrune()
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -522,6 +525,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         health_report=ctx.partial_health_report,
         pruned=ctx.pruned_paths,
         left_index=_left_index(ctx),
+        held=held,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
@@ -529,7 +533,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         timings=ctx.timings,
     )
     if ctx.prune_refusals:
-        raise PruneHoldError(ctx.failed_steps or ())
+        raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:

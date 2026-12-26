@@ -41,6 +41,7 @@ from repowise.core.pipeline.incremental.prune import (
     PruneHoldError,
     clear_prune_refusal,
     record_prune_refusal,
+    save_hold_evidence,
 )
 from repowise.core.pipeline.incremental.repair import record_repair_marker
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
@@ -383,6 +384,7 @@ def save_prune_hold(repo_path: Path, state: dict, exc: PruneHoldError) -> None:
     """Record the repair after SQL rollback, without changing either pointer."""
     record_prune_refusal(state, exc.failed_steps)
     save_state(repo_path, state)
+    save_hold_evidence(repo_path, exc.held)
     console.print(f"[yellow]{exc}[/yellow]")
 
 

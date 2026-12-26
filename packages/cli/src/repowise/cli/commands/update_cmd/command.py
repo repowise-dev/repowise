@@ -80,6 +80,7 @@ from repowise.core.pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     PruneHoldError,
     clear_prune_refusal,
+    standing_hold,
 )
 from repowise.core.pipeline.index_ahead import (
     clear_index_ahead,
@@ -3292,6 +3293,16 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             "Nothing was written: run `repowise update` again.[/yellow]"
         )
         return _emit_done(run, UpdateOutcome.DEFERRED)
+    if (
+        not (opts.dry_run or console.is_terminal)
+        and opts.since is None
+        and standing_hold(run.repo_path, run.state)
+    ):
+        # The post-commit hook runs on every commit: the rebuild would end at the
+        # same refusal and be thrown away.
+        console.print(f"[yellow]{PRUNE_HOLD_MESSAGE}[/yellow]")
+        release_update_lock(run.repo_path)
+        return _emit_done(run, UpdateOutcome.PRUNE_REFUSED)
     if not opts.dry_run:
         # Temp files killed cache writes left; the age guard spares one in flight.
         sweep_orphan_temps(get_repowise_dir(run.repo_path))
