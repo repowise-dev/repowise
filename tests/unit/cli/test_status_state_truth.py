@@ -166,7 +166,10 @@ class TestGenerateRestampsScope:
         monkeypatch.setattr(generate_cmd, "save_state", lambda _p, _s: None)
         monkeypatch.setattr(generate_cmd, "load_config", lambda _p: {})
         outcome = SimpleNamespace(
-            total_pages=28, remaining_template_pages=remaining, generated_pages=[]
+            total_pages=28,
+            remaining_template_pages=remaining,
+            has_model_page=True,
+            generated_pages=[SimpleNamespace(page_id="module_page:a", metadata={})],
         )
         provider = SimpleNamespace(provider_name="mock", model_name="mock-1")
         generate_cmd._write_state(Path("."), state, provider, outcome, embedder="mock")
