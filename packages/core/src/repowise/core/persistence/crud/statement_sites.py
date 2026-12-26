@@ -10,10 +10,9 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from functools import cache
-from itertools import zip_longest
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...evidence.statement_join import Clauses, Columns, SiteRelationship, StatementSite
@@ -50,7 +49,8 @@ async def replace_statement_sites(
     """Replace the repository's sites with *sites* and stamp *fingerprint* and the
     read's *inputs* (the files and names it used); returns how many there are.
 
-    Only rows that differ from the stored ones are written."""
+    With as many sites as before, and at most half of them changed, only the rows
+    that differ are written."""
     spelled = cache(_json)  # many sites say the same columns
     rows = [
         (
@@ -79,26 +79,20 @@ async def replace_statement_sites(
     )
     ours = StatementSiteRow.repository_id == repository_id
     order = StatementSiteRow.ordinal
-    stored = (
-        await session.execute(
-            select(*(getattr(StatementSiteRow, name) for name in _ROW)).where(ours).order_by(order)
-        )
-    ).all()
     # A row's place is its key: a site more or less moves every row after it.
-    moved = [
-        row
-        for row, was in zip_longest(rows, stored)
-        if row is not None and (was is None or row != tuple(was))
-    ]
-    if 2 * len(moved) > len(rows):
+    count = await session.scalar(select(func.count()).select_from(StatementSiteRow).where(ours))
+    stored: Sequence[Any] = ()
+    if count == len(rows):
+        columns = (getattr(StatementSiteRow, name) for name in _ROW)
+        stored = (await session.execute(select(*columns).where(ours).order_by(order))).all()
+    in_place = count == len(rows) and all(was.ordinal == i for i, was in enumerate(stored))
+    moved = [row for row, was in zip(rows, stored, strict=False) if row != tuple(was)]
+    if not in_place or 2 * len(moved) > len(rows):
         moved = rows
         await session.execute(delete(StatementSiteRow).where(ours))
     else:
-        places = [row[0] for row in moved]
-        for some in chunked(places):
+        for some in chunked([row[0] for row in moved]):
             await session.execute(delete(StatementSiteRow).where(ours, order.in_(some)))
-        if len(stored) > len(rows):
-            await session.execute(delete(StatementSiteRow).where(ours, order >= len(rows)))
     await _bulk_insert(
         session,
         StatementSiteRow,

@@ -1,11 +1,11 @@
-"""Statement sites are stored whole, and only the rows that moved are written."""
+"""Statement sites are stored whole; with as many as before, only rows that moved are written."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from repowise.core.evidence.statement_join import Columns, StatementSite
 from repowise.core.persistence.crud import list_statement_sites, replace_statement_sites
@@ -31,11 +31,11 @@ CHANGES = {
     "nothing": (SITES, 0),
     "one row": ([*SITES[:7], replace(SITES[7], symbol_id="a.py::g"), *SITES[8:]], 1),
     "columns": ([replace(SITES[0], columns=None), *SITES[1:]], 1),
-    "one more at the end": ([*SITES, NEW], 1),
-    "one more near the end": ([*SITES[:38], NEW, *SITES[38:]], 3),
+    "one more at the end": ([*SITES, NEW], 41),
     "one more at the start": ([NEW, *SITES], 41),
-    "some gone at the end": (SITES[:30], 0),
-    "one gone": ([*SITES[:35], *SITES[36:]], 4),
+    "some gone at the end": (SITES[:30], 30),
+    "one gone": ([*SITES[:35], *SITES[36:]], 39),
+    "one for another": ([*SITES[:35], *SITES[36:], NEW], 5),
     "all gone": ([], 0),
     "all new": ([replace(s, file_path="c.py") for s in SITES], 40),
 }
@@ -61,6 +61,23 @@ async def test_a_second_write_leaves_what_a_first_one_would(async_session, after
         event.remove(engine, "before_cursor_execute", note)
     assert len(rows) == written
     assert await list_statement_sites(async_session, repo.id) == after
-    ordinals = select(StatementSiteRow.ordinal).where(StatementSiteRow.repository_id == repo.id)
-    assert sorted((await async_session.execute(ordinals)).scalars()) == list(range(len(after)))
+    assert await _ordinals(async_session, repo.id) == list(range(len(after)))
     assert await list_statement_sites(async_session, other.id) == SITES
+    assert await _ordinals(async_session, other.id) == list(range(len(SITES)))
+
+
+async def _ordinals(session, repository_id: str) -> list[int]:
+    ordinals = select(StatementSiteRow.ordinal).where(
+        StatementSiteRow.repository_id == repository_id
+    )
+    return sorted((await session.execute(ordinals)).scalars())
+
+
+async def test_stored_rows_with_a_gap_are_replaced(async_session) -> None:
+    repo = await insert_repo(async_session)
+    await replace_statement_sites(async_session, repo.id, SITES, "fp")
+    gap = update(StatementSiteRow).where(StatementSiteRow.ordinal == len(SITES) - 1)
+    await async_session.execute(gap.values(ordinal=len(SITES) + 3))
+    await replace_statement_sites(async_session, repo.id, SITES, "fp")
+    assert await list_statement_sites(async_session, repo.id) == SITES
+    assert await _ordinals(async_session, repo.id) == list(range(len(SITES)))
