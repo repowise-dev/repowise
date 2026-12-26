@@ -11,7 +11,7 @@ import { ModelSelector } from "./model-selector";
 import { ConversationHistory } from "./conversation-history";
 import { useRepositoryChat } from "./repository-chat-provider";
 import { useChatDockHidden } from "./use-chat-dock-hidden";
-import { config, setChatDockHidden } from "@/lib/config";
+import { config } from "@/lib/config";
 import { useTranslations } from "next-intl";
 import { NoProviderReason } from "./no-provider-reason";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
@@ -122,13 +122,13 @@ function ConnectedRepositoryChatDock({ chat }: { chat: RepositoryChatValue }) {
           : `/repos/${chat.repoId}/chat`,
       )}
       hidePill={hidePill}
-      onDismiss={() => setChatDockHidden(true)}
       unverifiedFigureCopy={{ flag: t("unverifiedFigure"), note: t("unverifiedFiguresNote") }}
       sendDisabled={!anyConfigured}
       sendDisabledReason={<NoProviderReason message="noProviderShort" onAddModel={upgrade.openSheet} />}
       modelSelectorSlot={<ModelSelector repoId={chat.repoId} activeProvider={chat.selectedProvider} activeModel={chat.selectedModel} onSelect={chat.selectModel} />}
       historySlot={
         <ConversationHistory
+          variant="icon"
           repoId={chat.repoId}
           activeConversationId={chat.conversationId}
           onSelect={chat.loadConversation}
