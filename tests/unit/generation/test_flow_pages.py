@@ -222,3 +222,19 @@ def test_doc_files_keeps_capitalized_vendor_and_skips_vendored_dirs(tmp_path):
     assert "docs/Vendor/guide.md" in found
     assert "docs/vendor/lib/guide.md" not in found
     assert "docs/node_modules/pkg/readme.md" not in found
+
+
+def test_walk_docs_keeps_root_external_docs_and_skips_nested_vendor(tmp_path):
+    from repowise.core.generation.flow_entries import _walk_docs
+
+    for rel in (
+        "external/docs/guide.md",
+        "external/vendor/lib/guide.md",
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# Doc\n", encoding="utf-8")
+
+    found = list(_walk_docs(tmp_path, tmp_path))
+    assert "external/docs/guide.md" in found
+    assert "external/vendor/lib/guide.md" not in found

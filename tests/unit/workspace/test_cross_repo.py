@@ -618,6 +618,8 @@ class TestIsNoisePath:
             "config.json",
             "README.md",
             "packages/core/index.ts",
+            "Makefile",
+            "Cargo.toml",
             "src/Presentation/Nop.Web/Areas/Admin/Views/Vendor/List.cshtml",
         ],
     )

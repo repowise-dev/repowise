@@ -23,6 +23,7 @@ _DOC_DIRS = ("docs", "doc", "documentation")
 # The documentation formats whose headings the section reader below understands.
 _SECTION_EXTS = tuple(sorted(DOC_EXTENSIONS & {".md", ".rst"}))
 _SKIP_DOC_DIRS = frozenset({"tests", "test", "fixtures"})
+_EXTERNAL_ROOTS = ("external/", "externals/")
 _MAX_DOC_FILES = 3000
 _RST_UNDERLINE = re.compile(r"([=\-~^\"'`#*+])\1+")
 
@@ -50,6 +51,14 @@ def _is_doc_page(name: str) -> bool:
     return low.endswith(_SECTION_EXTS) and "changelog" not in low
 
 
+def _is_unmaintained_doc_dir(prefix: str, dirname: str) -> bool:
+    candidate = f"{prefix}{dirname}/_"
+    if candidate.startswith(_EXTERNAL_ROOTS):
+        # Root external/ can hold first-party docs; only skip nested vendored folders inside it.
+        candidate = f"_root_/{candidate}"
+    return path_origin(candidate) in UNMAINTAINED_ORIGINS
+
+
 def _walk_docs(root: Path, base: Path) -> Iterable[str]:
     for dirpath, dirnames, filenames in walk_repo(base):
         rel = dirpath.relative_to(root).as_posix()
@@ -59,7 +68,7 @@ def _walk_docs(root: Path, base: Path) -> Iterable[str]:
             for d in dirnames
             if d.lower() not in _SKIP_DOC_DIRS
             and not d.startswith(".")
-            and path_origin(f"{prefix}{d}/_") not in UNMAINTAINED_ORIGINS
+            and not _is_unmaintained_doc_dir(prefix, d)
         )
         yield from (f"{rel}/{f}" for f in sorted(filenames) if _is_doc_page(f))
 
