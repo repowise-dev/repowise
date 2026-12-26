@@ -230,6 +230,39 @@ function blastDirect(result: Result): string[] {
   return (result.test_impact?.recommendations ?? []).map((r) => r.test_file ?? r.test_id);
 }
 
+type Share = ReturnType<typeof suiteShare>;
+type Unit = ReviewTests["unit"];
+
+/** Every test has to run: why, and which go first. */
+function wholeSuite(t: ChangeTestsBlock, share: Share, listed: number, unit: Unit) {
+  const given = t.reasons.filter(Boolean);
+  const all = Math.max(t.reasons_total ?? 0, given.length);
+  const more = all > 1 ? ` ${count(all - 1, "more reason")} ${all === 2 ? "is" : "are"} under Show tests.` : "";
+  return {
+    state: "all" as const,
+    figure: "All",
+    figureNote: share ? `${formatNumber(share.suite)} test files` : "the whole suite",
+    head: listed > 0 ? `Run all tests, ${count(listed, unit === "test" ? "test" : "file")} first.` : "Run all tests.",
+    why: (given[0] ? reasonHead(given[0]) : "Nothing narrower is known to cover this change.") + more,
+    reasons: given.map(reasonWords),
+    moreReasons: all - given.length,
+  };
+}
+
+/** The index is older than the code around the change, so the list is wide. */
+function behindIndex(t: ChangeTestsBlock, share: Share, total: number, unit: Unit, near: number) {
+  const behind = t.reasons.join(" ").match(/The index predates (\d+)/)?.[1];
+  const what = share ? `${formatNumber(total)} of the ${formatNumber(share.suite)} test files` : count(total, unit);
+  const first = near > 0 ? `, ${near === 1 ? "1 close one" : `${near} close ones`} first` : "";
+  return {
+    state: "behind" as const,
+    figure: formatNumber(total),
+    head: `Run ${what}${first}.`,
+    why: `The index is older than ${behind ? count(Number(behind), "file") : "files"} changed outside this change, so the tests could not be narrowed.`,
+    hint: "Run `repowise update`, then open this page again, for a shorter list.",
+  };
+}
+
 /** The page's test facts from the change's own selection. */
 function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySet<string>): ReviewTests {
   const t = review.tests;
@@ -263,34 +296,8 @@ function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySe
     hint: null,
   };
   const ofSuite = share ? `of ${formatNumber(share.suite)} test files` : `${unit}${total === 1 ? "" : "s"}`;
-  if (runAll) {
-    const given = t.reasons.filter(Boolean);
-    const all = Math.max(t.reasons_total ?? 0, given.length);
-    const more = all > 1 ? ` ${count(all - 1, "more reason")} ${all === 2 ? "is" : "are"} under Show tests.` : "";
-    return {
-      ...base,
-      state: "all",
-      figure: "All",
-      figureNote: share ? `${formatNumber(share.suite)} test files` : "the whole suite",
-      head: list.length > 0 ? `Run all tests, ${count(list.length, unit === "test" ? "test" : "file")} first.` : "Run all tests.",
-      why: (given[0] ? reasonHead(given[0]) : "Nothing narrower is known to cover this change.") + more,
-      reasons: given.map(reasonWords),
-      moreReasons: all - given.length,
-    };
-  }
-  if (t.status === "degraded") {
-    const behind = t.reasons.join(" ").match(/The index predates (\d+)/)?.[1];
-    const near = closest.files.length;
-    return {
-      ...base,
-      state: "behind",
-      figure: formatNumber(total),
-      figureNote: ofSuite,
-      head: `Run ${formatNumber(total)} ${share ? `of the ${formatNumber(share.suite)} test files` : `${unit}s`}${near > 0 ? `, ${near === 1 ? "1 close one" : `${near} close ones`} first` : ""}.`,
-      why: `The index is older than ${behind ? count(Number(behind), "file") : "files"} changed outside this change, so the tests could not be narrowed.`,
-      hint: "Run `repowise update`, then open this page again, for a shorter list.",
-    };
-  }
+  if (runAll) return { ...base, ...wholeSuite(t, share, list.length, unit) };
+  if (t.status === "degraded") return { ...base, ...behindIndex(t, share, total, unit, closest.files.length), figureNote: ofSuite };
   if (total === 0)
     return {
       ...base,
