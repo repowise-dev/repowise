@@ -74,12 +74,21 @@ class FileFacts(Generic[T]):
         self._fresh[key] = value
         return value
 
-    def save(self) -> None:
-        """Write the facts used this run, unless they are the ones already stored."""
-        if self._path is None or self._fresh == self._stored:
+    def save(self, *, spare: int = 0) -> None:
+        """Write the facts used this run, unless they are the ones already stored.
+
+        With *spare*, for a cache whose callers each use a part of it: only when
+        this run found new facts, and beside them the stored ones it did not
+        use, unless those are more than *spare*.
+        """
+        unused = self._stored.keys() - self._fresh.keys() if spare else ()
+        entries = self._fresh
+        if 0 < len(unused) <= spare:
+            entries = {**{key: self._stored[key] for key in unused}, **self._fresh}
+        if self._path is None or entries == self._stored:
             return
         try:
-            payload = {"fingerprint": self._fingerprint, "entries": self._fresh}
+            payload = {"fingerprint": self._fingerprint, "entries": entries}
             dump_sealed_pickle(self._path, payload, domain=self._filename)
         except Exception as exc:
             log.debug("file_facts_save_failed", file=self._filename, error=str(exc))

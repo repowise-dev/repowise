@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
+from repowise.core.analysis import conftest_routes
 from repowise.core.analysis.conftest_routes import (
     ConftestFacts,
+    NameFacts,
+    _digest,
     _judge_routes,
     _Route,
     conftest_use,
@@ -791,3 +795,56 @@ def test_judging_routes_reads_each_file_once() -> None:
     assert route.use is not None
     assert reads["src/app/console.py"] == 1
     assert max(reads.values()) == 1
+
+
+def _names(cache: Path | None, texts: dict[str, str]) -> dict:
+    """:func:`entry_names` of every text, through one run's cache."""
+    facts = NameFacts(cache)
+    found = {path: entry_names(path, texts.get, facts) for path in texts}
+    facts.save(spare=100)
+    return found
+
+
+def test_the_names_of_unchanged_entries_are_kept_between_runs(tmp_path: Path, monkeypatch) -> None:
+    alone = {path: entry_names(path, _FACADE.get) for path in _FACADE}
+    assert _names(tmp_path, _FACADE) == alone
+
+    read: list[str] = []
+    for name in ("_read_local_names", "_read_reexports"):
+        reader = getattr(conftest_routes, name)
+
+        def counted(source, *rest, reader=reader):
+            read.append(source)
+            return reader(source, *rest)
+
+        monkeypatch.setattr(conftest_routes, name, counted)
+    assert _names(tmp_path, _FACADE) == alone
+    assert read == []
+
+    edited = {**_FACADE, "src/app/console.py": "NAMES = load()\n"}
+    assert "NAMES" not in _names(tmp_path, edited)["src/app/facade.py"].stable("src/app/util.py")
+    assert set(read) == {"NAMES = load()\n"}
+
+
+def test_a_search_over_other_entries_keeps_what_the_last_one_read(tmp_path: Path) -> None:
+    _names(tmp_path, _FACADE)
+    _names(tmp_path, {"src/app/new.py": "A = 1\n"})
+    held = NameFacts(tmp_path)._stored
+    assert {_FACADE["src/app/console.py"], "A = 1\n"} <= {
+        text for text in (*_FACADE.values(), "A = 1\n") if ("local", _digest(text)) in held
+    }
+
+    # Past the limit only what the run used stays.
+    facts = NameFacts(tmp_path)
+    facts.local_names("B = 1\n")
+    facts.save(spare=1)
+    assert list(NameFacts(tmp_path)._stored) == [("local", _digest("B = 1\n"))]
+
+
+def test_a_text_that_does_not_parse_is_read_again_next_time(tmp_path: Path) -> None:
+    facts = NameFacts(tmp_path)
+    assert facts.local_names("def broken(:\n") == frozenset()
+    assert facts.reexports("def broken(:\n", ()) == ()
+    facts.local_names("A = 1\n")
+    facts.save()
+    assert list(NameFacts(tmp_path)._stored) == [("local", _digest("A = 1\n"))]
