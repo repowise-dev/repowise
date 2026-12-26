@@ -1005,7 +1005,8 @@ function RowActions({ d, ctx }: { d: DecisionRecord; ctx: ColumnContext }) {
           ) : (
             <ClipboardCopy aria-hidden className="h-3.5 w-3.5" />
           )}
-          {copied ? "Copied" : "Copy prompt"}
+          {/* The icon alone on a phone, so the title keeps the row. */}
+          <span className="max-sm:hidden">{copied ? "Copied" : "Copy prompt"}</span>
         </button>
       )}
       <DocsMoreMenu
