@@ -61,6 +61,7 @@ function CommitEventsSection({ repoId, sha }: { repoId: string; sha: string }) {
  */
 export function CommitDetailSheet({ repoId }: { repoId: string }) {
   const t = useTranslations("commits");
+  const tList = useTranslations("views.commits");
   const healthLabels = useHealthDeltaLabels();
   const ledeCopy = useCommitLedeCopy();
   const [selectedSha, setSelectedSha] = useQueryState("commit");
@@ -107,6 +108,7 @@ export function CommitDetailSheet({ repoId }: { repoId: string }) {
               ledeCopy={ledeCopy}
               fileHref={(path) => `${fileEntityPath(`/repos/${repoId}`, path)}?tab=health`}
               openFileLabel={t("detail.openFile")}
+              fixLabel={tList("fixMark")}
               LinkComponent={Link}
               action={
                 <AiPromptButton

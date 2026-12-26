@@ -294,7 +294,7 @@ export function CouplingExplorer({
     <div className="space-y-5">
       {/* No GraphCanvasShell: it hosts fixed-height canvases behind an
           `overflow-hidden` body, which clips this intrinsically-sized SVG. */}
-      <div className="mx-auto w-full max-w-[820px]">
+      <div className="mx-auto w-full max-w-[960px]">
         {/* Guidance line so the diagram is not a mystery until you touch it.
             Echoes the pinned selection so it is always named. */}
         <p className="mb-2 text-xs text-[var(--color-text-tertiary)]">

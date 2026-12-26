@@ -100,7 +100,7 @@ export interface FirstLookCopy {
   costUnder: (cost: string) => string;
   repoReport: string;
   openReport: string;
-  /** The ribbon's first tile: the repository's health score. */
+  /** The first figure of the strip: the repository's health score. */
   healthTile: string;
   /** Print only: "Showing {shown} of {total}" where the app link is dropped. */
   showingOf: (shown: string, total: string) => string;
@@ -111,7 +111,7 @@ export interface FirstLookCopy {
 export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
   eyebrow: "Repo report",
   back: "Overview",
-  handToAgent: "Hand to agent",
+  handToAgent: "Copy prompt",
   share: "Share",
   copyLink: "Copy link",
   copyLinkHint: "Opens this report",
@@ -160,7 +160,7 @@ export const FIRST_LOOK_COPY_EN: FirstLookCopy = {
   },
   measured: "measured",
   startHere: "Start here",
-  fixWithAgent: "Fix with agent",
+  fixWithAgent: "Copy prompt",
   fixWithAgentHint: "Copy one prompt for every open item in this section",
   copyItemPrompt: "Copy prompt for this item",
   countOf: (n, total) => `${n} of ${total}`,

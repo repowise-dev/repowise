@@ -338,6 +338,7 @@
       "listTitle": "提交历史",
       "listDescription": "最新的在前，每行先显示它对代码健康的影响。筛选作用于整个仓库，而不仅是当前页。",
       "hotspotMark": "热点",
+      "fixMark": "缺陷修复",
       "emptyWindow": {
         "week": "过去一周没有提交",
         "month": "过去一个月没有提交",
@@ -1240,7 +1241,7 @@
       "copy": {
         "eyebrow": "仓库报告",
         "back": "概览",
-        "handToAgent": "交给智能体",
+        "handToAgent": "复制提示词",
         "share": "分享",
         "copyLink": "复制链接",
         "copyLinkHint": "打开这份报告",
@@ -1289,7 +1290,7 @@
         },
         "measured": "实测",
         "startHere": "从这里开始",
-        "fixWithAgent": "用智能体修复",
+        "fixWithAgent": "复制提示词",
         "fixWithAgentHint": "为本节所有未处理项复制一个提示词",
         "copyItemPrompt": "复制此项的提示词",
         "moreInApp": "应用中还有 {n} 项",
@@ -2530,7 +2531,9 @@
         "autoDepth": "自动（{depth}）"
       },
       "unchecked": "此索引的部分内容早于依赖检查，因此无法判断哪些区域在没有导入关联的情况下一起变更。运行 repowise update 以补充该检查。",
-      "hiddenMark": "区域之间没有导入关联"
+      "hiddenMark": "区域之间没有导入关联",
+      "linkedMark": "区域之间有导入关联",
+      "otherMark": "其他区域对"
     }
   },
   "coverage": {
@@ -3137,7 +3140,7 @@
       "patternChanged": "服务改名后，有一个通配模式匹配到了更多服务。"
     },
     "emptyNoRulesDeclaredTitle": "未声明任何规则",
-    "emptyNoRulesDeclaredDescription": "尚未禁止任何依赖，因此也不会有违反。在 .repowise-workspace.yaml 的 `conformance:` 下声明哪些服务可以依赖哪些服务，然后运行 `repowise workspace check` 来用它把关 CI。",
+    "emptyNoRulesDeclaredDescription": "尚未禁止任何依赖，因此也不会有违反。在 `.repowise-workspace.yaml` 的 `conformance:` 下声明哪些服务可以依赖哪些服务，然后运行 `repowise workspace check` 来用它把关 CI。",
     "emptyNotCheckedTitle": "尚未检查",
     "emptyNotCheckedDescription": "一致性分析器尚未在此工作区运行，因此没有评估任何规则。这不代表一切正常：运行 `repowise workspace check` 才能得到一份结论。",
     "emptyUnavailableTitle": "一致性报告不可用",

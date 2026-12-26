@@ -8,6 +8,7 @@ import useSWR from "swr";
 import { Search, LayoutDashboard, Settings, BookOpen, FileCode, Layers, Link2, GitMerge, MessageSquare } from "lucide-react";
 import { useSearch } from "@/lib/hooks/use-search";
 import { FilePath } from "@repowise-dev/ui/shared/file-path";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { commandPaletteShortcutIsClaimed } from "@repowise-dev/ui/lib/command-palette-scope";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { getFilesIndex } from "@/lib/api/files";
@@ -297,7 +298,7 @@ export function CommandPalette({ repos, workspace }: CommandPaletteProps) {
                   className="flex flex-col items-start rounded-md px-3 py-2 text-sm cursor-pointer hover:bg-[var(--color-bg-elevated)] data-[selected=true]:bg-[var(--color-bg-elevated)]"
                 >
                   <span className="text-[var(--color-text-primary)] font-medium">
-                    {r.title}
+                    {withInlineCode(r.title)}
                     {otherRepoName(r) && (
                       <span className="ml-2 font-normal text-[var(--color-text-tertiary)]">
                         {otherRepoName(r)}

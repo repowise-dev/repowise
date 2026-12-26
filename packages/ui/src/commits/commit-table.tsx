@@ -123,6 +123,8 @@ export interface CommitListProps {
   healthLabels?: Partial<HealthDeltaLabels> | undefined;
   /** Word marking a commit that made health worse in a hotspot file. */
   hotspotLabel?: string | undefined;
+  /** Word marking a bug fix commit. */
+  fixLabel?: string | undefined;
   /**
    * When only the time window narrows the list, what an empty list says and
    * the one step that widens it: "No commits in the past month" with "Show
@@ -145,10 +147,11 @@ export function CommitList({
   loadingMore,
   onLoadMore,
   healthLabels,
-  hotspotLabel = "Hotspot",
+  hotspotLabel = "hotspot",
+  fixLabel = "bug fix",
   emptyWindow,
 }: CommitListProps) {
-  const cols = useMemo(() => commitColumns(healthLabels, hotspotLabel), [healthLabels, hotspotLabel]);
+  const cols = useMemo(() => commitColumns(healthLabels, hotspotLabel, fixLabel), [healthLabels, hotspotLabel, fixLabel]);
   const shown = useMemo(() => filterCommits(commits, search), [commits, search]);
 
   if (commits.length === 0 && !narrowed && !search.trim()) {
