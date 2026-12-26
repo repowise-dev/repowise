@@ -76,6 +76,11 @@ def _build_provider(selection: Any, kwargs: dict[str, Any]) -> Any:
         error.extra = exc.extra  # type: ignore[attr-defined]
         error.provider = selection.provider  # type: ignore[attr-defined]
         raise error from exc
+    except ImportError as exc:
+        raise reasoned_error(
+            f"Could not load the {selection.provider} provider: {exc}",
+            reason="provider_setup_failed",
+        ) from exc
     except Exception as exc:
         # Everything this constructor reads is user input: env vars and
         # .repowise/config.yaml, base_url above all. A typo there is a
