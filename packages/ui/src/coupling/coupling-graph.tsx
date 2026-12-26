@@ -118,6 +118,12 @@ function buildTree(nodes: CouplingNode[]): TreeDatum {
   return root;
 }
 
+const LABEL_FONT = 11.5;
+/** Space between the ring and the start of a label. */
+const LABEL_GAP = 8;
+/** Mean glyph width of the medium label face, a little generous so a label never touches the edge. */
+const labelWidth = (text: string) => text.length * LABEL_FONT * 0.6;
+
 /** Polar -> cartesian, with 0 rad at 12 o'clock (matches d3 cluster + lineRadial). */
 function project(angle: number, radius: number): [number, number] {
   const a = angle - Math.PI / 2;
@@ -249,6 +255,23 @@ export function CouplingGraph({
     [nodes],
   );
 
+  // The drawing's bounds with every label a focus can show, so none is cut off
+  // and the picture does not move when one appears.
+  const viewBox = useMemo(() => {
+    const half = size / 2;
+    let [x0, y0, x1, y1] = [-half, -half, half, half];
+    for (const leaf of layout?.leaves ?? []) {
+      const path = leaf.data.path;
+      if (!path) continue;
+      const [x, y] = project(leaf.x!, leaf.y! + LABEL_GAP + labelWidth(ringLabels.get(path) ?? path));
+      x0 = Math.min(x0, x - LABEL_FONT);
+      x1 = Math.max(x1, x + LABEL_FONT);
+      y0 = Math.min(y0, y - LABEL_FONT);
+      y1 = Math.max(y1, y + LABEL_FONT);
+    }
+    return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  }, [layout, ringLabels, size]);
+
   if (!layout) {
     // `size` is the diagram's coordinate space, not the viewport's, so scaling
     // the empty box by it fills most of a phone screen with nothing.
@@ -265,7 +288,6 @@ export function CouplingGraph({
 
   const { radius, leaves, nodeByPath, adjacency, drawn, degree, maxNloc, maxStrength, groups } =
     layout;
-  const c = size / 2;
 
   // Top-degree hubs are always labelled; the rest reveal on hover. This replaces
   // the all-or-nothing 36-node gate with a curated set that stays legible even
@@ -277,6 +299,21 @@ export function CouplingGraph({
       .slice(0, TOP_HUB_LABELS)
       .map(([path]) => path),
   );
+
+  // A module's name sits in the widest gap its always-labelled files leave.
+  const nameAngle = ({ a0, a1 }: { a0: number; a1: number }) => {
+    const taken = leaves
+      .filter((l) => l.x! >= a0 && l.x! <= a1 && hubPaths.has(l.data.path ?? ""))
+      .map((l) => l.x!)
+      .sort((a, b) => a - b);
+    if (taken.length === 0) return (a0 + a1) / 2;
+    const stops = [a0, ...taken, a1];
+    let widest = 1;
+    for (let i = 2; i < stops.length; i++) {
+      if (stops[i]! - stops[i - 1]! > stops[widest]! - stops[widest - 1]!) widest = i;
+    }
+    return (stops[widest]! + stops[widest - 1]!) / 2;
+  };
 
   // Shared with the table so both name a file the same way.
   const labelFor = (full: string) => ringLabels.get(full) ?? full;
@@ -300,7 +337,7 @@ export function CouplingGraph({
       {/* Decorative, not operable: the ring is mouse-only, and the table
           below holds the same data in a form a keyboard can drive. */}
       <svg
-        viewBox={`0 0 ${size} ${size}`}
+        viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
         width="100%"
         aria-hidden="true"
         focusable="false"
@@ -310,21 +347,17 @@ export function CouplingGraph({
             lit edges clear immediately, and clicking it clears the pin. Kept
             transparent and behind everything; dot clicks stopPropagation. */}
         <rect
-          x={0}
-          y={0}
-          width={size}
-          height={size}
+          {...viewBox}
           fill="transparent"
           onMouseEnter={() => hover(null)}
           onClick={() => togglePin(null)}
         />
-        <g transform={`translate(${c},${c})`}>
+        <g>
           {/* Module arc bands + labels around the perimeter. Tiny (≈single
               file) arcs are left unlabelled so their names don't pile up near
               12 o'clock; the remaining module labels are angularly well spread. */}
           {[...groups.entries()].map(([name, g]) => {
-            const mid = (g.a0 + g.a1) / 2;
-            const [lx, ly] = project(mid, radius + 34);
+            const [lx, ly] = project(nameAngle(g), radius + 34);
             const [x0, y0] = project(g.a0 - 0.012, radius + 12);
             const [x1, y1] = project(g.a1 + 0.012, radius + 12);
             const large = g.a1 - g.a0 > Math.PI ? 1 : 0;
@@ -456,9 +489,9 @@ export function CouplingGraph({
                 </circle>
                 {showLabel ? (
                   <text
-                    transform={`rotate(${labelRot}) translate(${leaf.y! + 8},0)${onLeft ? " rotate(180)" : ""}`}
+                    transform={`rotate(${labelRot}) translate(${leaf.y! + LABEL_GAP},0)${onLeft ? " rotate(180)" : ""}`}
                     dy="0.31em"
-                    fontSize={11.5}
+                    fontSize={LABEL_FONT}
                     textAnchor={onLeft ? "end" : "start"}
                     className={
                       isFocus || isHub

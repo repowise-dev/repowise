@@ -67,7 +67,7 @@
       "askGroup": "提问",
       "askWithQuery": "问 repowise：“{query}”",
       "askEmpty": "问 repowise…",
-      "goTo": "前往 — {repo}",
+      "goTo": "前往：{repo}",
       "noResults": "没有找到结果。",
       "hintNavigate": "↑↓ 移动",
       "hintSelect": "↵ 选择",
@@ -75,7 +75,7 @@
     },
     "feedback": {
       "title": "帮我们改进 Repowise",
-      "description": "发现了 bug 或有想法？反馈会直接送达维护者，每一条我们都会看。默认匿名 —— 无需账号。",
+      "description": "发现了 bug 或有想法？反馈会直接送达维护者，每一条我们都会看。默认匿名，无需账号。",
       "empty": "请输入你的反馈内容。",
       "thanks": "感谢你的反馈！",
       "failed": "反馈发送失败，请重试。",
@@ -334,6 +334,7 @@
       "listTitle": "提交历史",
       "listDescription": "最新的在前，每行先显示它对代码健康的影响。筛选作用于整个仓库，而不仅是当前页。",
       "hotspotMark": "热点",
+      "fixMark": "缺陷修复",
       "emptyWindow": {
         "week": "过去一周没有提交",
         "month": "过去一个月没有提交",
@@ -2526,7 +2527,8 @@
         "autoDepth": "自动（{depth}）"
       },
       "unchecked": "此索引的部分内容早于依赖检查，因此无法判断哪些区域在没有导入关联的情况下一起变更。运行 repowise update 以补充该检查。",
-      "hiddenMark": "区域之间没有导入关联"
+      "hiddenMark": "区域之间没有导入关联",
+      "linkedMark": "区域之间也有导入关联"
     }
   },
   "coverage": {
@@ -3116,7 +3118,7 @@
     "ruleCheckedClean": "已针对该系统图校验 {rules} 条声明的规则，没有任何依赖违反它们。",
     "ruleCheckedViolations": "已针对该系统图校验 {rules} 条声明的规则，其中 {violations} 条依赖违反了它们。",
     "ruleNoneDeclared": "检查已运行，但没有声明任何依赖规则，因此无从执行。在 <f>.repowise-workspace.yaml</f> 中添加 <c>conformance:</c> 块，以描述哪些服务可以依赖哪些服务。",
-    "ruleNeverRan": "一致性检查尚未在此工作区运行过，因此下面的内容都不是结论——这里的空违反列表意味着未度量，而不是干净。运行 <c>repowise workspace check</c> 来评估它。",
+    "ruleNeverRan": "一致性检查尚未在此工作区运行过，因此下面的内容都不是结论：这里的空违反列表意味着未度量，而不是干净。运行 <c>repowise workspace check</c> 来评估它。",
     "emptyNoRulesBrokenTitle": "没有规则被违反",
     "emptyNoRulesBrokenDescription": "图中每条依赖都被你声明的规则允许。",
     "emptySomeNamesDescription": "图中没有依赖违反规则，但有些规则可能不起作用。请查看上面列出的名称。",
@@ -3133,9 +3135,9 @@
       "patternChanged": "服务改名后，有一个通配模式匹配到了更多服务。"
     },
     "emptyNoRulesDeclaredTitle": "未声明任何规则",
-    "emptyNoRulesDeclaredDescription": "尚未禁止任何依赖，因此也不会有违反。在 .repowise-workspace.yaml 的 `conformance:` 下声明哪些服务可以依赖哪些服务，然后运行 `repowise workspace check` 来用它把关 CI。",
+    "emptyNoRulesDeclaredDescription": "尚未禁止任何依赖，因此也不会有违反。在 `.repowise-workspace.yaml` 的 `conformance:` 下声明哪些服务可以依赖哪些服务，然后运行 `repowise workspace check` 来用它把关 CI。",
     "emptyNotCheckedTitle": "尚未检查",
-    "emptyNotCheckedDescription": "一致性分析器尚未在此工作区运行，因此没有评估任何规则。这不代表一切正常——运行 `repowise workspace check` 才能得到一份结论。",
+    "emptyNotCheckedDescription": "一致性分析器尚未在此工作区运行，因此没有评估任何规则。这不代表一切正常：运行 `repowise workspace check` 才能得到一份结论。",
     "emptyUnavailableTitle": "一致性报告不可用",
     "emptyUnavailableDescription": "无法读取该报告。运行一次工作区同步即可重建。",
     "ribbon": {

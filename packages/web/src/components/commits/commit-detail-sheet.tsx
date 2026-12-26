@@ -96,7 +96,7 @@ export function CommitDetailSheet({ repoId }: { repoId: string }) {
         open={selectedSha !== null}
         onOpenChange={(open) => !open && void setSelectedSha(null)}
       >
-        <SheetContent side="right" className="w-[440px] max-w-[92vw] sm:w-[560px]">
+        <SheetContent side="right" className="w-full md:max-w-[680px]">
           <SheetHeader>
             <SheetTitle>{t("detail.title")}</SheetTitle>
           </SheetHeader>

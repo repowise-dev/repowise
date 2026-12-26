@@ -67,7 +67,7 @@
       "askGroup": "Ask",
       "askWithQuery": "Ask repowise: “{query}”",
       "askEmpty": "Ask repowise…",
-      "goTo": "Go to — {repo}",
+      "goTo": "Go to: {repo}",
       "noResults": "No results found.",
       "hintNavigate": "↑↓ navigate",
       "hintSelect": "↵ select",
@@ -75,7 +75,7 @@
     },
     "feedback": {
       "title": "Help us improve Repowise",
-      "description": "Found a bug or have an idea? It goes straight to the maintainers, and we read every message. It's anonymous by default — no account needed.",
+      "description": "Found a bug or have an idea? It goes straight to the maintainers, and we read every message. It's anonymous by default, and you need no account.",
       "empty": "Please enter your feedback.",
       "thanks": "Thanks for the feedback!",
       "failed": "Couldn't send feedback. Please try again.",
@@ -333,7 +333,8 @@
       "viewByCommit": "By commit",
       "listTitle": "Commit history",
       "listDescription": "Newest first, each led by what it did to code health. The filters narrow the whole repository, not the page.",
-      "hotspotMark": "Hotspot",
+      "hotspotMark": "hotspot",
+      "fixMark": "bug fix",
       "emptyWindow": {
         "week": "No commits in the past week",
         "month": "No commits in the past month",
@@ -2713,7 +2714,8 @@
         "autoDepth": "Auto ({depth})"
       },
       "unchecked": "Part of this index predates the dependency check, so it cannot say which areas change together without an import link. Run repowise update to add it.",
-      "hiddenMark": "No import link between the areas"
+      "hiddenMark": "No import link between the areas",
+      "linkedMark": "The areas also import each other"
     }
   },
   "coverage": {
@@ -3303,7 +3305,7 @@
     "ruleCheckedClean": "{rules, plural, one {# declared rule was} other {# declared rules were}} checked against that graph, and nothing breaks them.",
     "ruleCheckedViolations": "{rules, plural, one {# declared rule was} other {# declared rules were}} checked against that graph, and {violations, plural, one {# dependency breaks them} other {# dependencies break them}}.",
     "ruleNoneDeclared": "The check has run, but no dependency rules are declared, so it had nothing to enforce. Add a <c>conformance:</c> block to <f>.repowise-workspace.yaml</f> to describe which services may depend on which.",
-    "ruleNeverRan": "The conformance check has not run on this workspace yet, so nothing below is a verdict — an empty violations list here means unmeasured, not clean. Run <c>repowise workspace check</c> to evaluate it.",
+    "ruleNeverRan": "The conformance check has not run on this workspace yet, so nothing below is a verdict: an empty violations list here means unmeasured, not clean. Run <c>repowise workspace check</c> to evaluate it.",
     "emptyNoRulesBrokenTitle": "No rules are broken",
     "emptyNoRulesBrokenDescription": "Every dependency in the graph is allowed by the rules you declared.",
     "emptySomeNamesDescription": "No dependency in the graph breaks a rule, but some rules may have no effect. See the names above.",
@@ -3320,9 +3322,9 @@
       "patternChanged": "A pattern covers more services since their names changed."
     },
     "emptyNoRulesDeclaredTitle": "No rules declared",
-    "emptyNoRulesDeclaredDescription": "Nothing has been forbidden yet, so nothing can be violated. Declare which services may depend on which under `conformance:` in .repowise-workspace.yaml, then run `repowise workspace check` to gate CI on it.",
+    "emptyNoRulesDeclaredDescription": "Nothing has been forbidden yet, so nothing can be violated. Declare which services may depend on which under `conformance:` in `.repowise-workspace.yaml`, then run `repowise workspace check` to gate CI on it.",
     "emptyNotCheckedTitle": "Not checked yet",
-    "emptyNotCheckedDescription": "The conformance analyser has not run on this workspace, so no rules have been evaluated. This is not a clean bill of health — run `repowise workspace check` to produce one.",
+    "emptyNotCheckedDescription": "The conformance analyser has not run on this workspace, so no rules have been evaluated. This is not a clean bill of health: run `repowise workspace check` to produce one.",
     "emptyUnavailableTitle": "Conformance report unavailable",
     "emptyUnavailableDescription": "The report could not be read. Run a workspace sync to rebuild it.",
     "ribbon": {

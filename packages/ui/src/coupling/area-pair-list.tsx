@@ -10,21 +10,13 @@ import { areaLabel, type AreaPairRef } from "./area-view-state";
 import { formatNumber } from "../lib/format";
 
 /**
- * The row's reading. Only a hidden pair (no dependency between the two areas)
- * is marked, with a dot and a word; a layered pair that imports across is
- * expected coupling and reads as plain figures. The share bar is neutral ink,
- * never a warning or accent colour on every row.
+ * The row's reading in plain figures; the group heading says whether the two
+ * areas have a dependency between them.
  */
 function PairReading({ pair, copy }: { pair: CouplingAreaPair; copy: AreaCouplingCopy }) {
   const pct = Math.round(pair.unexplained_share * 100);
   return (
     <span className="flex min-w-0 flex-col items-start gap-1 sm:items-end">
-      {pair.hidden && (
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[var(--color-text-primary)]">
-          <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[var(--color-warning)]" />
-          {copy.hiddenMark}
-        </span>
-      )}
       <span className="whitespace-nowrap text-xs tabular-nums text-[var(--color-text-secondary)]">
         {pair.unexplained_pairs > 0 ? copy.unexplained(pair.unexplained_pairs, pct) : copy.allExplained}
       </span>
@@ -136,8 +128,8 @@ function Lede({
 /**
  * The area view's body: a verdict lede, then area pairs, hidden ones first. An
  * area pair is hidden only when no dependency joins the two areas at all;
- * layered areas that import each other are expected coupling, listed but not
- * marked. A ranked list rather than a matrix: on real indexes a few dozen of
+ * layered areas that import each other are expected coupling, in a second
+ * group. A ranked list rather than a matrix: on real indexes a few dozen of
  * a few hundred area pairs carry the finding, so a grid would be mostly empty.
  */
 export function CouplingAreaPairList({
@@ -150,6 +142,12 @@ export function CouplingAreaPairList({
 }: CouplingAreaPairListProps) {
   const pairs = data.area_pairs ?? [];
   const hiddenRows = pairs.filter((p) => p.hidden);
+  const otherRows = pairs.filter((p) => !p.hidden);
+  // An index from before the dependency check cannot say the areas import each other.
+  const groups = [
+    { rows: hiddenRows, heading: copy.hiddenMark },
+    { rows: otherRows, heading: hiddenRows.length > 0 && data.totals.unlabelled_pairs === 0 ? copy.linkedMark : null },
+  ].filter((g) => g.rows.length > 0);
   return (
     <div className="space-y-6">
       <Lede
@@ -160,19 +158,29 @@ export function CouplingAreaPairList({
         onPrompt={onPrompt}
       />
 
-      {pairs.length > 0 && (
-        <ul className="border-t border-[var(--color-border-default)]">
-          {pairs.map((pair) => (
-            <AreaPairRow
-              key={`${pair.source}|${pair.target}`}
-              pair={pair}
-              copy={copy}
-              onOpen={onOpen}
-              onPrompt={onPrompt}
-            />
-          ))}
-        </ul>
-      )}
+      {groups.map(({ rows, heading }) => (
+        <section key={heading ?? "all"} aria-label={heading ?? undefined}>
+          {heading && (
+            <h2 className="pb-2 text-[15px] font-medium text-[var(--color-text-primary)]">
+              {heading}{" "}
+              <span className="text-xs font-normal tabular-nums text-[var(--color-text-tertiary)]">
+                {formatNumber(rows.length)}
+              </span>
+            </h2>
+          )}
+          <ul className="border-t border-[var(--color-border-default)]">
+            {rows.map((pair) => (
+              <AreaPairRow
+                key={`${pair.source}|${pair.target}`}
+                pair={pair}
+                copy={copy}
+                onOpen={onOpen}
+                onPrompt={onPrompt}
+              />
+            ))}
+          </ul>
+        </section>
+      ))}
 
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-text-secondary)]">
         <span>

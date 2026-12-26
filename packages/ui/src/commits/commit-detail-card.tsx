@@ -1,5 +1,4 @@
 import type * as React from "react";
-import { Bug } from "lucide-react";
 import { AskAboutThis } from "../chat/ask-about-this";
 import { AgentBadge, NewContributorBadge, isNewContributor } from "./agent-badge";
 import { PriorityBadge } from "./priority-badge";
@@ -10,6 +9,7 @@ import { betterSentence, commitDelta, readCommitHealth, worseSentence } from "./
 import { HealthDeltaLede, type HealthDeltaLedeCopy } from "./health-delta-lede";
 import type { HealthDeltaLabels } from "./health-delta-mark";
 import { OverviewSection } from "../overview/section";
+import { withInlineCode } from "../shared/inline-code";
 import { formatDateTime } from "../lib/format";
 import {
   NOT_RANKED,
@@ -182,10 +182,7 @@ function CommitHeader({ commit: c }: { commit: CommitDetail }) {
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <span className="font-mono text-xs text-[var(--color-text-secondary)]">{c.short_sha}</span>
         {c.is_fix && (
-          <span className="inline-flex items-center gap-1 text-xs text-[var(--color-error)]">
-            <Bug className="h-3 w-3" />
-            fix
-          </span>
+          <span className="text-[11px] text-[var(--color-text-tertiary)]">bug fix</span>
         )}
         {c.agent_name && (
           <AgentBadge agentName={c.agent_name} tier={c.agent_autonomy_tier} confidence={c.agent_confidence} />
@@ -202,7 +199,7 @@ function CommitHeader({ commit: c }: { commit: CommitDetail }) {
       </div>
       {/* The subject wraps: the one thing here a reader must read in full. */}
       <p className="text-base font-semibold leading-snug text-[var(--color-text-primary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
-        {c.subject || "(no subject)"}
+        {c.subject ? withInlineCode(c.subject) : "(no subject)"}
       </p>
       <p className="text-xs text-[var(--color-text-tertiary)]">
         {c.author_name || "unknown"}
