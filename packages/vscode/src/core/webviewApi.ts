@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { getRepoSetup } from "@repowise-dev/api-client/setup";
 import {
   getChurnComplexity,
   getHealthOverview,
@@ -60,6 +61,8 @@ import {
   type SettingValue,
 } from "../shared/webviewMessages";
 import type { RepowiseContext } from "./context";
+import { agentMissing } from "./agentMissing";
+import { hasMcpProviderApi } from "./hostApi";
 import { commitsMatch, getCurrentBranchName, resolveLiveHead } from "./gitApi";
 import { opportunityPrompt, planPrompt } from "./planPrompt";
 
@@ -202,25 +205,28 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
   // (two panels opening together, or one view fanning out related slices).
   const inFlight = new Map<string, Promise<unknown>>();
 
+  /** Runs *load*, or joins the run of the same key already under way. */
+  function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const pending = inFlight.get(key);
+    if (pending) return pending as Promise<T>;
+    const request = load().finally(() => {
+      inFlight.delete(key);
+    });
+    inFlight.set(key, request);
+    return request;
+  }
+
   /** Serves from the tagged cache; concurrent misses share one request. */
   function cached<T>(key: string, load: (id: string) => Promise<T>): Promise<T> {
     const id = repoId();
     const tag = `${ctx.repo?.head_commit ?? ""}#${epoch()}`;
     const hit = ctx.cache.get<T>(id, `wv:${key}`, tag);
     if (hit !== undefined) return Promise.resolve(hit);
-    const flightKey = `${id}|${key}|${tag}`;
-    const pending = inFlight.get(flightKey);
-    if (pending) return pending as Promise<T>;
-    const request = load(id)
-      .then((value) => {
-        ctx.cache.set(id, `wv:${key}`, tag, value);
-        return value;
-      })
-      .finally(() => {
-        inFlight.delete(flightKey);
-      });
-    inFlight.set(flightKey, request);
-    return request;
+    return shared(`${id}|${key}|${tag}`, async () => {
+      const value = await load(id);
+      ctx.cache.set(id, `wv:${key}`, tag, value);
+      return value;
+    });
   }
 
   /**
@@ -424,6 +430,18 @@ export function createHostApi(ctx: RepowiseContext, epoch: () => number): HostAp
 
     // Sidebar home
     homeSummary,
+    // Not cached: connecting an agent moves no commit, so the answer would stay.
+    agentMissing: () => {
+      const id = repoId();
+      return shared(`${id}|agentMissing`, () =>
+        agentMissing({
+          registersServer: hasMcpProviderApi(),
+          readSetup: () => getRepoSetup(id),
+          wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          now: Date.now,
+        }),
+      );
+    },
 
     // Settings panel
     getSettings: async () => readSettings(),

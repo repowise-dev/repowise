@@ -103,7 +103,9 @@ One install registers the Repowise MCP server with VS Code, so agent-mode
 assistants query the index instead of guessing from open files. It runs
 `repowise mcp` over stdio, with or without the local server. For editors without the MCP provider API
 (several VS Code forks) or that read a config file, run **Repowise: Configure
-MCP for this Workspace** to write `.vscode/mcp.json`. `repowise init` and
+MCP for this Workspace** to write `.vscode/mcp.json`. In an editor without that API,
+the Home view leads with **Connect your agent** until an agent is registered: it
+copies a prompt that has your agent run `repowise agents add`. `repowise init` and
 `repowise agents add --target=vscode` also add a managed section to <!-- repowise-drift-ignore -->
 `.github/copilot-instructions.md`, which Copilot Chat reads on every request.
 Your own text in that file is kept; `repowise agents remove` takes out only the
