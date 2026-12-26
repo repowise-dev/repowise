@@ -46,22 +46,26 @@ function withGraph(first: ReachResult, graph: ReachResult): ReachResult {
 
 export function useWholeReach(first: ReachResult, changedFiles: string[], loadPage: LoadPage | undefined): WholeReach {
   const [read, setRead] = useState<{ first: ReachResult; result: ReachResult } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Kept with the analysis it was asked for, so an old depth's failure is never shown on the new one.
+  const [asking, setAsking] = useState<{ of: ReachResult; loading: boolean; error: string | null } | null>(null);
+  const { loading, error } = asking?.of === first ? asking : { loading: false, error: null };
+  const request = useRef(0);
   const result = read?.first === first ? read.result : first;
   const reaches = (first.transitive_total ?? first.transitive_affected.length) > 0;
   const needsGraph = Boolean(loadPage) && reaches && !hasEdges(result);
 
   const run = useCallback(async (ask: () => Promise<ReachResult>, of: ReachResult) => {
-    setLoading(true);
-    setError(null);
+    // Only the last request may write: an old depth can answer after the new one.
+    const ticket = ++request.current;
+    let error: string | null = null;
+    setAsking({ of, loading: true, error });
     try {
-      setRead({ first: of, result: await ask() });
+      const result = await ask();
+      if (ticket === request.current) setRead({ first: of, result });
     } catch (err) {
-      setError(toFriendlyMessage(err, FAILED));
-    } finally {
-      setLoading(false);
+      error = toFriendlyMessage(err, FAILED);
     }
+    if (ticket === request.current) setAsking({ of, loading: false, error });
   }, []);
 
   const readGraph = () => {
