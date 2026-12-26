@@ -593,7 +593,8 @@ function StartHere({ report, copy, text }: { report: FirstLookLivingReport; copy
         {top.map((item) => {
           const Icon = sectionIcon(item.section);
           const sentence = text(item);
-          const named = item.locations[0] && sentence.includes(item.locations[0].path);
+          const loc = item.locations[0];
+          const named = loc && !loc.line && sentence.includes(loc.path);
           return (
             <li
               key={item.id}

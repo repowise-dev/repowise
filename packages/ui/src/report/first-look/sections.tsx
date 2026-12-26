@@ -334,7 +334,7 @@ function MoreLink({ n, shown, href, h }: { n: number; shown: number; href: strin
   );
 }
 
-/** The measured shares. Left out for one share the intro already states. */
+/** The measured shares. A single share is left out when the intro states its figure. */
 function Coverage({
   section,
   intro,
@@ -348,7 +348,7 @@ function Coverage({
     [section.facts.line_pct, copy.linesCovered],
     [section.facts.branch_pct, copy.branchesCovered],
   ].filter((s): s is [number, string] => typeof s[0] === "number");
-  if (!stats.length || (stats.length === 1 && intro)) return null;
+  if (!stats.length || (stats.length === 1 && intro?.includes(`${stats[0]![0].toFixed(1)}%`))) return null;
   return (
     <div className="mt-3 flex flex-wrap gap-7">
       {stats.map(([pct, label]) => (

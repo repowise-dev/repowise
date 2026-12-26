@@ -427,6 +427,19 @@ describe("Report fixes: names, lists and the ribbon", () => {
     expect(within(strip).getByRole("link", { name: /Refactor first/ })).toHaveTextContent("2");
   });
 
+  it("prints a lone measured share only when the intro does not state it", () => {
+    const only = (intro: string) => {
+      const base = report();
+      const sections = base.sections.map((s) => (s.key === "tests" ? { ...s, facts: { line_pct: 92.4 } } : s));
+      return { ...base, sections, prose: { ...base.prose, sections: { tests: intro } } } as FirstLookLivingReport;
+    };
+    const { unmount } = renderReport({ report: only("The suite covers the parser well.") });
+    expect(screen.getByText("92.4%")).toBeInTheDocument();
+    unmount();
+    renderReport({ report: only("92.4% of lines covered.") });
+    expect(screen.queryByText("92.4%")).toBeNull();
+  });
+
   it("lists the files the coverage section names", () => {
     const fragile = item("fl_fragile", "tests", { rule: "fragile_measured_coverage" });
     const r = report();
