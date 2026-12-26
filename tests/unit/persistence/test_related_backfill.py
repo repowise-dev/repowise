@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from types import SimpleNamespace
 
 import networkx as nx
@@ -81,6 +82,12 @@ async def test_backfill_keeps_siblings_no_module_page_records(async_session):
         "reason": "same-module",
         "weight": 0.0,
     }
+    await upsert_page(  # shares its path with the sibling, and is read first
+        async_session,
+        **make_page_kwargs(
+            repo.id, page_id="api_contract:m.py", page_type="api_contract", target_path="m.py"
+        ),
+    )
     await _insert_page(async_session, repo.id, "a.py", metadata={"related_pages": [sibling]})
     await _insert_page(async_session, repo.id, "b.py")
     await _insert_page(async_session, repo.id, "m.py")
@@ -90,6 +97,31 @@ async def test_backfill_keeps_siblings_no_module_page_records(async_session):
     rel = await _related_of(async_session, "file_page:a.py")
     assert [r["reason"] for r in rel] == ["imports", "same-module"]
     assert rel[1] == sibling
+
+
+async def test_kept_siblings_count_towards_the_caps(async_session):
+    """No page lists more than 5 pages per reason and 12 in all, with kept siblings too."""
+    repo = await insert_repo(async_session)
+    kept = [
+        {
+            "target_page_id": f"file_page:s{n}.py",
+            "title": f"s{n}.py",
+            "reason": "same-module",
+            "weight": 0.0,
+        }
+        for n in range(5)
+    ]
+    await _insert_page(async_session, repo.id, "a.py", metadata={"related_pages": kept})
+    for n in range(5):
+        for path in (f"i{n}.py", f"u{n}.py", f"s{n}.py"):
+            await _insert_page(async_session, repo.id, path)
+    edges = [("a.py", f"i{n}.py") for n in range(5)] + [(f"u{n}.py", "a.py") for n in range(5)]
+
+    await backfill_related_pages(async_session, repo.id, import_edges=edges)
+
+    rel = await _related_of(async_session, "file_page:a.py")
+    assert Counter(r["reason"] for r in rel) == {"imports": 5, "imported-by": 5, "same-module": 2}
+    assert rel[10:] == kept[:2]
 
 
 async def test_backfill_drops_siblings_that_left(async_session):

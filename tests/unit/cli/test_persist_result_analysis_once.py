@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.cli.commands.init_cmd.persistence import persist_result
+from repowise.core.ingestion import GraphBuilder
 
 
 def _result(*, analysis_persisted: bool) -> SimpleNamespace:
@@ -21,7 +22,7 @@ def _result(*, analysis_persisted: bool) -> SimpleNamespace:
         repo_name="r",
         index_persisted_incrementally=True,
         analysis_persisted_incrementally=analysis_persisted,
-        graph_builder=None,
+        graph_builder=GraphBuilder(),
         parsed_files=[],
         file_infos=[],
         generated_pages=[],

@@ -23,6 +23,7 @@ from sqlalchemy import select
 from repowise.cli._repo_session import open_repo_db
 from repowise.cli.commands.init_cmd.persistence import persist_result
 from repowise.core.generation.models import GeneratedPage
+from repowise.core.ingestion import GraphBuilder
 from repowise.core.persistence import FullTextSearch, get_session
 from repowise.core.persistence.models import Page
 from repowise.core.persistence.vector_store.in_memory import InMemoryVectorStore
@@ -66,7 +67,7 @@ def _result(
     return SimpleNamespace(
         repo_name=repo_name,
         index_persisted_incrementally=True,
-        graph_builder=None,
+        graph_builder=GraphBuilder(),
         parsed_files=[],
         file_infos=[],
         generated_pages=generated_pages,
