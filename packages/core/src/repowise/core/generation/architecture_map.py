@@ -60,6 +60,9 @@ MAX_NODES_OPENED = 7
 _MIN_UNITS = 5
 _MAX_EDGES = 10
 _MAX_EDGES_PER_BOX = 2
+# What the model that names a box reads about it.
+_MAX_AREAS = 8
+_MAX_FILES = 8
 # An arrow carrying this share of the dependency weight is always drawn, and
 # drawn thick when it also stands out from a typical arrow.
 _HEAVY_SHARE = 0.1
@@ -567,6 +570,47 @@ def _node_ids(units: Iterable[str]) -> dict[str, str]:
     return ids
 
 
+def _child_dirs(path: str, held: Iterable[str]) -> dict[str, list[str]]:
+    """The files of directory *path* below each of its child directories."""
+    cut = len(path) + 1 if path else 0
+    inside: dict[str, list[str]] = {}
+    for member in held:
+        head, below, _ = member[cut:].partition("/")
+        if below:
+            inside.setdefault(f"{path}/{head}" if path else head, []).append(member)
+    return inside
+
+
+def _areas(members: Sequence[str]) -> list[str]:
+    """``directory (files)`` for the directories *members* sit in, largest first.
+
+    The largest one is opened into its children while the list has room for
+    them; a list in path order showed one corner of a big part as if it were
+    all of it.
+    """
+    areas = {"": list(members)}
+    rows: list[tuple[int, str, str]] = []
+    while areas:
+        path = max(sorted(areas), key=lambda a: len(areas[a]))
+        held = areas.pop(path)
+        inside = _child_dirs(path, held)
+        direct = len(held) - sum(map(len, inside.values()))
+        others = len(areas) + len(rows)
+        name = path or "(root)"
+        if inside and (not others or others + len(inside) + bool(direct) <= _MAX_AREAS):
+            areas |= inside
+            if direct:
+                rows.append((direct, name, f"{name} ({direct} directly in it)"))
+        else:
+            rows.append((len(held), name, f"{name} ({len(held)})"))
+    return [label for _, _, label in sorted(rows, key=lambda row: (-row[0], row[1]))]
+
+
+def _listed(items: Sequence[str], limit: int, total: int | None = None) -> str:
+    more = (len(items) if total is None else total) - limit
+    return ", ".join(items[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
 def _unit_node(
     unit: str,
     node_id: str,
@@ -586,14 +630,16 @@ def _unit_node(
     shown = spec.display_name if spec else language
     role = f"{count} {shown} file{'s' if count != 1 else ''}"
     facts = [f"path: {unit or '(repository root)'}", f"current name: {name}", role]
-    dirs = sorted({m.rsplit("/", 1)[0] for m in members if "/" in m})
-    if len(dirs) > 1:
-        facts.append("directories: " + ", ".join(dirs[:6]))
+    areas = _areas(members)
+    if len(areas) > 1:
+        facts.append("largest directories (files): " + _listed(areas, _MAX_AREAS))
     held = set(members)
-    starts = [e for e in entry_points if e in held]
+    starts = [e for e in dict.fromkeys(entry_points) if e in held]
     if starts:
-        facts.append("entry points: " + ", ".join(starts[:3]))
-    facts.append("files: " + ", ".join(m.rsplit("/", 1)[-1] for m in members[:8]))
+        facts.append("entry points: " + _listed(starts, 3))
+    if len(areas) == 1 or len(members) <= _MAX_FILES:
+        names = [m.rsplit("/", 1)[-1] for m in members[:_MAX_FILES]]
+        facts.append("files: " + _listed(names, _MAX_FILES, len(members)))
     return MapNode(
         id=node_id,
         tier=tier,
