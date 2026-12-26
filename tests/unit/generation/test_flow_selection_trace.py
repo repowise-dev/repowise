@@ -12,9 +12,11 @@ from repowise.core.entries.model import CLI, KIND_LABELS, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
 from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
+from repowise.core.generation.flow_trace import FlowStep
 from repowise.core.generation.page_generator.flow import flow_context, ground_flow_citations
 from repowise.core.generation.page_generator.flow_material import (
     build_material,
+    excerpt,
     options_summary,
 )
 
@@ -231,6 +233,36 @@ def test_every_step_gets_an_excerpt_with_its_call_sites():
     ctx = flow_context(plan, g, {}, {}, material=material)
     assert {s["name"] for s in ctx["exits"]} == {"bail", "recover"}
     assert ctx["public"] == "run" and ctx["kind"] == KIND_LABELS[CLI]
+
+
+@pytest.mark.parametrize(
+    ("source", "shown"),
+    [
+        (["def run():", "    try:", "        save()", "        flush()", "        done()",
+          "    except SaveError:", "        log()", "    finish()"],
+         "    6     except SaveError:\n    7         log()"),
+        (["void run() {", "  try {", "    save();", "    flush();", "    done();",
+          "  } catch (IOException e) {", "    log(e);", "  }", "}"],
+         "    6   } catch (IOException e) {\n    7     log(e);"),
+        (["function run() {", "  try { save(); } catch (e) {", "    log(e);", "  }", "}"],
+         "    2   try { save(); } catch (e) {\n    3     log(e);"),
+        (["def run", "  save", "  flush", "  done", "  finish", "rescue SaveError", "  recover", "end"],
+         "    6 rescue SaveError\n    7   recover"),
+    ],
+)
+def test_an_excerpt_shows_what_the_function_catches(source, shown):
+    step = FlowStep("a::run", "run", "a", 1, len(source), 0, -1, None)
+    assert shown in excerpt(step, source, [], 1)[0]
+
+
+def test_an_excerpt_shows_a_few_clauses_and_steps_over_a_brace():
+    source = ["void Run()", "{"]
+    for n in range(6):
+        source += ["    try", "    {", f"        Save{n}();", "    }", f"    catch (E{n})", "    {",
+                   f"        Log{n}();", "    }"]
+    text = excerpt(FlowStep("a::Run", "Run", "a", 1, len(source), 0, -1, None), source, [], 1)[0]
+    assert "catch (E0)" in text and "Log0();" in text
+    assert text.count("catch (") == 4
 
 
 def test_a_small_code_cap_drops_the_deepest_steps_code_first():

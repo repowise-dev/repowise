@@ -117,7 +117,7 @@ class FlowPlan:
     # What a user runs or calls: entry kind (:mod:`repowise.core.entries.model`) and name.
     kind: str = FUNCTION
     public: str = ""
-    # Callees left out as presentation, logging or context setup.
+    # Callees left out of the steps by name.
     skipped: tuple[str, ...] = ()
 
     @property
