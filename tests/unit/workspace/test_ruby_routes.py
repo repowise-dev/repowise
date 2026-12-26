@@ -144,6 +144,45 @@ end
             "http::GET::/profile/settings",
         }
 
+    def test_a_resource_path_option_names_the_url_segment(self, tmp_path: Path) -> None:
+        # `path:` renames the URL segment, nested resources included; the
+        # resource name only picks the controller.
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :photos, path: 'images', only: [:index, :show]
+  resource :profile, path: "me", only: :show
+  namespace :api do
+    resources :posts, path: :articles, only: :index do
+      resources :comments, only: :index
+    end
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/images",
+            "http::GET::/images/{param}",
+            "http::GET::/me",
+            "http::GET::/api/articles",
+            "http::GET::/api/articles/{param}/comments",
+        }
+
+    def test_a_path_option_inside_an_inline_block_is_not_the_outer_resources(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :posts, only: :index do resources :comments, path: "notes" end
+end
+""",
+        )
+        assert "http::GET::/posts" in _provider_ids(tmp_path)
+        assert "http::GET::/notes" not in _provider_ids(tmp_path)
+
     def test_route_containing_draw_is_not_treated_as_draw_call(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
