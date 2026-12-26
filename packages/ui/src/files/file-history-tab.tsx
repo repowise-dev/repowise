@@ -15,7 +15,7 @@ import {
 import { FilePath } from "../shared/file-path";
 import type { FileDetailGit } from "@repowise-dev/types/files";
 import { FileSection, Fig } from "./file-section";
-import { FileMark } from "./file-marks";
+import { FileMark, FileMarkRow } from "./file-marks";
 import { RelativeTime } from "../shared/relative-time";
 
 /** Matches `FixHistoryBadge`'s default tooltip — same claim, same wording. */
@@ -93,25 +93,16 @@ export function FileHistoryTab({
           </>
         }
       >
-        {/* `FixHistoryBadge` renders the same summary as a bordered, tinted
-            `Badge`. Beside a `FileMark` — which is what the header row above
-            uses for exactly this job — that is two vocabularies for "one thing
-            worth knowing about this file", and the bordered one is the pill
-            rule 9 kills. `summarizeFixHistory` is the shared copy rule, so
-            reading it directly keeps the wording identical to the badge's
-            everywhere the badge still ships. */}
-        {(summary || git.is_stable) && (
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            {git.is_stable && (
-              <FileMark title="No recent commits — this file has settled.">Stable</FileMark>
-            )}
-            {summary && (
-              <FileMark title={FIX_HISTORY_TITLE}>
-                {summary.magnet ? `Bug magnet · ${summary.label}` : summary.label}
-              </FileMark>
-            )}
-          </div>
-        )}
+        <FileMarkRow>
+          {git.is_stable && (
+            <FileMark title="No recent commits: this file has settled.">Stable</FileMark>
+          )}
+          {summary && (
+            <FileMark title={FIX_HISTORY_TITLE}>
+              {summary.magnet ? `Bug magnet · ${summary.label}` : summary.label}
+            </FileMark>
+          )}
+        </FileMarkRow>
 
         <StatRibbon stats={stats} />
 
@@ -164,7 +155,7 @@ export function FileHistoryTab({
             Commit share by author across the indexed history
             {agent && agent.agent_commit_count > 0 && (
               <>
-                , and how much of it came from a coding agent —{" "}
+                , and how much of it came from a coding agent:{" "}
                 <Fig>{formatNumber(agent.agent_commit_count)}</Fig>{" "}
                 {agent.agent_commit_count === 1 ? "commit" : "commits"} (
                 {agentPct != null && <>at least {agentPct}% of covered, </>}
@@ -219,7 +210,7 @@ export function FileHistoryTab({
           git.co_change_partners.length > 0 ? (
             <>
               Files that land in the same commit as this one. The count is how many commits touched
-              both — a partner you did not expect is usually a coupling nobody wrote down.
+              both. A partner you did not expect is usually a coupling nobody wrote down.
             </>
           ) : (
             "Files that repeatedly land in the same commit as this one appear here once the history has enough commits to be sure."
