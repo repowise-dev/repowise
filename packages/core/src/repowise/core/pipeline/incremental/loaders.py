@@ -194,6 +194,84 @@ async def load_stored_performance_callers(
         return None
 
 
+async def load_stored_file_signals(
+    repo_path: Any, *, log: LogFn | None = None
+) -> dict[str, Any] | None:
+    """Each file's :class:`~.neighbours.StoredFile`; ``None`` when unreadable."""
+    log = log or _noop_log
+    if not _has_store(repo_path):
+        return None
+    try:
+        from sqlalchemy import select
+
+        from repowise.core.analysis.health.neighbours import (
+            CLONE_MARKERS,
+            DRY_VIOLATION,
+            StoredFile,
+        )
+        from repowise.core.analysis.health.rows import detail_map
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.database import resolve_db_url
+        from repowise.core.persistence.models import HealthFileMetric, HealthFinding
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                if repo is None:
+                    return None
+                rows = await session.execute(
+                    select(
+                        HealthFinding.file_path,
+                        HealthFinding.biomarker_type,
+                        HealthFinding.details_json,
+                        HealthFinding.line_start,
+                        HealthFinding.line_end,
+                        HealthFinding.status,
+                        HealthFinding.updated_at,
+                    ).where(
+                        HealthFinding.repository_id == repo.id,
+                        HealthFinding.biomarker_type.in_(CLONE_MARKERS),
+                        # Marked as fixed: finding it again reopens it.
+                        HealthFinding.status != "resolved",
+                    )
+                )
+                dry: dict[str, tuple[dict[str, Any], bool]] = {}
+                partners: dict[str, set[str]] = {}
+                # The open row last, then the latest: it says what stands now.
+                for row in sorted(rows, key=lambda row: (row.status == "open", row.updated_at)):
+                    details = detail_map(row)
+                    if row.biomarker_type != DRY_VIOLATION.name:
+                        # A triaged row outlives its clone, and would name a file long gone.
+                        if row.status == "open" and (partner := details.get("partner_file")):
+                            partners.setdefault(row.file_path, set()).add(partner)
+                        continue
+                    lines = {"line_start": row.line_start, "line_end": row.line_end}
+                    dry[row.file_path] = ({**details, **lines}, row.status != "open")
+                files = await session.execute(
+                    select(
+                        HealthFileMetric.file_path,
+                        HealthFileMetric.has_test_file,
+                        HealthFileMetric.duplication_pct,
+                    ).where(HealthFileMetric.repository_id == repo.id)
+                )
+                return {
+                    path: StoredFile(
+                        bool(tested),
+                        pct,
+                        *dry.get(path, (None, False)),
+                        frozenset(partners.get(path, ())),
+                    )
+                    for path, tested, pct in files
+                }
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        log(f"[yellow]Stored file signals unavailable: {exc}[/yellow]")
+        return None
+
+
 async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = None) -> int | None:
     """Load the repo-wide p80 of per-function modification counts.
 

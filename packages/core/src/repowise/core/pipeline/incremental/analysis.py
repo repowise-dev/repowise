@@ -37,6 +37,16 @@ def _performance_only_config(config: dict | None, performance_only: set[str]) ->
     return out
 
 
+def _aged_rows(
+    paths: Iterable[str],
+    stored_git_meta: dict[str, dict],
+    git_decay_map: dict[str, dict] | None,
+) -> dict[str, dict]:
+    """The stored git rows of *paths* under this run's time-dependent fields."""
+    aged = git_decay_map or {}
+    return {path: {**stored_git_meta.get(path, {}), **aged.get(path, {})} for path in paths}
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -49,6 +59,7 @@ def run_partial_analysis(
     git_decay_map: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
+    stored_file_signals: dict[str, Any] | None = None,
     coverage_map: dict[str, dict] | None = None,
     log: LogFn | None = None,
     timings: PhaseTimings | None = None,
@@ -84,7 +95,13 @@ def run_partial_analysis(
     repo instead of this run's changed-files subset (issue #1484). ``None``
     makes the analyzer fall back to deriving it from the walked files.
 
-    ``None`` means the store could not be read, which is different from an
+    *stored_file_signals* is what the index says of each file's test and clones
+    (:mod:`~repowise.core.analysis.health.neighbours`). An unchanged file whose
+    answer this run's changes moved gets the markers reading it again, with
+    *git_decay_map*, this run's time-dependent fields of the idle files, over
+    *stored_git_meta* as its history. ``None`` keeps every stored answer.
+
+    ``None`` git metadata means the store could not be read, which is different from an
     empty mapping and narrows what the resulting report is allowed to
     overwrite. See ``load_stored_git_meta``.
 
@@ -118,6 +135,7 @@ def run_partial_analysis(
             from repowise.core.analysis.execution_graph import ExecutionGraphIndex
             from repowise.core.analysis.health import HealthAnalyzer
             from repowise.core.analysis.health.config import HealthConfig
+            from repowise.core.analysis.health.neighbours import StoredSignals
             from repowise.core.analysis.health.scope import scores_language
 
             _health_changed = {
@@ -160,6 +178,20 @@ def run_partial_analysis(
                     if _hcfg.has_overrides()
                     else None
                 )
+                _stored = None
+                # Without the stored git rows no file would read as a hotspot.
+                if stored_file_signals is not None and stored_git_meta is not None:
+                    _idle = {
+                        path: signals
+                        for path, signals in stored_file_signals.items()
+                        if path not in _health_changed
+                    }
+                    _stored = StoredSignals(
+                        files=_idle,
+                        git_meta=_aged_rows(_idle, stored_git_meta, git_decay_map),
+                        co_change_known=bool(git_decay_map),
+                        config=_analyzer_config,
+                    )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
                 )
@@ -175,6 +207,7 @@ def run_partial_analysis(
                         if pf.file_info.path in _health_changed
                         and scores_language(pf.file_info.language)
                     },
+                    stored=_stored,
                 )
                 # The closure exists only to refresh interprocedural performance.
                 # Preserve the historical changed-file scope for every other
