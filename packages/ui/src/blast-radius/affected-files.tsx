@@ -1,15 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ChevronRight, X } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import type { AffectedSignal, BlastRadiusResponse } from "@repowise-dev/types/blast-radius";
 import { cn } from "../lib/cn";
 import { attention, type FileMarks, type Reach, type ReachedFile } from "./blast-map-model";
-import { CHIP, PathRef, SignalChips } from "./blast-radius-verdict";
+import { ACTION, CHIP, NameBreaks, PathRef, SignalChips, type Href } from "./review-parts";
 import { formatNumber } from "../lib/format";
 
 type Result = BlastRadiusResponse & { affected_signals?: AffectedSignal[] };
-type Href = ((path: string) => string) | undefined;
 
 const PER_MODULE = 5;
 const FOLDERS_FROM = 8;
@@ -24,20 +23,15 @@ function FileRow({
   href,
   extra,
   nameOnly,
-  onHover,
 }: {
   m: FileMarks;
   href: string | undefined;
   extra?: React.ReactNode;
   nameOnly?: boolean | undefined;
-  onHover?: ((path: string | null) => void) | undefined;
 }) {
   return (
-    <li
-      onMouseEnter={onHover && (() => onHover(m.path))}
-      onMouseLeave={onHover && (() => onHover(null))}
-      className="flex min-w-0 items-center justify-between gap-x-3 gap-y-0.5 text-xs max-sm:flex-wrap">
-      <PathRef path={m.path} href={href} nameOnly={nameOnly} />
+    <li className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 text-xs">
+      <PathRef path={m.path} href={href} nameOnly={nameOnly} copyable />
       <SignalChips m={m} extra={extra} />
     </li>
   );
@@ -89,8 +83,8 @@ export function ChangedFilesList({ result, reach, fileHref }: { result: Result; 
     <div className="space-y-3">
       {ordered.map(([folder, files]) => (
         <div key={folder} className="space-y-1.5">
-          <p className="font-mono text-xs text-[var(--color-text-tertiary)]">
-            {folder}/ <span className="tabular-nums">{files.length}</span>
+          <p className="font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+            <NameBreaks text={`${folder}/`} /> <span className="tabular-nums">{files.length}</span>
           </p>
           <ul className="space-y-1.5 pl-3">{files.map(row)}</ul>
         </div>
@@ -129,13 +123,11 @@ function ModuleRow({
   expanded,
   onToggle,
   fileHref,
-  onHover,
 }: {
   g: Group;
   expanded: boolean;
   onToggle: () => void;
   fileHref: Href;
-  onHover?: ((path: string | null) => void) | undefined;
 }) {
   const [all, setAll] = useState(false);
   const often = g.files.filter((f) => f.isHotspot).length;
@@ -146,15 +138,17 @@ function ModuleRow({
         type="button"
         aria-expanded={expanded}
         onClick={onToggle}
-        className="flex w-full min-w-0 items-center gap-2 py-1.5 max-sm:min-h-10 text-left text-xs hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className="flex w-full min-w-0 items-baseline gap-2 py-1.5 max-sm:min-h-10 text-left text-xs hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
       >
         <ChevronRight
-          className={cn("h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] transition-transform", expanded && "rotate-90")}
+          className={cn("h-3.5 w-3.5 shrink-0 self-center text-[var(--color-text-tertiary)] transition-transform", expanded && "rotate-90")}
           aria-hidden
         />
-        <span className="min-w-0 flex-1 truncate font-mono text-[var(--color-text-primary)]">{g.name}</span>
+        <span className="min-w-0 flex-1 font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+          <NameBreaks text={g.name} />
+        </span>
         {/* One summary sentence, not unlabeled columns. */}
-        <span className="shrink-0 truncate text-right tabular-nums text-[var(--color-text-tertiary)]">
+        <span className="shrink-0 text-right tabular-nums text-[var(--color-text-tertiary)]">
           <span className="text-[var(--color-text-secondary)]">
             {formatNumber(g.files.length)} {g.files.length === 1 ? "file" : "files"}
           </span>
@@ -173,7 +167,6 @@ function ModuleRow({
                 m={f}
                 href={fileHref?.(f.path)}
                 extra={<span className={CHIP}>{steps(f.depth)}</span>}
-                onHover={onHover}
               />
             ))}
           </ul>
@@ -181,7 +174,7 @@ function ModuleRow({
             <button
               type="button"
               onClick={() => setAll((v) => !v)}
-              className="text-xs text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] max-sm:min-h-10"
+              className={ACTION}
             >
               {all ? "Show fewer" : `+${formatNumber(g.files.length - PER_MODULE)} more`}
             </button>
@@ -192,41 +185,15 @@ function ModuleRow({
   );
 }
 
-/** A picked block on the map: the list narrows to its files and says so. */
-export interface DependentsFocus {
-  label: string;
-  paths: Set<string>;
-}
-
 /**
  * Every source file that depends on the change, by module: each module a
  * row with its count, how far it sits and its marks, opening to its nearest
- * files first. A filter narrows modules and files by path; picking a block
- * on the map narrows the list to that folder and step.
+ * files first. A filter narrows modules and files by path.
  */
-export function AffectedByModule({
-  reach,
-  fileHref,
-  query,
-  onQueryChange,
-  focus,
-  onClearFocus,
-  onHoverPath,
-}: {
-  reach: Reach;
-  fileHref: Href;
-  query: string;
-  onQueryChange: (q: string) => void;
-  focus?: DependentsFocus | undefined;
-  onClearFocus?: (() => void) | undefined;
-  /** The file row under the pointer, so the drawing can light its block. */
-  onHoverPath?: ((path: string | null) => void) | undefined;
-}) {
+export function AffectedByModule({ reach, fileHref }: { reach: Reach; fileHref: Href }) {
+  const [query, setQuery] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const groups = useMemo(
-    () => groupByModule(focus ? reach.files.filter((f) => focus.paths.has(f.path)) : reach.files),
-    [reach, focus],
-  );
+  const groups = useMemo(() => groupByModule(reach.files), [reach]);
   const q = query.trim().toLowerCase();
   const shown = q
     ? groups
@@ -243,31 +210,10 @@ export function AffectedByModule({
 
   return (
     <div className="space-y-2">
-      {focus && (
-        // The active filter as a token with a hairline border, removed with its own button.
-        <p className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-full border border-[var(--color-border-hover)] py-0.5 pl-2.5 pr-1 text-[var(--color-text-secondary)]">
-            <span className="min-w-0 truncate">
-              Showing {focus.label}: <span className="tabular-nums">{formatNumber(focus.paths.size)}</span>{" "}
-              {focus.paths.size === 1 ? "file" : "files"}
-            </span>
-            {onClearFocus && (
-              <button
-                type="button"
-                onClick={onClearFocus}
-                aria-label={`Clear the filter and show all ${formatNumber(reach.files.length)} files`}
-                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] pointer-coarse:h-10 pointer-coarse:w-10"
-              >
-                <X className="h-3 w-3" aria-hidden />
-              </button>
-            )}
-          </span>
-        </p>
-      )}
       <input
         type="search"
         value={query}
-        onChange={(e) => onQueryChange(e.target.value)}
+        onChange={(e) => setQuery(e.target.value)}
         placeholder="Filter by path or module"
         aria-label="Filter files that import the change"
         className="w-full max-w-xs rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2 py-1 max-sm:min-h-10 max-sm:max-w-none text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--color-focus-ring)]"
@@ -277,10 +223,9 @@ export function AffectedByModule({
           <ModuleRow
             key={g.name}
             g={g}
-            expanded={open.has(g.name) || ((q !== "" || focus !== undefined) && shown.length <= 3)}
+            expanded={open.has(g.name) || (q !== "" && shown.length <= 3)}
             onToggle={() => toggle(g.name)}
             fileHref={fileHref}
-            onHover={onHoverPath}
           />
         ))}
       </ul>

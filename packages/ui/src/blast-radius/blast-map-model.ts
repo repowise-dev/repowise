@@ -1,7 +1,7 @@
 /**
  * The facts a change review reads from one blast-radius result. Pure: the
- * same result always reads the same way. The picture is laid out from these
- * in `blast-step-model.ts`.
+ * same result always reads the same way. The map is built from these in
+ * `module-map-model.ts`.
  *
  * Tests are counted apart: a test that imports the changed code is a test to
  * run, never code the change reaches. Counting them as reach made a one-file
@@ -47,19 +47,11 @@ export interface Reach {
   /** Every test file reached; more than `tests.length` when the server sent one page. */
   testsTotal: number;
   direct: number;
-  modules: number;
+  /** Modules reached, by the rule the map draws them; null while only part of the files is read. */
+  modules: number | null;
   maxHop: number;
   /** Changed files something imports directly. */
   imported: Set<string>;
-  /** Source files per import step, one step away first; empty when the server did not count them. */
-  byDepth: number[];
-}
-
-/** Source files per import step, one step away first. */
-function countByDepth(files: ReachedFile[]): number[] {
-  const out: number[] = [];
-  for (const f of files) if (f.depth >= 1) out[f.depth - 1] = (out[f.depth - 1] ?? 0) + 1;
-  return Array.from(out, (n) => n ?? 0);
 }
 
 /** Whether a server sent one page of the reached files rather than all of them. */
@@ -87,23 +79,43 @@ export function appendPage<R extends Result & { next_offset?: number | null }>(r
   };
 }
 
-/** A file's module: the index's own when health scored it, else its folder two levels down. */
-export function moduleOf(path: string, signal: AffectedSignal | undefined): string {
-  if (signal?.module) return signal.module;
-  const parts = path.split("/");
-  if (parts.length <= 1) return "(root)";
-  return parts.slice(0, Math.min(2, parts.length - 1)).join("/");
+const CONTAINERS = new Set(["packages", "apps", "libs", "services", "crates", "modules", "plugins"]);
+
+/**
+ * A file's module, the one rule this page uses: its package, then the first
+ * folder under the package's source root.
+ * `packages/server/src/repowise/server/mcp_server/x.py` is
+ * `server/mcp_server`; a file at the package's root is `server (top)`.
+ *
+ * A path heuristic, deliberately: it reads the common monorepo and `src/`
+ * layouts with no index field.
+ */
+export function moduleOf(path: string): string {
+  const dirs = path.split("/").slice(0, -1);
+  if (dirs.length === 0) return "(root)";
+  const inContainer = CONTAINERS.has(dirs[0]!) && dirs.length > 1;
+  const pkg = dirs[inContainer ? 1 : 0]!;
+  let rest = dirs.slice(inContainer ? 2 : 1);
+  if (rest[0] === "src" || rest[0] === "lib") rest = rest.slice(1);
+  // A namespace or import root that repeats the package's name (`repowise/server`,
+  // `server`) is the package itself, not a folder in it.
+  const own = rest.slice(0, 3).indexOf(pkg);
+  if (own >= 0) rest = rest.slice(own + 1);
+  return rest.length > 0 ? `${pkg}/${rest[0]}` : `${pkg} (top)`;
 }
 
 const TEST_PATH = /(^|\/)(tests?|__tests__|specs?)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rb)$|\.(test|spec)\.[cm]?[jt]sx?$/;
 
 /**
- * Whether a path is a test: the index says so, or it is named the way every
- * common runner names tests (an older server sends no flag, and an index can
- * miss a suite its config does not declare).
+ * Whether a path is a test. The index decides for a file it has read, so
+ * product code named `test_impact.py` counts as code and the counts here match
+ * the server's. The name decides for a file it has not read yet, and on an
+ * older server that sends no flag.
  */
 export function isTestFile(path: string, signal: AffectedSignal | undefined): boolean {
-  return Boolean(signal?.is_test) || TEST_PATH.test(path);
+  if (signal?.is_test) return true;
+  if (signal?.is_test === false && signal.indexed !== false) return false;
+  return TEST_PATH.test(path);
 }
 
 export function isWeak(m: FileMarks): boolean {
@@ -167,7 +179,7 @@ export function readReach(result: Result, changedFiles: string[]): Reach {
     // "No test" is said of changed files only: whether a dependent is tested is
     // not about this change, and the direct-import rule behind it undercounts.
     else
-      files.push({ ...marks(t.path), untested: false, depth: t.depth, via: t.via ?? null, module: moduleOf(t.path, signal) });
+      files.push({ ...marks(t.path), untested: false, depth: t.depth, via: t.via ?? null, module: moduleOf(t.path) });
   }
   const loaded = {
     changed: changedFiles.map(marks).sort(byAttentionThenPath),
@@ -179,7 +191,6 @@ export function readReach(result: Result, changedFiles: string[]): Reach {
     modules: new Set(files.map((f) => f.module)).size,
     maxHop: files.reduce((m, f) => Math.max(m, f.depth), 0),
     imported: new Set(files.filter((f) => f.depth === 1 && f.via).map((f) => f.via!)),
-    byDepth: countByDepth(files),
   };
   const all = result.reach_summary;
   if (!all) return loaded;
@@ -192,11 +203,9 @@ export function readReach(result: Result, changedFiles: string[]): Reach {
     filesTotal: all.files,
     testsTotal: all.tests,
     direct: all.direct,
-    modules: all.modules,
+    modules: null,
     maxHop: all.max_depth,
     imported,
-    // A page alone cannot count the steps; an older server leaves them uncounted.
-    byDepth: all.by_depth ?? [],
   };
 }
 

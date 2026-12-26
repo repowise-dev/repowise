@@ -1,5 +1,6 @@
-import { bulletList, joinSections, pluralS, preamble, repoSuffix, type AiPromptFlavor } from "./shared";
+import { bulletList, pluralS, preamble, repoSuffix, type AiPromptFlavor } from "./shared";
 import { formatNumber } from "../../lib/format";
+import type { ReviewTests } from "../../blast-radius/review-tests";
 
 // ─────────────────────────────────────────────────────────────────────
 // Change review prompt (blast radius of a branch, commit or working tree)
@@ -33,18 +34,12 @@ export interface BlastPromptInput {
   status?: string | undefined;
   /** The change-risk rank and what drove it, when the change was scored. */
   risk?: string | undefined;
-  /** Source files that import the change; test files that do are counted apart in `tests`. */
-  reach: { files: number; modules: number; direct: number; band: string; tests?: number | undefined };
+  /** Source files that import the change; test files that do are counted apart in `tests`; `modules` is null when only part of them is read. */
+  reach: { files: number; modules: number | null; direct: number; band: string; tests?: number | undefined };
   /** Changed or directly importing files that carry a signal, with the signals in words. */
   lookFirst: { path: string; changed: boolean; signals: string[] }[];
-  tests: { name: string; basis: "measured" | "inferred" }[];
-  testsTotal: number;
-  /** True when coverage is missing, partial or stale, so an empty or short list proves nothing. */
-  testsLimited: boolean;
-  /** Commands that run the tests above, one per runner. */
-  testCommands?: string[] | undefined;
-  /** Why the whole suite is to run, when the test selection could not narrow it. */
-  runAll?: string[] | undefined;
+  /** The page's test facts, so the prompt says what the screen says. */
+  tests: ReviewTests;
   /** Files history changes alongside these that the change does not touch. */
   missingPartners: { path: string; partnerOf: string }[];
   /** Owners of the changed files (`of` is how many were analyzed); without `of`, owners of affected files. */
@@ -66,7 +61,7 @@ export interface BuildBlastPromptOptions {
 const FILE_CAP = 15;
 const LIST_CAP = 6;
 
-function diffCommand(c: BlastPromptChange, files: string[]): string {
+export function diffCommand(c: BlastPromptChange, files: string[]): string {
   switch (c.kind) {
     case "working_tree":
       return "git diff HEAD && git status --porcelain (untracked files are part of it)";
@@ -82,7 +77,7 @@ function diffCommand(c: BlastPromptChange, files: string[]): string {
   }
 }
 
-function changeLine(c: BlastPromptChange): string {
+export function changeLine(c: BlastPromptChange): string {
   switch (c.kind) {
     case "working_tree":
       return "Uncommitted working tree (staged, unstaged and untracked)";
@@ -101,6 +96,13 @@ function capped<T>(items: T[], cap: number, render: (item: T) => string, rest: (
   const lines = items.slice(0, cap).map(render);
   if (items.length > cap) lines.push(rest(items.length - cap));
   return bulletList(lines);
+}
+
+function reachLine(r: BlastPromptInput["reach"]): string {
+  const tests = r.tests ? `; ${formatNumber(r.tests)} test file${pluralS(r.tests)} also import it (tests to run, not reach)` : "";
+  if (r.files === 0) return `Reach: no source file in the index imports it${tests}`;
+  const where = r.modules === null ? "" : ` in ${r.modules} module${pluralS(r.modules)}`;
+  return `Reach: ${formatNumber(r.files)} source file${pluralS(r.files)}${where} import it within the analyzed depth, ${r.direct} directly${tests}; structural reach ${r.band} (an estimate of spread, not a breakage probability)`;
 }
 
 /**
@@ -123,9 +125,7 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
     `Diff: \`${diffCommand(i.change, i.changedFiles)}\``,
     i.status ? `Screen verdict: ${i.status}` : null,
     i.risk ? `Change risk: ${i.risk}` : null,
-    `Reach: ${formatNumber(i.reach.files)} source file${pluralS(i.reach.files)} in ${i.reach.modules} module${pluralS(i.reach.modules)} import it within the analyzed depth, ${i.reach.direct} directly${
-      i.reach.tests ? `; ${formatNumber(i.reach.tests)} test file${pluralS(i.reach.tests)} also import it (tests to run, not reach)` : ""
-    }; structural reach ${i.reach.band} (an estimate of spread, not a breakage probability)`,
+    reachLine(i.reach),
   ]);
 
   const changed = capped(
@@ -144,25 +144,14 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
       ]
     : [];
 
-  const listedTests = i.tests.slice(0, LIST_CAP);
-  const testsBody = listedTests.length
-    ? bulletList([
-        ...listedTests.map(
-          (t) => `\`${t.name}\` (${t.basis === "measured" ? "coverage shows it runs this code" : "reaches it through imports"})`,
-        ),
-        // The total can exceed what the server sent, so count against it.
-        i.testsTotal > listedTests.length ? `${i.testsTotal - listedTests.length} more of ${i.testsTotal} in all` : null,
-      ])
-    : "- None identified.";
-  const commands = i.testCommands?.length
-    ? ["", "", "Run them with:", "", "```", ...i.testCommands, "```"].join("\n")
-    : "";
-  const runAll = i.runAll
-    ? `\n\nRun the whole test suite: nothing narrower is known to cover this change${i.runAll.length ? ` (${i.runAll.join("; ")})` : ""}.`
-    : "";
-  const testsNote = i.testsLimited
-    ? "\nCoverage evidence is missing, partial or stale here, so this list is a floor, not the full set."
-    : "";
+  const { closest } = i.tests;
+  const named = (closest.commands.length ? closest.withoutCommand : closest.files).slice(0, LIST_CAP);
+  const testsBody = bulletList([
+    `${i.tests.head} ${i.tests.why}`,
+    i.tests.hint,
+    ...closest.commands.map((c) => `Closest: \`${c}\``),
+    ...named.map((p) => `Closest: \`${p}\``),
+  ]);
 
   const partners = i.missingPartners.length
     ? [
@@ -215,7 +204,7 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
       ]
     : [];
 
-  return joinSections([
+  return [
     lead,
     "",
     `## The change${repoSuffix(repoName)}`,
@@ -229,7 +218,7 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
     ...risky,
     "## Tests to run",
     "",
-    testsBody + commands + runAll + testsNote,
+    testsBody,
     "",
     ...partners,
     ...owners,
@@ -242,5 +231,5 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
     "4. Verdict: ship, ship after the listed fixes, or rework, in one line.",
     "",
     "Review only; do not edit files unless asked.",
-  ]);
+  ].join("\n");
 }

@@ -1,9 +1,8 @@
 /**
  * Review panel: the web Review page. The shared impact view opens the
  * most relevant change (work in progress, else the checked-out branch) and
- * reads it the way the web does: findings and what to check first, the
- * change-risk rank demoted to one line beside its review priority, then where
- * the change reaches, folded.
+ * reads it the way the web does: the verdict and the prompts, the map of where
+ * the change reaches, its tests in one line, then the evidence folded.
  *
  * Mirrors web's `components/risk/impact-tab.tsx`: the same adapter over the
  * same endpoints, through the host. The one difference is links: a file opens
@@ -17,13 +16,6 @@ import { ImpactView, type ImpactAdapter } from "@repowise-dev/ui/blast-radius";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import type { ViewProps } from "../../runtime/mount";
 import { fileHref, useFileLinks } from "../../runtime/fileLinks";
-
-/** The web page's English strings (`views.review`). */
-const COPY = {
-  title: "Review",
-  description:
-    "Pick a change, uncommitted work, a branch or a commit, to see what it reaches, which files to look at first, which tests to run and who to ask.",
-} as const;
 
 export function App({ host, repo, refreshToken }: ViewProps<"risk">) {
   useFileLinks(host);
@@ -51,7 +43,7 @@ export function App({ host, repo, refreshToken }: ViewProps<"risk">) {
   );
 
   return (
-    <PageShell icon={<GitPullRequestArrow />} title={COPY.title} description={COPY.description}>
+    <PageShell icon={<GitPullRequestArrow />} title="Review">
       {/* Remounted when the index moves, so an open review is read again. */}
       <ImpactView key={`${repo.id}:${refreshToken}`} adapter={adapter} />
     </PageShell>
