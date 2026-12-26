@@ -263,6 +263,7 @@ def test_an_excerpt_shows_a_few_clauses_and_steps_over_a_brace():
     text = excerpt(FlowStep("a::Run", "Run", "a", 1, len(source), 0, -1, None), source, [], 1)[0]
     assert "catch (E0)" in text and "Log0();" in text
     assert text.count("catch (") == 4
+    assert text.endswith("and 2 more catch clauses not shown")
 
 
 def test_a_small_code_cap_drops_the_deepest_steps_code_first():
