@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from repowise.core.docs_mode import docs_mode_state_fields
+
 INDEX_SCOPE_VERSION = 1
 
 #: The one command that takes an Index only repo to full git history and
@@ -574,6 +576,22 @@ def stamp_index_scope(
             scope[key] = value
     state["index_scope"] = scope
     return scope
+
+
+def withdraw_model_claim(
+    state: dict[str, Any], config: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Record in *state* that no model wrote any page: the wiki is still built from code."""
+    state.pop("provider", None)
+    state.pop("model", None)
+    state.update(docs_mode_state_fields("deterministic"))
+    return stamp_index_scope(
+        state,
+        config,
+        content_provenance="template",
+        provider={"name": None, "model": None, "model_cost_possible": False},
+        upgrade={"status": "pending", "retryable": True, "next_stage": "generation"},
+    )
 
 
 def file_page_scope(

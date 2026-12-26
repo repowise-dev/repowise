@@ -23,6 +23,7 @@ from repowise.core.generation.models import (
 from repowise.core.generation.page_selection import PageSelectionIntent
 from repowise.core.generation.scope import (
     ScopePlan,
+    has_model_written_page,
     narrow_to_model_written,
     resolve_scope,
     unwritten_model_page_count,
@@ -86,6 +87,8 @@ class GenerateOutcome:
     marked_stale: int
     remaining_template_pages: int
     plan: ScopePlan
+    #: Whether a model wrote any page of the wiki, in this run or an earlier one.
+    has_model_page: bool
     swept_page_ids: list[str] = field(default_factory=list)
     cost_usd: float = 0.0
     tokens: int = 0
@@ -296,12 +299,15 @@ async def run_scoped_generation(
         )
 
         total_pages, remaining_templates, stale_ids = await _page_stats(sf, repo_id)
+        async with _get_session(sf) as session:
+            has_model_page = await has_model_written_page(session, repo_id)
         return GenerateOutcome(
             generated_pages=result.generated_pages,
             total_pages=total_pages,
             marked_stale=result.marked_stale,
             remaining_template_pages=remaining_templates,
             plan=plan,
+            has_model_page=has_model_page,
             swept_page_ids=result.swept_page_ids,
             cost_usd=cost_tracker.session_cost,
             tokens=cost_tracker.session_tokens,

@@ -36,6 +36,7 @@ def _outcome(**kw: object) -> GenerateOutcome:
         marked_stale=0,
         remaining_template_pages=1,
         plan=SimpleNamespace(generate_ids=planned),
+        has_model_page=True,
         swept_page_ids=["module_page:m4", "module_page:m5", "module_page:m6", "module_page:gone"],
         cost_usd=0.4321,
         tokens=12345,
@@ -135,6 +136,8 @@ def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch,
     import click
     import pytest
 
+    from repowise.cli.commands.init_cmd import _provider
+
     failed = {STUB_FALLBACK_ERROR: "not signed in"}
     all_failed = _outcome(
         generated_pages=[_page(f"module_page:m{i}", **failed) for i in range(3)],
@@ -146,8 +149,10 @@ def test_a_run_where_every_page_failed_says_so_and_names_the_reason(monkeypatch,
     monkeypatch.setattr(command, "load_config", lambda p: {})
     monkeypatch.setattr(command, "has_documentation", lambda p: None)
     monkeypatch.setattr(command, "_generate_provider", lambda *a, **k: None)
+    monkeypatch.setattr(_provider, "verify_provider", lambda *a: None)
     monkeypatch.setattr(command, "_generation_config", lambda *a: None)
-    monkeypatch.setattr(command, "_announce_embedder", lambda *a: (None, False))
+    monkeypatch.setattr(command, "_announce_embedder", lambda *a: ("openai", True))
+    monkeypatch.setattr(command, "_reembed_after_upgrade", lambda *a: pytest.fail("re-embedded"))
     monkeypatch.setattr(command, "_write_state", lambda *a, **k: None)
     monkeypatch.setattr(command, "run_scoped_generation", lambda *a, **k: None)
     results = iter([True, all_failed])
@@ -210,3 +215,35 @@ def test_a_windows_nul_stdin_is_not_asked_the_cascade_question(monkeypatch) -> N
     )
 
     assert interactive is False
+
+
+def test_a_refused_key_stops_the_run_before_it_starts(monkeypatch, tmp_path) -> None:
+    import click
+    import pytest
+
+    from repowise.core.providers.llm.base import ProviderError
+
+    class _Refused:
+        provider_name = "openai"
+        model_name = "m"
+
+        async def generate(self, *args, **kwargs):
+            raise ProviderError("openai", "401", status_code=401)
+
+    monkeypatch.setattr(command, "resolve_repo_path", lambda p: tmp_path)
+    monkeypatch.setattr(command, "load_dotenv", lambda p: None)
+    monkeypatch.setattr(command, "load_state", lambda p: {"last_sync_commit": "abc"})
+
+    async def documented(path):
+        return True
+
+    monkeypatch.setattr(command, "has_documentation", documented)
+    monkeypatch.setattr(command, "_generate_provider", lambda *a, **k: _Refused())
+    monkeypatch.setattr(
+        command, "run_scoped_generation", lambda *a, **k: pytest.fail("generation started")
+    )
+
+    with pytest.raises(click.ClickException) as exc:
+        command.run_generate(str(tmp_path), unwritten=True, yes=True)
+    assert exc.value.reason == "provider_validation_failed"
+    assert not (tmp_path / ".repowise" / "state.json").exists()

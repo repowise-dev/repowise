@@ -150,6 +150,7 @@ def test_generate_passes_its_provider_to_the_embedder_choice(keyless, monkeypatc
         "_generate_provider",
         lambda *_a, **_k: SimpleNamespace(provider_name="ollama", model_name="gemma4:26b"),
     )
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._provider.verify_provider", lambda *a: None)
     monkeypatch.setattr(generate_command, "run_scoped_generation", _run)
     monkeypatch.setattr(generate_command, "model_run_embedder", _embedder)
     CliRunner().invoke(generate_command.generate_command, [str(keyless), "--yes"])

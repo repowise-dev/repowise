@@ -35,6 +35,7 @@ def _provider(monkeypatch: pytest.MonkeyPatch) -> None:
         "resolve_provider",
         lambda *a, **k: SimpleNamespace(provider_name="mock", model_name="mock-model"),
     )
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._provider.verify_provider", lambda *a: None)
     monkeypatch.setattr(upgrade_flow, "try_acquire_update_lock", lambda *a, **k: None)
     monkeypatch.setattr(upgrade_flow, "release_update_lock", lambda *a, **k: None)
 
@@ -82,6 +83,32 @@ def test_upgrade_failure_keeps_prior_scope_and_is_retryable(
         "last_docs_commit",
     ):
         assert state[key] == prior[key]
+
+
+def test_an_upgrade_whose_pages_all_failed_claims_no_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path)
+    _provider(monkeypatch)
+
+    async def every_page_a_stub(*args, **kwargs):
+        return ([], 10)
+
+    async def no_model_page(_repo):
+        return True
+
+    monkeypatch.setattr(upgrade_flow, "_run_upgrade", every_page_a_stub)
+    monkeypatch.setattr(
+        "repowise.cli.commands.update_cmd.persistence.no_model_page", no_model_page
+    )
+    upgrade_flow.upgrade_to_full(
+        repo, provider_name=None, model=None, reasoning=None, concurrency=1, yes=True
+    )
+
+    state = load_state(repo)
+    assert state["docs_mode"] == "deterministic"
+    assert state["index_scope"]["content_provenance"] == "template"
+    assert "provider" not in state
 
 
 def test_upgrade_stamps_full_only_after_all_stages(

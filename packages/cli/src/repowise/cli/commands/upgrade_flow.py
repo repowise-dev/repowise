@@ -60,7 +60,11 @@ from repowise.cli.helpers import (
 )
 from repowise.cli.providers import is_free_embedder
 from repowise.core.decision_lanes import plan_decision_lanes
-from repowise.core.index_scope import FAST_TO_FULL_COMMAND, file_page_scope
+from repowise.core.index_scope import (
+    FAST_TO_FULL_COMMAND,
+    file_page_scope,
+    withdraw_model_claim,
+)
 from repowise.core.settings.model import flag
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 
@@ -774,6 +778,7 @@ def upgrade_to_full(
     pages. With no model configured the documentation is built from code: no
     model calls and no spend.
     """
+    from repowise.cli.commands.update_cmd.persistence import no_model_page
     from repowise.cli.providers.vector_store import recover_pending_decision_vectors
     from repowise.cli.ui import load_dotenv
     from repowise.core.generation import GenerationConfig
@@ -810,6 +815,10 @@ def upgrade_to_full(
     follow_renames = flag(cfg.get("follow_renames"), False)
 
     _announce_upgrade(repo_path, provider)
+    if provider is not None:
+        from repowise.cli.commands.init_cmd._provider import verify_provider
+
+        verify_provider(provider, config.reasoning, repo_path)
     embedder_name = (
         _keyless_embedder_name(cfg, repo_path=repo_path)
         if keyless
@@ -886,6 +895,8 @@ def upgrade_to_full(
             outcome=outcome,
             provider_block=provider_block,
         )
+        if provider is not None and run_async(no_model_page(repo_path)):
+            withdraw_model_claim(state, cfg)
         if embedder_name and embedder_name != cfg.get("embedder"):
             from repowise.cli.helpers import save_config_partial
 

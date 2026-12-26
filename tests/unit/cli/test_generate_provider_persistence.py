@@ -6,7 +6,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from repowise.cli.commands.generate_cmd.command import _write_state
-from repowise.cli.helpers import config_fingerprint, load_config, save_config_partial
+from repowise.cli.helpers import (
+    config_fingerprint,
+    load_config,
+    load_state,
+    save_config_partial,
+)
+from repowise.cli.ui.mode_names import BUILT_FROM_CODE, mode_label
+from repowise.core.index_scope import resolve_index_scope
 
 
 def test_write_state_persists_provider_when_all_pages_written(tmp_path):
@@ -15,7 +22,9 @@ def test_write_state_persists_provider_when_all_pages_written(tmp_path):
     repowise_dir.mkdir()
 
     state = {"docs_mode": "deterministic"}
-    outcome = SimpleNamespace(total_pages=5, remaining_template_pages=0, generated_pages=[])
+    outcome = SimpleNamespace(
+        total_pages=5, remaining_template_pages=0, has_model_page=True, generated_pages=[]
+    )
     provider = SimpleNamespace(provider_name="anthropic", model_name="claude-3-5-sonnet")
 
     with patch("repowise.cli.commands.generate_cmd.command.get_head_commit", return_value="abc1234"):
@@ -40,6 +49,7 @@ def test_write_state_persists_provider_when_a_partial_run_wrote_pages(tmp_path):
     outcome = SimpleNamespace(
         total_pages=5,
         remaining_template_pages=2,
+        has_model_page=True,
         generated_pages=[_page("module_page:a"), _page("module_page:b", stub_fallback_error="x")],
     )
     provider = SimpleNamespace(provider_name="claude_cli", model_name="claude_cli/claude-haiku")
@@ -61,6 +71,7 @@ def test_write_state_does_not_persist_provider_when_no_page_was_written(tmp_path
     outcome = SimpleNamespace(
         total_pages=5,
         remaining_template_pages=2,
+        has_model_page=True,
         generated_pages=[
             _page("module_page:a", stub_fallback_error="not signed in"),
             _page("module_page:b", reused_from_prior_run=True),
@@ -81,7 +92,9 @@ def test_write_state_does_not_overwrite_existing_provider(tmp_path):
     save_config_partial(tmp_path, provider="openai", model="gpt-4o")
 
     state = {"docs_mode": "deterministic"}
-    outcome = SimpleNamespace(total_pages=5, remaining_template_pages=0, generated_pages=[])
+    outcome = SimpleNamespace(
+        total_pages=5, remaining_template_pages=0, has_model_page=True, generated_pages=[]
+    )
     provider = SimpleNamespace(provider_name="anthropic", model_name="claude-3-5-sonnet")
 
     with patch("repowise.cli.commands.generate_cmd.command.get_head_commit", return_value="abc1234"):
@@ -90,3 +103,53 @@ def test_write_state_does_not_overwrite_existing_provider(tmp_path):
     cfg = load_config(tmp_path)
     assert cfg.get("provider") == "openai"
     assert cfg.get("model") == "gpt-4o"
+
+
+def _all_failed(**overrides) -> SimpleNamespace:
+    fields = {
+        "total_pages": 5,
+        "remaining_template_pages": 2,
+        "has_model_page": False,
+        "generated_pages": [_page("module_page:a", stub_fallback_error="401")],
+    }
+    return SimpleNamespace(**{**fields, **overrides})
+
+
+def test_a_run_whose_pages_all_failed_claims_no_model(tmp_path):
+    (tmp_path / ".repowise").mkdir()
+    provider = SimpleNamespace(provider_name="openai", model_name="m")
+    # What an earlier failed run left behind.
+    state = {
+        "docs_mode": "deterministic",
+        "last_sync_commit": "old",
+        "provider": "openai",
+        "model": "m",
+        "index_scope": {"content_provenance": "mixed", "provider": {"name": "openai"}},
+    }
+
+    _write_state(tmp_path, state, provider, _all_failed())
+
+    saved = load_state(tmp_path)
+    scope = resolve_index_scope(saved)
+    assert mode_label(scope) == BUILT_FROM_CODE
+    assert "provider" not in saved and "model" not in saved
+    assert scope["provider"]["name"] is None
+    assert saved["last_sync_commit"] == "old"
+
+
+def test_a_failed_run_keeps_the_model_that_wrote_the_earlier_pages(tmp_path):
+    (tmp_path / ".repowise").mkdir()
+    provider = SimpleNamespace(provider_name="openai", model_name="m")
+    state = {
+        "docs_mode": "deterministic",
+        "provider": "anthropic",
+        "model": "claude",
+        "index_scope": {
+            "content_provenance": "mixed",
+            "provider": {"name": "anthropic", "model": "claude"},
+        },
+    }
+
+    _write_state(tmp_path, state, provider, _all_failed(has_model_page=True))
+
+    assert mode_label(resolve_index_scope(load_state(tmp_path))) == "Written by claude"

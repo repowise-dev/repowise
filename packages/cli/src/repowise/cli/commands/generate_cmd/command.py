@@ -387,6 +387,10 @@ def run_generate(
         provider_name, model, repo_path, reasoning, dry_run=dry_run, yes=yes
     )
     config = _generation_config(cfg, concurrency, reasoning)
+    if not dry_run:
+        from repowise.cli.commands.init_cmd._provider import verify_provider
+
+        verify_provider(provider, resolve_reasoning(reasoning, cfg), repo_path)
     exclude_patterns = list(cfg.get("exclude_patterns") or [])
 
     embedder_name, embedder_upgraded = _announce_embedder(cfg, repo_path, provider)
@@ -425,9 +429,10 @@ def run_generate(
             _record_written(outcome)
 
         _report_outcome(outcome, time.monotonic() - start)
-        if embedder_upgraded:
+        nothing_written = _wrote_nothing_and_failed(outcome)
+        if embedder_upgraded and not nothing_written:
             _reembed_after_upgrade(repo_path, embedder_name)
-    if _wrote_nothing_and_failed(outcome):
+    if nothing_written:
         # A scheduled run must be able to tell "every page failed" (no sign-in,
         # a dead key) from success. Partial success keeps 0: its pages are kept.
         console.print(
@@ -749,7 +754,7 @@ def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
     from .. import reindex_cmd
 
     console.print(f"\nRe-embedding the wiki with [cyan]{embedder_name}[/cyan] (no model calls)...")
-    tail = "The pages are written. Run [cyan]repowise reindex[/cyan] to finish the search index."
+    tail = "What the model wrote is saved. Run [cyan]repowise reindex[/cyan] to finish the search index."
     try:
         run_async(reindex_cmd._reindex(repo_path, embedder_name, 32))
     except click.Abort:
@@ -770,20 +775,29 @@ def _write_state(
 ) -> None:
     """Persist the post-run state: page count, provider, docs mode and scope.
 
-    docs_mode flips to ``llm`` only once no template page remains — a partial
+    docs_mode flips to ``llm`` only once no template page remains: a partial
     upgrade leaves a mixed wiki, so it keeps its current mode rather than
-    over-claiming that everything is written.
+    over-claiming that everything is written. A run in which the model wrote
+    nothing leaves the recorded author alone, or removes it when no page has one.
     """
-    from repowise.core.index_scope import stamp_index_scope
+    from repowise.core.index_scope import stamp_index_scope, withdraw_model_claim
 
+    state["total_pages"] = outcome.total_pages
+    lanes = getattr(outcome, "decision_lanes", None)
+    if lanes is not None:
+        set_pending_decision_lanes(state, lanes.still_pending)
+    all_written = outcome.has_model_page and outcome.remaining_template_pages == 0
+    flipped = all_written and resolve_docs_mode(state) != "llm"
+    if not flipped and not _model_wrote_a_page(outcome):
+        if not outcome.has_model_page:
+            withdraw_model_claim(state, load_config(repo_path))
+        save_state(repo_path, state)
+        return
     head = get_head_commit(repo_path)
     if head is not None:
         state["last_sync_commit"] = head
-    state["total_pages"] = outcome.total_pages
     state["provider"] = provider.provider_name
     state["model"] = provider.model_name
-    all_written = outcome.remaining_template_pages == 0
-    flipped = all_written and resolve_docs_mode(state) != "llm"
     if flipped:
         state.update(docs_mode_state_fields("llm"))
     # Saved whenever this provider wrote a page, not only once every page is
@@ -812,7 +826,4 @@ def _write_state(
         provider=provider_block,
         upgrade={"status": "not_applicable", "retryable": False, "next_stage": None},
     )
-    lanes = getattr(outcome, "decision_lanes", None)
-    if lanes is not None:
-        set_pending_decision_lanes(state, lanes.still_pending)
     save_state(repo_path, state)
