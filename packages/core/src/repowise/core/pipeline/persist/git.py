@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import structlog
@@ -174,6 +175,20 @@ async def replace_git_history(
     )
 
 
+def _with_owner_name(row: dict, name: str | None, email: str | None) -> dict:
+    """*row* with the stored owner under the name its author list now uses.
+
+    Blame picked the owner, so an idle file keeps them, but a person's name can
+    change with any commit, and health compares it with the recent owner's.
+    """
+    if not name or not email or json.dumps(name) in row.get("top_authors_json", ""):
+        return row
+    for author in json.loads(row.get("top_authors_json") or "[]"):
+        if author.get("email") == email:
+            return {**row, "primary_owner_name": author["name"]}
+    return row
+
+
 async def persist_git_refresh(
     session: Any,
     repo_id: str,
@@ -212,19 +227,22 @@ async def persist_git_refresh(
 
     decay_rows = list((git_decay_map or {}).values())
     if decay_rows:
-        stored = set(
-            (
-                await session.execute(
-                    select(GitMetadata.file_path).where(GitMetadata.repository_id == repo_id)
-                )
-            ).scalars()
+        owners = await session.execute(
+            select(
+                GitMetadata.file_path,
+                GitMetadata.primary_owner_name,
+                GitMetadata.primary_owner_email,
+            ).where(GitMetadata.repository_id == repo_id)
         )
+        stored = {path: (name, email) for path, name, email in owners}
         # A decay row is partial, so it only refreshes a stored row: inserted,
         # it is a fragment with no totals or owner. History-tier rows are
         # complete and upsert whole, which also fills the non-code rows an
         # index built before that tier never wrote.
         decay_rows = [
-            row for row in decay_rows if row.get("history_only") or row["file_path"] in stored
+            row if row.get("history_only") else _with_owner_name(row, *stored[row["file_path"]])
+            for row in decay_rows
+            if row.get("history_only") or row["file_path"] in stored
         ]
     gone = gone_paths or set()
     rows = [row for row in (*git_meta_map.values(), *decay_rows) if row["file_path"] not in gone]

@@ -44,7 +44,7 @@ export function ModuleHealthCard({ module, onClick, compact }: ModuleHealthCardP
           <MetricTile size="sm" icon={<Flame className="h-3 w-3 text-[var(--color-warning)]" />} label="Hotspots" value={module.hotspot_count} />
           <MetricTile size="sm" icon={<Trash2 className="h-3 w-3 text-[var(--color-error)]" />} label="Dead lines" value={module.dead_code_lines} />
           <MetricTile size="sm" icon={<BookOpen className="h-3 w-3 text-[var(--color-info)]" />} label="Doc" value={`${Math.round(module.doc_coverage_pct)}%`} />
-          <MetricTile size="sm" icon={<Users className="h-3 w-3 text-[var(--color-accent-primary)]" />} label="Bus med" value={module.median_bus_factor.toFixed(1)} />
+          <MetricTile size="sm" icon={<Users className="h-3 w-3 text-[var(--color-text-secondary)]" />} label="Bus med" value={module.median_bus_factor.toFixed(1)} />
           <MetricTile size="sm" icon={<ShieldAlert className="h-3 w-3 text-[var(--color-error)]" />} label="Bus min" value={module.min_bus_factor} />
           <MetricTile size="sm" icon={<Lightbulb className="h-3 w-3 text-[var(--color-caution)]" />} label="Decisions" value={module.decision_count} />
         </div>

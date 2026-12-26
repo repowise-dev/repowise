@@ -50,7 +50,7 @@ def test_no_change_keeps_stored_findings(tmp_path) -> None:
         {"wiki_rebuild": True},
         {"config": SimpleNamespace(changed=True)},
         {"affected": SimpleNamespace(regenerate=["src/a.py"])},
-        {"stale_deterministic_ids": {"scc_page:x"}},
+        {"stale_deterministic_ids": {"flow_page:x"}},
     ],
 )
 def test_anything_that_reads_or_moves_findings_reruns(tmp_path, overrides) -> None:

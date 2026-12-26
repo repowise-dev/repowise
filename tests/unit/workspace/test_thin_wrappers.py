@@ -196,6 +196,8 @@ _X = "const X = process.env.API;\n"
             "config.ts": _SETTING,
             "src/config.ts": "export const E = process.env.OTHER;\n",
         },
+        {"src/config.ts": _SETTING},
+        {"src/config.ts": _SETTING, "tsconfig.json": '{"compilerOptions": {"baseUrl": 7}}'},
     ],
 )
 def test_an_exported_setting_gives_its_variable_where_it_is_imported(
@@ -225,7 +227,6 @@ def test_a_wrapper_base_imported_through_a_re_export_gives_its_variable(tmp_path
         {"src/config.web.ts": _SETTING, "src/config.native.ts": "export const E = '/native';\n"},
         {"src/config.ts": _X + "export { X as Q };\nmodule.exports = { E: X };\n"},
         {"src/config.ts": _X + "export { X as Q };\nexports.E = X;\n"},
-        {"src/config.ts": _SETTING, "tsconfig.json": '{"compilerOptions": {"baseUrl": 7}}'},
         {"src/config.ts": "export { E } from './config';\n"},
     ],
 )

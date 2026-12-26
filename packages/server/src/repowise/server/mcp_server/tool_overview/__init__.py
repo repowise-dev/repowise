@@ -1,13 +1,13 @@
 """MCP Tool 1: get_overview, the repository architecture overview.
 
-One module per payload block; the root registers the tool and re-exports the
-names tests read. Monkeypatch collaborators on the module that looks them up.
+One module per payload block; ``tool`` answers the tool ``_declared`` lists, and
+the root re-exports the names tests read. Monkeypatch collaborators on the module that looks them up.
 
 The re-exports bind on first attribute access, not at import. Importing a leaf
 such as ``tool_overview.actions`` initialises this package first, and eager
 re-exports made that leaf cost every block module plus the tool and its
-persistence chain. ``from ... import get_overview`` still loads and registers
-the tool; ``ensure_full_surface`` reads that name for the same reason."""
+persistence chain. ``from ... import get_overview`` loads that chain;
+``ensure_full_surface`` reads that name for the same reason."""
 
 from __future__ import annotations
 

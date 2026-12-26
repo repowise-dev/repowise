@@ -382,7 +382,7 @@ class TestGetWorkspace:
 
     @pytest.mark.asyncio
     async def test_member_stats_are_read_again_only_after_the_index_moves(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A live read is kept while the member's wiki.db and state file stay put."""
         _create_workspace_repo_db(tmp_path, "backend")
@@ -393,14 +393,15 @@ class TestGetWorkspace:
             reads.append(path)
             return query_repo_stats(path)
 
+        monkeypatch.setattr(workspace, "query_repo_stats", read)
         ws_config = _make_ws_config()
-        first = workspace._member_stats(ws_config, tmp_path, read)
-        assert workspace._member_stats(ws_config, tmp_path, read) == first
+        first = workspace._member_stats(ws_config, tmp_path)
+        assert workspace._member_stats(ws_config, tmp_path) == first
         assert reads.count(db.resolve()) == 1
 
         with sqlite3.connect(str(db)) as conn:
             conn.execute("INSERT INTO wiki_pages VALUES ('p9', 0.5, 'fresh', NULL, NULL)")
-        again = workspace._member_stats(ws_config, tmp_path, read)
+        again = workspace._member_stats(ws_config, tmp_path)
         assert reads.count(db.resolve()) == 2
         assert again["backend"]["page_count"] == first["backend"]["page_count"] + 1
 
@@ -1965,7 +1966,12 @@ def _make_conformance_enricher(tmp_path: Path) -> CrossRepoEnricher:
         ],
     )
     report = build_conformance_report(
-        graph, [ConformanceRule(source="frontend", target="db")], generated_at="t"
+        graph,
+        [
+            ConformanceRule(source="frontend", target="db"),
+            ConformanceRule(source="fronted", target="db"),
+        ],
+        generated_at="t",
     )
     _write_json(tmp_path / "conformance.json", report.to_dict())
     return CrossRepoEnricher(
@@ -2008,6 +2014,12 @@ class TestGetConformance:
         assert data["violations"][0]["source"] == "frontend"
         assert data["violations"][0]["target"] == "db"
         assert set(data["violating_repos"]) == {"frontend", "db"}
+        # A rule that matches no service is not one that nothing breaks.
+        assert data["empty_matchers"] == [
+            {"where": "Rule fronted !-> db", "matcher": "fronted", "suggestion": "frontend"}
+        ]
+        assert (data["matchers_not_checked"], data["renamed_matchers"]) == (None, [])
+        assert data["pattern_changes"] == []
 
     @pytest.mark.asyncio
     async def test_filter_by_repo(self, tmp_path: Path) -> None:

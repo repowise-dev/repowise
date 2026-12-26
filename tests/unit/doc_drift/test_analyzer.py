@@ -108,7 +108,7 @@ def test_historical_documents_are_not_scanned():
 
 
 def test_min_confidence_cutoff_and_hidden_counter():
-    files = {"docs/tutorial.md": "Create `src/specs/mylang.py`.\n", "src/specs/real.py": ""}
+    files = {"docs/tutorial.md": "Open `src/specs/mylang.py`.\n", "src/specs/real.py": ""}
     shown = _analyze(files)
     assert shown.total_findings == 1
     assert shown.hidden_below_threshold == 0

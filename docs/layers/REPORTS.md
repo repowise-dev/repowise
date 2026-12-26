@@ -98,10 +98,10 @@ rules:
     when:
       reaching_tests: missing
     action: require_tests
-  - name: no-silent-contract-breaks
+  - name: governed-code-needs-owner
     when:
-      contract_break: true
-    action: fail
+      decision_crossed: true
+    action: require_owner_review
   - name: no-new-secrets
     gate: security
     with: {fail_on: high}
@@ -110,7 +110,7 @@ rules:
 
 A rule selects [components](#components-and-ownership) by name, tag or criticality,
 then tests conditions over the change's [evidence checklist](CHANGES.md): provenance,
-reaching tests, contract breaks, decisions crossed and bus factor. A rule can also wrap
+reaching tests, decisions crossed and bus factor. A rule can also wrap
 an existing gate (`security`, `coverage`, `doc_drift` or `health`), which then runs
 exactly as the command does on its own. There is no risk-score condition, so rules
 rest on evidence you can check.

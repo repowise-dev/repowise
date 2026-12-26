@@ -711,7 +711,7 @@ def _plan_detail_console(p: dict) -> list[str]:
         out.append(
             f"    [dim]import cycle of {ev.get('cycle_size')} files "
             f"({ev.get('edge_count')} edges), cut {len(cuts)} edge(s)"
-            f"{_idiom_note(pl)}[/dim]"
+            f"{_inside_note(pl)}[/dim]"
         )
         for e in cuts:
             out.append(f"    [dim]-[/dim] invert {e['from']} -> {e['to']}")
@@ -783,7 +783,7 @@ def _plan_detail_md(p: dict) -> list[str]:
         cuts = pl.get("cut_edges", [])
         out.append(
             f"    - import cycle of {ev.get('cycle_size')} files, cut {len(cuts)} edge(s)"
-            f"{_idiom_note(pl)}:"
+            f"{_inside_note(pl)}:"
         )
         for e in cuts:
             out.append(f"      - invert {e['from']} -> {e['to']}")
@@ -802,9 +802,9 @@ def _plan_detail_md(p: dict) -> list[str]:
     return out
 
 
-def _idiom_note(pl: dict) -> str:
-    """Marks a cycle the detector judged idiomatic, so its cut reads as optional."""
-    return " (same directory, idiomatic; optional)" if pl.get("idiom") else ""
+def _inside_note(pl: dict) -> str:
+    """Marks a cycle that stays inside one folder, so its cut reads as optional."""
+    return " (inside one folder; optional)" if pl.get("inside_folder") else ""
 
 
 def _helper_site(pl: dict) -> str:

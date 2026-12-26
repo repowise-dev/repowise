@@ -22,7 +22,7 @@ export function ZoomEntryFiles({ node, repoId }: { node: ZoomNode; repoId: strin
             href={page ? pageHref(repoId, page) : fileEntityPath(`/repos/${repoId}`, path)}
             title={page ? t("openWalkthrough", { path }) : path}
             aria-label={page ? t("openWalkthrough", { path }) : undefined}
-            className="block break-all font-mono text-[11px] text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            className="block break-all font-mono text-[11px] text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
           >
             {path.startsWith(inside) ? path.slice(inside.length) : path}
             {page && <BookOpen aria-hidden className="ml-1 inline h-3 w-3" />}

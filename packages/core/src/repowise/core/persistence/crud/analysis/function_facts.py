@@ -29,6 +29,7 @@ from ....analysis.function_test_map import (
     encoded_map,
 )
 from ...models import FunctionFact, GraphNode, SymbolLineageEvent
+from .._shared import _bulk_insert
 
 if TYPE_CHECKING:
     from ....analysis.execution_roles import ExecutionRoles
@@ -236,8 +237,7 @@ async def _record_lineage_events(
         }
         for event in events
     ]
-    for i in range(0, len(rows), _CHUNK):
-        await session.execute(insert(SymbolLineageEvent), rows[i : i + _CHUNK])
+    await _bulk_insert(session, SymbolLineageEvent, rows)
     oldest_kept = (
         select(SymbolLineageEvent.id)
         .where(SymbolLineageEvent.repository_id == repository_id)

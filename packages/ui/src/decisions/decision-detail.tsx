@@ -566,14 +566,14 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
             <div className="flex flex-col gap-1.5">
               <Link
                 href={adapter.commitsHref({ sort: "date" })}
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
               >
                 <GitCommitHorizontal className="h-3.5 w-3.5" />
                 Recent commits to this repo
               </Link>
               <Link
                 href={adapter.hotspotsHref()}
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
               >
                 <Flame className="h-3.5 w-3.5" />
                 Hotspots &amp; churn in affected areas
@@ -587,7 +587,7 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
                     {i > 0 && ", "}
                     <Link
                       href={adapter.commitsHref({ commit: c })}
-                      className="font-mono hover:text-[var(--color-accent-primary)] hover:underline"
+                      className="font-mono hover:text-[var(--color-text-primary)] hover:underline"
                     >
                       {c.slice(0, 8)}
                     </Link>

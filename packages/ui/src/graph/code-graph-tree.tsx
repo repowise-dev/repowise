@@ -35,6 +35,7 @@ import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { NodeBadges } from "./node-badges";
 import { isExternal, isIndexedFile } from "@repowise-dev/types";
 import type { GraphExport, GraphLink, GraphNode } from "@repowise-dev/types/graph";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * The file -> file edge types that mean "this file references that one", the
@@ -320,7 +321,7 @@ function ImportList({ entry, chrome }: { entry: CodeGraphFile; chrome: RowChrome
               {href && (
                 <A
                   href={href}
-                  className="text-[10px] text-[var(--color-accent-primary)] hover:underline"
+                  className="text-[10px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
                   aria-label={`Open ${imp.target}`}
                 >
                   open <span aria-hidden>→</span>
@@ -376,7 +377,7 @@ function FileRow({
           onClick={() => toggle(item.id)}
           aria-expanded={isOpen}
           aria-controls={listId}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 text-left text-xs text-[var(--color-text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)]"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1.5 text-left text-xs text-[var(--color-text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
         >
           {isOpen ? (
             <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
@@ -401,7 +402,7 @@ function FileRow({
         {href && (
           <A
             href={href}
-            className="shrink-0 text-[10px] text-[var(--color-text-tertiary)] hover:text-[var(--color-accent-primary)] hover:underline"
+            className="shrink-0 text-[10px] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:underline"
             aria-label={`Open ${item.id}`}
           >
             file <span aria-hidden>→</span>
@@ -451,7 +452,7 @@ function DirRow({
           <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
         )}
         {isOpen ? (
-          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--color-accent-primary)] opacity-70" />
+          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-secondary)] opacity-70" />
         ) : (
           <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
         )}
@@ -593,14 +594,14 @@ export function CodeGraphTree({
         <button
           type="button"
           onClick={() => setExpanded(new Set(directoryIds))}
-          className="shrink-0 font-medium text-[var(--color-accent-primary)] hover:underline"
+          className={`shrink-0 font-medium ${ACTION_LINK}`}
         >
           Expand all
         </button>
         <button
           type="button"
           onClick={() => setExpanded(new Set())}
-          className="shrink-0 font-medium text-[var(--color-accent-primary)] hover:underline"
+          className={`shrink-0 font-medium ${ACTION_LINK}`}
         >
           Collapse all
         </button>

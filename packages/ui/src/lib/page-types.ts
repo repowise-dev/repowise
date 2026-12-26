@@ -6,7 +6,6 @@ import {
   Sparkles,
   FileText,
   FileCode,
-  RefreshCw,
   Server,
   Compass,
   Layers,
@@ -29,9 +28,6 @@ export const PAGE_TYPE_CONFIG: Record<string, PageTypeConfig> = {
   symbol_spotlight: { label: "Symbol", icon: Sparkles },
   file_page: { label: "File", icon: FileText },
   api_contract: { label: "API Contract", icon: FileCode },
-  // "Cycle", not "SCC" — the tree labels these pages "Cycle: <path>", and the
-  // filter chip is the control that narrows to them, so it uses the same word.
-  scc_page: { label: "Cycle", icon: RefreshCw },
   infra_page: { label: "Infra", icon: Server },
   onboarding: { label: "Onboarding", icon: Compass },
 };
@@ -70,7 +66,7 @@ export function getPageLabel(
 // Model-written pages
 // ---------------------------------------------------------------------------
 //
-// Every file / symbol / api / infra / scc / layer page renders from structure
+// Every file / symbol / api / infra / layer page renders from structure
 // and is a template forever. Only the concept tree and onboarding are written
 // by a model, so "does this page have prose yet" is a question that only makes
 // sense for these types. This mirrors core's MODEL_WRITTEN_PAGE_TYPES.

@@ -3,7 +3,7 @@
 Façade: the tool used to be a single 1213-line ``tool_context.py``. It is now
 a package (orchestrator + targets / enrichment / kg / truncation). Importers
 keep working unchanged — ``from ...tool_context import get_context`` resolves,
-importing the package registers the tool via ``@mcp.tool()``, and the
+it answers the tool ``_declared`` lists, and the
 truncation helpers (used by tests) remain importable from the package root.
 """
 

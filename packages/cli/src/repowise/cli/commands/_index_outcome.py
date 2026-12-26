@@ -10,11 +10,14 @@ last refresh skips them until it moves or the UTC day changes
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from repowise.cli.helpers import console, run_async
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.repo_contracts import WalkedTree
 
 log = structlog.get_logger(__name__)
 
@@ -138,13 +141,14 @@ def refresh_stale_tables(repo_path: Any) -> None:
             log.info("stored_table_refreshed", table=table, rows=written)
 
 
-def refresh_repo_contracts(repo_path: Any) -> None:
+def refresh_repo_contracts(repo_path: Any, walked: WalkedTree | None = None) -> None:
     """Re-read the repo's own contracts into ``.repowise/contracts.json``.
 
     Where :func:`in_repo_contracts` says no it is silent and removes what an
     earlier run stored. A repo without a route, call or topic prints nothing
     either. Best-effort: a failure is named and the previous file is left as it
-    was; it never fails the index.
+    was; it never fails the index. *walked* is the files the command already
+    walked, read in place of a second walk.
     """
     import time
 
@@ -166,7 +170,7 @@ def refresh_repo_contracts(repo_path: Any) -> None:
 
     start = time.monotonic()
     try:
-        result = run_async(run_repo_contract_extraction(root))
+        result = run_async(run_repo_contract_extraction(root, walked))
     except Exception as exc:
         log.warning("repo_contracts_failed", error=repr(exc))
         try:

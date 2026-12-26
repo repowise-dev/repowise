@@ -9,6 +9,8 @@
  * - `distinguishing` (compact sets of siblings): the shortest suffix that
  *   tells the set apart, from {@link disambiguateBasenames} computed once by
  *   the caller and passed as `labels`.
+ * - `stacked` (narrow panels): the name on its own line, the directory below.
+ *   With `labels`, the folders that tell siblings apart clip last, from the start.
  * - `full` (drawers, headers): every segment, wrapping only after a slash.
  * - `middle-ellipsis` (one-line inline mentions): the path in reading order,
  *   clipped in the middle by the box width, never by a character count.
@@ -25,23 +27,26 @@ import { Check, Copy } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "../lib/cn";
 import { foldPackagePrefix, pathWithLine, splitDirTail, splitPath } from "../lib/path-parts";
+import { INLINE_LINK } from "./link-styles";
 
 const TOOLTIP_DELAY_MS = 300;
 
-export type FilePathMode = "name-first" | "distinguishing" | "full" | "middle-ellipsis";
+export type FilePathMode = "name-first" | "stacked" | "distinguishing" | "full" | "middle-ellipsis";
 
 export interface FilePathProps {
   path: string;
   mode?: FilePathMode;
   /** A line (`42`) or range (`12-40`) printed after the name. */
   line?: number | string | null | undefined;
-  /** `distinguishing` only: labels from `disambiguateBasenames(siblings)`, computed once per set. */
+  /** `stacked` only: a symbol in the file, printed after the name. */
+  symbol?: string | null | undefined;
+  /** `distinguishing` and `stacked`: labels from `disambiguateBasenames(siblings)`, computed once per set. */
   labels?: ReadonlyMap<string, string> | undefined;
   /** Print `packages/<x>/src/` as an `<x>` chip and drop a namespace that repeats it. Display only. */
   fold?: boolean;
   /** A copy-path button beside the path. Not inside a link or button: it is a button itself. */
   copyable?: boolean;
-  /** The file name in the link colour, for a path that is a link. */
+  /** The file name in the link style, for a path that is a link. */
   accent?: boolean;
   className?: string;
   copyLabel?: string;
@@ -67,8 +72,17 @@ export function SlashBreaks({ text }: { text: string }) {
   );
 }
 
+/** A symbol name that wraps after `::` or `.` before it breaks inside a word. */
+function SymbolBreaks({ text }: { text: string }) {
+  return (text.match(/.+?(?:::|\.|$)/g) ?? []).map((part, i) => (
+    <React.Fragment key={i}>
+      {i > 0 ? <wbr /> : null}
+      {part}
+    </React.Fragment>
+  ));
+}
+
 const DIM = "text-[var(--color-text-tertiary)]";
-const ACCENT = "text-[var(--color-accent-primary)]";
 // Elements that take focus for the path. Not any `[tabindex]`: a dialog's
 // `tabindex="-1"` would open every tooltip in a drawer at once.
 const HOST = 'a[href],button,summary,[role=option],[role=row],[role=menuitem],[tabindex="0"]';
@@ -86,16 +100,37 @@ function LineSuffix({ line }: { line: number | string | null | undefined }) {
   return <span className={cn("tabular-nums", DIM)}>:{line}</span>;
 }
 
-/** A directory that clips in the middle: the head gives way, the last folder stays. */
+/** A directory that clips in the middle: the head gives way, the last folder stays.
+ * The head shrinks alone until it is gone: a last folder that loses even part of a pixel is cut too. */
 function DirClip({ dir, trailingSlash = false }: { dir: string; trailingSlash?: boolean }) {
   const { head, tail } = splitDirTail(dir);
   const end = trailingSlash ? "/" : "";
   return (
     <>
-      {head ? <span className={cn("min-w-0 truncate", DIM)}>{head}/</span> : null}
-      <span className={cn("min-w-0 shrink-[0.01] truncate", DIM)}>
+      {head ? <span className={cn("min-w-0 shrink-[9999] truncate", DIM)}>{head}/</span> : null}
+      <span className={cn("min-w-0 truncate", DIM)}>
         {tail}
         {end}
+      </span>
+    </>
+  );
+}
+
+/**
+ * A directory that never loses its end: the last `keep` folders hold their
+ * width, and clip at the start only when they alone are wider than the row.
+ */
+function DirStart({ dir, keep }: { dir: string; keep: number }) {
+  const { head, tail } = splitDirTail(dir, keep);
+  return (
+    <>
+      {head ? <span className={cn("min-w-0 truncate", DIM)}>{head}</span> : null}
+      {/* `rtl` puts the ellipsis at the start; `bdi` keeps the text itself in order. */}
+      <span className={cn("max-w-full shrink-0 truncate [direction:rtl]", DIM)}>
+        <bdi>
+          {head ? "/" : ""}
+          {tail}
+        </bdi>
       </span>
     </>
   );
@@ -107,6 +142,9 @@ interface PieceProps {
   chip: React.ReactNode;
   line: FilePathProps["line"];
   nameClass: string | undefined;
+  symbol: FilePathProps["symbol"];
+  /** Last folders that must stay readable, because a sibling has the same name. */
+  keep: number;
 }
 
 /** Every segment, wrapping only after a slash; the name at reading weight. */
@@ -150,6 +188,25 @@ function NameFirstPieces({ dir, name, chip, line, nameClass }: PieceProps) {
   );
 }
 
+/** The name on its own line, with the symbol; the directory quieter below. */
+function StackedPieces({ dir, name, chip, line, nameClass, symbol, keep }: PieceProps) {
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className={cn("[overflow-wrap:anywhere]", nameClass)}>
+        {name}
+        <LineSuffix line={line} />
+        {symbol ? <span className="text-[var(--color-text-secondary)]"> <SymbolBreaks text={symbol} /></span> : null}
+      </span>
+      {dir || chip ? (
+        <span className="flex min-w-0 items-baseline whitespace-nowrap text-[11px]">
+          {chip ? <span className="mr-1 flex shrink-0">{chip}</span> : null}
+          {dir ? <DirStart dir={dir} keep={keep} /> : null}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 /** Path order on one line: distinguishing labels and middle-ellipsis mentions. */
 function InlinePieces({ dir, name, chip, line, nameClass }: PieceProps) {
   return (
@@ -166,6 +223,7 @@ function InlinePieces({ dir, name, chip, line, nameClass }: PieceProps) {
 const PIECES: Record<FilePathMode, (props: PieceProps) => React.ReactElement> = {
   full: FullPieces,
   "name-first": NameFirstPieces,
+  stacked: StackedPieces,
   distinguishing: InlinePieces,
   "middle-ellipsis": InlinePieces,
 };
@@ -183,8 +241,9 @@ function Visual({
   labels,
   fold = false,
   accent,
+  symbol,
 }: Required<Pick<FilePathProps, "path" | "mode">> &
-  Pick<FilePathProps, "line" | "labels" | "fold" | "accent">) {
+  Pick<FilePathProps, "line" | "labels" | "fold" | "accent" | "symbol">) {
   const { pkg, rest } = displayed(path, mode, labels, fold);
   const Pieces = PIECES[mode];
   return (
@@ -192,7 +251,9 @@ function Visual({
       {...splitPath(rest)}
       chip={pkg ? <PackageChip pkg={pkg} /> : null}
       line={line}
-      nameClass={accent ? ACCENT : undefined}
+      nameClass={accent ? INLINE_LINK : undefined}
+      symbol={symbol}
+      keep={Math.max(1, (labels?.get(path)?.split("/").length ?? 0) - 1)}
     />
   );
 }
@@ -274,6 +335,7 @@ export function FilePath({
   fold = false,
   copyable = false,
   accent = false,
+  symbol,
   className,
   copyLabel = "Copy path",
   copiedLabel = "Copied",
@@ -297,14 +359,14 @@ export function FilePath({
     hoverTimer.current = setTimeout(() => setOpen(true), TOOLTIP_DELAY_MS);
   }, []);
   useEffect(() => cancelHover, [cancelHover]);
-  const full = pathWithLine(path, line);
+  const full = pathWithLine(path, line) + (symbol ? `::${symbol}` : "");
   // `full` shows every character in reading order, and a bare top-level
   // file is already its whole path: neither needs a second, hidden copy.
   const abbreviated = mode !== "full" && (path.includes("/") || full !== path);
   useHostFocus(ref, reveal, abbreviated);
 
   const visual = (
-    <Visual path={path} mode={mode} line={line} labels={labels} fold={fold} accent={accent} />
+    <Visual path={path} mode={mode} line={line} labels={labels} fold={fold} accent={accent} symbol={symbol} />
   );
   const copy = copyable ? <CopyPathButton text={path} label={copyLabel} copiedLabel={copiedLabel} /> : null;
 

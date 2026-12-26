@@ -102,7 +102,7 @@ def refresh_history(
     git_meta_by_path: dict[str, dict],
     languages: dict[str, str],
     repo_active_contributors_90d: int | None = None,
-    severity_overrides: dict[str, Severity] | None = None,
+    config: dict | None = None,
 ) -> list[RefreshedFile]:
     """Re-run the git-only markers over *metrics* and rescore each file.
 
@@ -111,7 +111,13 @@ def refresh_history(
     set then goes back through the shared scorer rather than having the
     organizational total patched in place: that category is capped across all
     of its markers at once, refreshed and kept alike.
+
+    *config* is the analyzer config a full index scores under, so a marker it
+    switches off or relabels is treated the same here.
     """
+    from .file_evaluator import _RunConfig  # it imports this module
+
+    run = _RunConfig.read(config)
     detectors = [b for b in registered_biomarkers() if b.name in REFRESHABLE_MARKERS]
     out: list[RefreshedFile] = []
 
@@ -133,39 +139,56 @@ def refresh_history(
             repo_active_contributors_90d=repo_active_contributors_90d,
         )
 
+        disabled = run.file_disabled(path)
         fresh: list[BiomarkerResult] = []
         for detector in detectors:
+            if detector.name in disabled:
+                continue
             try:
                 fresh.extend(detector.detect(ctx))
             except Exception:
                 continue
-        fresh = remap_severities(fresh, severity_overrides)
-
-        kept: list[BiomarkerResult] = []
-        governance: list[HealthFindingData] = []
-        for stored in findings_by_path.get(path, []):
-            marker = field(stored, "biomarker_type", "")
-            if marker in REFRESHABLE_MARKERS:
-                continue
-            if marker in GOVERNANCE_BIOMARKERS:
-                # Produced by a later pass that deducts nothing. Scoring them
-                # here would invent a deduction and charge it to the capped
-                # organizational category; dropping them would delete findings
-                # this pass has no business deciding about.
-                governance.append(_carry(stored, path))
-                continue
-            kept.append(as_biomarker_result(stored))
-
-        results = kept + fresh
-        scores, deductions = score_file(results, ctx.language)
-        rescored = attach_impacts(results, deductions, ctx.language)
-        for finding in rescored:
-            finding.file_path = path
-        numbers = file_score_fields(_analysed(ctx.language, metric), scores, rescored)
-        rescored.extend(governance)
-
-        out.append(RefreshedFile(file_path=path, findings=rescored, **numbers))
+        fresh = remap_severities(fresh, run.file_severity_overrides(path))
+        out.append(
+            replace_markers(
+                metric, findings_by_path.get(path, []), REFRESHABLE_MARKERS, fresh, ctx.language
+            )
+        )
     return out
+
+
+def replace_markers(
+    metric: Any,
+    stored_findings: list[Any],
+    markers: frozenset[str],
+    fresh: list[BiomarkerResult],
+    language: str,
+) -> RefreshedFile:
+    """The file behind *metric* with its stored *markers* replaced by *fresh*, rescored."""
+    path = field(metric, "file_path", "")
+    kept: list[BiomarkerResult] = []
+    governance: list[HealthFindingData] = []
+    for stored in stored_findings:
+        marker = field(stored, "biomarker_type", "")
+        if marker in markers:
+            continue
+        if marker in GOVERNANCE_BIOMARKERS:
+            # Produced by a later pass that deducts nothing. Scoring them
+            # here would invent a deduction and charge it to the capped
+            # organizational category; dropping them would delete findings
+            # this pass has no business deciding about.
+            governance.append(_carry(stored, path))
+            continue
+        kept.append(as_biomarker_result(stored))
+
+    results = kept + fresh
+    scores, deductions = score_file(results, language)
+    rescored = attach_impacts(results, deductions, language)
+    for finding in rescored:
+        finding.file_path = path
+    numbers = file_score_fields(_analysed(language, metric), scores, rescored)
+    rescored.extend(governance)
+    return RefreshedFile(file_path=path, findings=rescored, **numbers)
 
 
 def _carry(stored: Any, path: str) -> HealthFindingData:

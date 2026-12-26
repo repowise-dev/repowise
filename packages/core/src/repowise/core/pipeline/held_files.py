@@ -11,9 +11,12 @@ own would, and the step then walks.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.repo_contracts import WalkedTree
 
 #: Repo-relative path to bytes; None for a file to read from disk.
 HeldFiles = dict[str, bytes | None]
@@ -52,6 +55,25 @@ def held_by_build(graph_builder: Any, source_map: Mapping[str, bytes] | None) ->
     )
 
 
+def tree_of_result(result: Any) -> WalkedTree | None:
+    """:func:`held_by_result` with the listing that tells whether the files still stand."""
+    return _tree(getattr(result, "traversal_stats", None), lambda: held_by_result(result))
+
+
+def tree_of_build(graph_builder: Any, source_map: Mapping[str, bytes] | None) -> WalkedTree | None:
+    """:func:`held_by_build`, the same way."""
+    stats = getattr(graph_builder, "traversal_stats", None)
+    return _tree(stats, lambda: held_by_build(graph_builder, source_map))
+
+
+def _tree(stats: Any, held: Callable[[], HeldFiles | None]) -> WalkedTree | None:
+    from repowise.core.workspace.repo_contracts import WalkedTree
+
+    if stats is None or stats.listed is None or (files := held()) is None:
+        return None
+    return WalkedTree(files, stats.listed)
+
+
 def _held(
     repo_path: Any,
     walk_excludes: list[str] | None,
@@ -67,7 +89,7 @@ def _held(
     # A step's own walk drops the config's patterns from what it found, so a
     # ``!`` pattern, which makes an index enter a folder, never adds a file there.
     if walk_excludes != _repo_exclude_patterns(Path(repo_path)) or any(
-        pattern.startswith("!") for pattern in walk_excludes
+        pattern.strip().startswith("!") for pattern in walk_excludes
     ):
         return None
     # In the order of a walk: some readers take the first file that names a thing.

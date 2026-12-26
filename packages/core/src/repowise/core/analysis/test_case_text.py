@@ -13,10 +13,11 @@ name alone (Go, Ruby, PHP, Perl) has no entry, so its files keep the name rule.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import PurePosixPath
 
 from ..code_origin import UNMAINTAINED_ORIGINS, path_origin
+from ..js_test_roots import JsTestRoots
 from ..pytest_roots import PytestRoots
 from ..test_paths import is_test_path
 from ..test_runners import JS_SUFFIXES, PYTHON_SUFFIXES
@@ -97,6 +98,27 @@ def content_decides(path: str, roots: PytestRoots | None = None) -> bool:
         return True
     collected = roots.collects(path)
     return collected is None or (collected and roots.may_collect_name(path))
+
+
+_IN_SOURCE = re.compile(r"import\.meta\W*vitest")
+
+
+def collected_by_config(
+    path: str, roots: JsTestRoots, read: Callable[[str], str | None]
+) -> bool:
+    """Whether a Vitest or Jest config collects *path* and its text declares a case.
+
+    Production code with its tests inside it (``import.meta.vitest``) stays
+    production code. *read* is asked only for a file a config collects.
+    """
+    if (
+        PurePosixPath(path).suffix.lower() not in JS_SUFFIXES
+        or roots.collects(path) is not True
+        or path_origin(path) in UNMAINTAINED_ORIGINS
+    ):
+        return False
+    text = read(path) or ""
+    return not _IN_SOURCE.search(text) and holds_test_case(path, text)
 
 
 def holds_test_case(path: str, text: str, roots: PytestRoots | None = None) -> bool:

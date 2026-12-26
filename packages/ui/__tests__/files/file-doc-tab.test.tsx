@@ -90,12 +90,12 @@ describe("FileDocTab", () => {
     expect(screen.getByRole("article").querySelector("pre code")?.textContent).toBe("x  y\n");
   });
 
-  it("leaves generated pages on loose diagrams and no extra pre", () => {
+  it("draws generated pages with loose diagrams, and keeps the lines of a plain fence", () => {
     const content = "~~~mermaid\ngraph LR\n~~~\n\n~~~\nplain\n~~~";
     render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown content={content} />} />);
     const article = screen.getByRole("article");
     expect(article.querySelector("figure")?.dataset.security).toBe("loose");
-    expect(article.querySelector("pre")).toBeNull();
+    expect(article.querySelector("pre")).toHaveTextContent("plain");
   });
 
   it("accepts an empty document", () => {

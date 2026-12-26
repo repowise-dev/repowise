@@ -148,7 +148,7 @@ export function OwnerTable({
                       {href ? (
                         <A
                           href={href}
-                          className="block font-medium text-[var(--color-text-primary)] no-underline hover:text-[var(--color-accent-primary)] [text-wrap:pretty]"
+                          className="block font-medium text-[var(--color-text-primary)] no-underline hover:underline underline-offset-2 [text-wrap:pretty]"
                         >
                           {displayName}
                         </A>

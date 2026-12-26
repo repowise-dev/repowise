@@ -10,6 +10,7 @@ rendering (:mod:`.reporting`).
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 import time
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 import click
 import structlog
 
-from repowise.cli._helpers.paths import refuse_user_config_root
+from repowise.cli._helpers.paths import STATE_FILENAME, refuse_user_config_root
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import (
@@ -72,6 +73,7 @@ from repowise.core.ingestion.git_indexer import (
     git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.held_files import tree_of_build
 from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.prune import (
     PRUNE_HOLD_MESSAGE,
@@ -92,6 +94,7 @@ from .decision_passes import _run_decision_evolution as _run_decision_evolution
 from .decision_passes import run_decision_passes
 from .incremental import (
     _build_update_vector_store,
+    _load_stored_file_signals,
     _load_stored_function_mod_p80,
     _load_stored_git_meta,
     _load_stored_performance_callers,
@@ -142,6 +145,8 @@ from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
 from .workspace import _print_member_error, _workspace_update
 
 if TYPE_CHECKING:
+    from repowise.core.workspace.repo_contracts import WalkedTree
+
     from .full_persist import IndexSave
 
 log = structlog.get_logger(__name__)
@@ -241,10 +246,11 @@ def _finish_outcome(
     *,
     write: bool = True,
     timings: PhaseTimings | None = None,
+    walked: WalkedTree | None = None,
 ) -> None:
     """Every update outcome ends here: the shared decision copies, the stored
     read views, then the editor files that quote them. ``write=False`` (a dry
-    run) skips the first two."""
+    run) skips the first two. *walked* is the files the run's rebuild read."""
     if write:
         with timed(timings, "orphan_vectors"):
             prune_orphan_vectors(repo_path)
@@ -255,9 +261,25 @@ def _finish_outcome(
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
-            refresh_repo_contracts(repo_path)
+            refresh_repo_contracts(repo_path, walked)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
+
+
+def _record_timings(repo_path: Any, timings: PhaseTimings) -> None:
+    """Store the run's final timings beside a state the persist already wrote.
+
+    ``state.json`` keeps its write time: readers take a working-tree file edited
+    after it as one the index has not seen, and the closing steps index nothing.
+    The update is done by now, so a failed write costs only the timings.
+    """
+    path = get_repowise_dir(repo_path) / STATE_FILENAME
+    try:
+        written = path.stat()
+        save_state(repo_path, {**load_state(repo_path), "phase_timings": timings.totals})
+        os.utime(path, ns=(written.st_atime_ns, written.st_mtime_ns))
+    except OSError as exc:
+        log.debug("update.timings_not_stored", error=str(exc))
 
 
 def _refresh_editor_stamp(
@@ -1992,6 +2014,7 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     if not opts.dry_run:
         stale_front_pages(run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
+    _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
     _report_page_plan(run)
 
@@ -2050,6 +2073,24 @@ def _add_stale_pages(
     if stale_extra:
         run.affected.regenerate = list(dict.fromkeys([*run.affected.regenerate, *stale_extra]))
         _drop_from_decay(run.affected, set(stale_extra))
+
+
+def _add_moved_hotspots(opts: UpdateOptions, run: UpdateRun) -> None:
+    """Plan the pages of files this run did not touch but whose hotspot flag it moves.
+
+    Only for pages built from code: a run with a model returns here, so a moved
+    flag alone never asks it for a page. Uncommitted edits store no git rows, so
+    they move no flag.
+    """
+    if run.working_tree_only or not run.index_only or not can_regenerate_pages(run, opts):
+        return
+    from .deterministic import pages_with_moved_hotspots
+
+    moved = pages_with_moved_hotspots(run)
+    if moved:
+        run.affected.regenerate.extend(moved)
+        _drop_from_decay(run.affected, set(moved))
+        console.print(f"Pages whose hotspot flag moved: [cyan]{len(moved)}[/cyan]")
 
 
 def _drop_from_decay(affected, rendered: set[str]) -> None:
@@ -2144,16 +2185,23 @@ def _analyze_changes(run: UpdateRun) -> None:
     drop_transient_git_signals(list(run.git_meta_map.values()))
     # No new commit: an empty map keeps the persist from walking for commits.
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
+    # A page built from code reads the rows this run stores; a model keeps its input.
+    rows = run.persisted_git_meta if run.index_only else run.git_meta_map
     # The pages that count history repo-wide are among those of a full render.
     run.render_git_meta = (
         repo_wide_git_meta(
             run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
         )
         if run.full_generation or run.renderer_changed
-        else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
+        else with_stored_git_meta(run.repo_path, rows, run.affected.regenerate)
     )
     if run.render_git_meta is None:
         _keep_pages_without_git(run)
+    if run.index_only:
+        run.render_git_meta = {
+            path: {**row, **run.git_decay_map.get(path, {})}
+            for path, row in run.render_git_meta.items()
+        }
 
 
 def _keep_pages_without_git(run: UpdateRun) -> None:
@@ -2174,6 +2222,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_git_meta = _load_stored_git_meta(repo_path)
         stored_performance_callers = _load_stored_performance_callers(repo_path, run.file_diffs)
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
+        stored_file_signals = _load_stored_file_signals(repo_path)
     dead_code = not _dead_code_unchanged(run)
     run.partial_health_report, run.dead_code_report = _run_partial_analysis(
         repo_path,
@@ -2183,8 +2232,10 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         run.file_diffs,
         run.source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=run.git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         timings=run.timings,
         dead_code=dead_code,
         base_ref=run.base_ref,
@@ -2261,6 +2312,8 @@ def _refresh_knowledge_graph_stage(run: UpdateRun) -> None:
                 run.dead_code_report,
                 prior_fingerprint,
                 [fd.path for fd in run.file_diffs],
+                run.git_decay_map,
+                run.exclude_patterns,
             )
     if run.knowledge_graph_result is None:
         return
@@ -2311,7 +2364,17 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     with _errors_reported(run):
         _persist_index_only(run, pages)
     repo_path = run.repo_path
-    _finish_outcome(repo_path, opts.agents_md, run.degraded)
+    # The persist closed ``run`` at its state write; what follows counts as well.
+    run.timings.start("run")
+    _finish_outcome(
+        repo_path,
+        opts.agents_md,
+        run.degraded,
+        timings=run.timings,
+        walked=tree_of_build(run.graph_builder, run.source_map),
+    )
+    run.timings.stop("run")
+    _record_timings(repo_path, run.timings)
     consume_update_pending(repo_path, run.head)
     _record_update_outcome(
         index_only=True,
@@ -2621,7 +2684,13 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         repo_path, run.state, run.parsed_files, run.graph_builder, run.persisted_git_meta
     )
     save_state(repo_path, run.state)
-    _finish_outcome(repo_path, opts.agents_md, run.degraded, timings=run.timings)
+    _finish_outcome(
+        repo_path,
+        opts.agents_md,
+        run.degraded,
+        timings=run.timings,
+        walked=tree_of_build(run.graph_builder, run.source_map),
+    )
     _save_docs_state(run, docs)
 
     # A pending marker is kept only when it names a newer commit.

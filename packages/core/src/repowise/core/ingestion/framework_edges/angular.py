@@ -24,9 +24,10 @@ references, so a selector edge would add no reachability the graph lacks.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import TYPE_CHECKING, Any
+
+from repowise.core.config_text import load_json
 
 from ..framework_facts import ANGULAR, ANGULAR_WORKSPACE_FILES, angular_entry_files
 from ..framework_routes import match_paren
@@ -127,7 +128,9 @@ def _entry_files(ctx: ResolverContext, path_set: set[str]) -> set[str]:
         try:
             # Both CLIs read JSON with comments, and a BOM is common on Windows.
             text = (ctx.repo_path / path).read_text(encoding="utf-8-sig")
-            config = json.loads(_JSON_COMMENT_RE.sub(lambda m: m.group("s") or " ", text))
+            config = load_json(
+                _JSON_COMMENT_RE.sub(lambda m: m.group("s") or " ", text), path
+            )
         except (OSError, ValueError):
             continue
         out.update(angular_entry_files(path, config, path_set))

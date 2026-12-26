@@ -505,6 +505,12 @@ export interface BlastRadiusResponse {
   overall_risk_score_compatibility: RiskCompatibilityField;
 }
 
+export interface BriefingBreakGroup {
+  component: string;
+  title?: string | null;
+  count: number;
+}
+
 export interface BriefingChange {
   id: string;
   ref?: string | null;
@@ -554,6 +560,25 @@ export interface BriefingShape {
   read?: number;
   dependencies_unread?: number;
   links_unread?: number;
+}
+
+/**
+ * An area several changes worked on: the scope their titles declare, else
+ * the folder.
+ */
+export interface BriefingStory {
+  title: string;
+  change_count: number;
+  changes: BriefingStoryChange[];
+  components: string[];
+  paths: string[];
+  why: string;
+}
+
+export interface BriefingStoryChange {
+  id: string;
+  title: string;
+  ref?: string | null;
 }
 
 /** One of the window's top-ranked components and the changes behind it. */
@@ -750,9 +775,11 @@ export interface ChangeBlastRadiusResponse {
 export interface ChangeBriefingResponse {
   window: BriefingWindow;
   depth: "plain" | "technical";
+  stories?: BriefingStory[];
   themes: BriefingTheme[];
   might_break: Record<string, unknown>[];
   might_break_total?: number;
+  might_break_groups?: BriefingBreakGroup[];
   might_break_measured?: number;
   shape: BriefingShape;
   other_changes: number;
@@ -5455,6 +5482,7 @@ export interface RunViewResponse {
 
 export interface RunViewServicesFirst {
   show: boolean;
+  offer?: boolean;
   why: string;
   running: number;
   connections: number;
@@ -6688,6 +6716,10 @@ export interface WorkspaceConformanceResponse {
   violating_repos?: string[];
   cycles_determined?: boolean | null;
   evidence?: WorkspaceGraphEvidence | null;
+  empty_matchers?: WorkspaceEmptyMatcher[] | null;
+  matchers_not_checked?: string | null;
+  renamed_matchers?: WorkspaceRenamedMatcher[] | null;
+  pattern_changes?: string[];
 }
 
 export interface WorkspaceConformanceViolation {
@@ -6791,6 +6823,13 @@ export interface WorkspaceDependencyCycle {
   length?: number;
   leg_kinds?: string[][];
   async_legs?: number;
+}
+
+/** A name in a dependency rule that matches no service, so the rule has no effect. */
+export interface WorkspaceEmptyMatcher {
+  where: string;
+  matcher: string;
+  suggestion?: string | null;
 }
 
 /**
@@ -7051,6 +7090,15 @@ export interface WorkspacePackageDepEntry {
   requested_version?: string | null;
   scope?: string;
   resolution_basis?: string;
+}
+
+/** A name in a dependency rule that a service had before it was renamed. */
+export interface WorkspaceRenamedMatcher {
+  where: string;
+  matcher: string;
+  suggestion: string;
+  covers: "earlier" | "current" | "both" | "neither";
+  message: string;
 }
 
 export interface WorkspaceRepoActions {

@@ -100,7 +100,7 @@ export function RepoIdentityHeader({
                     title={m.title}
                     target="_blank"
                     rel="noreferrer"
-                    className={`${cls} min-w-0 text-[var(--color-text-secondary)] [overflow-wrap:anywhere] hover:text-[var(--color-accent-primary)] hover:underline`}
+                    className={`${cls} min-w-0 text-[var(--color-text-secondary)] [overflow-wrap:anywhere] hover:text-[var(--color-text-primary)] hover:underline`}
                   >
                     {m.label}
                   </a>

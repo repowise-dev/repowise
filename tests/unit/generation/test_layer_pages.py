@@ -126,12 +126,6 @@ class TestGroupingSurvivesWithoutTheirPages:
                 "core/analysis",
                 file_paths=["core/analysis/health.py", "core/analysis/risk.py"],
             ),
-            node(
-                "scc_page:cycle-1",
-                "scc_page",
-                "cycle-1",
-                files=["core/analysis/health.py", "core/analysis/risk.py"],
-            ),
         ]
 
     def test_every_module_is_stamped_when_no_layer_page_exists(self):
@@ -142,19 +136,11 @@ class TestGroupingSurvivesWithoutTheirPages:
         assert module.metadata["layer_id"] == "layer:analysis"
         assert module.metadata["layer_name"] == "Analysis"
 
-    def test_every_cycle_is_stamped_when_no_layer_page_exists(self):
-        nodes = self._repo()
-        assign_page_tree(nodes)
-        cycle = next(n for n in nodes if n.page_id == "scc_page:cycle-1")
-        assert cycle.metadata["layer_id"] == "layer:analysis"
-        assert cycle.metadata["layer_name"] == "Analysis"
-
     def test_members_parent_onto_the_overview_not_a_missing_page(self):
         nodes = self._repo()
         assign_page_tree(nodes)
-        for page_id in ("module_page:core/analysis", "scc_page:cycle-1"):
-            node = next(n for n in nodes if n.page_id == page_id)
-            assert node.parent_page_id == "repo_overview:demo"
+        node = next(n for n in nodes if n.page_id == "module_page:core/analysis")
+        assert node.parent_page_id == "repo_overview:demo"
 
 
 class TestTheRunCountsWhatGroupingReached:
@@ -197,7 +183,7 @@ class TestTheRunCountsWhatGroupingReached:
         report = measure_layer_grouping(
             [
                 self._page("module_page:a", "module_page", layer_id="layer:core"),
-                self._page("scc_page:c1", "scc_page", layer_id="layer:core"),
+                self._page("module_page:c", "module_page", layer_id="layer:core"),
                 self._page("module_page:b", "module_page"),
                 # Not grouped under a layer row, so not counted either way.
                 self._page("file_page:a.py", "file_page", layer_id="layer:core"),

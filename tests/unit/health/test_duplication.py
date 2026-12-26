@@ -19,13 +19,10 @@ from repowise.core.analysis.health.duplication import (
 from repowise.core.analysis.health.duplication.detector import (
     ClonePair,
     _aggregate,
+    _shared_windows,
     union_line_count,
 )
-from repowise.core.analysis.health.duplication.rabin_karp import (
-    index_by_hash,
-    rolling_hashes,
-)
-from repowise.core.analysis.health.duplication.tokenizer import Token
+from repowise.core.analysis.health.duplication.rabin_karp import WindowRow, window_rows
 
 
 def _pf(path: str, abs_path: str, language: str = "python") -> SimpleNamespace:
@@ -33,31 +30,63 @@ def _pf(path: str, abs_path: str, language: str = "python") -> SimpleNamespace:
     return SimpleNamespace(file_info=file_info, symbols=[])
 
 
-def _tok(kind: str, line: int = 1) -> Token:
-    return Token(kind=kind, start_line=line, end_line=line, start_byte=0, end_byte=0)
+def _windows(kinds: list[str], window: int = 4, first_line: int = 1) -> list[WindowRow]:
+    lines = list(range(first_line, first_line + len(kinds)))
+    return window_rows(kinds, lines, lines, window)
 
 
 def test_rolling_hash_matches_identical_streams():
-    a = [_tok(k) for k in ["ID", "(", "ID", ",", "ID", ")", "ID"]]
-    b = list(a)
-    ha = rolling_hashes("a.py", a, window=4)
-    hb = rolling_hashes("b.py", b, window=4)
-    assert len(ha) == len(a) - 4 + 1
-    assert {w.hash_value for w in ha} == {w.hash_value for w in hb}
+    kinds = ["ID", "(", "ID", ",", "ID", ")", "ID"]
+    ha = _windows(kinds)
+    hb = _windows(list(kinds), first_line=40)
+    assert len(ha) == len(kinds) - 4 + 1
+    assert [row[0] for row in ha] == [row[0] for row in hb]
 
 
 def test_rolling_hash_window_too_large_returns_empty():
-    a = [_tok("ID")] * 3
-    assert rolling_hashes("a.py", a, window=10) == []
+    assert _windows(["ID"] * 3, window=10) == []
 
 
-def test_index_by_hash_groups_collisions():
-    a = [_tok(k) for k in ["ID"] * 10]
-    h = rolling_hashes("a.py", a, window=4)
-    bucket = index_by_hash(h)
-    # All windows are identical → one bucket, multiple entries.
-    assert len(bucket) == 1
-    assert sum(len(v) for v in bucket.values()) == len(h)
+def test_shared_windows_groups_collisions():
+    rows = _windows(["ID"] * 10)
+    # All windows are identical: one bucket, multiple entries.
+    assert _shared_windows([("a.py", rows)]) == [(0, [("a.py", row) for row in rows])]
+
+
+def test_shared_windows_keeps_only_repeats_in_first_seen_order():
+    a = [(1, 0, 1, 4), (3, 1, 2, 5), (2, 2, 3, 6)]
+    b = [(4, 0, 1, 4), (2, 1, 2, 5), (1, 2, 3, 6)]
+    # Positions count every distinct hash, also the unique 3 in between.
+    assert _shared_windows([("a.py", a), ("b.py", b)]) == [
+        (0, [("a.py", a[0]), ("b.py", b[2])]),
+        (2, [("a.py", a[2]), ("b.py", b[1])]),
+    ]
+
+
+def test_windows_with_one_hash_but_other_tokens_do_not_pair(tmp_path, monkeypatch):
+    """The hash only nominates: the tokens decide, also when every hash collides."""
+    from repowise.core.analysis.health.duplication import token_entry
+
+    copied = "".join(f"    if first_{i}:\n        total_{i} = second_{i}\n" for i in range(8))
+    other = "".join(f"    call_{i}(first_{i}, [second_{i}])\n" for i in range(8))
+    parsed = []
+    for name, body in (("a", copied), ("b", copied), ("c", other)):
+        path = tmp_path / f"{name}.py"
+        path.write_text(f"def {name}():\n{body}", encoding="utf-8")
+        parsed.append(_pf(path.name, str(path)))
+    expected = detect_clones(parsed, window_tokens=20, min_lines=4).pairs
+
+    def one_hash(*args):
+        return [(7, *row[1:]) for row in window_rows(*args)]
+
+    monkeypatch.setattr(token_entry, "window_rows", one_hash)
+    collided = detect_clones(
+        parsed, window_tokens=20, min_lines=4, limits=DuplicationLimits(max_bucket_windows=10_000)
+    ).pairs
+
+    assert ("a.py", "b.py") in {(p.file_a, p.file_b) for p in expected}
+    assert "c.py" not in {p.file_b for p in expected if not p.is_intra_file}
+    assert collided == expected
 
 
 def test_tokenize_file_drops_comments_and_normalizes_identifiers():

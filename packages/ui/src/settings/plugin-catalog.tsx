@@ -17,6 +17,7 @@ import { PluginMark } from "../shared/plugin-mark";
 import { cn } from "../lib/cn";
 import { SETTINGS_MICRO_LABEL } from "./settings-primitives";
 import type { PluginsPanelLabels } from "./plugins-panel-labels";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /** Green for a working state, red for a broken one, neutral for a step not taken yet. */
 export type Tone = "ok" | "neutral" | "warn" | "error";
@@ -144,7 +145,7 @@ function CatalogCard({ row, labels }: { row: AvailableRow; labels: PluginsPanelL
             href={row.docs}
             target="_blank"
             rel="noopener noreferrer"
-            className="self-start text-xs text-[var(--color-text-secondary)] underline decoration-[var(--color-border-default)] underline-offset-2 hover:text-[var(--color-text-primary)]"
+            className={`self-start text-xs ${ACTION_LINK}`}
           >
             {labels.setupGuide}
           </a>

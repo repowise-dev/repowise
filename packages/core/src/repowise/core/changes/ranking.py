@@ -9,8 +9,9 @@ is ranked against the others in the same window instead, on four signals:
 * production lines changed in it (files whose ``code_origin`` is production);
 * what the changes did to its shape: production files added, new links
   between components, dependencies declared or dropped (:mod:`.structure`);
-* public API measured removed or changed in a breaking way (a row whose
-  ``certainty`` is ``measured``; an unconfirmed one never lifts a component);
+* public API measured removed or changed in a breaking way between the window's
+  two ends (a row of :mod:`.interface` whose ``certainty`` is ``measured``; an
+  unconfirmed one never lifts a component);
 * changes whose summary says something a user would notice, when summaries
   exist (a headline not marked ``Docs:``, ``Tests:`` or ``Internal:``).
 
@@ -19,8 +20,8 @@ own sense of significance never sets the order, and one huge change cannot
 drown the rest. :func:`rank_components` is pure; :func:`window_facts` gathers
 what it reads.
 
-Structure facts cost a git read per change and a parse of both sides for the
-API comparison, so they are read for the window's largest changes only
+Structure facts cost a git read per change, so they are read for the window's
+largest changes only
 (:data:`STRUCTURE_CHANGES`, by production lines, plus every change that edits
 a dependency manifest), once each: :func:`fill_shapes` keeps them in
 ``change_shapes``. :func:`window_facts` only reads what is kept, and
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -41,7 +43,7 @@ from typing import Any
 import structlog
 
 from repowise.core.changes import interface as iface
-from repowise.core.changes.structure import MEASURED, UNCERTAIN, certainty_of
+from repowise.core.changes.structure import MEASURED, certainty_of
 
 logger = structlog.get_logger(__name__)
 
@@ -72,20 +74,8 @@ class Shape:
     files: list[dict[str, Any]] = field(default_factory=list)
     dependencies: list[dict[str, Any]] | None = None
     links: list[dict[str, Any]] | None = None
-    api: list[dict[str, Any]] | None = None
     #: The read failed: every fact is unknown, and it is not read again.
     failed: bool = False
-    #: The API was compared, but some production files on neither side
-    #: (one side unreadable or unparsed): its rows are not the whole answer.
-    api_partial: bool = False
-    #: Ids of public symbols the change brought into being; ``None`` for a
-    #: shape kept before this was recorded (not known: nothing reads as born).
-    api_added: list[str] | None = None
-    #: ``{symbol_id: {"commit", "gained", "since"}}``: the main-line commit
-    #: that last gained a measured row's symbol (:func:`~.structure.api_history`);
-    #: ``None`` for a shape kept before this was recorded, and a row left out
-    #: is not known.
-    api_history: dict[str, dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +92,11 @@ class ChangeFacts:
     visible: bool | None = None
     shape: Shape | None = None
     head_sha: str = ""
+    #: The rows of the window's interface compare this change is behind.
+    breaks: Sequence[Mapping[str, Any]] = ()
+    category: str = "other"
+    #: Production lines added plus deleted, by file.
+    files: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,26 +127,25 @@ class Coverage:
 # -- ranking ---------------------------------------------------------------------
 
 
-#: ``(fact, signal, the row's path key)`` for the facts that land in one component.
-_PLACED_FACTS = (("dependencies", "dependencies", "manifest"), ("api", "breaking", "path"))
-
-
-def _component_rows(shape: Shape, component_of: Mapping[str, str]) -> Iterable[tuple[str, str]]:
-    """``(component, signal)`` for each structure fact of *shape*; a link counts
+def _component_rows(
+    change: ChangeFacts, component_of: Mapping[str, str]
+) -> Iterable[tuple[str, str]]:
+    """``(component, signal)`` for each structure fact of *change*; a link counts
     for both of its ends."""
+    shape = change.shape or Shape()
     added = (r["path"] for r in shape.files if r["status"] == "added")
     yield from ((component_of.get(p, OUTSIDE), "files_added") for p in added)
     for row in shape.links or ():
         # Each end as the catalog names it now; the kept name when it no longer resolves.
         yield component_of.get(row["from"], row["from_component"]), "links"
         yield component_of.get(row["to"], row["to_component"]), "links"
-    for fact, signal, key in _PLACED_FACTS:
-        for row in getattr(shape, fact) or ():
-            # A break nothing confirmed (a move, an unknown effect) never lifts
-            # a component: only a measured one counts.
-            if fact == "api" and certainty_of(row) != MEASURED:
-                continue
-            yield component_of.get(row.get(key) or "", OUTSIDE), signal
+    for row in shape.dependencies or ():
+        yield component_of.get(row.get("manifest") or "", OUTSIDE), "dependencies"
+    for row in change.breaks:
+        # A break nothing confirmed (a move, an unknown effect) never lifts
+        # a component: only a measured one counts.
+        if certainty_of(row) == MEASURED:
+            yield component_of.get(row.get("path") or "", OUTSIDE), "breaking"
 
 
 def _signals(
@@ -168,7 +162,7 @@ def _signals(
             signals[comp]["changes"] += 1
             signals[comp]["visible"] += bool(ch.visible)
             lines[comp][ch.change_id] = n
-        for comp, kind in _component_rows(ch.shape or Shape(), component_of):
+        for comp, kind in _component_rows(ch, component_of):
             signals[comp][kind] += 1
             lines[comp].setdefault(ch.change_id, 0)
     return signals, lines
@@ -262,15 +256,7 @@ def is_visible(summary: Mapping[str, Any] | None) -> bool | None:
 
 def shape_from_facts(facts: Any) -> Shape:
     """A :class:`~.structure.StructureFacts` as the ranking reads it."""
-    return Shape(
-        list(facts.files),
-        facts.dependencies,
-        facts.links,
-        facts.api,
-        api_partial=facts.api is not None and bool(facts.api_reason),
-        api_added=list(facts.api_added),
-        api_history=dict(facts.api_history),
-    )
+    return Shape(list(facts.files), facts.dependencies, facts.links)
 
 
 def structure_targets(
@@ -302,11 +288,7 @@ def shape_dict(shape: Shape) -> dict[str, Any]:
         "files": shape.files,
         "dependencies": shape.dependencies,
         "links": shape.links,
-        "api": shape.api,
         "failed": shape.failed,
-        "api_partial": shape.api_partial,
-        "api_added": shape.api_added,
-        "api_history": shape.api_history,
     }
 
 
@@ -315,83 +297,130 @@ def shape_of(data: Mapping[str, Any]) -> Shape:
         list(data.get("files") or []),
         data.get("dependencies"),
         data.get("links"),
-        data.get("api"),
         bool(data.get("failed")),
-        bool(data.get("api_partial")),
-        data.get("api_added"),
-        data.get("api_history"),
     )
 
 
-async def read_shapes(
-    session: Any, repo_id: str, repo_root: Path | str, rows: Sequence[Any]
-) -> dict[str, Shape]:
-    """``{head_sha: Shape}`` for *rows*, read now side by side, each on its own session."""
+async def _read_shape(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Shape:
+    """The shape of *row*, read now on a session of its own."""
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from repowise.core.changes.collect import change_structure
 
-    gate = asyncio.Semaphore(CONCURRENCY)
+    async with AsyncSession(session.bind, expire_on_commit=False) as reader:
+        try:
+            facts = await change_structure(reader, repo_id, repo_root, row, api=False)
+        except Exception as exc:
+            # One unreadable change costs its own facts only, and is kept
+            # as read with every fact unknown, so no request reads it again.
+            logger.debug("change_shape_failed", change=row.change_id, error=str(exc))
+            # Ceiling: a transient failure (a git lock) is kept too, until
+            # SHAPE_VERSION moves; reading it on every request would cost
+            # every reader the same failing parse.
+            return Shape(failed=True)
+    return shape_from_facts(facts)
 
-    async def one(row: Any) -> tuple[str, Shape]:
-        async with gate, AsyncSession(session.bind, expire_on_commit=False) as reader:
-            try:
-                facts = await change_structure(reader, repo_id, repo_root, row, history=True)
-            except Exception as exc:
-                # One unreadable change costs its own facts only, and is kept
-                # as read with every fact unknown, so no request reads it again.
-                logger.debug("change_shape_failed", change=row.change_id, error=str(exc))
-                # Ceiling: a transient failure (a git lock) is kept too, until
-                # SHAPE_VERSION moves; reading it on every request would cost
-                # every reader the same failing parse.
-                return row.head_sha, Shape(failed=True)
-        return row.head_sha, shape_from_facts(facts)
 
-    return dict(await asyncio.gather(*(one(r) for r in rows)))
+def _left(deadline: float | None) -> float | None:
+    """The seconds to *deadline* (:func:`time.monotonic`), never below 0."""
+    return None if deadline is None else max(deadline - time.monotonic(), 0.0)
 
 
 async def fill_shapes(
-    session: Any, repo_id: str, repo_root: Path | str, rows: Sequence[Any]
+    session: Any,
+    repo_id: str,
+    repo_root: Path | str,
+    rows: Sequence[Any],
+    deadline: float | None = None,
 ) -> int:
-    """Read and keep the shape of each of *rows*; returns how many were kept.
+    """Read the shape of each of *rows*, :data:`CONCURRENCY` at once, and keep
+    each as soon as it is read, so a run that is cut loses only the ones under
+    way; returns how many were kept.
 
-    Nothing is kept while an index runs (the store is its own until it
-    finishes): the shapes are read again on the next request.
+    No read is waited for past *deadline* (:func:`time.monotonic`). It stops at
+    the first shape that cannot be kept, as when an index runs (the store is its
+    own until it finishes): the next request goes on from there.
     """
+    gate = asyncio.Semaphore(CONCURRENCY)
+
+    async def one(row: Any) -> tuple[str, Shape]:
+        async with gate:
+            return row.head_sha, await _read_shape(session, repo_id, repo_root, row)
+
+    reads = [asyncio.create_task(one(r)) for r in rows]
+    waiting = set(reads)
+    kept = 0
+    try:
+        while waiting:
+            done, waiting = await asyncio.wait(
+                waiting, timeout=_left(deadline), return_when=asyncio.FIRST_COMPLETED
+            )
+            if not done:
+                logger.debug("change_shapes_cut", kept=kept, wanted=len(reads))
+                break
+            shapes = dict(task.result() for task in done)
+            if not await _keep_shapes(session, repo_id, repo_root, shapes):
+                break  # the rest would wait on the same busy store
+            kept += len(shapes)
+    finally:
+        # Ceiling: a parse already in a thread runs to its end, its result unused.
+        for task in reads:
+            task.cancel()
+        await asyncio.gather(*reads, return_exceptions=True)
+    return kept
+
+
+async def _keep_shapes(
+    session: Any, repo_id: str, repo_root: Path | str, shapes: Mapping[str, Shape]
+) -> bool:
     from repowise.core.persistence.crud import keep_change_shapes
     from repowise.core.pipeline.commit_health_drain import _run_active
 
-    shapes = await read_shapes(session, repo_id, repo_root, rows)
-    if not shapes or _run_active(Path(repo_root)):
-        return 0
+    if _run_active(Path(repo_root)):
+        return False
     try:
         await keep_change_shapes(
             session, repo_id, {sha: shape_dict(s) for sha, s in shapes.items()}, SHAPE_VERSION
         )
         await session.commit()
-    except Exception as exc:  # a busy store: the next request reads them again
+    except Exception as exc:  # a busy store: the next request reads it again
         logger.debug("change_shapes_keep_failed", error=str(exc))
         await session.rollback()
-        return 0
-    return len(shapes)
+        return False
+    return True
 
 
 async def fill_facts(
-    session: Any, repo_id: str, repo_root: Path | str, facts: WindowFacts
+    session: Any,
+    repo_id: str,
+    repo_root: Path | str,
+    facts: WindowFacts,
+    deadline: float | None = None,
 ) -> None:
     """Read and keep what *facts* still lacks: the pending shapes, and the
     interface compare of the window's two ends. No compare is made while an
-    index runs, as none is kept then (:func:`fill_shapes`)."""
+    index runs, as none is kept then (:func:`fill_shapes`).
+
+    What *deadline* (:func:`time.monotonic`) cuts stays pending. The shapes
+    come first, as each one kept is work the next run is spared. Ceiling: the
+    compare is kept whole or not at all, so one that never fits is begun again.
+    """
     from repowise.core.pipeline.commit_health_drain import _run_active
 
-    await fill_shapes(session, repo_id, repo_root, facts.pending)
+    await fill_shapes(session, repo_id, repo_root, facts.pending, deadline)
     if facts.interface is not None or facts.ends is None or _run_active(Path(repo_root)):
         return
+    left = _left(deadline)
+    if left == 0:
+        return
     try:
-        found = await iface.compare_window(
-            session, repo_id, repo_root, facts.ends, facts.rows
-        )
+        async with asyncio.timeout(left) as limit:
+            found = await iface.compare_window(session, repo_id, repo_root, facts.ends, facts.rows)
     except Exception as exc:
+        if limit.expired():
+            logger.debug("window_interface_cut")
+            await session.rollback()  # it may have been cut inside a query
+            return
         logger.debug("window_interface_failed", error=f"{type(exc).__name__}: {exc}")
         iface.failed(repo_id, facts.ends)
         return
@@ -494,8 +523,11 @@ async def window_facts(
     # between two reads of 30d leaves 30d's ranking as it was.
     targets = structure_targets(rows, {c: sum(v.values()) for c, v in lines.items()}, {})
     chosen = {r.change_id for r in targets}
-    shapes = mark_born({c: s for c, s in shapes.items() if c in chosen}, rows)
+    shapes = {c: s for c, s in shapes.items() if c in chosen}
     pending = [r for r in targets if r.change_id not in shapes]
+    breaks: dict[str, list[Any]] = defaultdict(list)
+    for row in (found.rows if found else None) or ():
+        breaks[row["change_id"]].append(row)
     changes = [
         ChangeFacts(
             change_id=r.change_id,
@@ -506,6 +538,13 @@ async def window_facts(
             visible=is_visible(summaries.get(r.head_sha)),
             shape=production_shape(shapes.get(r.change_id), origins),
             head_sha=r.head_sha,
+            breaks=breaks.get(r.change_id, ()),
+            category=getattr(r, "category", None) or "other",
+            files={
+                f["path"]: int(f.get("added") or 0) + int(f.get("deleted") or 0)
+                for f in files[r.change_id]
+                if origins.get(f["path"]) == "production"
+            },
         )
         for r in rows
     ]
@@ -523,169 +562,9 @@ async def window_facts(
     )
 
 
-#: The reason a might-break row gains when its symbol was born inside the window.
-BORN_REASON = "added inside this window"
-
-
-def mark_born(shapes: Mapping[str, Shape], rows: Sequence[Any]) -> dict[str, Shape]:
-    """*shapes* with each API row of a symbol born inside the window marked
-    ``uncertain``: a reader who was on the window's start never had it, so
-    its later removal or change is no measured break for them. The row stays
-    (a mark, never a hide). *rows* are the window's changes, newest first.
-
-    Two kinds of evidence:
-
-    * the row's own main-line history (``api_history``, read with the
-      change): the commit that last gained the symbol at its path is one of
-      the window's own changes, and the file was checked to lack it from
-      before the window's oldest change. This holds whichever changes of the
-      window were read, so an addition by a small change outside the read set
-      still counts. A row with a history is decided by it (a gain before the
-      window, or one whose file may have reached the symbol before, keeps it
-      measured), unless its gain is inside the window but no change of the
-      window names its commit (inside a merged branch): then ``api_added``
-      decides;
-    * an earlier change of the window brought it into being (``api_added``),
-      read from the window's changes as below.
-
-    A birth from ``api_added`` counts only on clear evidence:
-
-    * a symbol an earlier read change of the window already removed or changed
-      existed before, and a later re-add is no birth;
-    * an add in a file an earlier change touched without a full read (not
-      read, failed, partly compared) is not trusted: it may have removed it;
-      and after such a change whose stored file list was cut short, no add
-      is (a read change compares its files from git, not from that list);
-    * changes that share a merge time (split out of one merge, or landed in
-      the same second) have no order between them, so their adds count for
-      neither each other nor later changes.
-
-    Ceilings: only read changes say what they added; a row whose history
-    reads not known and whose symbol an unread change added stays measured.
-    ``api_added`` is not checked against the main line (a staged move behind
-    a forwarding import, a path renamed away and re-created, a change split
-    out of a merge alone), the reason a birth is a mark. The window's start
-    is its oldest change's merge time: a window by cursor that holds a
-    backdated change starts earlier, and a gain the reader saw before the
-    cursor is no change of the window, so neither reads born. But a cursor
-    window can hold a change older than the reader's cursor head that was
-    first stored after it (a rebuild with a deeper commit limit): its gain
-    reads inside the window though the reader had it. Checking the gain
-    against the cursor head's ancestry is the upgrade path.
-    """
-    from collections import Counter
-
-    from repowise.core.utc import as_utc
-
-    times = Counter(r.merged_at for r in rows)
-    dated = [as_utc(r.merged_at).timestamp() for r in rows if r.merged_at is not None]
-    births = _Births(
-        start=min(dated) if dated else None, heads={getattr(r, "head_sha", None) for r in rows}
-    )
-    out = dict(shapes)
-    for row in reversed(rows):
-        shape = out.get(row.change_id)
-        if not _fully_read(shape):
-            births.distrust(row)
-        if shape is None or shape.api is None:
-            continue
-        out[row.change_id] = births.mark(shape)
-        if times[row.merged_at] == 1 and _fully_read(shape):
-            births.learn(shape)
-    return out
-
-
-def _fully_read(shape: Shape | None) -> bool:
-    return (
-        shape is not None and not shape.failed and shape.api is not None and not shape.api_partial
-    )
-
-
-@dataclass(slots=True)
-class _Births:
-    """What :func:`mark_born` knows so far, walking the window oldest first."""
-
-    born: set[str] = field(default_factory=set)
-    #: Symbols an earlier change removed or changed: they were there before,
-    #: and so were the members of a class among them (its row stands for them).
-    existed: set[str] = field(default_factory=set)
-    #: Files an earlier change touched without a full read.
-    unread: set[str] = field(default_factory=set)
-    #: An earlier change's file list was cut short: no add is trusted after it.
-    blind: bool = False
-    #: The window's start (epoch seconds), its oldest change's merge time.
-    start: float | None = None
-    #: The head commits of the window's changes.
-    heads: set[str] = field(default_factory=set)
-
-    def distrust(self, row: Any) -> None:
-        files = stored_files(row)
-        self.unread.update(f["path"] for f in files)
-        self.blind = self.blind or int(getattr(row, "files_changed", 0) or 0) > len(files)
-
-    def mark(self, shape: Shape) -> Shape:
-        api = shape.api or []
-        self.existed.update(r.get("symbol_id") for r in api)
-        # A history decides its row, unless its gain is one inside the window
-        # that no change of the window names (a commit inside a merged branch):
-        # that proves neither way, and the window's own reading stands.
-        history = {sid: h for sid, h in (shape.api_history or {}).items() if isinstance(h, Mapping)}
-        open_ = {sid for sid, h in history.items() if self._unplaced(h)}
-        born = {sid for sid in self.born if sid not in history or sid in open_}
-        born |= {sid for sid, h in history.items() if self._gained_inside(h)}
-        if not any(r.get("symbol_id") in born for r in api):
-            return shape
-        return replace(shape, api=[_born_row(r) if r.get("symbol_id") in born else r for r in api])
-
-    def _unplaced(self, h: Mapping[str, Any]) -> bool:
-        """Whether the gain falls inside the window but no change of it names
-        its commit."""
-        return (
-            self.start is not None
-            and h.get("commit") not in self.heads
-            and int(h.get("gained", 0)) >= self.start
-        )
-
-    def _gained_inside(self, h: Mapping[str, Any]) -> bool:
-        """Whether one of the window's own changes gained the symbol, with
-        the file checked to lack it in the version the window started on: one
-        from strictly before its oldest change (a version of that same second
-        may be that change itself, so it proves nothing). Ceiling: the start
-        is the oldest change's merge time, not the window's own bound, so a
-        main-line commit stored as no change (a merge whose commits other
-        changes all claimed) between the two is read as inside the window."""
-        return (
-            self.start is not None
-            and h.get("commit") in self.heads
-            and int(h.get("since", self.start)) < self.start
-        )
-
-    def _existed(self, sid: str) -> bool:
-        parts = sid.split("::")
-        return any("::".join(parts[:n]) in self.existed for n in range(2, len(parts) + 1))
-
-    def learn(self, shape: Shape) -> None:
-        if self.blind:
-            return
-        self.born.update(
-            sid
-            for sid in shape.api_added or ()
-            if not self._existed(sid) and sid.split("::", 1)[0] not in self.unread
-        )
-
-
-def _born_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    why = row.get("reason")
-    return {
-        **row,
-        "certainty": UNCERTAIN,
-        "reason": f"{BORN_REASON}; {why}" if why else BORN_REASON,
-    }
-
-
 def production_shape(shape: Shape | None, origins: Mapping[str, str]) -> Shape | None:
     """*shape* with only production files: a test or doc a change added is no
-    new part of the code. Links and API rows are production already."""
+    new part of the code. Links are production already."""
     if shape is None:
         return None
     files = [r for r in shape.files if origins.get(r["path"]) == "production"]
@@ -697,8 +576,8 @@ def _shape_paths(shape: Shape) -> Iterable[str]:
         yield row["path"]
     for row in shape.links or []:
         yield from (row["from"], row["to"])
-    for row in (shape.dependencies or []) + (shape.api or []):
-        if p := row.get("manifest") or row.get("path"):
+    for row in shape.dependencies or []:
+        if p := row.get("manifest"):
             yield p
 
 
@@ -715,7 +594,6 @@ __all__ = [
     "fill_shapes",
     "highlight_count",
     "is_visible",
-    "mark_born",
     "production_lines",
     "rank_components",
     "window_facts",

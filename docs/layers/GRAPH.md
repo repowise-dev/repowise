@@ -215,7 +215,7 @@ and a 1-10 architecture score. See
 | Dead code | Reachability over the union view, so a symbol reached only by a framework, a dispatch table or a type reference is not dead |
 | Communities | Leiden clustering (Louvain as fallback) finds the modules your codebase actually has, often not the directory layout |
 | Centrality | PageRank over the file tier ranks what everything depends on, and betweenness finds the bridges. Neither is fed co-change or `documents` edges |
-| Cycles | Strongly connected components, documented together because nothing in them can be explained before the others |
+| Cycles | Strongly connected components of production files; the Repo report lists the ones that tie folders together |
 | Execution flows | Entry point to leaf, ranked, with the termination reason attached |
 | Framework wiring | Routes to handlers, DI registrations to implementations, ORM entities to relationships, across Django, FastAPI, Flask, Spring, ASP.NET, Rails, Laravel, Next.js, Express, Axum, Gin and more |
 

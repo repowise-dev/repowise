@@ -15,9 +15,10 @@ import type { ReactNode } from "react";
 import type { MapScope } from "./types";
 import type { MapCanvasLabels } from "./canvas-labels";
 import { formatNumber } from "../../lib/format";
+import { INLINE_LINK } from "../../shared/link-styles";
 
 const ACTION =
-  "pointer-events-auto rounded px-1 text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-wait disabled:opacity-60";
+  `pointer-events-auto rounded px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-wait disabled:opacity-60 ${INLINE_LINK}`;
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 

@@ -145,21 +145,6 @@ describe("computeDocNav", () => {
     ]);
   });
 
-  it("keeps a cycle page's derived name rather than its raw graph id", () => {
-    const cycle = makePage({
-      id: "scc_page:scc-1050",
-      page_type: "scc_page",
-      title: "Static Import Cycle: scc-1050",
-      // No back-ticked member paths in the content, so sccDisplayLabel has
-      // nothing to derive from and falls back to the title.
-      content: "These modules import each other.",
-      target_path: "scc-1050",
-      parent_page_id: LAYER.id,
-    });
-    const nav = computeDocNav(cycle, [ROOT, LAYER, cycle]);
-    expect(nav.breadcrumbs.at(-1)?.label).toBe("Static Import Cycle: scc-1050");
-  });
-
   it("shows a single label for a page with no path and no parent", () => {
     const overview = makePage({
       id: "o",

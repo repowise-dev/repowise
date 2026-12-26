@@ -7,6 +7,8 @@ one-file re-parse with bound correction, then the approximate fallback.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from repowise.core.persistence.models import WikiSymbol, _new_uuid
@@ -286,3 +288,16 @@ class TestUnverifiedBoundsAreStillClampedToTheLiveFile:
 
         assert check.verified is False
         assert check.end_line == 6
+
+
+def test_a_failed_parse_is_tried_again(monkeypatch):
+    from repowise.core.ingestion.parser import ASTParser
+    from repowise.server.mcp_server._verify import parse_live_symbols
+
+    row = SimpleNamespace(file_path="tried.py", language="python")
+    source = "def tried_twice():\n    return 1\n"
+    with monkeypatch.context() as patched:
+        patched.setattr(ASTParser, "parse_file", lambda *_args: 1 / 0)
+        assert parse_live_symbols(row, source) is None
+
+    assert [s.name for s in parse_live_symbols(row, source)] == ["tried_twice"]

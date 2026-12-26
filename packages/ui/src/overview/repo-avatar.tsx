@@ -40,13 +40,13 @@ export function RepoAvatar({ name, remoteUrl, size = 40, className }: RepoAvatar
     <span
       aria-hidden
       className={cn(
-        "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-accent-muted)]",
+        "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-inset)]",
         className,
       )}
       style={{ width: size, height: size }}
     >
       <span
-        className="font-semibold leading-none text-[var(--color-accent-primary)]"
+        className="font-semibold leading-none text-[var(--color-text-secondary)]"
         style={{ fontSize: Math.max(11, Math.floor(size / 2.8)) }}
       >
         {initials}

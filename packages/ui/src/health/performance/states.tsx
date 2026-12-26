@@ -7,6 +7,7 @@ import { EmptyState } from "../../shared/empty-state";
 import { Skeleton, SkeletonRegion } from "../../ui/skeleton";
 import { AiPromptButton } from "../ai-prompt-button";
 import { buildConnectEvidencePrompt } from "../ai-prompts/setup-prompt";
+import { INLINE_LINK } from "../../shared/link-styles";
 
 /**
  * Every state the queue can be in other than "here are the rows". They are
@@ -293,7 +294,7 @@ export function LinkedCauseUnavailable({
       <button
         type="button"
         onClick={onDismiss}
-        className="rounded text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
       >
         Dismiss
       </button>

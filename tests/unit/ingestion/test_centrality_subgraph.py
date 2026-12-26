@@ -99,10 +99,18 @@ def test_builder_with_built_views_still_pickles(pytest_conftest_hub: GraphBuilde
 
     gb = pytest_conftest_hub
     gb.centrality_subgraph()
-    gb.cycle_subgraph()
     reloaded = pickle.loads(pickle.dumps(gb))
     assert reloaded.pagerank() == gb.pagerank()
     assert set(reloaded.centrality_subgraph().edges) == set(gb.centrality_subgraph().edges)
+
+
+def test_a_bundle_from_an_older_build_loads(pytest_conftest_hub: GraphBuilder) -> None:
+    gb = pytest_conftest_hub
+    state = gb.__getstate__()
+    del state["_centrality_subgraph_cache"]  # the older build had no such attribute
+    revived = GraphBuilder.__new__(GraphBuilder)
+    revived.__setstate__(state)
+    assert set(revived.centrality_subgraph().edges) == set(gb.centrality_subgraph().edges)
 
 
 def test_graph_store_scores_the_same_view(pytest_conftest_hub: GraphBuilder) -> None:

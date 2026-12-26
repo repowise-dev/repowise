@@ -33,6 +33,7 @@ from typing import Any, NamedTuple
 
 import structlog
 
+from ..js_test_roots import JS_TEST_CONFIG_NAMES, JsTestRoots, read_js_test_roots
 from ..pytest_roots import PytestRoots
 from .function_hunks import FileFunctions
 from .test_selection import Selection, TestSelectionConfig, is_runnable_test, project_dirs
@@ -68,14 +69,23 @@ class Checkout:
     holding: Callable[[Collection[str]], Collection[str] | None] | None = None
 
     @functools.cached_property
+    def js_test_roots(self) -> JsTestRoots:
+        """Where the tracked Vitest and Jest configs collect tests."""
+        configs = [p for p in self.tracked if PurePosixPath(p).name in JS_TEST_CONFIG_NAMES]
+        with ThreadPoolExecutor(_READERS) as pool:
+            texts = pool.map(lambda p: self.read(p) or "", configs)
+            return read_js_test_roots(zip(configs, texts, strict=True))
+
+    @functools.cached_property
     def tests(self) -> tuple[list[str], list[str]]:
         """The tracked tests a runner collects, and the files that may be one but cannot be read.
 
-        A name decides where it can; else the text of a file in a test tree does
-        (:mod:`.test_case_text`), and a ``.test`` file is tcltest's by its content.
+        A name decides where it can. Else the text does, of a file in a test tree or
+        one a Vitest or Jest config collects (:mod:`.test_case_text`), and a ``.test``
+        file is tcltest's by its content.
         """
         from ..ingestion.traverser import _tcltest_language
-        from .test_case_text import content_decides, holds_test_case
+        from .test_case_text import collected_by_config, content_decides, holds_test_case
 
         tests: list[str] = []
         unreadable: list[str] = []
@@ -89,12 +99,18 @@ class Checkout:
                     unreadable.append(path)
                 elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
                     tests.append(path)
-            elif content_decides(path, self.roots):
+            elif content_decides(path, self.roots) or self.js_test_roots.collects(path):
                 unsaid.append(path)
+
+        def is_one(path: str) -> bool:
+            if content_decides(path, self.roots):
+                return holds_test_case(path, self.read(path) or "", self.roots)
+            return collected_by_config(path, self.js_test_roots, self.read)
+
         # Opening each file is most of the cost on a cold disk, so several at once.
         # One that cannot be read stays a helper, as its name says.
         with ThreadPoolExecutor(_READERS) as pool:
-            held = pool.map(lambda p: holds_test_case(p, self.read(p) or "", self.roots), unsaid)
+            held = pool.map(is_one, unsaid)
             tests += itertools.compress(unsaid, held)
         return sorted(tests), sorted(unreadable)
 
@@ -1275,6 +1291,7 @@ async def _graph_candidates(
     groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
     helper_readers: bool = True,
+    cache_dir: Path | None = None,
 ) -> GraphCandidates:
     """``{target: [(test file, via), ...]}`` from the graph, each test file's importers, notes.
 
@@ -1296,7 +1313,7 @@ async def _graph_candidates(
     and every walk runs over them in memory; *hops* is each candidate's distance to the
     *changed* files (every target when not given; :func:`_test_hops`). A caller reading
     only the candidates passes ``helper_readers=False``: the helper scan reads every
-    test file.
+    test file. *cache_dir* is handed to :func:`~.conftest_routes.scoped_candidates`.
     """
     from .conftest_routes import scoped_candidates
     from .plugin_loaders import local_module_check
@@ -1331,6 +1348,7 @@ async def _graph_candidates(
         plugin_loader=plugin_loader(texts.items(), files),
         local_plugin=local_module_check(files),
         read_source=read_source,
+        cache_dir=cache_dir,
     )
     importers = {test: sorted(found_by) for test, found_by in parents.items()}
     sources = targets if changed is None else [t for t in targets if t in changed]
@@ -1605,6 +1623,7 @@ async def narrow_scopes(
     ids (``path::name``); the walk starts at their file.
     """
     from ..persistence.models import Repository
+    from ..repo_config import get_repowise_dir
     from .test_selection import expand_test_scopes, scope_kind
 
     scoped = {t: list(v) for t, v in reached.items() if any(scope_kind(x) for x in v)}
@@ -1613,12 +1632,13 @@ async def narrow_scopes(
         return out
     local = await session.get(Repository, repo_id)
     texts: dict[str, str] = {}
-    read_source = None
+    read_source = cache_dir = None
     if local is not None and local.local_path and Path(local.local_path).is_dir():
         try:
             checkout = await asyncio.to_thread(read_checkout, local.local_path)
             texts = dict(checkout.pytest_texts)
             read_source = checkout.read
+            cache_dir = get_repowise_dir(local.local_path)
         except Exception as exc:  # unread conftests keep every test under them
             log.debug("narrow_scopes_checkout_failed", error=str(exc))
     files = sorted({t.split("::", 1)[0] for t in scoped})
@@ -1631,6 +1651,7 @@ async def narrow_scopes(
                 pytest_texts=texts,
                 read_source=read_source,
                 helper_readers=False,
+                cache_dir=cache_dir,
             )
         ).candidates
     except Exception as exc:  # the walk's own answer stands: every test under each scope

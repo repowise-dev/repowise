@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -203,7 +204,8 @@ def _assert_clear(responses: dict[tuple[str, str], dict], *, reverted: bool = Fa
             # live answer for a deleted symbol, not a served fact.
             if response.get("error") or response.get("results") == []:
                 continue
-            body = _body(response)
+            # So does the sentence that says a name was not found.
+            body = re.sub(r"Not found in the index [^`]*`\w+`\.", "", _body(response))
             assert not any(t in body for t in gone), (case, tool, body[:1500])
 
 

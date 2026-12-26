@@ -27,7 +27,7 @@ finding reported.
 from __future__ import annotations
 
 import re
-from functools import lru_cache
+from dataclasses import dataclass
 
 from ...ingestion.lang_helpers.jvm_header import PACKAGE_RE
 from ...ingestion.languages.jvm_same_package import _IMPORT_LINE_RE
@@ -44,21 +44,40 @@ _MULTIPLATFORM_RE = re.compile(r"\b(?:expect|actual)\b")
 #: enum: the optional ``class`` keeps the capture on ``X``.
 _DECLARED_TYPE_RE = re.compile(rf"\b{_TYPE_KEYWORDS}\s+(?:class\s+)?(\w+)")
 
+#: The word after each type keyword. The word is only looked at, so in ``enum
+#: class X`` both keywords are read: ``class`` is followed by ``X``.
+_KEYWORD_TARGET_RE = re.compile(rf"\b{_TYPE_KEYWORDS}(?=\s+(\w+))")
+
+#: What each import line names, with the ``*`` of a wildcard.
+_IMPORTED_PATH_RE = re.compile(r"^[^\S\n]*import(?=\s+([\w.]+\*?))", re.MULTILINE)
+
+
+@dataclass(frozen=True, slots=True)
+class _FileNames:
+    """What one file's text says about type names, whichever name is asked about."""
+
+    package: str
+    declared: frozenset[str]
+    """Types it declares, without the halves of a multiplatform type."""
+    imported: dict[str, str]
+    """The imported full name by its last segment; empty when two share one."""
+    wildcards: tuple[str, ...]
+    """Imported paths that may take in a whole package: ``a.b.*``, Scala's ``a.b._``."""
+
 
 class JvmNameScope:
     """Answers :meth:`can_refer` over one source map.
 
-    Every per-file fact (text, package, imports, whether it means another type
-    of a name) and the per-name "declared anywhere else" answer are computed
-    once, so judging every writer of a name stays linear in the writers.
+    A common name has a writer in most files of a repository, so what a file
+    says is read once and looked up per name. Texts are not kept: a dotted name
+    is searched in the source bytes, and only a file that holds it is decoded
+    again.
+    A name is an ASCII identifier, the only kind the occurrence scan finds.
     """
 
     def __init__(self, source_map: dict[str, bytes]) -> None:
         self._source_map = source_map
-        self._texts: dict[str, str] = {}
-        self._packages: dict[str, str] = {}
-        self._imports: dict[str, list[str]] = {}
-        self._others: dict[tuple[str, str, str], bool] = {}
+        self._names: dict[str, _FileNames] = {}
         self._declared_elsewhere: dict[tuple[str, str], bool] = {}
         self._types: dict[str, frozenset[str]] = {}
 
@@ -68,13 +87,13 @@ class JvmNameScope:
         *writers* is every file writing *name*, used to tell whether the name
         is declared anywhere else.
         """
-        package = self._package(declaring)
+        package = self._file(declaring).package
         if self._qualified_by_own_type(name, declaring, writer, package):
             return True
         fqn = f"{package}.{name}" if package else name
         if self._means_other(writer, name, fqn):
             return False
-        if self._package(writer) == package or _names_fqn(self._text(writer), fqn, package):
+        if self._sees(writer, fqn, package):
             return True
         key = (name, declaring)
         elsewhere = self._declared_elsewhere.get(key)
@@ -92,18 +111,15 @@ class JvmNameScope:
         written through its parent, ``InitStatus.Pending``, so its bare name
         repeats across unrelated parents. The parent's name settles which one.
         """
-        text = self._text(writer)
-        if f".{name}" not in text:
+        if f".{name}".encode() not in self._source_map.get(writer, b""):
             return False
         for outer in self._declared_types(declaring):
-            if outer == name or not re.search(
-                rf"(?<!\w){re.escape(outer)}\.{re.escape(name)}\b", text
-            ):
+            if outer == name or not self._writes(writer, f"{outer}.{name}", r"(?<!\w)"):
                 continue
             outer_fqn = f"{package}.{outer}" if package else outer
             if self._means_other(writer, outer, outer_fqn):
                 continue
-            if self._package(writer) == package or _names_fqn(text, outer_fqn, package):
+            if self._sees(writer, outer_fqn, package):
                 return True
         return False
 
@@ -115,55 +131,66 @@ class JvmNameScope:
 
     def _means_other(self, path: str, name: str, fqn: str) -> bool:
         """Whether *path* declares its own *name* or imports one other than *fqn*."""
-        key = (path, name, fqn)
-        answer = self._others.get(key)
-        if answer is None:
-            answer = _declares(self._text(path), name) or any(
-                imported.rsplit(".", 1)[-1] == name and imported != fqn
-                for imported in self._imported(path)
-            )
-            self._others[key] = answer
-        return answer
+        file = self._file(path)
+        return name in file.declared or file.imported.get(name, fqn) != fqn
 
-    def _package(self, path: str) -> str:
-        package = self._packages.get(path)
-        if package is None:
-            match = PACKAGE_RE.search(self._text(path))
-            package = self._packages[path] = match.group(1) if match else ""
-        return package
+    def _sees(self, path: str, fqn: str, package: str) -> bool:
+        """Whether *path* is in *package*, imports every type of it, or writes *fqn*."""
+        file = self._file(path)
+        if file.package == package:
+            return True
+        if not package:
+            return False  # a class in the default package cannot be imported
+        whole = (f"{package}.*", f"{package}._")
+        return any(named.startswith(whole) for named in file.wildcards) or self._writes(
+            path, fqn, r"(?<![\w.])"
+        )
 
-    def _imported(self, path: str) -> list[str]:
-        imported = self._imports.get(path)
-        if imported is None:
-            imported = self._imports[path] = _IMPORT_LINE_RE.findall(self._text(path))
-        return imported
+    def _writes(self, path: str, dotted: str, before: str) -> bool:
+        """Whether *path* writes *dotted* as a whole, after what *before* allows."""
+        if dotted.encode() not in self._source_map.get(path, b""):
+            return False
+        return re.search(rf"{before}{re.escape(dotted)}\b", self._text(path)) is not None
+
+    def _file(self, path: str) -> _FileNames:
+        names = self._names.get(path)
+        if names is None:
+            names = self._names[path] = _read_names(self._text(path))
+        return names
 
     def _text(self, path: str) -> str:
-        text = self._texts.get(path)
-        if text is None:
-            text = self._source_map.get(path, b"").decode("utf-8", "replace")
-            self._texts[path] = text
-        return text
+        return self._source_map.get(path, b"").decode("utf-8", "replace")
 
 
-def _names_fqn(text: str, fqn: str, package: str) -> bool:
-    """Whether *text* writes *fqn* or imports every type of *package*."""
-    if not package:
-        return False  # a class in the default package cannot be imported
-    pattern = rf"(?<![\w.]){re.escape(fqn)}\b|^\s*import\s+{re.escape(package)}\.[*_]"
-    return re.search(pattern, text, re.MULTILINE) is not None
+def _read_names(text: str) -> _FileNames:
+    package = PACKAGE_RE.search(text)
+    imported: dict[str, str] = {}
+    for path in _IMPORT_LINE_RE.findall(text):
+        last = path.rsplit(".", 1)[-1]
+        if imported.setdefault(last, path) != path:
+            imported[last] = ""
+    return _FileNames(
+        package=package.group(1) if package else "",
+        declared=_declared_names(text),
+        imported=imported,
+        wildcards=tuple(
+            path for path in _IMPORTED_PATH_RE.findall(text) if ".*" in path or "._" in path
+        ),
+    )
 
 
-def _declares(text: str, name: str) -> bool:
-    """Whether *text* declares a type *name* that is not a multiplatform half."""
-    for match in _declaration_re(name).finditer(text):
+def _declared_names(text: str) -> frozenset[str]:
+    """The types *text* declares that are not a multiplatform half."""
+    names: set[str] = set()
+    ends: dict[str, int] = {}
+    for match in _KEYWORD_TARGET_RE.finditer(text):
+        name = match.group(1)
+        # ``record record record`` declares one type of that name, not two.
+        if name in names or match.start() < ends.get(name, 0):
+            continue
+        ends[name] = match.end(1)
         start = text.rfind("\n", 0, match.start()) + 1
-        end = text.find("\n", match.end())
+        end = text.find("\n", match.end(1))
         if not _MULTIPLATFORM_RE.search(text, start, end if end >= 0 else len(text)):
-            return True
-    return False
-
-
-@lru_cache(maxsize=1024)
-def _declaration_re(name: str) -> re.Pattern[str]:
-    return re.compile(rf"\b{_TYPE_KEYWORDS}\s+{re.escape(name)}\b")
+            names.add(name)
+    return frozenset(names)

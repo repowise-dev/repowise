@@ -6,7 +6,6 @@ import {
   ArrowRight,
   ArrowLeft,
   ChevronRight,
-  Layers,
 } from "lucide-react";
 import type { DocPage, DocPageSummary } from "@repowise-dev/types/docs";
 import { cn } from "../lib/cn";
@@ -15,8 +14,9 @@ import { RelativeTime } from "../shared/relative-time";
 import { getPageLabel, isStubFallbackPage } from "../lib/page-types";
 import { citationKey, citationLabel, readCitations } from "./citations";
 import { computeDocNav } from "./doc-nav";
-import { filterMarkdownByPersona, type ReaderPersona } from "./reader-persona";
+import { DEFAULT_PERSONA, filterMarkdownByPersona, type ReaderPersona } from "./reader-persona";
 import { ModuleHistory } from "./module-history";
+import { type PageRef, PageName, RailLabel, SoftBreaks, pageHeading, pagePath, pageRefFromId } from "./page-name";
 import { WikiMarkdown } from "../wiki/wiki-markdown";
 import { TableOfContents } from "../wiki/table-of-contents";
 import { BacklinksPanel } from "../wiki/backlinks-panel";
@@ -27,6 +27,7 @@ import {
   type RelatedReason,
 } from "../wiki/wiki-links-types";
 import { Breadcrumb } from "../shared/breadcrumb";
+import { SlashBreaks } from "../shared/file-path";
 import { ViewTabs } from "../shared/view-tabs";
 import { Skeleton } from "../ui/skeleton";
 
@@ -45,7 +46,12 @@ export interface DocsReaderCopy {
   writtenBy: (model: string) => string;
   writtenByModel: string;
   updated: (relative: string) => string;
-  inModule: (name: string) => string;
+  /** @deprecated No longer drawn: the breadcrumb above the title names the module. */
+  inModule?: (name: string) => string;
+  /** The layer a page belongs to, in the row under the title. */
+  inLayer?: (name: string) => string;
+  onThisPage?: string;
+  linkedBy?: (count: number) => string;
   openFilePage: string;
   openFilePageTitle: (path: string) => string;
   builtFromSources: (count: number) => string;
@@ -78,7 +84,9 @@ export const DEFAULT_DOCS_READER_COPY: DocsReaderCopy = {
   writtenBy: (model) => `Written by ${model}`,
   writtenByModel: "Written by a model",
   updated: (relative) => `updated ${relative}`,
-  inModule: (name) => `in ${name}`,
+  inLayer: (name) => `${name} layer`,
+  onThisPage: "On this page",
+  linkedBy: (n) => `Linked by ${n}`,
   openFilePage: "Open file page",
   openFilePageTitle: (path) => `Health, history and dependents for ${path}`,
   builtFromSources: (n) => `Built from ${n} source${n === 1 ? "" : " files"}`,
@@ -156,7 +164,8 @@ interface DocsReaderProps {
   onSelectPage?: (page: DocPageSummary) => void;
   /** Navigate by page id (resolved wiki links / backlinks fall through here). */
   onNavigatePageId?: (pageId: string) => void;
-  persona: ReaderPersona;
+  /** Which sections to leave out of the page. */
+  persona?: ReaderPersona;
   sidebarOpen: boolean;
   /** ``?page=`` href builder — host owns the route shape. */
   buildPageHref: (pageId: string) => string;
@@ -280,7 +289,7 @@ export function DocsReader({
   isLoading,
   onSelectPage,
   onNavigatePageId,
-  persona,
+  persona = DEFAULT_PERSONA,
   sidebarOpen,
   buildPageHref,
   buildFileHref,
@@ -326,18 +335,16 @@ export function DocsReader({
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
         {/* The host's step band stays in reach when no page is open. */}
         <div className="w-full max-w-[720px] text-left">{topSlot}</div>
-        <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
-          <FileText className="h-8 w-8 text-[var(--color-text-tertiary)]" />
-        </div>
-        <div className="space-y-1">
-          <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
+        <FileText aria-hidden className="h-5 w-5 text-[var(--color-text-tertiary)]" />
+        <div className="space-y-1.5">
+          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">
             {requested ? c.missingTitle : c.selectPageTitle}
-          </h3>
-          <p className="text-xs text-[var(--color-text-secondary)] max-w-sm">
+          </h2>
+          <p className="text-xs leading-relaxed text-[var(--color-text-secondary)] max-w-sm">
             {requested
               ? c.missingBody(
-                  <span className="font-mono text-[var(--color-text-primary)] break-all">
-                    {requested}
+                  <span className="font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+                    <SlashBreaks text={requested} />
                   </span>,
                 )
               : c.selectPageBody}
@@ -409,6 +416,11 @@ function ReaderSkeleton() {
       </div>
     </div>
   );
+}
+
+interface RelatedPage {
+  page: DocPageSummary;
+  reason?: RelatedReason;
 }
 
 function DocsReaderBody({
@@ -497,30 +509,18 @@ function DocsReaderBody({
   const [view, setView] = useState<"page" | "reference">("page");
   const showingReference = view === "reference" && digest !== "";
 
-  // The nearest ancestor that is actually a module. Breadcrumbs now come from
-  // the stored tree, whose ancestors can be a layer or the file a symbol was
-  // spotted in; showing either as "in <name>" would repeat the layer chip
-  // rendered right beside it, or claim a file is a module.
-  const moduleSeg = useMemo(
-    () =>
-      [...nav.breadcrumbs]
-        .slice(0, -1)
-        .reverse()
-        .find(
-          (s) =>
-            s.pageId &&
-            s.pageId !== page.id &&
-            // Older callers (and the path-split fallback) carry no page type;
-            // those segments were always module-or-directory, so they stand.
-            (s.pageType === undefined || s.pageType === "module_page"),
-        ),
+  // The breadcrumb leads up to the page and stops there: the title right under
+  // it is the last step, and a top-level page needs no trail at all.
+  const ancestors = useMemo(
+    () => nav.breadcrumbs.filter((seg) => seg.pageId !== page.id).slice(0, nav.breadcrumbs.length - 1),
     [nav.breadcrumbs, page.id],
   );
+  const file = pagePath(page);
 
   const relatedLinks = useMemo(() => {
     const byId = new Map(pages.map((p) => [p.id, p]));
     const seen = new Set<string>();
-    const out: { id: string; title: string; reason?: RelatedReason }[] = [];
+    const out: RelatedPage[] = [];
     // Graph-derived neighbors first — they carry a reason and exist even
     // when the prose never mentions the target. The backend dedups them
     // against wiki_links, but stay defensive here.
@@ -530,7 +530,7 @@ function DocsReaderBody({
       const hit = byId.get(target);
       if (!hit) continue;
       seen.add(target);
-      out.push({ id: hit.id, title: hit.title, reason: rel.reason });
+      out.push({ page: hit, reason: rel.reason });
     }
     for (const link of wikiLinks) {
       const target = link.target_page_id;
@@ -538,7 +538,7 @@ function DocsReaderBody({
       const hit = byId.get(target);
       if (!hit) continue;
       seen.add(target);
-      out.push({ id: hit.id, title: hit.title });
+      out.push({ page: hit });
     }
     return out;
   }, [wikiLinks, page.metadata, pages, page.id]);
@@ -621,7 +621,7 @@ function DocsReaderBody({
      `code::before/::after { content: "`" }`, which printed literal backticks
      around every unresolved inline ref. */
   const article = (markdown: string) => (
-    <article data-chat-selection="" className="max-w-none leading-relaxed overflow-hidden">
+    <article data-chat-selection="" className="max-w-none">
       <WikiMarkdown
         content={markdown}
         wikiLinks={wikiLinks}
@@ -645,23 +645,32 @@ function DocsReaderBody({
               read as margins rather than as a gap. */}
           <div className="mx-auto w-full max-w-[720px] px-4 py-8 sm:px-6">
             {topSlot}
-            {/* Hierarchical breadcrumb */}
-            <div className="mb-3 overflow-hidden">
-              <Breadcrumb
-                segments={nav.breadcrumbs.map((seg) => ({
-                  label: seg.label,
-                  ...(seg.pageId && seg.pageId !== page.id
-                    ? { href: buildPageHref(seg.pageId) }
-                    : {}),
-                }))}
-                LinkComponent={WikiInlineLink}
-              />
-            </div>
+            {ancestors.length > 0 && (
+              <div className="mb-2">
+                <Breadcrumb
+                  segments={ancestors.map((seg) => ({
+                    label: seg.label,
+                    ...(seg.pageId ? { href: buildPageHref(seg.pageId) } : {}),
+                  }))}
+                  endsAtCurrent={false}
+                  className="flex-wrap text-xs"
+                  LinkComponent={WikiInlineLink}
+                />
+              </div>
+            )}
 
-            {/* Title */}
-            <h1 className="font-serif text-[2rem] leading-tight font-semibold tracking-tight text-[var(--color-text-primary)] mb-2 break-words">
-              {page.title}
+            {/* Title. A page named after a file leads with the file's name and
+                prints the whole path under it: set as one serif line, the path
+                broke inside the name it exists to show. */}
+            <h1 className="font-serif text-[1.625rem] sm:text-[2rem] leading-tight font-semibold tracking-tight text-[var(--color-text-primary)] mb-2 text-balance [overflow-wrap:anywhere]">
+              {/* A written title only needs the extra breaks where a long name fills the line. */}
+              {file ? <SoftBreaks text={pageHeading(file)} /> : <SoftBreaks text={page.title} className="sm:hidden" />}
             </h1>
+            {file && (file.symbol || file.path.includes("/")) && (
+              <p className="mb-2 font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+                <SlashBreaks text={file.path} />
+              </p>
+            )}
 
             {/* One quiet provenance line: what kind of page this is, who wrote
                 it, when, and whether it fell behind its code. A host's page
@@ -672,12 +681,10 @@ function DocsReaderBody({
                 page's vocabulary, deliberately: a page can lack prose because
                 its provider call failed, so calling that "deterministic" would
                 be untrue. */}
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] text-[var(--color-text-tertiary)] mb-5">
-              <span className="font-mono text-[10px] uppercase tracking-[0.12em]">
-                {getPageLabel(page)}
-              </span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
+              <span>{getPageLabel(page)}</span>
               <span aria-hidden className="opacity-40">&middot;</span>
-              <span className="text-[var(--color-text-secondary)]">
+              <span>
                 {isTemplatePage
                   ? c.builtFromIndex
                   : page.model_name
@@ -694,30 +701,22 @@ function DocsReaderBody({
               <span title={page.updated_at}>
                 <RelativeTime date={page.updated_at} template={c.updated("{time}")} />
               </span>
-              {moduleSeg && (
-                <button
-                  onClick={() => goToPageId(moduleSeg.pageId!)}
-                  className="rounded-full border border-[var(--color-border-default)] px-2 py-0.5 text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-border-accent)] hover:text-[var(--color-accent-primary)]"
-                >
-                  {c.inModule(moduleSeg.label)}
-                </button>
+              {layerName && (
+                <>
+                  <span aria-hidden className="opacity-40">&middot;</span>
+                  {layerPage ? (
+                    <button
+                      type="button"
+                      onClick={() => goToPageId(layerPage.id)}
+                      className="underline-offset-2 transition-colors hover:text-[var(--color-text-primary)] hover:underline"
+                    >
+                      {c.inLayer?.(layerName) ?? layerName}
+                    </button>
+                  ) : (
+                    <span>{c.inLayer?.(layerName) ?? layerName}</span>
+                  )}
+                </>
               )}
-              {layerName &&
-                (layerPage ? (
-                  <button
-                    onClick={() => goToPageId(layerPage.id)}
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border-default)] px-2 py-0.5 text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-border-accent)] hover:text-[var(--color-accent-primary)]"
-                  >
-                    <Layers className="h-2.5 w-2.5" />
-                    {layerName}
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-bg-elevated)] px-2 py-0.5">
-                    <Layers className="h-2.5 w-2.5" />
-                    {layerName}
-                  </span>
-                ))}
-
               {/* The door out to the code this page is about. The docs surface
                   rendered no link to a file page anywhere, on any of its
                   screens, so a reader who finished a file's documentation and
@@ -728,21 +727,12 @@ function DocsReaderBody({
                   rail, because the rail is `2xl`-only and this is the one link
                   on the page that has to survive a laptop.
 
-                  Two things it does not inherit from that row. It sets its own
-                  `text-xs`, because the row runs at 11px for metadata and this
-                  is the page's only action — an action smaller than every body
-                  size on the surface is not one. And it does not take
-                  `ml-auto`: this row wraps (a long model name beside a module
-                  pill and a layer pill does it at laptop width), and a flex
-                  item only right-aligns while it still shares a line, so
-                  `ml-auto` bought a tidy right edge on wide windows and a link
-                  stranded alone against the far margin on the widths that
-                  actually wrap. Inline, after the pills, it reads the same at
-                  every width. */}
+                  Inline rather than `ml-auto`: this row wraps, and a
+                  right-aligned item strands itself on its own line there. */}
               {sourceFileHref && (
                 <LinkComponent
                   href={sourceFileHref}
-                  className="shrink-0 text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+                  className="shrink-0 font-medium text-[var(--color-text-primary)] underline-offset-2 hover:underline"
                   title={c.openFilePageTitle(page.target_path)}
                 >
                   {c.openFilePage} <span aria-hidden>&rarr;</span>
@@ -751,54 +741,46 @@ function DocsReaderBody({
               {pageActionSlot}
             </div>
 
-            {/* What this page was written from. The rail carried this as
-                basenames only, below the fold of a narrow column; at the top of
-                the page it frames everything under it, and it is the one piece
-                of provenance a reader wants *before* reading rather than
-                after. Collapsed by default — it answers a question, it does not
-                raise one. */}
+            <div className="mb-7">
+
+            {/* What this page was written from, folded: it answers a question,
+                it does not raise one. A line of text, not a card, and no
+                preview of names: three clipped names say less than the count. */}
             {sources.length > 0 && (
-              <details className="group/toc mb-6 rounded-lg border border-[var(--color-border-default)]">
-                <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2 text-xs text-[var(--color-text-secondary)]">
-                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--color-text-tertiary)] transition-transform group-open/toc:rotate-90" />
+              <details className="group/toc mt-1">
+                <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open/toc:rotate-90" />
                   <span>
                     {c.builtFromSources(new Set(sources.map((s) => s.path)).size)}
                   </span>
-                  <span className="ml-auto truncate font-mono text-[10px] text-[var(--color-text-tertiary)]">
-                    {sources
-                      .slice(0, 3)
-                      .map((s) => citationLabel({ ...s, path: s.path.split("/").pop() ?? s.path }))
-                      .join(", ")}
-                    {sources.length > 3 && " …"}
-                  </span>
                 </summary>
-                <ul className="flex flex-col gap-1 border-t border-[var(--color-border-default)] px-3.5 py-2.5">
+                <ul className="mt-2 flex flex-col gap-1 border-l border-[var(--color-border-default)] pl-3">
                   {sources.map((s) => {
                     const label = citationLabel(s);
                     const title = `${label}${s.symbol ? ` ${s.symbol}` : ""} (${s.kind})${sourcesCommit ? ` @ ${sourcesCommit}` : ""}`;
                     const linkClass =
-                      "block w-full truncate text-left font-mono text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]";
+                      "block w-full text-left font-mono text-[var(--color-text-secondary)] [overflow-wrap:anywhere] transition-colors hover:text-[var(--color-text-primary)] hover:underline underline-offset-2";
                     const fileHref = buildFileHref?.(s.path);
                     return (
                       <li key={citationKey(s)} className="text-xs">
                         {s.pageId && !s.lines ? (
-                          <button onClick={() => goToPageId(s.pageId!)} className={linkClass} title={title}>
-                            {label}
+                          <button onClick={() => goToPageId(s.pageId!)} className={linkClass} title={title} aria-label={label}>
+                            <SlashBreaks text={label} />
                           </button>
                         ) : s.url ? (
-                          <a href={s.url} target="_blank" rel="noopener noreferrer" className={linkClass} title={title}>
-                            {label}
+                          <a href={s.url} target="_blank" rel="noopener noreferrer" className={linkClass} title={title} aria-label={label}>
+                            <SlashBreaks text={label} />
                           </a>
                         ) : fileHref ? (
-                          <LinkComponent href={fileHref} className={linkClass} title={title}>
-                            {label}
+                          <LinkComponent href={fileHref} className={linkClass} title={title} aria-label={label}>
+                            <SlashBreaks text={label} />
                           </LinkComponent>
                         ) : (
                           <span
-                            className="block truncate font-mono text-[var(--color-text-tertiary)]"
+                            className="block font-mono text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]"
                             title={title}
                           >
-                            {label}
+                            <SlashBreaks text={label} />
                           </span>
                         )}
                       </li>
@@ -807,10 +789,11 @@ function DocsReaderBody({
                 </ul>
               </details>
             )}
+            </div>
 
             {/* Human notes (read-only callout; editing lives in the rail) */}
             {page.human_notes && (
-              <div className="mb-4 rounded-lg border border-[var(--color-border-accent)] bg-[var(--color-accent-blue)]/5 px-4 py-3">
+              <div className="mb-6 border-l-2 border-[var(--color-border-hover)] pl-4">
                 <p className="text-sm text-[var(--color-text-secondary)] whitespace-pre-wrap leading-relaxed">
                   {page.human_notes}
                 </p>
@@ -873,40 +856,23 @@ function DocsReaderBody({
 
             {/* Sibling prev / next */}
             {(nav.prev || nav.next) && (
-              <nav className="mt-8 flex items-stretch gap-3 border-t border-[var(--color-border-default)] pt-4">
+              <nav className="mt-10 grid grid-cols-2 gap-6 border-t border-[var(--color-border-default)] pt-4">
                 {nav.prev ? (
-                  <button
+                  <PagerButton
+                    label={c.previous}
+                    page={pageRefFromId(nav.prev.pageId, nav.prev.title)}
                     onClick={() => goToPageId(nav.prev!.pageId)}
-                    className="group flex flex-1 items-center gap-2 rounded-lg border border-[var(--color-border-default)] px-3 py-2 text-left transition-colors hover:border-[var(--color-border-accent)] hover:bg-[var(--color-bg-elevated)]"
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-accent-primary)]" />
-                    <span className="min-w-0">
-                      <span className="block text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)]">
-                        {c.previous}
-                      </span>
-                      <span className="block truncate text-xs text-[var(--color-text-secondary)]">
-                        {nav.prev.title}
-                      </span>
-                    </span>
-                  </button>
+                  />
                 ) : (
-                  <span className="flex-1" />
+                  <span />
                 )}
                 {nav.next && (
-                  <button
+                  <PagerButton
+                    forward
+                    label={c.next}
+                    page={pageRefFromId(nav.next.pageId, nav.next.title)}
                     onClick={() => goToPageId(nav.next!.pageId)}
-                    className="group flex flex-1 items-center justify-end gap-2 rounded-lg border border-[var(--color-border-default)] px-3 py-2 text-right transition-colors hover:border-[var(--color-border-accent)] hover:bg-[var(--color-bg-elevated)]"
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)]">
-                        {c.next}
-                      </span>
-                      <span className="block truncate text-xs text-[var(--color-text-secondary)]">
-                        {nav.next.title}
-                      </span>
-                    </span>
-                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-accent-primary)]" />
-                  </button>
+                  />
                 )}
               </nav>
             )}
@@ -966,7 +932,10 @@ function DocsReaderBody({
       {sidebarOpen && (
         <div className="hidden 2xl:block shrink-0 w-[300px] overflow-auto">
           <div className="flex flex-col gap-7 py-8 pl-6 pr-7">
-            <TableOfContents content={showingReference ? digest : bodyContent} />
+            <TableOfContents
+              content={showingReference ? digest : bodyContent}
+              label={c.onThisPage}
+            />
 
             <ModuleHistory metadata={page.metadata} />
 
@@ -976,6 +945,7 @@ function DocsReaderBody({
 
             <BacklinksPanel
               backlinks={getBacklinks(page.metadata).filter((b) => !removed.has(b.source_page_id))}
+              label={c.linkedBy}
               repoId={repoId}
               buildHref={(_rid, pid) => buildPageHref(pid)}
               renderLink={({ href, className, title, children }) => (
@@ -1005,6 +975,37 @@ function DocsReaderBody({
   );
 }
 
+/** The page before or after this one. The whole title shows, wrapping if it must. */
+function PagerButton({
+  label,
+  page,
+  onClick,
+  forward = false,
+}: {
+  label: string;
+  page: PageRef;
+  onClick: () => void;
+  forward?: boolean;
+}) {
+  const Arrow = forward ? ArrowRight : ArrowLeft;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={page.title}
+      className={cn("group flex min-w-0 flex-col gap-1 rounded", forward ? "items-end text-right" : "items-start text-left")}
+    >
+      <span className={cn("flex items-center gap-1.5 text-xs text-[var(--color-text-tertiary)]", forward && "flex-row-reverse")}>
+        <Arrow aria-hidden className="h-3 w-3" />
+        {label}
+      </span>
+      <span className="max-w-full text-sm text-[var(--color-text-primary)] underline-offset-2 group-hover:underline">
+        <PageName page={page} />
+      </span>
+    </button>
+  );
+}
+
 /**
  * Where to go next: the first few related pages, each with why it is related.
  * One list for the rail and for its narrow-width place under the article.
@@ -1014,37 +1015,30 @@ function RelatedList({
   goToPageId,
   c,
 }: {
-  links: { id: string; title: string; reason?: RelatedReason }[];
+  links: RelatedPage[];
   goToPageId: (pageId: string) => void;
   c: DocsReaderCopy;
 }) {
   if (links.length === 0) return null;
   return (
     <div>
-      <p className="mb-2.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        {c.related}
-      </p>
+      <RailLabel>{c.related}</RailLabel>
       <ul className="flex flex-col gap-2.5">
-        {links.slice(0, RELATED_LIMIT).map((r) => (
-          <li key={r.id}>
-            {/* Wraps rather than truncates. At 260px the old rail rendered
-                "File: packages/server/src/repowise/s…", which names nothing. */}
+        {links.slice(0, RELATED_LIMIT).map(({ page, reason }) => (
+          <li key={page.id}>
             <button
-              onClick={() => goToPageId(r.id)}
-              className="block w-full text-left text-xs leading-snug text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)]"
+              type="button"
+              onClick={() => goToPageId(page.id)}
+              title={page.title}
+              className="block w-full text-left text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)]"
             >
-              {r.title}
+              <PageName page={page} note={reason && c.relatedReasons[reason]} />
             </button>
-            {r.reason && (
-              <span className="block font-mono text-[10px] text-[var(--color-text-tertiary)]">
-                {c.relatedReasons[r.reason]}
-              </span>
-            )}
           </li>
         ))}
       </ul>
       {links.length > RELATED_LIMIT && (
-        <p className="mt-2 text-[10px] text-[var(--color-text-tertiary)]">
+        <p className="mt-2 text-[11px] text-[var(--color-text-tertiary)]">
           {c.moreRelated(links.length - RELATED_LIMIT)}
         </p>
       )}

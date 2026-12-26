@@ -57,6 +57,8 @@ class PipelineRun:
     git_metadata_list: list[dict] = field(default_factory=list)
     git_meta_map: dict[str, dict] = field(default_factory=dict)
     external_systems: list[dict] = field(default_factory=list)
+    #: The health pass's clone scan, started beside the index checkpoint.
+    clone_scan: Any = None
 
     # Analysis phase outputs. The ``gen_`` reports feed generation and the KG:
     # rehydrated on a resumed run, the freshly computed ones otherwise.
@@ -76,6 +78,11 @@ class PipelineRun:
     authoritative_page_types: set[str] = field(default_factory=set)
     preserved_page_ids: set[str] = field(default_factory=set)
     execution_flow_report: Any = None
+
+    @property
+    def limits_files(self) -> bool:
+        """Whether this ``--test-run`` analyses only its top files."""
+        return self.test_run and self.generate_docs
 
     @property
     def walk_excludes(self) -> list[str] | None:

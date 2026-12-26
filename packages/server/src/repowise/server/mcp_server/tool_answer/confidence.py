@@ -294,7 +294,9 @@ def _is_value_question(question: str) -> bool:
     return bool(_VALUE_QUESTION_RE.search(question or ""))
 
 
-def _retrieval_corpus(hits: list[dict], *, include_paths: bool = False) -> str:
+def _retrieval_corpus(
+    hits: list[dict], *, include_paths: bool = False, related: bool = True
+) -> str:
     """All text the LLM was shown for *hits*, joined for a grounding check.
 
     Titles, summaries, snippets, and every hydrated symbol field (name,
@@ -302,6 +304,7 @@ def _retrieval_corpus(hits: list[dict], *, include_paths: bool = False) -> str:
     and anchored-symbol names — useful when grounding identifier-shaped terms
     (which often live in a path) but deliberately OFF for the number check,
     where a digit inside a path would falsely ground an asserted value.
+    ``related=False`` leaves out the bodies shown for sharing words with the question.
     """
     parts: list[str] = []
     for h in hits or []:
@@ -319,6 +322,8 @@ def _retrieval_corpus(hits: list[dict], *, include_paths: bool = False) -> str:
                     parts.append(str(v))
         # Implementation bodies the prompt showed beside the page (grounding.py).
         for g in h.get("_grounding") or []:
+            if not related and g.get("for") == "related":
+                continue
             parts.append(f"{g.get('name', '')}\n{g.get('source', '')}")
             if include_paths and g.get("path"):
                 parts.append(str(g["path"]))
@@ -718,8 +723,14 @@ def uncovered_terms(question: str, hits: list[dict]) -> list[str]:
 
 
 def hit_stems(hits: list[dict]) -> list[set[str]]:
-    """Each hit's served text as stems, the population coverage weighs words over."""
-    return [_text_stems(_retrieval_corpus([h], include_paths=True)) for h in hits]
+    """Each hit's served text as stems, the population coverage weighs words over.
+
+    Related bodies are left out: they were picked for sharing the question's
+    words, so counting them would make any hit look on topic.
+    """
+    return [
+        _text_stems(_retrieval_corpus([h], include_paths=True, related=False)) for h in hits
+    ]
 
 
 def body_leaves_out(question: str, body: dict, served: list[set[str]]) -> list[str]:
@@ -780,9 +791,9 @@ def off_topic_words(
     unserved = [w for t, w in words.items() if not any(_stem_hit(t, s) for s in served)]
     # Hits with no text but their paths give nothing to judge the answer by.
     untitled = [{k: v for k, v in h.items() if k != "title"} for h in hits]
-    if not unserved or not _retrieval_corpus(untitled).strip():
+    if not unserved or not _retrieval_corpus(untitled, related=False).strip():
         return []
-    corpus = _retrieval_corpus(hits, include_paths=True)
+    corpus = _retrieval_corpus(hits, include_paths=True, related=False)
     if _names_retrieved_code(answer_text, hits, corpus.lower(), question_ids):
         return []
     return unserved if _adds_only_unshown(answer_text, set(words), served, corpus) else []
@@ -939,8 +950,11 @@ def _degraded_grade(
     lead_outside_top: bool = False,
     graph_answered: bool = False,
     body_answered: bool = False,
+    name_absent: bool = False,
 ) -> tuple[str, str]:
     """:func:`_degraded_confidence` with what decided it, for telemetry."""
+    if name_absent and reason == "no-llm-provider":
+        return "low", "absent_name"
     if reason == "no-llm-provider" and graph_answered:
         return "medium", "graph_answered"
     if reason != "no-llm-provider":
@@ -1319,16 +1333,23 @@ def _absent_name_gate(s: _GradeState) -> None:
     Whatever the answer says, it describes something else, so it is not one to
     act on.
     """
-    if not s.absent_names:
-        return
-    bodies = [
-        f"{b.get('name')} {b.get('source')} {[w.get('name') for w in b.get('withheld_symbols') or []]}"
-        for b in s.symbol_bodies
-    ]
-    served = "\n".join([_retrieval_corpus(s.hits, include_paths=True), *bodies]).lower()
-    s.absent_names = tuple(n for n in s.absent_names if n.lower() not in served)
+    s.absent_names = names_without_evidence(s.absent_names, s.hits, s.symbol_bodies)
     if s.absent_names:
         s.confidence = "low"
+
+
+def names_without_evidence(
+    absent_names: Collection[str], hits: list[dict], symbol_bodies: list[dict]
+) -> tuple[str, ...]:
+    """Those of *absent_names* that nothing retrieved mentions either."""
+    if not absent_names:
+        return ()
+    bodies = [
+        f"{b.get('name')} {b.get('source')} {[w.get('name') for w in b.get('withheld_symbols') or []]}"
+        for b in symbol_bodies
+    ]
+    served = "\n".join([_retrieval_corpus(hits, include_paths=True), *bodies]).lower()
+    return tuple(n for n in absent_names if n.lower() not in served)
 
 
 def _identifier_gate(s: _GradeState) -> None:

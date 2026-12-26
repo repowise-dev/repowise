@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import Container
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -31,6 +31,9 @@ from ._common import _phase_done
 STRUCTURAL_RUN_REASON = f"this run builds from code; {MODEL_COMMAND} adds them"
 # The same for a fast run, which writes no pages for `generate` to work on.
 INDEX_ONLY_RUN_REASON = f"this run writes no documentation; {FAST_TO_FULL_COMMAND} adds them"
+
+if TYPE_CHECKING:
+    from repowise.core.analysis.health.duplication.isolation import CloneScanAhead
 
 logger = structlog.get_logger(__name__)
 
@@ -260,6 +263,44 @@ def _build_pipeline_coverage(
         return {}, [], None, None
 
 
+def _analyzer_config(repo_path: Path | None, parsed_files: list[Any]) -> dict[str, object] | None:
+    """The overrides of ``.repowise/health-rules.json``; None without a usable file."""
+    if repo_path is None:
+        return None
+    from repowise.core.analysis.health.config import HealthConfig
+
+    return HealthConfig.analyzer_config(repo_path, [pf.file_info.path for pf in parsed_files])
+
+
+def start_clone_scan(
+    repo_path: Path, parsed_files: list[Any], git_meta_map: dict[str, dict]
+) -> CloneScanAhead | None:
+    """Start the health pass's clone scan now, so it runs beside the index checkpoint.
+
+    None when the pass does not want it, when the scan would share this
+    process, or when the machine has no core or memory for a second one: the
+    pass then runs it itself.
+    """
+    from repowise.core.analysis.health.duplication.isolation import CloneScanAhead, runs_apart
+    from repowise.core.ingestion.git_indexer.indexer import git_worker_count
+
+    from .ingestion import parse_pool_workers
+
+    files = len(parsed_files)
+    if not runs_apart(files):
+        return None
+    if min(parse_pool_workers(files), git_worker_count(files)) < 2:
+        return None
+    try:
+        config = _analyzer_config(repo_path, parsed_files) or {}
+        if "dry_violation" in config.get("disabled_biomarkers", ()):
+            return None
+        return CloneScanAhead(parsed_files, git_meta_map, repo_path / ".repowise")
+    except Exception as exc:
+        logger.warning("clone_scan_not_started_ahead", error=str(exc))
+        return None
+
+
 async def _run_health_analysis(
     graph_builder: Any,
     git_meta_map: dict[str, dict],
@@ -267,13 +308,13 @@ async def _run_health_analysis(
     *,
     repo_path: Path | None = None,
     coverage_report_paths: list[Path] | None = None,
+    clone_scan: Any | None = None,
     progress: ProgressCallback | None,
 ) -> Any | None:
     """Run code-health analysis (complexity + biomarkers + scoring)."""
     try:
         from repowise.core.analysis.communities import file_community_labels
         from repowise.core.analysis.health import HealthAnalyzer
-        from repowise.core.analysis.health.config import HealthConfig
 
         if progress:
             # Two ticks per parsed file: one when its AST walk completes,
@@ -306,16 +347,9 @@ async def _run_health_analysis(
             coverage_map=coverage_map,
             duplication_cache_dir=(repo_path / ".repowise") if repo_path is not None else None,
             repo_root=repo_path,
+            clone_scan=clone_scan,
         )
-
-        # Load per-file override rules from `.repowise/health-rules.json`.
-        # Missing or malformed file → empty config (no-op).
-        analyzer_config: dict[str, object] | None = None
-        if repo_path is not None:
-            cfg = HealthConfig.load(repo_path)
-            if cfg.has_overrides():
-                file_paths = [pf.file_info.path for pf in parsed_files]
-                analyzer_config = cfg.to_analyzer_config(file_paths)
+        analyzer_config = _analyzer_config(repo_path, parsed_files)
 
         def _step(_path: str) -> None:
             if progress:

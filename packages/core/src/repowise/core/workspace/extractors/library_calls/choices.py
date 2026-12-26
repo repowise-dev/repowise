@@ -32,6 +32,7 @@ def _sources(
 ) -> Iterator[Hashable]:
     """The places that choose what *expr* is, read in *frame*, but for the names in *seen*."""
     for found in within(expr) if steps > 0 else ():
+        project.budget.spend()
         if isinstance(found, Choice) and found.test is not None:
             yield from _sources(project, found.test, frame, steps, seen)
         elif isinstance(found, Name) and (frame.fn, found.name, frame.line) not in seen:
@@ -50,7 +51,7 @@ def _of_name(
     fn: Function | None = frame.fn
     while fn is not None:
         line = frame.line if fn is frame.fn else _END
-        live, settled = fn.reaching(name, line)
+        live, settled = project.budget.reaching(fn, name, line)
         for given in live:
             at = frame.at(fn, given.line)
             yield from _at(project, at, line, steps, seen)
@@ -80,6 +81,7 @@ def _at(
     """The assignment at *at*, the branches it is in that the reader on *read* is not, and what
     their tests ask."""
     fn, here = at.fn, at.fn.block(read)
+    project.budget.spend(1 + len(here) * len(fn.block(at.line)) // 100)
     yield fn, at.line
     for b, a in fn.block(at.line):
         if (b, a) not in here:

@@ -26,7 +26,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -51,6 +51,16 @@ _log = logging.getLogger("repowise.workspace.repo_contracts")
 
 #: ``repo_provenance`` key holding the uncommitted-files fingerprint.
 DIRTY_FP_KEY = "dirty_fp"
+
+
+@dataclass(frozen=True)
+class WalkedTree:
+    """The files an index run already walked, to extract from in place of a second walk."""
+
+    #: Repo-relative path to bytes; None for a file to read from disk.
+    files: Mapping[str, bytes | None]
+    #: ``TraversalStats.listed`` of that walk.
+    listed: int | None
 
 
 def repo_contracts_path(repo_path: Path) -> Path:
@@ -100,12 +110,15 @@ def drop_repo_contracts(repo_path: Path) -> None:
     stored.unlink(missing_ok=True)
 
 
-async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
+async def run_repo_contract_extraction(
+    repo_path: Path, walked: WalkedTree | None = None
+) -> RepoContractsResult:
     """Extract and match *repo_path*'s contracts into ``.repowise/contracts.json``.
 
     Raises on failure; the file is written atomically, so a failed run leaves
     the previous one in place. Does not read ``contracts.in_repo``: the
-    caller gates on it before importing this module.
+    caller gates on it before importing this module. *walked* is used only
+    while the repo still holds what it says.
     """
     from .contracts import _extraction_config_fingerprint
     from .extractors.masstransit import MessageTypeIndex
@@ -173,7 +186,16 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
                 service_links=outside,
             )
 
-    store, indexed = await _extract(repo_path, alias, contract_config, head, excludes, services)
+    # Asked after the fingerprint: an edit from here on differs from it, so the next run
+    # extracts again; one from before it is an edit the walk may have missed.
+    held = (
+        walked.files
+        if walked is not None and await asyncio.to_thread(_tree_stands, repo_path, excludes, walked)
+        else None
+    )
+    store, indexed = await _extract(
+        repo_path, alias, contract_config, head, excludes, services, held
+    )
     store.repo_provenance = {
         alias: {
             "head": head or "",
@@ -300,9 +322,12 @@ async def _extract(
     head: str | None,
     excludes: list[str],
     services: RepoServices,
+    held: Mapping[str, bytes | None] | None = None,
 ) -> tuple[ContractStore, bool]:
     """The contracts of all of *repo_path*, matched within itself, and whether
-    wiki.db was read. The caller writes them; this saves what each file held
+    wiki.db was read. *held* is the files to read in place of a walk.
+
+    The caller writes them; this saves what each file held
     (``route_reads.pkl``, ``call_reads.pkl``, ``probe_hits.pkl``) for the next run."""
     from .contracts import _extract_one_repo, _RepoExtraction, link_contracts
     from .extractors import build_message_type_index
@@ -350,6 +375,7 @@ async def _extract(
             route_reads=route_reads,
             call_reads=call_reads,
             probe_hits=probe_hits,
+            held=held,
         )
         contracts, stats = await _extract_one_repo(extraction, alias, repo_path)
     finally:
@@ -431,7 +457,7 @@ class _Relevance:
         name = path.name
         if path.suffix.lower() in self.extensions:
             return True
-        if name in (".gitignore", ".repowiseignore"):
+        if name.lower() in (".gitignore", ".repowiseignore"):
             return True  # moves what the walk sees
         if name == "go.mod" and ".go" in self.extensions:
             return True  # says which directory an import, and so a route's handler, is in
@@ -497,6 +523,21 @@ def _dirty_fingerprint(repo_path: Path, relevant: _Relevance) -> str | None:
     return h.hexdigest()[:16]
 
 
+def _tree_stands(repo_path: Path, excludes: list[str], walked: WalkedTree) -> bool:
+    """Whether a walk now would take the files *walked* took, unchanged since it read them.
+
+    Ceiling: a write between the two that keeps the size and puts the old time back.
+    (Outside Windows the change time tells even that.)
+    """
+    from repowise.core.ingestion.traverser import FileTraverser, UnlistableDirectoryError
+
+    try:
+        now = FileTraverser(repo_path, extra_exclude_patterns=excludes, js_test_configs=False)
+        return walked.listed is not None and now.listing() == walked.listed
+    except (OSError, UnlistableDirectoryError):  # the step's own walk names the folder
+        return False
+
+
 def _commits_leave_contracts_alone(
     repo_path: Path, base: str, head: str, relevant: _Relevance
 ) -> bool:
@@ -511,6 +552,7 @@ __all__ = [
     "DIRTY_FP_KEY",
     "RepoContractChange",
     "RepoContractsResult",
+    "WalkedTree",
     "diff_repo_contracts",
     "repo_contract_config",
     "repo_contracts_path",

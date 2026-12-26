@@ -14,8 +14,11 @@ or path dependency) are skipped — they are containers, not external systems.
 
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
+
+from repowise.core.config_text import load_toml
 
 try:
     import tomllib  # type: ignore[import-not-found]
@@ -71,7 +74,7 @@ def _parse_pyproject(
     manifest_path: Path, repo_root: Path, *, dependency_groups: bool = False
 ) -> list[ExternalSystemRecord]:
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        data = load_toml(manifest_path.read_text(encoding="utf-8"), manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return []
     if not isinstance(data, dict):
@@ -142,7 +145,10 @@ def _parse_requirements(
     manifest_path: Path, repo_root: Path, *, is_dev: bool
 ) -> list[ExternalSystemRecord]:
     try:
-        text = manifest_path.read_text(encoding="utf-8")
+        data = manifest_path.read_bytes()
+        # Windows PowerShell 5.1's ``>`` writes UTF-16; pip goes by the BOM too.
+        utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        text = data.decode("utf-16" if utf16 else "utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return []
     declared_in = manifest_path.relative_to(repo_root).as_posix()
@@ -231,7 +237,7 @@ def declared_requires_python(manifest_path: Path, repo_root: Path) -> DeclaredVe
     """
     try:
         text = manifest_path.read_text(encoding="utf-8")
-        data = tomllib.loads(text)
+        data = load_toml(text, manifest_path)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     file = manifest_path.relative_to(repo_root).as_posix()

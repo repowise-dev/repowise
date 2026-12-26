@@ -1061,34 +1061,23 @@ def _own_paths(pair: Any, row: Any) -> Any:
 
 
 async def change_structure(
-    session: Any, repo_id: str, repo_root: Path | str, row: Any, *, history: bool = False
+    session: Any, repo_id: str, repo_root: Path | str, row: Any, *, api: bool = True
 ) -> Any:
     """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
     rest of its checklist: what a summary is told, so it never contradicts them.
-    *history* also reads when the main line gained each measured symbol, which
-    only a window's ranking uses (``api_history``)."""
+    Without *api*, its interface is not compared, which is most of the cost: a
+    window compares its own two ends instead (:mod:`.interface`)."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
-    from repowise.core.changes import structure as st
-    from repowise.core.utc import as_utc
 
     root = str(repo_root)
     pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
-    api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
-    manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
-    facts = await _structure(session, repo_id, root, pair, manifest, api)
-    landed = getattr(row, "merged_at", None)
-    if not history or not facts.api or landed is None:
-        return facts
-    # When the main line gained each measured symbol, so a window can tell a
-    # symbol its reader never had from a real break (``ranking.mark_born``).
-    try:
-        found = await asyncio.to_thread(
-            st.api_history, root, pair, as_utc(landed).timestamp(), facts.api
+    compared: Any = Unavailable("not compared")
+    if api:
+        compared = await _guard(
+            _api_inputs(session, repo_id, root, pair, _statuses(pair, (), ()))
         )
-    except Exception as exc:  # the history is extra: losing it costs no other fact
-        logger.debug("change_history_failed", change=row.change_id, error=str(exc))
-        found = {}
-    return replace(facts, api_history=found)
+    manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
+    return await _structure(session, repo_id, root, pair, manifest, compared)
 
 
 async def _production_links(
@@ -1137,14 +1126,13 @@ async def _structure(
         return st.StructureFacts(**facts, links_reason=NO_INDEX, api_reason=NO_INDEX)
     added = [r["path"] for r in files if r["status"] == "added"]
     links = await _guard(_production_links(session, repo_id, root, added, manifest))
-    api_rows, api_reason, added_api = _api_facts(api)
+    api_rows, api_reason = _api_facts(api)
     return st.StructureFacts(
         **facts,
         links=None if isinstance(links, Unavailable) else links,
         links_reason=links.reason if isinstance(links, Unavailable) else None,
         api=api_rows,
         api_reason=api_reason,
-        api_added=added_api,
     )
 
 
@@ -1165,9 +1153,9 @@ async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[A
     return rows, None
 
 
-def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None, list[str]]:
+def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
     """The public API rows from the parsed sides, or ``None`` and why they were
-    not compared; then the public symbols the change added."""
+    not compared."""
     from repowise.core.changes import structure as st
 
     if isinstance(api, st.ApiInputs):
@@ -1180,8 +1168,8 @@ def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None, list[
             else None
         )
         impact = st.api_impact(api)
-        return st.api_rows(impact, api), missed, st.api_added(api)
-    return None, api.reason if isinstance(api, Unavailable) else "not compared", []
+        return st.api_rows(impact, api), missed
+    return None, api.reason if isinstance(api, Unavailable) else "not compared"
 
 
 __all__ = [

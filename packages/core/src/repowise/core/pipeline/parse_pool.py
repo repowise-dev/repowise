@@ -69,6 +69,10 @@ _STARTUP_TIMEOUT_S = 120
 # How often a running pool wakes up to check for a first Ctrl-C.
 _CANCEL_POLL_S = 0.25
 
+# How long a run that began narrow stays so. Longer means its files are slower
+# than their size says, or one hangs, and those behind it should not wait.
+_NARROW_FOR_S = 3.0
+
 
 class ParseTimeoutError(Exception):
     """A file's parse ran past the deadline; its worker was killed."""
@@ -169,6 +173,7 @@ class _Run:
         results: list[Any],
         timeout: float | None,
         on_done: Callable[[int, Any], None] | None,
+        first_workers: int | None = None,
     ) -> None:
         self.fn = fn
         self.items = items
@@ -178,7 +183,17 @@ class _Run:
         self.queue: deque[int] = deque(i for i, r in enumerate(results) if r is PENDING)
         # Tasks that were in flight when a worker died, retried one at a time.
         self.suspects: deque[int] = deque()
-        self.pool_has_run = False
+        self.first_workers = first_workers
+        # When the first pool was up: starting it is not time spent on the files.
+        self.began: float | None = None
+
+    def width(self, workers: int) -> int:
+        """The pool's size now: *first_workers* at first, then *workers*."""
+        if self.first_workers is None:
+            return workers
+        if self.began is not None and time.monotonic() - self.began >= _NARROW_FOR_S:
+            return workers
+        return min(self.first_workers, workers)
 
     def finish(self, idx: int, result: Any) -> None:
         self.results[idx] = result
@@ -226,49 +241,70 @@ class _Run:
         queue: deque[int],
         in_flight: dict[Future, tuple[int, float]],
         limit: int,
-    ) -> None:
+    ) -> bool:
+        """Hand out tasks up to *limit*; False when the pool turns out to be broken."""
         # In flight never exceeds the worker count, so every in-flight task is
         # running and its clock is its own parse time.
         while queue and len(in_flight) < limit:
             idx = queue.popleft()
-            in_flight[pool.submit(self.fn, self.items[idx])] = (idx, time.monotonic())
+            try:
+                future = pool.submit(self.fn, self.items[idx])
+            except Exception as exc:
+                queue.appendleft(idx)  # never ran, so it is no suspect
+                if isinstance(exc, BrokenProcessPool):
+                    return False
+                raise
+            in_flight[future] = (idx, time.monotonic())
+        return True
 
     def start(self, pool: ProcessPoolExecutor) -> None:
         """Run a no-op in *pool*; raise when it cannot, so the caller falls back.
 
         A pool that cannot start (spawn or import failure) is the
-        environment's fault, not a file's. Suspects are the exception: they
-        were in flight when a worker died, so they never go to an in-process
-        fallback, where a native crash would take the whole run down.
+        environment's fault, not a file's.
         """
-        try:
-            pool.submit(os.getpid).result(timeout=_STARTUP_TIMEOUT_S)
-        except Exception:
-            if self.pool_has_run:
-                while self.suspects:
-                    self.finish(self.suspects.popleft(), ParseWorkerCrashError("parse worker crashed"))
-            raise
-        self.pool_has_run = True
+        pool.submit(os.getpid).result(timeout=_STARTUP_TIMEOUT_S)
+        if self.began is None:
+            self.began = time.monotonic()
+
+    def blame_suspects(self) -> None:
+        """Record every suspect as crashed, before the caller falls back.
+
+        They were in flight when a worker died, so they never go to an
+        in-process fallback, where a native crash would take the whole run down.
+        """
+        while self.suspects:
+            self.finish(self.suspects.popleft(), ParseWorkerCrashError("parse worker crashed"))
 
     def round(self, workers: int) -> None:
         """Run tasks in one pool until the queue drains or the pool must go."""
         solo = bool(self.suspects)
         queue = self.suspects if solo else self.queue
-        limit = 1 if solo else workers
+        limit = 1 if solo else self.width(workers)
         pool = _new_pool(limit)
         in_flight: dict[Future, tuple[int, float]] = {}
         clean = False
+        waiting = len(queue)
         try:
             self.start(pool)
             while queue or in_flight:
-                self.dispatch(pool, queue, in_flight, limit)
-                done, _ = wait(in_flight, self.wait_budget(in_flight), FIRST_COMPLETED)
+                broken = not self.dispatch(pool, queue, in_flight, limit)
+                if broken and len(queue) == waiting:
+                    # It took no task at all, and the next one may not either.
+                    raise BrokenProcessPool("the pool broke before its first task")
+                budget = 0 if broken else self.wait_budget(in_flight)
+                done, _ = wait(in_flight, budget, FIRST_COMPLETED)
                 # A first Ctrl-C drops the queue; the ``finally`` kills the running workers.
                 check_cancelled()
-                if self.collect(done, in_flight):
+                if self.collect(done, in_flight) or broken:
                     self.on_broken(in_flight, solo)
                     return
-                if self.expire(in_flight):
+                # Files still wait behind a narrow start. The next round has the full width,
+                # so this happens once per run and drops at most the _NARROW_FOR_S of work
+                # its narrow workers did. Waiting for them would cost more: one hanging file
+                # would hold every other file until its deadline.
+                too_narrow = not solo and queue and limit < self.width(workers)
+                if self.expire(in_flight) or too_narrow:
                     self.requeue(in_flight, suspect=solo)
                     return
             clean = True
@@ -279,7 +315,7 @@ class _Run:
                 _kill_pool(pool)
 
     def on_broken(self, in_flight: dict[Future, tuple[int, float]], solo: bool) -> None:
-        if solo:
+        if solo and in_flight:
             # Alone in its pool, so this task is the one that killed it.
             (idx, _started) = next(iter(in_flight.values()))
             in_flight.clear()
@@ -296,17 +332,26 @@ def run_with_deadline(
     *,
     timeout: float | None,
     on_done: Callable[[int, Any], None] | None = None,
+    first_workers: int | None = None,
 ) -> None:
     """Run ``fn(item)`` for each :data:`PENDING` slot of *results* in a spawn pool.
+
+    *first_workers* is for work so small that starting *workers* interpreters
+    costs more than it: the run begins with that many, and if files still wait
+    after :data:`_NARROW_FOR_S` it goes on in a pool of *workers*.
 
     Fills *results* in place, aligned with *items*: the return value, the
     exception the task raised, or a :class:`ParseTimeoutError` /
     :class:`ParseWorkerCrashError` instance. ``on_done(index, result)`` runs in
-    the calling thread as each task resolves. A pool that cannot start raises,
-    with every slot it did not resolve left :data:`PENDING` for the caller's
-    fallback; slots that timed out or crashed are resolved, so a fallback
-    never runs those files again.
+    the calling thread as each task resolves. A pool that cannot start, or
+    breaks before it takes a task, raises, with every slot it did not resolve
+    left :data:`PENDING` for the caller's fallback; slots that timed out or
+    crashed are resolved, so a fallback never runs those files again.
     """
-    run = _Run(fn, items, results, timeout, on_done)
+    run = _Run(fn, items, results, timeout, on_done, first_workers)
     while run.queue or run.suspects:
-        run.round(workers)
+        try:
+            run.round(workers)
+        except Exception:
+            run.blame_suspects()
+            raise

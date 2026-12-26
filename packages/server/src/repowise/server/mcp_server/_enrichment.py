@@ -164,11 +164,13 @@ class CrossRepoEnricher:
     @classmethod
     def for_workspace(cls, ws_root: Path) -> CrossRepoEnricher:
         """The enricher over every artifact a workspace update wrote under *ws_root*."""
-        from repowise.core.workspace.breaking_change import BREAKING_CHANGES_FILENAME
-        from repowise.core.workspace.config import WORKSPACE_DATA_DIR
-        from repowise.core.workspace.conformance import CONFORMANCE_FILENAME
-        from repowise.core.workspace.contracts import CONTRACTS_FILENAME
-        from repowise.core.workspace.system_graph import SYSTEM_GRAPH_FILENAME
+        from repowise.core.workspace.config import (
+            BREAKING_CHANGES_FILENAME,
+            CONFORMANCE_FILENAME,
+            CONTRACTS_FILENAME,
+            SYSTEM_GRAPH_FILENAME,
+            WORKSPACE_DATA_DIR,
+        )
 
         data_dir = Path(ws_root) / WORKSPACE_DATA_DIR
         return cls(

@@ -332,8 +332,8 @@ def _refactor_measure(
             f"{evidence.get('group_count') or 'several'} loosely coupled groups"
         )
     if kind == "break_cycle" and evidence.get("cycle_size"):
-        idiom = " within one directory (idiomatic)" if evidence.get("idiom") else ""
-        return f"{name} is in an import cycle of {evidence['cycle_size']} files{idiom}"
+        inside = " inside one folder" if evidence.get("inside_folder") else ""
+        return f"{name} is in an import cycle of {evidence['cycle_size']} files{inside}"
     if kind == "extract_class" and evidence.get("method_count"):
         return (
             f"{sym}: {evidence['method_count']} methods in "

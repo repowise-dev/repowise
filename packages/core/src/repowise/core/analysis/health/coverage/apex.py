@@ -74,7 +74,7 @@ def _load(text: str) -> tuple[list[dict], list[dict]]:
     """``(entries, records)`` from any of the CLI's JSON shapes, empty when unreadable."""
     try:
         data = json.loads(text.lstrip(_BOM))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return [], []
     if isinstance(data, list):
         return _dicts(data), []

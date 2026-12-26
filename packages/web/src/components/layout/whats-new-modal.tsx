@@ -15,6 +15,7 @@ import { highlightRepoId, isNewer } from "@/lib/release-moment";
 import { useTranslations } from "next-intl";
 import { MOMENT_GROUND, MOMENT_GUTTER, MOMENT_MICRO, MOMENT_SHEET } from "./moment-shell";
 import { ReleaseHeader, ReleaseNotes, releaseName } from "./release-notes";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** How many earlier releases the switcher lists. */
 const EARLIER_SHOWN = 8;
@@ -106,7 +107,7 @@ export function WhatsNewModal({
                       href="https://github.com/repowise-dev/repowise/releases"
                       target="_blank"
                       rel="noreferrer"
-                      className="text-[var(--color-accent-primary)] underline"
+                      className={INLINE_LINK}
                     >
                       {chunks}
                     </a>

@@ -100,7 +100,7 @@ export function StatRibbon({
                 {s.label}
               </dt>
               <dd
-                className={`mt-1 text-xl font-semibold tabular-nums group-hover:text-[var(--color-accent-primary)] ${
+                className={`mt-1 text-xl font-semibold tabular-nums ${
                   s.valueColor ?? "text-[var(--color-text-primary)]"
                 }`}
               >
@@ -117,7 +117,7 @@ export function StatRibbon({
               <dt
                 className={`flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] ${
                   s.highlighted
-                    ? "text-[var(--color-accent-primary)]"
+                    ? "text-[var(--color-text-primary)]"
                     : "text-[var(--color-text-tertiary)]"
                 }`}
               >

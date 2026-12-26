@@ -547,6 +547,18 @@ def _rust_head_step(node: Node, src: str) -> str | Node | None:
     return _first_named_child(node)
 
 
+def rust_type_qualifier(type_node: Node, src: str) -> str | None:
+    """The path written before a Rust type's name: ``crate::a`` of ``&crate::a::B<T>``."""
+
+    def step(node: Node, src: str) -> str | Node | None:
+        if node.type != "scoped_type_identifier":
+            return _rust_head_step(node, src) if node.type != "type_identifier" else None
+        path = node.child_by_field_name("path")
+        return node_text(path, src) if path is not None else None
+
+    return _walk_to_head(type_node, src, step, 8)
+
+
 def _rust_type_param_name(param: Node, src: str) -> str | None:
     """Return the bound name of a ``type_parameter``/``const_parameter`` node.
 

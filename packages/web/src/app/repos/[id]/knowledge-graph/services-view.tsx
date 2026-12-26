@@ -32,7 +32,13 @@ export function ServicesView({ repoId, run, switcher }: { repoId: string; run: R
   const { searchParams, editParams } = useUrlParams(`/repos/${repoId}/knowledge-graph`);
   const state = useMemo(() => parseSystemPage((key) => searchParams.get(key)), [searchParams]);
   const onStateChange = useCallback(
-    (next: SystemPageState, navigates: boolean) => editParams((p) => writeSystemPage(p, next), navigates ? "push" : "replace"),
+    (next: SystemPageState, navigates: boolean) =>
+      editParams((p) => {
+        // The system page takes `view` for an old param of its own; here it names this view.
+        const view = p.get("view");
+        writeSystemPage(p, next);
+        if (view) p.set("view", view);
+      }, navigates ? "push" : "replace"),
     [editParams],
   );
   const { parts, connections } = useMemo(() => countView(buildView(undefined, run)), [run]);

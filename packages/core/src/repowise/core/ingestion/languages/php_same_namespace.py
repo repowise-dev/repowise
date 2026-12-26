@@ -28,9 +28,9 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from ..cohesion import DOC_COMMENT_HINT, SAME_NAMESPACE_HINT
+from ..cohesion import SAME_NAMESPACE_HINT
 from ..extractors.bindings.php import php_class_name
-from .scope_scan import FileScope, ScopeTier, emit_scope_edges
+from .scope_scan import FileScope, ScopeTier, emit_scope_edges, in_comments
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -219,13 +219,6 @@ def resolve_php_same_namespace_refs(
             shadowed=frozenset(bound),
         )
 
-    def comment_plan(path: str, text: str) -> FileScope:
-        code = plan(path, text)
-        return FileScope(
-            tiers=tuple(ScopeTier(hint=DOC_COMMENT_HINT, lookup=t.lookup) for t in code.tiers),
-            shadowed=code.shadowed,
-        )
-
     # The index above needs every file; only source scanning narrows to the
     # changed files during a graph patch.
     scan = set(texts) if scan_paths is None else set(texts) & scan_paths
@@ -243,7 +236,7 @@ def resolve_php_same_namespace_refs(
     return added + emit_scope_edges(
         graph,
         [(path, comments) for path, _, comments in split],
-        comment_plan,
+        lambda path, text: in_comments(plan(path, text)),
         skip_names=frozenset(),
         ident_re=_NAME_RE,
         declared_name=php_class_name,

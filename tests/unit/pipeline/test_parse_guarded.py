@@ -80,6 +80,14 @@ def test_timeouts_and_crashes_come_back_and_are_named(monkeypatch) -> None:
     assert parsed == ["parsed"]
 
 
+def test_a_file_the_parser_raises_on_is_named_too() -> None:
+    to_parse = _to_parse("odd.py", "fine.py")
+    message = ing.report_parse_failures(to_parse, [("/repo/odd.py", "no such node"), "parsed"])
+    assert message is not None
+    assert "Skipped 1 file(s)" in message
+    assert "odd.py (no such node)" in message
+
+
 def test_oversize_files_parsed_serially_after_pool(monkeypatch) -> None:
     calls: list[tuple[int, list[str]]] = []
 

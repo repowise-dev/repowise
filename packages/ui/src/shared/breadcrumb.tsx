@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
+import { cn } from "../lib/cn";
 
 export interface BreadcrumbSegment {
   label: string;
@@ -11,6 +12,9 @@ export interface BreadcrumbSegment {
 
 interface BreadcrumbProps {
   segments: BreadcrumbSegment[];
+  /** False when the trail stops above the page on screen, so its last step is a link too. */
+  endsAtCurrent?: boolean;
+  className?: string;
   LinkComponent?: React.ElementType<{
     href: string;
     className?: string;
@@ -18,15 +22,20 @@ interface BreadcrumbProps {
   }>;
 }
 
-export function Breadcrumb({ segments, LinkComponent = "a" }: BreadcrumbProps) {
+export function Breadcrumb({
+  segments,
+  endsAtCurrent = true,
+  className,
+  LinkComponent = "a",
+}: BreadcrumbProps) {
   if (segments.length === 0) return null;
 
   const Link = LinkComponent;
 
   return (
-    <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm">
+    <nav aria-label="Breadcrumb" className={cn("flex items-center gap-1 text-sm", className)}>
       {segments.map((segment, i) => {
-        const isLast = i === segments.length - 1;
+        const isLast = endsAtCurrent && i === segments.length - 1;
         return (
           <span key={i} className="flex items-center gap-1">
             {i > 0 && (

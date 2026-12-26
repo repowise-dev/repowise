@@ -181,7 +181,6 @@ def _selection_inputs(
         betweenness=graph_builder.betweenness_centrality(),
         community=graph_builder.community_detection(),
         community_info=community_info_map,
-        sccs=list(graph_builder.strongly_connected_components()),
         git_meta_map=None,
         config=config,
         kg_modules=kg_modules,
@@ -201,12 +200,12 @@ def build_dependencies(
     """Compute the structural file -> container-page map for cascade.
 
     Uses the same full-coverage selection the engine will use
-    (``select_all=True``), so the module/SCC page ids it derives match the ones
+    (``select_all=True``), so the module page ids it derives match the ones
     generation emits. Repo-wide ids are the overview + architecture pages
     (keyed by repo name) plus every persisted onboarding page.
     """
     # Full selection, not the ranked/budgeted path: cascade needs every
-    # module/SCC group's real page id, not a coverage-limited subset.
+    # module group's real page id, not a coverage-limited subset.
     # This runs on every `update` (post-commit hook, watcher, polling), so its
     # cost was benchmarked rather than assumed cheap: median 15.33ms select /
     # 23.48ms build_dependencies on a ~1,250-file repo, 137.86ms / 204.91ms on
@@ -228,7 +227,6 @@ def build_dependencies(
 
     return build_page_dependencies(
         module_groups=selection.module_groups,
-        scc_groups=selection.scc_groups,
         repo_wide_ids=repo_wide_ids,
         flow_pages_of=_flow_dependencies(parsed_files, graph_builder),
     )
@@ -262,7 +260,6 @@ def selection_page_ids(sel: Selection, repo_name: str) -> set[str]:
     ids: set[str] = set()
     ids.update(compute_page_id("file_page", p) for p in sel.file_page_paths)
     ids.update(compute_page_id("module_page", mg.key) for mg in sel.module_groups)
-    ids.update(compute_page_id("scc_page", scc_id) for scc_id, _ in sel.scc_groups)
     ids.update(compute_page_id("api_contract", p) for p in sel.api_contract_paths)
     ids.update(compute_page_id("infra_page", p) for p in sel.infra_paths)
     ids.update(
@@ -288,7 +285,7 @@ def build_ranked_seed(
 
     Runs the *budgeted* selection at ``coverage_pct`` (the same importance model
     ``repowise init`` uses at that coverage) and maps it to page ids. The
-    file / module / cycle / symbol content pages are what coverage rations;
+    file / module / symbol content pages are what coverage rations;
     the repo-wide and structural pages (overview, architecture, layers,
     onboarding) are always included when unwritten, as init emits them at every
     coverage. Only ids that exist as template pages survive: a written page is

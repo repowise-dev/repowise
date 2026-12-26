@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...utc import as_utc
 from ..batches import scalars_in
 from ..models import (
+    GitMetadata,
     Page,
     PageVersion,
     Repository,
@@ -514,9 +515,7 @@ async def prune_page_versions(
     return deleted
 
 
-async def _trim_snapshotted(
-    session: AsyncSession, repository_id: str, page_ids: list[str]
-) -> None:
+async def _trim_snapshotted(session: AsyncSession, repository_id: str, page_ids: list[str]) -> None:
     """Hold each page that just took a snapshot to its repository's cap."""
     if not page_ids:
         return
@@ -596,9 +595,7 @@ async def upsert_pages_from_generated(
             _apply_page_upsert(
                 session,
                 existing_by_id.get(gp.page_id),
-                keep_existing_prose=_would_bury_prose(
-                    existing_by_id.get(gp.page_id), gp.metadata
-                ),
+                keep_existing_prose=_would_bury_prose(existing_by_id.get(gp.page_id), gp.metadata),
                 page_id=gp.page_id,
                 repository_id=repository_id,
                 page_type=gp.page_type,
@@ -638,21 +635,21 @@ async def backfill_related_pages(
     repository_id: str,
     *,
     import_edges: list[tuple[str, str]] | None = None,
-    git_meta_map: dict[str, dict] | None = None,
     pagerank: dict[str, float] | None = None,
-    skip_page_ids: set[str] | None = None,
 ) -> int:
     """Recompute ``metadata['related_pages']`` across every persisted page.
 
-    LLM-free, so every update flavor (docs, index-only, workspace) can heal
+    LLM-free, so an init runs it once its document sections are written, and
+    every update flavor (docs, index-only, workspace) can heal
     pages generated before related-pages shipped — or drifted by new
     imports — without a regeneration run.
 
-    Selection module groups exist only during full generation, so this
-    recompute covers the other three reasons and *preserves* any existing
-    same-module entries instead of stripping them. ``skip_page_ids`` exempts
-    pages the current run already attached (their metadata is fresher than
-    anything this recompute could produce).
+    Pages this run generated are read again too: they were linked before the
+    document sections were written, and from a selection of changed files,
+    which does not know the modules.
+
+    Co-change partners are the stored ones of every file, which the caller has
+    written for the files it re-indexed.
 
     Returns the number of rows whose metadata changed.
     """
@@ -660,7 +657,7 @@ async def backfill_related_pages(
     # module-load time (same pattern as load_prior_pages above).
     from types import SimpleNamespace
 
-    from repowise.core.generation.related_pages import attach_related_pages
+    from repowise.core.generation.related_pages import attach_related_pages, module_of_path
 
     # Five columns, not whole ORM rows. The recompute reads nothing but the
     # id, type, title, target path and metadata, while ``select(Page)`` also
@@ -683,10 +680,14 @@ async def backfill_related_pages(
             Page.freshness_status != "tombstone",
         )
     )
-    skip = skip_page_ids or set()
-    rows = [r for r in result.all() if r.id not in skip]
+    rows = result.all()
     if not rows:
         return 0
+    partners = await session.execute(
+        select(GitMetadata.file_path, GitMetadata.co_change_partners_json).where(
+            GitMetadata.repository_id == repository_id
+        )
+    )
 
     shims = []
     prior_related: list[Any] = []
@@ -706,30 +707,33 @@ async def backfill_related_pages(
             )
         )
 
+    # No module page says who the siblings of these are: keep those no module took since.
+    has_module = module_of_path(shims)
+    loose = {row.id for row in rows if row.target_path not in has_module}
+    kept_siblings = {
+        row.id: [
+            target
+            for entry in before
+            if entry.get("reason") == "same-module"
+            and (target := entry.get("target_page_id")) in loose
+        ]
+        for row, before in zip(rows, prior_related, strict=True)
+        if before and row.id in loose
+    }
+
     attach_related_pages(
         # A link to a document opens its first section, so sections go in document order.
         sorted(shims, key=lambda s: s.metadata.get("start_line") or 0),  # type: ignore[arg-type]  # duck-typed GeneratedPage view
         import_edges=import_edges,
-        git_meta_map=git_meta_map,
+        git_meta_map={path: {"co_change_partners_json": found} for path, found in partners},
         pagerank=pagerank,
+        kept_siblings=kept_siblings,
     )
 
     updates: dict[str, str] = {}
     for row, shim, before in zip(rows, shims, prior_related, strict=True):
         after = shim.metadata.get("related_pages")
-        if after is None:
-            continue
-        # Preserve prior same-module entries — recomputing without module
-        # groups must not strip what a full generation attached.
-        if before:
-            seen_targets = {r.get("target_page_id") for r in after}
-            after.extend(
-                entry
-                for entry in before
-                if entry.get("reason") == "same-module"
-                and entry.get("target_page_id") not in seen_targets
-            )
-        if after == before:
+        if after is None or after == before:
             continue
         updates[row.id] = json.dumps(shim.metadata)
 
@@ -742,9 +746,7 @@ async def backfill_related_pages(
         page_rows = (
             (
                 await session.execute(
-                    select(Page).where(
-                        Page.repository_id == repository_id, Page.id.in_(batch)
-                    )
+                    select(Page).where(Page.repository_id == repository_id, Page.id.in_(batch))
                 )
             )
             .scalars()
@@ -1028,15 +1030,6 @@ async def get_stale_pages(
 #: repository deterministic targets are handled separately below by exact id.
 _FILE_SCOPED_PAGE_TYPES = frozenset({"file_page", "symbol_spotlight"})
 
-# Deterministic pages that describe the complete repository rather than one
-# file.  A scoped file render cannot refresh these, but update already rebuilds
-# the complete graph and can render an exact id from that view without a model.
-# Keep this deliberately narrow: module/overview/onboarding pages are
-# model-written (bar the ``is_model_free`` ones) and belong to
-# ``repowise generate --stale``; layer pages are
-# retired and swept independently.
-_UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES = frozenset({"scc_page"})
-
 # Model-written whole-repository pages an update re-renders only while they are
 # still the keyless rendering: refreshing one costs no tokens and writes over
 # no prose. Once a model has written one it waits for ``generate --stale``,
@@ -1068,10 +1061,7 @@ async def get_stale_update_targets(
             Page.repository_id == repository_id,
             Page.page_type.in_(
                 sorted(
-                    _FILE_SCOPED_PAGE_TYPES
-                    | _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES
-                    | _UPDATE_WIDE_STUB_PAGE_TYPES
-                    | MODEL_FREE_PAGE_TYPES
+                    _FILE_SCOPED_PAGE_TYPES | _UPDATE_WIDE_STUB_PAGE_TYPES | MODEL_FREE_PAGE_TYPES
                 )
             ),
             Page.freshness_status.in_(["stale", "expired"]),
@@ -1087,9 +1077,6 @@ async def get_stale_update_targets(
         if page_type in _UPDATE_WIDE_STUB_PAGE_TYPES:
             if provider_name == "template":
                 deterministic_ids.add(page_id)
-            continue
-        if page_type in _UPDATE_WIDE_DETERMINISTIC_PAGE_TYPES:
-            deterministic_ids.add(page_id)
             continue
         file_path = (target_path or "").split("::", 1)[0]
         if file_path:

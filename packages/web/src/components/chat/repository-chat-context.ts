@@ -116,6 +116,10 @@ function resolveEarlyRoute(route: string, subRoute?: string): ChatContext | null
   if (route === "docs" && subRoute === "coverage") {
     return { kind: "health", label: "Tests" };
   }
+  // A view of the docs, not a page called "drift".
+  if (route === "docs" && subRoute === "drift") {
+    return { kind: "documentation", label: "Doc drift" };
+  }
   if (
     (route === "code-health" || route === "health") &&
     subRoute === "refactoring-targets"

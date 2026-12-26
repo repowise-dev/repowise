@@ -14,7 +14,6 @@ the ``Directory.Build.props`` and ``global.json`` above it.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +22,7 @@ from xml.etree import ElementTree as ET
 
 import structlog
 
+from repowise.core.config_text import load_json, load_xml
 from repowise.core.fs_walk import UNITY_STATE_DIR_NAMES, glob_via, is_unity_state_dir
 from repowise.core.ingestion.declared_versions import DeclaredVersion, json_key_line
 from repowise.core.ingestion.xml_lines import parse_with_lines
@@ -413,7 +413,7 @@ def _using_items(path: Path) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Each ``<Using Include>`` (C#) or ``<Import Include>`` (VB) item in *path*,
     with the ``Condition`` on it and on each element around it."""
     try:
-        root = ET.parse(path).getroot()
+        root = load_xml(path.read_bytes(), path)
     except (ET.ParseError, OSError):
         return ()
     parents = {child: parent for parent in root.iter() for child in parent}
@@ -611,7 +611,7 @@ def global_json_sdk(text: str) -> str | None:
     """The ``sdk.version`` a ``global.json`` pins, or None. A leading BOM and comments are allowed."""
     text = _JSON_COMMENT_RE.sub(lambda m: m.group(1) or "", text.lstrip("\ufeff"))
     try:
-        sdk = json.loads(text).get("sdk")
+        sdk = load_json(text, _GLOBAL_JSON).get("sdk")
     except (ValueError, AttributeError):
         return None
     version = sdk.get("version") if isinstance(sdk, dict) else None

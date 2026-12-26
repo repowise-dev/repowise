@@ -22,7 +22,7 @@ class TestJson5Parser:
           },
         }
         """
-        data = parse_json5(raw)
+        data = parse_json5(raw, "module.json5")
         assert data is not None
         assert data["name"] == "entry"
         assert data["dependencies"]["libspektralab.so"] == "file:./src/main/cpp/types/libspektralab"
@@ -35,7 +35,7 @@ class TestJson5Parser:
           tags: ['a, b: c', "x,]"],
         }
         """
-        data = parse_json5(raw)
+        data = parse_json5(raw, "module.json5")
         assert data == {"label": "Hello, world: demo", "tags": ["a, b: c", "x,]"]}
 
 

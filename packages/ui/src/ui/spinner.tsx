@@ -29,7 +29,7 @@ export interface SpinnerProps
  * Not for page or panel content — that gets a matched `Skeleton`. Not for
  * determinate work with a real total — that gets `Progress`.
  *
- * Color inherits from the caller. Pass `text-[var(--color-accent-primary)]`
+ * Color inherits from the caller. Pass `text-[var(--color-text-secondary)]`
  * where the spinner is the subject rather than a detail of a control.
  */
 export function Spinner({ size = "md", label, className, ...props }: SpinnerProps) {

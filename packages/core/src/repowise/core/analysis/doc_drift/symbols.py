@@ -15,9 +15,10 @@ proof from git:
 The suggestion follows the defining file to HEAD and keeps the one same-kind
 symbol added since whose name is close to the old one.
 
-Process count does not grow with the number of names: one working-tree grep,
-one blame per document (line ranges chunked), one grep over every blame commit
-and one ``cat-file --batch`` for every file read. Every limit is a count, so a
+Process count does not grow with the number of names: one word search of the
+working tree, one blame per document (line ranges chunked), one word search over
+every blame commit (:mod:`.mentions`) and one ``cat-file --batch`` for every file
+read. Every limit is a count, so a
 run is deterministic; work past a limit is uncheckable as ``over-budget``.
 """
 
@@ -40,6 +41,7 @@ from repowise.core.test_paths import is_test_related_path
 
 from .constants import MARKDOWN_SUFFIXES
 from .extractor import symbol_name
+from .mentions import commit_mentions, tree_mentions
 from .models import DocReference, DriftVerdict
 from .resolver import Resolution
 from .suggest import NO_SUGGESTION, RenameLookup, Suggestion, git_renames, git_run
@@ -202,9 +204,13 @@ def resolve_symbols(
     root: Path,
     symbol_names: Collection[str],
     rename_lookup: RenameLookup | None = None,
+    contents: Mapping[str, bytes] | None = None,
 ) -> list[_Outcome]:
-    """One outcome per ``SYMBOL`` reference in *refs*, aligned with it."""
-    run = _Run(refs, root)
+    """One outcome per ``SYMBOL`` reference in *refs*, aligned with it.
+
+    *contents* are working-tree files the caller has read, by path under *root*.
+    """
+    run = _Run(refs, root, contents or {})
     pending = run.index_filter(symbol_names)
     by_doc = run.unmentioned(pending)
     by_commit = run.blame(by_doc)
@@ -220,9 +226,12 @@ class _Run:
     rest on; a step given nothing does nothing.
     """
 
-    def __init__(self, refs: Sequence[DocReference], root: Path) -> None:
+    def __init__(
+        self, refs: Sequence[DocReference], root: Path, contents: Mapping[str, bytes]
+    ) -> None:
         self.refs = refs
         self.root = root
+        self.contents = contents
         self.out: list[_Outcome] = [None] * len(refs)
         self.names = {i: symbol_name(ref.raw) for i, ref in enumerate(refs)}
         self.budget = _Budget()
@@ -250,7 +259,8 @@ class _Run:
         """Pending references whose name no non-document file mentions, by document."""
         if not pending:
             return {}
-        mentioned = _head_mentions(self.root, sorted({self.names[i] for i in pending}))
+        names = sorted({self.names[i] for i in pending})
+        mentioned = _head_mentions(self.root, names, self.contents)
         if mentioned is None:
             self.settle(pending, DriftVerdict.UNCHECKABLE, "git-failed")
             return {}
@@ -333,59 +343,23 @@ class _Run:
 # ---------------------------------------------------------------------------
 
 
-def _grep(root: Path, revs: Sequence[str], names: Sequence[str]) -> list[tuple[str, str]] | None:
-    """``(location, line)`` for every line mentioning one of *names* as a word.
-
-    *revs* empty greps the working tree, tracked and untracked; ``None`` when
-    the grep failed, so a failure never reads as "absent".
-    """
-    # One alternation on one line: git tries each ``-f`` line as a separate
-    # pattern, so a line per name costs a pass per name.
-    alternation = "|".join(re.escape(n) for n in names)
-    pattern = f"(^|[^A-Za-z0-9_])({alternation})([^A-Za-z0-9_]|$)\n".encode()
-    # The working tree without repowise's own directory: its untracked
-    # artifacts are written from this repository's code and documents, so a
-    # name in them is not a mention, and they can outweigh the tree itself.
-    where = list(revs) or ["--untracked", "--", ".", f":(exclude){_REPOWISE_DIR}"]
-    ran = git_run(
-        root, "grep", "-E", "-I", "-z", "-f", "-", *where,
-        stdin=pattern, timeout=_GIT_TIMEOUT_SECONDS, pathspec_magic=not revs,
-    )
-    if ran is None or ran[0] not in (0, 1):
-        return None
-    lines = ran[1].decode("utf-8", errors="replace").splitlines()
-    return [(loc, text) for loc, sep, text in (ln.partition("\0") for ln in lines) if sep]
-
-
-def _head_mentions(root: Path, names: Sequence[str]) -> set[str] | None:
+def _head_mentions(
+    root: Path, names: Sequence[str], contents: Mapping[str, bytes]
+) -> set[str] | None:
     """Which of *names* any non-document file in the working tree mentions."""
-    found = _grep(root, (), names)
-    if found is None:
-        return None
-    wanted = set(names)
-    mentioned: set[str] = set()
-    for path, text in found:
-        if not _is_document(path):
-            mentioned |= wanted.intersection(_WORD_RE.findall(text))
-    return mentioned
+    # Not repowise's own directory: its untracked artifacts are written from
+    # this repository's code and documents, so a name in them is not a mention,
+    # and they can outweigh the tree itself.
+    return tree_mentions(root, names, lambda p: not _is_document(p), contents, _REPOWISE_DIR)
 
 
 def _commit_mentions(
     root: Path, shas: Sequence[str], names: Sequence[str]
 ) -> dict[tuple[str, str], set[str]] | None:
     """``{(commit, name): non-test source paths mentioning it}`` over every commit."""
-    found = _grep(root, shas, names)
-    if found is None:
-        return None
-    wanted = set(names)
-    out: dict[tuple[str, str], set[str]] = {}
-    for location, text in found:
-        sha, _, path = location.partition(":")
-        if not _is_source(path) or is_test_related_path(path):
-            continue
-        for name in wanted.intersection(_WORD_RE.findall(text)):
-            out.setdefault((sha, name), set()).add(path)
-    return out
+    return commit_mentions(
+        root, shas, names, lambda p: _is_source(p) and not is_test_related_path(p)
+    )
 
 
 def _blame(root: Path, doc: str, lines: Sequence[int]) -> dict[int, str] | None:

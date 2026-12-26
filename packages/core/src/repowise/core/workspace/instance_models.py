@@ -195,9 +195,7 @@ class InstanceModels:
             return None  # ``import Repo as R``: a subclass may name it otherwise
         out: list[_Class] = []
         for mod in mods:
-            for node in ast.walk(mod.tree):
-                if not isinstance(node, ast.ClassDef):
-                    continue
+            for node in mod.classes:
                 hits = [self._is(mod, _unsubscript(b), node, parent) for b in node.bases]
                 if not any(h is not False for h in hits):
                     continue
@@ -458,7 +456,9 @@ class InstanceModels:
         one is nested in a block or cannot be read."""
         from .statement_sites import _import_source
 
-        stars = [s for s in ast.walk(package.tree) if isinstance(s, ast.ImportFrom) and _is_star(s)]
+        stars = [
+            s for s in package.import_statements if isinstance(s, ast.ImportFrom) and _is_star(s)
+        ]
         if not stars or any(s not in package.tree.body for s in stars):
             return None
         found = [self.repo.module_named(_import_source(package, s), package.path) for s in stars]
@@ -813,7 +813,7 @@ def _stores_in(mod: _Module) -> tuple[Counter[str], set[str]]:
     names it sets with ``setattr(x, "attr", v)`` / ``delattr(x, "attr")``."""
     stores: Counter[str] = Counter()
     by_name: set[str] = set()
-    for node in ast.walk(mod.tree):
+    for node in mod.nodes:
         if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
             stores[node.attr] += 1
         elif _by_name_call(node):
@@ -875,7 +875,7 @@ def _may_bind(mod: _Module, name: str) -> bool:
 
 
 def _has_star(mod: _Module) -> bool:
-    return any(isinstance(s, ast.ImportFrom) and _is_star(s) for s in ast.walk(mod.tree))
+    return any(isinstance(s, ast.ImportFrom) and _is_star(s) for s in mod.import_statements)
 
 
 def _defines_top(mod: _Module, name: str) -> bool:

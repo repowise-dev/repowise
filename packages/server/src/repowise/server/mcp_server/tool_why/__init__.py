@@ -1,7 +1,7 @@
 """MCP Tool 4: get_why, intent archaeology and decision search.
 
-One module per mode over shared layers; importing the package registers the
-tool and re-exports the names tests read. Monkeypatch a collaborator on the
+One module per mode over shared layers; ``tool`` answers the tool ``_declared``
+lists, and the package re-exports the names tests read. Monkeypatch a collaborator on the
 module that looks it up (e.g. ``path_mode.describe_decision_currency``), not here.
 """
 

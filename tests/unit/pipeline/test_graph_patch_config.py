@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from repowise.core.ingestion.cpp_active_arms import database_reads
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.config_inputs import (
     _digest,
@@ -112,6 +113,9 @@ def _update(
 
 def _assert_equals_full(tree: Path, patched: Any, dest: Path) -> None:
     shutil.copytree(tree, dest, ignore=shutil.ignore_patterns(".repowise"))
+    if (config := tree / ".repowise" / "config.yaml").is_file():
+        (dest / ".repowise").mkdir()
+        shutil.copy2(config, dest / ".repowise")
     full = build_repo_graph(dest, [], collect_sources=True)[2]
     assert _graph(patched) == _graph(full)
 
@@ -600,6 +604,102 @@ def test_unindexed_edits_a_step_opens_fall_back(
 
     assert not patched.patch_plan.eligible
     assert reason in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def _database(flags: str) -> str:
+    entry = {"directory": ".", "file": "lib/far.c", "command": f"cc {flags} -c lib/far.c"}
+    return json.dumps([entry])
+
+
+# Two headers of one name: only the flags of a compile database say which is meant.
+_TWO_HEADERS = {
+    ".gitignore": "/out/\n",
+    "inc/a/far.h": "int far(void);\n",
+    "inc/b/far.h": "int far(void);\n",
+    "lib/far.c": "#include <far.h>\nint x(void) { return far(); }\n",
+    "out/keep.txt": "\n",
+    "compile_commands.json": _database("@out/flags.txt"),
+}
+_OWN_NAME = {".repowise/config.yaml": "compile_commands: conf/db.json\n", "conf/note.json": "{}\n"}
+
+
+@pytest.mark.parametrize(
+    ("before", "edits"),
+    [
+        pytest.param({}, {"out/flags.txt": "-Iinc/b\n"}, id="response-file-added"),
+        pytest.param({"out/flags.txt": "-Iinc/b\n"}, {"out/flags.txt": None}, id="response-file-removed"),
+        pytest.param(
+            {"out/flags.txt": "-Iinc/a\n"}, {"out/flags.txt": "-Iinc/b\n"}, id="response-file-edited"
+        ),
+        pytest.param(
+            {"out/flags.txt": "@out/more.opt\n", "out/more.opt": "-Iinc/a\n"},
+            {"out/more.opt": "-Iinc/b\n"},
+            id="response-file-of-a-response-file",
+        ),
+        pytest.param(
+            {
+                "compile_commands.json": _database("@out/flags.txt").replace("@", "\\u0040"),
+                "out/flags.txt": "-Iinc/a\n",
+            },
+            {"out/flags.txt": "-Iinc/b\n"},
+            id="response-file-named-with-an-escape",
+        ),
+        pytest.param(
+            {"compile_commands.json": _database("@lib/flags.sh"), "lib/flags.sh": "-Iinc/a\n"},
+            {"lib/flags.sh": "-Iinc/b\n"},
+            id="response-file-the-index-holds",
+        ),
+        pytest.param(
+            {"compile_commands.json": _database("@lib/flags.sh"), "lib/flags.sh": "-Iinc/b\n"},
+            {"lib/flags.sh": None},
+            id="response-file-the-index-held",
+        ),
+        pytest.param(
+            {"compile_commands.json": None, **_OWN_NAME, "conf/db.json": _database("-Iinc/a")},
+            {"conf/db.json": _database("-Iinc/b")},
+            id="database-under-its-own-name",
+        ),
+    ],
+)
+def test_what_a_compile_database_reads_falls_back(
+    tmp_path: Path, before: dict[str, str | None], edits: dict[str, str | None]
+) -> None:
+    """Its files carry include paths under any name, so no rule on names clears them."""
+    tree = tmp_path / "repo"
+    _write(tree, {k: v for k, v in {**_TWO_HEADERS, **before}.items() if v is not None})
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    patched = _update(tree, _snapshot(first), edits)
+
+    assert not patched.patch_plan.eligible
+    assert patched.patch_plan.reason == f"{next(iter(edits))}: a compile database reads this file"
+    included = [
+        [far for far in ("inc/a/far.h", "inc/b/far.h") if built.graph().has_edge("lib/far.c", far)]
+        for built in (first, patched)
+    ]
+    assert included[0] != included[1]
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_a_linked_response_file_counts_under_both_names(tmp_path: Path) -> None:
+    _write(tmp_path, {"compile_commands.json": _database("@out/flags.txt"), "out/a.opt": "", "b.opt": ""})
+    try:
+        (tmp_path / "out/flags.txt").symlink_to(tmp_path / "out/a.opt")
+    except OSError:
+        pytest.skip("this account cannot make symlinks")
+
+    assert database_reads(tmp_path, ["out/flags.txt", "out/a.opt", "b.opt"]) == {"out/flags.txt", "out/a.opt"}
+
+
+def test_files_no_compile_database_names_are_patched(tmp_path: Path) -> None:
+    tree = tmp_path / "repo"
+    _write(tree, {**_TWO_HEADERS, "out/flags.txt": "-Iinc/b\n", "docs/a.html": "<p>a</p>\n"})
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+
+    patched = _update(tree, seed, {"out/keep.txt": "-Iinc/a\n", "docs/a.html": "<p>b</p>\n"})
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 
