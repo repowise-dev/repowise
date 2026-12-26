@@ -347,6 +347,29 @@ class CSharpPerfDialect(IterableSources):
             return False  # invocation / element access / this -> not a type path
         return False
 
+    def zero_timeout_wait(self, node: Node) -> bool:
+        """``Wait(0)`` / ``Wait(TimeSpan.Zero)`` is a poll, not a block.
+
+        A zero timeout makes ``Wait`` return at once with "is it done yet", the
+        drain-what-is-ready loop over a ``SemaphoreSlim`` /
+        ``ManualResetEventSlim`` that then awaits the rest. ``Wait()``,
+        ``Wait(50)``, ``Wait(token)`` and ``Wait(timeout)`` with a variable keep
+        the caller on the thread, so they still fire.
+        """
+        parts = self.call_parts(node)
+        if parts is None:
+            return False
+        method, _, args = parts
+        if method != "Wait" or len(args) != 1:
+            return False
+        arg = args[0]
+        if arg.type == "integer_literal":
+            return _int_literal_value(_text(arg)) == 0
+        if arg.type == "member_access_expression":
+            # ``TimeSpan.Zero``, and the same value written fully qualified.
+            return _text(arg).split(".")[-2:] == ["TimeSpan", "Zero"]
+        return False
+
     def task_already_complete(self, node: Node) -> bool:
         """True if the ``.Result`` / ``.Wait()`` / ``.GetAwaiter().GetResult()``
         receiver is a local task already awaited earlier in the method.
@@ -545,6 +568,15 @@ def _member_name(node: Node | None) -> str:
 
 def _member_object(node: Node | None) -> Node | None:
     return node.child_by_field_name("expression") if node is not None else None
+
+
+def _int_literal_value(text: str) -> int | None:
+    """The integer a C# literal spells, in any radix and with or without a suffix."""
+    raw = text.replace("_", "").rstrip("uUlL")
+    try:
+        return int(raw, 0)
+    except ValueError:
+        return None
 
 
 def _plain_name(node: Node | None) -> str:

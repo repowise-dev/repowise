@@ -889,6 +889,13 @@ class BasePerfDialect:
         """
         return False
 
+    def zero_timeout_wait(self, node: Node) -> bool:
+        """True if the blocking ``node`` passes a zero timeout, so it cannot
+        actually stall the caller. Used for the C# ``Wait(0)`` /
+        ``Wait(TimeSpan.Zero)`` poll. Default ``False``.
+        """
+        return False
+
     def unbounded_read_bound_methods(self) -> frozenset[str]:
         """Method names anywhere in a chain that prove a DB read is bounded.
 
