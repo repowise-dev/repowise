@@ -40,6 +40,7 @@ HAPPY_ORDER = [
     "rebuild_page_tree",
     "persist_kg",
     "purge_proposed_decisions_by_source",
+    "refresh_governance_findings",
     # After the session closes.
     "refresh_commit_health_after_update",
     "fts.ensure_index",
@@ -178,6 +179,7 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         "rebuild_page_tree",
         "persist_kg",
         "purge_proposed_decisions_by_source",
+        "refresh_governance_findings",
         "refresh_commit_health_after_update",
         "fts.ensure_index",
         "vectors.delete_many",
@@ -193,6 +195,7 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
                 "Page tree rebuild",
                 "Knowledge-graph persist",
                 "Decision purge",
+                "Governance findings",
             )
         ),
         f"Tombstone full-text removal: {FAILURE}",

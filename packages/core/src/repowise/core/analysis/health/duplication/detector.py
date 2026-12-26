@@ -194,29 +194,31 @@ def _spliced_gated_fields(
     return {"nonsurvivors": nonsurvivors, "nonsurvivor_keys": keys}
 
 
-def _partner_support(meta: dict[str, Any], partner_path: str) -> int:
-    """Commits *meta*'s file shares with *partner_path*.
+class _CoChange:
+    """How often two files changed together, each file's partners parsed once.
 
     The plain count, not the decayed weight: consumers render it as "co-changed
     N times" and compare it to a whole number.
     """
-    for p in parse_partners(meta.get("co_change_partners_json")):
-        if p.file_path == partner_path:
-            return p.support
-    return 0
 
+    def __init__(self, git_meta_map: dict[str, dict[str, Any]]) -> None:
+        self._meta = git_meta_map
+        self._support: dict[str, dict[str, int]] = {}
 
-def _co_change_score(
-    file_a: str,
-    file_b: str,
-    git_meta_map: dict[str, dict[str, Any]],
-) -> int:
-    """Bidirectional max — co-change matrices are stored per file, but
-    the same pair shows up from both sides, and a per-file cap can drop it from
-    one of them. Take the max."""
-    a_meta = git_meta_map.get(file_a, {}) or {}
-    b_meta = git_meta_map.get(file_b, {}) or {}
-    return max(_partner_support(a_meta, file_b), _partner_support(b_meta, file_a))
+    def _partners(self, path: str) -> dict[str, int]:
+        found = self._support.get(path)
+        if found is None:
+            found = self._support[path] = {}
+            raw = (self._meta.get(path) or {}).get("co_change_partners_json")
+            for p in parse_partners(raw):
+                found.setdefault(p.file_path, p.support)
+        return found
+
+    def score(self, file_a: str, file_b: str) -> int:
+        """Bidirectional max — co-change matrices are stored per file, but
+        the same pair shows up from both sides, and a per-file cap can drop it from
+        one of them. Take the max."""
+        return max(self._partners(file_a).get(file_b, 0), self._partners(file_b).get(file_a, 0))
 
 
 def _merge_adjacent_pairs(raw: list[ClonePair]) -> list[ClonePair]:
@@ -1273,11 +1275,12 @@ def _finalize_pairs(
     in it is kept as found.
     """
     skeleton = _SiblingSkeleton(files or {}, read_source)
+    co_change = _CoChange(meta_map)
     final: list[ClonePair] = []
     for p in merged:
         if min(p.a_line_count, p.b_line_count) < min_lines or skeleton.matches(p):
             continue
-        score = _co_change_score(p.file_a, p.file_b, meta_map)
+        score = co_change.score(p.file_a, p.file_b)
         if score:
             p = ClonePair(
                 file_a=p.file_a,

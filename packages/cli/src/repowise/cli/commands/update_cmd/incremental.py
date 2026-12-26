@@ -313,6 +313,13 @@ def _load_stored_function_mod_p80(repo_path: Any) -> int | None:
     return run_async(load_stored_function_mod_p80(repo_path, log=console.print))
 
 
+def _load_stored_file_signals(repo_path: Any) -> dict[str, Any] | None:
+    """What the index says of each file that a change elsewhere can move."""
+    from repowise.core.pipeline.incremental import load_stored_file_signals
+
+    return run_async(load_stored_file_signals(repo_path, log=console.print))
+
+
 def _load_stored_performance_callers(repo_path: Any, file_diffs: list[Any]) -> set[str] | None:
     """Old-side caller evidence for changed/deleted performance sinks."""
     from repowise.core.pipeline.incremental import load_stored_performance_callers
@@ -330,8 +337,10 @@ def _run_partial_analysis(
     file_diffs: list,
     source_map: dict[str, bytes] | None = None,
     stored_git_meta: dict[str, dict] | None = None,
+    git_decay_map: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
+    stored_file_signals: dict[str, Any] | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
     base_ref: str | None = None,
@@ -360,8 +369,10 @@ def _run_partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         coverage_map=coverage_map,
         log=console.print,
         timings=timings,

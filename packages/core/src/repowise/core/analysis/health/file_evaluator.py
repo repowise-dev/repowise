@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -250,6 +250,8 @@ class FileEvaluator:
     function_tests: FunctionTests | None = None
     #: Test files by file name (``coverage_actions.paired_test_index``).
     paired_test_files: dict[str, list[str]] | None = None
+    #: The files' git rows, when they are not the analyzer's own.
+    git_meta: Mapping[str, dict] | None = None
 
     def assess(
         self, pf: Any, fcx: FileComplexity
@@ -262,11 +264,7 @@ class FileEvaluator:
             if self.split_partial_types is None
             else self.split_partial_types.get(file_path, frozenset()),
         )
-        clones, dup_pct = self.analyzer._without_kit_clones(
-            file_path,
-            self.dup_report.pairs_by_file.get(file_path, []),
-            self.dup_report.duplication_pct.get(file_path),
-        )
+        clones, dup_pct = self.clones(file_path)
         source_lines = (
             _read_source_lines(pf.file_info.abs_path, self.analyzer.read_source)
             if clones
@@ -276,6 +274,14 @@ class FileEvaluator:
         findings, scores = self._findings(ctx, fcx)
         metric = self._metric(pf, fcx, ctx, scores, findings)
         return metric, findings, _Assessed(ctx, source_lines)
+
+    def clones(self, file_path: str) -> tuple[list[ClonePair], float | None]:
+        """The clone pairs that count for a file, and its duplication percentage."""
+        return self.analyzer._without_kit_clones(
+            file_path,
+            self.dup_report.pairs_by_file.get(file_path, []),
+            self.dup_report.duplication_pct.get(file_path),
+        )
 
     def suggest(
         self,
@@ -346,7 +352,8 @@ class FileEvaluator:
             if source_lines is not None and pf.file_info.is_test
             else {}
         )
-        file_git_meta = analyzer.git_meta_map.get(file_path, {}) or {}
+        rows = analyzer.git_meta_map if self.git_meta is None else self.git_meta
+        file_git_meta = rows.get(file_path, {}) or {}
         blame_idx_obj = file_git_meta.get("blame_index")
         return FileContext(
             file_path=file_path,

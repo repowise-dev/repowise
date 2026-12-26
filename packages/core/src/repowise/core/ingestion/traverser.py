@@ -20,9 +20,11 @@ from __future__ import annotations
 import configparser
 import errno
 import functools
+import hashlib
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -164,6 +166,9 @@ class TraversalStats:
     unlistable_dirs: list[str] = field(default_factory=list)
     """Repo-relative folders git tracks nothing in that could not be listed."""
     lang_counts: dict[str, int] = field(default_factory=dict)
+    listed: int | None = 0
+    """:meth:`FileTraverser.listing` as this walk took it, each file from before it
+    was read. None when a later listing could not vouch for what the walk read."""
     nested_repo_paths: list[str] = field(default_factory=list)
     """Repo-relative paths of the nested git repos behind ``skipped_nested_repo``.
 
@@ -283,10 +288,23 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-#: Unparsed formats read for statement sites (``workspace/statement_sites.py``):
-#: build files, JPA mappings, Spring settings, Prisma schemas and ``go.mod``.
+#: Unparsed formats a later read of the repository takes. For statement sites
+#: (``workspace/statement_sites.py``): build files, JPA mappings, Spring settings,
+#: Prisma schemas and ``go.mod``. For contracts: .NET project files, and a ``.ts``
+#: file whose content says it is no TypeScript.
 REPO_READ_EXTENSIONS: frozenset[str] = frozenset(
-    {".gradle", ".groovy", ".mod", ".prisma", ".properties", ".xml"}
+    {
+        ".csproj",
+        ".fsproj",
+        ".gradle",
+        ".groovy",
+        ".mod",
+        ".prisma",
+        ".properties",
+        ".ts",
+        ".vbproj",
+        ".xml",
+    }
 )
 
 #: Page and text templates no grammar reads. One names the scripts, exports and
@@ -721,6 +739,27 @@ class FileTraverser:
             return self._build_file_info(abs_path)
         finally:
             _START.path = _START.read = None
+
+    def listing(self) -> int | None:
+        """One number for every file the path rules keep, each with its times, size and id.
+
+        It moves when a file is written, added or taken away. What a walk makes of a
+        file follows from its place and its bytes, so two equal listings are two walks
+        that take the same files. It costs a fraction of :meth:`traverse`. None when a
+        file is there and tells nothing.
+        """
+        found = 0
+        for abs_path in self._walk():
+            try:
+                stat = abs_path.stat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            rel_str = str(abs_path)[self._root_cut :].replace(os.sep, "/")
+            if self._excluding_rule(abs_path, rel_str) is None:
+                found = _with_file(found, rel_str, stat)
+        return found
 
     def get_repo_structure(self, files: list[FileInfo] | None = None) -> RepoStructure:
         """Analyse high-level repo structure including monorepo detection.
@@ -1212,25 +1251,55 @@ class FileTraverser:
         log.debug("Skipping generated file", path=rel_str)
         return True
 
-    def _build_file_info(self, abs_path: Path) -> FileInfo | None:
+    def _note_listed(self, rel_str: str, stat: os.stat_result) -> None:
+        # Another write within the file system's time step would leave the same time.
+        just_written = stat.st_mtime >= time.time() - _TIME_STEP_SECONDS
+        with self._count_lock:
+            if just_written:
+                self.stats.listed = None
+            elif self.stats.listed is not None:
+                self.stats.listed = _with_file(self.stats.listed, rel_str, stat)
+
+    def _admit(self, abs_path: Path) -> tuple[str, os.stat_result, LanguageTag] | None:
+        """The file's repo-relative path, stat and language, or None (counted) when left out."""
+        _SNIFF.failed = False
+        try:
+            return self._judge(abs_path)
+        finally:
+            if _SNIFF.failed:  # locked for a moment: the next walk may read it
+                with self._count_lock:
+                    self.stats.listed = None
+
+    def _judge(self, abs_path: Path) -> tuple[str, os.stat_result, LanguageTag] | None:
         try:
             stat = abs_path.stat()
-        except OSError:
+        except FileNotFoundError:
             return None
-
-        size_bytes = stat.st_size
+        except OSError:
+            _SNIFF.failed = True
+            return None
         # Every caller passes a path ``_walk`` joined onto the root, so slicing
         # the root off is ``relative_to`` without a Path per file.
         rel_str = str(abs_path)[self._root_cut :].replace(os.sep, "/")
 
-        if self._skip_oversized(abs_path, rel_str, size_bytes):
+        if self._skip_oversized(abs_path, rel_str, stat.st_size):
+            if self._excluding_rule(abs_path, rel_str) is None:
+                self._note_listed(rel_str, stat)
             return None
         if (counter := self._excluding_rule(abs_path, rel_str)) is not None:
             self._count(counter)
             return None
-        language = self._resolve_language(abs_path, rel_str, size_bytes)
+        self._note_listed(rel_str, stat)
+        language = self._resolve_language(abs_path, rel_str, stat.st_size)
         if language is None or self._skip_generated(abs_path, rel_str, language):
             return None
+        return rel_str, stat, language
+
+    def _build_file_info(self, abs_path: Path) -> FileInfo | None:
+        if (admitted := self._admit(abs_path)) is None:
+            return None
+        rel_str, stat, language = admitted
+        size_bytes = stat.st_size
         extractor_name, extractor_version = _extractor_identity(abs_path, language)
 
         manifest_entry = (
@@ -1541,6 +1610,7 @@ def _head(abs_path: Path, source: bytes | None, size: int) -> bytes | None:
     try:
         return _file_start(abs_path, size)
     except OSError:
+        _SNIFF.failed = True
         return None
 
 
@@ -1760,6 +1830,7 @@ def _is_binary(abs_path: Path) -> bool:
     try:
         return b"\x00" in _file_start(abs_path, 8192)
     except OSError:
+        _SNIFF.failed = True
         return True
 
 
@@ -1824,6 +1895,7 @@ def _looks_minified(abs_path: Path) -> bool | None:
         with open(abs_path, "rb") as f:
             sample = f.read(_MINIFIED_SAMPLE_BYTES)
     except OSError:
+        _SNIFF.failed = True
         return None
     if not sample:
         return False
@@ -1858,6 +1930,7 @@ def _is_generated(abs_path: Path) -> bool:
             with open(abs_path, encoding="utf-8", errors="ignore") as f:
                 header = f.read(512)
     except OSError:
+        _SNIFF.failed = True
         return False
     return is_generated_header(header)
 
@@ -1867,6 +1940,7 @@ def _read_head(abs_path: Path) -> bytes:
     try:
         return _file_start(abs_path, 4096)
     except OSError:
+        _SNIFF.failed = True
         return b""
 
 
@@ -1966,6 +2040,7 @@ def _tail(abs_path: Path, size: int) -> bytes | None:
             f.seek(max(0, f.tell() - size))
             return f.read(size)
     except OSError:
+        _SNIFF.failed = True
         return None
 
 
@@ -2513,6 +2588,26 @@ def in_blocked_dir(
         )
         for depth, part in enumerate(dirs, 1)
     )
+
+
+#: The coarsest file time in use (FAT keeps even seconds).
+_TIME_STEP_SECONDS = 2
+
+
+def _with_file(listing: int, rel_str: str, stat: os.stat_result) -> int:
+    """*listing* with one more file, the same in whatever order the files come."""
+    line = f"{rel_str}\0{stat.st_mtime_ns} {stat.st_ctime_ns} {stat.st_size} {stat.st_ino}"
+    digest = hashlib.blake2b(line.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+    return (listing + int.from_bytes(digest)) % (1 << 128)
+
+
+class _Sniff(threading.local):
+    """Whether a read that decides if the walk takes a file failed in this thread."""
+
+    failed = False
+
+
+_SNIFF = _Sniff()
 
 
 def is_repowise_output(

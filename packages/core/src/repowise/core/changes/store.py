@@ -133,6 +133,7 @@ def _read_changes(
             since_sha=since,
             taken=taken,
             since_at=since_at,
+            cache_dir=repo_path / ".repowise",
         )
     finally:
         with contextlib.suppress(Exception):

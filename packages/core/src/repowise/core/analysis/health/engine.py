@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -60,6 +61,7 @@ from .file_evaluator import _mark_deepest_block as _mark_deepest_block
 from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
 from .models import HealthFileMetricData, HealthFindingData, HealthReport
+from .neighbours import NeighbourFile, StoredSignals, evaluate_neighbours
 from .perf import (
     CallGraphIndex,
     build_performance_opportunities,
@@ -475,6 +477,7 @@ class HealthAnalyzer:
         repo_function_mod_p80: int | None = None,
         timings: Any | None = None,
         duplication_files: set[str] | None = None,
+        stored: StoredSignals | None = None,
     ) -> HealthReport:
         """Analyze the configured parsed files.
 
@@ -502,6 +505,9 @@ class HealthAnalyzer:
         an update also carries the performance closure: files re-walked for
         their call paths, whose tokens did not move and whose clone pairs are
         already in the persisted index.
+
+        *stored* is what the index holds of the other files. With it, the report
+        names the ones this run's changes moved (:mod:`.neighbours`).
         """
         from repowise.core.pipeline.phase_timing import timed
 
@@ -511,6 +517,7 @@ class HealthAnalyzer:
             run,
             set(duplication_files) if duplication_files is not None else changed_set,
             timings,
+            stored.git_meta if stored is not None else None,
         )
         with timed(timings, "analysis.health.walk"):
             walked = self._walk_files(
@@ -524,6 +531,7 @@ class HealthAnalyzer:
             repo_function_mod_p80=repo_function_mod_p80,
             on_step=on_step,
             timings=timings,
+            stored=stored,
         )
 
     async def analyze_async(
@@ -588,14 +596,19 @@ class HealthAnalyzer:
         )
 
     def _duplication(
-        self, run: _RunConfig, changed: set[str] | None, timings: Any | None
+        self,
+        run: _RunConfig,
+        changed: set[str] | None,
+        timings: Any | None,
+        idle_git_meta: Mapping[str, dict] | None = None,
     ) -> DuplicationReport:
         """Clone pairs for the pass, found once up front so each file's
         biomarkers see their clone list; empty when disabled or on failure.
 
         Repo-wide even for an incremental run, since a changed file's clone
         partners may be unchanged files: *changed* lets the detector splice
-        its persisted pair index instead of recomputing it all.
+        its persisted pair index instead of recomputing it all, and
+        *idle_git_meta* weighs a pair by the history of its unchanged side.
         """
         from repowise.core.pipeline.phase_timing import timed
 
@@ -618,7 +631,7 @@ class HealthAnalyzer:
                 else:
                     report = detect_clones(
                         self.parsed_files,
-                        self.git_meta_map,
+                        {**(idle_git_meta or {}), **self.git_meta_map},
                         cache_dir=self.duplication_cache_dir,
                         source_reader=self.read_source,
                         changed_files=changed,
@@ -805,6 +818,11 @@ class HealthAnalyzer:
         except Exception as exc:
             log.warning("health_walk_pool_unavailable", error=str(exc))
 
+    def _walk_file(self, pf: Any, vocab: AssertVocabulary) -> FileComplexity:
+        """One more file's walk after :meth:`_walk_files`, whose loaded cache serves it."""
+        request = _walk_request_or_empty(self, pf, vocab)
+        return request if isinstance(request, FileComplexity) else self._finish_walk(pf, request)
+
     def _finish_walk(self, pf: Any, request: tuple[str | None, WalkJob]) -> FileComplexity:
         key, job = request
         try:
@@ -823,6 +841,7 @@ class HealthAnalyzer:
         repo_function_mod_p80: int | None,
         on_step: Any | None,
         timings: Any | None,
+        stored: StoredSignals | None = None,
     ) -> HealthReport:
         """Everything after the walk, shared by :meth:`analyze` and
         :meth:`analyze_async` so the two paths cannot drift apart."""
@@ -854,6 +873,10 @@ class HealthAnalyzer:
             )
         with timed(timings, "analysis.health.evaluate"):
             metrics, findings, suggestions = self._evaluate_all(evaluator, walked, on_step)
+        neighbours: list[NeighbourFile] = []
+        if stored is not None:
+            with timed(timings, "analysis.health.neighbours"):
+                neighbours = evaluate_neighbours(self, evaluator, stored)
         # KPIs are repo-wide; on an incremental run they would be biased
         # by the changed-files subset. Skip them in that case — the
         # ``persist`` step recomputes KPIs from the merged DB rows.
@@ -869,6 +892,7 @@ class HealthAnalyzer:
             kpis=kpis,
             function_blame_rows=self._function_blame_rows(walked),
             execution_roles=execution_roles,
+            neighbours=neighbours,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
             repo_function_mod_p80=full_repo_fn_mod_p80,

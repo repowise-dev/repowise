@@ -504,6 +504,15 @@ async def follow_adr_files(ctx: IncrementalPersist) -> None:
     await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
 
 
+async def refresh_governance(ctx: IncrementalPersist) -> None:
+    # Hotspots are ranked again on every update, and the steps above can retire
+    # a decision. A docs update does this after its own decision steps.
+    from repowise.core.pipeline.persist import refresh_governance_findings
+
+    with timed(ctx.timings, "persist.governance"):
+        await refresh_governance_findings(ctx.session, ctx.repo_id)
+
+
 def _files_came_or_went(ctx: IncrementalPersist) -> bool:
     """Whether a file was added, deleted or renamed: only then can an ADR move."""
     return any(fd.status != "modified" for fd in ctx.file_diffs or [])
@@ -736,6 +745,7 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     Step("Decision purge", purge_retired_decisions),
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
+    Step("Governance findings", refresh_governance),
     Step(
         "Deferred page staleness",
         defer_pages,
