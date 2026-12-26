@@ -139,9 +139,7 @@ class MemoryStore:
         self.conversations: dict[str, StoredConversation] = {}
         self.messages_by_conv: dict[str, list[tuple[StoredMessage, str | None]]] = {}
 
-    async def get_or_create(
-        self, *, repository_id, title, scope, namespace, external_ref, principal_id, policy_json
-    ):
+    async def get_or_create(self, *, repository_id, title, scope, namespace, external_ref, principal_id, policy_json):
         if namespace is not None and external_ref is not None:
             found = await self.find(namespace, external_ref)
             if found is not None:
@@ -206,9 +204,7 @@ class MemoryStore:
 
     def _add(self, conversation_id, role, content, key) -> str:
         rows = self.messages_by_conv[conversation_id]
-        message = StoredMessage(
-            id=f"{conversation_id}-m{len(rows) + 1}", role=role, content=content
-        )
+        message = StoredMessage(id=f"{conversation_id}-m{len(rows) + 1}", role=role, content=content)
         rows.append((message, key))
         return message.id
 
@@ -278,9 +274,7 @@ async def test_default_policy_shows_only_read_only_tools(store):
 
 async def test_allowlist_narrows_the_schemas_sent_to_the_model(store):
     provider = ScriptedProvider([[_text("hi")]])
-    session = await _open(
-        store, provider, policy=SessionPolicy(tool_allowlist=frozenset({"get_risk"}))
-    )
+    session = await _open(store, provider, policy=SessionPolicy(tool_allowlist=frozenset({"get_risk"})))
 
     await session.send("hello")
 
@@ -289,14 +283,9 @@ async def test_allowlist_narrows_the_schemas_sent_to_the_model(store):
 
 async def test_a_hidden_tool_named_by_the_model_never_runs(store):
     tools = FakeTools()
-    provider = ScriptedProvider(
-        [[_tool("t1", "gen_code"), _tool("t2", "get_context")], [_text("done")]]
-    )
+    provider = ScriptedProvider([[_tool("t1", "gen_code"), _tool("t2", "get_context")], [_text("done")]])
     session = await _open(
-        store,
-        provider,
-        tools=tools,
-        policy=SessionPolicy(tool_allowlist=frozenset({"get_risk", "gen_code"})),
+        store, provider, tools=tools, policy=SessionPolicy(tool_allowlist=frozenset({"get_risk", "gen_code"}))
     )
 
     result = await session.send("generate")
@@ -317,15 +306,9 @@ async def test_artifact_metadata_comes_from_the_catalog_entry(store):
     events = await _collect(session.stream("q"))
 
     artifacts = {e["tool_name"]: e["artifact"] for e in events if e["type"] == "tool_result"}
-    assert (artifacts["get_risk"]["type"], artifacts["get_risk"]["presentation"]) == (
-        "risk",
-        "table",
-    )
+    assert (artifacts["get_risk"]["type"], artifacts["get_risk"]["presentation"]) == ("risk", "table")
     assert artifacts["get_risk"]["evidence"]["basis"] == "measured"
-    assert (artifacts["missing"]["type"], artifacts["missing"]["presentation"]) == (
-        "generic",
-        "generic",
-    )
+    assert (artifacts["missing"]["type"], artifacts["missing"]["presentation"]) == ("generic", "generic")
     assert artifacts["missing"]["evidence"]["basis"] == "unknown"
 
 
@@ -462,18 +445,10 @@ async def test_hooks_see_usage_and_can_add_events(store):
 async def test_get_or_create_resumes_by_namespace_and_external_ref(store):
     provider = ScriptedProvider(lambda i: [_text("ok")])
     first = await _open(
-        store,
-        provider,
-        namespace="bot",
-        external_ref="T1/C2/123.4",
-        policy=SessionPolicy(max_tool_loops=4),
+        store, provider, namespace="bot", external_ref="T1/C2/123.4", policy=SessionPolicy(max_tool_loops=4)
     )
     again = await _open(
-        store,
-        provider,
-        namespace="bot",
-        external_ref="T1/C2/123.4",
-        policy=SessionPolicy(max_tool_loops=9),
+        store, provider, namespace="bot", external_ref="T1/C2/123.4", policy=SessionPolicy(max_tool_loops=9)
     )
     other = await _open(store, provider, namespace="other", external_ref="T1/C2/123.4")
 
@@ -489,18 +464,12 @@ async def test_a_conversation_of_another_repository_is_not_found(store):
 
     with pytest.raises(SessionNotFoundError):
         await ChatSession.open(
-            scope=elsewhere,
-            provider=ScriptedProvider([]),
-            conversation_id=session.id,
-            store=store,
-            tools=FakeTools(),
+            scope=elsewhere, provider=ScriptedProvider([]), conversation_id=session.id, store=store, tools=FakeTools()
         )
 
 
 async def test_a_retried_send_returns_the_stored_reply(store):
-    provider = ScriptedProvider(
-        lambda i: [_tool(f"t{i}", "get_risk")] if i == 0 else [_text("answer")]
-    )
+    provider = ScriptedProvider(lambda i: [_tool(f"t{i}", "get_risk")] if i == 0 else [_text("answer")])
     session = await _open(store, provider)
 
     first = await session.send("q", idempotency_key="k1")
@@ -724,11 +693,7 @@ def _show_view_turns(provider_ref: list) -> Callable[[int], list]:
             return [_tool("t1", "get_risk")]
         if index == 1:
             stamped = json.loads(provider_ref[0].calls[1]["messages"][-1]["content"])
-            arguments = {
-                "artifact_id": stamped["artifact_id"],
-                "view": "table",
-                "options": {"path": "files"},
-            }
+            arguments = {"artifact_id": stamped["artifact_id"], "view": "table", "options": {"path": "files"}}
             return [_tool("t2", SHOW_VIEW_TOOL, arguments)]
         return [_text("See the table.")]
 
@@ -759,9 +724,7 @@ async def test_show_view_streams_a_view_and_the_result_carries_it(store):
 async def test_show_view_is_offered_under_the_read_only_ceiling_but_follows_the_allowlist(store):
     open_provider = ScriptedProvider([[_text("x")]])
     await (await _open(store, open_provider)).send("q")
-    narrow = ScriptedProvider(
-        [[_tool("t1", SHOW_VIEW_TOOL, {"artifact_id": "a", "view": "table"})], [_text("x")]]
-    )
+    narrow = ScriptedProvider([[_tool("t1", SHOW_VIEW_TOOL, {"artifact_id": "a", "view": "table"})], [_text("x")]])
     result = await (
         await _open(store, narrow, policy=SessionPolicy(tool_allowlist=frozenset({"get_risk"})))
     ).send("q")
@@ -792,15 +755,11 @@ async def test_a_key_reused_with_another_message_conflicts(store):
 
 
 def _figure_turns(answer: str) -> Callable[[int], list]:
-    return lambda i: (
-        [_text("Let me look. "), _tool("t1", "get_risk")] if i == 0 else [_text(answer)]
-    )
+    return lambda i: [_text("Let me look. "), _tool("t1", "get_risk")] if i == 0 else [_text(answer)]
 
 
 async def test_figures_are_checked_against_the_turns_tool_results(store):
-    session = await _open(
-        store, ScriptedProvider(_figure_turns("src/a.py has 3 fixes and 17 callers."))
-    )
+    session = await _open(store, ScriptedProvider(_figure_turns("src/a.py has 3 fixes and 17 callers.")))
 
     events = await _collect(session.stream("how risky is a.py?"))
 
@@ -836,11 +795,7 @@ async def test_the_result_and_a_replay_carry_the_figures(store):
 
 async def test_a_figure_from_an_earlier_turns_tool_result_is_verified(store):
     provider = ScriptedProvider(
-        lambda i: (
-            [_tool("t1", "get_risk")]
-            if i == 0
-            else [_text("Noted." if i == 1 else "Still 3 fixes.")]
-        )
+        lambda i: [_tool("t1", "get_risk")] if i == 0 else [_text("Noted." if i == 1 else "Still 3 fixes.")]
     )
     session = await _open(store, provider)
 
@@ -898,16 +853,10 @@ async def test_find_suspects_is_offered_on_the_local_backend_and_runs(store, mon
 
     async def fake_run(arguments, repo):
         seen.append((arguments, repo))
-        return {
-            "suspects": [
-                {"id": "pr-2", "rank": 1, "signals": {"text": {"rank": 1, "evidence": []}}}
-            ]
-        }
+        return {"suspects": [{"id": "pr-2", "rank": 1, "signals": {"text": {"rank": 1, "evidence": []}}}]}
 
     monkeypatch.setattr(chat_session_mod, "run_find_suspects", fake_run)
-    provider = ScriptedProvider(
-        [[_tool("t1", SUSPECTS_TOOL, {"symptom": "login fails"})], [_text("pr-2")]]
-    )
+    provider = ScriptedProvider([[_tool("t1", SUSPECTS_TOOL, {"symptom": "login fails"})], [_text("pr-2")]])
     session = await _open(store, provider, tools=FakeLocal())
     result = await session.send("what broke login?")
 
@@ -917,12 +866,7 @@ async def test_find_suspects_is_offered_on_the_local_backend_and_runs(store, mon
 
     narrow = ScriptedProvider([[_text("x")]])
     await (
-        await _open(
-            store,
-            narrow,
-            tools=FakeLocal(),
-            policy=SessionPolicy(tool_allowlist=frozenset({"get_risk"})),
-        )
+        await _open(store, narrow, tools=FakeLocal(), policy=SessionPolicy(tool_allowlist=frozenset({"get_risk"})))
     ).send("q")
     assert SUSPECTS_TOOL not in narrow.calls[0]["tools"]
 

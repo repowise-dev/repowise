@@ -1032,7 +1032,9 @@ class ChatSession:
         content = turn.reply_content()
         await turn.check_figures(content)
         title = conversation_title(message, tool_names(turn.tool_calls)) if opening else None
-        message_id = await self.store.add_reply(self.id, content, title=title, usage=turn.usage)
+        message_id = await self.store.add_reply(
+            self.id, content, title=title, usage=turn.usage
+        )
         await self.hooks.on_usage(self.principal, conversation, turn.usage)
         outcome.result = _result_from_content(
             content,
