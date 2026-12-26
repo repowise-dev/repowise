@@ -31,13 +31,17 @@ from .._shared import _BATCH_SIZE, _now_utc
 
 # Upper bound on ``(test, source file)`` pairs persisted per repo: a trust
 # boundary, since the map is built from an uploaded report. Measured on this
-# repository's own suite with per-test contexts: 24.3 pairs and 25 covered
-# lines a pair per test, so a 50k-test suite is about 1.22M pairs (90 MB
-# stored). The cap is 1.6x that. Whole tests are kept, so a truncated map
-# stores at least this many pairs (at most one test's pairs more): readers
-# take ``pair_count >= MAX_TEST_COVERAGE_ROWS`` as "truncated" and run
-# everything rather than trust a map with tests missing.
-MAX_TEST_COVERAGE_ROWS = 2_000_000
+# repository's own suite in December 2026: 69k tests, 40.5 pairs a test, 2.80M
+# pairs (about 190 MB stored). The cap is 1.8x that; pairs a test grow with the
+# code base, so measure again before trusting it for long. Whole tests are
+# kept, so a truncated map stores at least this many pairs (at most one test's
+# pairs more): readers take ``pair_count >= MAX_TEST_COVERAGE_ROWS`` as
+# "truncated" and run everything rather than trust a map with tests missing.
+MAX_TEST_COVERAGE_ROWS = 5_000_000
+
+#: The cap before 0.66. A stored map keeps no flag that it was cut, so one cut
+#: there is told by its size (:func:`map_is_truncated`) until the next ingest.
+_OLD_MAX_TEST_COVERAGE_ROWS = 2_000_000
 
 #: Rows per bulk insert statement.
 _BULK_ROWS = 5_000
@@ -49,8 +53,16 @@ def map_is_truncated(summary: dict[str, Any]) -> bool:
     A cut keeps whole tests up to and past the cap (:func:`cap_test_map`), so a
     truncated map stores at least the cap's rows. Its readers take a file's
     missing tests as unknown then, never as untested.
+
+    A map cut at the older, lower cap holds that many rows plus less than one
+    test's, and a test has at most one row per source file. A whole map of
+    that size reads as cut too, which only runs more tests.
     """
-    return summary.get("pair_count", 0) >= MAX_TEST_COVERAGE_ROWS
+    pairs = summary.get("pair_count", 0)
+    past_old_cap = pairs - _OLD_MAX_TEST_COVERAGE_ROWS
+    return pairs >= MAX_TEST_COVERAGE_ROWS or (
+        0 <= past_old_cap < summary.get("source_file_count", 0)
+    )
 
 
 @dataclass(frozen=True)
