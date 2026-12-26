@@ -276,7 +276,70 @@ class GitIndexSummary:
     commit_limit: int | None = None
 
 
-_RENAME_RE = re.compile(r"\{(.*?) => (.*?)\}")
+_RENAME_ARROW = " => "
+#: Opening brace of git's rename marker: the start of the row or right after
+#: a ``/``, never a brace that belongs to a folder name.
+_RENAME_OPEN_RE = re.compile(r"(?:^|(?<=/))\{")
+
+
+def _git_rename_text(old_path: str, new_path: str) -> str:
+    """The row git prints for a rename, used to check a parsed marker."""
+    prefix = 0
+    for index in range(min(len(old_path), len(new_path))):
+        if old_path[index] != new_path[index]:
+            break
+        if old_path[index] == "/":
+            prefix = index + 1
+    floor = prefix - 1 if prefix else 0
+    suffix = 0
+    old_index = len(old_path)
+    new_index = len(new_path)
+    while old_index >= floor and new_index >= floor:
+        old_char = old_path[old_index] if old_index < len(old_path) else ""
+        new_char = new_path[new_index] if new_index < len(new_path) else ""
+        if old_char != new_char:
+            break
+        if old_char == "/":
+            suffix = len(old_path) - old_index
+        old_index -= 1
+        new_index -= 1
+    if prefix or suffix:
+        old_mid = old_path[prefix : len(old_path) - suffix]
+        new_mid = new_path[prefix : len(new_path) - suffix]
+        return f"{old_path[:prefix]}{{{old_mid} => {new_mid}}}{old_path[len(old_path) - suffix :]}"
+    return f"{old_path} => {new_path}"
+
+
+def _find_rename_marker(stat_path: str) -> tuple[int, int, str, str] | None:
+    """``(open_index, close_index, old_mid, new_mid)`` of git's ``{old => new}``.
+
+    Every boundary brace is tried and the split git itself would print is kept,
+    so a brace folder such as ``{{cookiecutter.slug}}`` is not mistaken for the
+    marker and a marker that renames such a folder still resolves.
+    """
+    fallback: tuple[int, int, str, str] | None = None
+    for opener in _RENAME_OPEN_RE.finditer(stat_path):
+        rest = stat_path[opener.end() :]
+        arrow = rest.find(_RENAME_ARROW)
+        if arrow < 0:
+            continue
+        old_mid = rest[:arrow]
+        after = rest[arrow + len(_RENAME_ARROW) :]
+        prefix = stat_path[: opener.start()]
+        for index, char in enumerate(after):
+            if char != "}":
+                continue
+            close_index = opener.end() + arrow + len(_RENAME_ARROW) + index
+            new_mid = after[:index]
+            suffix = stat_path[close_index + 1 :]
+            candidate = (opener.start(), close_index, old_mid, new_mid)
+            if fallback is None:
+                fallback = candidate
+            old_path = (prefix + old_mid + suffix).replace("//", "/")
+            new_path = (prefix + new_mid + suffix).replace("//", "/")
+            if _git_rename_text(old_path, new_path) == stat_path:
+                return candidate
+    return fallback
 
 
 def _extract_rename_paths(stat_path: str, known_paths: set[str]) -> tuple[str | None, str | None]:
@@ -307,12 +370,13 @@ def _extract_rename_paths(stat_path: str, known_paths: set[str]) -> tuple[str | 
 
 
 def _rename_sides(stat_path: str) -> tuple[str | None, str | None]:
-    m = _RENAME_RE.search(stat_path)
-    if m:
-        prefix = stat_path[: m.start()]
-        suffix = stat_path[m.end() :]
-        old_path = (prefix + m.group(1) + suffix).replace("//", "/")
-        new_path = (prefix + m.group(2) + suffix).replace("//", "/")
+    marker = _find_rename_marker(stat_path)
+    if marker is not None:
+        open_index, close_index, old_mid, new_mid = marker
+        prefix = stat_path[:open_index]
+        suffix = stat_path[close_index + 1 :]
+        old_path = (prefix + old_mid + suffix).replace("//", "/")
+        new_path = (prefix + new_mid + suffix).replace("//", "/")
         return old_path, new_path
     # Paths sharing no leading or trailing component get no braces: ``a.py => src/b.py``.
     old_path, sep, new_path = stat_path.partition(" => ")

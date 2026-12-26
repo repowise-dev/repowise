@@ -32,6 +32,40 @@ from repowise.core.ingestion.git_indexer.records import _extract_rename_paths
         ("a/{b => c}/d.py", "a/b/d.py", "a/c/d.py"),
         # No shared leading or trailing component: git prints no braces.
         ("a.py => src/b.py", "a.py", "src/b.py"),
+        # A file renamed inside a folder whose name has braces: the folder's
+        # brace is not the rename marker.
+        (
+            "{{cookiecutter.slug}}/{old.py => new.py}",
+            "{{cookiecutter.slug}}/old.py",
+            "{{cookiecutter.slug}}/new.py",
+        ),
+        # A brace folder itself renamed, in both directions.
+        (
+            "{{{cookiecutter.slug}} => app}/x.py",
+            "{{cookiecutter.slug}}/x.py",
+            "app/x.py",
+        ),
+        (
+            "{app => {{cookiecutter.slug}}}/x.py",
+            "app/x.py",
+            "{{cookiecutter.slug}}/x.py",
+        ),
+        # Braces inside the renamed names and the shared suffix.
+        (
+            "dir/{a}b.py => c}b.py}",
+            "dir/a}b.py",
+            "dir/c}b.py",
+        ),
+        (
+            "dir/{foo => bar}/weird}.py",
+            "dir/foo/weird}.py",
+            "dir/bar/weird}.py",
+        ),
+        (
+            "{a/{x => b}/y.py",
+            "a/{x/y.py",
+            "b/y.py",
+        ),
     ],
 )
 def test_rename_marker_forms(stat_path: str, want_old: str, want_new: str) -> None:

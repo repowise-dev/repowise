@@ -89,6 +89,29 @@ async def test_renamed_file_keeps_its_pre_rename_history(tmp_path, monkeypatch) 
     assert meta["a.py"]["prior_defect_raw_count"] == 0
 
 
+async def test_renamed_file_in_a_brace_folder_keeps_its_history(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_GIT_WINDOW_ANCHOR", "head")
+    repo = _repo(tmp_path)
+    old = "{{cookiecutter.slug}}/old.py"
+    new = "{{cookiecutter.slug}}/new.py"
+    for i in range(4):
+        _commit(
+            repo,
+            tmp_path,
+            {old: _BODY + f"# rev {i}\n"},
+            f"feat: extend old {i}",
+            f"2024-01-0{i + 1}T12:00:00",
+        )
+    _rename(repo, tmp_path, old, new, "refactor: rename old to new", "2024-02-01T12:00:00")
+    repo.close()
+
+    _s, rows = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_repo("r")
+    meta = {row["file_path"]: row for row in rows}
+
+    assert meta[new]["commit_count_total"] == 5
+    assert meta[new]["first_commit_at"].date().isoformat() == "2024-01-01"
+
+
 def test_deep_walk_continues_the_window_rename_trail(tmp_path) -> None:
     import git as gitpython
 
