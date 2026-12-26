@@ -76,6 +76,7 @@ function gitFacts(git: FileCardData["git"]): (Fact | null)[] {
     git.churn_percentile !== undefined
       ? { label: "Churn", value: `${formatTopPercentile(git.churn_percentile)} of files` }
       : null,
+    git.is_hotspot ? { label: "Hotspot", value: "Yes" } : null,
     git.temporal_hotspot_score != null
       ? { label: "Trend score", value: git.temporal_hotspot_score.toFixed(2) }
       : null,

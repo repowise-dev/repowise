@@ -12,6 +12,7 @@ import {
   formatNumber,
   ordinal,
 } from "../lib/format";
+import { FoldedList } from "../shared/folded-list";
 import { FilePath } from "../shared/file-path";
 import type { FileDetailGit } from "@repowise-dev/types/files";
 import { FileSection, Fig } from "./file-section";
@@ -209,8 +210,8 @@ export function FileHistoryTab({
         description={
           git.co_change_partners.length > 0 ? (
             <>
-              Files that land in the same commit as this one. The count is how many commits touched
-              both. A partner you did not expect is usually a coupling nobody wrote down.
+              Files that land in the same commit as this one, the strongest and most recent pairs
+              first. A partner you did not expect is usually a coupling nobody wrote down.
             </>
           ) : (
             "Files that repeatedly land in the same commit as this one appear here once the history has enough commits to be sure."
@@ -218,21 +219,18 @@ export function FileHistoryTab({
         }
       >
         {git.co_change_partners.length > 0 && (
-          <ul className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
-            {git.co_change_partners.slice(0, 8).map((p) => (
+          <FoldedList>
+            {git.co_change_partners.map((p) => (
               <li key={p.file_path}>
                 <A
                   href={partnerHref(p.file_path)}
-                  className="-mx-2 flex items-baseline justify-between gap-3 rounded px-2 py-2.5 transition-colors hover:bg-[var(--color-bg-elevated)]"
+                  className="-mx-2 flex rounded px-2 py-2.5 transition-colors hover:bg-[var(--color-bg-elevated)]"
                 >
                   <FilePath path={p.file_path} fold className="text-[var(--color-text-primary)]" />
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
-                    {p.co_change_count}&times;
-                  </span>
                 </A>
               </li>
             ))}
-          </ul>
+          </FoldedList>
         )}
       </FileSection>
     </div>

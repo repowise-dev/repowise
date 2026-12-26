@@ -53,8 +53,8 @@ export default async function CoveragePage({
   const fresh = pages.filter((p) => p.freshness_status === "fresh").length;
   const stale = pages.filter((p) => p.freshness_status === "stale").length;
   const outdated = pages.filter((p) => p.freshness_status === "outdated").length;
-  const freshPct = total > 0 ? Math.round((fresh / total) * 100) : 0;
-  const behind = stale + outdated;
+  const freshPct = total > 0 ? Math.floor((fresh / total) * 100) : 0;
+  const behind = total - fresh;
 
   return (
     <div className="flex flex-col h-full">
