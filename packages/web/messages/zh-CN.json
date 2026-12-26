@@ -1664,7 +1664,7 @@
       },
       "reason": "发现了 {evidence}",
       "copyPrompt": "复制提示词",
-      "copyPromptFor": "复制用于连接 {title} 的提示词",
+      "copyPromptFor": "复制提示词，用于连接 {title}",
       "copied": "已复制",
       "copyFailed": "无法复制",
       "setupGuide": "设置指南",

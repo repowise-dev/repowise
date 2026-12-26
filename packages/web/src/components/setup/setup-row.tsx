@@ -105,6 +105,8 @@ export function SetupRowView({ row, action, children }: Props) {
   );
 }
 
+const STEP_NOTE = "mt-2 text-xs leading-relaxed text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]";
+
 /**
  * The row's command, or a plugin's steps in the order they are taken: install,
  * settings the person fills in, the secret they set in their own terminal, and
@@ -115,18 +117,26 @@ function RowCommands({ row }: { row: SetupRow }) {
   const tp = useTranslations("setup.row.plugin");
   const steps = row.steps ?? [{ kind: "run" as const, command: row.command }];
   return (
-    <CommandFold labels={{ show: t("showCommand"), hide: t("hideCommand") }}>
-      {steps.map((step) => (
-        <div key={step.command}>
-          {step.kind !== "run" && (
-            <p className="mt-2 text-xs leading-relaxed text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-              {step.kind === "secret" ? tp("secret", { key: step.key }) : t("fillNote", { placeholder: "<value>" })}
-            </p>
-          )}
-          <CommandLine plain command={step.command} />
-        </div>
-      ))}
-    </CommandFold>
+    <>
+      {/* The prompt leaves this step to the person, so it stays in view. */}
+      {steps.map((step) =>
+        step.kind === "secret" ? (
+          <p key={step.command} className={STEP_NOTE}>
+            {tp("secret", { key: step.key })}
+          </p>
+        ) : null,
+      )}
+      <CommandFold labels={{ show: t("showCommand"), hide: t("hideCommand") }}>
+        {steps.map((step, i) => (
+          <div key={step.command}>
+            {step.kind === "fill" && steps[i - 1]?.kind !== "fill" && (
+              <p className={STEP_NOTE}>{t("fillNote", { placeholder: "<value>" })}</p>
+            )}
+            <CommandLine plain command={step.command} />
+          </div>
+        ))}
+      </CommandFold>
+    </>
   );
 }
 

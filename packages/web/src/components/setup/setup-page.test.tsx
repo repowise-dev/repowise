@@ -336,10 +336,11 @@ describe("rows a setup rule raises", () => {
     const el = (await screen.findByRole("img", { name: "Sentry" })).closest("[data-row]") as HTMLElement;
     const row = within(el);
     expect(row.queryByText("repowise plugins add sentry")).toBeNull();
+    // The prompt leaves the secret to the person, so its note shows unopened.
+    expect(row.getByText(/set in your terminal on purpose/)).toBeTruthy();
     showCommand(el);
     expect(row.getByText("Each production error names its function.")).toBeTruthy();
     expect(row.getByText("repowise plugins add sentry")).toBeTruthy();
-    expect(row.getByText(/set in your terminal on purpose/)).toBeTruthy();
     expect(row.getByText("repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN")).toBeTruthy();
     fireEvent.click(row.getByRole("button", { name: /^Copy prompt/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
@@ -359,6 +360,7 @@ describe("rows a setup rule raises", () => {
             command: "repowise config set plugins.sentry.org '<value>'",
             commands: [
               { purpose: "Org", mcp: null, cli: "repowise config set plugins.sentry.org '<value>'" },
+              { purpose: "Project", mcp: null, cli: "repowise config set plugins.sentry.project '<value>'" },
               { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
               { purpose: "First sync", mcp: null, cli: "repowise sources sync --source sentry" },
             ],
@@ -373,7 +375,8 @@ describe("rows a setup rule raises", () => {
     const text = el.textContent!;
     expect(text.indexOf("plugins.sentry.org")).toBeLessThan(text.indexOf("set-secret"));
     expect(text.indexOf("set-secret")).toBeLessThan(text.indexOf("sources sync"));
-    expect(row.getByText(/Replace <value> with your own/)).toBeTruthy();
+    // Once over a run of settings.
+    expect(row.getAllByText(/Replace <value> with your own/)).toHaveLength(1);
     expect(row.getByText("repowise config set plugins.sentry.org '<value>'")).toBeTruthy();
   });
 
