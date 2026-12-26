@@ -2307,3 +2307,13 @@ def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
     assert code_origin(path, mixed + "using System;", project="playnite") == "production"
     bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
     assert code_origin(path, bare, project="playnite") == "production"
+
+
+def test_owes_a_test_exempts_infra_languages_like_dockerfile() -> None:
+    from repowise.core.code_origin import owes_a_test, path_origin
+
+    assert path_origin("Dockerfile") == "production"
+    assert owes_a_test("Dockerfile") is False
+    assert owes_a_test("deploy/Dockerfile") is False
+    assert owes_a_test("src/app.py") is True
+    assert owes_a_test("src/core.clj") is True
