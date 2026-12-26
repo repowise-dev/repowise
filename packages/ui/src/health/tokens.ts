@@ -277,18 +277,12 @@ export function riskInk(risk01: number): string {
   return "var(--color-success)";
 }
 
-export function coverageColor(pct: number): string {
-  if (pct < 30) return "bg-[var(--color-error)]";
-  if (pct < 60) return "bg-[var(--color-warning)]";
-  if (pct < 80) return "bg-[var(--color-caution)]";
-  return "bg-[var(--color-success)]";
-}
-
-/** Halfway from amber to green: `--color-caution` itself reads as Partial's amber. */
-const COVERAGE_SOLID = "color-mix(in srgb, var(--color-success) 50%, var(--color-caution))";
+/** Green toward the ink: `--color-caution` reads as Partial's amber, and any mix with it
+ * falls under AA as text in the light theme. */
+const COVERAGE_SOLID = "color-mix(in srgb, var(--color-success) 55%, var(--color-text-primary))";
 
 /**
- * Coverage as a band, at the thresholds {@link coverageColor} already paints.
+ * Coverage as a band. `color` is a CSS value, not a Tailwind class.
  *
  * One function for the same reason `healthBand()` is one function: the coverage
  * lede prints the label, the figure takes the colour and the distribution bar
@@ -308,7 +302,7 @@ export function coverageTextColor(pct: number | null | undefined): string {
   if (pct < 30) return "text-[var(--color-error)]";
   if (pct < 60) return "text-[var(--color-warning)]";
   if (pct < 80)
-    return "text-[color-mix(in_srgb,var(--color-success)_50%,var(--color-caution))]";
+    return "text-[color-mix(in_srgb,var(--color-success)_55%,var(--color-text-primary))]";
   return "text-[var(--color-success)]";
 }
 
