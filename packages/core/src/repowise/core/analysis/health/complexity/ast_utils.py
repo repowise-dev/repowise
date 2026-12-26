@@ -425,11 +425,7 @@ def _is_bound_value(node: Node, holder: Node) -> bool:
 
 def _find_call_callback_callee(node: Node) -> str | None:
     parent = node.parent
-    while parent is not None and parent.type in {
-        "parenthesized_expression",
-        "as_expression",
-        "satisfies_expression",
-    }:
+    while parent is not None and parent.type in _TRANSPARENT_LAMBDA_PARENTS:
         parent = parent.parent
     if parent is None or parent.type != "arguments":
         return None
@@ -441,9 +437,18 @@ def _find_call_callback_callee(node: Node) -> str | None:
         return None
     path = _node_text(callee)
     if not _PLAIN_PATH.fullmatch(path):
-        # A chained callee (``z.object({...}).superRefine``) would carry every
-        # argument in its text; its identifier path names the same call.
-        path = ".".join(_identifier_chain(callee, lower=False))
+        # A chained callee (``new Command().name(...).action``) keeps only
+        # its root (assigned variable if any, else first identifier) and the
+        # final method name.
+        segments = _identifier_chain(callee, lower=False)
+        if not segments:
+            return None
+        if len(segments) == 1:
+            path = segments[0]
+        else:
+            bound = _find_assigned_lambda_name(call)
+            root = bound if bound and _PLAIN_PATH.fullmatch(bound) else segments[0]
+            path = f"{root}.{segments[-1]}"
     if len(path) > _MAX_CALLEE_PATH:
         # Start the kept tail at a segment boundary; one identifier longer than
         # the cap has none, so its own tail stands.
