@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import Any
 
+from repowise.core.analysis.health.history_refresh import REFRESHABLE_MARKERS
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import logger
@@ -26,10 +28,10 @@ async def refresh_unchanged_history(
     """
     from repowise.core.analysis.health.config import HealthConfig
     from repowise.core.analysis.health.history_refresh import (
-        REFRESHABLE_MARKERS,
         active_contributors,
         git_meta_rows_to_map,
         refresh_history,
+        refreshed_markers,
     )
     from repowise.core.persistence.crud import (
         get_all_git_metadata,
@@ -52,6 +54,12 @@ async def refresh_unchanged_history(
     if not git_meta:
         return 0
 
+    # A file without a git row left the index.
+    function_churn, function_mod_p80 = await _follow_function_churn(
+        session, repo_id, {}, gone=lambda path: path not in git_meta
+    )
+    markers = refreshed_markers(function_churn)
+
     findings_by_path: dict[str, list[Any]] = {}
     for finding in await get_detected_findings(session, repo_id):
         findings_by_path.setdefault(finding.file_path, []).append(finding)
@@ -63,6 +71,8 @@ async def refresh_unchanged_history(
         languages=await get_file_language_map(session, repo_id),
         repo_active_contributors_90d=active_contributors(git_meta),
         config=HealthConfig.analyzer_config(repo_path, list(stored)),
+        function_churn=function_churn,
+        repo_function_mod_p80=function_mod_p80,
     )
     if not refreshed:
         return 0
@@ -79,7 +89,9 @@ async def refresh_unchanged_history(
         if _numbers_moved(r, stored[r.file_path])
     ]
     finding_writes = [
-        r for r in refreshed if _history_findings_moved(r, findings_by_path.get(r.file_path, []))
+        r
+        for r in refreshed
+        if _history_findings_moved(r, findings_by_path.get(r.file_path, []), markers)
     ]
     if not metric_writes and not finding_writes:
         return 0
@@ -105,9 +117,50 @@ async def refresh_unchanged_history(
         repo_id=repo_id,
         metric_rows=len(metric_writes),
         finding_rows=len(finding_writes),
-        markers=len(REFRESHABLE_MARKERS),
+        markers=len(markers),
     )
     return len(finding_writes)
+
+
+async def _follow_function_churn(
+    session: Any,
+    repo_id: str,
+    measured: Mapping[str, list[Any]],
+    *,
+    gone: Callable[[str], bool],
+) -> tuple[dict[str, list[Any]] | None, int | None]:
+    """The stored function changes and their bar, once this run's are in.
+
+    *measured* replaces the counts of its files, those of a *gone* file are
+    dropped, and the bar moves with them. An index from before the counts were
+    kept has ``None`` and keeps its bar until a full index counts every function:
+    one taken from the changed files alone would be of a few busy files.
+    """
+    from repowise.core.analysis.health.function_churn import function_mod_p80
+    from repowise.core.persistence.crud import get_repo_function_churn, set_repo_function_churn
+
+    stored, bar = await get_repo_function_churn(session, repo_id)
+    if stored is None:
+        return None, bar
+    churn = {path: rows for path, rows in stored.items() if not gone(path)} | measured
+    if churn != stored:
+        bar = function_mod_p80(churn) or bar
+        await set_repo_function_churn(session, repo_id, churn, bar)
+    return churn, bar
+
+
+async def _put_in_function_churn(
+    session: Any, repo_id: str, report: Any, changed_paths: list[str]
+) -> None:
+    """Follow the changed, renamed and deleted files of a partial *report*."""
+    churn = getattr(report, "function_churn", None) or {}
+    gone = {
+        *changed_paths,
+        *(getattr(report, "renamed_paths", None) or ()),
+        *(getattr(report, "deleted_paths", None) or ()),
+    }
+    measured = {path: churn[path] for path in changed_paths if path in churn}
+    await _follow_function_churn(session, repo_id, measured, gone=gone.__contains__)
 
 
 def _numbers_moved(refreshed: Any, stored: Any) -> bool:
@@ -130,17 +183,18 @@ def _differs(new: float | None, old: float | None, places: int) -> bool:
     return round(new, places) != round(float(old), places)
 
 
-def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
+def _history_findings_moved(
+    refreshed: Any, stored_findings: list[Any], markers: frozenset[str] = REFRESHABLE_MARKERS
+) -> bool:
     """Whether the git-derived findings themselves changed.
 
     Compared on what a reader sees — which markers fired, where, and how
     severely — so a file keeps its finding ids and their ages across an update
-    that re-derived the same history. Performance findings are left out: the
-    rewrite skips them, so a difference in one would never settle.
+    that re-derived the same history. A function hotspot also tells the bar it
+    was judged by. Performance findings are left out: the rewrite skips them, so
+    a difference in one would never settle.
     """
-    from repowise.core.analysis.health.history_refresh import REFRESHABLE_MARKERS
-
-    if _any_resolved(stored_findings, REFRESHABLE_MARKERS):
+    if _any_resolved(stored_findings, markers):
         return True
     # By type too: a row from before the column names no dimension.
     performance = {
@@ -156,6 +210,7 @@ def _history_findings_moved(refreshed: Any, stored_findings: list[Any]) -> bool:
                 str(getattr(f, "severity", "")),
                 getattr(f, "function_name", None),
                 round(float(getattr(f, "health_impact", 0.0) or 0.0), 3),
+                f.reason if f.biomarker_type == "function_hotspot" else None,
             )
             for f in findings
             if getattr(f, "biomarker_type", "") not in performance
@@ -426,6 +481,8 @@ async def persist_partial_health(
         from repowise.core.persistence.crud import replace_git_function_blame_for_files
 
         await replace_git_function_blame_for_files(session, repo_id, fn_blame_rows)
+    # The refresh below judges every file by the bar these counts give.
+    await _put_in_function_churn(session, repo_id, report, changed_paths)
     # Only a full index rewrites the whole population, so rows an older version
     # scored for prose or configuration go here rather than lingering in the
     # average, and rows written before ``is_test`` existed get it from their

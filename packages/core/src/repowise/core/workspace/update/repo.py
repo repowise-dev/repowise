@@ -228,7 +228,7 @@ async def _incremental_repo_update(
     from ...pipeline.incremental.feature import incremental_graph_enabled
     from ...pipeline.incremental.repair import record_repair_marker
     from ...pipeline.phase_timing import PhaseTimings, timed
-    from ...pipeline.phases.git import drop_transient_git_signals
+    from ...pipeline.phases.git import drop_transient_git_signals, transient_git_signals
     from ...repo_config import load_repo_config
 
     alias = repo_path.name
@@ -311,6 +311,7 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
+    blame = transient_git_signals(git_meta_map) if rescore_health else None
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
     drop_transient_git_signals(list(git_meta_map.values()))
 
@@ -366,7 +367,7 @@ async def _incremental_repo_update(
     if rescore_health:
         with timed(timings, "rescore"):
             rescored_report = await _rescore_repo_health(
-                repo_path, graph_builder, parsed_files, merged_excludes, timings
+                repo_path, graph_builder, parsed_files, merged_excludes, blame, timings
             )
     security_rescanned = False
     if rescan_security:
@@ -419,6 +420,7 @@ async def _rescore_repo_health(
     graph_builder: Any,
     parsed_files: list,
     exclude_patterns: list[str],
+    blame: dict[str, dict[str, Any]] | None = None,
     timings: Any = None,
 ) -> Any:
     """Every file's health re-scored against the just-persisted history, or ``None``.
@@ -437,6 +439,7 @@ async def _rescore_repo_health(
             log=_log.info,
             # The changed-files health write that snapshots was skipped.
             snapshot=True,
+            blame=blame,
             timings=timings,
         )
     except Exception:

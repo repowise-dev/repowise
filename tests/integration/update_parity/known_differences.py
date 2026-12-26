@@ -199,10 +199,6 @@ TO_FIX = (
         ("break_a_clone",),
     ),
     Known(
-        "an update does not store the bar a function's commits are judged by",
-        ("repositories.function_mod_p80",),
-    ),
-    Known(
         "a function keeps its recent commits after they leave the window",
         ("git_function_blame.recent_mod_count",),
         ("cool_untouched_hotspots",),

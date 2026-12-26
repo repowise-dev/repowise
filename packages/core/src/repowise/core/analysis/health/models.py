@@ -251,6 +251,9 @@ class HealthReport:
     # function. Set only when the run actually saw the whole repo, so an
     # incremental run never offers its changed-files subset for storage.
     repo_function_mod_p80: int | None = None
+    # The changes of each walked file's functions (``function_churn``), by path; a
+    # file without any is absent. None when the run had no blame to count them by.
+    function_churn: dict[str, list[Any]] | None = None
     # Deterministic refactoring suggestions (``RefactoringSuggestion``), one
     # per detected opportunity. Produced by the refactoring layer in the same
     # per-file pass that produces findings; empty when the layer is disabled
