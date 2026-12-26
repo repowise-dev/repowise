@@ -78,6 +78,7 @@ function useDrawing({ view, dots, selected, filter, tracing, onClear, width, wid
     if (outside && band === OUTSIDE) onClear();
   };
   // The panel's room is always left free, so that choosing a part moves no box.
+  // Among dots, a folded band grows by the parts the chosen one touches.
   const room = Math.max(240, width - 2 * STAGE_PAD - 2 - (wide ? PANEL + SCROLL_BAR : 0));
   const drawing = useMemo(() => (dots ? drawRows : drawSystem)(view, { filter, room, measure, copy, opened: unfolded, keep, first }), [dots, view, filter, room, measure, copy, unfolded, keep, first]);
   return { drawing, fold };

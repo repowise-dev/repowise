@@ -142,6 +142,10 @@ describe("system page", () => {
     const changed = mount({ graph });
     expect(within(screen.getByRole("group", { name: "Map" })).getAllByRole("button").filter((b) => b.dataset.part).length).toBeGreaterThan(50);
     expect(screen.getByText("A bigger dot is used by more")).toBeInTheDocument();
+    // The map stays, so a chosen part is no step in the browser's history.
+    fireEvent.click(within(screen.getByRole("group", { name: "Map" })).getAllByRole("button").find((b) => b.dataset.part)!);
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ part: expect.any(String) }), false);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     const systems = screen.getByRole("region", { name: "Systems, most used first" });
     const first = within(systems).getAllByRole("rowheader")[0]!;
     fireEvent.click(within(first).getByRole("button"));

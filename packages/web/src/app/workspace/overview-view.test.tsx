@@ -182,10 +182,17 @@ describe("the workspace overview", () => {
     expect(text()).not.toContain("web calls api.");
     fireEvent.click(screen.getByRole("button", { name: "More" }));
     expect(text()).toContain("web calls api.");
-    // The text names these two, so their rows do not describe them again.
-    expect(screen.queryByText("The web service.")).toBeNull();
+    // Named only past the first sentence, so its row still says what it is.
+    expect(screen.getByText("The web service.")).toBeTruthy();
     expect(document.querySelector("header p a")!.getAttribute("href")).toBe("/repos/web-id/overview");
     expect(mocks.listChanges).not.toHaveBeenCalled();
+  });
+
+  it("does not describe a repository again that the first sentence names", async () => {
+    mocks.getWorkspaceBriefing.mockResolvedValue(briefing({ prose_status: "ready", overview: "web sells what api keeps. Together a shop." }));
+    show();
+    await screen.findByText(/Together|sells what/);
+    expect(screen.queryByText("The web service.")).toBeNull();
   });
 
   it("lists three pieces of work, and the rest on request", async () => {

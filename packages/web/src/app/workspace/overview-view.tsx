@@ -75,7 +75,8 @@ export function WorkspaceOverviewView({
   const aliases = useMemo(() => key.split("\n"), [key]);
   const connections = useConnections(shown?.links ?? NO_LINKS, aliases);
   const facts = new Map((shown?.repos ?? []).map((r) => [r.alias, r]));
-  const described = new Set(splitNames(shown?.overview ?? "", aliases).map((p) => p.repo));
+  // Only the first sentence is on screen until the text is opened.
+  const described = new Set(splitNames(firstSentence(shown?.overview ?? ""), aliases).map((p) => p.repo));
 
   const list = useRepoList(rows, first);
 

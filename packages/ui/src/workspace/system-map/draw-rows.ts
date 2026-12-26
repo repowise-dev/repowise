@@ -93,13 +93,14 @@ function touchedBy(keep: ReadonlySet<string>, lines: Iterable<Connection>): Set<
   return touched;
 }
 
-/** The parts of a band that show, and how many its button has. */
+/** The parts of a band that show, and the number on its button: the rest, or all of the outside systems. */
 function foldBand(band: Band, parts: readonly SystemPart[], columns: number, unfolded: boolean, touched: ReadonlySet<string>) {
   const limit = (band.folds || band.key === OUTSIDE ? ROWS_FOLDED : ROWS) * columns;
   const long = parts.length > limit;
   const open = !long || unfolded;
   const shown = open ? parts : parts.filter((p, i) => i < limit || touched.has(p.id));
-  return { shown, open, more: long ? parts.length - (open ? limit : shown.length) : 0 };
+  const rest = band.key === OUTSIDE ? parts.length : parts.length - (open ? limit : shown.length);
+  return { shown, open, more: long ? rest : 0 };
 }
 
 /** The curve of a line between two dots, with room for its arrowheads. */

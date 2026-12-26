@@ -57,8 +57,8 @@ export interface SystemPageProps extends SystemPageHost {
   outsideFrom?: RunView | null | undefined;
   state: SystemPageState;
   /**
-   * `navigates` is true when the change replaces what is on screen (a system or
-   * part opened from a list), so the host can add a history entry for it.
+   * `navigates` is true when the change replaces what is on screen (a system
+   * opened from the list under a map of dots), so the host can add a history entry for it.
    */
   onStateChange: (next: SystemPageState, navigates: boolean) => void;
   loadRoutes?: SystemMapRouteLoader | undefined;
@@ -146,8 +146,13 @@ function chosenIn(view: SystemView, state: SystemPageState) {
 type AnswerPlace = "beside" | "under" | "alone";
 
 /** Every way to move on the page. A choice made away from the map brings its answer into view and takes the focus there. */
-function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, onStateChange: SystemPageProps["onStateChange"], place: AnswerPlace, drawn: boolean) {
+function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, onStateChange: SystemPageProps["onStateChange"], place: AnswerPlace, dots: boolean) {
   const { part, system, with: partner } = state;
+  // A map of dots stays when a part is chosen; opening or leaving a system replaces it.
+  const report = useCallback(
+    (to: SystemPageState) => onStateChange(to, dots && to.system !== system),
+    [onStateChange, dots, system],
+  );
   const toAnswer = useCallback(
     (focus: boolean) => {
       const answer = root.current?.querySelector<HTMLElement>("h2[tabindex]");
@@ -166,9 +171,9 @@ function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, o
       if (to.part === part && to.system === system && to.with === partner) return onMap ? undefined : toAnswer(true);
       // A box keeps the focus; its answer beside it is already in view.
       waiting.current = onMap && place === "beside" ? null : { focus: !onMap };
-      onStateChange(to, !drawn);
+      report(to);
     },
-    [onStateChange, drawn, place, part, system, partner, toAnswer],
+    [report, place, part, system, partner, toAnswer],
   );
   useEffect(() => {
     const wait = waiting.current;
@@ -182,7 +187,7 @@ function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, o
     [go],
   );
   const open = useCallback((at: NeighbourRow["open"]) => go(at), [go]);
-  const clear = useCallback(() => onStateChange(WHOLE_SYSTEM, !drawn), [onStateChange, drawn]);
+  const clear = useCallback(() => report(WHOLE_SYSTEM), [report]);
   // For a control that goes away with the answer it clears, so the focus is not lost with it.
   const leave = useCallback(() => {
     clear();
@@ -247,7 +252,7 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
   // An open system stands in for the map.
   const drawn = !system;
   const wide = width >= WIDE;
-  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, { ...state, part: selected }, onStateChange, !drawn ? "alone" : wide ? "beside" : "under", !dots);
+  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, { ...state, part: selected }, onStateChange, !drawn ? "alone" : wide ? "beside" : "under", dots);
 
   const answers = useMemo(() => (selected ? answersFor(view, selected) : null), [view, selected]);
   const impact = useImpact(host.loadImpact, part?.service ?? null);

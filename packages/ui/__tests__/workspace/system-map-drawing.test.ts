@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
-import { connectionsOf, countView, filterOptions, isDrawable, startingFilter, type MapFilter } from "../../src/workspace/system-map/connections";
+import { OUTSIDE, connectionsOf, countView, filterOptions, isDrawable, startingFilter, type MapFilter } from "../../src/workspace/system-map/connections";
 import { boxDetail, drawSystem, type Drawing } from "../../src/workspace/system-map/draw-map";
 import { drawRows } from "../../src/workspace/system-map/draw-rows";
 import { dataWords } from "../../src/workspace/system-map/link-words";
@@ -212,6 +212,14 @@ describe("a map of names in rows", () => {
     const line = [...folded.lines.values()].find((l) => !l.quiet && hidden.includes(l.to))!;
     const { layout } = rows(view, { room, keep: new Set([line.from]) });
     expect([layout.boxes.has(line.from), layout.boxes.has(line.to)]).toEqual([true, true]);
+  });
+
+  it("counts all the outside systems on their button, as the map of boxes does", () => {
+    const outside = Array.from({ length: 30 }, (_, i) => node(`outside::${i}`, { kind: "outside" }));
+    const services = Array.from({ length: 90 }, (_, i) => node(`s${i}`));
+    const of = viewOf([...services, ...outside], [...services.slice(1).map((s) => edge(s.id, "s0")), ...outside.map((o, i) => edge(`s${i}`, o.id))]);
+    const band = rows(of).bands.find((b) => b.key === OUTSIDE);
+    expect(band?.more).toBe(30);
   });
 
   it("puts the most used first, with the biggest dot", () => {
