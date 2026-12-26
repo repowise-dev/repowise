@@ -57,11 +57,14 @@ export interface ScoreBreakdownProps {
 
 /** "10.0 − X = score", naming the floor when the deductions go past it. */
 function arithmetic(score: number, totalDeduction: number): string {
-  const lost = totalDeduction.toFixed(2);
-  // Taken from the printed deduction, so the sum on screen always adds up.
+  // Above the floor the score leads and the deduction follows from it, so the
+  // sum adds up as printed and ends in the score the headline shows. The two
+  // are rounded apart upstream and can differ in the last place.
+  const floored = score <= SCORE_FLOOR;
+  const lost = (floored ? totalDeduction : 10 - score).toFixed(2);
   const left = (10 - Number(lost)).toFixed(2).replace(/^-/, "−");
   const sum = `10.0 − ${lost} = ${left}`;
-  if (Number(lost) <= 10 - SCORE_FLOOR || score > SCORE_FLOOR) return sum;
+  if (!floored || Number(lost) <= 10 - SCORE_FLOOR) return sum;
   return `${sum}, floored at ${SCORE_FLOOR.toFixed(1)}`;
 }
 

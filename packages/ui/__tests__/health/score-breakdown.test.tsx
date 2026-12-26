@@ -28,6 +28,11 @@ describe("ScoreBreakdown arithmetic", () => {
     expect(screen.getByText("10.0 − 4.63 = 5.37")).toBeInTheDocument();
   });
 
+  it("ends in the score when the deduction was rounded apart from it", () => {
+    render(<ScoreBreakdown score={1.4} totalDeduction={8.606} categories={[]} />);
+    expect(screen.getByText("10.0 − 8.60 = 1.40")).toBeInTheDocument();
+  });
+
   it("never prints a negative zero", () => {
     render(<ScoreBreakdown score={1.0} totalDeduction={10.004} categories={[]} />);
     expect(screen.getByText("10.0 − 10.00 = 0.00, floored at 1.0")).toBeInTheDocument();
