@@ -66,7 +66,7 @@ describe("buildBlastRadiusPrompt", () => {
 
   it("says plainly when nothing imports the change, and leaves out a module count it does not have", () => {
     const p = (reach: Partial<BlastPromptInput["reach"]>) => buildBlastRadiusPrompt({ input: { ...INPUT, reach: { ...INPUT.reach, ...reach } } });
-    expect(p({ files: 0 })).toContain("no source file in the index imports it");
+    expect(p({ files: 0 })).toContain("no unchanged source file in the index imports it");
     expect(p({ modules: null })).toContain("120 source files import it");
   });
 });

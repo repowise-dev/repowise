@@ -2,7 +2,7 @@ import { bulletList } from "./shared";
 import { changeLine, diffCommand, type BlastPromptChange } from "./blast-radius-prompt";
 import { formatNumber } from "../../lib/format";
 import { count } from "../../blast-radius/review-status";
-import type { ReviewTests } from "../../blast-radius/review-tests";
+import { narrowCommands, type ReviewTests } from "../../blast-radius/review-tests";
 
 // ─────────────────────────────────────────────────────────────────────
 // Test prompt: hand an agent the tests one change needs, in order
@@ -38,48 +38,66 @@ function paths(files: string[], cap = LISTED_TESTS): string[] {
 function changeSection(i: ChangeTestPromptInput): string[] {
   const out = [changeLine(i.change), `Diff: \`${diffCommand(i.change, i.changedFiles)}\``];
   if (i.changedTotal <= NAMED_FILES) return [...out, `Files: ${i.changedFiles.map((p) => `\`${p}\``).join(", ")}`];
-  const source = i.changedTotal - i.changedTests;
-  return [...out, `${formatNumber(i.changedTotal)} files: ${formatNumber(source)} source or docs, ${count(i.changedTests, "test")}. Read them from the diff.`];
+  const analyzed = i.changedFiles.length;
+  const split = `${formatNumber(analyzed - i.changedTests)} source or docs, ${count(i.changedTests, "test")}`;
+  // What the files past the cap are is not known.
+  const files = i.changedTotal > analyzed ? `${formatNumber(i.changedTotal)} files. The first ${formatNumber(analyzed)}: ${split}` : `${formatNumber(analyzed)} files: ${split}`;
+  return [...out, `${files}. Read them from the diff.`];
+}
+
+const SCRIPTS = "take the runner from the project scripts";
+
+/** Commands for whole packages: what they cover is not known, so the agent is told. */
+function packageLines(commands: string[]): string[] {
+  const run = commands.length === 1 ? "This command runs a whole package" : `These ${commands.length} commands run whole packages`;
+  return [`${run}, so more than the tests named here:`, ...fence(commands)];
 }
 
 /** The first step: the tests closest to the change, by command where one is known. */
 function closestStep({ closest }: ReviewTests): string[] {
-  if (closest.files.length === 0) return [];
-  const out = [`${count(closest.files.length, "test file")}: ${closest.what}.`];
-  if (closest.commands.length > 0) out.push(...fence(closest.commands));
-  if (closest.withoutCommand.length > 0)
-    out.push(
-      closest.commands.length > 0 ? "No command is known here for these:" : "No command is known here for them, so take the runner from the project scripts:",
-      ...paths(closest.withoutCommand),
-    );
+  const { files, commands, withoutCommand, packages } = closest;
+  if (files.length === 0) return [];
+  const out = [`${count(files.length, "test file")}: ${closest.what}.`];
+  if (commands.length > 0) out.push(...fence(commands));
+  if (withoutCommand.length === 0) return out;
+  if (packages.length > 0) return [...out, "No command names these:", ...paths(withoutCommand), ...packageLines(packages)];
+  out.push(commands.length > 0 ? "No command is known here for these:" : `No command is known here for them, so ${SCRIPTS}:`, ...paths(withoutCommand));
   return out;
 }
 
-/** The step after the closest tests: the rest of the list, or the whole suite. */
-function restStep(t: ReviewTests): string[] {
-  if (t.state === "none")
-    return ["No test is known to reach this change. Look for the tests that cover the changed files by name and by folder, and run those."];
-  if (t.state === "all" || t.state === "behind")
-    return [
-      `${t.state === "all" ? "The whole suite" : "The whole suite, or as much of it as you can"}. No single command for it is known here: take it from the CI config or the project scripts.`,
-    ];
-  const first = t.closest.files.length;
-  const rest = t.total - first;
-  if (rest <= 0) return [];
-  const head = `${first > 0 ? "The other " : ""}${count(rest, t.unit)}`;
-  if (t.commands.length > 0) {
-    const run = t.commands.length === 1 ? "This command runs" : `These ${t.commands.length} commands run`;
-    const what = t.commanded > 0 && t.commanded < t.total ? `${formatNumber(t.commanded)} of the ${formatNumber(t.total)}` : "the whole list";
-    return [`${head}. ${run} ${what}${first > 0 ? ", step 1 included" : ""}:`, ...fence(t.commands)];
-  }
+/** The rest of the list, without the files the first step runs. */
+function listStep(t: ReviewTests): string[] {
   const done = new Set(t.closest.files);
-  const listed = t.list.map((x) => x.path).filter((p) => !done.has(p));
-  const unlisted = rest - listed.length;
-  return [
-    `${head}. No command is known here, so take the runner from the project scripts:`,
-    ...paths(listed),
-    ...(unlisted > 0 ? [`- and ${formatNumber(unlisted)} that the index counted and did not name`] : []),
-  ];
+  const left = t.list.filter((x) => !done.has(x.file));
+  const unlisted = Math.max(0, t.total - t.list.length);
+  if (left.length + unlisted === 0) return [];
+  const head = `${done.size > 0 ? "The other " : ""}${count(left.length + unlisted, t.unit)}.`;
+  const { commands, missing } = narrowCommands(t.commands, left.map((x) => x.file));
+  const without = new Set(missing);
+  const names = left.filter((x) => without.has(x.file)).map((x) => x.path);
+  // Step 1 already gives the package commands when it needs them.
+  const packages = t.packages.filter((c) => !t.closest.packages.includes(c));
+  const out = [head];
+  if (commands.length > 0) out.push(`${commands.length === 1 ? "This command runs" : `These ${commands.length} commands run`} ${formatNumber(left.length - names.length)} of them:`, ...fence(commands));
+  if (packages.length > 0) out.push(...packageLines(packages));
+  if (names.length > 0) out.push(namesWords(t, commands.length), ...paths(names));
+  if (unlisted > 0) out.push(`- and ${formatNumber(unlisted)} that the index counted and did not name`);
+  return out;
+}
+
+function namesWords(t: ReviewTests, commands: number): string {
+  if (t.packages.length > 0) return "No command names these. Run the ones the package commands leave out:";
+  return commands > 0 ? "No command is known here for these:" : `No command is known here, so ${SCRIPTS}:`;
+}
+
+/** The steps after the closest tests: the rest of the list, then the whole suite where the list is not enough. */
+function restSteps(t: ReviewTests): string[][] {
+  const noCommand = "No single command for it is known here: take it from the CI config or the project scripts.";
+  if (t.state === "none")
+    return [["No test is known to reach this change. Look for the tests that cover the changed files by name and by folder, and run those."]];
+  if (t.state === "all") return [[`The whole suite. ${noCommand}`]];
+  if (t.state === "behind") return [listStep(t), [`The whole suite, to be sure: the index is too old to rule the other tests out. ${noCommand}`]];
+  return [listStep(t)];
 }
 
 function numbered(steps: string[][]): string[] {
@@ -112,7 +130,7 @@ export function buildChangeTestPrompt(i: ChangeTestPromptInput): string {
     ...changeSection(i),
     "",
     "## Run, in this order",
-    ...numbered([closestStep(i.tests), restStep(i.tests)]),
+    ...numbered([closestStep(i.tests), ...restSteps(i.tests)]),
     "",
     "## Why these",
     ...whySection(i),

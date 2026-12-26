@@ -21,7 +21,10 @@ import { count } from "./review-status";
 export type TestsState = "all" | "behind" | "selected" | "inferred" | "none";
 
 export interface ListedTest {
+  /** What the list names: a test file, or one test in it (`tests/a.py::test_x`). */
   path: string;
+  /** The file it is in. */
+  file: string;
   /** Why it is in the list, in words; null when the server did not say. */
   why: string | null;
 }
@@ -32,8 +35,10 @@ export interface ClosestTests {
   /** What they are: "the tests changed here". */
   what: string;
   commands: string[];
-  /** Files among them no known command runs. */
+  /** Files among them no known command names. */
   withoutCommand: string[];
+  /** For those: the commands that run whole packages, and may run them too. */
+  packages: string[];
 }
 
 export interface ReviewTests {
@@ -56,7 +61,9 @@ export interface ReviewTests {
   closest: ClosestTests;
   /** Commands for the listed tests; empty when none is known. */
   commands: string[];
-  /** Listed tests those commands name; 0 when they run packages, not files. */
+  /** The ones among them that name no listed file: they run whole packages, so what they cover is not counted. */
+  packages: string[];
+  /** Listed tests the other commands name. */
   commanded: number;
   list: ListedTest[];
   /** What the list leaves out or puts first. */
@@ -144,24 +151,27 @@ export function narrowCommands(commands: string[], files: string[]): { commands:
   const cut: string[] = [];
   for (const command of commands) {
     const parts = splitCommand(command);
-    const kept = parts?.args.filter((a) => {
-      const file = argFile(a, parts.folder);
-      if (!wanted.has(file) || covered.has(file)) return false;
-      covered.add(file);
-      return true;
-    });
-    if (parts && kept?.length) cut.push([parts.head, ...kept].join(" "));
+    // Every test of a wanted file, unless an earlier command runs that file.
+    const kept = (parts?.args ?? [])
+      .map((arg) => ({ arg, file: argFile(arg, parts!.folder) }))
+      .filter(({ file }) => wanted.has(file) && !covered.has(file));
+    for (const k of kept) covered.add(k.file);
+    if (parts && kept.length > 0) cut.push([parts.head, ...kept.map((k) => k.arg)].join(" "));
   }
   return { commands: cut, missing: files.filter((f) => !covered.has(fileOf(f))) };
 }
 
-function commandedOf(commands: string[], list: ListedTest[]): number {
-  const { missing } = narrowCommands(commands, list.map((t) => t.path));
-  return list.length - missing.length;
+/** The commands that name none of *files*: they run whole packages (Go, Rust, JVM, Ruby, .NET). */
+const packageCommands = (commands: string[], files: string[]) => commands.filter((c) => narrowCommands([c], files).commands.length === 0);
+
+/** What *commands* say about the listed tests. */
+function commandFacts(commands: string[], list: ListedTest[]): Pick<ReviewTests, "commands" | "packages" | "commanded"> {
+  const files = list.map((t) => t.file);
+  return { commands, packages: packageCommands(commands, files), commanded: files.length - narrowCommands(commands, files).missing.length };
 }
 
 interface Found {
-  /** Listed tests in run order. */
+  /** Files of the listed tests, in run order. */
   list: string[];
   why: Record<string, string>;
   /** Tests the blast radius ties straight to a changed file. */
@@ -176,14 +186,16 @@ interface Found {
  * the ones tied straight to a changed file. A change with neither gets the
  * tests that name its files. Never a test that only runs with every change.
  */
-function closestTests({ list, why, direct, changed, commands }: Found): ClosestTests {
+function closestTests({ list: listed, why, direct, changed, commands }: Found): ClosestTests {
+  const list = [...new Set(listed)];
+  const known = new Set([...list, ...direct]);
   const pick = (files: string[], what: string): ClosestTests => {
     const { commands: cut, missing } = narrowCommands(commands, files);
-    return { files, what, commands: cut, withoutCommand: missing };
+    const packages = missing.length > 0 ? packageCommands(commands, [...known]) : [];
+    return { files, what, commands: cut, withoutCommand: missing, packages };
   };
-  const known = new Set([...list, ...direct].map(fileOf));
   const edited = [...changed].filter((p) => known.has(p));
-  const others = [...new Set(direct.map(fileOf))].filter((p) => !changed.has(p));
+  const others = [...new Set(direct)].filter((p) => !changed.has(p));
   if (others.length > 0 && others.length + edited.length <= CLOSEST_MAX)
     return pick(
       [...edited, ...others],
@@ -192,8 +204,8 @@ function closestTests({ list, why, direct, changed, commands }: Found): ClosestT
   if (edited.length > 0) return pick(edited, "the tests changed here");
   const near = new Set(others);
   if (near.size > 0)
-    return pick(list.filter((p) => near.has(fileOf(p))).slice(0, CLOSEST_MAX), "the ones closest to the changed code");
-  const naming = list.filter((p) => evidenceOf(why[fileOf(p)]) === "named-by").slice(0, CLOSEST_MAX);
+    return pick(list.filter((p) => near.has(p)).slice(0, CLOSEST_MAX), "the ones closest to the changed code");
+  const naming = list.filter((p) => evidenceOf(why[p]) === "named-by").slice(0, CLOSEST_MAX);
   return pick(naming, "the tests that name the changed files");
 }
 
@@ -214,24 +226,36 @@ function selectedWhy(t: ChangeTestsBlock, list: ListedTest[], total: number, apa
   return parts.join(" ");
 }
 
-function listNoteOf(t: ChangeTestsBlock, list: ListedTest[], total: number, share: ReturnType<typeof suiteShare>, runAll: boolean): string | null {
+type Share = ReturnType<typeof suiteShare>;
+type Unit = ReviewTests["unit"];
+
+/** How many test files *total* tests are in; null when the server counted single tests it did not all name. */
+function filesIn(t: ChangeTestsBlock, list: ListedTest[], total: number, unit: Unit, share: Share): number | null {
+  if (unit === "test file") return total;
+  // Kept apart by the selection and not named, so their files are not known.
+  if ((t.broadcast_total ?? 0) + (t.import_closure_total ?? 0) > 0) return null;
+  const listed = new Set(list.map((x) => x.file)).size;
+  if (total <= list.length) return listed;
+  return share ? Math.max(share.held, listed) : null;
+}
+
+function listNoteOf(t: ChangeTestsBlock, list: ListedTest[], total: number, files: number | null, share: Share, runAll: boolean): string | null {
   if (list.length === 0) return null;
   if (total > list.length) return `The ${formatNumber(list.length)} most likely to fail are listed first.`;
   const always = t.always_run_total ?? 0;
   if (runAll && always > 0) return `${formatNumber(always)} of the ${formatNumber(list.length)} run with every change, ${ALWAYS_WHY}.`;
-  if (!runAll && share && share.suite > total)
-    return `${formatNumber(share.suite - total)} of the ${formatNumber(share.suite)} test files are not needed.`;
+  if (!runAll && share && files !== null && share.suite > files)
+    return `${formatNumber(share.suite - files)} of the ${formatNumber(share.suite)} test files are not needed.`;
   return null;
 }
 
 type Result = BlastRadiusResponse;
 
-function blastDirect(result: Result): string[] {
-  return (result.test_impact?.recommendations ?? []).map((r) => r.test_file ?? r.test_id);
-}
+const recFile = (r: { test_file?: string | null; test_id: string }) => r.test_file ?? fileOf(r.test_id);
 
-type Share = ReturnType<typeof suiteShare>;
-type Unit = ReviewTests["unit"];
+function blastDirect(result: Result): string[] {
+  return (result.test_impact?.recommendations ?? []).map(recFile);
+}
 
 /** Every test has to run: why, and which go first. */
 function wholeSuite(t: ChangeTestsBlock, share: Share, listed: number, unit: Unit) {
@@ -250,16 +274,14 @@ function wholeSuite(t: ChangeTestsBlock, share: Share, listed: number, unit: Uni
 }
 
 /** The index is older than the code around the change, so the list is wide. */
-function behindIndex(t: ChangeTestsBlock, share: Share, total: number, unit: Unit, near: number) {
+function behindIndex(t: ChangeTestsBlock, what: string, near: number) {
   const behind = t.reasons.join(" ").match(/The index predates (\d+)/)?.[1];
-  const what = share ? `${formatNumber(total)} of the ${formatNumber(share.suite)} test files` : count(total, unit);
   const first = near > 0 ? `, ${near === 1 ? "1 close one" : `${near} close ones`} first` : "";
   return {
     state: "behind" as const,
-    figure: formatNumber(total),
     head: `Run ${what}${first}.`,
     why: `The index is older than ${behind ? count(Number(behind), "file") : "files"} changed outside this change, so the tests could not be narrowed.`,
-    hint: "Run `repowise update`, then open this page again, for a shorter list.",
+    hint: "Run the whole suite to be sure. For a shorter list, run `repowise update` and open this page again.",
   };
 }
 
@@ -267,20 +289,25 @@ function behindIndex(t: ChangeTestsBlock, share: Share, total: number, unit: Uni
 function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySet<string>): ReviewTests {
   const t = review.tests;
   const why = t.why ?? {};
-  const list = t.tests_to_run.map((path) => ({ path, why: whyWords(path, why[fileOf(path)], changed) }));
+  const list = [...new Set(t.tests_to_run)].map((path) => ({
+    path,
+    file: fileOf(path),
+    why: whyWords(fileOf(path), why[fileOf(path)], changed),
+  }));
   // Counted apart from `total` by the selection, but they still run.
   const apart = (t.broadcast_total ?? 0) + (t.import_closure_total ?? 0);
   const runAll = t.run_all || !SELECTED.has(t.status);
   const total = runAll ? Math.max(t.total, list.length) : t.total + apart;
   const unit = t.tests_to_run_kind === "test_id" ? ("test" as const) : ("test file" as const);
   const share = suiteShare(t);
+  const files = filesIn(t, list, total, unit, share);
   const commands = review.test_commands ?? [];
   const closest = closestTests({
-    list: t.tests_to_run,
+    list: list.map((x) => x.file),
     why,
     direct: blastDirect(result),
     changed,
-    commands: [...commands, ...(result.test_commands ?? [])],
+    commands: [...new Set([...commands, ...(result.test_commands ?? [])])],
   });
   const base = {
     total,
@@ -289,15 +316,16 @@ function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySe
     reasons: [],
     moreReasons: 0,
     closest,
-    commands,
-    commanded: commandedOf(commands, list),
+    ...commandFacts(commands, list),
     list,
-    listNote: listNoteOf(t, list, total, share, runAll),
+    listNote: listNoteOf(t, list, total, files, share, runAll),
     hint: null,
+    // The suite is counted in files, so only files are set against it.
+    figure: formatNumber(share && files !== null ? files : total),
+    figureNote: share && files !== null ? `of ${formatNumber(share.suite)} test files` : `${unit}${total === 1 ? "" : "s"}`,
   };
-  const ofSuite = share ? `of ${formatNumber(share.suite)} test files` : `${unit}${total === 1 ? "" : "s"}`;
   if (runAll) return { ...base, ...wholeSuite(t, share, list.length, unit) };
-  if (t.status === "degraded") return { ...base, ...behindIndex(t, share, total, unit, closest.files.length), figureNote: ofSuite };
+  if (t.status === "degraded") return { ...base, ...behindIndex(t, share && files !== null ? `${formatNumber(files)} of the ${formatNumber(share.suite)} test files` : count(total, unit), closest.files.length) };
   if (total === 0)
     return {
       ...base,
@@ -310,9 +338,7 @@ function fromSelection(review: ChangeReview, result: Result, changed: ReadonlySe
   return {
     ...base,
     state: "selected",
-    figure: formatNumber(total),
-    figureNote: ofSuite,
-    head: `Run ${count(total, unit)}, ${SKIP_REST}.`,
+    head: `Run ${count(total, unit)}${unit === "test" && files !== null ? ` in ${count(files, "file")}` : ""}, ${SKIP_REST}.`,
     why: selectedWhy(t, list, total, apart),
   };
 }
@@ -330,9 +356,12 @@ function fromBlast(result: Result, changed: ReadonlySet<string>): ReviewTests {
   const total = Math.max(impact?.recommendations_total ?? 0, recs.length);
   const measured = impact?.recommendations_by_primary_basis?.measured ?? 0;
   const commands = result.test_commands ?? [];
-  const list = recs.map((r) => ({
-    path: r.test_file ?? r.test_id,
-    why: changed.has(r.test_file ?? r.test_id) ? WHY["changed-test"]! : r.basis === "measured" ? WHY.coverage! : null,
+  // One row per test: a file with several tests in the list names each of them.
+  const byId = new Map(recs.map((r) => [r.test_id, r]));
+  const list = [...byId.values()].map((r) => ({
+    path: r.test_id,
+    file: recFile(r),
+    why: changed.has(recFile(r)) ? WHY["changed-test"]! : r.basis === "measured" ? WHY.coverage! : null,
   }));
   const base = {
     total,
@@ -341,9 +370,8 @@ function fromBlast(result: Result, changed: ReadonlySet<string>): ReviewTests {
     hint: null,
     reasons: [],
     moreReasons: 0,
-    closest: closestTests({ list: list.map((x) => x.path), why: {}, direct: blastDirect(result), changed, commands }),
-    commands,
-    commanded: commandedOf(commands, list),
+    closest: closestTests({ list: list.map((x) => x.file), why: {}, direct: blastDirect(result), changed, commands }),
+    ...commandFacts(commands, list),
     list,
     listNote: total > list.length ? `The first ${formatNumber(list.length)} of ${formatNumber(total)} are listed.` : null,
   };

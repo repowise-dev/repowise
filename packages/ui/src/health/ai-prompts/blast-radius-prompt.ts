@@ -100,7 +100,7 @@ function capped<T>(items: T[], cap: number, render: (item: T) => string, rest: (
 
 function reachLine(r: BlastPromptInput["reach"]): string {
   const tests = r.tests ? `; ${formatNumber(r.tests)} test file${pluralS(r.tests)} also import it (tests to run, not reach)` : "";
-  if (r.files === 0) return `Reach: no source file in the index imports it${tests}`;
+  if (r.files === 0) return `Reach: no unchanged source file in the index imports it${tests}`;
   const where = r.modules === null ? "" : ` in ${r.modules} module${pluralS(r.modules)}`;
   return `Reach: ${formatNumber(r.files)} source file${pluralS(r.files)}${where} import it within the analyzed depth, ${r.direct} directly${tests}; structural reach ${r.band} (an estimate of spread, not a breakage probability)`;
 }
@@ -151,6 +151,7 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
     i.tests.hint,
     ...closest.commands.map((c) => `Closest: \`${c}\``),
     ...named.map((p) => `Closest: \`${p}\``),
+    ...closest.packages.map((c) => `Runs a whole package: \`${c}\``),
   ]);
 
   const partners = i.missingPartners.length

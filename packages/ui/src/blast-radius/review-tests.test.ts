@@ -1,8 +1,11 @@
+import { createElement } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { BlastRadiusResponse } from "@repowise-dev/types/blast-radius";
 import { makeReview } from "../../__tests__/blast-radius/review-fixture";
 import { buildChangeTestPrompt, type ChangeTestPromptInput } from "../health/ai-prompts/change-test-prompt";
 import { narrowCommands, readTests, reasonWords } from "./review-tests";
+import { TestsSection } from "./tests-section";
 
 const NONE = { test_commands: [] } as unknown as BlastRadiusResponse;
 const COVERS = "selection_covers_most_of_suite: 2801 of 3488 test files.";
@@ -116,7 +119,59 @@ describe("the test line", () => {
   });
 });
 
+describe("single tests beside test files", () => {
+  const ids = ["tests/a.py::t1", "tests/a.py::t2", "tests/a.py::t3"];
+  const review = makeReview({
+    tests: { tests_to_run: ids, tests_to_run_kind: "test_id", total: 3, summary: "3 test(s) to run for this change (1 of 40 test files)" },
+    commands: [`pytest ${ids.join(" ")}`],
+  });
+
+  it("sets files, never single tests, against the suite", () => {
+    expect(readTests(review, NONE, [])).toMatchObject({
+      figure: "1",
+      figureNote: "of 40 test files",
+      head: "Run 3 tests in 1 file, the rest can be skipped.",
+      listNote: "39 of the 40 test files are not needed.",
+      commanded: 3,
+    });
+  });
+
+  it("keeps every named test of a file in its command", () => {
+    expect(narrowCommands([`pytest ${ids.join(" ")} tests/b.py`], ["tests/a.py"]).commands).toEqual([`pytest ${ids.join(" ")}`]);
+  });
+
+  it("claims no files when some tests are counted apart and not named", () => {
+    const apart = makeReview({ tests: { ...review.tests, broadcast_total: 2 }, commands: [] });
+    expect(readTests(apart, NONE, [])).toMatchObject({ figure: "5", figureNote: "tests", listNote: "The 3 most likely to fail are listed first." });
+  });
+
+  it("lists each test of the blast radius once, by its own name", () => {
+    const result = blast(["tests/a.py", "tests/a.py"]);
+    result.test_impact!.recommendations.forEach((r, i) => (r.test_id = `tests/a.py::t${i}`));
+    const t = readTests(null, result, []);
+    expect(t.list.map((x) => x.path)).toEqual(["tests/a.py::t0", "tests/a.py::t1"]);
+    expect(t.closest.files).toEqual(["tests/a.py"]);
+  });
+});
+
 describe("commands", () => {
+  it("gives no number for a command that runs whole packages, and does not say none is known", () => {
+    const go = makeReview({ tests: { tests_to_run: ["pkg/a_test.go", "pkg/b_test.go"] }, commands: ["go test ./pkg"] });
+    const t = readTests(go, NONE, ["pkg/a_test.go"]);
+    expect(t).toMatchObject({ packages: ["go test ./pkg"], commanded: 0 });
+    expect(t.closest).toMatchObject({ files: ["pkg/a_test.go"], commands: [], packages: ["go test ./pkg"] });
+    render(createElement(TestsSection, { tests: t }));
+    fireEvent.click(screen.getByRole("button", { name: "Show tests" }));
+    expect(screen.getByText("Runs whole packages, so more than the tests listed.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/No command is known|Runs \d/);
+  });
+
+  it("opens for reasons the server counted and did not send", () => {
+    const review = makeReview({ tests: { status: "run_all", run_all: true, reasons: ["conftest.py changed"], reasons_total: 3, tests_to_run: [], total: 0 }, commands: [] });
+    render(createElement(TestsSection, { tests: readTests(review, NONE, []) }));
+    expect(screen.getByRole("button", { name: "Show tests" })).toBeTruthy();
+  });
+
   it("cuts a known command to the wanted files, in its own form, and names what none runs", () => {
     const commands = ["cd backend && pytest tests/a.py tests/b.py", "npm --prefix packages/ui test -- __tests__/x.test.ts __tests__/y.test.ts", "go test ./..."];
     expect(narrowCommands(commands, ["backend/tests/b.py", "packages/ui/__tests__/x.test.ts", "tests/z.py"])).toEqual({
@@ -161,7 +216,35 @@ describe("the test prompt", () => {
 
   it("lists the selection's commands after the closest tests", () => {
     const p = buildChangeTestPrompt(input({ tests: readTests(makeReview(), NONE, ["tests/test_a.py"]) }));
-    expect(p).toContain("2. The other 1 test file. This command runs the whole list, step 1 included:\n```\npytest tests/test_a.py tests/test_b.py\n```");
+    expect(p).toContain("2. The other 1 test file.\nThis command runs 1 of them:\n```\npytest tests/test_b.py\n```");
+  });
+
+  it("never repeats in step 2 a file step 1 runs, for single tests too", () => {
+    const ids = ["tests/a.py::t1", "tests/a.py::t2", "tests/b.py::t1"];
+    const review = makeReview({ tests: { tests_to_run: ids, tests_to_run_kind: "test_id", total: 3 }, commands: [`pytest ${ids.join(" ")}`] });
+    const p = buildChangeTestPrompt(input({ tests: readTests(review, NONE, ["tests/a.py"]) }));
+    expect(p).toContain("```\npytest tests/a.py::t1 tests/a.py::t2\n```\n2. The other 1 test.\nThis command runs 1 of them:\n```\npytest tests/b.py::t1\n```");
+  });
+
+  it("hands on a package command as one, and never says none is known", () => {
+    const go = makeReview({ tests: { tests_to_run: ["pkg/a_test.go", "pkg/b_test.go"] }, commands: ["go test ./pkg"] });
+    const p = buildChangeTestPrompt(input({ tests: readTests(go, NONE, ["pkg/a_test.go"]) }));
+    expect(p).toContain("This command runs a whole package, so more than the tests named here:\n```\ngo test ./pkg\n```");
+    expect(p.match(/go test/g)).toHaveLength(1);
+    expect(p).not.toContain("No command is known");
+  });
+
+  it("index behind: the list's commands, then the whole suite, as the page says", () => {
+    const review = makeReview({ tests: { status: "degraded", total: 2, reasons: ["The index predates 24 changed file(s)"], summary: "2 of 3 test files" } });
+    const t = readTests(review, NONE, ["tests/test_a.py"]);
+    const p = buildChangeTestPrompt(input({ tests: t }));
+    expect(p).toMatch(/2\. The other 1 test file\.[^]*pytest tests\/test_b\.py[^]*3\. The whole suite, to be sure/);
+    expect(t.hint).toMatch(/^Run the whole suite to be sure/);
+  });
+
+  it("does not guess what the files past the cap are", () => {
+    const p = buildChangeTestPrompt(input({ changedTotal: 300, changedTests: 0, changedFiles: ["src/a.py", "src/b.py"] }));
+    expect(p).toContain("300 files. The first 2: 2 source or docs, 0 tests. Read them from the diff.");
   });
 
   it("names the tests themselves when no command is known", () => {

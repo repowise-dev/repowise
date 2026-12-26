@@ -23,6 +23,8 @@ const FLASH_MS = 1400;
 interface OpenPrompt {
   kind: PromptKind;
   copied: "copied" | "refused" | null;
+  /** The text that was copied: once the prompt changes, "Copied" is no longer true. */
+  text: string | null;
 }
 
 /** What is open and how its last copy went; the text itself is always the current one. */
@@ -31,15 +33,15 @@ export function useReviewPrompts(textOf: (kind: PromptKind) => string | null) {
   const buttons = useRef<Partial<Record<PromptKind, HTMLButtonElement | null>>>({});
   const [flash, setFlash] = useState<PromptKind | null>(null);
   const text = open ? textOf(open.kind) : null;
-  const state: CopyState = text === null ? "waiting" : (open?.copied ?? "ready");
+  const state: CopyState = text === null ? "waiting" : (open?.text === text && open?.copied) || "ready";
   const copy = async (kind: PromptKind): Promise<boolean> => {
     const now = textOf(kind);
     if (now === null) {
-      setOpen({ kind, copied: null });
+      setOpen({ kind, copied: null, text: null });
       return false;
     }
     const ok = await writeClipboard(now);
-    setOpen({ kind, copied: ok ? "copied" : "refused" });
+    setOpen({ kind, copied: ok ? "copied" : "refused", text: now });
     if (ok) {
       setFlash(kind);
       window.setTimeout(() => setFlash(null), FLASH_MS);
@@ -92,8 +94,10 @@ function commandOf(t: ReviewTests | null): { text: string; note: string } | null
   const { files, commands, withoutCommand } = t.closest;
   if (commands.length > 0)
     return { text: commands.join("\n"), note: `Runs the ${count(files.length - withoutCommand.length, "closest test file")}` };
-  if (t.commands.length === 0) return null;
-  return { text: t.commands.join("\n"), note: t.commanded > 0 ? `Runs ${count(t.commanded, t.unit)}` : "Runs the packages they are in" };
+  const own = t.commands.length > 0;
+  const whole = own ? t.commands : t.closest.packages;
+  if (whole.length === 0) return null;
+  return { text: whole.join("\n"), note: !own || t.packages.length > 0 ? "Runs whole packages" : `Runs ${count(t.commanded, t.unit)}` };
 }
 
 function CopyCommand({ command, onDone }: { command: { text: string; note: string }; onDone: () => void }) {

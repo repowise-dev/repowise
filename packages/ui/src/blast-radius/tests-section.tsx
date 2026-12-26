@@ -7,7 +7,7 @@ import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
 import { writeClipboard } from "../health/ai-prompt-button";
 import { Skeleton, SkeletonRegion } from "../ui/skeleton";
-import { ACTION, BODY, DIM, FOCUS, H2, INK, PathRef, SECTION, SMALL } from "./review-parts";
+import { ACTION, BODY, DIM, FOCUS, H2, INK, PathRef, SECTION, SMALL, useShowAll } from "./review-parts";
 import type { ReviewTests } from "./review-tests";
 import { count } from "./review-status";
 
@@ -58,48 +58,54 @@ function Command({ text }: { text: string }) {
   );
 }
 
-/** What a command covers, so it is never taken for the whole list. */
+/** What the commands cover, so they are never taken for the whole list. */
 function commandsWords(t: ReviewTests): string {
   const n = t.commands.length;
+  const packages = t.packages.length;
+  // A command for a whole package runs more than the tests listed, and how many is not known.
+  if (packages === n) return `${n === 1 ? "Runs" : `These ${n} commands run`} whole packages, so more than the tests listed.`;
+  if (packages > 0) return `Of these ${n} commands, ${n - packages} ${n - packages === 1 ? "names" : "name"} test files and ${packages} ${packages === 1 ? "runs" : "run"} whole packages, so more than the tests listed.`;
   const run = n === 1 ? "Runs" : `These ${n} commands run`;
-  if (t.commanded === 0) return `${run} the packages these tests are in.`;
   if (t.commanded < t.total) return `${run} ${formatNumber(t.commanded)} of the ${count(t.total, t.unit)}.`;
   return `${run} all ${formatNumber(t.total)}.`;
+}
+
+function closestWords({ files, commands, withoutCommand, packages }: ReviewTests["closest"]): string {
+  const missing = withoutCommand.length;
+  const run = `${commands.length === 1 ? "Runs" : `These ${commands.length} commands run`} the ${count(files.length - missing, "closest test file")}.`;
+  if (missing === 0) return run;
+  return packages.length > 0 ? `${run} A command for a whole package may run the other ${formatNumber(missing)}.` : `${run} No command is known for ${count(missing, "more")}.`;
+}
+
+function CommandList({ words, commands }: { words: string; commands: string[] }) {
+  return (
+    <div>
+      <p className={SMALL}>{words}</p>
+      {commands.map((c) => (
+        <Command key={c} text={c} />
+      ))}
+    </div>
+  );
 }
 
 function Commands({ t }: { t: ReviewTests }) {
   const { closest, commands } = t;
   const first = closest.commands;
   const same = first.length === commands.length && first.every((c, i) => c === commands[i]);
-  const missing = closest.withoutCommand.length;
+  // Known from the blast radius only: the selection has no command of its own.
+  const packages = closest.packages.filter((c) => !commands.includes(c));
+  const known = first.length + commands.length + packages.length;
   return (
     <>
-      {first.length > 0 && (
-        <div>
-          <p className={SMALL}>
-            {first.length === 1 ? "Runs" : `These ${first.length} commands run`} the{" "}
-            {count(closest.files.length - missing, "closest test file")}
-            {missing > 0 && `. No command is known for ${count(missing, "more")}`}.
-          </p>
-          {first.map((c) => (
-            <Command key={c} text={c} />
-          ))}
-        </div>
+      {first.length > 0 && <CommandList words={closestWords(closest)} commands={first} />}
+      {packages.length > 0 && (
+        <CommandList words={`${packages.length === 1 ? "Runs" : `These ${packages.length} commands run`} whole packages, so more than the closest tests.`} commands={packages} />
       )}
-      {commands.length > 0 && !same && (
-        <div>
-          <p className={SMALL}>{commandsWords(t)}</p>
-          {commands.map((c) => (
-            <Command key={c} text={c} />
-          ))}
-        </div>
-      )}
-      {first.length === 0 && commands.length === 0 && t.total > 0 && (
+      {commands.length > 0 && !same && <CommandList words={commandsWords(t)} commands={commands} />}
+      {known === 0 && t.total > 0 && (
         <p className={SMALL}>No command is known here. The test prompt asks your agent to find it in the project scripts.</p>
       )}
-      {t.state === "all" && commands.length + first.length > 0 && (
-        <p className={SMALL}>No single command is known for the whole suite.</p>
-      )}
+      {t.state === "all" && known > 0 && <p className={SMALL}>No single command is known for the whole suite.</p>}
     </>
   );
 }
@@ -120,13 +126,13 @@ function Reasons({ t }: { t: ReviewTests }) {
 }
 
 function List({ t }: { t: ReviewTests }) {
-  const [all, setAll] = useState(false);
+  const { all, showAll, list } = useShowAll<HTMLUListElement>(FIRST);
   const shown = all ? t.list : t.list.slice(0, FIRST);
   if (t.list.length === 0) return null;
   return (
     <div>
       {t.listNote && <p className={SMALL}>{t.listNote}</p>}
-      <ul className="mt-1">
+      <ul ref={list} className="mt-1">
         {shown.map((x) => (
           <li key={x.path} className="flex flex-wrap justify-between gap-x-3.5 gap-y-0.5 py-[5px] text-xs">
             <PathRef path={x.path} href={undefined} />
@@ -135,7 +141,7 @@ function List({ t }: { t: ReviewTests }) {
         ))}
       </ul>
       {t.list.length > shown.length && (
-        <button type="button" className={cn(ACTION, "mt-1.5")} onClick={() => setAll(true)}>
+        <button type="button" className={cn(ACTION, "mt-1.5")} onClick={showAll}>
           {t.total > t.list.length
             ? `Show the first ${formatNumber(t.list.length)} of ${formatNumber(t.total)}`
             : `Show all ${formatNumber(t.list.length)}`}
@@ -145,7 +151,7 @@ function List({ t }: { t: ReviewTests }) {
   );
 }
 
-const hasDetail = (t: ReviewTests) => t.list.length > 0 || t.commands.length > 0 || t.reasons.length > 1;
+const hasDetail = (t: ReviewTests) => t.list.length > 0 || t.commands.length > 0 || t.reasons.length + t.moreReasons > 1;
 
 export function TestsSection({ tests }: { tests: ReviewTests | null }) {
   const [open, setOpen] = useState(false);
