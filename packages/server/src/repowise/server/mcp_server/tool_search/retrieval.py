@@ -88,7 +88,12 @@ async def _safe_vector(ctx, query: str, limit: int) -> list:
     rather than in ``_fused_retrieve`` is that this function is the only place
     the vector leg is entered, so a later caller inherits the guard.
     """
-    if ctx.vector_store is None or not _pkg.store_has_semantic_vectors(ctx.vector_store):
+    if ctx.vector_store is None:
+        # get_answer records the same case as "absent": no store means the
+        # semantic leg never ran, so the lexical-only hits must say so.
+        _record_leg("vector", "absent")
+        return []
+    if not _pkg.store_has_semantic_vectors(ctx.vector_store):
         return []
     try:
         return await asyncio.wait_for(
