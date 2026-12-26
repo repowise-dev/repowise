@@ -244,7 +244,7 @@ function BiomarkerGroup({
         ))}
         {!expanded && findings.length > maxPerGroup ? (
           <li className="px-3 py-2 text-xs text-[var(--color-text-tertiary)]">
-            + {findings.length - maxPerGroup} more — click header to expand
+            + {findings.length - maxPerGroup} more, click header to expand
           </li>
         ) : null}
       </ul>

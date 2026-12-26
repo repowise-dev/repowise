@@ -99,7 +99,7 @@ export function SavingsMini({ data, repoId, trackable = true }: SavingsMiniProps
             <p className="text-xs text-[var(--color-text-secondary)] leading-snug">
               {trackable ? (
                 <>
-                  Trim what your agent reads with <code>repowise distill</code> and the MCP tools —
+                  Trim what your agent reads with <code>repowise distill</code> and the MCP tools:
                   savings show up here.
                 </>
               ) : (

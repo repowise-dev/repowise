@@ -34,6 +34,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { PackageRelationshipGraph } from "./package-relationship-graph";
 import { FIELD_CLASS } from "../ui/input";
 import { cn } from "../lib/cn";
+import { formatNumber } from "../lib/format";
 
 export type ExternalDependencyRole = "all" | "runtime" | "dev-only" | "mixed";
 export type ExternalDependencyUsage =
@@ -327,7 +328,7 @@ function PackageInspector({
             <section>
               <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">Import graph evidence</h3>
               <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
-                {entry.importing_file_count} importing file{entry.importing_file_count === 1 ? "" : "s"} and {entry.import_edge_count} import edge{entry.import_edge_count === 1 ? "" : "s"} in the persisted graph.
+                {formatNumber(entry.importing_file_count)} importing file{entry.importing_file_count === 1 ? "" : "s"} and {formatNumber(entry.import_edge_count)} import edge{entry.import_edge_count === 1 ? "" : "s"} in the persisted graph.
               </p>
               {entry.external_node_count > 1 ? (
                 <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">Evidence spans {entry.external_node_count} linked graph targets.</p>

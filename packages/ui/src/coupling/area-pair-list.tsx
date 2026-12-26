@@ -8,7 +8,7 @@ import { SlashBreaks } from "../shared/file-path";
 import { PageLede } from "../shared/page-lede";
 import type { AreaCouplingCopy } from "./area-copy";
 import { areaLabel, type AreaPairRef } from "./area-view-state";
-import { formatNumber } from "../lib/format";
+import { formatDate, formatNumber } from "../lib/format";
 
 /**
  * The row's reading in plain figures; the group heading says whether the two
@@ -40,7 +40,7 @@ const AreaPairRow = memo(function AreaPairRow({ pair, copy, onOpen, onPrompt }: 
   const meta = [
     copy.filePairs(pair.pairs),
     copy.coChanges(pair.co_changes),
-    pair.last_co_change ? copy.lastTogether(pair.last_co_change.slice(0, 10)) : null,
+    pair.last_co_change ? copy.lastTogether(formatDate(pair.last_co_change)) : null,
   ].filter(Boolean);
   return (
     // The button covers the row, so the reading ends every row at one edge and the

@@ -341,7 +341,7 @@ export function HealthOverviewCard({
                   className="flex items-center gap-1.5 text-xs text-[var(--color-success)] hover:underline"
                 >
                   <ShieldAlert className="h-3 w-3" />
-                  No open findings — clean bill of health.
+                  No open findings.
                 </a>
               )}
 
