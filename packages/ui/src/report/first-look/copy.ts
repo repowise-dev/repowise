@@ -100,7 +100,7 @@ export interface FirstLookCopy {
   costUnder: (cost: string) => string;
   repoReport: string;
   openReport: string;
-  /** The ribbon's first tile: the repository's health score. */
+  /** The first figure of the strip: the repository's health score. */
   healthTile: string;
   /** Print only: "Showing {shown} of {total}" where the app link is dropped. */
   showingOf: (shown: string, total: string) => string;

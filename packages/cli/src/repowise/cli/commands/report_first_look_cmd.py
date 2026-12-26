@@ -216,7 +216,7 @@ async def _run(root: Path, fmt: str, since_last: bool, prompt: bool = False) -> 
             err_console.print(_WRITING)
         living = await build_living(session, repo_id, root, store_missing=True, app_url=web)
         if prompt:
-            # The prompt the web page's "Hand to agent" copies: open items only.
+            # The prompt the web page's "Copy prompt" copies: open items only.
             statuses = {i: s.status for i, s in living.statuses.items()}
             return render_report_prompt(living.report, statuses=statuses) + "\n"
         # The HTML page holds each item's prompt; the Markdown and JSON exports none.

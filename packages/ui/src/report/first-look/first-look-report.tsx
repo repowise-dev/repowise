@@ -248,7 +248,7 @@ function Unavailable({
               <h3 className="text-[15px] font-semibold leading-snug">{name}</h3>
               <p className={cn("mt-0.5", BODY)}>{reason}</p>
               {to ? (
-                <Link href={to} className={cn(CONTROL, "mt-1 inline-block text-xs", ACTION_LINK)}>
+                <Link href={to} className={cn(CONTROL, "mt-1 block w-fit text-xs", ACTION_LINK)}>
                   {copy.openSection(name)}
                 </Link>
               ) : null}
@@ -603,7 +603,7 @@ function StartHere({ report, copy, text }: { report: FirstLookLivingReport; copy
               <div className="min-w-0 [overflow-wrap:anywhere]">
                 <span className="font-medium">{inline(sentence)}</span>
                 {named ? null : <ItemPlace item={item} />}
-                <a href={`#${item.id}`} className={cn(CONTROL, "mt-1 inline-block text-xs", ACTION_LINK)}>
+                <a href={`#${item.id}`} className={cn(CONTROL, "mt-1 block w-fit text-xs", ACTION_LINK)}>
                   {copy.stripTitle[item.section] ?? item.section}
                 </a>
               </div>
