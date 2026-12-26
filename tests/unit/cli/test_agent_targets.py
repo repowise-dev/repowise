@@ -2208,6 +2208,35 @@ def test_codex_preserves_an_env_table_rather_than_choking_on_it(tmp_path: Path) 
     assert table["timeout"] == 1.5
 
 
+def test_codex_preserves_an_env_sub_table(tmp_path: Path) -> None:
+    """``[mcp_servers.repowise.env]`` is the same ``env`` written as its own table.
+
+    The merged table already holds it, so leaving the old header in the file
+    defined ``env`` twice and every install refused to write.
+    """
+    import tomllib
+
+    from repowise.cli.agent_targets.targets import codex as codex_target
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    codex_target.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    config_path = repo / ".codex" / "config.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + '\n[mcp_servers.repowise.env]\nRUST_LOG = "debug"\n\n[mcp_servers.other]\ncommand = "x"\n',
+        encoding="utf-8",
+    )
+
+    codex_target.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    servers = tomllib.loads(config_path.read_text(encoding="utf-8"))["mcp_servers"]
+    assert servers["repowise"]["env"] == {"RUST_LOG": "debug"}
+    assert servers["repowise"]["cwd"] == str(repo.resolve())
+    assert servers["other"] == {"command": "x"}
+
+
 def test_codex_refuses_a_value_it_cannot_rewrite_without_a_traceback(tmp_path: Path) -> None:
     """This runs inside ``init`` with no try around it, so it must not raise raw.
 

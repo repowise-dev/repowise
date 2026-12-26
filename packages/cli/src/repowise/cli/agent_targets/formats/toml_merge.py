@@ -8,7 +8,8 @@ lines serving one target beats a dependency whose failure modes you inherit.
 The merge strategy is regex table replacement over the *source text*, not a
 parse-and-reserialize. That is what preserves the user's comments, key order and
 formatting everywhere outside the one table we own. The cost is that the regex
-only recognises the bare ``[table.name]`` spelling, so every merged result is
+only recognises the bare ``[table.name]`` spelling (and, when replacing, its
+``[table.name.sub]`` sub-tables), so every merged result is
 re-parsed before it is written: a user who spelled the same key differently
 (quoted, or inline under a parent) slips past the regex, and appending our block
 would produce a duplicate-key file. Re-parsing turns each of those into a clean
@@ -126,9 +127,11 @@ def replace_table(existing_text: str, table_name: str, block: str) -> str:
 
     Matches the table header at a line start through to the next header or end
     of input, so sibling tables and everything between them survive verbatim.
+    A sub-table (``[table_name.env]``) goes too: the parsed table the caller
+    renders into *block* already holds it as an inline value.
     """
     table_re = re.compile(
-        r"(?ms)^\s*\[" + re.escape(table_name) + r"\]\s*\n.*?(?=^\s*\[|\Z)",
+        r"(?ms)^\s*\[" + re.escape(table_name) + r"(?:\.[^\]\n]+)?\]\s*\n.*?(?=^\s*\[|\Z)",
     )
     merged_text = table_re.sub("", existing_text).rstrip()
     return f"{merged_text}\n\n{block}\n" if merged_text else f"{block}\n"
@@ -146,7 +149,8 @@ _TRAILING_NOISE = re.compile(r"^[ \t]*(#.*)?$")
 def remove_table(existing_text: str, table_name: str) -> str:
     """Strip *table_name* from *existing_text*, keeping every comment.
 
-    Shares :func:`replace_table`'s regex for finding the table, and then does
+    Uses the bare-header form of :func:`replace_table`'s pattern (it does not
+    match sub-tables, so a sub-table spelling is kept with a reason), and then does
     something that function does not: **peels the trailing comments and blank
     lines back off the match before deleting it.**
 
