@@ -331,8 +331,7 @@ interface AgentCtx {
   prompt: (state: string, fix?: boolean) => SetupPromptRow;
 }
 
-function agentCtx(s: SetupResponse, o: DeriveOptions): AgentCtx {
-  const agents = s.agents ?? [];
+function agentCtx(agents: SetupAgent[], repoName: string): AgentCtx {
   const offer = agents.find((a) => a.installed && !a.connected) ?? null;
   const command = connectCommand(offer?.id ?? null);
   return {
@@ -340,7 +339,7 @@ function agentCtx(s: SetupResponse, o: DeriveOptions): AgentCtx {
     offer,
     connectAction: offer ? { kind: "connect", agentId: offer.id, agentName: offer.display_name } : null,
     base: { id: "agent", title: msg("agent.title"), command },
-    prompt: (state, fix = false) => ({ repoName: o.repoName, title: "Coding agent", state, command, verify: "doctor", fix }),
+    prompt: (state, fix = false) => ({ repoName, title: "Coding agent", state, command, verify: "doctor", fix }),
   };
 }
 
@@ -395,8 +394,13 @@ function agentOffRow(c: AgentCtx): SetupRow {
   };
 }
 
+/** The prompt that connects an agent, naming the one installed here when it is known. */
+export function connectAgentPrompt(agents: SetupAgent[], repoName: string): SetupPromptRow {
+  return agentOffRow(agentCtx(agents, repoName)).prompt;
+}
+
 function agentRow(s: SetupResponse, o: DeriveOptions): SetupRow {
-  const c = agentCtx(s, o);
+  const c = agentCtx(s.agents ?? [], o.repoName);
   const connected = c.agents.filter((a) => a.connected);
   if (!s.agents_available) {
     return {

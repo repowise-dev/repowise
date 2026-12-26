@@ -155,8 +155,13 @@ export function displayTitle(title: string): string {
 /** The server's name for code no component holds (`ranking.OUTSIDE`): said in words, never as a component. */
 const OUTSIDE = "(outside components)";
 
+/** Whether a ranked entry is the code outside every component, which has no name to ask about. */
+export function isOutsideComponents(theme: { component: string }): boolean {
+  return theme.component === OUTSIDE;
+}
+
 export function componentName(theme: { component: string; title?: string | null }, text: BriefingText): string {
-  return theme.component === OUTSIDE ? text("outsideComponents") : theme.title || theme.component;
+  return isOutsideComponents(theme) ? text("outsideComponents") : theme.title || theme.component;
 }
 
 /** What a change is called: the headline when a model wrote one, else its title. */

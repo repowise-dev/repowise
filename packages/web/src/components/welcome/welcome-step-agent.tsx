@@ -5,6 +5,7 @@ import { useFormatter, useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { Button } from "@repowise-dev/ui/ui/button";
 import { AiPromptButton } from "@repowise-dev/ui/health/ai-prompt-button";
+import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { CommandLine } from "@repowise-dev/ui/shared/command-line";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { connectSetupAgent, type SetupResponse } from "@/lib/api/setup";
@@ -76,7 +77,8 @@ export function WelcomeStepAgent({
   setup,
 }: {
   repoId: string;
-  setup: SetupResponse | null;
+  /** Undefined while it loads; null when it could not be read. */
+  setup: SetupResponse | null | undefined;
 }) {
   const t = useTranslations("welcome.agent");
   // Connected here, before the setup data catches up.
@@ -92,7 +94,12 @@ export function WelcomeStepAgent({
       <h3 id="welcome-agents" className={`${MOMENT_HEADING} mb-3`}>
         {t("listLabel")}
       </h3>
-      {agents.length === 0 ? (
+      {setup === undefined ? (
+        <SkeletonRegion className="space-y-4" label={t("listLabel")}>
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </SkeletonRegion>
+      ) : agents.length === 0 ? (
         <p className={MOMENT_CAPTION}>{t("none")}</p>
       ) : (
         <ul className="divide-y divide-[var(--color-border-default)]">
@@ -110,7 +117,7 @@ export function WelcomeStepAgent({
         </ul>
       )}
       {more > 0 && <p className={`${MOMENT_CAPTION} mt-3`}>{t("moreAgents", { count: more })}</p>}
-      {waitingForFirstCall(setup) && (
+      {waitingForFirstCall(setup ?? null) && (
         <p role="status" className={`${MOMENT_CAPTION} mt-4`}>
           {t("waitingNote")}
         </p>

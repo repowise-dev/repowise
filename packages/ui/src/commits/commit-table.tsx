@@ -158,7 +158,7 @@ export function CommitList({
     return (
       <EmptyState
         title="No commits indexed"
-        description="Per-commit change-risk is captured on the next full index of this repo."
+        description="Commits and their change risk come from git history. A folder without git has none to show; in a git repository, the next full index reads them."
       />
     );
   }

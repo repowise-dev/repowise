@@ -229,7 +229,8 @@ export default async function OverviewPage({ params, searchParams }: Props) {
   // here. Waiting on /setup instead held the whole page on its CLI probe, which
   // takes tens of seconds whenever its cache has expired.
   const view = actions === FAILED ? null : actions;
-  const docsStepOpen = (view?.horizons.week?.actions ?? []).some(
+  const setupActions = view?.horizons.week?.actions ?? [];
+  const docsStepOpen = setupActions.some(
     (a) => a.tier === "improve_signal" && a.rule === "docs_model_ready",
   );
 
@@ -278,7 +279,20 @@ export default async function OverviewPage({ params, searchParams }: Props) {
         // place of the seven-day line; a first visit keeps the line too.
         change: (weekLine, weekData) => <SinceYouLooked repoId={id} weekLine={weekLine} week={weekData} />,
         nextStep: (
-          <NextStepHost repoId={id} />
+          <NextStepHost
+            repoId={id}
+            repoName={repo.name}
+            hotspotPath={summary.top_hotspots[0]?.file_path ?? null}
+            first={
+              view?.setup
+                ? {
+                    setup: view.setup,
+                    syncOpen: setupActions.some((a) => a.rule === "sync_hook_missing"),
+                    indexUpToDate: indexFreshness(repo) === "current",
+                  }
+                : null
+            }
+          />
         ),
         // Optional, so last: outside the working sequence.
         trailing: <PublishOverviewSection repoId={id} />,

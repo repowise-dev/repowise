@@ -28,6 +28,7 @@ import {
   ChangeBriefing,
   ChangeBriefingSkeleton,
   changesPending,
+  isOutsideComponents,
   OverviewSection,
   type Briefing,
   type BriefingLinks,
@@ -381,7 +382,7 @@ function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
 function AskThisWindow({ repoId, briefing }: { repoId: string; briefing: Briefing }) {
   const t = useTranslations("overview.since");
   if (briefing.window.kind !== "7d") return null;
-  const top = briefing.themes[0];
+  const top = briefing.themes.find((theme) => !isOutsideComponents(theme));
   const questions = [
     top ? t("askComponent", { name: top.title || top.component }) : null,
     t("askBreaks"),

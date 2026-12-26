@@ -104,6 +104,12 @@ afterEach(() => {
 });
 
 describe("WelcomeDialog", () => {
+  it("waits for the agents rather than saying none is here while Setup loads", () => {
+    renderDialog({ setup: undefined, startAt: "agent" });
+    expect(screen.queryByText(/No coding agent/i)).toBeNull();
+    expect(screen.getByRole("status")).toBeTruthy();
+  });
+
   it("prints the health figure floored, as the overview does", () => {
     // 8.07 rounds to 8.1 but every page prints 8.0; the worst file the same way.
     renderDialog({
