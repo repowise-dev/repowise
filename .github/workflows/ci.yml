@@ -290,7 +290,6 @@ jobs:
             uv run repowise init --yes --no-prose --no-editor-setup --no-hook
           fi
 
-      # "Test selection (recorded only)" waits on this step by name.
       - name: Save the index before the per-test map
         if: steps.build.outcome == 'success'
         continue-on-error: true
@@ -446,14 +445,14 @@ jobs:
               | .key' \
             | xargs -r -n1 gh cache delete || true
 
-  # Runs once the tests have, so the wait for the base's per-test map below
-  # mostly overlaps them instead of holding a runner idle beside them.
+  # Pull requests only: the report over these records reads no other event. Runs
+  # beside the tests, as a selection that skips tests would run before them.
   impacted-tests-shadow:
     name: Test selection (recorded only)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [changes, test-python]
-    if: ${{ !cancelled() && needs.changes.outputs.python == 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.python == 'true' && github.event_name == 'pull_request' }}
     continue-on-error: true
     permissions:
       contents: read
@@ -480,91 +479,51 @@ jobs:
         run: uv sync --all-packages
 
       # A pull request checks out its merge commit, whose first parent is the
-      # target branch; on main the first parent is the previous commit. Either
-      # way it is the base the tests ran against.
+      # target branch: the base the tests ran against.
       - name: Find the base
         id: base
         continue-on-error: true
         run: echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
 
-      # The base's full index (its graph and per-test map) is published by its
-      # main run about 25 minutes after the push. A pull request opened right
-      # after a merge waits for it, for up to 25 minutes past the tests, and
-      # stops early once the base's index job (Repowise index (main)) has
-      # ended, as nothing more is coming then. Without it, the base's cached
-      # index (graph current, map older) comes next, then the full index of the
-      # nearest first-parent ancestor that has one, then the newest cached one.
-      - name: Find the base's per-test map
+      # Never waits: the base's full index (its graph and per-test map) when its
+      # main run has published one, else the base's cached index (graph current,
+      # map older), else the full index of the nearest first-parent ancestor
+      # that has one, else the newest cached one. A base whose main run was
+      # replaced by a newer push never publishes, so an ancestor is common.
+      - name: Find the nearest per-test map
         id: map
         continue-on-error: true
-        timeout-minutes: 28
+        timeout-minutes: 5
         env:
           BASE: ${{ steps.base.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           api="repos/$GH_REPO/actions"
-          push_run() {  # the CI run of the main push of commit $1
-            gh api "$api/runs?head_sha=$1&event=push&branch=main&per_page=20" \
-              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")][0].id // empty'
-          }
-          has_map() {  # whether run $1 published the full index
-            [ -n "$(gh api "$api/runs/$1/artifacts?name=repowise-index-full" --jq '.artifacts[] | select(.expired | not) | .id')" ]
-          }
           use() {
-            printf 'run=%s\ncommit=%s\nsource=%s\n' "$1" "$2" "$3" >> "$GITHUB_OUTPUT"
+            printf 'run=%s\nsource=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
             exit 0
           }
-          [ -n "$BASE" ] || use "" "" cache
-          run=""
-          failures=0
-          SECONDS=0
-          while :; do
-            # The index job's state is read before the artifact, so a publish
-            # that lands in between is still found below.
-            if [ -z "$run" ]; then
-              run=$(push_run "$BASE") || run=""
+          use_published() {  # commit $1's full index as source $2, if its main run published one
+            local run
+            run=$(gh api "$api/runs?head_sha=$1&event=push&branch=main&per_page=20" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")][0].id // empty') || return 0
+            [ -n "$run" ] || return 0
+            if [ -n "$(gh api "$api/runs/$run/artifacts?name=repowise-index-full" --jq '.artifacts[] | select(.expired | not) | .id')" ]; then
+              echo "Using the full index of ${1:0:8}."
+              use "$run" "$2"
             fi
-            state=missing
-            if [ -n "$run" ]; then
-              state=$(gh api "$api/runs/$run/jobs?filter=latest&per_page=100" --jq '
-                [.jobs[] | select(.name == "Repowise index (main)")][0]
-                | if . == null then "missing" elif .status == "completed" then "gone" else "pending" end') || state=error
-            fi
-            # An API that keeps failing ends the wait instead of polling it out.
-            if [ "$state" = error ]; then
-              failures=$((failures + 1))
-              if [ "$failures" -ge 5 ]; then state=gone; else state=pending; fi
-            else
-              failures=0
-            fi
-            # A run or job seen as missing in the first 90s may not be listed yet.
-            if [ "$state" = missing ]; then
-              if [ "$SECONDS" -lt 90 ]; then state=pending; else state=gone; fi
-            fi
-            if [ -n "$run" ] && has_map "$run"; then
-              echo "The base's per-test map is published (waited ${SECONDS}s)."
-              use "$run" "$BASE" full
-            fi
-            [ "$state" = gone ] && break
-            if [ "$SECONDS" -ge 1500 ]; then
-              echo "The base's per-test map is not published after ${SECONDS}s."
-              break
-            fi
-            sleep 30
-          done
+          }
+          [ -n "$BASE" ] || use "" cache
+          use_published "$BASE" full
           if [ -n "$(gh cache list --key "repowise-index-$BASE-" --json key --jq '.[].key')" ]; then
             echo "Using the base's cached index."
-            use "" "" cache
+            use "" cache
           fi
           for commit in $(git rev-list --first-parent --max-count=10 "$BASE^" 2>/dev/null); do
-            run=$(push_run "$commit") || continue
-            if [ -n "$run" ] && has_map "$run"; then
-              echo "Using the full index of ${commit:0:8}, the nearest ancestor that has one."
-              use "$run" "$commit" ancestor
-            fi
+            use_published "$commit" ancestor
           done
-          use "" "" cache
+          use "" cache
 
       - name: Download the published index
         id: fetched

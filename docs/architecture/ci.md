@@ -19,7 +19,7 @@ jobs run when, what each one checks, and how to reproduce a failure locally.
 | MCP response gate | when the MCP tools or retrieval change | no |
 | Integration tests | when Python-relevant files change | yes |
 | Structurizr DSL parses | when the C4 emitter changes | when the C4 emitter changes (push only) |
-| Test selection, Test selection compared (recorded only) | when Python-relevant files change | yes |
+| Test selection, Test selection compared (recorded only) | when Python-relevant files change | no |
 | Repowise index (main) | no | push to `main` only |
 
 Pushes to `main` run one at a time. The running one always finishes, and only
@@ -85,8 +85,7 @@ A skipped job reports as skipped, which a branch rule counts as passing.
 ## Impacted-test shadow
 
 CI records which tests `repowise impacted-tests` would have picked for each
-pull request, push to `main` and nightly run, beside the full run, without
-skipping any.
+pull request, beside the full run, without skipping any.
 
 - `Repowise index (main)` builds the Repowise index on each push to `main`
   (`repowise update --index-only` on the previous one) and saves it twice.
@@ -109,10 +108,9 @@ skipping any.
   (`--cov-context=test`, on the C tracer, since sysmon drops contexts). Pull
   requests and the nightly run keep sysmon without contexts, so their wall
   time does not change.
-- `Test selection (recorded only)` starts once the tests have run. It waits up
-  to 25 minutes for the base's `repowise-index-full` artifact, stopping early
-  once the base's index job has ended, and uses it. Otherwise it restores the
-  base's cached index (its early one), else the full artifact of the nearest
+- `Test selection (recorded only)` runs beside the tests and never waits. It
+  uses the base's `repowise-index-full` artifact when that is published.
+  Otherwise it restores the base's cached index (its early one), else the full artifact of the nearest
   first-parent ancestor of the base (up to 10 back), else the newest cached
   index. It then runs
   `repowise impacted-tests <base>...HEAD --format json --runner pytest --prioritize`.
