@@ -461,22 +461,50 @@ async def enforce_body_repo_scope(request: Request, body_repo_id: str | None) ->
     raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
 
 
-async def reachable_repo_ids(request: Request) -> list[str] | None:
-    """Ids of the served repos the caller may do this request's action in, for a
-    listing that names no repo; None for an unrestricted caller."""
+async def _served_repo_ids(request: Request) -> list[str]:
     from repowise.core.persistence.models import Repository
 
-    principal = repo_checked_principal(request)
-    if principal is None:
-        return None
     state = request.app.state
     async with get_session(state.session_factory) as session:
         ids = dict.fromkeys(await session.scalars(select(Repository.id)))
     ids.update(dict.fromkeys(getattr(state, "workspace_sessions", None) or {}))
+    return list(ids)
+
+
+async def reachable_repo_ids(request: Request) -> list[str] | None:
+    """Ids of the served repos the caller may do this request's action in, for a
+    listing that names no repo; None for an unrestricted caller."""
+    principal = repo_checked_principal(request)
+    if principal is None:
+        return None
     action = request_action(request)
     return [
-        i for i in ids if authorize_repo(principal, await _repo_identifiers(request, i), action)
+        i
+        for i in await _served_repo_ids(request)
+        if authorize_repo(principal, await _repo_identifiers(request, i), action)
     ]
+
+
+async def enforce_every_repo_scope(request: Request) -> None:
+    """403 unless the caller may do this request's action in every served repo,
+    for a route that changes what they share. A workspace member that has no
+    index yet is known by its alias alone."""
+    principal = repo_checked_principal(request)
+    if principal is None:
+        return
+    state = request.app.state
+    served = await _served_repo_ids(request)
+    indexed = {workspace_alias_for(state, i) for i in served}
+    ws_config = getattr(state, "workspace_config", None)
+    members = [r.alias for r in ws_config.repos] if ws_config is not None else []
+    repos = [await _repo_identifiers(request, i) for i in served]
+    repos += [(alias,) for alias in members if alias not in indexed]
+    action = request_action(request)
+    if not all(authorize_repo(principal, identifiers, action) for identifiers in repos):
+        raise HTTPException(
+            status_code=403,
+            detail="This needs access to every repository on the server",
+        )
 
 
 async def verify_api_key(

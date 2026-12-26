@@ -101,7 +101,7 @@ describe("PageStepBand", () => {
     mocks.identity = { signed_in: false, hints_enabled: true };
     withSetup(<OwnAsk />, []);
     expect(await screen.findByText("own ask")).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Or use repowise.dev, model included" });
+    const link = await screen.findByRole("link", { name: "Or use repowise.dev, model included" });
     expect(link.getAttribute("href")).toContain("src=local_web_docs");
     // One tip per page: no banner beside the page's ask.
     expect(screen.queryByText(/Want AI-written docs/)).toBeNull();

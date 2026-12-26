@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import zipfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
@@ -27,7 +28,13 @@ from repowise.core.persistence.models import (
     Repository,
 )
 from repowise.server.auth import Action, authorize_repo, checks_repo_access, read_route
-from repowise.server.deps import get_db_session, get_fts, request_principal, verify_api_key
+from repowise.server.deps import (
+    enforce_every_repo_scope,
+    get_db_session,
+    get_fts,
+    request_principal,
+    verify_api_key,
+)
 from repowise.server.job_executor import execute_job
 from repowise.server.routers._repo_generate import (
     GenerateRequestBody,
@@ -96,6 +103,22 @@ def _sent_metadata(body: RepoCreate) -> tuple[str | None, str | None]:
     )
 
 
+async def _is_registered(request: Request, session: AsyncSession, local_path: str) -> bool:
+    """Whether the checkout at *local_path*, however it is spelled, belongs to a
+    repository of this server or to a workspace member, indexed or not."""
+
+    def spelled(path: str | Path) -> str:
+        return os.path.normcase(Path(path).resolve())
+
+    state = request.app.state
+    known = [path for path in await session.scalars(select(Repository.local_path)) if path]
+    ws_config = getattr(state, "workspace_config", None)
+    ws_root = getattr(state, "workspace_root", None)
+    if ws_config is not None and ws_root is not None:
+        known += [Path(ws_root) / entry.path for entry in ws_config.repos]
+    return spelled(local_path) in {spelled(path) for path in known}
+
+
 async def _new_row_metadata(
     session: AsyncSession, body: RepoCreate
 ) -> tuple[str | None, str | None]:
@@ -143,6 +166,8 @@ async def create_repo(
     configured — is enqueued immediately; the created job's id is returned
     as ``initial_job_id`` so clients can attach to its progress stream.
     """
+    if await _is_registered(request, session, body.local_path):
+        await enforce_every_repo_scope(request)
     if not body.index:
         # Metadata-only registration: per-repo storage is created on first index.
         settings = await _settings_to_store(

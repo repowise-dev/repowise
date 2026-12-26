@@ -566,6 +566,7 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Vendored and generated also follow the root `.gitattributes`: a path marked
   `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
   unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
+  An update that finds these lines changed scores every file again.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
@@ -855,7 +856,12 @@ on init and per changed file on update.
 class plus the line offset (absolute lines at file level), so edits above keep it; only
 detail keys that tell findings apart (a coupling partner, an error kind) count, never
 metric values. A re-detected triaged row gets fresh evidence: `acknowledged` and
-`false_positive` stay, `resolved` reopens.
+`false_positive` stay, `resolved` reopens. One that is no longer detected waits with
+`not_detected` in its details.
+
+**Marks and the score** (`health/marks.py`): every detected finding counts except a
+`false_positive`, whose `health_impact` is 0. A mark alone rescores nothing: the next
+index or update with changes does.
 
 ### `health_file_metrics`
 

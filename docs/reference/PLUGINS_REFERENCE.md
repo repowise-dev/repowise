@@ -981,6 +981,10 @@ is loaded, with the repo that owns it. A `False` to the second is a 404.
 A route whose JSON body names the repo asks the same way, and a `False` to the
 second is a 403. The job list and search, called without `repo_id`, ask about
 each repo and return only what the allowed ones hold.
+Four routes ask about every repo the server holds, and one `False` is a 403:
+`POST /api/workspace/sync`, `DELETE /api/workspace/repos/{alias}`,
+`DELETE /api/providers/{provider_id}/key`, and `POST /api/repos` for a path
+that is already registered.
 
 An authorizer whose `can_access_repo` accepts an `action` keyword (or
 `**kwargs`) is asked on every call, for every principal, including routes that

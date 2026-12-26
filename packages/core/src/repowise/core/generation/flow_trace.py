@@ -80,7 +80,7 @@ _TOKEN_SPLIT = re.compile(r"[_\W]+|(?<=[a-z])(?=[A-Z])")
 
 @dataclass(frozen=True)
 class Implementation:
-    """One of the methods that can answer a step's call."""
+    """A function a step names beside its own: a method that can answer its call, or a job."""
 
     symbol_id: str
     name: str
@@ -119,6 +119,8 @@ class FlowStep:
     relation: str = "calls"
     # Its place by weight among the steps of the same caller, 0 for the heaviest.
     rank: int = 0
+    # The jobs it starts. A worker runs them, so none is a step because of it.
+    jobs: tuple[Implementation, ...] = ()
 
 
 #: ``calls``; ``passes_to``: handed over as a value, for the receiver to run;

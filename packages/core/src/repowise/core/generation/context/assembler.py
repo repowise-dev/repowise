@@ -49,10 +49,11 @@ from .graph_intelligence import (
     extract_heritage,
 )
 from .include_guard import mark_include_guard
-from .module_excerpts import module_excerpts
+from .module_excerpts import ModuleExcerpts, module_excerpts
 from .module_facts import (
     ModuleBudget,
     build_module_facts,
+    files_not_read,
     git_activity,
     importing_tests,
     module_base,
@@ -250,7 +251,8 @@ def _own_excerpts(
     source_map: dict[str, bytes],
     budget: ModuleBudget,
     weight: dict[str, int],
-) -> tuple[Any, list[str]]:
+    listed: set[str],
+) -> ModuleExcerpts:
     """Code excerpts from the files the page owns, heaviest symbols first."""
     return module_excerpts(
         [e for e in public_api if e.get("file") in own],
@@ -260,6 +262,7 @@ def _own_excerpts(
         budget.excerpt_tokens,
         weight=weight,
         per_file=budget.per_file,
+        listed=listed,
     )
 
 
@@ -654,7 +657,7 @@ class ContextAssembler:
             excerpt_tokens=self._config.material_budget(cap, cap + _MODULE_FRAME_TOKENS)
         )
         api_rows, api_cost = self._excerpt_public_api(public_api or [], budget.excerpt_tokens)
-        excerpts, declared_files = _own_excerpts(
+        excerpts = _own_excerpts(
             own,
             public_api or [],
             parsed_files or {},
@@ -662,8 +665,10 @@ class ContextAssembler:
             source_map or {},
             budget._replace(excerpt_tokens=max(0, budget.excerpt_tokens - api_cost)),
             symbol_weight(graph, own, execution_flows, symbol_index),
+            {row["id"] for row in api_rows if row.get("id")},
         )
 
+        unread, unread_omitted = files_not_read(self._repo_path, files)
         ctx = ModulePageContext(
             title=title,
             directories=directories,
@@ -698,9 +703,13 @@ class ContextAssembler:
                     "truncated": item.truncated,
                     "code": item.text,
                 }
-                for item in excerpts.included
+                for item in excerpts.selection.included
             ],
-            declared_files=declared_files,
+            declared_files=excerpts.declared,
+            unshown_symbols=excerpts.unshown,
+            unshown_symbols_omitted=excerpts.unshown_omitted,
+            files_not_read=unread,
+            files_not_read_omitted=unread_omitted,
             hotspot_count=hotspot_count,
             stable_count=stable_count,
             single_owner_files=single_owner_files,

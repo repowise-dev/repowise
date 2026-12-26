@@ -138,6 +138,14 @@ class ModulePageContext:
     # "truncated", "code"}], then one-line signatures for files with no excerpt.
     code_excerpts: list[dict] = field(default_factory=list)
     declared_files: list[str] = field(default_factory=list)
+    # Symbols of those files shown neither way: [{"file", "names"}], then how many
+    # more files have some.
+    unshown_symbols: list[dict] = field(default_factory=list)
+    unshown_symbols_omitted: int = 0
+    # Files beside the module's that were never read: [{"file", "size", "reason"}],
+    # then how many more there are.
+    files_not_read: list[dict] = field(default_factory=list)
+    files_not_read_omitted: int = 0
     # Git-derived subsystem health, aggregated over the page's member files.
     # All degrade to zero/empty when no git metadata is available, so the
     # template renders nothing rather than a wrong number.

@@ -10,7 +10,7 @@ From `{{ s.cite }}`:
 {% endfor %}{% elif m %}The repository has no README.
 {% endif %}
 ### Programs this repository installs
-{{ (m.programs | join(", ")) if m and m.programs else "none declared" }}
+{{ (m.programs | join(", ")) if m and m.programs else "none found" }}
 {% if m and m.commands %}
 ### Commands the code declares (name: first docstring line, where it is declared)
 {% for c in m.commands %}- `{{ c.name }}`: {{ c.doc or "(no docstring)" }} `{{ c.cite }}`

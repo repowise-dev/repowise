@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 from datetime import datetime
+from itertools import chain
 from typing import Any
 
 from sqlalchemy import and_, delete, func, not_, or_, select
@@ -18,6 +19,7 @@ from .....analysis.health.finding_identity import (
     legacy_finding_public_id,
 )
 from .....analysis.health.governance import GOVERNANCE_BIOMARKERS
+from .....analysis.health.marks import NOT_DETECTED_KEY, is_detected
 from .....analysis.health.rows import detail_map, field
 from .....analysis.health.scoring import ADVISORY_DIMENSION
 from .....analysis.health.worth import LowPriority, finding_priorities
@@ -137,7 +139,8 @@ async def _insert_keeping_triage(
     fields are refreshed and ``acknowledged`` / ``false_positive`` stand, while
     ``resolved`` reopens because the finding said to be fixed is still there.
     Extra triaged rows sharing that id are deleted. Every other finding, a
-    second one on an already claimed id included, is inserted open.
+    second one on an already claimed id included, is inserted open. A triaged
+    row that no finding matches is stamped ``NOT_DETECTED_KEY``.
     """
     triaged = await _triaged_by_public_id(session, scope)
     now = _now_utc()
@@ -151,9 +154,13 @@ async def _insert_keeping_triage(
                 # findings colliding on one id must not lose either.
                 session.add(HealthFinding(**values))
                 continue
-            claimed.add(kept.id)
+            claimed.update(row.id for row in (kept, *extra))
             await _fold_into_triaged(session, kept, extra, values, now)
         await session.flush()
+    for row in chain.from_iterable(triaged.values()):
+        if row.id not in claimed and is_detected(row):
+            row.details_json = json.dumps({**detail_map(row), NOT_DETECTED_KEY: True})
+    await session.flush()
 
 
 async def save_health_findings(
@@ -178,13 +185,17 @@ async def _stored_as_is(
     """Whether *scope* already holds exactly *findings*.
 
     An update asks on every run, and a rewrite would give each row a new id and age.
-    A triaged row whose finding is gone waits for it, and a resolved one whose
-    finding is back has to reopen.
+    A triaged row whose finding is gone waits for it once stamped so, and a
+    resolved one whose finding is back has to reopen.
     """
     fresh = [_health_finding_row_kwargs(f, repository_id) for f in findings]
     found = {values["public_id"] for values in fresh}
-    stored = (await session.execute(select(HealthFinding).where(*scope))).scalars()
+    stored = (await session.execute(select(HealthFinding).where(*scope))).scalars().all()
     rows = [row for row in stored if row.status == "open" or row.public_id in found]
+    if any(
+        row.status != "open" and row.public_id not in found and is_detected(row) for row in stored
+    ):
+        return False
     if len(rows) != len(fresh) or any(row.status == "resolved" for row in rows):
         return False
     columns = sorted({name for values in fresh for name in values} - _NOT_REFRESHED)
@@ -434,6 +445,19 @@ async def get_health_findings(
     return ordered if limit is None else ordered[:limit]
 
 
+async def get_detected_findings(
+    session: AsyncSession, repository_id: str, *, file_paths: Sequence[str] | None = None
+) -> list[HealthFinding]:
+    """Every finding the last analysis reported, the marked ones included: what a
+    score is computed from (:mod:`~repowise.core.analysis.health.marks`)."""
+    found: list[HealthFinding] = []
+    for status in ("open", "acknowledged,resolved,false_positive"):
+        found += await get_health_findings(
+            session, repository_id, file_paths=file_paths, status=status, include_withheld=True
+        )
+    return [f for f in found if is_detected(f)]
+
+
 async def gated_health_counts(
     session: AsyncSession,
     repository_id: str,
@@ -497,8 +521,9 @@ async def get_deduction_by_path(
 
     The pre-clamp deduction magnitude, aggregated in SQL rather than by
     hydrating every finding. Each stored ``health_impact`` is already the
-    applied (capped) value, so the sum equals the breakdown endpoint's
-    ``total_deduction``.
+    applied (capped) value. Like ``ranking.deduction_by_path`` it orders files of
+    one score by their open findings, so marked ones stay out though the score
+    may count them.
 
     Files with no findings are simply absent — a caller reading this as a
     ranking key should treat a miss as 0.0 (a clean file has no magnitude).

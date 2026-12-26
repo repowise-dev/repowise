@@ -17,6 +17,7 @@ from ..test_reach.type_only import is_type_only, may_be_type_only
 from .asserts.lexicon import AssertVocabulary
 from .biomarkers import FileContext, detect_all
 from .biomarkers.base import BiomarkerResult
+from .biomarkers.code_age_volatility import restore_severity
 from .biomarkers.function_hotspot import refresh_replayed
 from .complexity import FileComplexity, FunctionComplexity
 from .complexity.class_analysis import clear_split_partials
@@ -27,6 +28,7 @@ from .duplication import ClonePair, DuplicationReport
 from .finding_identity import SYMBOL_INDEX_KEY, SYMBOL_KEY, SYMBOL_LINE_KEY
 from .function_blame_rollup import blame_commit_entries, commit_spans
 from .history_refresh import BLAME_MARKERS, as_biomarker_result
+from .marks import is_detected
 from .models import HealthFileMetricData, HealthFindingData, Severity
 from .pool_jobs import ExtractMethodJob, extract_method_units
 from .reexport_only import is_reexport_only
@@ -456,6 +458,8 @@ class FileEvaluator:
         out = []
         claimed: set[int] = set()  # function start lines a replayed hotspot took
         for stored in self.analyzer.stored_blame_findings.get(ctx.file_path, ()):
+            if not is_detected(stored):
+                continue
             replayed = as_biomarker_result(stored)
             if replayed.biomarker_type not in BLAME_MARKERS or replayed.biomarker_type in disabled:
                 continue
@@ -463,6 +467,8 @@ class FileEvaluator:
                 replayed, ctx.all_functions, claimed
             ):
                 continue
+            if replayed.biomarker_type == "code_age_volatility":
+                restore_severity(replayed)
             out.append(replayed)
         return out
 

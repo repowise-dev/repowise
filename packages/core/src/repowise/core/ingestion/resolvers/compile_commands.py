@@ -118,12 +118,18 @@ def _read_response_file(path: Path) -> str | None:
 
 
 def expand_response_files(
-    tokens: list[str], base_dir: Path, *, windows: bool, _seen: frozenset[Path] = frozenset()
+    tokens: list[str],
+    base_dir: Path,
+    *,
+    windows: bool,
+    looked_for: set[Path] | None = None,
+    _seen: frozenset[Path] = frozenset(),
 ) -> list[str]:
     """Replace each ``@file`` token with the arguments the file holds.
 
     A missing or unreadable file, or one already being expanded (a cycle),
     is dropped: the compiler would fail on it, and its options are unknown.
+    *looked_for* collects every file named, a missing one included.
     """
     out: list[str] = []
     for tok in tokens:
@@ -136,6 +142,8 @@ def expand_response_files(
         path = Path(os.path.normpath(path))
         if path in _seen or len(_seen) >= _MAX_RSP_DEPTH:
             continue
+        if looked_for is not None:
+            looked_for.add(path)
         text = _read_response_file(path)
         if text is None:
             continue
@@ -143,7 +151,11 @@ def expand_response_files(
             inner = split_command(text, windows=windows)
         except ValueError:
             continue
-        out.extend(expand_response_files(inner, base_dir, windows=windows, _seen=_seen | {path}))
+        out.extend(
+            expand_response_files(
+                inner, base_dir, windows=windows, looked_for=looked_for, _seen=_seen | {path}
+            )
+        )
     return out
 
 
@@ -167,8 +179,13 @@ def include_dirs_from_tokens(tokens: list[str]) -> list[str]:
     return dirs
 
 
-def entry_tokens(entry: dict, base_dir: Path) -> list[str]:
-    """The argument list of one database *entry*, response files expanded."""
+def entry_tokens(
+    entry: dict, base_dir: Path, looked_for: set[Path] | None = None
+) -> list[str]:
+    """The argument list of one database *entry*, response files expanded.
+
+    *looked_for* collects the response files it names, those they name included.
+    """
     if "arguments" in entry:
         tokens = [str(t) for t in entry["arguments"]]
         windows = is_msvc_style(tokens)
@@ -180,7 +197,7 @@ def entry_tokens(entry: dict, base_dir: Path) -> list[str]:
             return []
         windows = tokens != [] and (is_msvc_style(tokens) or bool(_DRIVE_PATH.search(command)))
     if any(t.startswith("@") for t in tokens):
-        tokens = expand_response_files(tokens, base_dir, windows=windows)
+        tokens = expand_response_files(tokens, base_dir, windows=windows, looked_for=looked_for)
     return tokens
 
 

@@ -91,7 +91,9 @@ def classify_config_changes(
         prev_fingerprint=prev_config_fp,
         curr_fingerprint=curr_config_fp,
         curr_dependency_fps=curr_dependency_fps,
-        changed=config_changed,
+        # The health bucket also holds lines of .gitattributes, which the broad
+        # fingerprint does not read.
+        changed=config_changed or "health" in dependency_changes,
         traversal_changed=traversal_config_changed,
         git_changed=git_config_changed,
         health_changed=health_config_changed,

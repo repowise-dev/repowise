@@ -546,6 +546,7 @@ def test_the_reuse_subject_follows_the_implementations():
         subject(has_body=not step.has_body),
         subject(via=step.one_of[0]),
         subject(parent=step.parent + 1),
+        subject(jobs=(other,)),
         subject(one_of=(replace(step.one_of[0], end_line=77), *step.one_of[1:])),
     }
-    assert len(told) == 6
+    assert len(told) == 7
