@@ -19,7 +19,6 @@ import type {
 } from "@repowise-dev/types/health";
 import type { FileDetailResponse } from "@repowise-dev/types/files";
 import type {
-  ArchitectureGraphResponse,
   CommunityDetailResponse,
   CommunitySliceResponse,
   CommunitySummaryItem,
@@ -161,7 +160,6 @@ export interface HostApi {
   // Architecture map (the web Architecture page's dependency graph). The
   // population-taking calls mirror the web hooks: absent = production only.
   fullGraph(limit?: number): Promise<GraphExportResponse>;
-  architectureCommunityGraph(population?: GraphPopulation): Promise<ArchitectureGraphResponse>;
   communities(population?: GraphPopulation): Promise<CommunitySummaryItem[]>;
   communitySlice(communityId: number, population?: GraphPopulation): Promise<CommunitySliceResponse>;
   communityDetail(communityId: number, population?: GraphPopulation): Promise<CommunityDetailResponse>;

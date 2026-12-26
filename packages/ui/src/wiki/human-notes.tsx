@@ -49,10 +49,10 @@ export function HumanNotes({
   }
 
   return (
-    <div className="mb-5 rounded-lg border border-[var(--color-border-accent)] bg-[var(--color-accent-blue)]/5 px-4 py-3">
+    <div className="mb-5 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-4 py-3">
       <div className="mb-1.5 flex items-center gap-1.5">
-        <StickyNote className="h-3.5 w-3.5 text-[var(--color-accent-blue)]" />
-        <span className="text-xs font-medium uppercase tracking-wider text-[var(--color-accent-blue)]">
+        <StickyNote className="h-3.5 w-3.5 text-[var(--color-text-secondary)]" />
+        <span className="text-xs font-medium uppercase tracking-wider text-[var(--color-text-secondary)]">
           Human Notes
         </span>
         {!editing && (

@@ -11,6 +11,7 @@ import { SavingsChecks, type SavingsChecksProps } from "./savings-checks";
 import { SavingsJobs } from "./savings-jobs";
 import { SavingsOverTime } from "./savings-over-time";
 import { hasSavings, type SavingsView } from "./types";
+import { ACTION_LINK, INLINE_LINK } from "../shared/link-styles";
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]";
 
@@ -69,7 +70,7 @@ export function SavingsPageBody({
   return (
     <div className="flex flex-col">
       <SavingsHero data={savings} copy={copy} />
-      {nudge && <div className="mt-3.5">{nudge}</div>}
+      {nudge}
       <div className="mt-8">
         <SavingsProof data={savings} copy={copy} />
       </div>
@@ -112,7 +113,7 @@ function HowWeCount({
   LinkComponent?: React.ElementType | undefined;
 }) {
   const A = LinkComponent ?? "a";
-  const link = "text-[var(--color-accent-primary)] hover:underline";
+  const link = INLINE_LINK;
   return (
     <details className="group mt-14 border-t border-[var(--color-border-default)] pt-4">
       <summary className="flex cursor-pointer list-none justify-between text-[15px] font-semibold text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] [&::-webkit-details-marker]:hidden">
@@ -172,7 +173,7 @@ export function SavingsEmpty({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-1 gap-7 rounded-2xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-5 py-6 lg:grid-cols-2 lg:gap-12 lg:p-9">
+    <div className="grid grid-cols-1 gap-7 border-b border-[var(--color-border-default)] pb-8 lg:grid-cols-2 lg:gap-12">
       <div className="min-w-0">
         <div className={MICRO}>{costOnly ? copy.costOnlyMicro : copy.freshMicro}</div>
         <h2 className="mt-2.5 text-[22px] font-semibold tracking-[-0.01em] text-[var(--color-text-primary)]">
@@ -210,8 +211,8 @@ export interface SavingsNudgeProps {
   LinkComponent?: React.ElementType;
 }
 
-/** One setup suggestion. A dot and a word, not a status pill; the copy-prompt
- *  action is the one primary verb, the setup link the second. */
+/** One setup suggestion, as a row. The copy-prompt action is the one primary
+ *  verb, the setup link the second. */
 export function SavingsNudge({
   title,
   body,
@@ -224,15 +225,14 @@ export function SavingsNudge({
 }: SavingsNudgeProps) {
   const A = LinkComponent ?? "a";
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3.5 rounded-xl border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-4 py-3.5 lg:grid-cols-[auto_minmax(0,1fr)_auto]">
-      <span aria-hidden className="h-2 w-2 rounded-full bg-[var(--color-text-tertiary)]" />
+    <div className="grid grid-cols-1 items-center gap-3.5 border-b border-[var(--color-border-default)] py-4 lg:grid-cols-[minmax(0,1fr)_auto]">
       <div className="min-w-0">
         <b className="text-[15px] font-medium text-[var(--color-text-primary)]">{title}</b>
         <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">{body}</p>
       </div>
-      <div className="col-span-2 flex flex-wrap items-center gap-3 lg:col-span-1 lg:justify-end">
+      <div className="flex flex-wrap items-center gap-3 lg:justify-end">
         {action}
-        <A href={href} className="text-xs text-[var(--color-accent-primary)] hover:underline">
+        <A href={href} className={`text-xs ${ACTION_LINK}`}>
           {linkLabel}
         </A>
         <button

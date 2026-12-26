@@ -374,7 +374,6 @@ async def test_a_refresh_is_not_swallowed_by_an_outcomes_read_in_flight(
     gate = asyncio.Event()
     route = _fake_build(monkeypatch, seen)
     _fake_outcomes(monkeypatch, route, refreshed, gate)
-    monkeypatch.setattr(route, "EVIDENCE_WAIT_SECONDS", 0.05)
     repo = await create_test_repo(client)
     await _seed(app, repo["id"])
     base = f"/api/repos/{repo['id']}/changes/pr-1"
@@ -382,6 +381,8 @@ async def test_a_refresh_is_not_swallowed_by_an_outcomes_read_in_flight(
     gate.set()
     await client.get(base, params={"evidence": "true"})  # full build, kept without outcomes
     gate.clear()
+    # Short only from here: the full build above has to finish within its wait.
+    monkeypatch.setattr(route, "EVIDENCE_WAIT_SECONDS", 0.05)
     waiting = (await client.get(base, params={"evidence": "true"})).json()
     assert waiting["evidence_building"] is True and refreshed == ["pr-1"]
     # The outcomes read is still running; a refresh runs its own full build.
@@ -457,7 +458,7 @@ async def test_briefing_ranks_the_window_and_refuses_bad_input(client: AsyncClie
     since = (await client.get(url, params={"window": "since", "since": "2026-01-02T12:00:00Z"})).json()
     assert since["window"]["kind"] == "since" and since["window"]["changes"] == 1
 
-    for params in ({"window": "1y"}, {"depth": "deep"}, {"window": "since"}, {"window": "since", "since": "x"}, {"since": "2026-01-02T12:00:00Z"}):
+    for params in ({"window": "1y"}, {"depth": "deep"}, {"window": "since"}, {"window": "since", "since": "x"}, {"since": "2026-01-02T12:00:00Z"}, {"window": "since", "since": "0001-01-01T00:00:00+05:00"}):
         assert (await client.get(url, params=params)).status_code == 422
 
     # The structure reads the route started run on; let them end before the store closes.
@@ -465,4 +466,4 @@ async def test_briefing_ranks_the_window_and_refuses_bad_input(client: AsyncClie
 
     from repowise.core.changes import briefing
 
-    await asyncio.gather(*briefing._TASKS.values(), return_exceptions=True)
+    await asyncio.gather(*briefing._RUNS.tasks.values(), return_exceptions=True)

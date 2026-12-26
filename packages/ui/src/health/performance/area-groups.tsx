@@ -11,8 +11,9 @@ import { hairlineCardClass } from "../../shared/hairline-card";
 import type { PerformanceViewAdapter } from "./adapter";
 import type { PerformanceAreaGroup } from "./grouping";
 import { ACTIONABILITY_LABEL } from "./presentation";
-import { OpportunityList, QUIET_LINK_CLS, type RowCallbacks } from "./queue";
+import { OpportunityList, type RowCallbacks } from "./queue";
 import { formatNumber } from "../../lib/format";
+import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
  * The queue grouped by area: one card per directory, the area with the most
@@ -177,7 +178,7 @@ const AreaCard = memo(function AreaCard({
             <button
               type="button"
               onClick={() => onOpenArea(group.area)}
-              className={`${QUIET_LINK_CLS} mt-2 px-1 text-xs`}
+              className={`${ACTION_LINK} mt-2 px-1 text-xs`}
             >
               Show all {formatNumber(group.total)} in {label}
             </button>

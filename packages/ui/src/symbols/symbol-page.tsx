@@ -1,7 +1,5 @@
 "use client";
 
-import { Flame } from "lucide-react";
-import { Badge } from "../ui/badge";
 import { fileEntityPath, symbolEntityPath } from "../shared/entity/routes";
 import { EntityHeader } from "../shared/entity";
 import { FilePath } from "../shared/file-path";
@@ -10,9 +8,9 @@ import type {
   SymbolDetailData,
   SymbolDetailResponse,
 } from "@repowise-dev/types/symbols";
-import { FixHistoryBadge, SYMBOL_FIX_TITLE } from "../git/fix-history-badge";
 import { AskAboutThis } from "../chat/ask-about-this";
 import { SymbolDetailBody } from "./symbol-detail-body";
+import { symbolWords } from "./symbol-words";
 import { toSymbolBodyCall, toSymbolBodyRelations } from "./normalize-calls";
 
 export interface SymbolPageProps {
@@ -29,18 +27,10 @@ export interface SymbolPageProps {
 }
 
 /**
- * Pure mapping of the route's `SymbolDetailResponse` onto the unified
- * `SymbolDetailData`. The drawer surface normalizes its `CodeSymbol` + graph
- * APIs into the same shape (in its web wrapper), so both render one body.
- *
- * The route populates every field its endpoint actually returns — symbol,
- * graph (callers/callees + degrees), function-blame, governing decisions, and
- * file_context. It deliberately leaves file-level git intelligence (git,
- * co_changes, dead_code) and the graph-percentile / entry-point / heritage
- * feeds undefined: `SymbolDetailResponse` does not carry them, so the body's
- * presence-guards hide those blocks rather than the mapping fabricating data.
- * Governing decisions are passed through and rendered inside `SymbolDetailBody`
- * (not the header) so they appear exactly once on both surfaces.
+ * The route's `SymbolDetailResponse` as the unified `SymbolDetailData`; the
+ * sheet's wrapper maps its own feeds into the same shape. Feeds the route does
+ * not carry (file git data, heritage, percentiles) stay undefined, and the
+ * body leaves those blocks out.
  */
 export function normalizeSymbolDetailResponse(
   data: SymbolDetailResponse,
@@ -89,11 +79,7 @@ export function normalizeSymbolDetailResponse(
   };
 }
 
-/**
- * The canonical routed symbol page: a standardized entity header (eyebrow,
- * breadcrumb, identity, one-line summary, primary signal) over the shared
- * `SymbolDetailBody`.
- */
+/** The routed symbol page: the shared heading over the shared {@link SymbolDetailBody}. */
 export function SymbolPage({
   data,
   repoId,
@@ -104,87 +90,48 @@ export function SymbolPage({
 }: SymbolPageProps) {
   const prefix = linkPrefix ?? `/repos/${repoId}`;
   const s = data.symbol;
-  const normalized = normalizeSymbolDetailResponse(data);
+  const name = s.qualified_name || s.name;
 
   return (
-    <div className="space-y-4">
-      <EntityHeader
-        eyebrow="SYMBOL"
-        breadcrumb={breadcrumb ?? []}
-        identity={
-          <span className="font-mono break-all" title={s.qualified_name || s.name}>
-            {s.name}
-          </span>
-        }
-        summary={symbolSummary(data)}
-        metaBadges={
-          <>
-            <Badge variant="outline" className="h-5 text-[10px]">
-              {s.kind}
-            </Badge>
-            {s.is_async && (
-              <Badge variant="outline" className="h-5 text-[10px]">
-                async
-              </Badge>
-            )}
-            <Badge variant="outline" className="h-5 text-[10px] capitalize">
-              {s.visibility}
-            </Badge>
-            {s.file_is_hotspot && (
-              <Badge
-                variant="outline"
-                className="h-5 text-[10px] text-[var(--color-error)] border-[var(--color-error)]/30"
-              >
-                <Flame className="h-2.5 w-2.5" /> hot file
-              </Badge>
-            )}
-            <FixHistoryBadge
-              count={data.fix_count ?? null}
-              lastFixAt={data.fix_last_at ?? null}
-              title={SYMBOL_FIX_TITLE}
-              className="h-5 text-[10px]"
-            />
-            <a
-              href={fileEntityPath(prefix, s.file_path)}
-              className="max-w-full text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
-            >
-              <FilePath path={s.file_path} line={s.start_line} mode="full" />
-            </a>
+    <div className="space-y-6">
+      <div className="space-y-3">
+        <EntityHeader
+          eyebrow="SYMBOL"
+          breadcrumb={breadcrumb}
+          identity={s.name}
+          actions={
             <AskAboutThis
               context={{
                 kind: "symbol",
-                label: s.qualified_name || s.name,
+                label: name,
                 target: s.symbol_id,
                 targetKind: "symbol",
               }}
-              question={`What does ${s.qualified_name || s.name} do, who calls it, and what should tests protect?`}
+              question={`What does ${name} do, who calls it, and what should tests protect?`}
               label={`Ask about ${s.name}`}
-              className="h-6 w-6"
+              className="self-center"
             />
-          </>
-        }
-        {...(LinkComponent ? { LinkComponent } : {})}
-      />
+          }
+          {...(LinkComponent ? { LinkComponent } : {})}
+        />
+        <p className="text-xs text-[var(--color-text-secondary)]">
+          {symbolWords({ ...s, fix_count: data.fix_count, fix_last_at: data.fix_last_at })}
+        </p>
+        <a href={fileEntityPath(prefix, s.file_path)} className="block text-xs">
+          <FilePath path={s.file_path} line={s.start_line} mode="full" accent />
+        </a>
+        {!s.docstring?.trim() && (
+          <p className="text-sm text-[var(--color-text-secondary)]">
+            {`This ${s.kind.replace(/_/g, " ")} has no docstring yet.`}
+          </p>
+        )}
+      </div>
 
       <SymbolDetailBody
-        data={normalized}
+        data={normalizeSymbolDetailResponse(data)}
         symbolHref={(symId) => symbolEntityPath(prefix, symId)}
-        fileHref={(p) => fileEntityPath(prefix, p)}
         {...(onOpenBlastRadius ? { onOpenBlastRadius } : {})}
       />
     </div>
   );
-}
-
-/** Synthesised "what is this" one-liner for a symbol — the missing summary. */
-function symbolSummary(data: SymbolDetailResponse): string {
-  const s = data.symbol;
-  if (s.docstring) {
-    const firstLine = s.docstring.split("\n").find((l) => l.trim()) ?? "";
-    if (firstLine.trim()) return firstLine.trim();
-  }
-  const kind = s.kind || "symbol";
-  const article = /^[aeiou]/i.test(kind) ? "An" : "A";
-  const where = s.file_path.split("/").pop() ?? s.file_path;
-  return `${article} undocumented ${kind} in ${where}.`;
 }

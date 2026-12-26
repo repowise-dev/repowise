@@ -38,7 +38,7 @@ from repowise.server.mcp_server._references import symbol_identity
 from repowise.server.mcp_server._submodules import submodule_at, submodule_miss
 from repowise.server.mcp_server._symbol_lookup import (
     nearest_symbol_ids,
-    order_candidates,
+    order_indexed_candidates,
     resolve_symbol_rows,
     symbol_id_variants,
 )
@@ -270,7 +270,9 @@ async def _symbol_rows(q: TargetQuery) -> Any:
             WikiSymbol.name == q.target,
         )
     )
-    sym_matches = order_candidates(list(res.scalars().all()), None, q.target)
+    sym_matches = await order_indexed_candidates(
+        q.session, q.repo_id, list(res.scalars().all()), None, q.target
+    )
     if not sym_matches:
         # "Client.send": a qualified name with no file.
         sym_matches = await resolve_symbol_rows(q.session, q.repo_id, q.target)
@@ -284,7 +286,9 @@ async def _symbol_rows(q: TargetQuery) -> Any:
             .order_by(WikiSymbol.file_path, WikiSymbol.name)
             .limit(10)
         )
-        sym_matches = order_candidates(list(res.scalars().all()), None, q.target)
+        sym_matches = await order_indexed_candidates(
+            q.session, q.repo_id, list(res.scalars().all()), None, q.target
+        )
     return sym_matches
 
 

@@ -1392,7 +1392,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 8
       },
@@ -1422,7 +1421,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 9
       },
@@ -1452,7 +1450,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 10
       },
@@ -1482,7 +1479,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 12
       },
@@ -1512,7 +1508,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 13
       },
@@ -1542,7 +1537,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 14
       }
@@ -2190,7 +2184,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 1
       },
@@ -2220,7 +2213,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 2
       },
@@ -2250,7 +2242,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 4
       }

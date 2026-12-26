@@ -64,7 +64,6 @@ def build_generation_plan(
     pagerank = graph_builder.pagerank()
     betweenness = graph_builder.betweenness_centrality()
     community = graph_builder.community_detection()
-    sccs = list(graph_builder.strongly_connected_components())
     try:
         community_info_map = graph_builder.community_info() or {}
     except Exception:
@@ -83,7 +82,6 @@ def build_generation_plan(
             betweenness=betweenness,
             community=community,
             community_info=community_info_map,
-            sccs=sccs,
             git_meta_map=git_meta_map,
             config=config,
             kg_modules=kg_modules,
@@ -105,7 +103,6 @@ def build_generation_plan(
         "api_contract",
         "symbol_spotlight",
         "file_page",
-        "scc_page",
         "module_page",
         "repo_overview",
         "infra_page",
@@ -189,7 +186,6 @@ def _onboarding_plan(
             pagerank=graph_builder.pagerank(),
             betweenness=graph_builder.betweenness_centrality(),
             community=graph_builder.community_detection(),
-            sccs=tuple(graph_builder.strongly_connected_components()),
             git_meta_map=git_meta_map,
         )
         for spec in deterministic:

@@ -4,7 +4,8 @@ import { useMemo, useState, type ReactNode } from "react";
 import { HeartPulse } from "lucide-react";
 import { bandForScore, formatScore, HEALTH_BAND_LABEL } from "@repowise-dev/types/health";
 import { EmptyState } from "../shared/empty-state";
-import { VirtualizedTable, useVirtualRows } from "../shared/virtualized-table";
+import { FoldedList } from "../shared/folded-list";
+import { VirtualizedTable } from "../shared/virtualized-table";
 import { ScoreBreakdown, type ScoreBreakdownCategory } from "../health/score-breakdown";
 import { BiomarkerDetails, type BiomarkerDetailsRecord } from "../health/biomarker-details";
 import {
@@ -15,7 +16,7 @@ import {
   DIMENSION_LABEL,
   type BiomarkerDimension,
 } from "../health/biomarker-glossary";
-import { healthBandTextColor, type Severity } from "../health/tokens";
+import { healthBandTextColor, SEVERITY_ORDER, type Severity } from "../health/tokens";
 import { FileTrendChart } from "../health/file-trend-chart";
 import { FileSignalsPanel } from "../health/file-signals-panel";
 import { FindingOpportunityLink } from "../health/file-opportunity";
@@ -60,8 +61,6 @@ interface FileHealthTabProps {
   refactoringOpportunityHref?: ((opportunityId: string) => string) | undefined;
 }
 
-/** Collapsed finding-card height guess; cards expand and are measured live. */
-const FINDING_CARD_ESTIMATE = 120;
 /** Blame table row height (compact `py-1.5` rows). */
 const BLAME_ROW_ESTIMATE = 32;
 
@@ -71,9 +70,8 @@ function medianAgeDays(medianAuthorTime: number | null): number | null {
 }
 
 /**
- * The one tab body that is genuinely interactive — finding triage, two
- * virtualised lists and a measured trend — and therefore the only one that
- * carries `"use client"`. Every other panel renders on the server and crosses
+ * The one interactive tab body (finding triage, a virtualised table, a measured
+ * trend), and therefore the only one that carries `"use client"`. Every other panel renders on the server and crosses
  * the boundary as markup rather than as data plus a bundle.
  */
 export function FileHealthTab({
@@ -89,12 +87,16 @@ export function FileHealthTab({
   const [savingId, setSavingId] = useState<string | null>(null);
   const { metric, breakdown, findings, trend, signals } = health;
 
-  // Window the findings card list. Cards expand, so this is variable-height —
-  // FINDING_CARD_ESTIMATE is the collapsed-card guess; real heights are measured.
-  const findingsVirtual = useVirtualRows<HTMLUListElement>({
-    count: findings.length,
-    estimateSize: FINDING_CARD_ESTIMATE,
-  });
+  // The server's order is not by cost, and a folded list must lead with the worst.
+  const ranked = useMemo(
+    () =>
+      [...findings].sort(
+        (a, b) =>
+          b.health_impact - a.health_impact ||
+          SEVERITY_ORDER[b.severity as Severity] - SEVERITY_ORDER[a.severity as Severity],
+      ),
+    [findings],
+  );
 
   // Hoist medianAgeDays + the row-name JSX out of the blame render loop so they
   // run once per dataset change instead of on every render.
@@ -175,7 +177,7 @@ export function FileHealthTab({
           description={
             <>
               Code health is the calibrated number in the header. Maintainability and performance
-              are co-equal signals rather than a blend of it, and they are banded the same way —
+              are co-equal signals rather than a blend of it, and they are banded the same way:
               Good from 7.0, at risk below 4.0.{" "}
               {metric.has_test_file
                 ? "This file has a paired test file."
@@ -223,26 +225,16 @@ export function FileHealthTab({
             </>
           }
         >
-          <ul
-            ref={findingsVirtual.scrollRef}
-            className="divide-y divide-[var(--color-border-default)] overflow-auto border-y border-[var(--color-border-default)]"
-            style={{ maxHeight: 600 }}
-          >
-            {findingsVirtual.paddingTop > 0 && (
-              <li aria-hidden style={{ height: findingsVirtual.paddingTop }} />
-            )}
-            {findingsVirtual.virtualRows.map((vr) => {
-              const f = findings[vr.index];
-              if (f === undefined) return null;
-              const info = biomarkerInfo(f.biomarker_type);
+          <FoldedList>
+            {ranked.map((f) => {
+              // One word when the category and the pillar carry the same name.
+              const kinds = new Set([
+                CATEGORY_LABEL[biomarkerInfo(f.biomarker_type).category],
+                DIMENSION_LABEL[findingDimension(f)],
+              ]);
               const status = statusOverride[f.id] ?? (f.status as FindingStatus) ?? "open";
               return (
-                <li
-                  key={f.id}
-                  ref={findingsVirtual.measureElement}
-                  data-index={vr.index}
-                  className="space-y-1.5 py-3"
-                >
+                <li key={f.id} className="space-y-1.5 py-3">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <SeverityMark severity={f.severity as Severity} />
                     <span className="text-sm font-semibold text-[var(--color-text-primary)]">
@@ -251,11 +243,8 @@ export function FileHealthTab({
                     <VerificationTag verification={f.verification} />
                     <LowerPriorityTag reason={f.lower_priority} />
                     <PreviewBadge note={f.preview} />
-                    {/* Category and pillar are machine-produced labels, so they
-                        are mono micro-labels rather than two tinted chips —
-                        rule 9, nothing here responds to a click. */}
-                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-                      {CATEGORY_LABEL[info.category]} · {DIMENSION_LABEL[findingDimension(f)]}
+                    <span className="text-xs text-[var(--color-text-tertiary)]">
+                      {[...kinds].join(", ")}
                     </span>
                     {f.function_name && (
                       <span className="font-mono text-xs text-[var(--color-text-tertiary)]">
@@ -263,9 +252,12 @@ export function FileHealthTab({
                         {f.line_start ? `:${f.line_start}` : ""}
                       </span>
                     )}
-                    <span className="ml-auto font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">
-                      &minus;{f.health_impact.toFixed(2)}
-                    </span>
+                    {/* A finding too small to move the score prints no figure, not a zero. */}
+                    {f.health_impact >= 0.005 && (
+                      <span className="ml-auto font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">
+                        &minus;{f.health_impact.toFixed(2)}
+                      </span>
+                    )}
                   </div>
                   <p className="text-sm leading-relaxed text-[var(--color-text-secondary)]">
                     {f.reason}
@@ -281,9 +273,6 @@ export function FileHealthTab({
                     href={refactoringOpportunityHref}
                   />
                   {onFindingStatusChange && (
-                    // One control, four states — a segmented selector for a
-                    // single field, not rule 14's pile of independent verbs
-                    // (which mixed "change this record" with "navigate away").
                     <div className="flex flex-wrap items-center gap-1 pt-1">
                       {STATUS_OPTIONS.map((opt) => (
                         <button
@@ -305,10 +294,7 @@ export function FileHealthTab({
                 </li>
               );
             })}
-            {findingsVirtual.paddingBottom > 0 && (
-              <li aria-hidden style={{ height: findingsVirtual.paddingBottom }} />
-            )}
-          </ul>
+          </FoldedList>
         </FileSection>
       )}
 
@@ -348,7 +334,7 @@ export function FileHealthTab({
                   {symbolHref ? (
                     <a
                       href={symbolHref(b.symbol_id)}
-                      className="hover:text-[var(--color-accent-primary)] hover:underline"
+                      className="hover:text-[var(--color-text-primary)] hover:underline"
                     >
                       {name}
                     </a>

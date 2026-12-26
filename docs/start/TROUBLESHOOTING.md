@@ -8,9 +8,11 @@ repowise doctor --repair   # fix what it safely can
 repowise status            # what is indexed, and how far behind HEAD
 ```
 
-`doctor --repair` reconciles drift between the database and the search stores,
-re-registers a stuck Claude Code MCP entry, and refreshes the config of every
-wired agent. It does not rewrite stale pages: `repowise update` does that.
+`doctor --repair` updates an index that is behind HEAD (the code index only, no
+model or paid embedding calls), reconciles drift between the database and the
+search stores, re-registers a stuck Claude Code MCP entry, and refreshes the
+config of every wired agent. Pages a model wrote, or a paid embedder reads, wait
+for the next `repowise update`, which needs no repair first.
 
 ## Install
 
@@ -139,6 +141,11 @@ embedder is configured, so search is full-text only. Set `REPOWISE_EMBEDDER`
 (for example `gemini`, `openai` or `ollama`) and rebuild the vector store with
 `repowise reindex`. `reindex` makes embedding calls only, no LLM calls, and
 also repairs a corrupted vector store.
+
+**`update` says "Search vectors left unchanged".** The index was refreshed, but
+this run could not set up the embedder that built the vectors. Set its API key,
+or install its package. The next `repowise update` embeds the pages that
+changed. Until then, full-text search covers them.
 
 ## FAQ
 

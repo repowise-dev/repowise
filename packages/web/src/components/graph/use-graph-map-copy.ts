@@ -129,13 +129,11 @@ export function useGraphMapCopy(): GraphMapCopy {
         showing: (shown, total) =>
           t.rich("truncation.showing", { shown: () => shown, total: () => total }),
         slowerHint: t("truncation.slowerHint"),
-        seeAllGrouped: t("truncation.seeAllGrouped"),
         loadMore: (count: string) => t("truncation.loadMore", { count }),
       },
       scope: {
         label: t("scope.label"),
         scopes: {
-          communities: { label: t("scope.communities"), hint: t("scope.communitiesHint") },
           files: { label: t("scope.files"), hint: t("scope.filesHint") },
           tree: { label: t("scope.tree"), hint: t("scope.treeHint") },
         },

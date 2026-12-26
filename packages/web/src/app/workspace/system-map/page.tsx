@@ -6,7 +6,8 @@ import { useTranslations } from "next-intl";
 import { Waypoints } from "lucide-react";
 import {
   SystemPage,
-  buildSystemView,
+  buildView,
+  countView,
   parseSystemPage,
   writeSystemPage,
   type ContractRef,
@@ -14,6 +15,7 @@ import {
   type SystemMapRouteLoader,
   type SystemPageState,
 } from "@repowise-dev/ui/workspace/system-map";
+import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { CommandLine } from "@repowise-dev/ui/shared/command-line";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
@@ -29,6 +31,7 @@ import {
 } from "@/lib/hooks/use-workspace";
 import { useUrlParams } from "@/lib/hooks/use-url-params";
 import { useServiceLinks } from "./use-service-links";
+import { architecturePath } from "./part-paths";
 import { useSystemPageCopy } from "./use-system-page-copy";
 
 /**
@@ -67,19 +70,21 @@ export default function SystemMapPage() {
     (next: SystemPageState, navigates: boolean) => editParams((p) => writeSystemPage(p, next), navigates ? "push" : "replace"),
     [editParams],
   );
-  const repoHref = useMemo(() => {
+  // The map's parts and files open in the pages of their own repository.
+  const hrefs = useMemo(() => {
     const ids = new Map(repoGraph?.nodes.map((n) => [n.name, n.repo_id]));
-    return (repo: string) => (ids.has(repo) ? `/repos/${ids.get(repo)}/overview` : null);
+    const within = (to: (base: string) => string) => (repo: string) => (ids.has(repo) ? to(`/repos/${ids.get(repo)}`) : null);
+    return {
+      repoHref: within((base) => `${base}/overview`),
+      partHref: (repo: string, path: string | null) => within((base) => architecturePath(base, path))(repo),
+      fileHref: (repo: string, path: string) => within((base) => fileEntityPath(base, path))(repo),
+    };
   }, [repoGraph]);
   const counts = useMemo(() => {
-    if (runView) return t("deployedUnits", { units: runView.services_first.running, connections: runView.services_first.connections });
-    if (!graph?.nodes.length || runLoading) return null;
-    const repos = new Set(graph.nodes.map((n) => n.repo)).size;
-    // A repository nothing was found in has no part, and is named under the map.
-    const all = Math.max(repoGraph?.nodes.length ?? 0, repos);
-    const estate = t(all > repos ? "estateOf" : "estate", { parts: graph.nodes.length, repos, all });
-    return t("count", { estate, links: buildSystemView(graph).links.length });
-  }, [graph, repoGraph, runView, runLoading, t]);
+    if (runLoading || (!runView && !graph?.nodes.length)) return null;
+    const { parts, repos, connections } = countView(buildView(graph ?? undefined, runView, run?.available ? run : null));
+    return t("count", { parts, repos, links: connections });
+  }, [graph, run, runView, runLoading, t]);
 
   return (
     <PageShell title={t("title")} icon={<Waypoints />} description={counts ?? t("description")} maxWidth="wide">
@@ -98,6 +103,7 @@ export default function SystemMapPage() {
         <SystemPage
           graph={graph ?? undefined}
           runView={runView}
+          outsideFrom={run?.available ? run : null}
           state={state}
           onStateChange={onStateChange}
           loadRoutes={loadRoutes}
@@ -107,7 +113,7 @@ export default function SystemMapPage() {
           // The evidence is about the graph's services, which the run view does not list.
           evidence={runView ? undefined : architecture?.evidence}
           contractHref={contractHref}
-          repoHref={repoHref}
+          {...hrefs}
           LinkComponent={Link}
           copy={copy}
         />

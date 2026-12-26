@@ -124,13 +124,13 @@ const PLAN = {
 describe("OpportunityDrawer reach, verification and code", () => {
   it("states the blast radius for every type, importers included when stored", () => {
     renderDrawer(detail({ affected_files_total: 2, dependents: 4 }));
-    expect(screen.getByText(/^Touches 2 files; 4 files import it\./)).toBeTruthy();
+    expect(screen.getByText(/^Touches 2 files; 4 files use it\./)).toBeTruthy();
   });
 
   it("says when importers were not recorded instead of implying none", () => {
     renderDrawer(detail());
     expect(
-      screen.getByText("Touches 1 file; importers not recorded. No guarding tests found."),
+      screen.getByText("Touches 1 file; dependents not recorded. No guarding tests found."),
     ).toBeTruthy();
   });
 
@@ -139,19 +139,26 @@ describe("OpportunityDrawer reach, verification and code", () => {
     const verify = screen.getByRole("button", { name: /Verify/ });
     expect(verify.getAttribute("aria-expanded")).toBe("true");
     expect(verify.textContent).toContain("none guarding");
-    expect(screen.getByText(/Write one that pins the current behaviour/)).toBeTruthy();
+    expect(screen.getByText(/write one that pins the current behaviour/)).toBeTruthy();
+  });
+
+  const profile: Omit<RecommendationValidation, "total" | "tests"> = {
+    basis: "measured",
+    via: "call-graph",
+    truncated: false,
+    affected_files: [],
+    affected_symbols: [],
+    commands: [],
+    targets: [],
+  };
+
+  it("speaks of a single guarding test in the singular", () => {
+    renderDrawer(detail({ validation_profiles: [{ ...profile, id: "a", total: 1, tests: ["tests/test_a.py"] }] }));
+    expect(screen.getByRole("button", { name: /Verify/ }).textContent).toMatch(/1 test$/);
+    expect(screen.getByText(/1 guarding test reaches it\./)).toBeTruthy();
   });
 
   it("keeps Verify collapsed when tests guard the file, counting each test once", () => {
-    const profile: Omit<RecommendationValidation, "total" | "tests"> = {
-      basis: "measured",
-      via: "call-graph",
-      truncated: false,
-      affected_files: [],
-      affected_symbols: [],
-      commands: [],
-      targets: [],
-    };
     renderDrawer(
       detail({
         validation_profiles: [

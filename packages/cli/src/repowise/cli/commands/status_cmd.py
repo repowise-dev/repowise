@@ -808,6 +808,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
     each consumer branch on ``indexed`` before it may read a field.
     """
     from repowise.cli.commands._page_freshness import stale_page_count
+    from repowise.cli.commands.update_cmd.workspace import index_left_ahead
     from repowise.core.workspace import check_repo_staleness
     from repowise.core.workspace.update import sync_workspace_state_from_disk
 
@@ -859,7 +860,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             index_scope=resolve_index_scope(repo_state, {}),
             storage_bytes=directory_bytes(repowise_dir),
             head=current_head,
-            stale=is_stale,
+            stale=is_stale or index_left_ahead(repo_state),
             commits_behind=behind,
             # False when the index cannot describe this checkout, even though
             # .repowise/ exists (issue #1748).

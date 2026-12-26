@@ -55,7 +55,7 @@ export function DefectAccuracyCard({
           className="flex w-full flex-wrap items-center gap-2 px-4 py-3 text-left hover:bg-[var(--color-bg-elevated)] transition-colors rounded-lg"
         >
           <ChevronRight className="h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" aria-hidden />
-          <Target className="h-4 w-4 shrink-0 text-[var(--color-accent-primary)]" aria-hidden />
+          <Target className="h-4 w-4 shrink-0 text-[var(--color-text-secondary)]" aria-hidden />
           <span className="text-sm font-medium text-[var(--color-text-primary)]">
             Can you trust this score?
           </span>
@@ -83,7 +83,7 @@ export function DefectAccuracyCard({
               <ChevronDown className="h-4 w-4" aria-hidden />
             </button>
           ) : null}
-          <Target className="h-4 w-4 text-[var(--color-accent-primary)]" aria-hidden />
+          <Target className="h-4 w-4 text-[var(--color-text-secondary)]" aria-hidden />
           <h3 className="text-sm font-medium text-[var(--color-text-primary)]">
             {collapsible ? "Can you trust this score?" : "Does the health score find the bugs?"}
           </h3>
@@ -91,7 +91,7 @@ export function DefectAccuracyCard({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)] hover:text-[var(--color-accent-primary)] transition shrink-0"
+          className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] transition shrink-0"
           aria-expanded={open}
           aria-controls="defect-accuracy-breakdown"
         >
@@ -113,7 +113,7 @@ export function DefectAccuracyCard({
       {data.lift != null && (
         <p className="mt-1.5 text-xs text-[var(--color-text-tertiary)]">
           That&apos;s{" "}
-          <span className="font-semibold text-[var(--color-accent-primary)]">
+          <span className="font-semibold text-[var(--color-text-primary)]">
             {data.lift}× the repo&apos;s {basePct}% baseline
           </span>{" "}
           — a random file has a {basePct}% chance; a file the score flags has {pct}%.

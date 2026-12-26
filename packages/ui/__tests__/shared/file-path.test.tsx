@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import manifest from "../../package.json" with { type: "json" };
 import { FilePath } from "../../src/shared/file-path";
 import { disambiguateBasenames } from "../../src/lib/format";
@@ -20,7 +20,7 @@ describe("FilePath", () => {
 
   it("folds the package prefix only when asked", () => {
     const { rerender } = render(<FilePath path={LONG} fold />);
-    expect(screen.getByText("server")).toBeTruthy();
+    expect(screen.getByText(/^server ·$/)).toBeTruthy();
     expect(screen.getByText("mcp_server")).toBeTruthy();
     const visual = screen.getByText("tool_dependency.py").closest("[aria-hidden]");
     expect(visual?.textContent).not.toContain("repowise");
@@ -74,11 +74,31 @@ describe("FilePath", () => {
     expect((await screen.findByRole("tooltip")).textContent).toContain("a/b.ts");
   });
 
-  it("mounts no tooltip machinery until the path is hovered", () => {
-    const { container } = render(<FilePath path="a/b.ts" />);
-    expect(container.querySelector("[data-state]")).toBeNull();
-    fireEvent.pointerEnter(container.querySelector("[data-path] > span")!);
-    expect(container.querySelector("[data-state]")).not.toBeNull();
+  // A press that starts on one node and ends on its replacement is no click.
+  it.each([
+    ["a mouse enters and presses", "mouse", true],
+    ["a finger taps", "touch", false],
+  ])("keeps its node when %s", async (_, pointerType, press) => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<FilePath path="a/b.ts" />);
+      const node = container.querySelector("[data-path] > span")!;
+      // React derives the enter from an over; jsdom has no PointerEvent to carry the type.
+      const over = createEvent.pointerOver(node);
+      Object.defineProperty(over, "pointerType", { value: pointerType });
+      fireEvent(node, over);
+      // Back from the copy button beside it: a second enter with no leave between.
+      fireEvent(node, over);
+      expect(container.querySelector("[data-path] > span")).toBe(node);
+      if (press) fireEvent.pointerDown(node);
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(container.querySelector("[data-path] > span")).toBe(node);
+      expect(container.querySelector("[data-state]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens on the first hover even when the pointer then stays still", async () => {
@@ -113,6 +133,27 @@ describe("FilePath", () => {
   it.each(["name-first", "middle-ellipsis", "distinguishing"] as const)("never truncates the file name in %s", (mode) => {
     render(<FilePath path={LONG} mode={mode} />);
     expect(screen.getByText("tool_dependency.py").className).not.toMatch(/\btruncate\b/);
+  });
+
+  it("keeps the folders that tell same-named files apart whole when stacked", () => {
+    const paths = ["web/src/views/details/index.vue", "web/src/views/wallboard/index.vue"];
+    render(<FilePath path={paths[1]!} mode="stacked" labels={disambiguateBasenames(paths)} />);
+    const tail = screen.getByText("/wallboard").parentElement!;
+    expect(tail.className).toMatch(/\bshrink-0\b/);
+    expect(tail.className).toContain("[direction:rtl]");
+    expect(screen.getByText("web/src/views").className).toMatch(/\btruncate\b/);
+  });
+
+  it("lets a long symbol wrap after its owner's name first", () => {
+    const { container } = render(<FilePath path="a/store.ts" mode="stacked" symbol="store::find.byId" />);
+    const symbol = container.querySelector("wbr")!.parentElement!;
+    expect(symbol.innerHTML.trim()).toBe("store::<wbr>find.<wbr>byId");
+  });
+
+  it("lets only the head of the directory give way", () => {
+    render(<FilePath path="web/src/services/store.ts" mode="middle-ellipsis" />);
+    expect(screen.getByText("web/src/").className).toContain("shrink-[9999]");
+    expect(screen.getByText("services/").className).not.toMatch(/shrink-/);
   });
 
   it("keeps an inline mention on one line", () => {

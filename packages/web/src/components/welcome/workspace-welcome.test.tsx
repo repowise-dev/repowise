@@ -4,7 +4,7 @@ import React from "react";
 import { SWRConfig } from "swr";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { lowestHealthStat, lowestRepoHealth } from "@repowise-dev/ui/workspace/workspace-overview";
+import { healthMark } from "@repowise-dev/ui/health/tokens";
 import { sessionMomentTaken } from "@/lib/release-moment";
 
 const mocks = vi.hoisted(() => ({
@@ -133,22 +133,15 @@ describe("WorkspaceWelcomeDialog", () => {
     expect(screen.getByRole("link", { name: "Finish in Setup" }).getAttribute("href")).toBe("/workspace/setup");
   });
 
-  it("prints the lowest member's health as the overview ribbon does", () => {
-    // 7.87 rounds to 7.9 but floors to 7.8; the card and the ribbon read one figure.
-    const low = lowestRepoHealth([
-      { name: "ledger-worker", health: 7.87 },
-      { name: "payments-api", health: 8.4 },
-    ]);
-    const ribbon = lowestHealthStat(low, { label: "", sub: () => "", none: "" });
+  it("prints the lowest member's health floored, as every health figure is", () => {
     wrap(
       <WorkspaceWelcomeDialog
         open
         onOpenChange={vi.fn()}
-        facts={{ ...FACTS, lowest: low && { name: low.name, value: low.mark.value } }}
+        facts={{ ...FACTS, lowest: { name: "ledger-worker", value: healthMark(7.87).value } }}
       />,
     );
-    expect(ribbon.value).toBe("7.8");
-    expect(screen.getByText(ribbon.value)).toBeTruthy();
+    expect(screen.getByText("7.8")).toBeTruthy();
     expect(screen.queryByText("7.9")).toBeNull();
   });
 

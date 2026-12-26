@@ -9,7 +9,6 @@
 
 import {
   buildConnectEvidencePrompt,
-  type AiPromptFlavor,
   type SetupPromptRow,
 } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { hasPlaceholder } from "@repowise-dev/ui/shared/command-line";
@@ -21,7 +20,7 @@ export type SetupMsg =
   | { key: string; values?: Record<string, string | number> }
   | { text: string };
 
-export type SetupTone = "done" | "waiting" | "attention" | "off" | "found" | "model";
+export type SetupTone = "done" | "waiting" | "attention" | "off" | "found" | "model" | "failed";
 
 export type SetupHook = "post-commit" | "rewrite";
 
@@ -54,7 +53,7 @@ export interface SetupRow {
    */
   anchors?: ActionRule[];
   /** A prompt of its own, used instead of building one from `prompt`. */
-  buildPrompt?: (flavor?: AiPromptFlavor) => string;
+  buildPrompt?: () => string;
   /** A plugin row's brand mark (the catalog's `mark`), drawn by `PluginMark`. */
   mark?: string;
   /**
@@ -171,13 +170,12 @@ const plainTitle = (title: string) => title.replace(/`/g, "");
 // -- index -------------------------------------------------------------------
 
 /**
- * The indexed commit was rebased or reset away: plain `update` has no base to
- * diff from and refuses, so name a commit the index covers with `--since`, as
- * doctor's `index-freshness` row does.
+ * The indexed commit was rebased or reset away: the next `update` rebuilds the
+ * index, as doctor's `index-freshness` row says.
  */
 function indexMissingRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const indexed = shortSha(s.index.indexed_commit);
-  const command = "repowise update --since <ref>";
+  const command = "repowise update";
   return {
     id: "index-behind",
     tone: "attention",
@@ -189,7 +187,7 @@ function indexMissingRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     prompt: {
       repoName: o.repoName,
       title: "Index is behind",
-      state: `The index is at commit ${indexed}, which is no longer in this repository's history (a rebase or reset), so a plain update has no base to diff from. Pick the newest commit the index still covers and pass it with --since.`,
+      state: `The index is at commit ${indexed}, which is no longer in this repository's history (a rebase or reset), so the next update rebuilds the index from the current files.`,
       command,
       verify: "status",
       fix: true,
@@ -648,7 +646,7 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     anchors: ["evidence_found", "runtime_missing", "runtime_stale", "plugin_suggested"] as ActionRule[],
     title: msg("evidence.title"),
     command: EVIDENCE_COMMAND,
-    buildPrompt: (flavor?: AiPromptFlavor) => buildConnectEvidencePrompt(flavor),
+    buildPrompt: () => buildConnectEvidencePrompt(),
     prompt: {
       repoName: o.repoName,
       title: "The running system",
@@ -828,7 +826,8 @@ function checkRow(check: NonNullable<SetupResponse["checks"]>[number], o: Derive
   const detail = withoutRunHint(check.detail ?? "", command);
   return {
     id: `check-${check.id}`,
-    tone: "attention",
+    // The whole group is a list of things to fix, so only a failed check is marked.
+    tone: check.level === "fail" ? "failed" : "off",
     status: msg(check.level === "fail" ? "check.statusFail" : "check.statusWarn"),
     title: { text: check.name },
     detail: { text: detail },

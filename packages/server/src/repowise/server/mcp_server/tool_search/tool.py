@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import _state
@@ -32,7 +31,6 @@ from repowise.server.mcp_server._line_hits import attach_line_hits
 from repowise.server.mcp_server._meta import NO_HITS_RECOVERY_HINT as _NO_HITS_RECOVERY_HINT
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import keyless_search_note_meta
-from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR, file_candidates, scope_label
 from repowise.server.mcp_server._query_shape import (
     _VALID_MODES,
@@ -61,6 +59,7 @@ from .ranking import (
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
+    _file_ranking_data,
     _filter_by_kind,
     _minor_spotlights,
     _rescue_all_decision_window,
@@ -157,7 +156,9 @@ async def _issue_files(repo: str | None, query: str, names: set[str]) -> IssueFi
     return None
 
 
-async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id: Any) -> list[dict]:
+async def _rank_concept_pages(
+    ctx: Any, output: list[dict], query: str, repo_id: Any, kind: str | None
+) -> list[dict]:
     """Drop tombstoned and excluded pages, then boost, demote and dedupe the rest."""
     async with get_session(ctx.session_factory) as session:
         page_info, tombstoned, git_map = await _load_page_info(
@@ -165,10 +166,10 @@ async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id:
         )
         path_index = await file_path_index(session, repo_id)
         minor = await _minor_spotlights(session, output, query, repo_id)
-        origins = await file_origins(session, repo_id, page_info.values())
+        _attach_paths(output, page_info)
+        flags, origins = await _file_ranking_data(session, repo_id, output)
     # Tombstoned pages document deleted/renamed files — never results.
     output = [item for item in output if item["page_id"] not in tombstoned]
-    _attach_paths(output, page_info)
     output = filter_dicts_by_key(output, "target_path", _pkg._get_exclude_spec(ctx.path))
     output = [item for item in output if searched(item.get("target_path"))]
     for item in output:
@@ -183,7 +184,7 @@ async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id:
     lift_named_rows(output, score_key="relevance_score")
     _downweight_test_pages(output, query, origins)
     _sort_demoting_noise(output, query, minor, origins)
-    return _dedup_decisions(output)
+    return _filter_by_kind(_dedup_decisions(output), kind, flags)
 
 
 async def _concept_search(
@@ -207,9 +208,7 @@ async def _concept_search(
     _downweight_decisions(output, query)
     output = await _rescue_all_decision_window(ctx, output, query, fetch_limit)
     if output:
-        output = await _rank_concept_pages(ctx, output, query, repository.id)
-
-    output = _filter_by_kind(output, kind)
+        output = await _rank_concept_pages(ctx, output, query, repository.id, kind)
     # A file page and a symbol page of one file are one place to look.
     output = _collapse_by_file(output)
     # Files the page retrievers cannot see (a private helper, a local name) get
@@ -265,19 +264,6 @@ async def _resolve_search_scope(
     return ScopeResolution(None, missing, list(nearest)[:_NEAREST_SHOWN])
 
 
-@mcp.tool(
-    surface_order=40,
-    artifact_type="search_results",
-    presentation="search_results",
-    evidence_basis="inferred",
-    recipes=(
-        ToolRecipe(
-            "find_raw_hits",
-            'search_codebase(query="identifier or path", mode="auto")',
-            ("search_codebase",),
-        ),
-    ),
-)
 async def search_codebase(
     query: str = "",
     limit: int = DEFAULT_LIMIT,
@@ -289,27 +275,7 @@ async def search_codebase(
     pattern: str | None = None,
     scope: str | None = None,
 ) -> dict:
-    """Find code by concept, symbol, or path: hybrid codebase search.
-
-    For a how/where/why question call get_answer. Use this to enumerate
-    matches, resolve an identifier to a symbol_id, or find files for
-    get_context. Identifier, literal, `a|b|c` or regex queries return
-    `lines` (path, line, kind, text; definitions first, one group per
-    alternative; `in` names the enclosing symbol until it changes) read
-    from live files; when `complete` is true they are every match, so no
-    grep is needed. `candidates` lists distinct files to Read, best first.
-
-    Args:
-        query: Identifier, `a|b` alternation, regex, path, or natural language.
-        limit: Max results, up to 20.
-        mode: auto | symbol | path | concept | hybrid.
-        kind: implementation | test | config | doc.
-        symbol_kind: function | class | method | ...
-        page_type: file_page | module_page.
-        repo: Alias, or "all" for workspace-wide.
-        scope: Path prefix to search under; several, comma-separated.
-        pattern: Alias for query.
-    """
+    """Answer ``search_codebase``. Agents read the signature and text in ``_declared.tool_search``."""
     ignored: list[dict[str, Any]] = []
     query = _query_from_pattern(query, pattern, ignored)
     if not query.strip():
@@ -382,8 +348,11 @@ async def _search(
         structured = await _structured_search(
             query, limit, page_type, kind, symbol_kind, repo, resolved_mode, grep_hint, names, fed
         )
-        _pkg._lead_candidates(structured, issue, limit)
         await attach_line_hits(structured, query, resolved_mode, names, repo, fed)
+        # A kind filter can hide the symbol the query names, so it cuts nothing.
+        if resolved_mode == "symbol" and not (kind or symbol_kind):
+            _cut_loose_symbols(structured, query, names)
+        _pkg._lead_candidates(structured, issue, limit)
         attach_ignored_arguments(structured, ignored)
         if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
@@ -414,6 +383,43 @@ async def _search(
         await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
+
+
+# Similar names kept beside the lines of a name defined outside the index.
+_MAX_LOOSE_SYMBOLS = 3
+
+
+def _lines_answer_undefined_name(response: dict, query: str, names: set[str]) -> bool:
+    """Whether ``lines`` show uses of a name that no indexed symbol has
+    (``subprocess.Popen``). A pattern, or a definition among the lines, is not that."""
+    lines = response.get("lines")
+    if not lines or response.get("exact_match") is not False:
+        return False
+    if query.strip().lower() in names or query_pattern(query):
+        return False
+    return all(line.get("kind") != "definition" for line in lines)
+
+
+def _cut_loose_symbols(response: dict, query: str, names: set[str]) -> None:
+    """Keep the closest few similar names once ``lines`` answer an undefined
+    name; ``fuzzy_omitted`` counts the rows left out. A symbol with the query's
+    last name (``Popen``) always stays.
+    """
+    rows = response.get("results") or []
+    if not _lines_answer_undefined_name(response, query, names):
+        return
+    last = (re.findall(r"[\w$]+", query.lower()) or [""])[-1]
+    kept, cut = rows[:_MAX_LOOSE_SYMBOLS], []
+    for row in rows[_MAX_LOOSE_SYMBOLS:]:
+        name = (row.get("name") or "").lower().rstrip("?!=")  # Ruby's ``save!``
+        (kept if name == last else cut).append(row)
+    if not cut:
+        return
+    response["results"] = kept
+    response["fuzzy_omitted"] = len(cut)
+    gone = {r.get("path") for r in cut} - {r.get("path") for r in kept}
+    if candidates := response.get("candidates"):
+        response["candidates"] = [c for c in candidates if c.get("path") not in gone]
 
 
 def _drop_echoed_signatures(response: dict) -> None:

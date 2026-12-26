@@ -80,9 +80,17 @@ class TypeEngine:
             key = (call.caller_symbol_id or "", call.target_name)
         return self.answers(file_path).get(key, _NOT_READ)
 
-    def rests_on(self, file_path: str) -> tuple[Key, ...]:
-        """The declarations what was answered for the file rests on (:mod:`.stored_reads`)."""
-        return self.reads.leaves(file_path)
+    def take_reads(self, file_path: str) -> tuple[Key, ...]:
+        """The declarations what was answered for the file rests on (:mod:`.stored_reads`).
+        Given once: the log lets go of what the file asked."""
+        rests_on = self.reads.leaves(file_path)
+        self.reads.reads.pop(file_path, None)
+        return rests_on
+
+    def close(self) -> None:
+        """Free the declarations. Nothing can be asked from here on."""
+        self.index.unlink()
+        self._members.clear()
 
     def answers(self, file_path: str) -> dict[SiteKey, Answer]:
         """What each called name of the file runs."""
@@ -102,6 +110,7 @@ class TypeEngine:
             return self._read_bodies(path, bodies)
         finally:
             self.reads.leave()
+            self.index.leave(path)
 
     def _read_bodies(self, path: str, bodies: tuple[Body, ...]) -> dict[SiteKey, Answer]:
         """What each called name in *bodies* runs, by its key."""

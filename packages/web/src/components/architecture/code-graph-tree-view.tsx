@@ -66,7 +66,7 @@ export function CodeGraphTreeView({
       <div className="flex flex-col gap-3 border-b border-[var(--color-border-default)] pb-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold text-[var(--color-text-primary)]">
-            <ListTree className="h-5 w-5 text-[var(--color-accent-primary)]" />
+            <ListTree className="h-5 w-5 text-[var(--color-text-secondary)]" />
             Code graph tree
           </h1>
           <p className="max-w-3xl text-sm text-[var(--color-text-secondary)]">

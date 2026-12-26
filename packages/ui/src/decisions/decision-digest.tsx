@@ -4,6 +4,7 @@ import * as React from "react";
 import type { DecisionRecord } from "@repowise-dev/types/decisions";
 import { cn } from "../lib/cn";
 import { formatDate, formatNumber, formatRelativeTimeOrNull, parseDateOrNull, stripMarkdown } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export interface DecisionDigestProps {
   /**
@@ -45,7 +46,7 @@ const ACTION_CELL = "col-start-2 row-span-2 row-start-1 flex items-center gap-1.
 const HEAD = "flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1";
 const H = "text-base font-semibold text-[var(--color-text-primary)]";
 const TEXT_BUTTON =
-  "whitespace-nowrap rounded text-xs text-[var(--color-accent-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+  `whitespace-nowrap rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`;
 
 /**
  * The decisions page's digest, for the person auditing what agents maintain:
@@ -129,7 +130,7 @@ function MovedRow({ moved, onReview }: { moved: number; onReview?: (() => void) 
   return (
     <div className={ROW}>
       <p className="min-w-0 text-sm text-[var(--color-text-primary)]">
-        <Dot tone="warning" />
+        <WarningDot />
         <span className="font-mono font-semibold tabular-nums">{formatNumber(moved)}</span>{" "}
         {one
           ? "decision in force names code that changed after it was accepted."
@@ -153,7 +154,6 @@ function HotspotRow({ hot, action }: { hot: readonly string[]; action?: React.Re
   return (
     <div className={ROW}>
       <p className="min-w-0 text-sm text-[var(--color-text-primary)]">
-        <Dot tone="neutral" />
         <span className="font-mono font-semibold tabular-nums">{formatNumber(hot.length)}</span>{" "}
         {hot.length === 1
           ? "churn hotspot file has no decision in force."
@@ -255,14 +255,11 @@ function RecentRow({
   );
 }
 
-function Dot({ tone }: { tone: "warning" | "neutral" }) {
+function WarningDot() {
   return (
     <span
       aria-hidden
-      className={cn(
-        "mr-2 inline-block h-[7px] w-[7px] rounded-full align-[1px]",
-        tone === "warning" ? "bg-[var(--color-warning)]" : "bg-[var(--color-text-tertiary)]",
-      )}
+      className="mr-2 inline-block h-[7px] w-[7px] rounded-full bg-[var(--color-warning)] align-[1px]"
     />
   );
 }

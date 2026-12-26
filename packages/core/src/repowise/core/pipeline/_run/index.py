@@ -10,6 +10,7 @@ import structlog
 # ``repowise.core.pipeline.orchestrator`` reaches this module too.
 from repowise.core.pipeline import orchestrator as _orch
 from repowise.core.pipeline.phases._common import _phase_done
+from repowise.core.pipeline.phases.analysis import start_clone_scan
 from repowise.core.pipeline.progress import STAGE_INGESTION, emit_stage, emit_warning
 from repowise.core.pipeline.resume import ResumePhase
 
@@ -28,6 +29,8 @@ async def run_index_phase(run: PipelineRun) -> None:
     # Persist now so an interrupted analysis can resume past the index; a
     # rehydrated index is already persisted.
     if run.resume_controller is not None and not run.skip_index:
+        if not run.limits_files:
+            run.clone_scan = start_clone_scan(run.repo_path, run.parsed_files, run.git_meta_map)
         await run.resume_controller.checkpoint_index(
             parsed_files=run.parsed_files,
             graph_builder=run.graph_builder,

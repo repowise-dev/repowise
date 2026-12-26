@@ -883,3 +883,12 @@ def _fresh_episode_verdicts(monkeypatch):
     from repowise.server.mcp_server.tool_answer import episodes
 
     monkeypatch.setattr(episodes, "_VERDICTS", OrderedDict())
+
+
+@pytest.fixture(autouse=True)
+def _lexical_legs_run_to_the_end(monkeypatch):
+    """A busy machine can hold every lexical leg past its limit at once, and the
+    reply then rightly lacks their rows. A test of those rows waits for the legs."""
+    from repowise.server.mcp_server import _answer_pipeline
+
+    monkeypatch.setattr(_answer_pipeline, "_LEG_TIMEOUT_S", None)

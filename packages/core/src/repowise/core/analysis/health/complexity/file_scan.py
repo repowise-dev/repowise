@@ -20,6 +20,7 @@ from repowise.core.rust_test_code import TEST_ITEM_KINDS, attr_is_test
 
 from ..perf.io_boundaries import _finish_io_names, _io_visit
 from .ast_utils import _UNIT_LAMBDA_KINDS, is_extra_function_unit
+from .dispatch import BranchIndex, branch_kinds
 from .error_handling import _eh_node_kinds, _eh_visit
 from .languages import LanguageNodeMap
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
@@ -58,6 +59,8 @@ class FileScan:
     #: Multi-line calls that end a method chain, for ``markup.markup_rows`` to
     #: count a builder chain's continuation rows as data.
     chains: list[Node]
+    #: Where the file branches, for the dispatch and guard passes to skip the rest.
+    branches: BranchIndex
 
 
 def _rust_item_is_test(node: Node) -> bool:
@@ -109,6 +112,7 @@ def scan_file(
     literals: list[Node] = []
     arms: list[Node] = []
     chains: list[Node] = []
+    branches: list[Node] = []
     rust_ranges: list[tuple[int, int]] = []
     io_bound: dict[str, str] = {}
     io_rebound: set[str] = set()
@@ -117,6 +121,7 @@ def scan_file(
     class_kinds = lmap.class_kinds
     extra_unit_kinds = lmap.extra_unit_kinds
     unit_kinds = lmap.function_kinds | (lmap.lambda_kinds & _UNIT_LAMBDA_KINDS) | extra_unit_kinds
+    branching = branch_kinds(lmap)
     is_rust = language == "rust"
 
     stack: list[tuple[Node, int]] = [(root, 0)]
@@ -129,6 +134,8 @@ def scan_file(
             _io_visit(node, t, language, io_bound, io_rebound)
         if t in eh_kinds:
             _eh_visit(node, language, lmap, hits)
+        if t in branching:
+            branches.append(node)
         if class_kinds and t in class_kinds and node.is_named:
             class_nodes.append(node)
         if t in unit_kinds and (
@@ -209,4 +216,5 @@ def scan_file(
         literals=literals,
         arms=arms,
         chains=chains,
+        branches=BranchIndex(branches),
     )

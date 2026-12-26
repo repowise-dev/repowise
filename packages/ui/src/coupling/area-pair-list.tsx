@@ -10,21 +10,13 @@ import { areaLabel, type AreaPairRef } from "./area-view-state";
 import { formatNumber } from "../lib/format";
 
 /**
- * The row's reading. Only a hidden pair (no dependency between the two areas)
- * is marked, with a dot and a word; a layered pair that imports across is
- * expected coupling and reads as plain figures. The share bar is neutral ink,
- * never a warning or accent colour on every row.
+ * The row's reading in plain figures; the group heading says whether the two
+ * areas have a dependency between them.
  */
 function PairReading({ pair, copy }: { pair: CouplingAreaPair; copy: AreaCouplingCopy }) {
   const pct = Math.round(pair.unexplained_share * 100);
   return (
     <span className="flex min-w-0 flex-col items-start gap-1 sm:items-end">
-      {pair.hidden && (
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-[var(--color-text-primary)]">
-          <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[var(--color-warning)]" />
-          {copy.hiddenMark}
-        </span>
-      )}
       <span className="whitespace-nowrap text-xs tabular-nums text-[var(--color-text-secondary)]">
         {pair.unexplained_pairs > 0 ? copy.unexplained(pair.unexplained_pairs, pct) : copy.allExplained}
       </span>
@@ -57,7 +49,7 @@ const AreaPairRow = memo(function AreaPairRow({ pair, copy, onOpen, onPrompt }: 
         className="flex min-w-0 flex-1 flex-col gap-3 rounded-md px-1 py-1 text-left hover:bg-[var(--color-bg-elevated)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] sm:flex-row sm:items-center"
       >
         <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="break-all font-mono text-[15px] text-[var(--color-text-primary)] group-hover/row:text-[var(--color-accent-primary)]">
+          <span className="break-all font-mono text-[15px] text-[var(--color-text-primary)] group-hover/row:underline underline-offset-2">
             {name}
           </span>
           <span className="text-xs tabular-nums text-[var(--color-text-secondary)]">
@@ -136,8 +128,8 @@ function Lede({
 /**
  * The area view's body: a verdict lede, then area pairs, hidden ones first. An
  * area pair is hidden only when no dependency joins the two areas at all;
- * layered areas that import each other are expected coupling, listed but not
- * marked. A ranked list rather than a matrix: on real indexes a few dozen of
+ * layered areas that import each other are expected coupling, in a second
+ * group. A ranked list rather than a matrix: on real indexes a few dozen of
  * a few hundred area pairs carry the finding, so a grid would be mostly empty.
  */
 export function CouplingAreaPairList({
@@ -150,6 +142,14 @@ export function CouplingAreaPairList({
 }: CouplingAreaPairListProps) {
   const pairs = data.area_pairs ?? [];
   const hiddenRows = pairs.filter((p) => p.hidden);
+  const expected = pairs.filter((p) => !p.hidden);
+  const linksAreas = (p: CouplingAreaPair) => Boolean(p.linked) && p.source !== p.target;
+  const groups = [
+    { rows: hiddenRows, heading: copy.hiddenMark },
+    { rows: expected.filter(linksAreas), heading: copy.linkedMark },
+    // One area with itself, pairs with nothing unexplained, or an index that predates the check.
+    { rows: expected.filter((p) => !linksAreas(p)), heading: copy.otherMark },
+  ].filter((g) => g.rows.length > 0);
   return (
     <div className="space-y-6">
       <Lede
@@ -160,19 +160,24 @@ export function CouplingAreaPairList({
         onPrompt={onPrompt}
       />
 
-      {pairs.length > 0 && (
-        <ul className="border-t border-[var(--color-border-default)]">
-          {pairs.map((pair) => (
-            <AreaPairRow
-              key={`${pair.source}|${pair.target}`}
-              pair={pair}
-              copy={copy}
-              onOpen={onOpen}
-              onPrompt={onPrompt}
-            />
-          ))}
-        </ul>
-      )}
+      {groups.map(({ rows, heading }) => (
+        <section key={heading} aria-label={heading}>
+          <h2 className="pb-2 text-[15px] font-medium text-[var(--color-text-primary)]">
+            {heading}
+          </h2>
+          <ul className="border-t border-[var(--color-border-default)]">
+            {rows.map((pair) => (
+              <AreaPairRow
+                key={`${pair.source}|${pair.target}`}
+                pair={pair}
+                copy={copy}
+                onOpen={onOpen}
+                onPrompt={onPrompt}
+              />
+            ))}
+          </ul>
+        </section>
+      ))}
 
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-text-secondary)]">
         <span>

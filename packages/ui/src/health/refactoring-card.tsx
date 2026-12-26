@@ -179,7 +179,7 @@ export function HealthWorkItemCard({
               checked={selected}
               onChange={() => onToggleSelect(target)}
               aria-label={`Select the ${biomarkerLabel(target.primary_biomarker)} finding in ${target.file_path}`}
-              className="h-3.5 w-3.5 rounded border-[var(--color-border-default)] accent-[var(--color-accent-primary)]"
+              className="h-3.5 w-3.5 rounded border-[var(--color-border-default)] accent-[var(--color-control-selected)]"
             />
           ) : null}
           {watch ? (

@@ -179,15 +179,18 @@ export function CoChangeTable({ coChanges, compact = false, onSelect, selectedKe
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full border-collapse" aria-label="Cross-repo co-changed files">
+      {/* Fixed on a phone, so both files of a pair fit and their names wrap. */}
+      <table className="w-full border-collapse max-md:table-fixed" aria-label="Cross-repo co-changed files">
         <thead>
           <tr className="border-b border-[var(--color-border-default)]">
             <th className={cn(MICRO, "px-3 py-2 text-left font-normal")}>File</th>
             <th className={cn(MICRO, "px-3 py-2 text-left font-normal")}>Changes with</th>
-            <th className={cn(MICRO, "px-3 py-2 text-right font-normal")}>
+            <th className={cn(MICRO, "px-3 py-2 text-right font-normal max-md:w-[5.75rem]")}>
               <span className="inline-flex items-center gap-1">
                 Strength
-                <InfoTip content={STRENGTH_DEFINITION} label="What strength means" />
+                <span className={HIDE_BELOW_MD}>
+                  <InfoTip content={STRENGTH_DEFINITION} label="What strength means" />
+                </span>
               </span>
             </th>
             {compact ? null : (

@@ -46,6 +46,8 @@ class CheckContext:
     state: dict = field(default_factory=dict)
     state_ok: bool = False
     stale_guidance: str = ""
+    # HEAD moved off the indexed commit; ``--repair`` runs an index-only update.
+    index_behind: bool = False
     drift: StoreDrift = field(default_factory=StoreDrift)
     coord_drift_color: str = "white"
     coord_drift_pct: str = "N/A"

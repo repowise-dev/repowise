@@ -60,6 +60,7 @@ import type {
   RefactoringScope,
 } from "@repowise-dev/types/refactoring";
 import type { QueueCounts } from "@repowise-dev/types/queue";
+import { ACTION_LINK } from "../shared/link-styles";
 
 const PAGE_SIZE = 60;
 
@@ -374,7 +375,7 @@ export function RefactoringBoard({
             <button
               type="button"
               onClick={clearFilters}
-              className="text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline"
+              className={`text-xs ${ACTION_LINK}`}
             >
               Clear filters
             </button>

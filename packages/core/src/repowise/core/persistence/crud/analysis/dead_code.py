@@ -166,10 +166,10 @@ async def replace_dead_code_findings(
     *scope* is the set of file paths the caller can actually speak for, and
     ``None`` means all of them. It is not a performance knob and not a
     threshold: dead-code confidence is scored from per-file git metadata, and
-    a file the caller has no metadata for scores 0.7 with
-    ``safe_to_delete=True`` however actively it is committed to. Writing that
-    would be worse than writing nothing, so a caller holding partial metadata
-    passes the part it has and every other file keeps its stored verdict.
+    a file the caller has no metadata for is scored on a guess, however
+    actively it is committed to. Writing that would be worse than writing
+    nothing, so a caller holding partial metadata passes the part it has and
+    every other file keeps its stored verdict.
     Rows outside *scope* are neither deleted nor inserted.
 
     Findings the user has acted on are not resurrected. The delete is scoped

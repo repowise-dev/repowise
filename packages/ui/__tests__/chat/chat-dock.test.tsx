@@ -34,7 +34,7 @@ describe("ChatDock", () => {
   it("moves between minimized, compact, and expanded states", async () => {
     render(<ChatDock {...props()} />);
 
-    expect(screen.getByText("Ask Repowise")).toBeVisible();
+    expect(screen.getByText("Ask")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open repository chat" }));
     expect(screen.getByRole("complementary", { name: "Repository chat" })).toBeInTheDocument();
 
@@ -89,7 +89,7 @@ describe("ChatDock", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Expand repository chat" }));
     expect(screen.getByText("The parser lives in packages/core.")).toBeInTheDocument();
-    expect(screen.getByText("src/parser.ts")).toBeInTheDocument();
+    expect(screen.getByText("about src/parser.ts")).toBeInTheDocument();
   });
 
   it("opens the full chat through the host navigation callback", async () => {
@@ -103,29 +103,25 @@ describe("ChatDock", () => {
     expect(onOpenFullChat).toHaveBeenCalledOnce();
   });
 
-  it("removes context, restores composer focus, and resets for a new page", async () => {
-    const view = render(
-      <ChatDock
-        {...props({
-          context: { kind: "health", label: "Code Health" },
-        })}
-      />,
-    );
+  it("says what it is about once, in both open sizes, with one way to close it", async () => {
+    render(<ChatDock {...props({ context: { kind: "health", label: "Code Health" } })} />);
     fireEvent.click(screen.getByRole("button", { name: "Open repository chat" }));
-    const remove = screen.getByRole("button", {
-      name: "Remove current view from this message",
-    });
-    remove.focus();
-    fireEvent.click(remove);
-    expect(screen.queryByText("Current view")).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText("Chat message")).toHaveFocus());
+    expect(screen.getAllByText(/Code Health/)).toHaveLength(1);
+    expect(screen.getAllByTitle("Close")).toHaveLength(1);
 
-    view.rerender(
-      <ChatDock
-        {...props({ context: { kind: "architecture", label: "Architecture" } })}
-      />,
-    );
-    expect(screen.getByText("Current view")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Expand repository chat" }));
+    expect(await screen.findByRole("dialog", { name: "Repository chat" })).toBeInTheDocument();
+    expect(screen.getAllByText(/Code Health/)).toHaveLength(1);
+    expect(screen.getAllByTitle("Close")).toHaveLength(1);
+  });
+
+  it("offers the questions beside the empty input when expanded, until something is typed", async () => {
+    window.localStorage.setItem("dock:r1", JSON.stringify({ mode: "expanded", draft: "" }));
+    render(<ChatDock {...props()} />);
+    const question = await screen.findByRole("button", { name: "Explain the main architectural boundaries" });
+    fireEvent.click(question);
+    expect(screen.getByLabelText("Chat message")).toHaveValue("Explain the main architectural boundaries");
+    expect(screen.queryByRole("group", { name: "Suggested questions" })).toBeNull();
   });
 
   it("restores focus across compact and expanded dismiss transitions", async () => {
@@ -146,31 +142,6 @@ describe("ChatDock", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Open repository chat" })).toHaveFocus(),
     );
-  });
-
-  it("restores the expanded composer focus after removing page context", async () => {
-    window.localStorage.setItem(
-      "dock:r1",
-      JSON.stringify({ mode: "expanded", draft: "" }),
-    );
-    render(
-      <ChatDock
-        {...props({
-          context: {
-            kind: "file",
-            label: "Files",
-            target: "src/parser.ts",
-            targetKind: "path",
-          },
-        })}
-      />,
-    );
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Remove current view from this message",
-      }),
-    );
-    await waitFor(() => expect(screen.getByLabelText("Chat message")).toHaveFocus());
   });
 
   it("keeps the expanded desktop dock non-modal while the page remains interactive", async () => {
@@ -214,7 +185,7 @@ describe("ChatDock", () => {
     const onCommandHandled = vi.fn();
     const { rerender } = render(<ChatDock {...props({ hidePill: true })} />);
     expect(screen.queryByRole("button", { name: "Open repository chat" })).toBeNull();
-    expect(screen.queryByText("Ask Repowise")).toBeNull();
+    expect(screen.queryByText("Ask")).toBeNull();
 
     rerender(
       <ChatDock
@@ -227,6 +198,16 @@ describe("ChatDock", () => {
     fireEvent.click(screen.getByRole("button", { name: "Minimize repository chat" }));
     expect(screen.queryByRole("complementary", { name: "Repository chat" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open repository chat" })).toBeNull();
+  });
+
+  it("keeps the first-visit hint for a page that shows the pill", () => {
+    const shown = vi.fn();
+    const hint = { firstVisitHint: "Press ? to open chat", onFirstVisitHintShown: shown };
+    const { rerender } = render(<ChatDock {...props({ hidePill: true, ...hint })} />);
+    expect(shown).not.toHaveBeenCalled();
+    rerender(<ChatDock {...props(hint)} />);
+    expect(screen.getByText("Press ? to open chat")).toBeInTheDocument();
+    expect(shown).toHaveBeenCalledOnce();
   });
 
   it("subtracts a desktop collision inset from expanded height", async () => {

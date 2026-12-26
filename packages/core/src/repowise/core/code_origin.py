@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from functools import cache, lru_cache
 from itertools import islice, pairwise
 from pathlib import PurePosixPath
@@ -800,38 +801,57 @@ def _has_license_file(folder: str) -> bool:
 # from calling it so, as Linguist reads them; ``!attr`` leaves the rules to
 # decide. The last line naming the attribute for a path wins, and a pattern
 # ending in ``/`` matches no file, as in git. Ceiling: nested ``.gitattributes``
-# files, quoted patterns and macro attributes are not read, and the file is
-# read once per root for the process, like ``_has_license_file``.
+# files, quoted patterns and macro attributes are not read, and the rules are
+# kept per root until ``forget_linguist_rules``.
 _LINGUIST_GENERATED = "linguist-generated"
 _LINGUIST_VENDORED = "linguist-vendored"
 _LinguistRule = tuple[GitWildMatchPattern, str, bool | None]
 
 
-@lru_cache(maxsize=64)
-def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
+def forget_linguist_rules() -> None:
+    """Drop what this process concluded from ``.gitattributes``, so that a new run
+    in a process that lives on judges by the file as it is now."""
+    _linguist_rules.cache_clear()
+    is_vendored_or_generated_path.cache_clear()
+
+
+def linguist_marks(root: str | os.PathLike[str]) -> list[tuple[str, str]]:
+    """The ``(pattern, attribute)`` pairs of the root ``.gitattributes`` that say
+    what is vendored or generated, in file order. Reads the file anew, and so
+    forgets the rules read before it."""
+    forget_linguist_rules()
+    return _read_linguist_marks(os.fspath(root))
+
+
+def _read_linguist_marks(root: str) -> list[tuple[str, str]]:
     try:
         with open(os.path.join(root, ".gitattributes"), encoding="utf-8", errors="ignore") as f:
             lines = f.read().splitlines()
     except OSError:
-        return ()
-    rules: list[_LinguistRule] = []
+        return []
+    marks: list[tuple[str, str]] = []
     for line in lines:
         fields = line.split()
         if not fields or fields[0].startswith(("#", "[attr]", '"')) or fields[0].endswith("/"):
             continue
         for attr in fields[1:]:
-            name, has_value, value = attr.lstrip("-!").partition("=")
-            if name not in (_LINGUIST_GENERATED, _LINGUIST_VENDORED):
-                continue
-            flag = (
-                None
-                if attr.startswith("!")
-                else not attr.startswith("-") and not (has_value and value.lower() == "false")
-            )
-            try:
-                rules.append((GitWildMatchPattern(fields[0]), name, flag))
-            except GitWildMatchPatternError:
-                break
+            if attr.lstrip("-!").partition("=")[0] in (_LINGUIST_GENERATED, _LINGUIST_VENDORED):
+                marks.append((fields[0], attr))
+    return marks
+
+
+@lru_cache(maxsize=64)
+def _linguist_rules(root: str) -> tuple[_LinguistRule, ...]:
+    rules: list[_LinguistRule] = []
+    for pattern, attr in _read_linguist_marks(root):
+        name, has_value, value = attr.lstrip("-!").partition("=")
+        flag = (
+            None
+            if attr.startswith("!")
+            else not attr.startswith("-") and not (has_value and value.lower() == "false")
+        )
+        with suppress(GitWildMatchPatternError):
+            rules.append((GitWildMatchPattern(pattern), name, flag))
     return tuple(rules)
 
 
@@ -2056,19 +2076,25 @@ def _maintained_origin(
 
 
 @lru_cache(maxsize=65536)
-def path_origin(path: str) -> CodeOrigin:
-    """:func:`code_origin` from the path alone, memoised.
+def path_origin(path: str, *, is_test: bool | None = None) -> CodeOrigin:
+    """:func:`code_origin` from the path and any stored test flag, memoised.
 
     For callers holding no file content and no stored origin. A caller holding
     the stored ``code_origin`` reads that instead: it also saw the file's head.
     """
-    return code_origin(path)
+    return code_origin(path, is_test=is_test)
 
 
-def origins_of(paths: Iterable[str], stored: Mapping[str, str | None]) -> dict[str, str]:
+def origins_of(
+    paths: Iterable[str],
+    stored: Mapping[str, str | None],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
+) -> dict[str, str]:
     """Each of *paths*' ``code_origin``: its stored one in *stored*
     (``health_file_metrics.code_origin`` by path), else :func:`path_origin`."""
-    return {path: stored.get(path) or path_origin(path) for path in paths}
+    flags = test_flags or {}
+    return {path: stored.get(path) or path_origin(path, is_test=flags.get(path)) for path in paths}
 
 
 def unscored_origin(path: str, repo_root: str | os.PathLike[str] | None) -> CodeOrigin:
@@ -2101,20 +2127,23 @@ def owes_a_test(path: str, origin: str | None = None) -> bool:
     return (origin or path_origin(path)) == "production" and not is_migration_path(path)
 
 
-def prefer_production(paths: list[str]) -> list[str]:
+def prefer_production(
+    paths: list[str], *, test_flags: Mapping[str, bool] | None = None
+) -> list[str]:
     """The *paths* whose code ships, in order, or all of them when none does.
 
     A test helper, a vendored copy or a docs tutorial that defines a production
     name is not where that name is defined, once production code defines it too.
     """
-    return [p for p in paths if path_origin(p) == "production"] or list(paths)
+    flags = test_flags or {}
+    return [p for p in paths if path_origin(p, is_test=flags.get(p)) == "production"] or list(paths)
 
 
-def ship_rank(path: str) -> int:
+def ship_rank(path: str, *, is_test: bool | None = None) -> int:
     """Sort key for ranked lists: product code 0, other non-test code 1, tests 2.
 
     A build script, a tool or a copied library can carry a real finding, but it
     never leads a list of things to fix ahead of the code that ships.
     """
-    origin = path_origin(path)
+    origin = path_origin(path, is_test=is_test)
     return 0 if origin == "production" else 2 if origin == "test" else 1

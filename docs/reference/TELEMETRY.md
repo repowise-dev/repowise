@@ -237,7 +237,7 @@ or anything shown on the page**:
 
 | Field | Example | Purpose |
 |---|---|---|
-| `properties.view` | `repo.codeHealth` / `workspace.contracts` / `global.dashboard` | Which view was opened: `global.` (`dashboard`, `settings`), `workspace.` (`overview`, `systemMap`, `conformance`, `contracts`, `coChanges`, `estateReport`, `setup`) or `repo.` (`overview`, `chat`, `review`, `docs`, `architecture`, `knowledgeGraph`, `files`, `codeHealth`, `refactoring`, `production`, `tests`, `security`, `contributors`, `commits`, `decisions`, `stats`, `usageAndSavings`, `settings`, `setup`, `plugins`). The settings tabs Setup and Plugins report their own view; every other settings tab reports `settings` |
+| `properties.view` | `repo.codeHealth` / `workspace.contracts` / `global.dashboard` | Which view was opened: `global.` (`dashboard`, `settings`), `workspace.` (`overview`, `systemMap`, `conformance`, `contracts`, `coChanges`, `workspaceReport`, `setup`) or `repo.` (`overview`, `chat`, `review`, `docs`, `architecture`, `knowledgeGraph`, `files`, `codeHealth`, `refactoring`, `production`, `tests`, `security`, `contributors`, `commits`, `decisions`, `stats`, `usageAndSavings`, `settings`, `setup`, `plugins`). The settings tabs Setup and Plugins report their own view; every other settings tab reports `settings` |
 
 Moving between pages inside one view (two files under Files), or to the same
 view in another repo, sends nothing new.
@@ -347,7 +347,6 @@ Sent on `command_run` when a failure ends the run.
 | `embedder_unavailable` | The embedder named could not start (key or package missing). |
 | `embedder_failed` | The embedder failed on consecutive batches, so the run stopped. |
 | `embed_failed` | Embedding failed for every item, so nothing was stored. |
-| `embedder_cannot_refresh` | The index needs an embedder to refresh and this run has none. |
 | `mock_would_replace_store` | Test vectors would replace a store a real embedder built. |
 | `no_real_embedder` | The step needs a real embedder, not the mock. |
 | `no_vector_store` | The step needs a vector store and there is none. |

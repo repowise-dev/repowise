@@ -53,7 +53,7 @@ async def test_co_change_partner_is_not_an_importer(setup_mcp, factory):
 
 
 @pytest.mark.asyncio
-async def test_a_unity_scene_is_listed_by_its_path(setup_mcp, factory):
+async def test_a_unity_scene_is_listed_by_its_path_as_a_use_not_an_import(setup_mcp, factory):
     from repowise.server.mcp_server import get_context
 
     async with factory() as s:
@@ -71,4 +71,32 @@ async def test_a_unity_scene_is_listed_by_its_path(setup_mcp, factory):
         await s.commit()
 
     result = await get_context(targets=[_TARGET], compact=False)
-    assert "Assets/Main.unity" in result["targets"][_TARGET]["docs"]["imported_by"]
+    docs = result["targets"][_TARGET]["docs"]
+    assert docs["also_used_by"] == ["Assets/Main.unity"]
+    assert "Assets/Main.unity" not in docs["imported_by"]
+
+
+@pytest.mark.asyncio
+async def test_a_link_no_import_statement_names_is_a_use_not_an_import(setup_mcp, factory):
+    from repowise.server.mcp_server import get_context
+
+    async with factory() as s:
+        for n, hint in enumerate(("same_package", "same_namespace", "header_source_pair")):
+            s.add(
+                GraphEdge(
+                    id=f"ge-hint-{n}",
+                    repository_id=setup_mcp,
+                    source_node_id=f"src/auth/{hint}.java",
+                    target_node_id=_TARGET,
+                    imported_names_json="[]",
+                    edge_type="imports",
+                    hint_source=hint,
+                    created_at=_NOW,
+                )
+            )
+        await s.commit()
+
+    result = await get_context(targets=[_TARGET], compact=False)
+    docs = result["targets"][_TARGET]["docs"]
+    assert docs["imported_by"] == ["src/auth/middleware.py", "tests/test_service.py"]
+    assert docs["also_used_by"] == ["src/auth/same_package.java", "src/auth/same_namespace.java"]

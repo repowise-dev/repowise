@@ -124,7 +124,7 @@ function FindingsLine({
   return (
     <a
       href={href}
-      className="group flex items-center gap-3 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-accent-primary)]"
+      className="group flex items-center gap-3 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)]"
     >
       <span className="flex shrink-0 items-center gap-1.5 font-medium uppercase tracking-wider">
         <ShieldAlert className="h-3 w-3" />
@@ -227,7 +227,7 @@ function AccuracyStrip({ data, href }: { data: HealthOverviewAccuracy; href: str
       href={href}
       className="group flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-[var(--color-border-default)] px-4 py-2.5 text-xs transition-colors hover:bg-[var(--color-bg-elevated)]"
     >
-      <Target className="h-3 w-3 shrink-0 text-[var(--color-accent-primary)]" aria-hidden />
+      <Target className="h-3 w-3 shrink-0 text-[var(--color-text-secondary)]" aria-hidden />
       <span className="font-medium text-[var(--color-text-secondary)]">
         <span className="tabular-nums text-[var(--color-text-primary)]">
           {data.hits}/{data.k}
@@ -235,7 +235,7 @@ function AccuracyStrip({ data, href }: { data: HealthOverviewAccuracy; href: str
         lowest-health files were bug-fixed in the last {windowLabel}
       </span>
       {data.lift != null && (
-        <span className="font-semibold tabular-nums text-[var(--color-accent-primary)]">
+        <span className="font-semibold tabular-nums text-[var(--color-text-primary)]">
           {data.lift}× the {basePct}% baseline
         </span>
       )}
@@ -276,15 +276,10 @@ export function HealthOverviewCard({
   const hasData = avg != null || hot != null;
 
   return (
-    // The hero of the Overview: one step of elevation above its neighbours and
-    // an accent edge, so Code Health reads as the centrepiece instead of one
+    // The hero of the Overview: one step of elevation above its neighbours,
+    // so Code Health reads as the centrepiece instead of one
     // more equal-weight tile. Everything else on the page stays at --card-shadow.
     <Card className={`overflow-hidden shadow-[var(--shadow-md)] ${className ?? ""}`}>
-      <div
-        aria-hidden
-        className="h-[3px] w-full"
-        style={{ background: "var(--gradient-ember)" }}
-      />
       <CardHeader className="pb-2">
         <CardTitle className="text-sm flex items-center justify-between">
           <span className="flex items-center gap-2">
@@ -293,7 +288,7 @@ export function HealthOverviewCard({
           </span>
           <a
             href={reportHref}
-            className="inline-flex items-center gap-1 text-xs font-normal text-[var(--color-accent-primary)] hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-normal text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
           >
             View report <ArrowRight className="h-3 w-3" />
           </a>
@@ -363,7 +358,7 @@ export function HealthOverviewCard({
                     <FilePath
                       path={data.worst_performer_path}
                       fold
-                      className="text-[var(--color-text-secondary)] transition-colors group-hover:text-[var(--color-accent-primary)]"
+                      className="text-[var(--color-text-secondary)] transition-colors group-hover:text-[var(--color-text-primary)]"
                     />
                   </span>
                   <span

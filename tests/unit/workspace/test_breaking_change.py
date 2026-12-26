@@ -21,6 +21,7 @@ from repowise.core.workspace.breaking_change import (
 )
 from repowise.core.workspace.contract_schema import ContractSchema, SchemaField
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.origins import LinkStrategy
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -128,6 +129,29 @@ def test_a_removed_endpoint_is_reported_when_another_repo_serves_the_same_path(o
     assert (change.kind, change.provider_repo) == ("removed_endpoint", "orders")
     # Its own caller, not whoever calls the other repo's copy.
     assert [ic.repo for ic in change.impacted_consumers] == ["front"]
+
+
+def test_a_consumer_that_only_names_the_table_alike_is_marked():
+    cid = "db::users"
+    report = detect_breaking_changes(
+        _store(
+            [_provider(cid, ctype="db")],
+            [
+                replace(_link(cid, "db", c_repo="named"), strategy=LinkStrategy.SHARED_TABLE),
+                replace(_link(cid, "db", c_repo="queries"), strategy=LinkStrategy.EXACT_ID),
+                # One file that does both uses the table, whichever link comes first.
+                replace(_link(cid, "db", c_repo="both"), strategy=LinkStrategy.SHARED_TABLE),
+                replace(_link(cid, "db", c_repo="both"), strategy=LinkStrategy.EXACT_ID),
+            ],
+        ),
+        _store(),
+    )
+    kept = BreakingChangeReport.from_dict(report.to_dict())
+    assert {ic.repo: ic.same_name for ic in kept.changes[0].impacted_consumers} == {
+        "named": True,
+        "queries": False,
+        "both": False,
+    }
 
 
 def test_each_repo_s_schema_is_compared_with_its_own():

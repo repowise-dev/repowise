@@ -14,7 +14,6 @@ from repowise.core.persistence.crud import code_file_rows
 from repowise.core.persistence.crud.analysis.plain_rows import plain_rows
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._call_tasks import cancel_and_wait
@@ -89,19 +88,8 @@ _INCLUDE_BLOCKS = frozenset(
 )
 
 
-@mcp.tool(surface_order=80, artifact_type="overview", presentation="overview")
 async def get_overview(repo: str | None = None, include: list[str] | None = None) -> dict:
-    """Orientation for an unfamiliar repo: packages, entry points, riskiest files, top actions.
-
-    Once per session; then use ``get_context`` or ``get_answer``. Compact by
-    default; other blocks ship on request, named in ``more``.
-
-    Args:
-        repo: alias, path or ID; ``"all"`` for cross-repo links.
-        include: ``content`` (full essay), ``outline``, ``tour``,
-            ``decisions``, ``graph``, ``ownership``, ``components``,
-            ``changes``, ``tools``, ``actions``, ``scope``.
-    """
+    """Answer ``get_overview``. Agents read the signature and text in ``_declared.tool_overview``."""
     ignored: list[dict[str, Any]] = []
     want = {
         k

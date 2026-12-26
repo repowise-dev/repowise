@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { FilePath } from "../shared/file-path";
+import { ACTION_LINK } from "../shared/link-styles";
 
 interface CoChangeListProps {
   partners: Array<{ file_path: string; co_change_count: number }>;
@@ -47,7 +48,7 @@ export function CoChangeList({ partners, previewCount = 5 }: CoChangeListProps) 
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="text-[10px] text-[var(--color-accent-primary)] hover:underline"
+          className={`text-[10px] ${ACTION_LINK}`}
         >
           {expanded ? "Show fewer" : `Show ${hidden} more`}
         </button>

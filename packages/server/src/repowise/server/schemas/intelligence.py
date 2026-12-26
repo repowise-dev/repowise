@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
+from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -33,6 +34,8 @@ class CallerCalleeEntry(BaseModel):
     confidence: float
     # None on an index built before origins were stamped.
     resolution_origin: str | None = None
+    # Matched by name alone (``resolution_basis.is_guess``): a page marks it.
+    guess: bool = False
 
     @classmethod
     def from_edge(
@@ -72,6 +75,7 @@ class CallerCalleeEntry(BaseModel):
             edge_type=edge.edge_type,
             confidence=round(edge.confidence or 0.0, 3),
             resolution_origin=edge.resolution_origin,
+            guess=is_guess(edge.resolution_origin, edge.source_node_id),
         )
 
 
