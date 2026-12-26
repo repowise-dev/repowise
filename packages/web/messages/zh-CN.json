@@ -39,7 +39,7 @@
     "pillIndex": "索引",
     "statusDirectoryMissing": "目录不存在",
     "statusNeedsIndexing": "待索引",
-    "titleDirectoryMissing": "目录不存在 —— 打开「工作区」移除或修复",
+    "titleDirectoryMissing": "目录不存在：打开「工作区」移除或修复",
     "titleNotIndexedSynthetic": "尚未索引。打开「工作区」开始索引。",
     "titleNotIndexedRepo": "尚未索引。打开该仓库开始索引。",
     "updateAvailable": "有可用更新",
@@ -48,7 +48,6 @@
     "updateBannerCurrent": "（当前 v{current}）",
     "updateBannerCommand": "运行 <code>{command}</code> 升级。",
     "updateBannerHighlights": "repowise <b>v{latest}</b> 新增{titles}",
-    "newMark": "新",
     "updatedLabel": "已更新",
     "updatedNotice": "repowise 已更新到 <b>v{version}</b>。",
     "seeWhatChanged": "查看更新内容",
@@ -201,6 +200,11 @@
     "files": "文件",
     "tests": "测试",
     "docDrift": "文档漂移",
+    "docFreshness": "文档新鲜度",
+    "refactoring": "重构",
+    "report": "报告",
+    "stats": "统计",
+    "expand": "显示完整路径",
     "setup": "设置向导"
   },
   "errors": {
@@ -258,7 +262,7 @@
     "indexingNowCount": "正在索引（{count}）",
     "indexingNowDescription": "进度实时推送，本页无需刷新即可跟上。",
     "repositoriesTitle": "代码仓库",
-    "repositoriesDescription": "按需要优先处理的程度排序 —— 先是从未索引的，其次是落后于工作区的，最后按健康分排序 —— 而不是按最近变更时间。",
+    "repositoriesDescription": "按需要优先处理的程度排序（先是从未索引的，其次是落后于工作区的，最后按健康分排序），而不是按最近变更时间。",
     "recentActivity": "最近活动",
     "recentActivityDescription": "所有代码仓库最近的索引与同步运行记录。",
     "quickActions": {
@@ -277,8 +281,8 @@
   "attention": {
     "unindexedOne": "{name} 尚未索引。",
     "unindexedMany": "{count} 个代码仓库尚未索引。",
-    "behindOne": "{name} 落后于其工作区 —— 在其中运行 repowise update 即可追上。",
-    "behindMany": "{count} 个仓库落后于各自的工作区 —— 在它们之中运行 repowise update 即可追上。",
+    "behindOne": "{name} 落后于其工作区。在其中运行 repowise update 即可追上。",
+    "behindMany": "{count} 个仓库落后于各自的工作区。在它们之中运行 repowise update 即可追上。",
     "lowestScore": "最低健康分为 10 分中的 {score} 分，出现在 {name}。",
     "nothingAnalysed": "它们都尚未分析，因此没有健康分可供比较。",
     "allCurrent": "所有索引都与其检出保持同步。{parts}"
@@ -3059,7 +3063,7 @@
       "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。"
     },
     "analysisTimeout": "分析耗时超出预期。请重新加载以查看结果。",
-    "syncStarted": "同步已开始 —— 完成后发现项会刷新",
+    "syncStarted": "同步已开始，完成后发现项会刷新",
     "syncFailed": "无法启动同步",
     "description": "索引过程中检出的密钥、危险模式与策略命中。每次同步后发现项都会刷新。",
     "loadFailed": "无法加载发现项",

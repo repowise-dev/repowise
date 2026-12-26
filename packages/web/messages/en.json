@@ -39,7 +39,7 @@
     "pillIndex": "index",
     "statusDirectoryMissing": "directory missing",
     "statusNeedsIndexing": "needs indexing",
-    "titleDirectoryMissing": "Directory missing — open Workspace to remove or fix",
+    "titleDirectoryMissing": "Directory missing: open Workspace to remove or fix",
     "titleNotIndexedSynthetic": "Not indexed yet. Open Workspace to index.",
     "titleNotIndexedRepo": "Not indexed yet. Open the repo to index.",
     "updateAvailable": "Update available",
@@ -48,7 +48,6 @@
     "updateBannerCurrent": " (you have v{current})",
     "updateBannerCommand": "Run <code>{command}</code> to upgrade.",
     "updateBannerHighlights": "repowise <b>v{latest}</b> adds {titles}",
-    "newMark": "New",
     "updatedLabel": "Updated",
     "updatedNotice": "repowise is now <b>v{version}</b>.",
     "seeWhatChanged": "See what changed",
@@ -201,6 +200,11 @@
     "files": "Files",
     "tests": "Tests",
     "docDrift": "Doc drift",
+    "docFreshness": "Doc freshness",
+    "refactoring": "Refactoring",
+    "report": "Report",
+    "stats": "Stats",
+    "expand": "Show the whole path",
     "setup": "Setup"
   },
   "errors": {
@@ -258,7 +262,7 @@
     "indexingNowCount": "Indexing now ({count})",
     "indexingNowDescription": "Progress streams live; this page does not need a refresh to catch up.",
     "repositoriesTitle": "Repositories",
-    "repositoriesDescription": "Ordered by what needs attention first — never indexed, then behind their working tree, then by health score — rather than by when they last changed.",
+    "repositoriesDescription": "Ordered by what needs attention first (never indexed, then behind their working tree, then by health score), not by when they last changed.",
     "recentActivity": "Recent activity",
     "recentActivityDescription": "The last indexing and sync runs across every repository.",
     "quickActions": {
@@ -277,8 +281,8 @@
   "attention": {
     "unindexedOne": "{name} has not been indexed yet.",
     "unindexedMany": "{count} repositories have not been indexed yet.",
-    "behindOne": "{name} is behind its working tree — run repowise update in it to catch up.",
-    "behindMany": "{count} are behind their working trees — run repowise update in them to catch up.",
+    "behindOne": "{name} is behind its working tree. Run repowise update in it to catch up.",
+    "behindMany": "{count} are behind their working trees. Run repowise update in them to catch up.",
     "lowestScore": "Lowest health score is {score} out of 10, in {name}.",
     "nothingAnalysed": "None of them has been analysed yet, so there are no health scores to compare.",
     "allCurrent": "Every index is current with its checkout. {parts}"
@@ -3246,7 +3250,7 @@
       "notJudgedEmpty": "Dead-code analysis does not judge {languages}, so there is no finding count for this repository."
     },
     "analysisTimeout": "Analysis is taking longer than expected. Reload to see the results.",
-    "syncStarted": "Sync started — findings refresh when it completes",
+    "syncStarted": "Sync started. Findings refresh when it completes",
     "syncFailed": "Couldn't start a sync",
     "description": "Secrets, dangerous patterns, and policy hits detected while indexing. Findings refresh on every sync.",
     "loadFailed": "Couldn't load findings",

@@ -5,12 +5,7 @@ import Link from "next/link";
 import useSWR from "swr";
 import { useQueryState } from "nuqs";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@repowise-dev/ui/ui/sheet";
+import { AdaptivePanel } from "@repowise-dev/ui/shared/adaptive-panel";
 import { CommitDetailCard } from "@repowise-dev/ui/commits/commit-detail-card";
 import { CommitEvents } from "@repowise-dev/ui/commits/commit-events";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
@@ -93,45 +88,42 @@ export function CommitDetailSheet({ repoId }: { repoId: string }) {
 
   return (
     <>
-      <Sheet
+      <AdaptivePanel
         open={selectedSha !== null}
         onOpenChange={(open) => !open && void setSelectedSha(null)}
+        title={t("detail.title")}
+        titleClassName="text-sm font-semibold text-[var(--color-text-primary)]"
       >
-        <SheetContent side="right" className="w-full md:max-w-[680px]">
-          <SheetHeader>
-            <SheetTitle>{t("detail.title")}</SheetTitle>
-          </SheetHeader>
-          <div className="flex-1 overflow-y-auto px-4 pb-6">
-            {isLoading || !detail ? (
-              <div className="space-y-3 pt-2">
-                <Skeleton className="h-24 w-full" />
-                <Skeleton className="h-40 w-full" />
-              </div>
-            ) : (
-              <CommitDetailCard
-                className="pt-1"
-                commit={detail}
-                healthLabels={healthLabels}
-                ledeCopy={ledeCopy}
-                fileHref={(path) => `${fileEntityPath(`/repos/${repoId}`, path)}?tab=health`}
-                openFileLabel={t("detail.openFile")}
-                fixLabel={tList("fixMark")}
-                LinkComponent={Link}
-                action={
-                  <AiPromptButton
-                    label={t(`detail.${copy}PromptLabel`)}
-                    onClick={() => setPromptOpen(true)}
-                  />
-                }
-                fixPercentile={
-                  range?.fix_history?.available ? range.fix_history.percentile : null
-                }
-              />
-            )}
-            {detail && <CommitEventsSection repoId={repoId} sha={detail.sha} />}
-          </div>
-        </SheetContent>
-      </Sheet>
+        <div className="px-4 pb-6 pt-4">
+          {isLoading || !detail ? (
+            <div className="space-y-3 pt-2">
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-40 w-full" />
+            </div>
+          ) : (
+            <CommitDetailCard
+              className="pt-1"
+              commit={detail}
+              healthLabels={healthLabels}
+              ledeCopy={ledeCopy}
+              fileHref={(path) => `${fileEntityPath(`/repos/${repoId}`, path)}?tab=health`}
+              openFileLabel={t("detail.openFile")}
+              fixLabel={tList("fixMark")}
+              LinkComponent={Link}
+              action={
+                <AiPromptButton
+                  label={t(`detail.${copy}PromptLabel`)}
+                  onClick={() => setPromptOpen(true)}
+                />
+              }
+              fixPercentile={
+                range?.fix_history?.available ? range.fix_history.percentile : null
+              }
+            />
+          )}
+          {detail && <CommitEventsSection repoId={repoId} sha={detail.sha} />}
+        </div>
+      </AdaptivePanel>
 
       <AiPromptModal
         open={promptOpen}

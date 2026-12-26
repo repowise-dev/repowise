@@ -41,7 +41,7 @@ function SetupSettingRow({
             <StatusDot tone={row.tone} />
             {text(row.status)}
           </span>
-          {text(row.detail)}
+          <span className="[overflow-wrap:anywhere]">{text(row.detail)}</span>
         </>
       }
     >

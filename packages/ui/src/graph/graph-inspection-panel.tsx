@@ -1,25 +1,16 @@
 "use client";
 
-import { useMemo, useRef, memo } from "react";
+import { useMemo, useRef, memo, type ReactNode } from "react";
 import {
   X,
   FileText,
   Folder,
-  Zap,
-  FlaskConical,
-  BookOpen,
   ArrowDownToLine,
   ArrowUpFromLine,
-  Route,
-  Network,
-  Code2,
-  Flame,
-  Skull,
-  Lightbulb,
-  Activity,
-  GitCommitHorizontal,
 } from "lucide-react";
-import { FilePath } from "../shared/file-path";
+import { SlashBreaks } from "../shared/file-path";
+import { ACTION_LINK } from "../shared/link-styles";
+import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { languageColor } from "../lib/confidence";
 import { formatNumber, topPercent } from "../lib/format";
@@ -199,8 +190,8 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
           <p className="text-sm font-semibold text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
             {nodeId.split("/").pop()}
           </p>
-          <p className="flex overflow-hidden text-[var(--color-text-tertiary)] mt-0.5">
-            <FilePath path={data.fullPath} mode="middle-ellipsis" className="font-sans text-caption" />
+          <p className="mt-0.5 font-mono text-caption text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+            <SlashBreaks text={data.fullPath} />
           </p>
         </div>
         <button
@@ -246,7 +237,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
                       style={{ background: communityFamily(n.communityId).hub }}
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-mono text-[var(--color-text-secondary)] group-hover:text-[var(--color-text-primary)] truncate">
+                      <p className="text-xs font-mono text-[var(--color-text-secondary)] group-hover:text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
                         {n.label}
                       </p>
                     </div>
@@ -299,93 +290,60 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
         </div>
       )}
 
-      {/* Actions */}
-      <div className="border-t border-[var(--color-border-default)] p-3 grid grid-cols-2 gap-2">
+      {/* One action, the rest as links. */}
+      <div className="flex flex-col items-start gap-2.5 border-t border-[var(--color-border-default)] px-4 py-3">
         {!isMod && filePageHref && (
-          <a
-            href={filePageHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-hover)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-primary)] transition-colors col-span-2"
-          >
-            <FileText className="w-3 h-3" /> Open file page
-          </a>
+          <Button asChild variant="outline" size="sm">
+            <a href={filePageHref}>Open file page</a>
+          </Button>
         )}
         {isMod && onExpandModule && (
-          <button
-            onClick={onExpandModule}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-hover)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-primary)] transition-colors col-span-2"
-          >
-            <Network className="w-3 h-3" />
-            {isModuleExpanded ? "Collapse Module" : "Expand Module"}
-          </button>
+          <Button variant="outline" size="sm" onClick={onExpandModule}>
+            {isModuleExpanded ? "Collapse module" : "Expand module"}
+          </Button>
         )}
-        {onViewDocs && (
-          <button
-            onClick={onViewDocs}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <BookOpen className="w-3 h-3" /> View Docs
-          </button>
-        )}
-        {!isMod && onViewSymbols && (
-          <button
-            onClick={onViewSymbols}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <Code2 className="w-3 h-3" /> Symbols
-          </button>
-        )}
-        {!isMod && healthHref && (
-          <a
-            href={healthHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <Activity className="w-3 h-3" /> Health
-          </a>
-        )}
-        {!isMod && historyHref && (
-          <a
-            href={historyHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <GitCommitHorizontal className="w-3 h-3" /> History
-          </a>
-        )}
-        {!isMod && decisionsHref && data.hasDecision && (
-          <a
-            href={decisionsHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <Lightbulb className="w-3 h-3" /> Decisions
-          </a>
-        )}
-        {!isMod && deadCodeHref && data.isDead && (
-          <a
-            href={deadCodeHref}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <Skull className="w-3 h-3" /> Dead code
-          </a>
-        )}
-        {onFindPath && (
-          <button
-            onClick={onFindPath}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <Route className="w-3 h-3" /> Find Path
-          </button>
-        )}
-        {!isMod && onShowEgoGraph && (
-          <button
-            onClick={onShowEgoGraph}
-            className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-border-default)] hover:bg-[var(--color-bg-selected)] px-2 py-1.5 text-caption font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
-          >
-            <Network className="w-3 h-3" /> Ego Graph
-          </button>
-        )}
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs empty:hidden">
+          {onViewDocs && <PanelLink onClick={onViewDocs}>Docs</PanelLink>}
+          {!isMod && onViewSymbols && <PanelLink onClick={onViewSymbols}>Symbols</PanelLink>}
+          {!isMod && healthHref && <PanelLink href={healthHref}>Health</PanelLink>}
+          {!isMod && historyHref && <PanelLink href={historyHref}>History</PanelLink>}
+          {!isMod && decisionsHref && data.hasDecision && <PanelLink href={decisionsHref}>Decisions</PanelLink>}
+          {!isMod && deadCodeHref && data.isDead && <PanelLink href={deadCodeHref}>Dead code</PanelLink>}
+          {onFindPath && <PanelLink onClick={onFindPath}>Find path</PanelLink>}
+          {!isMod && onShowEgoGraph && <PanelLink onClick={onShowEgoGraph}>Ego graph</PanelLink>}
+        </div>
       </div>
     </div>
   );
 });
+
+function PanelLink({
+  href,
+  onClick,
+  children,
+}: {
+  href?: string;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  const cls = `${ACTION_LINK} rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]`;
+  return href ? (
+    <a href={href} className={cls}>
+      {children}
+    </a>
+  ) : (
+    <button type="button" onClick={onClick} className={cls}>
+      {children}
+    </button>
+  );
+}
+
+/** What is out of the ordinary about the selection, in grey words. Nothing to say prints nothing. */
+function Notes({ notes }: { notes: (string | false)[] }) {
+  const said = notes.filter(Boolean);
+  if (said.length === 0) return null;
+  return <p className="pt-1 text-xs text-[var(--color-text-tertiary)]">{said.join(" · ")}</p>;
+}
 
 function FileMetadata({
   data,
@@ -460,27 +418,7 @@ function FileMetadata({
         </span>
       </div>
 
-      <div className="flex items-center gap-1.5 pt-1 flex-wrap">
-        {data.isEntryPoint && (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-bg-selected)] text-[var(--color-text-secondary)] px-1.5 py-0.5 text-caption font-medium">
-            <Zap className="w-2.5 h-2.5" /> Entry Point
-          </span>
-        )}
-        {data.isTest && (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-accent-secondary)]/10 text-[var(--color-accent-secondary)] px-1.5 py-0.5 text-caption font-medium">
-            <FlaskConical className="w-2.5 h-2.5" /> Test
-          </span>
-        )}
-        {data.hasDoc ? (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-success)]/10 text-[var(--color-success)] px-1.5 py-0.5 text-caption font-medium">
-            <BookOpen className="w-2.5 h-2.5" /> Documented
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-bg-elevated)] text-[var(--color-text-tertiary)] px-1.5 py-0.5 text-caption font-medium">
-            <BookOpen className="w-2.5 h-2.5" /> No docs
-          </span>
-        )}
-      </div>
+      <Notes notes={[data.isEntryPoint && "Entry point", data.isTest && "Test", !data.hasDoc && "No docs"]} />
     </div>
   );
 }
@@ -494,6 +432,8 @@ function ModuleMetadata({
   inDegree: number;
   outDegree: number;
 }) {
+  const hotspots = data.hotspotCount ?? 0;
+  const dead = data.deadCount ?? 0;
   const docPct = Math.round((data.docCoveragePct ?? 0) * 100);
   const docColor = docPct >= 70 ? "var(--color-success)" : docPct >= 30 ? "var(--color-warning)" : "var(--color-error)";
 
@@ -549,26 +489,13 @@ function ModuleMetadata({
         </div>
       )}
 
-      {/* Health badges — only rendered when there is something to say. */}
-      {((data.hotspotCount ?? 0) > 0 || (data.deadCount ?? 0) > 0 || data.hasDecision) && (
-        <div className="flex items-center gap-1.5 pt-1 flex-wrap">
-          {(data.hotspotCount ?? 0) > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-warning)]/10 text-[var(--color-warning)] px-1.5 py-0.5 text-caption font-medium">
-              <Flame className="w-2.5 h-2.5" /> {data.hotspotCount} hotspot{data.hotspotCount === 1 ? "" : "s"}
-            </span>
-          )}
-          {(data.deadCount ?? 0) > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-error)]/10 text-[var(--color-error)] px-1.5 py-0.5 text-caption font-medium">
-              <Skull className="w-2.5 h-2.5" /> {data.deadCount} dead
-            </span>
-          )}
-          {data.hasDecision && (
-            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-accent-secondary)]/10 text-[var(--color-accent-secondary)] px-1.5 py-0.5 text-caption font-medium">
-              <Lightbulb className="w-2.5 h-2.5" /> Decision
-            </span>
-          )}
-        </div>
-      )}
+      <Notes
+        notes={[
+          hotspots > 0 && `${hotspots} hotspot${hotspots === 1 ? "" : "s"}`,
+          dead > 0 && `${dead} dead`,
+          data.hasDecision === true && "Decision",
+        ]}
+      />
     </div>
   );
 }

@@ -153,7 +153,6 @@ export function CouplingPairDrawer({
       open={edge !== null}
       onOpenChange={(o) => !o && onClose()}
       modal={false}
-      widthClassName="md:max-w-[680px]"
       eyebrow="Change coupling"
       title={
         edge ? (
