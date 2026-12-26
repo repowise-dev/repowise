@@ -91,15 +91,22 @@ function FacetToggle({
 
 function SymbolRow({
   sym,
+  index,
+  measureRef,
   prefix,
   onSelect,
 }: {
   sym: CodeSymbol;
+  index: number;
+  /** Names and paths wrap, so the windowing measures each row. */
+  measureRef: (el: HTMLElement | null) => void;
   prefix: string | undefined;
   onSelect: (sym: CodeSymbol) => void;
 }) {
   return (
     <tr
+      ref={measureRef}
+      data-index={index}
       className="group cursor-pointer border-b border-[var(--color-table-divider)] align-top transition-colors last:border-0 hover:bg-[var(--color-bg-elevated)]"
       onClick={() => onSelect(sym)}
     >
@@ -307,7 +314,15 @@ export function SymbolTable({
                 )}
               </tr>
             }
-            renderRow={(sym) => <SymbolRow sym={sym} prefix={prefix} onSelect={onSelect} />}
+            renderRow={(sym, index, measureRef) => (
+              <SymbolRow
+                sym={sym}
+                index={index}
+                measureRef={measureRef}
+                prefix={prefix}
+                onSelect={onSelect}
+              />
+            )}
           />
           <ResultsFooter
             shown={items.length}
