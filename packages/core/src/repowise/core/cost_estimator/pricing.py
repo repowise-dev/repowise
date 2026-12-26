@@ -49,6 +49,8 @@ _COST_TABLE_EXACT: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (0.0015, 0.0075),  # $1.50 / $7.50 per MTok
     "gemini-4-argon": (0.004, 0.02),  # $4 / $20 per MTok
     # Anthropic Claude 4.x and 5.x families
+    "claude-fable-5-1": (0.01, 0.05),  # $10 / $50 per MTok
+    "claude-fable-5": (0.01, 0.05),  # $10 / $50 per MTok
     "claude-fable-5-2": (0.008, 0.04),  # $8 / $40 per MTok
     "claude-opus-5-6": (0.004, 0.02),  # $4 / $20 per MTok
     "claude-opus-5-5": (0.004, 0.02),  # $4 / $20 per MTok
@@ -93,6 +95,8 @@ _COST_TABLE_PREFIX: dict[str, tuple[float, float]] = {
     "gpt-5.4-nano": (0.0002, 0.00125),
     "gpt-5.4-mini": (0.00075, 0.0045),
     "gpt-5.4": (0.0025, 0.015),
+    "claude-fable-5-1": (0.01, 0.05),
+    "claude-fable-5": (0.01, 0.05),
     "claude-fable-5-2": (0.008, 0.04),
     "claude-opus-5-6": (0.004, 0.02),
     "claude-opus": (0.005, 0.025),
@@ -127,6 +131,20 @@ _COST_TABLE_PREFIX: dict[str, tuple[float, float]] = {
 }
 
 
+def dashed_claude_id(model_name: str) -> str:
+    """``claude-haiku-5.5`` -> ``claude-haiku-5-5``, and every other id unchanged.
+
+    Anthropic's own docs write the point release with a dot; our tables write it
+    with a dash like the dated ids they also hold. Without this, a router-shaped
+    ``anthropic/claude-haiku-5.5`` misses its exact row and lands on the family
+    prefix, which for Haiku is $1/$5: ten times the real rate.
+    """
+    lower = model_name.lower()
+    if lower.startswith("claude-"):
+        return lower.replace(".", "-")
+    return lower
+
+
 def lookup_cost(model_name: str) -> tuple[float, float] | None:
     """Return ``(input_rate, output_rate)`` per 1K tokens for *model_name*.
 
@@ -139,6 +157,7 @@ def lookup_cost(model_name: str) -> tuple[float, float] | None:
     # The agent-CLI prefixes are genuinely free, so they keep their prefixes.
     if "/" in lower and not lower.startswith(ZERO_COST_MODEL_PREFIXES):
         lower = lower.rsplit("/", 1)[-1]
+    lower = dashed_claude_id(lower)
     if lower in _COST_TABLE_EXACT:
         return _COST_TABLE_EXACT[lower]
     best_prefix = ""
