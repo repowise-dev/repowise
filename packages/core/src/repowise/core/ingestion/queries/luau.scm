@@ -1,36 +1,118 @@
 ; =============================================================================
 ; repowise — Luau symbol and import queries
-; tree-sitter-luau (install separately if needed)
+; tree-sitter-luau >= 1.2
 ;
 ; Luau is a gradually-typed superset of Lua 5.1 used by the Roblox engine.
-; Rojo maps filesystem layout to Roblox instance paths via default.project.json;
+; Rojo maps filesystem layout to Roblox instance paths via *.project.json;
 ; `require()` accepts instance paths such as `script.Parent.Foo`,
 ; `script.Foo`, or `game.ReplicatedStorage.Shared.Foo`.
-;
-; Full Rojo-aware import resolution lives in resolvers/luau.py; this file
-; only emits symbol defs and the raw require-argument text as @import.module.
 ; =============================================================================
 
-; Global function: function foo.bar.baz() end
+; Plain & local free function: `function foo(...) end`, `local function foo(...) end`
 (function_declaration
-  name: (_) @symbol.name
+  name: (identifier) @symbol.name
+  parameters: (parameters) @symbol.params
 ) @symbol.def
 
-; Type alias: type Foo = ...   (Luau-specific; Lua 5.1 has no `type`)
+; Table / class static function: `function M.foo(...) end`, `function M.Sub.foo(...) end`
+(function_declaration
+  name: (dot_index_expression
+    field: (identifier) @symbol.name
+  )
+  parameters: (parameters) @symbol.params
+) @symbol.def
+
+; Table / class method: `function M:foo(...) end`, `function M.Sub:foo(...) end`
+(function_declaration
+  name: (method_index_expression
+    method: (identifier) @symbol.name
+  )
+  parameters: (parameters) @symbol.params
+) @symbol.def
+
+; Top-level local function value: `local foo = function(...) end`
+; Placed ahead of the generic variable_declaration pattern so the match with
+; `@symbol.params` wins `(line, name, offset)` deduplication.
+(chunk
+  (variable_declaration
+    (assignment_statement
+      (variable_list
+        name: (identifier) @symbol.name
+      )
+      (expression_list
+        value: (function_definition
+          parameters: (parameters) @symbol.params
+        )
+      )
+    )
+  ) @symbol.def
+)
+
+; Top-level local container table or constant: `local M = {}`, `local MAX: number = 3`
+(chunk
+  (variable_declaration
+    (assignment_statement
+      (variable_list
+        .
+        name: (identifier) @symbol.name
+      )
+      (expression_list
+        .
+        value: (_)
+      )
+    )
+  ) @symbol.def
+)
+
+; Function assigned to a table member at module load: `M.foo = function(...) end`
+(assignment_statement
+  (variable_list
+    name: (dot_index_expression
+      field: (identifier) @symbol.name
+    )
+  )
+  (expression_list
+    value: (function_definition
+      parameters: (parameters) @symbol.params
+    )
+  )
+) @symbol.def
+
+; Global container table declaration: `M = {}`
+(chunk
+  (assignment_statement
+    (variable_list
+      .
+      name: (identifier) @symbol.name
+      .
+    )
+    (expression_list
+      .
+      value: (_)
+      .
+    )
+  ) @symbol.def
+)
+
+; Function field in a top-level module/class or returned table constructor:
+; `local M = { foo = function(...) end }` or `return { foo = function(...) end }`
+(field
+  name: (identifier) @symbol.name
+  value: (function_definition
+    parameters: (parameters) @symbol.params
+  )
+) @symbol.def
+
+; Type alias (plain and generic): `type Foo = ...`, `export type Signal<T...> = ...`
 (type_definition
-  (identifier) @symbol.name
+  name: [
+    (identifier) @symbol.name
+    (generic_type . (identifier) @symbol.name)
+  ]
 ) @symbol.def
 
 ; ---------------------------------------------------------------------------
 ; Imports — captured as raw argument text for the resolver to parse.
-;
-; Matches:
-;   require("some/string/path")
-;   require(script.Parent.Foo)
-;   require(game.ReplicatedStorage.Shared.Foo)
-;
-; The resolver is responsible for splitting out the instance path, consulting
-; Rojo's default.project.json tree, and producing a filesystem path.
 ; ---------------------------------------------------------------------------
 (function_call
   (identifier) @_require_name

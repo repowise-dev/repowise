@@ -27,6 +27,7 @@ PARSE_INPUTS: tuple[str, ...] = (
     "ingestion/parser/grammars.py",
     "ingestion/sfc_source.py",
     "ingestion/lang_helpers/arkts_source.py",
+    "ingestion/lang_helpers/luau_source_prep.py",
     "ingestion/lang_helpers/source_prep.py",
     "ingestion/lang_helpers/preproc_arms.py",
     "ingestion/extractors/synthetic_symbols/cpp_macros.py",

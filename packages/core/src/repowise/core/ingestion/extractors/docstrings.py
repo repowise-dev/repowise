@@ -293,18 +293,24 @@ def _swift_module_doc(root: Node, src: str) -> str | None:
     return None
 
 
+_LUAU_BLOCK_COMMENT_RE = re.compile(r"^--\[(=*)\[([\s\S]*?)\]\1\]$")
+
+
+def _luau_block_inner(text: str) -> str | None:
+    m = _LUAU_BLOCK_COMMENT_RE.match(text)
+    return m.group(2).strip() if m is not None else None
+
+
 def _luau_module_doc(root: Node, src: str) -> str | None:
-    """A ``--[[ ]]`` block, else a run of leading ``---`` lines."""
+    """A ``--[[ ]]`` / ``--[=[ ]=]`` block, else a run of leading ``---`` lines."""
     triple_dash_lines: list[str] = []
     for child in root.children:
         if child.type != "comment":
             break
         text = node_text(child, src).strip()
-        if text.startswith("--[["):
-            inner = text[4:]
-            if inner.endswith("]]"):
-                inner = inner[:-2]
-            return inner.strip()
+        block = _luau_block_inner(text)
+        if block is not None:
+            return block
         if text.startswith("---"):
             triple_dash_lines.append(text.lstrip("- ").strip())
     return "\n".join(triple_dash_lines) if triple_dash_lines else None
@@ -473,16 +479,14 @@ def _csharp_symbol_doc(def_node: Node, src: str) -> str | None:
 
 
 def _luau_symbol_doc(def_node: Node, src: str) -> str | None:
-    """A ``--[[ ]]`` block, else ``---`` lines, before the symbol."""
+    """A ``--[[ ]]`` / ``--[=[ ]=]`` block, else ``---`` lines, before the symbol."""
     lines: list[str] = []
     prev = def_node.prev_sibling
     while prev is not None and prev.type == "comment":
         text = node_text(prev, src).strip()
-        if text.startswith("--[["):
-            inner = text[4:]
-            if inner.endswith("]]"):
-                inner = inner[:-2]
-            return inner.strip()
+        block = _luau_block_inner(text)
+        if block is not None:
+            return block
         if not text.startswith("---"):
             break
         lines.insert(0, text.lstrip("- ").strip())
