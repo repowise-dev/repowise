@@ -136,7 +136,11 @@ class _Scripts:
 
     def _global(self, rel: str, name: str, candidates: set[str]) -> list[str]:
         """The script declaring the global *name*, when only one can. A module's export
-        stands in for a script: a bundler may join files that name no import."""
+        stands in for a script: a bundler may join files that name no import.
+
+        Ceiling: a ``var`` in a block outside every function is global too, and reads as
+        a local, because the scopes do not tell a function's block from another.
+        """
         from_test = path_origin(rel) == "test"
         reachable = [
             path
