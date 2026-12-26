@@ -1236,7 +1236,7 @@
       "copy": {
         "eyebrow": "仓库报告",
         "back": "概览",
-        "handToAgent": "交给智能体",
+        "handToAgent": "复制提示词",
         "share": "分享",
         "copyLink": "复制链接",
         "copyLinkHint": "打开这份报告",
@@ -1285,7 +1285,7 @@
         },
         "measured": "实测",
         "startHere": "从这里开始",
-        "fixWithAgent": "用智能体修复",
+        "fixWithAgent": "复制提示词",
         "fixWithAgentHint": "为本节所有未处理项复制一个提示词",
         "copyItemPrompt": "复制此项的提示词",
         "moreInApp": "应用中还有 {n} 项",

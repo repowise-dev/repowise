@@ -1422,7 +1422,7 @@
       "copy": {
         "eyebrow": "Repo report",
         "back": "Overview",
-        "handToAgent": "Hand to agent",
+        "handToAgent": "Copy prompt",
         "share": "Share",
         "copyLink": "Copy link",
         "copyLinkHint": "Opens this report",
@@ -1471,7 +1471,7 @@
         },
         "measured": "measured",
         "startHere": "Start here",
-        "fixWithAgent": "Fix with agent",
+        "fixWithAgent": "Copy prompt",
         "fixWithAgentHint": "Copy one prompt for every open item in this section",
         "copyItemPrompt": "Copy prompt for this item",
         "moreInApp": "{n} more in the app",
