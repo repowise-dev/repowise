@@ -18,7 +18,6 @@ import re
 from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from itertools import pairwise
 from typing import NamedTuple
 
 from repowise.server.mcp_server._answer_context import (
@@ -246,29 +245,19 @@ def _strip_list_counters(text: str) -> str:
 # "(line 27)", "`a.go`, lines 26-27", "lines 218, 224 and 231": the prompt prints
 # each body's line range, so answers cite it in prose. Only a citation context
 # counts, so "max lines 500" or "set to line 30" still assert their number, and
-# so does a number after a comma that counts something ("lines 26-27, 50 retries").
-_LINE_SPAN = r"\d+\b(?:\s*(?:-|–|to|through)\s*L?\d+\b)?"
+# so does a number that counts something ("lines 26-27, 50 retries").
+_LINE_RANGE = r"\d+\s*(?:-|–|to|through)\s*L?\d+\b"
+_LINE_SPAN = rf"(?:{_LINE_RANGE}|\d+\b)"
+_ENDS_ITEM = r"(?=\s*(?:[,;:)\]]|\.(?!\d)|and\b|$))"
 _PROSE_LINE_REF_RE = re.compile(
-    rf"\b(?:lines\s*{_LINE_SPAN}"
-    rf"(?:,\s*L?{_LINE_SPAN}(?=\s*(?:[,;:)\]]|\.(?!\d)|and\b|$)))*"
-    rf"|(?:line|L)\s*{_LINE_SPAN})"
-    rf"(?:,?\s*and\s*L?{_LINE_SPAN})?",
+    rf"\blines\s*{_LINE_SPAN}(?:,\s*L?{_LINE_SPAN}{_ENDS_ITEM})+(?:,?\s*and\s*L?{_LINE_SPAN})?"
+    rf"|\b(?:lines?|L)\s*(?:{_LINE_RANGE}(?:\s*and\s*L?{_LINE_SPAN}{_ENDS_ITEM})?"
+    rf"|\d+(?:\s*and\s*L?\d+)?\b)",
     re.IGNORECASE,
 )
 _LINE_REF_LEAD_RE = re.compile(
     r"(?:[(,]|\b(?:at|on|in|see|from|of|source)|\.\w{1,5}`?|^)\s*$", re.IGNORECASE
 )
-
-
-def _past_the_line_list(ref: str) -> str:
-    """The end of *ref* that is a value, not a line: a cited list ascends, so
-    "lines 26-27 and 3 retries" ends at 27. A bare pair may come in any order."""
-    numbers = list(re.finditer(r"\d+", ref))
-    pair = len(numbers) == 2 and "," not in ref
-    for before, number in pairwise([] if pair else numbers):
-        if int(number[0]) < int(before[0]):
-            return ref[number.start() :]
-    return ""
 
 
 def _strip_line_refs(text: str) -> str:
@@ -278,9 +267,7 @@ def _strip_line_refs(text: str) -> str:
 
     def blank_citation(m: re.Match) -> str:
         lead = text[max(0, m.start() - 40) : m.start()]
-        if not _LINE_REF_LEAD_RE.search(lead):
-            return m[0]
-        return " " + _past_the_line_list(m[0])
+        return " " if _LINE_REF_LEAD_RE.search(lead) else m[0]
 
     return _PROSE_LINE_REF_RE.sub(blank_citation, text)
 

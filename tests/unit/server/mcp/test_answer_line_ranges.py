@@ -80,6 +80,7 @@ def test_values_next_to_citations_are_still_asserted() -> None:
         ("It waits between lines 10 and 30 seconds.", {"10", "30"}),
         ("Set in client.py (lines 26-27, 50 retries).", {"50"}),
         ("See lines 26-27, and 5 retries follow.", {"5"}),
+        ("See lines 26-27 and 50 retries follow.", {"50"}),
         ("See lines 26-27 and 3 retries follow.", {"3"}),
         ("In a.py, lines 10-12 and 14, and 3 attempts are made.", {"3"}),
         ("The cap is defined in a.py (line 40, 200).", {"200"}),

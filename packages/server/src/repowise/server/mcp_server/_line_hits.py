@@ -1312,7 +1312,8 @@ def _serve_lines(
         # A count, not a per-file map: the rows are under _meta.omitted, and a
         # map of mostly test files stays in the caller's context unread.
         response["lines_omitted"] = len(hidden)
-    reasons = reasons or _spelled_in_another_case(response, query, empty=not (rows or mixed))
+    if NO_SOURCE_PREFIX not in "".join(reasons):
+        reasons += _spelled_in_another_case(response, query, empty=not (rows or mixed))
     response["complete"] = not reasons
     if reasons:
         response["reasons"] = reasons
@@ -1347,7 +1348,7 @@ def _spelled_in_another_case(response: dict, query: str, *, empty: bool) -> list
     }
     asked = [(name, _leaf(name.strip())) for name in names]
     return [
-        f"lines match case and none spells {name}: search {indexed[leaf.lower()]}"
+        f"{name} is spelled {indexed[leaf.lower()]} in the index, and lines match case: search that"
         for name, leaf in asked
         if indexed.get(leaf.lower(), leaf) != leaf
     ]

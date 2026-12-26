@@ -1197,7 +1197,9 @@ async def test_a_name_spelled_in_another_case_is_not_complete(tree, query):
 
     assert "AuthService" in {r.get("name") for r in out["results"]}
     assert out["complete"] is False
-    assert out["reasons"] == ["lines match case and none spells authSERVICE: search AuthService"]
+    assert out["reasons"] == [
+        "authSERVICE is spelled AuthService in the index, and lines match case: search that"
+    ]
 
 
 @pytest.mark.asyncio
