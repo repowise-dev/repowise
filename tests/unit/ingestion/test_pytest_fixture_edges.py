@@ -877,6 +877,10 @@ class TestTestClassGlobs:
         (tmp_path / "pytest.ini").write_text("[pytest]\npython_classes = Widget*\n")
         assert _test_class_globs(tmp_path) == ("Widget*",)
 
+    def test_a_string_value_in_a_hidden_pytest_ini_is_read(self, tmp_path: Path) -> None:
+        (tmp_path / ".pytest.ini").write_text("[pytest]\npython_classes = Check*\n")
+        assert _test_class_globs(tmp_path) == ("Check*",)
+
     def test_a_toml_list_value_in_the_pytest_table_is_read(
         self, tmp_path: Path
     ) -> None:

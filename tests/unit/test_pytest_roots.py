@@ -31,6 +31,11 @@ _PYTEST_TOML = '[pytest]\ntestpaths = ["checks"]\n'
         ({"pytest.toml": "", "pytest.ini": "[pytest]\ntestpaths = tests\n"}, "pkg/test_x.py", True),
         ({".pytest.toml": "", "pyproject.toml": _PYPROJECT}, "pkg/test_x.py", True),
         ({"pytest.toml": _PYTEST_TOML, ".pytest.toml": "[pytest]\n"}, "src/test_one.py", False),
+        # .pytest.ini is the hidden pytest.ini: read like it, and ahead of pyproject.toml
+        ({".pytest.ini": "[pytest]\ntestpaths = checks\n"}, "src/test_one.py", False),
+        ({".pytest.ini": "[pytest]\ntestpaths = checks\n"}, "checks/test_one.py", True),
+        ({".pytest.ini": "", "pyproject.toml": _PYPROJECT}, "pkg/test_x.py", True),
+        ({"pytest.ini": "[pytest]\n", ".pytest.ini": "[pytest]\ntestpaths = checks\n"}, "src/test_one.py", True),
         # no pytest section anywhere, or a config that does not parse: no opinion
         ({"pyproject.toml": "[project]\nname = 'x'\n"}, "pkg/test_x.py", None),
         ({"pyproject.toml": "not toml ["}, "pkg/test_x.py", None),

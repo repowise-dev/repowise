@@ -871,6 +871,16 @@ class TestFileTraverser:
         assert files["src/test_one.py"] is False
         assert files["tools/test_cli.py"] is True
 
+    def test_hidden_pytest_ini_testpaths_set_the_test_roots(self, tmp_path: Path) -> None:
+        """pytest reads ``.pytest.ini`` as it reads ``pytest.ini``."""
+        (tmp_path / ".pytest.ini").write_text("[pytest]\ntestpaths = checks\n")
+        for rel in ("checks/test_one.py", "src/test_one.py"):
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text("def test_one():\n    pass\n")
+        files = {f.path: f.is_test for f in FileTraverser(tmp_path).traverse()}
+        assert files["checks/test_one.py"] is True
+        assert files["src/test_one.py"] is False
+
     def test_test_helper_directories_are_test_material(self, tmp_path: Path) -> None:
         """#3244: helper dirs only tests import are not production code, unless
         the directory is a package root of its own (preact's ``test-utils/``)."""

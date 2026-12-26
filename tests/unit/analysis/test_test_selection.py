@@ -565,7 +565,9 @@ def test_a_nested_data_manifest_stays_build_config(path) -> None:
     assert full_run_reason(path, project_dirs=_PROJECT) is not None
 
 
-@pytest.mark.parametrize("path", ["pytest.toml", ".pytest.toml", "libs/new/pytest.toml"])
+@pytest.mark.parametrize(
+    "path", ["pytest.toml", ".pytest.toml", "libs/new/pytest.toml", ".pytest.ini"]
+)
 def test_a_pytest_toml_config_is_build_config(path) -> None:
     # pytest 9 reads its test roots from these, as from pytest.ini.
     assert full_run_reason(path, project_dirs=_PROJECT) == BUILD_CONFIG_REASON
