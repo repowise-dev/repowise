@@ -1913,6 +1913,16 @@ class TestEntryPointFlag:
         assert "src/demo/plugins/__init__.py" in flagged
         assert "src/demo/cli/other.py" not in flagged
 
+    def test_pyproject_saved_with_a_bom_still_flags_console_scripts(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\n[project.scripts]\ndemo = "demo.cli:main"\n',
+            encoding="utf-8-sig",
+        )
+        p = tmp_path / "src" / "demo" / "cli.py"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("def main(): pass")
+        assert "src/demo/cli.py" in self._flagged(tmp_path)
+
     def test_a_console_script_target_outranks_the_candidacy_rule(self, tmp_path: Path) -> None:
         # ``pyproject.toml`` *names* the module a launcher imports, so it is
         # evidence, not a guess about the filename — the glue-leaf rule must
