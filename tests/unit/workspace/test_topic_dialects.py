@@ -501,6 +501,204 @@ class TestBullMq:
         )
         assert _one(_extract(tmp_path, "f.ts", src), "provider").contract_id == "topic::renders"
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "visit.process(async (job) => save(job.data));",
+            "visit.process(6, async (job) => save(job.data));",
+            'visit.process("job", async (job) => save(job.data));',
+            'visit.process("job", 6, async (job) => save(job.data));',
+        ],
+    )
+    def test_bull_queue_process_forms_emit_consumer(self, tmp_path: Path, call: str) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit", { redis: {} });\n'
+            f"{call}\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert {(c.role, c.contract_id, c.meta["broker"], c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::visit", "bullmq", "queue"),
+            ("consumer", "topic::visit", "bullmq", "queue"),
+        }
+
+    def test_bee_queue_process_emits_consumer(self, tmp_path: Path) -> None:
+        src = (
+            "import Queue from 'bee-queue';\n"
+            "const jobs = new Queue('emails');\n"
+            "jobs.process(4, handleEmail);\n"
+        )
+        rows = _extract(tmp_path, "worker.ts", src)
+        assert {(c.role, c.contract_id, c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::emails", "queue"),
+            ("consumer", "topic::emails", "queue"),
+        }
+
+    def test_bull_queue_process_folds_constant_name_and_this_field(self, tmp_path: Path) -> None:
+        src = (
+            "import Queue from 'bull';\n"
+            "const QUEUE_NAME = 'visit';\n"
+            "const visit: Queue = new Queue<Job>(QUEUE_NAME);\n"
+            "visit.process(handleVisit);\n"
+            "class Runner {\n"
+            "  constructor() {\n"
+            "    this.audit = new Queue('audit');\n"
+            "    this.audit.process(2, handleAudit);\n"
+            "  }\n"
+            "}\n"
+        )
+        rows = _extract(tmp_path, "queues.ts", src)
+        assert {(c.role, c.contract_id) for c in rows} == {
+            ("provider", "topic::visit"),
+            ("consumer", "topic::visit"),
+            ("provider", "topic::audit"),
+            ("consumer", "topic::audit"),
+        }
+
+    def test_another_objects_process_is_not_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "const other = makeRunner();\n"
+            "other.process(fn);\n"
+            "unbound.process(fn);\n"
+            "holder.visit.process(fn);\n"
+            "this.visit.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            (
+                'const Queue = require("bull");\n'
+                'let q = new Queue("a");\n'
+                'q = new Queue("b");\n'
+                "q.process(fn);\n"
+            ),
+            (
+                'const Queue = require("bull");\n'
+                'let q = new Queue("a");\n'
+                'q = new Queue("a");\n'
+                "q.process(fn);\n"
+            ),
+            (
+                'const Queue = require("bull");\n'
+                'let q = new Queue("a");\n'
+                "q = otherQueue;\n"
+                "q.process(fn);\n"
+            ),
+            (
+                'const Queue = require("bull");\n'
+                'const q = new Queue("a");\n'
+                "function run(q) { q.process(fn); }\n"
+            ),
+        ],
+    )
+    def test_reassigned_or_shadowed_queue_variable_emits_no_consumer(
+        self, tmp_path: Path, src: str
+    ) -> None:
+        rows = _extract(tmp_path, "queues.js", src)
+        assert [c for c in rows if c.role == "consumer"] == []
+        assert any(c.role == "provider" and c.contract_id == "topic::a" for c in rows)
+
+    def test_bullmq_and_nest_do_not_read_queue_process(self, tmp_path: Path) -> None:
+        bullmq_src = (
+            "import { Queue } from 'bullmq';\n"
+            "const visit = new Queue('visit');\n"
+            "visit.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "q.ts", bullmq_src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
+        nest_src = (
+            "import { InjectQueue } from '@nestjs/bull';\n"
+            "const visit = new Queue('visit');\n"
+            "visit.process(fn);\n"
+        )
+        nest_rows = _extract(tmp_path, "nest.ts", nest_src)
+        assert [c for c in nest_rows if c.role == "consumer"] == []
+
+    def test_commented_process_is_not_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            '// const visit = new Queue("old");\n'
+            'const visit = new Queue("visit");\n'
+            "// visit.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
+    def test_bull_subpath_import_emits_provider_and_consumer(self, tmp_path: Path) -> None:
+        src = (
+            "import Queue from 'bull/lib/queue';\n"
+            "const emails = new Queue('emails');\n"
+            "emails.process(handleEmail);\n"
+        )
+        rows = _extract(tmp_path, "subpath.ts", src)
+        assert {(c.role, c.contract_id, c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::emails", "queue"),
+            ("consumer", "topic::emails", "queue"),
+        }
+
+    def test_index_assignment_and_ternary_call_do_not_suppress_consumer(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "handlers[visit] = fn;\n"
+            "const fallback = ok ? notify(visit) : () => 0;\n"
+            "const alt = ok ? notify(visit) : { ok: true };\n"
+            "const other = ok ? notify(visit) : x => x;\n"
+            "visit.process(handleVisit);\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert {(c.role, c.contract_id) for c in rows} == {
+            ("provider", "topic::visit"),
+            ("consumer", "topic::visit"),
+        }
+
+    @pytest.mark.parametrize(
+        "shadow",
+        [
+            "for await (const q of queues) { q.process(fn); }",
+            "for (const { q } of items) { q.process(fn); }",
+            "for await (const [q] of pairs) { q.process(fn); }",
+            "function run({ q }) { q.process(fn); }",
+            "const run = ([q]) => q.process(fn);",
+            "const [q] = pair; q.process(fn);",
+            "[q] = pair; q.process(fn);",
+        ],
+    )
+    def test_loop_and_destructured_shadowing_emits_no_consumer(
+        self, tmp_path: Path, shadow: str
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const q = new Queue("emails");\n'
+            f"{shadow}\n"
+        )
+        rows = _extract(tmp_path, "shadow.js", src)
+        assert [c for c in rows if c.role == "consumer"] == []
+        assert any(c.role == "provider" and c.contract_id == "topic::emails" for c in rows)
+
+    def test_invalid_process_calls_and_unresolved_queue_emit_no_consumer(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "const dynamic = new Queue(queueName);\n"
+            'const s = "visit.process(fn)";\n'
+            "visit.process();\n"
+            "visit.process('a', 1, fn, extra);\n"
+            "dynamic.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "edge.js", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
 
 class TestTemporal:
     @staticmethod
