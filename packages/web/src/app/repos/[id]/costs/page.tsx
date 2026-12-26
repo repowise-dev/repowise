@@ -237,7 +237,7 @@ function SavingsSkeleton() {
   const t = useTranslations("views.costs");
   return (
     <SkeletonRegion label={t("loadingSavings")} className="flex flex-col gap-8">
-      <Skeleton className="h-[220px] w-full rounded-2xl" />
+      <Skeleton className="h-[220px] w-full" />
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         {[0, 1, 2].map((i) => (
           <div key={i} className="flex flex-col gap-2">

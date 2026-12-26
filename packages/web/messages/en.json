@@ -67,7 +67,7 @@
       "askGroup": "Ask",
       "askWithQuery": "Ask repowise: “{query}”",
       "askEmpty": "Ask repowise…",
-      "goTo": "Go to — {repo}",
+      "goTo": "Go to: {repo}",
       "noResults": "No results found.",
       "hintNavigate": "↑↓ navigate",
       "hintSelect": "↵ select",
@@ -75,7 +75,7 @@
     },
     "feedback": {
       "title": "Help us improve Repowise",
-      "description": "Found a bug or have an idea? It goes straight to the maintainers, and we read every message. It's anonymous by default — no account needed.",
+      "description": "Found a bug or have an idea? It goes straight to the maintainers, and we read every message. It's anonymous by default, and you need no account.",
       "empty": "Please enter your feedback.",
       "thanks": "Thanks for the feedback!",
       "failed": "Couldn't send feedback. Please try again.",
@@ -333,7 +333,8 @@
       "viewByCommit": "By commit",
       "listTitle": "Commit history",
       "listDescription": "Newest first, each led by what it did to code health. The filters narrow the whole repository, not the page.",
-      "hotspotMark": "Hotspot",
+      "hotspotMark": "hotspot",
+      "fixMark": "bug fix",
       "emptyWindow": {
         "week": "No commits in the past week",
         "month": "No commits in the past month",
@@ -749,7 +750,7 @@
       "description": "What this codebase has settled on and what is true of the checkout you are standing in: the constraints, the tradeoffs, and the facts that catch people out.",
       "ledeAccepted": "In force",
       "ledeConfirmed": "Confirmed",
-      "ledeEmpty": "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself — below, or with <code>repowise decision add</code>. Each one keeps the quote it was drawn from and the files it governs.",
+      "ledeEmpty": "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself, below or with <code>repowise decision add</code>. Each one keeps the quote it was drawn from and the files it governs.",
       "ledeNoGovernance": "Nothing is in force yet. A decision an agent records comes into force when the commit it cites merges to the default branch.",
       "ledeCandidates": "{count, plural, one {# background record is} other {# background records are}} below, mined from pull requests, commits, comments and sessions. {count, plural, one {It is} other {They are}} not in force; agents ask about {count, plural, one {it} other {them}} through get_why for the why behind the code.",
       "ledeAcceptedRecords": "{count, plural, one {# decision governs} other {# decisions govern}} this repository. An agent editing a file one of them names is told about it before it changes anything.",
@@ -1420,7 +1421,7 @@
       "copy": {
         "eyebrow": "Repo report",
         "back": "Overview",
-        "handToAgent": "Hand to agent",
+        "handToAgent": "Copy prompt",
         "share": "Share",
         "copyLink": "Copy link",
         "copyLinkHint": "Opens this report",
@@ -1469,7 +1470,7 @@
         },
         "measured": "measured",
         "startHere": "Start here",
-        "fixWithAgent": "Fix with agent",
+        "fixWithAgent": "Copy prompt",
         "fixWithAgentHint": "Copy one prompt for every open item in this section",
         "copyItemPrompt": "Copy prompt for this item",
         "moreInApp": "{n} more in the app",
@@ -1847,15 +1848,15 @@
         "synced": "Connected"
       },
       "reason": "Found {evidence}",
-      "copyPrompt": "Copy prompt for your agent",
-      "copyPromptFor": "Copy prompt for your agent to connect {title}",
+      "copyPrompt": "Copy prompt",
+      "copyPromptFor": "Copy prompt to connect {title}",
       "copied": "Copied",
       "copyFailed": "Couldn't copy",
       "setupGuide": "Setup guide",
       "secretNote": "Its secret is set in your terminal, on purpose, so the value never passes through this page or your agent.",
       "verifyWith": "Then check it worked",
-      "showCommand": "Show command",
-      "hideCommand": "Hide command",
+      "showCommand": "Show commands",
+      "hideCommand": "Hide commands",
       "fillNote": "Replace {placeholder} with your own. Your agent asks you for it.",
       "buildTitle": "Build your own plugin",
       "buildBody": "A plugin feeds repowise what lives outside git, such as another issue tracker, production data or a team directory.",
@@ -2711,7 +2712,9 @@
         "autoDepth": "Auto ({depth})"
       },
       "unchecked": "Part of this index predates the dependency check, so it cannot say which areas change together without an import link. Run repowise update to add it.",
-      "hiddenMark": "No import link between the areas"
+      "hiddenMark": "No import link between the areas",
+      "linkedMark": "Import link between the areas",
+      "otherMark": "Other area pairs"
     }
   },
   "coverage": {
@@ -2721,12 +2724,7 @@
   },
   "decisions": {
     "agent": {
-      "agreements": "Move working agreements to CLAUDE.md",
-      "review": "Check with your agent",
-      "edit": "Change with your agent",
-      "veto": "Veto with your agent",
-      "pin": "Pin with your agent",
-      "unpin": "Unpin with your agent"
+      "agreements": "Move working agreements to CLAUDE.md"
     },
     "add": {
       "trigger": "Record a decision",
@@ -2764,7 +2762,10 @@
       "footnote": "Same text as <code>repowise decision discover</code>.",
       "recordMissed": "Record missed decisions",
       "addByHand": "Add one by hand",
-      "reviewAll": "Review all records"
+      "reviewAll": "Review all records",
+      "more": "More",
+      "morePrompts": "Copy another prompt",
+      "menuCopyFailed": "Couldn't copy. Your browser blocked the clipboard."
     },
     "board": {
       "movedOnly": "Showing the {count, plural, one {# decision} other {# decisions}} in force whose code changed after {count, plural, one {it was} other {they were}} accepted.",
@@ -3301,7 +3302,7 @@
     "ruleCheckedClean": "{rules, plural, one {# declared rule was} other {# declared rules were}} checked against that graph, and nothing breaks them.",
     "ruleCheckedViolations": "{rules, plural, one {# declared rule was} other {# declared rules were}} checked against that graph, and {violations, plural, one {# dependency breaks them} other {# dependencies break them}}.",
     "ruleNoneDeclared": "The check has run, but no dependency rules are declared, so it had nothing to enforce. Add a <c>conformance:</c> block to <f>.repowise-workspace.yaml</f> to describe which services may depend on which.",
-    "ruleNeverRan": "The conformance check has not run on this workspace yet, so nothing below is a verdict — an empty violations list here means unmeasured, not clean. Run <c>repowise workspace check</c> to evaluate it.",
+    "ruleNeverRan": "The conformance check has not run on this workspace yet, so nothing below is a verdict: an empty violations list here means unmeasured, not clean. Run <c>repowise workspace check</c> to evaluate it.",
     "emptyNoRulesBrokenTitle": "No rules are broken",
     "emptyNoRulesBrokenDescription": "Every dependency in the graph is allowed by the rules you declared.",
     "emptySomeNamesDescription": "No dependency in the graph breaks a rule, but some rules may have no effect. See the names above.",
@@ -3318,9 +3319,9 @@
       "patternChanged": "A pattern covers more services since their names changed."
     },
     "emptyNoRulesDeclaredTitle": "No rules declared",
-    "emptyNoRulesDeclaredDescription": "Nothing has been forbidden yet, so nothing can be violated. Declare which services may depend on which under `conformance:` in .repowise-workspace.yaml, then run `repowise workspace check` to gate CI on it.",
+    "emptyNoRulesDeclaredDescription": "Nothing has been forbidden yet, so nothing can be violated. Declare which services may depend on which under `conformance:` in `.repowise-workspace.yaml`, then run `repowise workspace check` to gate CI on it.",
     "emptyNotCheckedTitle": "Not checked yet",
-    "emptyNotCheckedDescription": "The conformance analyser has not run on this workspace, so no rules have been evaluated. This is not a clean bill of health — run `repowise workspace check` to produce one.",
+    "emptyNotCheckedDescription": "The conformance analyser has not run on this workspace, so no rules have been evaluated. This is not a clean bill of health: run `repowise workspace check` to produce one.",
     "emptyUnavailableTitle": "Conformance report unavailable",
     "emptyUnavailableDescription": "The report could not be read. Run a workspace sync to rebuild it.",
     "ribbon": {
@@ -3859,7 +3860,7 @@
   "setup": {
     "title": "Setup",
     "doneTitle": "You're set up",
-    "progress": "{done} of {total} setup steps done. Each row also shows its terminal command.",
+    "progress": "{done} of {total} setup steps done.",
     "doneLede": "{agent} made its first call {when}. The index updates after each commit.",
     "yourAgent": "Your agent",
     "askOne": "Ask it:",
@@ -3872,14 +3873,12 @@
     "writesOffShort": "Changes from the browser are off on this server. Run the command in a terminal.",
     "writeFailed": "That didn't work",
     "tour": "Take the tour",
-    "copyPrompt": "Copy prompt for your agent",
+    "copyPrompt": "Copy prompt",
     "promptDescription": "Hand this to your coding agent. It names the command and how to check the result.",
     "copied": "Copied",
     "copyFailed": "Couldn't copy",
     "showFiles": "Show files",
     "hideFiles": "Hide files",
-    "showDetails": "Show details",
-    "hideDetails": "Hide details",
     "connect": "Connect {agent}",
     "disconnect": "Disconnect",
     "disconnectAgent": "Disconnect {agent}",

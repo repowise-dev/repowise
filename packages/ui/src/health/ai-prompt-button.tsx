@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactElement } from "react";
 import { Check, ClipboardCopy } from "lucide-react";
 import { cn } from "../lib/cn";
+import { INLINE_LINK } from "../shared/link-styles";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 
 export interface AiPromptButtonProps {
@@ -24,10 +25,11 @@ export interface AiPromptButtonProps {
   /**
    * `default` is a neutral outlined button for a detail view or a header.
    * `ghost` is icon + label with no border, for a per-row action (see
-   * `RowPromptAction`). `icon` is icon-only for dense table rows; the label
+   * `RowPromptAction`). `link` is the label alone as a text link, for the one
+   * action of a list row. `icon` is icon-only for dense table rows; the label
    * rides along as the tooltip and accessible name.
    */
-  variant?: "default" | "icon" | "ghost";
+  variant?: "default" | "icon" | "ghost" | "link";
   /** Accessible name when the visible label repeats down a list, e.g. naming the row. */
   ariaLabel?: string;
   className?: string;
@@ -45,6 +47,7 @@ const VARIANT: Record<NonNullable<AiPromptButtonProps["variant"]>, string> = {
     "h-7 border border-[var(--color-border-default)] bg-[var(--color-action-soft)] px-2.5 text-[var(--color-text-primary)] hover:border-[var(--color-border-hover)] hover:bg-[var(--color-action-soft-hover)]",
   ghost:
     "h-7 px-2 text-[var(--color-text-primary)] hover:bg-[var(--color-action-soft-hover)]",
+  link: `whitespace-nowrap ${INLINE_LINK}`,
   icon: "h-6 w-6 justify-center p-0 text-[var(--color-text-primary)] hover:bg-[var(--color-action-soft-hover)]",
 };
 
@@ -131,10 +134,12 @@ export function AiPromptButton({
       aria-label={variant === "icon" ? (ariaLabel ?? label) : ariaLabel}
       className={cn(BASE, VARIANT[variant], className)}
     >
-      <Icon
-        aria-hidden
-        className={cn("h-3.5 w-3.5 shrink-0", copied && "text-[var(--color-success)]")}
-      />
+      {variant !== "link" && (
+        <Icon
+          aria-hidden
+          className={cn("h-3.5 w-3.5 shrink-0", copied && "text-[var(--color-success)]")}
+        />
+      )}
       {variant !== "icon" && (result ? shown : label)}
     </button>
   );

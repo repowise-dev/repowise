@@ -16,7 +16,7 @@ export const VIEW = {
   ledeAccepted: "In force",
   ledeConfirmed: "Confirmed",
   ledeEmptyBefore:
-    "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself — below, or with ",
+    "Decisions land here as the indexer mines them from pull requests, commit messages, code comments and your own sessions, and as you record them yourself, below or with ",
   ledeEmptyCode: "repowise decision add",
   ledeEmptyAfter: ". Each one keeps the quote it was drawn from and the files it governs.",
   ledeNoGovernance:
@@ -37,11 +37,6 @@ export const VIEW = {
 
 export const AGENT = {
   agreements: "Move working agreements to CLAUDE.md",
-  review: "Check with your agent",
-  edit: "Change with your agent",
-  veto: "Veto with your agent",
-  pin: "Pin with your agent",
-  unpin: "Unpin with your agent",
 } as const;
 
 export const ADD = {

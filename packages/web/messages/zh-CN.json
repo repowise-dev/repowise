@@ -67,7 +67,7 @@
       "askGroup": "提问",
       "askWithQuery": "问 repowise：“{query}”",
       "askEmpty": "问 repowise…",
-      "goTo": "前往 — {repo}",
+      "goTo": "前往：{repo}",
       "noResults": "没有找到结果。",
       "hintNavigate": "↑↓ 移动",
       "hintSelect": "↵ 选择",
@@ -75,7 +75,7 @@
     },
     "feedback": {
       "title": "帮我们改进 Repowise",
-      "description": "发现了 bug 或有想法？反馈会直接送达维护者，每一条我们都会看。默认匿名 —— 无需账号。",
+      "description": "发现了 bug 或有想法？反馈会直接送达维护者，每一条我们都会看。默认匿名，无需账号。",
       "empty": "请输入你的反馈内容。",
       "thanks": "感谢你的反馈！",
       "failed": "反馈发送失败，请重试。",
@@ -334,6 +334,7 @@
       "listTitle": "提交历史",
       "listDescription": "最新的在前，每行先显示它对代码健康的影响。筛选作用于整个仓库，而不仅是当前页。",
       "hotspotMark": "热点",
+      "fixMark": "缺陷修复",
       "emptyWindow": {
         "week": "过去一周没有提交",
         "month": "过去一个月没有提交",
@@ -749,7 +750,7 @@
       "description": "这个代码库已经定下来的事，以及你脚下这份检出的真实状况：约束、权衡，以及那些容易让人踩坑的事实。",
       "ledeAccepted": "生效中",
       "ledeConfirmed": "已确认",
-      "ledeEmpty": "索引器从拉取请求、提交信息、代码注释和你自己的会话里挖掘出决策，你亲手记录时它们也会落到这里——在下方记录，或者用 <code>repowise decision add</code>。每条决策都会保留它出处的那段引用，以及它所约束的文件。",
+      "ledeEmpty": "索引器从拉取请求、提交信息、代码注释和你自己的会话里挖掘出决策，你亲手记录时它们也会落到这里：在下方记录，或者用 <code>repowise decision add</code>。每条决策都会保留它出处的那段引用，以及它所约束的文件。",
       "ledeNoGovernance": "还没有任何决策生效。智能体记录的决策会在它引用的提交合并到默认分支时生效。",
       "ledeCandidates": "下方有 {count} 条背景记录，挖掘自拉取请求、提交、注释和会话。它们不生效；智能体通过 get_why 询问它们，了解代码背后的原因。",
       "ledeAcceptedRecords": "有 {count} 条决策约束着这个仓库。智能体在修改其中任何一条指定的文件之前，都会先被告知。",
@@ -1234,7 +1235,7 @@
       "copy": {
         "eyebrow": "仓库报告",
         "back": "概览",
-        "handToAgent": "交给智能体",
+        "handToAgent": "复制提示词",
         "share": "分享",
         "copyLink": "复制链接",
         "copyLinkHint": "打开这份报告",
@@ -1283,7 +1284,7 @@
         },
         "measured": "实测",
         "startHere": "从这里开始",
-        "fixWithAgent": "用智能体修复",
+        "fixWithAgent": "复制提示词",
         "fixWithAgentHint": "为本节所有未处理项复制一个提示词",
         "copyItemPrompt": "复制此项的提示词",
         "moreInApp": "应用中还有 {n} 项",
@@ -1660,8 +1661,8 @@
         "synced": "已连接"
       },
       "reason": "发现了 {evidence}",
-      "copyPrompt": "复制给智能体的提示词",
-      "copyPromptFor": "复制给智能体的提示词，用于连接 {title}",
+      "copyPrompt": "复制提示词",
+      "copyPromptFor": "复制提示词，用于连接 {title}",
       "copied": "已复制",
       "copyFailed": "无法复制",
       "setupGuide": "设置指南",
@@ -2524,7 +2525,9 @@
         "autoDepth": "自动（{depth}）"
       },
       "unchecked": "此索引的部分内容早于依赖检查，因此无法判断哪些区域在没有导入关联的情况下一起变更。运行 repowise update 以补充该检查。",
-      "hiddenMark": "区域之间没有导入关联"
+      "hiddenMark": "区域之间没有导入关联",
+      "linkedMark": "区域之间有导入关联",
+      "otherMark": "其他区域对"
     }
   },
   "coverage": {
@@ -2534,12 +2537,7 @@
   },
   "decisions": {
     "agent": {
-      "agreements": "把工作约定移到 CLAUDE.md",
-      "review": "交给智能体核查",
-      "edit": "交给智能体修改",
-      "veto": "交给智能体否决",
-      "pin": "交给智能体置顶",
-      "unpin": "交给智能体取消置顶"
+      "agreements": "把工作约定移到 CLAUDE.md"
     },
     "add": {
       "trigger": "记录一条决策",
@@ -2577,7 +2575,10 @@
       "footnote": "与 <code>repowise decision discover</code> 输出的文本相同。",
       "recordMissed": "记录遗漏的决策",
       "addByHand": "手动添加一条",
-      "reviewAll": "审阅全部记录"
+      "reviewAll": "审阅全部记录",
+      "more": "更多",
+      "morePrompts": "复制其他提示词",
+      "menuCopyFailed": "复制失败。浏览器阻止了剪贴板访问。"
     },
     "board": {
       "movedOnly": "正在显示 {count} 条生效中、且所涉代码在确认后发生过变化的决策。",
@@ -3114,7 +3115,7 @@
     "ruleCheckedClean": "已针对该系统图校验 {rules} 条声明的规则，没有任何依赖违反它们。",
     "ruleCheckedViolations": "已针对该系统图校验 {rules} 条声明的规则，其中 {violations} 条依赖违反了它们。",
     "ruleNoneDeclared": "检查已运行，但没有声明任何依赖规则，因此无从执行。在 <f>.repowise-workspace.yaml</f> 中添加 <c>conformance:</c> 块，以描述哪些服务可以依赖哪些服务。",
-    "ruleNeverRan": "一致性检查尚未在此工作区运行过，因此下面的内容都不是结论——这里的空违反列表意味着未度量，而不是干净。运行 <c>repowise workspace check</c> 来评估它。",
+    "ruleNeverRan": "一致性检查尚未在此工作区运行过，因此下面的内容都不是结论：这里的空违反列表意味着未度量，而不是干净。运行 <c>repowise workspace check</c> 来评估它。",
     "emptyNoRulesBrokenTitle": "没有规则被违反",
     "emptyNoRulesBrokenDescription": "图中每条依赖都被你声明的规则允许。",
     "emptySomeNamesDescription": "图中没有依赖违反规则，但有些规则可能不起作用。请查看上面列出的名称。",
@@ -3131,9 +3132,9 @@
       "patternChanged": "服务改名后，有一个通配模式匹配到了更多服务。"
     },
     "emptyNoRulesDeclaredTitle": "未声明任何规则",
-    "emptyNoRulesDeclaredDescription": "尚未禁止任何依赖，因此也不会有违反。在 .repowise-workspace.yaml 的 `conformance:` 下声明哪些服务可以依赖哪些服务，然后运行 `repowise workspace check` 来用它把关 CI。",
+    "emptyNoRulesDeclaredDescription": "尚未禁止任何依赖，因此也不会有违反。在 `.repowise-workspace.yaml` 的 `conformance:` 下声明哪些服务可以依赖哪些服务，然后运行 `repowise workspace check` 来用它把关 CI。",
     "emptyNotCheckedTitle": "尚未检查",
-    "emptyNotCheckedDescription": "一致性分析器尚未在此工作区运行，因此没有评估任何规则。这不代表一切正常——运行 `repowise workspace check` 才能得到一份结论。",
+    "emptyNotCheckedDescription": "一致性分析器尚未在此工作区运行，因此没有评估任何规则。这不代表一切正常：运行 `repowise workspace check` 才能得到一份结论。",
     "emptyUnavailableTitle": "一致性报告不可用",
     "emptyUnavailableDescription": "无法读取该报告。运行一次工作区同步即可重建。",
     "ribbon": {
@@ -3672,7 +3673,7 @@
   "setup": {
     "title": "设置向导",
     "doneTitle": "已全部设置好",
-    "progress": "已完成 {done}/{total} 项设置步骤。每一行也列出了对应的终端命令。",
+    "progress": "已完成 {done}/{total} 项设置步骤。",
     "doneLede": "{agent} 在{when}首次调用了索引。每次提交后索引都会更新。",
     "yourAgent": "你的智能体",
     "askOne": "问它：",
@@ -3685,14 +3686,12 @@
     "writesOffShort": "此服务器不允许从浏览器修改设置。请在终端中运行命令。",
     "writeFailed": "操作未成功",
     "tour": "查看导览",
-    "copyPrompt": "复制给智能体的提示词",
+    "copyPrompt": "复制提示词",
     "promptDescription": "把它交给你的编程智能体。其中写明了要运行的命令以及如何检查结果。",
     "copied": "已复制",
     "copyFailed": "无法复制",
     "showFiles": "显示文件",
     "hideFiles": "隐藏文件",
-    "showDetails": "显示详情",
-    "hideDetails": "收起详情",
     "connect": "连接 {agent}",
     "disconnect": "断开连接",
     "disconnectAgent": "断开 {agent}",

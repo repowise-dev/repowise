@@ -9,7 +9,6 @@
 
 import {
   buildConnectEvidencePrompt,
-  type AiPromptFlavor,
   type SetupPromptRow,
 } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { hasPlaceholder } from "@repowise-dev/ui/shared/command-line";
@@ -21,7 +20,7 @@ export type SetupMsg =
   | { key: string; values?: Record<string, string | number> }
   | { text: string };
 
-export type SetupTone = "done" | "waiting" | "attention" | "off" | "found" | "model";
+export type SetupTone = "done" | "waiting" | "attention" | "off" | "found" | "model" | "failed";
 
 export type SetupHook = "post-commit" | "rewrite";
 
@@ -54,7 +53,7 @@ export interface SetupRow {
    */
   anchors?: ActionRule[];
   /** A prompt of its own, used instead of building one from `prompt`. */
-  buildPrompt?: (flavor?: AiPromptFlavor) => string;
+  buildPrompt?: () => string;
   /** A plugin row's brand mark (the catalog's `mark`), drawn by `PluginMark`. */
   mark?: string;
   /**
@@ -647,7 +646,7 @@ function evidenceRow(s: SetupResponse, o: DeriveOptions): SetupRow {
     anchors: ["evidence_found", "runtime_missing", "runtime_stale", "plugin_suggested"] as ActionRule[],
     title: msg("evidence.title"),
     command: EVIDENCE_COMMAND,
-    buildPrompt: (flavor?: AiPromptFlavor) => buildConnectEvidencePrompt(flavor),
+    buildPrompt: () => buildConnectEvidencePrompt(),
     prompt: {
       repoName: o.repoName,
       title: "The running system",
@@ -827,7 +826,8 @@ function checkRow(check: NonNullable<SetupResponse["checks"]>[number], o: Derive
   const detail = withoutRunHint(check.detail ?? "", command);
   return {
     id: `check-${check.id}`,
-    tone: "attention",
+    // The whole group is a list of things to fix, so only a failed check is marked.
+    tone: check.level === "fail" ? "failed" : "off",
     status: msg(check.level === "fail" ? "check.statusFail" : "check.statusWarn"),
     title: { text: check.name },
     detail: { text: detail },

@@ -10,13 +10,6 @@ const LEDE_MIN_FILES = 10;
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]";
 
-/** The faint corner wash on the one contained object. Derived from the
- *  model token so it follows the theme; never a raw colour. */
-const HERO_WASH: React.CSSProperties = {
-  backgroundImage:
-    "radial-gradient(60% 120% at 100% 100%, color-mix(in srgb, var(--color-model) 5%, transparent), transparent 65%)",
-};
-
 /**
  * The page's subject: how much less agents had to read.
  *
@@ -37,42 +30,37 @@ export function SavingsHero({ data, copy }: { data: SavingsView; copy: SavingsCo
   const showStrips = ratio !== null && base > 0;
 
   return (
-    <div
-      className="relative overflow-hidden rounded-2xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]"
-      style={HERO_WASH}
-    >
-      <div className="grid grid-cols-1 gap-7 px-5 py-6 lg:grid-cols-2 lg:gap-12 lg:px-9 lg:py-8">
-        <div className="min-w-0">
-          {micro && <div className={MICRO}>{micro}</div>}
-          <p className="mt-3 flex flex-wrap items-baseline gap-x-2 text-[52px] font-light leading-none tracking-[-0.035em] tabular-nums text-[var(--color-text-primary)]">
-            {ratio !== null ? formatPercent(ratio) : formatTokens(data.saved_input_tokens ?? 0)}
-            <span className="text-[15px] font-normal tracking-normal text-[var(--color-text-tertiary)]">
-              {ratio !== null ? copy.heroUnit : copy.heroTokensUnit}
-            </span>
-          </p>
-          <p className="mt-3.5 max-w-[48ch] text-[15px] text-[var(--color-text-secondary)]">
-            {copy.heroLede(
-              formatNumber(data.successful_or_usable_partial_events ?? 0),
-              formatTokens(data.saved_input_tokens ?? 0),
-              files >= LEDE_MIN_FILES ? formatNumber(files) : null,
-            )}
-          </p>
-          <p className="mt-4 text-xs text-[var(--color-text-tertiary)]">{copy.heroBasis}</p>
-        </div>
-        {showStrips && (
-          <div className="grid min-w-0 gap-4 self-center" aria-label={`${copy.stripBase}, ${copy.stripWith}`}>
-            <Strip label={copy.stripBase} value={copy.stripTokens(formatTokens(base))} share={1} base />
-            <Strip
-              label={copy.stripWith}
-              value={copy.stripTokens(formatTokens(read))}
-              share={base > 0 ? read / base : 0}
-            />
-            <p className="border-t border-[var(--color-border-subtle)] pt-3.5 text-xs text-[var(--color-text-tertiary)]">
-              {copy.stripCoverage(formatNumber(data.reducing_events ?? 0))}
-            </p>
-          </div>
-        )}
+    <div className="grid grid-cols-1 gap-7 border-b border-[var(--color-border-default)] pb-8 lg:grid-cols-2 lg:gap-12">
+      <div className="min-w-0">
+        {micro && <div className={MICRO}>{micro}</div>}
+        <p className="mt-3 flex flex-wrap items-baseline gap-x-2 text-[52px] font-light leading-none tracking-[-0.035em] tabular-nums text-[var(--color-text-primary)]">
+          {ratio !== null ? formatPercent(ratio) : formatTokens(data.saved_input_tokens ?? 0)}
+          <span className="text-[15px] font-normal tracking-normal text-[var(--color-text-tertiary)]">
+            {ratio !== null ? copy.heroUnit : copy.heroTokensUnit}
+          </span>
+        </p>
+        <p className="mt-3.5 max-w-[48ch] text-[15px] text-[var(--color-text-secondary)]">
+          {copy.heroLede(
+            formatNumber(data.successful_or_usable_partial_events ?? 0),
+            formatTokens(data.saved_input_tokens ?? 0),
+            files >= LEDE_MIN_FILES ? formatNumber(files) : null,
+          )}
+        </p>
+        <p className="mt-4 text-xs text-[var(--color-text-tertiary)]">{copy.heroBasis}</p>
       </div>
+      {showStrips && (
+        <div className="grid min-w-0 gap-4 self-center" aria-label={`${copy.stripBase}, ${copy.stripWith}`}>
+          <Strip label={copy.stripBase} value={copy.stripTokens(formatTokens(base))} share={1} base />
+          <Strip
+            label={copy.stripWith}
+            value={copy.stripTokens(formatTokens(read))}
+            share={base > 0 ? read / base : 0}
+          />
+          <p className="border-t border-[var(--color-border-subtle)] pt-3.5 text-xs text-[var(--color-text-tertiary)]">
+            {copy.stripCoverage(formatNumber(data.reducing_events ?? 0))}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
