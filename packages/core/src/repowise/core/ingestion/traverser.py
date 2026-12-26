@@ -36,6 +36,7 @@ import structlog
 from pathspec.patterns.gitwildmatch import GitWildMatchPattern, GitWildMatchPatternError
 
 from ..code_origin import CONTENT_TEST_SUFFIXES, declares_test, is_generated_header
+from ..config_text import load_toml
 from ..dotnet_test_projects import DotnetTestProjects, read_dotnet_test_projects
 from ..entry_candidacy import (
     APPLICATION_MAIN_LANGUAGES,
@@ -2207,13 +2208,11 @@ def _read_python_config(config_file: Path) -> tuple[dict | None, dict | None, bo
     The first two are None if absent or unreadable; *parsed* is False when the
     file could not be read or parsed, so what it collects is unknown.
     """
-    import tomllib
-
     try:
         text = config_file.read_text(encoding="utf-8")
         if config_file.name != "pyproject.toml":
             return None, parse_pytest_options(config_file.name, text), True
-        data = tomllib.loads(text)
+        data = load_toml(text, config_file)
     except Exception:
         return None, None, False
     project = data.get("project")
