@@ -98,6 +98,16 @@ def test_few_skips_point_at_the_report_without_a_count(tmp_path: Path) -> None:
     assert progress.messages[-1] == "  Every skipped file and why: .repowise/skipped_files.txt"
 
 
+def test_a_run_that_includes_nothing_names_no_report() -> None:
+    stats = TraversalStats(skipped_source_files=[SkippedSourceFile("a.cpp", 3000, "over_max_size")])
+    progress = _RecordingProgress()
+
+    ingestion_phase._emit_traversal_summary(progress, stats, included=0)
+
+    assert any("a.cpp" in message for message in progress.messages)
+    assert not any("skipped_files.txt" in message for message in progress.messages)
+
+
 def test_unindexed_sources_read_in_path_order() -> None:
     # Dead-code analysis reads these under a byte budget, so the order decides
     # which files it reads; a walk's thread order must not.

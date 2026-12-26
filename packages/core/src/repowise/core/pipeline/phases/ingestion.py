@@ -297,7 +297,8 @@ def _emit_traversal_summary(
     # earn a name here.
     sources = sorted(getattr(stats, "skipped_source_files", []), key=lambda s: s.path)
     _emit_skipped_sources(progress, sources[:_SKIPPED_SOURCES_SHOWN])
-    if _skipped_report_rows(stats):
+    # With nothing included the run may end here, before it writes that report.
+    if included and _skipped_report_rows(stats):
         more = len(sources) - _SKIPPED_SOURCES_SHOWN
         lead = f"...and {more:,} more source files. " if more > 0 else ""
         report = SKIPPED_FILES_REPORT.as_posix()
@@ -1202,7 +1203,7 @@ async def _run_ingestion(
         warn_on_fallback=True,
         stats=traverser.stats,
     )
-    if require_files and not parsed_files:  # every one was a document it dropped
+    if require_files and not file_infos:  # every one was a document that stage dropped
         raise NothingToIndexError(repo_path)
     # After the parse stage, which adds the documents it drops.
     write_skipped_files_report(repo_path, traverser.stats)

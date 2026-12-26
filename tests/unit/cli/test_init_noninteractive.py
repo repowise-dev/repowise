@@ -8,6 +8,8 @@ EOF on the first question.
 
 from __future__ import annotations
 
+import sqlite3
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -468,6 +470,25 @@ def test_a_folder_with_nothing_to_index_stops_after_the_scan(tmp_path, monkeypat
     assert "repowise init <path>" in result.output
     assert "Phase 2" not in result.output
     assert not (tmp_path / ".repowise").exists()
+
+
+def test_excludes_that_leave_nothing_keep_the_index_as_it_was(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    _a_source_file(tmp_path)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "one"]):
+        subprocess.run([*git, *args], cwd=tmp_path, check=True, capture_output=True)
+    run = ["init", str(tmp_path), "--no-prose", "--yes"]
+    assert CliRunner().invoke(cli, run).exit_code == 0
+    state = (tmp_path / ".repowise" / "state.json").read_bytes()
+
+    result = CliRunner().invoke(cli, [*run, "-x", "*"])
+
+    assert result.exit_code == 1
+    assert "No source files to index" in result.output
+    assert (tmp_path / ".repowise" / "state.json").read_bytes() == state
+    with sqlite3.connect(tmp_path / ".repowise" / "wiki.db") as db:
+        assert db.execute("select count(*) from graph_nodes").fetchone()[0]
 
 
 def test_nothing_to_index_keeps_a_folder_that_was_there(tmp_path, monkeypatch) -> None:
