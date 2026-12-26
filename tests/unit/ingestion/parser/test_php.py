@@ -65,6 +65,14 @@ class TestPhpParser:
         methods = [s for s in result.symbols if s.kind == "method"]
         assert any(s.name == "add" for s in methods)
 
+    def test_method_signature_keeps_declared_return_type(self, parser: ASTParser) -> None:
+        fi = _make_file_info("php_pkg/Calculator.php", "php")
+        result = parser.parse_file(fi, PHP_SOURCE)
+        signatures = {s.name: s.signature for s in result.symbols}
+        assert signatures["add"] == "func add(float $x, float $y) -> float"
+        assert signatures["helper"] == "func helper() -> void"
+        assert signatures["compute"] == "func compute() -> float"
+
     def test_parses_imports(self, parser: ASTParser) -> None:
         fi = _make_file_info("php_pkg/Calculator.php", "php")
         result = parser.parse_file(fi, PHP_SOURCE)
