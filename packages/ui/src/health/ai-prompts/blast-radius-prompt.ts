@@ -105,6 +105,11 @@ function capped<T>(items: T[], cap: number, render: (item: T) => string, rest: (
   return bulletList(lines);
 }
 
+/** What the test list rests on, so an agent never reads it as complete. */
+export function testsBasis(t: ReviewTests): string {
+  return `The list comes from the code graph${t.measured ? " and measured coverage" : ", not from measured coverage"}, so it can miss a test.`;
+}
+
 function reachLine(r: BlastPromptInput["reach"]): string {
   const tests = r.tests ? `; ${formatNumber(r.tests)} test file${pluralS(r.tests)} also import it (tests to run, not reach)` : "";
   if (r.files === 0) return `Reach: no unchanged source file in the index imports it${tests}`;
@@ -156,6 +161,7 @@ export function buildBlastRadiusPrompt({ input: i, flavor = "generic", repoName 
   const testsBody = bulletList([
     `${i.tests.head} ${i.tests.why}`,
     i.tests.hint,
+    i.tests.total > 0 ? testsBasis(i.tests) : null,
     ...closest.commands.map((c) => `Closest: \`${c}\``),
     ...named.map((p) => `Closest: \`${p}\``),
     ...closest.packages.map((c) => `Runs a whole package: \`${c}\``),

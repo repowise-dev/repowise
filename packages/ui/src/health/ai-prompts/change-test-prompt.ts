@@ -1,5 +1,5 @@
 import { bulletList } from "./shared";
-import { changeLine, diffCommand, type BlastPromptChange } from "./blast-radius-prompt";
+import { changeLine, diffCommand, testsBasis, type BlastPromptChange } from "./blast-radius-prompt";
 import { formatNumber } from "../../lib/format";
 import { count } from "../../blast-radius/review-status";
 import { narrowCommands, type ReviewTests } from "../../blast-radius/review-tests";
@@ -113,7 +113,7 @@ function whySection(i: ChangeTestPromptInput): (string | null)[] {
       ? `${count(files, "source file")} ${files === 1 ? "imports" : "import"} the changed files within ${count(maxHop, "step")}, ${formatNumber(direct)} directly.`
       : null,
     i.tests.state === "behind" ? "`repowise update` refreshes the index and gives a shorter list." : null,
-    `The list comes from the code graph${i.tests.measured ? " and measured coverage" : ", not from measured coverage"}, so it can miss a test.`,
+    testsBasis(i.tests),
     n > 0
       ? `${count(n, "changed file")} ${n === 1 ? "is" : "are"} newer than the index, so what ${n === 1 ? "it reaches" : "they reach"} is not known:`
       : null,

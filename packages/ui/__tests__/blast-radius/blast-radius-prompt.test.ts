@@ -49,6 +49,10 @@ describe("buildBlastRadiusPrompt", () => {
     expect(p).toContain("Ann <ann@example.com>, owns 1 of the 2 changed files");
   });
 
+  it("never lets the test list read as complete", () => {
+    expect(buildBlastRadiusPrompt({ input: INPUT })).toContain("so it can miss a test");
+  });
+
   it("names each kind of change and how to read it", () => {
     expect(buildBlastRadiusPrompt({ input: { ...INPUT, change: { kind: "working_tree", label: "wip" } } })).toContain(
       "git diff HEAD && git status --porcelain",
