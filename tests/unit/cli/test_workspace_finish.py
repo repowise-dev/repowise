@@ -88,7 +88,7 @@ def test_mixed_modes_count_each_and_label_each_repo():
     assert "repowise generate <repo>" not in text
     flat = " ".join(text.replace("│", " ").split())
     # The cross-repo question names the repos that indexed, not the failed one.
-    assert "show me how api, web and infra depend on each other" in flat
+    assert "tell me how api, web and infra connect" in flat
 
 
 def test_the_cross_repo_finding_stands_out():

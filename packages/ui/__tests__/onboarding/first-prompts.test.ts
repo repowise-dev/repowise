@@ -21,7 +21,7 @@ describe("firstPrompts", () => {
       "get_health on src/legacy.py",
     );
     const [, risk, why] = firstPrompts("orbit");
-    expect(risk).toBe(FIRST_PROMPTS.risky.replace("{repo}", "orbit"));
+    expect(risk).toBe(FIRST_PROMPTS.health.replace("{repo}", "orbit"));
     expect(why).toBe(FIRST_PROMPTS.unused.replace("{repo}", "orbit"));
   });
 
@@ -35,7 +35,7 @@ describe("firstPrompts", () => {
 
 describe("workspacePrompt", () => {
   it("names up to three repos, counts more, and tours a lone repo", () => {
-    expect(workspacePrompt(["a", "b"])).toContain("show me how a and b depend on each other");
+    expect(workspacePrompt(["a", "b"])).toContain("tell me how a and b connect");
     expect(workspacePrompt(["a", "b", "c", "d"])).toContain("the 4 repos in this workspace");
     expect(workspacePrompt(["a"])).toContain("give me a tour of a");
   });

@@ -161,9 +161,9 @@ def test_completion_leads_with_the_hotspot_and_asks_about_it(monkeypatch, tmp_pa
     assert "auth/session.py, changed in 48 commits" in out
     assert "health, dead code and 14 background records" in out
     assert completion.first_prompt == (
-        "Before I change auth/session.py, call Repowise's get_risk on it (or get_context "
-        "with callers and ownership) and tell me what depends on it, who knows it best, "
-        "and what tends to break with it."
+        "Before I change auth/session.py, call Repowise's get_risk on it (or run "
+        "`repowise risk --target \"auth/session.py\"`) and tell me what depends on it, who knows it best, "
+        "how often it breaks, and what changes with it."
     )
     assert "Next" in out and "Ask your agent" not in out  # no agent wired in this run
     assert "repowise agents add connects your coding agent; then ask it" in out

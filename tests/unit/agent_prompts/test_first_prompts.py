@@ -50,9 +50,9 @@ def test_facts_pick_the_specific_questions() -> None:
     assert prompts == [
         "Call Repowise's get_overview (or get_context on the main folders) and give me a "
         "tour of orbit: what it does, its main modules, and where I should start reading.",
-        "Before I change src/api.py, call Repowise's get_risk on it (or get_context with callers "
-        "and ownership) and tell me what depends on it, who knows it best, and what tends to "
-        "break with it.",
+        "Before I change src/api.py, call Repowise's get_risk on it (or run "
+        "`repowise risk --target \"src/api.py\"`) and tell me what depends on it, who knows it "
+        "best, how often it breaks, and what changes with it.",
         'Call Repowise\'s get_why to explain the decision "Use SQLite" in orbit: why it was made '
         "and which code follows it.",
     ]
@@ -62,7 +62,7 @@ def test_missing_facts_fall_back_to_questions_any_repo_answers() -> None:
     worst_only = first_prompts("orbit", worst="src/legacy.py")
     assert "get_health on src/legacy.py" in worst_only[1]
     bare = first_prompts("orbit")
-    assert bare[1] == FIRST_PROMPTS["risky"].format(repo="orbit")
+    assert bare[1] == FIRST_PROMPTS["health"].format(repo="orbit")
     assert bare[2] == FIRST_PROMPTS["unused"].format(repo="orbit")
 
 
@@ -75,8 +75,7 @@ def test_the_one_first_prompt_is_the_hotspot_else_the_tour() -> None:
 
 def test_the_workspace_prompt_names_a_few_repos_and_counts_many() -> None:
     assert workspace_prompt(["api", "web", "worker"]).endswith(
-        "show me how api, web and worker depend on each other: "
-        "the contracts between them and which changes ripple."
+        "tell me how api, web and worker connect: how many contracts link them, and of which kinds."
     )
-    assert "how the 5 repos in this workspace depend" in workspace_prompt(list("abcde"))
+    assert "how the 5 repos in this workspace connect" in workspace_prompt(list("abcde"))
     assert workspace_prompt(["api"]) == FIRST_PROMPTS["tour"].format(repo="api")

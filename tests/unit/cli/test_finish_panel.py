@@ -30,9 +30,9 @@ _SCOPES = {
 
 
 _PROMPT = (
-    "Before I change src/serializer.py, call Repowise's get_risk on it (or get_context "
-    "with callers and ownership) and tell me what depends on it, who knows it best, "
-    "and what tends to break with it."
+    "Before I change src/serializer.py, call Repowise's get_risk on it (or run "
+    "`repowise risk --target \"src/serializer.py\"`) and tell me what depends on it, who knows it best, "
+    "how often it breaks, and what changes with it."
 )
 
 

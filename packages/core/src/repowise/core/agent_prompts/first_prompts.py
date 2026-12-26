@@ -19,17 +19,17 @@ FIRST_PROMPTS: dict[str, str] = {
         "of {repo}: what it does, its main modules, and where I should start reading."
     ),
     "hotspot": (
-        "Before I change {path}, call Repowise's get_risk on it (or get_context with callers "
-        "and ownership) and tell me what depends on it, who knows it best, and what tends to "
-        "break with it."
+        "Before I change {path}, call Repowise's get_risk on it (or run `repowise risk "
+        '--target "{path}"`) and tell me what depends on it, who knows it best, how often it '
+        "breaks, and what changes with it."
     ),
     "worst": (
-        "Call Repowise's get_health on {path} (or run `repowise health --file` on it) and "
+        "Call Repowise's get_health on {path} (or run `repowise health --file \"{path}\"`) and "
         "tell me why it is the least healthy file in {repo}, and how to improve it safely."
     ),
-    "risky": (
-        "Call Repowise's get_overview for the riskiest files in {repo}, then get_risk on the "
-        "first (or run `repowise health`), and tell me why it is risky to change."
+    "health": (
+        "Call Repowise's get_health (or run `repowise health`) and tell me which files in "
+        "{repo} need care first, and why."
     ),
     "decision": (
         "Call Repowise's get_why to explain the decision \"{title}\" in {repo}: why it was made "
@@ -41,8 +41,8 @@ FIRST_PROMPTS: dict[str, str] = {
     ),
     "workspace": (
         "Call Repowise's get_overview with repo=\"all\" (or run `repowise workspace "
-        "diagnostics`) and show me how {repos} depend on each other: the contracts between "
-        "them and which changes ripple."
+        "diagnostics`) and tell me how {repos} connect: how many contracts link them, and of "
+        "which kinds."
     ),
 }
 
@@ -57,7 +57,7 @@ def first_prompts(
     worst: str | None = None,
     decision: str | None = None,
 ) -> list[str]:
-    """Three prompts for *repo*: a tour, a risk question and a why question.
+    """Three prompts for *repo*: a tour, a question about its files and a why question.
 
     *hotspot* is the busiest file, *worst* the least healthy one and
     *decision* a recorded decision's title; each is optional, and a missing
@@ -68,7 +68,7 @@ def first_prompts(
         if hotspot
         else FIRST_PROMPTS["worst"].format(path=worst, repo=repo)
         if worst
-        else FIRST_PROMPTS["risky"].format(repo=repo)
+        else FIRST_PROMPTS["health"].format(repo=repo)
     )
     why = (
         FIRST_PROMPTS["decision"].format(title=decision, repo=repo)
