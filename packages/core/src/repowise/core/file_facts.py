@@ -81,10 +81,12 @@ class FileFacts(Generic[T]):
         this run found new facts, and beside them the stored ones it did not
         use, unless those are more than *spare*.
         """
-        unused = self._stored.keys() - self._fresh.keys() if spare else ()
         entries = self._fresh
-        if 0 < len(unused) <= spare:
-            entries = {**{key: self._stored[key] for key in unused}, **self._fresh}
+        if spare:
+            if entries.keys() <= self._stored.keys():
+                return
+            if len(self._stored.keys() - entries.keys()) <= spare:
+                entries = {**self._stored, **entries}
         if self._path is None or entries == self._stored:
             return
         try:

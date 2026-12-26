@@ -648,10 +648,10 @@ def _module_file(
 
 
 _NAMES_FILENAME = "conftest_names_cache.pkl"
-# Every module whose code decides what a route entry's text says.
+# Every module whose code decides what a route entry's text says; the builtins
+# of this process decide it too, and a host can add to them.
 _NAMES_SOURCES = (
     "analysis/conftest_routes.py",
-    "ingestion/languages/python_modules.py",
     "ingestion/languages/python_strings.py",
     "pyparse.py",
     "file_facts.py",
@@ -668,10 +668,11 @@ class NameFacts(FileFacts[Any]):
 
     def __init__(self, cache_dir: Path | None = None) -> None:
         keep = cache_dir is not None and os.path.isdir(cache_dir)
+        code = fact_fingerprint(*_NAMES_SOURCES) if keep else None
         super().__init__(
             cache_dir if keep else None,
             _NAMES_FILENAME,
-            fact_fingerprint(*_NAMES_SOURCES) if keep else None,
+            f"{code}|{' '.join(sorted(dir(builtins)))}" if code else None,
         )
 
     def local_names(self, source: str) -> frozenset[str]:

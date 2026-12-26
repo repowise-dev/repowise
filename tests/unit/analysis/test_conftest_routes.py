@@ -834,11 +834,25 @@ def test_a_search_over_other_entries_keeps_what_the_last_one_read(tmp_path: Path
         text for text in (*_FACADE.values(), "A = 1\n") if ("local", _digest(text)) in held
     }
 
+    # A run that reads nothing new leaves them all, however many it did not use.
+    facts = NameFacts(tmp_path)
+    facts.local_names("A = 1\n")
+    facts.save(spare=1)
+    assert NameFacts(tmp_path)._stored == held
+
     # Past the limit only what the run used stays.
     facts = NameFacts(tmp_path)
     facts.local_names("B = 1\n")
     facts.save(spare=1)
     assert list(NameFacts(tmp_path)._stored) == [("local", _digest("B = 1\n"))]
+
+
+def test_names_read_under_other_builtins_are_not_taken(tmp_path: Path, monkeypatch) -> None:
+    source = "def f():\n    return lookup()\n"
+    monkeypatch.setattr("builtins.lookup", len, raising=False)
+    assert _names(tmp_path, {"a.py": source})["a.py"].own == {"f"}
+    monkeypatch.undo()
+    assert _names(tmp_path, {"a.py": source})["a.py"].own == frozenset()
 
 
 def test_a_text_that_does_not_parse_is_read_again_next_time(tmp_path: Path) -> None:
