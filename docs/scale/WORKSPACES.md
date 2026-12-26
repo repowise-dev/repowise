@@ -368,6 +368,7 @@ Run `init .` in the workspace folder and the others from anywhere inside it. Eve
 |---------|--------------|
 | `repowise init .` | Create the workspace, or index every repo again |
 | `repowise update --workspace` | Update the stale repos and the links |
+| `repowise workspace update` | Same as [`repowise update --workspace`](../reference/CLI_REFERENCE.md#repowise-workspace-update), with the same flags |
 | `repowise status --workspace` | Show the state of each repo |
 | `repowise workspace list` | List the repos |
 | `repowise workspace add <path>` | Add a repo and index it. The path can be outside the workspace folder |
