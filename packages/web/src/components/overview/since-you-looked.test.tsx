@@ -125,7 +125,8 @@ describe("SinceYouLooked", () => {
     const { rerender } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} week={week} />);
     expect(await screen.findByText(/^Health 8\.0 \(\+0\.3 this week\) · 12 changes/)).toBeTruthy();
     rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} week={{ ...week, health: { now: 8.04, delta: null }, scoringChanged: true }} />);
-    expect(await screen.findByText(/^Health 8\.0 \(scoring changed this week\) · 12 changes/)).toBeTruthy();
+    expect(await screen.findByText(/^Health 8\.0 · 12 changes/)).toBeTruthy();
+    expect(screen.getByText(/^Health scoring changed this week/)).toBeTruthy();
     // A health week that ends days after the briefing's (a quiet repository) shows the score alone.
     rerender(<SinceYouLooked repoId="r1" weekLine={WEEK} week={{ ...week, until: new Date(Date.parse(UNTIL) + 5 * 86_400_000) }} />);
     expect(await screen.findByText(/^Health 8\.0 · 12 changes/)).toBeTruthy();

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
 import { BellOff, Check, PanelRight, X } from "lucide-react";
 import { toast } from "sonner";
+import { SlashBreaks } from "../shared/file-path";
 import { withInlineCode } from "../shared/inline-code";
 import {
   ACTION_TIER_LABELS,
@@ -608,6 +609,75 @@ export function groupByTier(actions: NextAction[]): [ActionTier, NextAction[]][]
   return [...groups].filter(([, items]) => items.length > 0);
 }
 
+/** A "Do next" row's frame. On a phone the controls take a second line under the
+ *  title, so a long path never competes with buttons for the same 390px. */
+export const ACTION_ROW = "group/row flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 sm:flex-nowrap sm:gap-4";
+
+/** What a "Do next" row says: what to do, whose it is and where, then the evidence in full. */
+export function ActionText({
+  title,
+  titleAs: Title = "p",
+  mark,
+  owner,
+  path,
+  impact,
+}: {
+  title: ReactNode;
+  titleAs?: ElementType;
+  /** Before the title, for work that cannot wait. */
+  mark?: ReactNode;
+  /** The repositories it belongs to, where the list covers more than one. */
+  owner?: ReactNode;
+  path?: string | null | undefined;
+  impact: string;
+}) {
+  return (
+    <div className="min-w-0 flex-1 basis-full sm:basis-0">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        {mark}
+        <Title className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:underline underline-offset-2">
+          {title}
+        </Title>
+      </div>
+      {owner || path ? (
+        <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
+          {owner}
+          {owner && path ? " · " : null}
+          {path ? (
+            <span className="font-mono">
+              <SlashBreaks text={path} />
+            </span>
+          ) : null}
+        </p>
+      ) : null}
+      <p className="mt-0.5 max-w-[80ch] text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] [text-wrap:pretty]">
+        {withInlineCode(impact)}
+      </p>
+    </div>
+  );
+}
+
+/** The severity before the title, only for work that cannot wait. */
+export function ActionMark({ action, copy }: { action: NextAction; copy: NextActionsCopy }) {
+  if (action.tier !== "act_now") return null;
+  return (
+    <SeverityMark
+      severity={action.severity}
+      label={copy.severity(action.severity)}
+      className="translate-y-[-1px]"
+    />
+  );
+}
+
+export function ActionEffort({ action, copy }: { action: NextAction; copy: NextActionsCopy }) {
+  return (
+    <span className="text-xs text-[var(--color-text-tertiary)]">
+      {copy.effort(action.effort)}
+      {action.confidence === "medium" && <>, {copy.worthCheck}</>}
+    </span>
+  );
+}
+
 export function ActionRow({
   action,
   onOpen,
@@ -627,7 +697,6 @@ export function ActionRow({
 }) {
   const c = { ...NEXT_ACTIONS_COPY, ...copy };
   const plainTitle = action.title.replace(/`/g, "");
-  const location = actionLocation(action);
   const items = [
     { label: c.openDetails, icon: PanelRight, onSelect: onOpen },
     ...(onAnswer
@@ -655,42 +724,19 @@ export function ActionRow({
       aria-label={c.openRow(plainTitle)}
       aria-current={selected ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
-      // On a phone the controls take a second line under the title, so a
-      // long path never competes with buttons for the same 390px.
-      className={`${CLICKABLE_ROW_CLS} group group/row flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 py-2.5 sm:flex-nowrap sm:gap-4 ${
+      className={`${CLICKABLE_ROW_CLS} group ${ACTION_ROW} px-1 ${
         selected ? "bg-[var(--color-bg-elevated)]" : "hover:bg-[var(--color-bg-elevated)]"
       }`}
       {...clickableRowProps(onOpen)}
     >
-      <div className="min-w-0 flex-1 basis-full sm:basis-0">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-          {action.tier === "act_now" && (
-            <SeverityMark
-              severity={action.severity}
-              label={c.severity(action.severity)}
-              className="translate-y-[-1px]"
-            />
-          )}
-          <p className="min-w-0 text-[15px] font-semibold leading-snug text-[var(--color-text-primary)] [text-wrap:pretty] group-hover:underline underline-offset-2">
-            {withInlineCode(action.title)}
-          </p>
-        </div>
-        {location ? (
-          <p className="mt-0.5 font-mono text-xs text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">
-            {location}
-          </p>
-        ) : null}
-        {/* One line of impact; the figures behind it (gain, finding, size,
-            severity) live in the drawer the row opens, so the list stays a scan. */}
-        <p className="mt-0.5 max-w-[80ch] truncate text-xs text-[var(--color-text-secondary)]">
-          {withInlineCode(action.impact)}
-        </p>
-      </div>
+      <ActionText
+        title={withInlineCode(action.title)}
+        mark={<ActionMark action={action} copy={c} />}
+        path={actionLocation(action)}
+        impact={action.impact}
+      />
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        <span className="text-xs text-[var(--color-text-tertiary)]">
-          {c.effort(action.effort)}
-          {action.confidence === "medium" && <>, {c.worthCheck}</>}
-        </span>
+        <ActionEffort action={action} copy={c} />
         {onPrompt && <RowPromptAction subject={plainTitle} onClick={onPrompt} />}
         <RowOverflow label={c.moreFor(plainTitle)} items={items} />
       </div>

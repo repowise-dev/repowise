@@ -3174,7 +3174,7 @@
       "healthScore": "Health {score}",
       "healthSteady": "Health {score}, steady",
       "healthMove": "Health {score} ({delta} this week)",
-      "healthScoringChanged": "Health {score} (scoring changed this week)",
+      "healthScoringChanged": "Health scoring changed this week, so the score is not compared with last week's.",
       "coverageCheckedPartial": "Checked {checked} of {eligible} changes for interface breaks, {partial} of them only in part.",
       "coverageOutside": "Not listed: {count, plural, one {# break} other {# breaks}} made by commits outside this window's changes.",
       "mainChanges": "Main changes",

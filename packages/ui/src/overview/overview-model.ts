@@ -220,9 +220,10 @@ export const INVENTORY_COPY: InventoryCopy = {
 };
 
 /** Whether "Do next" holds something in its "Now" tier, such as a live credential.
- *  Read from the week, the frame the list opens on: the engine puts every "Now" item there. */
-export function hasActNow(data: ActionsResponse | null | undefined): boolean {
-  return (data?.horizons.week.by_tier.act_now ?? 0) > 0;
+ *  Read from the week, the frame the list opens on: the engine puts every "Now" item there.
+ *  Takes one repository's view, or its entry in a workspace's. */
+export function hasActNow(data: { horizons: Partial<ActionsResponse["horizons"]> } | null | undefined): boolean {
+  return (data?.horizons.week?.by_tier.act_now ?? 0) > 0;
 }
 
 /**
