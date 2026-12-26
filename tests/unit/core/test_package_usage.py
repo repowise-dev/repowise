@@ -167,8 +167,13 @@ async def test_component_inventory(session, tmp_path):  # noqa: F811
     assert app["entry_points"] == ["src/app/main.py"]
     assert app["packages"] == [{"package_key": "pypi:requests", "files": 1}]
     assert comps["jobs"]["owners"]["teams"] == [{"team": "batch-team", "files": 1}]
-    assert inv["packages"]["declared_not_imported"] == ["pypi:pytest", "pypi:pyyaml"]
-    assert inv["packages"]["declared"] == 3  # PyYAML and pyyaml are one package
+    # pytest is imported by .ci/check_tool.py, a test file outside every component: test-only
+    # use, not unlinked. black is imported nowhere and is a dev dependency everywhere declared.
+    assert inv["packages"]["declared_not_imported"] == [
+        {"package_key": "pypi:black", "dev": True},
+        {"package_key": "pypi:pyyaml", "dev": False},
+    ]
+    assert inv["packages"]["declared"] == 4  # PyYAML and pyyaml are one package
     text = repr(inv)
     assert "someone" not in text  # individuals never appear
 

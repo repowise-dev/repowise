@@ -14,6 +14,11 @@ async def test_inventory_report_section(session, tmp_path):  # noqa: F811
     checks = {c["name"]: c for c in section["checks"]}
     assert checks["inventory"]["basis"] == "measured"
     assert "declared, no linked import: pypi:pyyaml" in checks["inventory"]["details"]
+    # black is imported nowhere and is a dev dependency everywhere it is declared
+    assert "declared, no linked import: pypi:black (dev)" in checks["inventory"]["details"]
+    # pytest is imported only by a test file outside every component (.ci/check_tool.py,
+    # a dot-directory the repo-wide catch-all excludes): still test-only use, not unlinked
+    assert not any("pytest" in d for d in checks["inventory"]["details"])
 
     summary = checks["inventory:components"]
     assert summary["score"] is None  # descriptive, never scored
