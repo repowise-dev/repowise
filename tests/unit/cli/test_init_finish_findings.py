@@ -161,8 +161,9 @@ def test_completion_leads_with_the_hotspot_and_asks_about_it(monkeypatch, tmp_pa
     assert "auth/session.py, changed in 48 commits" in out
     assert "health, dead code and 14 background records" in out
     assert completion.first_prompt == (
-        "Before I change auth/session.py, use Repowise to tell me what depends on it, "
-        "who knows it best, and what tends to break with it."
+        "Before I change auth/session.py, call Repowise's get_risk on it (or run "
+        "`repowise risk --target \"auth/session.py\"`) and tell me what depends on it, who knows it best, "
+        "how often it breaks, and what changes with it."
     )
     assert "Next" in out and "Ask your agent" not in out  # no agent wired in this run
     assert "repowise agents add connects your coding agent; then ask it" in out
@@ -184,7 +185,8 @@ def test_without_a_hotspot_the_first_question_is_the_tour(monkeypatch, tmp_path,
         provider=None,
         setup=EditorSetupOutcome(),
     )
-    assert completion.first_prompt.startswith(f"Use Repowise to give me a tour of {tmp_path.name}:")
+    assert completion.first_prompt.startswith("Call Repowise's get_overview")
+    assert f"a tour of {tmp_path.name}:" in completion.first_prompt
 
 
 def test_first_index_never_shows_the_init_success_hint(monkeypatch, tmp_path, no_probe):
@@ -229,7 +231,7 @@ def test_summary_carries_the_findings_restart_and_first_prompt(tmp_path):
             hotspot_commits=48,
             decision_candidates=14,
         ),
-        first_prompt="Before I change auth/session.py, use Repowise to tell me ...",
+        first_prompt="Before I change auth/session.py, call Repowise's get_risk ...",
     )
     summary = run_summary(run, [])
     assert summary["findings"] == {

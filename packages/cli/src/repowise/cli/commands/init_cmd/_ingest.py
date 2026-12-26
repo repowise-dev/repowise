@@ -139,6 +139,7 @@ async def _index_with_resume(
             # Only local init describes the user's own environment.
             derive_environment_facts=True,
             generation_config=structural_generation_config(opts.index_only),
+            require_files=True,
         )
     finally:
         if engine is not None:
