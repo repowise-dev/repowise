@@ -107,9 +107,13 @@ class TestSameNameIsNotALink:
         ("app", "more"),
         [
             # A parameter hides the import.
-            ("import { menu } from './menu'\nfunction f(menu) {\n  %s\n}\n", {}),
+            ("import menu from './menu'\nfunction f(menu) {\n  %s\n}\n", {}),
             ("import * as menu from './ui'\n%s\n", {"ui.js": "export const a = 1\n"}),
             ("import menu from 'menu.js'\n%s\n", {}),
+            ("function f(menu) {\n  %l\n}\nf(make(1, menu))\n", {}),
+            ("const menu = import.meta.env.MENU\n%s\n", {}),
+            ("const { menu = null } = window.page\n%s\n", {}),
+            ("let open = 1, menu = 2\n%s\n", {}),
             ("// Alpine.data('menu', menu)\n", {}),
             # The barrel exports another module's definition, not its own private one.
             (
@@ -125,7 +129,8 @@ class TestSameNameIsNotALink:
         self, tmp_path: Path, app: str, more: dict[str, str]
     ) -> None:
         app = app.replace("%s", "Alpine.data('menu', menu)")
-        files = {"app.js": app, "menu.js": "export function menu() {}\n", **more}
+        app = app.replace("%l", "Alpine.data(\n    'menu',\n    menu,\n  )")
+        files = {"app.js": app, "menu.js": "function menu() {}\n", **more}
         assert _links(tmp_path, files) & {("app.js", "menu.js"), ("app.js", "ui.js")} == set()
 
     def test_a_global_two_scripts_define(self, tmp_path: Path) -> None:
@@ -157,6 +162,15 @@ class TestReachableDefinitions:
             ("import menu from '$ui/menu'", {}),
             ("const { menu } = require('./ui/menu')", {}),
             ("const { menu } = await import('./ui/menu.js')", {}),
+            ("const menu = (await import('./ui/menu.js')).default", {}),
+            ("import { menu } from './ui/menu'", {"ui/menu/index.js": "export const menu = 1\n"}),
+            (
+                "import { menu } from './ui'",
+                {
+                    "ui/index.js": "export * from './menu'\nexport * from './chart'\n",
+                    "ui/chart.js": "function menu() {}\nexport const chart = 1\n",
+                },
+            ),
             ("import { menu } from './ui'", {"ui/index.js": "export { menu } from './menu'\n"}),
             ("import { menu } from './ui'", {"ui/index.js": "export * from './menu'\n"}),
             (
@@ -180,7 +194,7 @@ class TestReachableDefinitions:
     def test_imports(self, tmp_path: Path, binding: str, more: dict[str, str]) -> None:
         files = {
             "app.js": f"{binding}\nAlpine.data('menu', menu)\n",
-            "ui/menu.js": "export default function menu() {}\n",
+            "ui/menu.js": "export function menu() {}\nexport default menu\n",
             "other.js": "function menu() {}\n",
             **more,
         }
@@ -200,6 +214,8 @@ class TestReachableDefinitions:
         [
             "if (menu) {\n  Alpine.data('menu', menu)\n}\n",
             "function toggle(menu) {}\nAlpine.data('menu', menu)\n",
+            "Alpine.data('menu', menu); on((menu) => { Alpine.data('m', menu) })\n",
+            "Alpine.data(\n  'menu',\n  menu,\n)\nfunction f() {\n  const menu = 1\n  g(menu)\n}\n",
             "// const menu is in menu.js\nAlpine.data('menu', menu)\n",
         ],
     )

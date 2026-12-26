@@ -66,7 +66,10 @@ _DEF_RE = re.compile(
     re.MULTILINE,
 )
 _ES_MODULE_RE = re.compile(r"^[ \t]*(?:import|export)\b(?!\s*\()", re.MULTILINE)
-_AWAIT_IMPORT_RE = re.compile(r"\bawait\s+import(?=\s*\()")
+# ``await import('./x')``, alone or in the parentheses a member read needs.
+_AWAIT_IMPORT_RE = re.compile(
+    r"""(?P<open>\(\s*)?\bawait\s+import\s*(\(\s*['"][^'"]+['"]\s*\))(?(open)\s*\))"""
+)
 
 
 class _Script:
@@ -91,19 +94,17 @@ class _Script:
     def imports(self) -> dict[str, tuple[str, str]]:
         """``local name -> (spec, exported name)``; an awaited ``import()`` binds like
         the ``require`` the shared reader knows."""
-        return js_bindings(_AWAIT_IMPORT_RE.sub("require", self.code))
+        return js_bindings(_AWAIT_IMPORT_RE.sub(r"require\2", self.code))
 
     @cached_property
     def is_module(self) -> bool:
         return _ES_MODULE_RE.search(self.code) is not None
 
-    def registrations(self) -> dict[tuple[str, int], None]:
-        """Each registered identifier with the line it stands on, in order."""
-        code = self.code
-        return {
-            (m[1], code.count("\n", 0, m.start(1)) + 1): None
-            for m in _ALPINE_REGISTER_RE.finditer(code)
-        }
+    def declares(self, name: str) -> bool:
+        """Whether *name* is the file's own, past any function around its use."""
+        # In a list of declarations, or with a default: `let a = 1, name = 2`.
+        listed = rf"[,{{]\s*{re.escape(name)}\s*=(?![=>])"
+        return name in self.scopes.top_level or re.search(listed, self.code) is not None
 
     def exports_own(self, name: str) -> bool:
         refs = (ref for said in self.exports.names.values() for ref in said)
@@ -126,17 +127,16 @@ class _Scripts:
         """The files whose definitions *rel* registers."""
         script = self._scripts[rel]
         found: dict[str, None] = {}
-        for name, line in script.registrations():
+        met: set[str] = set()
+        for m in _ALPINE_REGISTER_RE.finditer(script.code):
+            name = m[1]
             candidates = self._declaring.get(name, {}).keys() - {rel}
-            if (
-                not candidates
-                or script.scopes.is_parameter(line, name)
-                or script.scopes.local_lines(line, name)
-            ):
+            if name in met or not candidates or script.scopes.hides(m.start(1), name):
                 continue
+            met.add(name)
             if name in script.imports:
                 found |= dict.fromkeys(sorted(candidates & self._imported(rel, name)))
-            elif name not in script.scopes.top_level:
+            elif not script.declares(name):
                 found |= dict.fromkeys(self._global(rel, name, candidates))
         return list(found)
 
@@ -164,21 +164,23 @@ class _Scripts:
             importer, spec, exported = asked.pop()
             for path in self._module(importer, spec):
                 onward = self._onward(path, exported)
-                if not onward:
+                if onward is None:
                     found.add(path)
+                    continue
                 new = {(path, *step) for step in onward} - seen
                 seen |= new
                 asked.extend(new)
         return found
 
-    def _onward(self, path: str, exported: str) -> list[tuple[str, str]]:
-        """The ``(spec, exported name)`` pairs *path* takes its export from, none when
-        it is its own."""
+    def _onward(self, path: str, exported: str) -> list[tuple[str, str]] | None:
+        """The ``(spec, exported name)`` pairs *path* takes its export from, ``None``
+        when it is its own, as for a whole module or exports that cannot be read."""
         script = self._scripts[path]
         refs = script.exports.names.get(exported)
         if refs is None:
-            stars = script.exports.stars if exported != DEFAULT else []
-            return [(spec, exported) for spec in stars]
+            if exported == DEFAULT or script.exports == JsExports():
+                return None
+            return [(spec, exported) for spec in script.exports.stars]
         steps = []
         for ref in refs:
             local = ref.name[0] if ref.name else DEFAULT
@@ -186,7 +188,7 @@ class _Scripts:
                 steps.append((ref.spec, local))
             elif local in script.imports:
                 steps.append(script.imports[local])
-        return steps
+        return steps or None
 
     def _module(self, importer: str, spec: str) -> list[str]:
         """The files *spec* can name from *importer*.
@@ -199,6 +201,7 @@ class _Scripts:
         spec = spec.partition("?")[0]
         if spec.startswith("."):
             key = resolve_module(importer, spec)
+            key = "index" if key == "." else key
         else:
             tail = "/" + module_key(re.sub(r"^[@~#$]?/?", "", spec))
             ending = [k for k in self._modules if f"/{k}".endswith(tail)] if "/" in spec else []
@@ -206,8 +209,13 @@ class _Scripts:
             nearest = [k for k, n in zip(ending, shared, strict=True) if n == max(shared)]
             key = nearest[0] if len(nearest) == 1 else None
         paths = self._modules.get(key or "", [])
-        written = posixpath.basename(spec)
-        return [path for path in paths if posixpath.basename(path) == written] or paths
+        # The file as written, then ``ui.js`` before ``ui/index.js``.
+        names = {path: posixpath.basename(path) for path in paths}
+        return (
+            [path for path in paths if names[path] == posixpath.basename(spec)]
+            or [path for path in paths if not names[path].startswith("index.")]
+            or paths
+        )
 
 
 class AlpineDynamicHints(DynamicHintExtractor):

@@ -205,7 +205,7 @@ _BARE_ARROW_RE = re.compile(r"\(([^()]*)\)\s*(?::[^=(){};]{1,200})?=>(?!\s*\{)")
 #: a module is left out: :func:`js_bindings` reads it wherever it stands.
 _DECLARES_RE = re.compile(
     rf"\b(?:const|let|var|function|class)\s+({_IDENT}|[{{\[][^={{}}]*[}}\]])"
-    r"(?![\w$])(?![^=;\n]*=\s*(?:await\s+)?(?:require|import)\b)"
+    r"(?![\w$])(?![^=;\n]*=\s*(?:\(?\s*await\s+)?(?:require\b|import\s*\())"
 )
 _LISTED_RE = re.compile(rf"(?<![\w$.])({_IDENT})\s*[,}}\]]")
 
@@ -259,11 +259,17 @@ class JsScopes:
 
     def is_parameter(self, line: int, name: str) -> bool:
         """Whether a function around the use of *name* on *line* takes it as a parameter."""
+        return self._takes(self._use(line, name), name)
+
+    def hides(self, at: int, name: str) -> bool:
+        """Whether *name*, used at offset *at*, is a parameter or a local of a function there."""
+        return self._takes(at, name) or bool(self._locals(at, name))
+
+    def _takes(self, at: int, name: str) -> bool:
         used = re.compile(rf"(?<![\w$.]){re.escape(name)}\s*(?=[,)=:?}}\]]|=>)")
-        if any(used.search(self._parameters(b[0])) for b in self._around(line, name)):
+        if any(used.search(self._parameters(b[0])) for b in self._around(at)):
             return True
         # `(app, list) => app.get('/x', list)`: a body with no block of its own.
-        at = self._use(line, name)
         return any(
             used.search(m[1] + ")") and _stays_open(self._code[m.end() : at])
             for m in _BARE_ARROW_RE.finditer(self._code, max(0, at - 2000), at)
@@ -272,10 +278,13 @@ class JsScopes:
     def local_lines(self, line: int, name: str) -> list[int]:
         """The lines declaring *name* in the innermost block around its use on *line* that
         does, other than by a ``require``, which :func:`js_bindings` reads wherever it stands."""
+        return self._locals(self._use(line, name), name) if name in self._declared else []
+
+    def _locals(self, at: int, name: str) -> list[int]:
         declared = self._declared.get(name)
         if not declared:
             return []
-        around = {b[0] for b in self._around(line, name)}
+        around = {b[0] for b in self._around(at)}
         inner = max((opened for opened, _ in declared if opened in around), default=None)
         return [at for opened, at in declared if opened == inner]
 
@@ -283,9 +292,8 @@ class JsScopes:
         """Whether *line* declares *name* inside a block, not at the top of the module."""
         return any(at == line for _, at in self._declared.get(name, ()))
 
-    def _around(self, line: int, name: str) -> list[tuple[int, int]]:
-        """The blocks around the use of *name* as an argument on or below *line*."""
-        at = self._use(line, name)
+    def _around(self, at: int) -> list[tuple[int, int]]:
+        """The blocks around the offset *at*."""
         return [b for b in self._blocks if b[0] < at <= b[1]]
 
     def _use(self, line: int, name: str) -> int:
