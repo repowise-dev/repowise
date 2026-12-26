@@ -43,22 +43,22 @@ def test_records_phase_duration(clock) -> None:
     rec = PhaseTimingRecorder(inner)
 
     rec.on_phase_start("parse", 10)
-    clock.now += 2
+    clock.now += 0.25
     rec.on_phase_done("parse")
 
-    assert rec.timings == {"parse": 2}
+    assert rec.timings == {"parse": 0.25}
 
 
 def test_repeated_phases_accumulate(clock) -> None:
     rec = PhaseTimingRecorder()
 
-    for seconds in (1, 2):
+    for seconds in (0.25, 0.5):
         rec.on_phase_start("graph.metrics", None)
         clock.now += seconds
         rec.on_phase_done("graph.metrics")
 
     # Both visits sum into a single accumulated bucket.
-    assert rec.timings["graph.metrics"] == 3
+    assert rec.timings["graph.metrics"] == 0.75
 
 
 def test_delegates_to_inner_callback() -> None:
@@ -125,21 +125,21 @@ def test_reannounced_phase_keeps_the_first_start(clock) -> None:
     """A phase is announced again once its real item total is known."""
     recorder = PhaseTimingRecorder()
     recorder.on_phase_start("persist", None)
-    clock.now += 2
+    clock.now += 0.25
     recorder.on_phase_start("persist", 42)
     recorder.on_phase_done("persist")
 
-    assert recorder.timings["persist"] == 2
+    assert recorder.timings["persist"] == 0.25
 
 
 def test_timed_records_a_block_and_tolerates_no_table(clock) -> None:
     timings = PhaseTimings()
     with timed(timings, "kg"):
-        clock.now += 2
+        clock.now += 0.25
     with timed(None, "kg"):
         pass
 
-    assert timings.totals["kg"] == 2
+    assert timings.totals["kg"] == 0.25
 
 
 def test_timed_records_even_when_the_block_raises() -> None:
