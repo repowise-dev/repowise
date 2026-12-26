@@ -130,10 +130,11 @@ class Git:
     def _started(
         self, args: Sequence[str], stdin: int, stderr: int
     ) -> Iterator[subprocess.Popen[bytes]]:
-        left = self.left()
+        self.left()
         self.program = self.program or _program()
         if self.program is None:
             raise GiveUpError("only a launcher of git")
+        left = self.left()  # the lookup may have taken some of it
         try:
             proc = subprocess.Popen(
                 [self.program, *_PACK_OPTIONS, *args],
