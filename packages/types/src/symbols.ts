@@ -233,6 +233,7 @@ export interface SymbolDetailData {
     file_path: string;
     start_line: number;
     parent_name?: string | null;
+    is_entry_point?: boolean | null;
     file_is_hotspot?: boolean | null;
   };
   signature?: string | null;
