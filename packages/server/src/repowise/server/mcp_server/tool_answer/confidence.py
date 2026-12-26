@@ -248,7 +248,7 @@ def _strip_list_counters(text: str) -> str:
 # so does a number that counts something ("line 40 and 3 retries").
 _LINE_RANGE = r"\d+\s*(?:-|–|to|through)\s*L?\d+\b"
 _LINE_SPAN = rf"(?:{_LINE_RANGE}|\d+\b)"
-_ENDS_ITEM = r"(?=\s*(?:[,;:)\]]|\.(?!\d)|and\b|$))"
+_ENDS_ITEM = r"(?=\s*(?:[,;:)\]]|\.(?!\d)|(?:and|of)\b|$))"
 _PROSE_LINE_REF_RE = re.compile(
     rf"\blines\s*{_LINE_SPAN}(?:,\s*L?{_LINE_SPAN}{_ENDS_ITEM})+(?:,?\s*and\s*L?{_LINE_SPAN})?"
     r"|\blines\s*\d+\s*and\s*L?\d+\b"
