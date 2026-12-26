@@ -105,6 +105,29 @@ def test_a_failed_update_is_said_and_the_other_repairs_still_run(world, monkeypa
     assert read_update_lock(repo) is None
 
 
+def test_stores_that_cannot_be_compared_after_the_update_fail(world, monkeypatch) -> None:  # noqa: F811
+    from repowise.cli.commands.doctor_cmd import _repair
+    from repowise.cli.commands.doctor_cmd._checks import stores
+
+    repo, _embedder, _calls = world
+    assert _run(repo, "init", "--index-only", *INIT).exit_code == 0
+    head = _change(repo)
+    update_index = _repair._update_index
+
+    async def unreadable(*_a):
+        raise OSError("page [7] is torn")
+
+    def then_unreadable(ctx):
+        monkeypatch.setattr(stores, "_reconcile", unreadable)
+        return update_index(ctx)
+
+    monkeypatch.setattr(_repair, "_update_index", then_unreadable)
+    code, output = _doctor(repo, "--repair")
+    assert code == 1
+    assert "Store repair skipped: OSError: page [7] is torn" in output
+    assert load_state(repo)["last_sync_commit"] == head
+
+
 def test_a_commit_made_during_the_repair_is_indexed_too(world, monkeypatch) -> None:  # noqa: F811
     from repowise.cli.helpers import write_update_pending
 

@@ -247,15 +247,23 @@ def _embeds_at_a_cost(repo_path: _DoctorPath) -> bool:
     )
 
 
-def _reread_drift(ctx: CheckContext) -> None:
-    """The update moved the stores, so the drift the checks found no longer holds."""
+def _reread_drift(ctx: CheckContext) -> bool:
+    """The update moved the stores, so the drift the checks found no longer holds.
+
+    ``False`` when it could not be read: the store repair then has nothing to go by.
+    """
+    from rich.markup import escape
+
     from ._checks.stores import _reconcile
 
     try:
         ctx.drift = run_async(_reconcile(ctx.repo_path, ctx.repowise_dir))[0]
     except Exception as exc:
         ctx.drift = StoreDrift()
-        console.print(f"[yellow]Store repair skipped: {exc}[/yellow]")
+        reason = escape(f"{type(exc).__name__}: {exc}")
+        console.print(f"[red]Store repair skipped:[/red] {reason}")
+        return False
+    return True
 
 
 def _report_store_repair(ctx: CheckContext, *, repo_ok: bool = True) -> None:
@@ -370,7 +378,8 @@ def _remove_legacy_vector_store(legacy: _DoctorPath) -> None:
 def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> bool:
     """Invalid settings, a stale index, then store drift, agents and the Claude Code entry.
 
-    Returns ``False`` when the update of an index behind HEAD did not finish.
+    Returns ``False`` when the update of an index behind HEAD did not finish,
+    or the stores could not be compared after it.
 
     *repo_ok* is the repo's overall health. When it is False, the
     "nothing to do" branch points at the failing rows instead of
@@ -384,7 +393,7 @@ def run_repair(ctx: CheckContext, *, repo_ok: bool = True) -> bool:
     if ctx.index_behind:
         # First: the update moves the stores the drift repair reconciles.
         updated = _update_index(ctx)
-        _reread_drift(ctx)
+        updated = _reread_drift(ctx) and updated
     _report_store_repair(ctx, repo_ok=repo_ok)
     if ctx.legacy_vector_dir is not None:
         _remove_legacy_vector_store(ctx.legacy_vector_dir)
