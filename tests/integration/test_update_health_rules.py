@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -30,12 +32,14 @@ def pick(a, b, c):
 """
 
 
-def _git(repo: Path, *args: str) -> None:
+def _git(repo: Path, *args: str, days_ago: int = 0) -> None:
+    when = (datetime.now(UTC) - timedelta(days=days_ago)).isoformat()
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@e.x", *args],
         cwd=repo,
         check=True,
         capture_output=True,
+        env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
     )
 
 
@@ -142,3 +146,67 @@ def test_an_update_applies_an_edit_that_only_changes_severities(repo, monkeypatc
     stored = _health(repo)
     assert ("src/core.py", "complex_method", "low") in {row[:3] for row in stored["findings"]}
     assert stored == _health(_fresh(monkeypatch, repo, rules))
+
+
+def _edit_old_code(repo: Path) -> None:
+    """A function untouched for three years, then changed often this month."""
+    path = repo / "src" / "vault.py"
+    lines = ["def seal(x):", *(f"    x += {n}" for n in range(40)), "    return x", ""]
+    for number, days_ago in enumerate((1100, *range(12, 1, -1))):
+        lines[number + 1] = f"    x -= {number}"
+        path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+        _git(repo, "add", "src")
+        _git(repo, "commit", "-qm", f"feat: seal {number}", days_ago=days_ago)
+
+
+def _old_code(repo: Path) -> list[tuple]:
+    return [row for row in _health(repo)["findings"] if row[1] == "code_age_volatility"]
+
+
+def test_removing_a_severity_override_restores_the_marker(repo, monkeypatch) -> None:
+    """The re-score has no blame, so it replays the row the override relabelled."""
+    _edit_old_code(repo)
+    _run(monkeypatch, "init", repo)
+    measured = _old_code(repo)
+    assert [row[2] for row in measured] == ["critical"]
+
+    _write_rules(repo, {"severity_overrides": {"code_age_volatility": "low"}})
+    _run(monkeypatch, "update", repo)
+    assert [row[2] for row in _old_code(repo)] == ["low"]
+
+    _write_rules(repo, {})
+    _run(monkeypatch, "update", repo)
+    assert _old_code(repo) == measured
+    assert _health(repo) == _health(_fresh(monkeypatch, repo, {}))
+
+
+def _open_plans(repo: Path) -> list[tuple]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        return db.execute(
+            "SELECT file_path, refactoring_type FROM refactoring_suggestions WHERE status = 'open'"
+        ).fetchall()
+
+
+def test_an_update_closes_the_plans_when_refactoring_is_switched_off(repo, monkeypatch) -> None:
+    steps = "".join(
+        f"    total_{n} = 0\n"
+        "    for item in rows:\n"
+        f"        if item.kind == {n} and item.price > {n}:\n"
+        "            for tax in item.taxes:\n"
+        f"                if tax.rate > {n}:\n"
+        f"                    total_{n} += item.price * tax.rate\n"
+        f"    out.append(total_{n})\n"
+        for n in range(14)
+    )
+    (repo / "src" / "report.py").write_text(
+        f"def report(rows, out):\n{steps}    return out\n", encoding="utf-8"
+    )
+    _git(repo, "add", "src")
+    _git(repo, "commit", "-qm", "feat: report")
+    _run(monkeypatch, "init", repo)
+    assert _open_plans(repo)
+
+    with (repo / ".repowise" / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("\nrefactoring:\n  enabled: false\n")
+    _run(monkeypatch, "update", repo)
+    assert _open_plans(repo) == []
