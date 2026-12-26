@@ -269,10 +269,7 @@ def _analyzer_config(repo_path: Path | None, parsed_files: list[Any]) -> dict[st
         return None
     from repowise.core.analysis.health.config import HealthConfig
 
-    cfg = HealthConfig.load(repo_path)
-    if not cfg.has_overrides():
-        return None
-    return cfg.to_analyzer_config([pf.file_info.path for pf in parsed_files])
+    return HealthConfig.analyzer_config(repo_path, [pf.file_info.path for pf in parsed_files])
 
 
 def start_clone_scan(

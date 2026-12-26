@@ -56,14 +56,13 @@ async def refresh_unchanged_history(
     for finding in await get_health_findings(session, repo_id, include_withheld=True):
         findings_by_path.setdefault(finding.file_path, []).append(finding)
 
-    cfg = HealthConfig.load(repo_path)
     refreshed = refresh_history(
         metrics=list(stored.values()),
         findings_by_path=findings_by_path,
         git_meta_by_path=git_meta,
         languages=await get_file_language_map(session, repo_id),
         repo_active_contributors_90d=active_contributors(git_meta),
-        severity_overrides=cfg.severity_overrides or None,
+        config=HealthConfig.analyzer_config(repo_path, list(stored)),
     )
     if not refreshed:
         return 0

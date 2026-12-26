@@ -17,6 +17,7 @@ from ..test_reach.type_only import is_type_only, may_be_type_only
 from .asserts.lexicon import AssertVocabulary
 from .biomarkers import FileContext, detect_all
 from .biomarkers.base import BiomarkerResult
+from .biomarkers.code_age_volatility import restore_severity
 from .biomarkers.function_hotspot import refresh_replayed
 from .complexity import FileComplexity, FunctionComplexity
 from .complexity.class_analysis import clear_split_partials
@@ -463,6 +464,8 @@ class FileEvaluator:
                 replayed, ctx.all_functions, claimed
             ):
                 continue
+            if replayed.biomarker_type == "code_age_volatility":
+                restore_severity(replayed)
             out.append(replayed)
         return out
 
