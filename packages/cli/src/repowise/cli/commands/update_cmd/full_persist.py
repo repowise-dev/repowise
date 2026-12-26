@@ -138,8 +138,8 @@ async def sweep_retired_step(ctx: DocsSave) -> None:
 
 
 async def backfill_related(ctx: DocsSave) -> None:
-    # The generation pass only touched this run's pages; this LLM-free
-    # backfill heals every other page in the same transaction.
+    # The generation pass only touched this run's pages, before the sections
+    # existed; this LLM-free backfill links every page in the same transaction.
     from repowise.core.generation.related_pages import file_import_edges
     from repowise.core.persistence.crud import backfill_related_pages
 
@@ -148,11 +148,7 @@ async def backfill_related(ctx: DocsSave) -> None:
             ctx.session,
             ctx.repo_id,
             import_edges=file_import_edges(ctx.graph_builder),
-            git_meta_map=ctx.git_meta_map,
             pagerank=ctx.graph_builder.pagerank(),
-            # This run's pages carry fresher metadata (including module
-            # siblings) than the recompute could produce.
-            skip_page_ids={p.page_id for p in ctx.generated_pages},
         )
 
 
@@ -366,15 +362,16 @@ DOCS_STEPS: tuple[Step, ...] = (
         reraise=_requires_rebuild,
     ),
     Step("Retired page sweep", sweep_retired_step),
-    Step("Related-pages backfill", backfill_related),
     Step("Stale-page decay", decay_stale_pages),
     DOCUMENT_SECTIONS_STEP,
-    Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
         persist_knowledge_graph,
         when=lambda ctx: ctx.knowledge_graph_result is not None,
     ),
+    # After the sections, which are related pages too, and the layers, which place new files.
+    Step("Related-pages backfill", backfill_related),
+    Step("Page tree rebuild", rebuild_tree),
     Step("Decisions", persist_decisions, guarded=False),
     Step("Decision lifecycle", apply_lifecycle, guarded=False),
     # The index write's health step replaced every open finding of an edited file.

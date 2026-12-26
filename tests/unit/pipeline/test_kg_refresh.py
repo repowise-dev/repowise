@@ -9,6 +9,7 @@ on index-only runs.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +25,9 @@ from repowise.core.analysis.knowledge_graph import (
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.traverser import FileTraverser
+from repowise.core.persistence import create_engine, create_session_factory, get_session
+from repowise.core.persistence.crud import upsert_git_metadata_bulk, upsert_repository
+from repowise.core.persistence.database import init_db, resolve_db_url
 from repowise.core.pipeline.incremental import (
     _carry_forward_kg_enrichment,
     refresh_knowledge_graph,
@@ -395,3 +399,100 @@ def test_carry_forward_never_overwrites_fresh_fields():
     assert kg.layers[0]["description"] == "Fresh description."
     assert kg.nodes[0]["summary"] == "Fresh summary."
     assert kg.tour[0]["nodeId"] == "file:src/a.py"
+
+
+async def _store_git_rows(repo_path: Path, rows: list[dict]) -> None:
+    (repo_path / ".repowise").mkdir(exist_ok=True)
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await upsert_repository(session, name="r", local_path=str(repo_path))
+            await upsert_git_metadata_bulk(session, repo.id, rows)
+    finally:
+        await engine.dispose()
+
+
+def _git_row(path: str, **fields) -> dict:
+    return {
+        "file_path": path,
+        "primary_owner_name": f"owner of {path}",
+        "primary_owner_email": "o@example.com",
+        "commit_count_90d": 3,
+        "temporal_hotspot_score": 1.0,
+        **fields,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_shows_the_owners_and_hotspots_of_unchanged_files(tmp_path, monkeypatch):
+    """The run's map holds the changed files only; a full index sees every row."""
+    from repowise.core.analysis import kg_curation
+
+    hot: list[dict] = []
+    real = kg_curation._hotspot_commits
+    monkeypatch.setattr(kg_curation, "_hotspot_commits", lambda m: hot.append(real(m)) or hot[-1])
+    repo = _repo()
+    paths = [pf.file_info.path for pf in repo.parsed]
+    # src/b.py was the hotspot when the rows were stored; its commits left the window since.
+    stored = [_git_row(p, is_hotspot=p == "src/b.py") for p in paths]
+    stored[paths.index("src/main.py")]["primary_owner_name"] = ""
+    stored.append(_git_row("src/gone.py", commit_count_90d=99, temporal_hotspot_score=99.0))
+    await _store_git_rows(tmp_path, stored)
+    for path in paths:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).touch()
+    for args in (["init", "-q"], ["add", "src", "tests"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    changed = _git_row(
+        "src/a.py", primary_owner_name="bob", commit_count_90d=9, temporal_hotspot_score=50.0
+    )
+    idle = {"src/b.py": {"commit_count_90d": 0, "temporal_hotspot_score": 0.1}}
+
+    async def refresh(git_meta, decay):
+        kg = await refresh_knowledge_graph(
+            tmp_path,
+            repo.parsed,
+            repo.builder,
+            repo.repo_structure,
+            git_meta,
+            None,
+            prior_fingerprint="0000000000000000",
+            changed_paths=["src/a.py"],
+            git_decay_map=decay,
+        )
+        return {n["filePath"]: n.get("primaryOwner") for n in kg.nodes if n["id"][:5] == "file:"}
+
+    assert await refresh({"src/a.py": changed}, idle) == {
+        "src/a.py": "bob",
+        "src/b.py": "owner of src/b.py",
+        "src/main.py": "o@example.com",
+        "tests/test_a.py": "owner of tests/test_a.py",
+    }
+    assert hot == [{"src/a.py": 9}]
+    assert "is_hotspot" not in changed  # the caller's rows are stored after this
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_store_keeps_the_prior_artifact(tmp_path):
+    """Its owners would be dropped, as if the files had no history."""
+    repo = _repo()
+    _write_kg_json(tmp_path, {"nodes": [], "layers": [], "tour": []})
+    (tmp_path / ".repowise" / "wiki.db").write_bytes(b"not a database" * 100)
+    failures: list[str] = []
+
+    assert (
+        await refresh_knowledge_graph(
+            tmp_path,
+            repo.parsed,
+            repo.builder,
+            repo.repo_structure,
+            {},
+            None,
+            prior_fingerprint="0000000000000000",
+            changed_paths=["src/a.py"],
+            failures=failures,
+        )
+        is None
+    )
+    assert failures == ["stored git history unreadable"]

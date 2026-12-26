@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .analysis.change_risk.features import _git, split_revspec
+from .analysis.git_cli import run_git
 from .forges import parse_remote
 
 __all__ = [
@@ -28,12 +29,14 @@ __all__ = [
     "changed_files",
     "commit_exists",
     "commit_file_sets",
+    "committed_deletions",
     "common_dir",
     "current_branch",
     "default_base",
     "default_branch",
     "files_by_ref",
     "find_path_removal",
+    "held_by_commit",
     "is_ancestor",
     "is_shallow",
     "list_branches",
@@ -163,6 +166,62 @@ def tracked_paths_at(repo_path: str, rev: str) -> frozenset[str]:
     """Every path git tracked at *rev*, repo-relative POSIX, or empty when git cannot answer."""
     listing = _read(repo_path, ["ls-tree", "-r", "-z", "--name-only", f"{rev}^{{tree}}"])
     return frozenset(p for p in listing.split("\0") if p)
+
+
+def held_by_commit(repo_path: str, rev: str, paths: Collection[str]) -> frozenset[str] | None:
+    """Those of *paths* that *rev*'s tree holds, a submodule's files with the submodule.
+
+    ``None`` when git could not list the whole tree: a listing cut short would
+    read as files the commit does not have.
+    """
+    try:
+        listing = _git(["ls-tree", "-r", "-z", f"{rev}^{{tree}}"], cwd=repo_path)
+    except _GIT_FAILURES:
+        return None
+    entries = [line.partition("\t") for line in listing.split("\0") if line]
+    files = {path for _, _, path in entries}
+    submodules = {path for meta, _, path in entries if meta.startswith("160000 ")}
+    return frozenset(
+        path
+        for path in paths
+        if path in files
+        or (submodules and any(str(p) in submodules for p in PurePosixPath(path).parents))
+    )
+
+
+def committed_deletions(
+    repo_path: str, paths: Collection[str], base: str | None = None
+) -> tuple[frozenset[str], bool]:
+    """Those of *paths* a commit removed: once committed, and not in ``HEAD``'s tree.
+
+    Read from commits alone, so neither the working tree nor the git index can
+    make a file look deleted. *base* is a commit whose tree is asked first; what
+    it does not hold is looked up in the history of ``HEAD``. Empty when ``HEAD``
+    has no readable tree, and a path no commit ever held is never returned.
+
+    The second value is ``False`` when git failed on the way: a path left out
+    may then still be a deletion.
+    """
+    kept = held_by_commit(repo_path, "HEAD", paths)
+    if kept is None:
+        return frozenset(), False
+    gone = frozenset(paths) - kept
+    found = (held_by_commit(repo_path, base, gone) if base else None) or frozenset()
+    if gone - found:
+        # ``--relative``: the trees above are listed from *repo_path* down.
+        log = ["log", "--no-renames", "--diff-filter=D", "--name-only", "--relative"]
+        try:
+            # A partial clone must not download its history for this answer.
+            proc = run_git(
+                [*log, "--format=", "-z", "HEAD"],
+                repo_path,
+                env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            )
+        except _GIT_FAILURES:
+            return found, False
+        found |= gone.intersection(proc.stdout.split("\0"))
+        return found, proc.returncode == 0
+    return found, True
 
 
 def change_base(repo_path: str, revspec: str) -> str:

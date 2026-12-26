@@ -258,14 +258,16 @@ def git_run(
     stdin: bytes | None = None,
     timeout: float = _GIT_TIMEOUT_SECONDS,
     pathspec_magic: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes] | None:
     """``(exit code, stdout)`` of one short git call, or ``None`` when it did not finish.
 
     Never fetches: in a blobless CI clone, rename detection would otherwise
     pull blobs over the network. Pathspecs are literal unless *pathspec_magic*,
     for a caller whose pathspecs are its own constants, not repository paths.
+    *env* stands in for the environment of this process.
     """
-    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    env = {**(os.environ if env is None else env), "GIT_NO_LAZY_FETCH": "1"}
     if pathspec_magic:
         env.pop("GIT_LITERAL_PATHSPECS", None)
     else:

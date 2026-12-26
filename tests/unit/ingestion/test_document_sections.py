@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from sqlalchemy import select
 
@@ -288,7 +290,10 @@ async def test_sync_document_sections_backfill_missing_and_extractor_bump(tmp_pa
 
     doc1 = tmp_path / "docs" / "doc1.md"
     doc1.parent.mkdir(parents=True, exist_ok=True)
-    doc1.write_text("# Doc 1\n\nContent for doc 1 with substantial description.\n\n## Section A\n\nSection A details and explanations for developers.\n", encoding="utf-8")
+    doc1.write_text(
+        "# Doc 1\n\nContent for doc 1 with substantial description.\n\n## Section A\n\nSection A details and explanations for developers.\n",
+        encoding="utf-8",
+    )
 
     class FakeFileInfo:
         path = "docs/doc1.md"
@@ -604,10 +609,14 @@ async def test_empty_parse_does_not_tombstone_documents_still_on_disk(tmp_path):
         _, obsolete = await sync_document_sections_sql(session, "repo-1", tmp_path, {})
         await session.commit()
         statuses = (
-            await session.execute(
-                select(Page.freshness_status).where(Page.page_type == "document_section")
+            (
+                await session.execute(
+                    select(Page.freshness_status).where(Page.page_type == "document_section")
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert obsolete == []
     assert set(statuses) == {"fresh"}
     await engine.dispose()
@@ -684,8 +693,10 @@ async def test_two_repositories_in_one_database_can_share_a_section_heading(tmp_
 
     async with get_session(sf) as session:
         rows = (await session.execute(select(Page))).scalars().all()
-    text = {repo_id: {r.id: r.content for r in rows if r.repository_id == repo_id}
-            for repo_id in ("repo-1", "repo-2")}
+    text = {
+        repo_id: {r.id: r.content for r in rows if r.repository_id == repo_id}
+        for repo_id in ("repo-1", "repo-2")
+    }
     assert (set(text["repo-1"]), set(text["repo-2"])) == (first_ids, all_ids)
     install = "document_section:README.md#install"
     assert "pip" in text["repo-1"][install] and "npm" not in text["repo-1"][install]
@@ -698,20 +709,62 @@ async def test_two_repositories_in_one_database_can_share_a_section_heading(tmp_
 async def test_persist_pipeline_helper_hands_sections_to_the_caller(tmp_path):
     from types import SimpleNamespace
 
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.persistence.crud import upsert_page
     from repowise.core.pipeline.persist import persist_document_sections
 
     engine, sf = await _section_db(tmp_path)
     _write(tmp_path, "docs/guide.md", _DOC)
+    builder = GraphBuilder(tmp_path)
+    builder.graph().add_edge("docs/guide.md", "src/a.py", edge_type="imports")
     result = SimpleNamespace(
         parsed_files=list(_parsed("docs/guide.md").values()),
         source_map={},
         repo_path=str(tmp_path),
+        graph_builder=builder,
     )
     async with get_session(sf) as session:
+        await upsert_page(
+            session,
+            page_id="file_page:src/a.py",
+            repository_id="repo-1",
+            page_type="file_page",
+            title="src/a.py",
+            content="",
+            target_path="src/a.py",
+            source_hash="h",
+            model_name="",
+            provider_name="template",
+        )
         obsolete = await persist_document_sections(result, session, "repo-1")
         await session.commit()
     assert obsolete == []
     assert {row.target_path for row in result.document_section_pages} == {"docs/guide.md"}
+    # The sections come last, and are related pages like the others.
+    async with get_session(sf) as session:
+        rows = (await session.execute(select(Page))).scalars().all()
+        related = {r.id: json.loads(r.metadata_json).get("related_pages") for r in rows}
+    code = related.pop("file_page:src/a.py")
+    assert [r["reason"] for r in code] == ["imported-by"]
+    assert code[0]["target_page_id"] in related
+    assert all(r["target_page_id"] == "file_page:src/a.py" for rs in related.values() for r in rs)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_first_index_stores_a_section_as_an_update_leaves_it(tmp_path):
+    """An update links every page anew: a section must not change for that alone."""
+    from repowise.core.persistence.crud import backfill_related_pages
+
+    engine, sf = await _section_db(tmp_path)
+    _write(tmp_path, "docs/guide.md", _DOC)
+    async with get_session(sf) as session:
+        await sync_document_sections_sql(session, "repo-1", tmp_path, _parsed("docs/guide.md"))
+        stored = select(Page.id, Page.metadata_json).order_by(Page.id)
+        first = (await session.execute(stored)).all()
+        assert first
+        assert await backfill_related_pages(session, "repo-1") == 0
+        assert (await session.execute(stored)).all() == first
     await engine.dispose()
 
 
@@ -728,7 +781,8 @@ async def test_sections_stay_out_of_page_listings_and_counts(tmp_path):
         await sync_document_sections_sql(session, "repo-1", tmp_path, _parsed("docs/guide.md"))
         await session.commit()
         assert await list_pages(session, "repo-1") == []
-        assert len(await list_pages(session, "repo-1", page_type="document_section")) == 2
+        sections = await list_pages(session, "repo-1", page_type="document_section")
+        assert [page.model_name for page in sections] == ["", ""]
         live = await session.scalar(select(func.count(Page.id)).where(live_page()))
     assert live == 0
     await engine.dispose()

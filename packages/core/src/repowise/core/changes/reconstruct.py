@@ -21,7 +21,8 @@ a Gerrit ``Change-Id`` trailer, the merge commit, the commit.
 
 Git calls per run: the first-parent walk with ``--numstat``; when it met a
 merge, one metadata walk over the commits merges brought in; and when a merge
-was split, one ``--numstat`` read of the commits split out of it.
+was split, one ``--numstat`` read of the commits split out of it. A read of the
+whole window takes the rows the index already holds from there.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from repowise.core.changelist import (
@@ -223,23 +225,55 @@ def _merged_files(*file_lists: list[tuple[str, int, int]]) -> list[tuple[str, in
     return _folded_files([f"{a}\t{d}\t{p}" for files in file_lists for p, a, d in files])
 
 
-def _first_parent_records(repo: Any, rev: str, limit: int) -> list[tuple[dict, list[str]]]:
-    from repowise.core.ingestion.git_indexer.records import (
-        _LOG_FORMAT,
-        _RECORD_SEP,
-        _parse_commit_record,
-    )
+def _first_parent_records(
+    repo: Any, rev: str, limit: int, kept: Mapping[str, str]
+) -> list[tuple[dict, list[str]]]:
+    """The newest *limit* first-parent commits of *rev*, each with its numstat rows.
+
+    *kept* are raw records of non-merge commits by sha, from the index's own
+    walk of the same history; only the commits it lacks are diffed.
+    """
+    from repowise.core.ingestion.git_commit_index import _record_sha
+    from repowise.core.ingestion.git_indexer.records import _parse_commit_record
+
+    raw = None
+    if kept:
+        order = repo.git.rev_list(f"-{limit}", "--first-parent", rev).split()
+        records = {sha: kept[sha] for sha in order if sha in kept}
+        lacking = [sha for sha in order if sha not in kept]
+        for i in range(0, len(lacking), _SHA_BATCH):
+            chunk = lacking[i : i + _SHA_BATCH]
+            for record in _against_first_parent(repo, "--no-walk=unsorted", *chunk):
+                records[_record_sha(record)] = record
+        if len(records) == len(order):
+            raw = [records[sha] for sha in order]
+    if raw is None:
+        raw = _against_first_parent(repo, f"-{limit}", rev)
+    return [parsed for record in raw if (parsed := _parse_commit_record(record)) is not None]
+
+
+def _kept_records(repo: Any, cache_dir: Path | None, head: str, limit: int) -> dict[str, str]:
+    """The index's records of the newest *limit* first-parent commits and all they merged."""
+    from repowise.core.ingestion.git_commit_index import cached_records
+
+    if cache_dir is None:
+        return {}
+    line = repo.git.rev_list(f"-{limit}", "--first-parent", head).split()
+    if not line:
+        return {}
+    merged = repo.git.rev_list("--no-merges", head, f"^{line[-1]}").split()
+    return cached_records(repo, cache_dir, head, [*line, *merged])
+
+
+def _against_first_parent(repo: Any, *revisions: str) -> list[str]:
+    """Raw ``--numstat`` records, a merge's against its first parent."""
+    from repowise.core.ingestion.git_indexer.records import _LOG_FORMAT, _RECORD_SEP
 
     # ``-m`` with ``--first-parent`` diffs a merge against its first parent
     # only, on old and new git alike.
-    raw = repo.git.log(
-        f"-{limit}", "--first-parent", "-m", "-M", "--numstat", f"--format={_LOG_FORMAT}", rev
-    )
-    out = []
-    for record in raw.split(_RECORD_SEP):
-        if record.strip() and (parsed := _parse_commit_record(record)) is not None:
-            out.append(parsed)
-    return out
+    options = ("-m", "--first-parent", "-M", "--numstat", f"--format={_LOG_FORMAT}")
+    raw = repo.git.log(*options, *revisions)
+    return [record for record in raw.split(_RECORD_SEP) if record.strip()]
 
 
 def _graph(repo: Any, head: str, exclude: list[str]) -> dict[str, _Commit]:
@@ -267,9 +301,14 @@ def _graph(repo: Any, head: str, exclude: list[str]) -> dict[str, _Commit]:
     return graph
 
 
-def _numstats(repo: Any, shas: list[str]) -> dict[str, list[tuple[str, int, int]]]:
-    """Each commit's files against its first parent."""
-    out: dict[str, list[tuple[str, int, int]]] = {}
+def _numstats(
+    repo: Any, shas: list[str], kept: Mapping[str, str]
+) -> dict[str, list[tuple[str, int, int]]]:
+    """Each commit's files against its first parent; *kept* as in :func:`_first_parent_records`."""
+    from repowise.core.ingestion.git_indexer.records import _diff_rows
+
+    out = {sha: _folded_files(_diff_rows(kept[sha])) for sha in shas if sha in kept}
+    shas = [sha for sha in shas if sha not in out]
     for i in range(0, len(shas), _SHA_BATCH):
         raw = repo.git.log(
             "--no-walk=unsorted",
@@ -337,6 +376,7 @@ def reconstruct_changes(
     since_sha: str | None = None,
     taken: Mapping[str, str] | None = None,
     since_at: datetime | None = None,
+    cache_dir: Path | None = None,
 ) -> list[ReconstructedChange] | None:
     """Changes landed on HEAD's first-parent line, newest first.
 
@@ -348,7 +388,8 @@ def reconstruct_changes(
     have that time, else the history was rewritten and ``None`` is returned.
     *taken* maps stored change ids to their head sha, so a repeated identity
     (a PR number cherry-picked twice) gets a distinct id while the change that
-    holds it keeps its own across runs.
+    holds it keeps its own across runs. *cache_dir* is where the index keeps its
+    commit records, which a read of the whole window takes its rows from.
     """
     try:
         head = repo.head.commit.hexsha
@@ -368,7 +409,9 @@ def reconstruct_changes(
         if since_sha == head:
             return []
     rev = f"{since_sha}..{head}" if since_sha else head
-    records = _first_parent_records(repo, rev, limit)
+    # Not for the few new commits of an update: opening the records costs more.
+    kept = {} if since_sha else _kept_records(repo, cache_dir, head, limit)
+    records = _first_parent_records(repo, rev, limit, kept)
     if not records:
         return []
 
@@ -377,7 +420,7 @@ def reconstruct_changes(
         oldest_parents = records[-1][0]["parents"]
         graph = _graph(repo, head, [*oldest_parents[:1], *([since_sha] if since_sha else [])])
 
-    builder = _Builder(repo, forge, graph, taken)
+    builder = _Builder(repo, forge, graph, taken, kept)
     builder.claimed.update(header["sha"] for header, _ in records)
     # Oldest first: a branch merged twice belongs to the first merge, and the
     # first holder of a repeated identity keeps the plain id.
@@ -398,8 +441,10 @@ class _Builder:
         forge: ForgeKind | str,
         graph: Mapping[str, _Commit],
         taken: Mapping[str, str] | None,
+        kept: Mapping[str, str],
     ) -> None:
         self.repo = repo
+        self.kept = kept
         self.forge = forge
         self.graph = graph
         self.ids = dict(taken or {})
@@ -494,7 +539,7 @@ class _Builder:
             groups.append((node, inner))
         rest = self._own([s for s in members if s not in self.claimed])
         self.claimed.update(pool)
-        stats = _numstats(self.repo, [node.sha for node, _ in groups] + rest)
+        stats = _numstats(self.repo, [node.sha for node, _ in groups] + rest, self.kept)
         for node, inner in groups:
             k, v, r = self._identity(node)
             commits = self._own(inner) if node.is_merge else [node.sha]

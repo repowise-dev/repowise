@@ -6,7 +6,9 @@ and everything else is a ``risks[]`` line a person reads before applying it.
 Nothing here creates, removes or hides a plan.
 
 Every read is one bulk query over the whole plan set, made at finalize and
-stored with the plan's rank, so plan detail serves it without a query.
+stored with the plan's rank, so plan detail serves it without a query. The
+queries import the database layer themselves: the detectors' pool workers load
+this module and never run one.
 """
 
 from __future__ import annotations
@@ -17,19 +19,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
-
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from typing import TYPE_CHECKING, Any, Literal
 
 from ....co_change import parse_partners
-from ....persistence.crud.analysis.dead_code import get_dead_code_findings
-from ....persistence.crud.authority import governing_decisions_by_file
-from ....persistence.crud.git import get_git_metadata_bulk
-from ....persistence.models import GitCommit, GitFunctionBlame, GraphNode
 from ..queue.eligibility import DeadSpan, dead_spans, dead_target
 from .extract_helper import ACTIVE_CO_CHANGE
 from .models import RefactoringSuggestion
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 RiskKind = Literal["decision", "public_api", "active_edit", "dead_code", "source_text"]
 
@@ -213,8 +211,8 @@ def _relocation_risk(suggestion: RefactoringSuggestion) -> PlanRisk | None:
         return None
     files = "1 file" if dependents == 1 else f"{dependents} files"
     if kind == "split_file":
-        verb = "imports" if dependents == 1 else "import"
-        text = f"{files} {verb} from this file; update them unless it re-exports what moves."
+        verb = "uses" if dependents == 1 else "use"
+        text = f"{files} {verb} this file; update them unless it re-exports what moves."
     else:
         verb = "depends" if dependents == 1 else "depend"
         text = f"{files} {verb} on this file; the class they use changes shape."
@@ -419,6 +417,10 @@ async def load_annotation_facts(
     """Every fact :func:`annotate` reads, for the whole plan set at once;
     *tests* are the ones the Extract Method plans run, and *root* is the
     checkout the caller already looked up (None reads no test sources)."""
+    from ....persistence.crud.analysis.dead_code import get_dead_code_findings
+    from ....persistence.crud.authority import governing_decisions_by_file
+    from ....persistence.crud.git import get_git_metadata_bulk
+
     files = sorted({item.file_path for item in suggestions if item.file_path})
     metadata = await get_git_metadata_bulk(session, repository_id, files)
     dead = await get_dead_code_findings(session, repository_id)
@@ -439,6 +441,10 @@ async def _exported_symbols(
 ) -> dict[str, dict[str, str]]:
     """Per plan file, its exported symbols and the file exporting each; one
     query per chunk of files, not per file."""
+    from sqlalchemy import select
+
+    from ....persistence.models import GraphNode
+
     out: dict[str, dict[str, str]] = {}
     for index in range(0, len(files), _BATCH):
         rows = await session.execute(
@@ -487,6 +493,10 @@ async def _recent_commits(
     line, is the oldest stored row (or, capped, not stored at all), so the
     span guard already keeps it two windows clear of this one.
     """
+    from sqlalchemy import func, select
+
+    from ....persistence.models import GitCommit
+
     newest, oldest = (
         await session.execute(
             select(func.max(GitCommit.committed_at), func.min(GitCommit.committed_at)).where(
@@ -510,6 +520,10 @@ async def _function_commits(
     session: AsyncSession, repository_id: str, files: Sequence[str]
 ) -> dict[str, list[FunctionCommits]]:
     """Each function's blame commits, for the plans' files."""
+    from sqlalchemy import select
+
+    from ....persistence.models import GitFunctionBlame
+
     blame = GitFunctionBlame
     out: dict[str, list[FunctionCommits]] = {}
     for index in range(0, len(files), _BATCH):

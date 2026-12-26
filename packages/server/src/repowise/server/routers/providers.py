@@ -14,6 +14,7 @@ from repowise.core.providers.llm.resolve import validate_base_url
 from repowise.server.deps import (
     RoutingRepoId,
     enforce_body_repo_scope,
+    enforce_every_repo_scope,
     resolve_session_factory,
     verify_api_key,
 )
@@ -238,6 +239,7 @@ async def remove_provider_key(
     ``.repowise/.env`` (the mirror written when it was added).
     """
     refuse_scoped_server_write(request)
+    await enforce_every_repo_scope(request)
     repo_path = await _repo_path_for(request, repo_id)
     try:
         set_api_key(provider_id, None, repo_path=repo_path)

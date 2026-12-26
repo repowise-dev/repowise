@@ -48,6 +48,7 @@ from .patterns import (
     _SYMBOL_KEYWORDS,
     SECRET_KINDS,
     SINK_SEVERITIES,
+    matches_any_pattern,
 )
 from .refinements import (
     _interpolates_sql_value,
@@ -169,7 +170,7 @@ def scan_source(
         findings.extend(_sink_findings(file_path, source, lines))
 
     # Line-by-line pattern scan. A line's edges and the newline around it read
-    # alike to every lookaround in ``_ANY_PATTERN``, so a file the whole-source
+    # alike to every lookaround in the patterns, so a file the whole-source
     # search rejects has no matching line, and most files are such.
     is_low_sev_file = _is_low_severity_path(file_path, origin)
     is_python = file_path.lower().endswith((".py", ".pyi"))
@@ -179,7 +180,7 @@ def scan_source(
         {"concat_sql"} if sink_spec(file_path) else frozenset()
     )
     tls_lines: list[set[int] | None] = []
-    scan_lines = lines if _ANY_PATTERN.search(source) else []
+    scan_lines = lines if matches_any_pattern(source) else []
     for lineno, line in enumerate(scan_lines, start=1):
         if not _ANY_PATTERN.search(line):
             continue

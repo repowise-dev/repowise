@@ -119,7 +119,7 @@ def test_decay_meta_matches_index_file_for_decay_fields(tmp_path) -> None:
             precomputed_commits=commits,
             as_of_ts=as_of,
         )
-        fast = decay_meta(path, commits, as_of)
+        fast = decay_meta(path, commits, as_of, commit_limit=50)
         assert {k: fast[k] for k in DECAY_REFRESH_KEYS} == {k: full[k] for k in DECAY_REFRESH_KEYS}
 
 

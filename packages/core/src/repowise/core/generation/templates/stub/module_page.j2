@@ -27,8 +27,8 @@
 {% set _role = [] -%}
 {%- if ctx.entry_points %}{% set _ = _role.append("hosts " ~ ctx.entry_points | length ~ " entry point" ~ ("s" if ctx.entry_points | length != 1 else "")) %}{% endif -%}
 {%- if ctx.pagerank_mean is defined and ctx.pagerank_mean >= 0.005 %}{% set _ = _role.append("sits centrally in the import graph (mean PageRank " ~ "%.4f"|format(ctx.pagerank_mean) ~ ")") %}{% endif -%}
-{%- if ctx.dependents %}{% set _ = _role.append("is imported by " ~ ctx.dependents | length ~ " other module" ~ ("s" if ctx.dependents | length != 1 else "")) %}{% endif -%}
-{%- if ctx.dependencies %}{% set _ = _role.append("draws on " ~ ctx.dependencies | length ~ " internal module" ~ ("s" if ctx.dependencies | length != 1 else "")) %}{% endif -%}
+{%- if ctx.dependents %}{% set _ = _role.append("is used by " ~ ctx.dependents | length ~ " file" ~ ("s" if ctx.dependents | length != 1 else "") ~ " outside it") %}{% endif -%}
+{%- if ctx.dependencies %}{% set _ = _role.append("draws on " ~ ctx.dependencies | length ~ " other file" ~ ("s" if ctx.dependencies | length != 1 else "") ~ " of this repository") %}{% endif -%}
 {{ ctx.title }} covers {{ ctx.files | length }} {{ ctx.language }} file{{ "s" if ctx.files | length != 1 else "" }}{% if ctx.directories %} across {{ ctx.directories | length }} director{{ "ies" if ctx.directories | length != 1 else "y" }}{% endif %}, exposing {{ ctx.public_symbols }} public symbol{{ "s" if ctx.public_symbols != 1 else "" }}.{% if _role %} It {{ _role | join("; ") }}.{% endif %}
 
 {% if ctx.entry_points %}
@@ -65,14 +65,14 @@ Highest-PageRank first: the order to read them in.
 {% endif %}
 
 {% if ctx.dependencies %}
-## Dependencies (modules this imports)
+## Dependencies (files this uses)
 {% for dep in ctx.dependencies[:25] %}
 - `{{ dep }}`
 {% endfor %}
 {% endif %}
 
 {% if ctx.dependents %}
-## Dependents (modules that import this)
+## Dependents (files that use this)
 {% for dep in ctx.dependents[:25] %}
 - `{{ dep }}`
 {% endfor %}

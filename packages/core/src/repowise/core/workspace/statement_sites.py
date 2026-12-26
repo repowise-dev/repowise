@@ -56,7 +56,7 @@ import json
 import logging
 import posixpath
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -72,7 +72,7 @@ from repowise.core.evidence.statement_join import (
     select_list,
     statement_shape,
 )
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
@@ -230,6 +230,8 @@ class _Module:
     #: Every node of a kind the scan reads, gathered in the one walk.
     nodes: list[ast.AST] = field(default_factory=list)
     classes: list[ast.ClassDef] = field(default_factory=list)
+    #: Every ``import`` and ``from ... import`` of the module, wherever it stands.
+    import_statements: list[ast.Import | ast.ImportFrom] = field(default_factory=list)
     #: Module-level ``name = functools.partial(f, key=...)``: name -> that call.
     partials: dict[str, ast.Call] = field(default_factory=dict)
     #: Per function node, the names its own ``from x import y`` binds (read once).
@@ -237,6 +239,8 @@ class _Module:
     #: Per function node, the names it binds itself (:func:`_local_names`).
     local_names: dict[ast.AST, frozenset[str]] = field(default_factory=dict)
     _import_aliases: list[tuple[str, str]] | None = None
+    _importing: frozenset[ast.AST] | None = None
+    _reached_into: frozenset[str] | None = None
     _top_classes: Counter[str] | None = None
 
     def top_classes(self) -> Counter[str]:
@@ -252,12 +256,35 @@ class _Module:
         if self._import_aliases is None:
             self._import_aliases = [
                 (alias.asname, alias.name)
-                for node in ast.walk(self.tree)
+                for node in self.import_statements
                 if isinstance(node, ast.ImportFrom)
                 for alias in node.names
                 if alias.asname and alias.asname != alias.name
             ]
         return self._import_aliases
+
+    def importing(self) -> frozenset[ast.AST]:
+        """The nodes of the functions with an import somewhere inside."""
+        if self._importing is None:
+            found: set[ast.AST] = set()
+            for stmt in self.import_statements:
+                fn = self.enclosing(stmt)
+                while fn is not None:
+                    found.add(fn.node)
+                    fn = self.enclosing(fn.node)
+            self._importing = frozenset(found)
+        return self._importing
+
+    def reached_into(self) -> frozenset[str]:
+        """Every name the module takes an attribute or an item of (``NAME.x``, ``NAME[x]``)."""
+        if self._reached_into is None:
+            self._reached_into = frozenset(
+                node.value.id
+                for node in ast.walk(self.tree)
+                if isinstance(node, (ast.Attribute, ast.Subscript))
+                and isinstance(node.value, ast.Name)
+            )
+        return self._reached_into
 
     def enclosing(self, node: ast.AST) -> _Function | None:
         cur = self.parents.get(node)
@@ -269,6 +296,11 @@ class _Module:
         return None
 
 
+#: What :attr:`_Module.nodes` gathers.
+_SCANNED = frozenset({ast.Call, ast.Constant, ast.Name, ast.Attribute, ast.Assign, ast.JoinedStr})
+_CHILDLESS = frozenset({ast.Constant, ast.Name})
+
+
 def _parse(path: str, text: str) -> _Module | None:
     try:
         tree = parse_python(text)
@@ -278,15 +310,22 @@ def _parse(path: str, text: str) -> _Module | None:
     package = posixpath.dirname(path).replace("/", ".")
     if path.endswith("/__init__.py"):
         package = path[: -len("/__init__.py")].replace("/", ".")
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            mod.parents[child] = parent
-        if isinstance(
-            parent, (ast.Call, ast.Constant, ast.Name, ast.Attribute, ast.Assign, ast.JoinedStr)
-        ):
+    # ``ast.walk``'s order, listing each node's children once.
+    todo: deque[ast.AST] = deque([tree])
+    while todo:
+        parent = todo.popleft()
+        kind = type(parent)
+        if kind not in _CHILDLESS:
+            children = child_nodes(parent)
+            for child in children:
+                mod.parents[child] = parent
+            todo.extend(children)
+        if kind in _SCANNED:
             mod.nodes.append(parent)
         elif isinstance(parent, ast.ClassDef):
             mod.classes.append(parent)
+        elif isinstance(parent, (ast.Import, ast.ImportFrom)):
+            mod.import_statements.append(parent)
     for stmt in tree.body:
         _read_module_statement(mod, stmt, package)
     for name in mod.rebound:
@@ -401,8 +440,14 @@ def _constant_rows(value: ast.expr) -> list[tuple[Any, ...]] | None:
     return rows or None
 
 
+#: The nodes that can hold a ``def``: an expression never does.
+_HOLDS_DEFS = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
 def _collect_functions(mod: _Module, node: ast.AST, scope: tuple[str, ...], in_class: bool) -> None:
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
+        if not isinstance(child, _HOLDS_DEFS):
+            continue
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
             fn = _Function(mod, child, ".".join([*scope, child.name]), in_class)
             mod.functions.append(fn)
@@ -814,7 +859,7 @@ def _own_nodes(fn: _Function) -> Iterator[ast.AST]:
     while stack:
         node = stack.pop()
         yield node
-        for child in ast.iter_child_nodes(node):
+        for child in child_nodes(node):
             if not isinstance(
                 child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
             ):
@@ -1135,10 +1180,10 @@ def _schema_of(call: ast.Call) -> str | None:
 
 def _imports_postgrest(mod: _Module) -> bool:
     """Whether *mod* imports a PostgREST client (``supabase``, ``postgrest``)."""
-    for node in ast.walk(mod.tree):
+    for node in mod.import_statements:
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+        elif node.level == 0:
             names = [node.module or ""]
         else:
             continue
@@ -1984,7 +2029,7 @@ def _import_of(mod: _Module, node: ast.AST, name: str) -> tuple[str, str] | None
         if bound is None:
             bound = {
                 alias.asname or alias.name: (_import_source(mod, inner), alias.name)
-                for inner in _own_nodes(fn)
+                for inner in (_own_nodes(fn) if fn.node in mod.importing() else ())
                 if isinstance(inner, ast.ImportFrom)
                 for alias in inner.names
             }
@@ -2308,8 +2353,9 @@ def _local_names(mod: _Module, fn: _Function) -> frozenset[str]:
         names = set(fn.node_params())
         for node in _own_nodes(fn):
             names.update(_assigned_names(node))
-            for inner in [node, *ast.iter_child_nodes(node)]:
-                names.update(_bound_by(inner))
+            names.update(_bound_by(node))
+            # Left out of its own nodes, but their names are bound here.
+            names.update(filter(None, map(_local_binding, child_nodes(node))))
         found = mod.local_names[fn.node] = frozenset(names)
     return found
 

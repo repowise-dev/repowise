@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +17,7 @@ from ..test_reach.type_only import is_type_only, may_be_type_only
 from .asserts.lexicon import AssertVocabulary
 from .biomarkers import FileContext, detect_all
 from .biomarkers.base import BiomarkerResult
+from .biomarkers.code_age_volatility import restore_severity
 from .biomarkers.function_hotspot import refresh_replayed
 from .complexity import FileComplexity, FunctionComplexity
 from .complexity.class_analysis import clear_split_partials
@@ -27,7 +28,9 @@ from .duplication import ClonePair, DuplicationReport
 from .finding_identity import SYMBOL_INDEX_KEY, SYMBOL_KEY, SYMBOL_LINE_KEY
 from .function_blame_rollup import blame_commit_entries, commit_spans
 from .history_refresh import BLAME_MARKERS, as_biomarker_result
+from .marks import is_detected
 from .models import HealthFileMetricData, HealthFindingData, Severity
+from .pool_jobs import ExtractMethodJob, extract_method_units
 from .reexport_only import is_reexport_only
 from .refactoring import RefactoringContext, RefactoringSuggestion, detect_refactorings
 from .scoring import attach_impacts, file_score_fields, remap_severities, score_file
@@ -144,59 +147,6 @@ class _Assessed:
     source_lines: list[str] | None
 
 
-@dataclass(frozen=True)
-class ExtractMethodJob:
-    """One file's Extract Method inputs: the detector reads only these."""
-
-    abs_path: str
-    language: str
-    file_path: str
-    source: bytes
-    findings: list[HealthFindingData]
-    #: The file's clone pairs: a COBOL span copied across programs gets no plan.
-    clones: tuple[ClonePair, ...] = ()
-
-
-def extract_method_units(dataflow: Any) -> list[Any]:
-    """What Extract Method reads for a file: the flagged functions' dataflow
-    analyses, or a COBOL file's flagged procedures, whose paragraphs share
-    WORKING-STORAGE and so need none (``refactoring.extract_paragraph``)."""
-    if dataflow.language == "cobol":
-        from .refactoring.extract_paragraph import flagged_procedures
-
-        return flagged_procedures(dataflow.abs_path, dataflow.source())
-    return dataflow.flagged_analyses()
-
-
-def run_extract_method_job(
-    job: ExtractMethodJob,
-) -> tuple[list[RefactoringSuggestion], list[dict[str, Any]]]:
-    """Extract Method for one file, runnable in any process.
-
-    Returns the detector's suggestions and every finding's details afterwards:
-    the detector records on a finding why it offered no plan, and a worker's
-    copy of the findings is not the caller's.
-    """
-    from .dataflow.facts import FileDataflow
-    from .refactoring.extract_method import ExtractMethodDetector
-
-    analyses = extract_method_units(FileDataflow(job.abs_path, job.language, job.source))
-    ctx = RefactoringContext(
-        file_path=job.file_path,
-        language=job.language,
-        nloc=0,
-        findings=job.findings,
-        function_analyses=analyses,
-        clones=list(job.clones),
-    )
-    try:
-        suggestions = ExtractMethodDetector().detect(ctx)
-    except Exception:
-        # The registry's fault isolation: a failed detector offers nothing.
-        suggestions = []
-    return suggestions, [f.details for f in job.findings]
-
-
 def _commit_entries(fcx: FileComplexity, git_meta: dict) -> list:
     """Per-function commit sets: from the blame index, else the stored rows."""
     idx = git_meta.get("blame_index") or git_meta.get("commit_set_blame")
@@ -302,6 +252,8 @@ class FileEvaluator:
     function_tests: FunctionTests | None = None
     #: Test files by file name (``coverage_actions.paired_test_index``).
     paired_test_files: dict[str, list[str]] | None = None
+    #: The files' git rows, when they are not the analyzer's own.
+    git_meta: Mapping[str, dict] | None = None
 
     def assess(
         self, pf: Any, fcx: FileComplexity
@@ -314,11 +266,7 @@ class FileEvaluator:
             if self.split_partial_types is None
             else self.split_partial_types.get(file_path, frozenset()),
         )
-        clones, dup_pct = self.analyzer._without_kit_clones(
-            file_path,
-            self.dup_report.pairs_by_file.get(file_path, []),
-            self.dup_report.duplication_pct.get(file_path),
-        )
+        clones, dup_pct = self.clones(file_path)
         source_lines = (
             _read_source_lines(pf.file_info.abs_path, self.analyzer.read_source)
             if clones
@@ -328,6 +276,14 @@ class FileEvaluator:
         findings, scores = self._findings(ctx, fcx)
         metric = self._metric(pf, fcx, ctx, scores, findings)
         return metric, findings, _Assessed(ctx, source_lines)
+
+    def clones(self, file_path: str) -> tuple[list[ClonePair], float | None]:
+        """The clone pairs that count for a file, and its duplication percentage."""
+        return self.analyzer._without_kit_clones(
+            file_path,
+            self.dup_report.pairs_by_file.get(file_path, []),
+            self.dup_report.duplication_pct.get(file_path),
+        )
 
     def suggest(
         self,
@@ -398,7 +354,8 @@ class FileEvaluator:
             if source_lines is not None and pf.file_info.is_test
             else {}
         )
-        file_git_meta = analyzer.git_meta_map.get(file_path, {}) or {}
+        rows = analyzer.git_meta_map if self.git_meta is None else self.git_meta
+        file_git_meta = rows.get(file_path, {}) or {}
         blame_idx_obj = file_git_meta.get("blame_index")
         return FileContext(
             file_path=file_path,
@@ -501,6 +458,8 @@ class FileEvaluator:
         out = []
         claimed: set[int] = set()  # function start lines a replayed hotspot took
         for stored in self.analyzer.stored_blame_findings.get(ctx.file_path, ()):
+            if not is_detected(stored):
+                continue
             replayed = as_biomarker_result(stored)
             if replayed.biomarker_type not in BLAME_MARKERS or replayed.biomarker_type in disabled:
                 continue
@@ -508,6 +467,8 @@ class FileEvaluator:
                 replayed, ctx.all_functions, claimed
             ):
                 continue
+            if replayed.biomarker_type == "code_age_volatility":
+                restore_severity(replayed)
             out.append(replayed)
         return out
 

@@ -25,6 +25,7 @@ class FilePageContext:
     pagerank_score: float
     betweenness_score: float
     community_id: int
+    # Files that use this one and files it uses, by any link: import, type, framework.
     dependents: list[str]
     dependencies: list[str]
     is_api_contract: bool
@@ -65,6 +66,10 @@ class FilePageContext:
     kg_tour_step: dict | None = None
     kg_tags: list[str] = field(default_factory=list)
     kg_node_summary: str = ""
+    # The ``dependents`` and ``dependencies`` whose link is not an import (a type
+    # of the same package, a framework registration): text saying "import" skips them.
+    dependents_not_importing: frozenset[str] = frozenset()
+    dependencies_not_imported: frozenset[str] = frozenset()
     # The words the file's own source uses, bounded and ordered
     # most-distinguishing first. See ``context/file_vocabulary.py`` for what
     # goes in it and why, including why it is not the repo-level vocabulary in
@@ -138,6 +143,14 @@ class ModulePageContext:
     # "truncated", "code"}], then one-line signatures for files with no excerpt.
     code_excerpts: list[dict] = field(default_factory=list)
     declared_files: list[str] = field(default_factory=list)
+    # Symbols of those files shown neither way: [{"file", "names"}], then how many
+    # more files have some.
+    unshown_symbols: list[dict] = field(default_factory=list)
+    unshown_symbols_omitted: int = 0
+    # Files beside the module's that were never read: [{"file", "size", "reason"}],
+    # then how many more there are.
+    files_not_read: list[dict] = field(default_factory=list)
+    files_not_read_omitted: int = 0
     # Git-derived subsystem health, aggregated over the page's member files.
     # All degrade to zero/empty when no git metadata is available, so the
     # template renders nothing rather than a wrong number.

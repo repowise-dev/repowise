@@ -60,12 +60,15 @@ def test_each_patch_form_names_the_binding_it_replaces(source: str, expected: se
         # The file imports the module itself, so another test in it may run it.
         'import app.helpers\nfrom unittest.mock import patch\npatch("app.helpers")\n',
         'from app.helpers import run\nfrom unittest.mock import patch\npatch("app.helpers")\n',
-        # Unparseable.
-        'from unittest.mock import patch\npatch("app.helpers"\n',
     ],
 )
 def test_anything_unproven_replaces_nothing(source: str) -> None:
     assert replaced_modules(_T, source) == frozenset()
+
+
+def test_a_test_that_does_not_parse_replaces_nothing() -> None:
+    source = 'from unittest.mock import patch\npatch("app.helpers"\n'
+    assert replaced_files({_T: source}, {"app/helpers.py"}) == {}
 
 
 def test_only_python_test_files_are_read() -> None:

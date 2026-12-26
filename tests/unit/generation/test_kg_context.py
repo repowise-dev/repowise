@@ -58,6 +58,7 @@ class TestLoad:
         assert ctx.available
 
     def test_nonexistent_path(self):
+        assert not KnowledgeGraphContext(None, data={}).available
         ctx = KnowledgeGraphContext(Path("/nonexistent/path.json"))
         assert not ctx.available
 

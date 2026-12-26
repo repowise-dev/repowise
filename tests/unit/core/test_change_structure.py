@@ -1109,3 +1109,18 @@ def test_a_new_same_named_function_with_another_contract_is_no_move():
     base = {"old_client.py": "def connect(url):\n    return url\n", "server.py": "X = 1\n"}
     head = {"server.py": "X = 1\n\n\ndef connect(host, port):\n    return host\n"}
     assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_sql_is_parsed_and_never_read_from_the_index():
+    """The index reads SQL in the repository's dialect; one side read so and the
+    other not would show every table as removed."""
+    from repowise.core.changes.structure import parse_files
+
+    asked = []
+
+    class Cache:
+        def get(self, info, content_hash):
+            asked.append(info.path)
+
+    parse_files({"a.sql": b"create table a (id int);", "b.py": b"x = 1"}, Cache())
+    assert asked == ["b.py"]

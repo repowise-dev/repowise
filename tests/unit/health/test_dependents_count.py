@@ -131,3 +131,23 @@ def test_a_plan_counts_the_callers_of_every_file_it_lists(also_a_target):
     assert [p.blast_radius["callers"] for p in rank_suggestions(plans, centrality=centrality)] == (
         [5] * len(plans)
     )
+
+
+@pytest.mark.parametrize(
+    "edge",
+    [
+        {"edge_type": "type_use"},
+        {"edge_type": "framework"},
+        {"edge_type": "imports", "hint_source": "same_package"},
+        {"edge_type": "imports", "hint_source": "global_using"},
+        {"edge_type": "imports", "hint_source": "qualified_name"},
+    ],
+)
+def test_a_use_the_source_does_not_write_as_an_import_is_not_an_importer(edge):
+    graph = _graph(importers=1, co_change_partners=0)
+    graph.add_edge("src/peer.py", _TARGET, **edge)
+    graph.add_edge("src/named.py", _TARGET, edge_type="imports", hint_source="explicit_using")
+    everyone = file_dependency_neighbors(graph, _TARGET, incoming=True)
+    importers = file_dependency_neighbors(graph, _TARGET, incoming=True, imports_only=True)
+    assert everyone == ["src/consumer_0.py", "src/peer.py", "src/named.py"]
+    assert importers == ["src/consumer_0.py", "src/named.py"]

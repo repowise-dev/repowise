@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
+    SYSTEM_GRAPH_FILENAME,
     WORKSPACE_DATA_DIR,
     WorkspaceConfig,
     ensure_workspace_data_dir,
@@ -76,7 +77,6 @@ _log = logging.getLogger("repowise.workspace.system_graph")
 # Constants (single source of truth)
 # ---------------------------------------------------------------------------
 
-SYSTEM_GRAPH_FILENAME = "system_graph.json"
 SYSTEM_GRAPH_VERSION = 3
 #: The first version whose services have their packages' names, not their folders'.
 _PACKAGE_NAMES = 3

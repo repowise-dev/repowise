@@ -35,11 +35,12 @@ HAPPY_ORDER = [
     "sweep_absent_symbol_spotlights",
     "sweep_deselected_pages",
     "sweep_deselected_flow_pages",
+    "persist_kg",
     "file_import_edges",
     "backfill_related_pages",
     "rebuild_page_tree",
-    "persist_kg",
     "purge_proposed_decisions_by_source",
+    "refresh_governance_findings",
     # After the session closes.
     "refresh_commit_health_after_update",
     "fts.ensure_index",
@@ -173,11 +174,12 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         *INDEX_ORDER_FAILING,
         "tombstone_pages_outside_generation",
         "sweep_store_hygiene",
+        "persist_kg",
         "file_import_edges",
         "backfill_related_pages",
         "rebuild_page_tree",
-        "persist_kg",
         "purge_proposed_decisions_by_source",
+        "refresh_governance_findings",
         "refresh_commit_health_after_update",
         "fts.ensure_index",
         "vectors.delete_many",
@@ -189,10 +191,11 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
             for step in (
                 "Generation scope reconciliation",
                 "Retired page sweep",
+                "Knowledge-graph persist",
                 "Related-pages backfill",
                 "Page tree rebuild",
-                "Knowledge-graph persist",
                 "Decision purge",
+                "Governance findings",
             )
         ),
         f"Tombstone full-text removal: {FAILURE}",
@@ -216,23 +219,18 @@ def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
     import subprocess
     from types import SimpleNamespace
 
-    from repowise.core.pipeline.incremental.persist_index import IncrementalPersist, _deleted_paths
+    from repowise.core.pipeline.incremental.loaders import gone_git_paths
 
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "kept.py").write_text("x = 1\n")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    ctx = IncrementalPersist(
-        repo_path=tmp_path / "pkg",
-        graph_builder=None,
-        git_meta_map={},
-        file_diffs=[
-            SimpleNamespace(path="gone.py", status="deleted"),
-            SimpleNamespace(path="new.py", status="renamed", old_path="kept.py"),
-            SimpleNamespace(path="moved.py", status="renamed", old_path="old.py"),
-        ],
-    )
+    diffs = [
+        SimpleNamespace(path="gone.py", status="deleted"),
+        SimpleNamespace(path="new.py", status="renamed", old_path="kept.py"),
+        SimpleNamespace(path="moved.py", status="renamed", old_path="old.py"),
+    ]
 
-    assert _deleted_paths(ctx) == {"pkg/gone.py", "pkg/old.py"}
+    assert gone_git_paths(tmp_path / "pkg", diffs) == {"pkg/gone.py", "pkg/old.py"}
 
 
 async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch):
@@ -275,3 +273,13 @@ def test_install_shared_steps_restores_real_full_text_search(
             persistence.__dict__["FullTextSearch"] = cached
         else:
             persistence.__dict__.pop("FullTextSearch", None)
+
+
+def test_pages_are_related_after_the_document_sections_are_written():
+    from repowise.core.pipeline.incremental.persist_index import (
+        DOCUMENT_SECTIONS_STEP,
+        PAGE_UPKEEP_STEPS,
+    )
+
+    names = [step.name for step in PAGE_UPKEEP_STEPS]
+    assert names.index("Related-pages backfill") > names.index(DOCUMENT_SECTIONS_STEP.name)

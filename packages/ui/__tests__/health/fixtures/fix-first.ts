@@ -22,7 +22,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
         "line_start": 60,
         "line_end": 133
       },
-      "why": "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files import it, changed 5 times in 90 days.",
+      "why": "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files use it, changed 5 times in 90 days.",
       "facts": [
         {
           "label": "health recoverable",
@@ -35,7 +35,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
           "basis": "measured"
         },
         {
-          "label": "files that import it",
+          "label": "files that use it",
           "value": "4",
           "basis": "measured"
         },
@@ -77,7 +77,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
         "level": "low",
         "dependents": 4,
         "files_touched": 1,
-        "text": "Touches 1 file; 4 files import it."
+        "text": "Touches 1 file; 4 files use it."
       },
       "confidence": {
         "level": "high",
@@ -175,7 +175,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
         "line_start": 198,
         "line_end": 1654
       },
-      "why": "GraphFlow: CCN 260, 1,094 lines, nests 7 deep; 4 files import it, changed 13 times in 90 days.",
+      "why": "GraphFlow: CCN 260, 1,094 lines, nests 7 deep; 4 files use it, changed 13 times in 90 days.",
       "facts": [
         {
           "label": "finding",
@@ -188,7 +188,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
           "basis": "measured"
         },
         {
-          "label": "files that import it",
+          "label": "files that use it",
           "value": "4",
           "basis": "measured"
         },
@@ -225,7 +225,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
         "level": "low",
         "dependents": 4,
         "files_touched": 1,
-        "text": "Touches 1 file; 4 files import it."
+        "text": "Touches 1 file; 4 files use it."
       },
       "confidence": {
         "level": "medium",
@@ -464,7 +464,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
       "line_start": 60,
       "line_end": 133
     },
-    "why": "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files import it, changed 5 times in 90 days.",
+    "why": "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files use it, changed 5 times in 90 days.",
     "facts": [
       {
         "label": "health recoverable",
@@ -477,7 +477,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
         "basis": "measured"
       },
       {
-        "label": "files that import it",
+        "label": "files that use it",
         "value": "4",
         "basis": "measured"
       },
@@ -519,7 +519,7 @@ export const FIX_FIRST_QUEUE: FixFirstQueue = {
       "level": "low",
       "dependents": 4,
       "files_touched": 1,
-      "text": "Touches 1 file; 4 files import it."
+      "text": "Touches 1 file; 4 files use it."
     },
     "confidence": {
       "level": "high",

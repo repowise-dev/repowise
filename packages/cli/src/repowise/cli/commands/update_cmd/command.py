@@ -73,12 +73,14 @@ from repowise.core.ingestion.git_indexer import (
     git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline.held_files import tree_of_build
 from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.prune import (
     PRUNE_HOLD_MESSAGE,
     PRUNE_REFUSED_AT,
     PruneHoldError,
     clear_prune_refusal,
+    standing_hold,
 )
 from repowise.core.pipeline.index_ahead import (
     clear_index_ahead,
@@ -93,6 +95,7 @@ from .decision_passes import _run_decision_evolution as _run_decision_evolution
 from .decision_passes import run_decision_passes
 from .incremental import (
     _build_update_vector_store,
+    _load_stored_file_signals,
     _load_stored_function_mod_p80,
     _load_stored_git_meta,
     _load_stored_performance_callers,
@@ -143,6 +146,8 @@ from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
 from .workspace import _print_member_error, _workspace_update
 
 if TYPE_CHECKING:
+    from repowise.core.workspace.repo_contracts import WalkedTree
+
     from .full_persist import IndexSave
 
 log = structlog.get_logger(__name__)
@@ -242,10 +247,11 @@ def _finish_outcome(
     *,
     write: bool = True,
     timings: PhaseTimings | None = None,
+    walked: WalkedTree | None = None,
 ) -> None:
     """Every update outcome ends here: the shared decision copies, the stored
     read views, then the editor files that quote them. ``write=False`` (a dry
-    run) skips the first two."""
+    run) skips the first two. *walked* is the files the run's rebuild read."""
     if write:
         with timed(timings, "orphan_vectors"):
             prune_orphan_vectors(repo_path)
@@ -256,7 +262,7 @@ def _finish_outcome(
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
-            refresh_repo_contracts(repo_path)
+            refresh_repo_contracts(repo_path, walked)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 
@@ -2009,6 +2015,7 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     if not opts.dry_run:
         stale_front_pages(run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
+    _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
     _report_page_plan(run)
 
@@ -2067,6 +2074,24 @@ def _add_stale_pages(
     if stale_extra:
         run.affected.regenerate = list(dict.fromkeys([*run.affected.regenerate, *stale_extra]))
         _drop_from_decay(run.affected, set(stale_extra))
+
+
+def _add_moved_hotspots(opts: UpdateOptions, run: UpdateRun) -> None:
+    """Plan the pages of files this run did not touch but whose hotspot flag it moves.
+
+    Only for pages built from code: a run with a model returns here, so a moved
+    flag alone never asks it for a page. Uncommitted edits store no git rows, so
+    they move no flag.
+    """
+    if run.working_tree_only or not run.index_only or not can_regenerate_pages(run, opts):
+        return
+    from .deterministic import pages_with_moved_hotspots
+
+    moved = pages_with_moved_hotspots(run)
+    if moved:
+        run.affected.regenerate.extend(moved)
+        _drop_from_decay(run.affected, set(moved))
+        console.print(f"Pages whose hotspot flag moved: [cyan]{len(moved)}[/cyan]")
 
 
 def _drop_from_decay(affected, rendered: set[str]) -> None:
@@ -2161,16 +2186,23 @@ def _analyze_changes(run: UpdateRun) -> None:
     drop_transient_git_signals(list(run.git_meta_map.values()))
     # No new commit: an empty map keeps the persist from walking for commits.
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
+    # A page built from code reads the rows this run stores; a model keeps its input.
+    rows = run.persisted_git_meta if run.index_only else run.git_meta_map
     # The pages that count history repo-wide are among those of a full render.
     run.render_git_meta = (
         repo_wide_git_meta(
             run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
         )
         if run.full_generation or run.renderer_changed
-        else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
+        else with_stored_git_meta(run.repo_path, rows, run.affected.regenerate)
     )
     if run.render_git_meta is None:
         _keep_pages_without_git(run)
+    if run.index_only:
+        run.render_git_meta = {
+            path: {**row, **run.git_decay_map.get(path, {})}
+            for path, row in run.render_git_meta.items()
+        }
 
 
 def _keep_pages_without_git(run: UpdateRun) -> None:
@@ -2191,6 +2223,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_git_meta = _load_stored_git_meta(repo_path)
         stored_performance_callers = _load_stored_performance_callers(repo_path, run.file_diffs)
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
+        stored_file_signals = _load_stored_file_signals(repo_path)
     dead_code = not _dead_code_unchanged(run)
     run.partial_health_report, run.dead_code_report = _run_partial_analysis(
         repo_path,
@@ -2200,8 +2233,10 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         run.file_diffs,
         run.source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=run.git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         timings=run.timings,
         dead_code=dead_code,
         base_ref=run.base_ref,
@@ -2265,41 +2300,35 @@ def _kg_shape_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> bool:
 
 def _refresh_knowledge_graph_stage(run: UpdateRun) -> None:
     """Rebuild the knowledge graph when its fingerprint moved (not before a commit)."""
-    if not run.working_tree_only:
-        prior_fingerprint = (run.state.get("knowledge_graph") or {}).get("fingerprint")
-        run.knowledge_graph_shape_unchanged = _kg_shape_unchanged(run, prior_fingerprint)
-        with timed(run.timings, "knowledge_graph"):
-            run.knowledge_graph_result = _refresh_knowledge_graph(
-                run.repo_path,
-                run.parsed_files,
-                run.graph_builder,
-                run.repo_structure,
-                run.git_meta_map,
-                run.dead_code_report,
-                prior_fingerprint,
-                [fd.path for fd in run.file_diffs],
-            )
-    if run.knowledge_graph_result is None:
+    prior_fingerprint = (run.state.get("knowledge_graph") or {}).get("fingerprint")
+    shape_unchanged = _kg_shape_unchanged(run, prior_fingerprint)
+    if run.working_tree_only:
+        run.knowledge_graph_outdated = not shape_unchanged
         return
-    if run.config.generation_changed:
-        # Generation reads the persisted KG, so publish it before rendering.
-        from repowise.cli.state_persistence import save_knowledge_graph_json
-
-        try:
-            save_knowledge_graph_json(run.repo_path, run.knowledge_graph_result)
-        except Exception as exc:
-            raise RuntimeError(
-                "Configuration-driven knowledge-graph refresh failed; the previous "
-                "fingerprint was retained so the next update retries."
-            ) from exc
-    elif run.renderer_changed or run.wiki_rebuild:
-        # A file's layer comes from the KG.
-        from repowise.cli.state_persistence import save_knowledge_graph_json
-
-        try:
-            save_knowledge_graph_json(run.repo_path, run.knowledge_graph_result)
-        except Exception as exc:
-            run.degraded.append(f"Knowledge-graph publish before render: {exc}")
+    run.knowledge_graph_shape_unchanged = shape_unchanged
+    failures: list[str] = []
+    with timed(run.timings, "knowledge_graph"):
+        run.knowledge_graph_result = _refresh_knowledge_graph(
+            run.repo_path,
+            run.parsed_files,
+            run.graph_builder,
+            run.repo_structure,
+            run.git_meta_map,
+            run.dead_code_report,
+            prior_fingerprint,
+            [fd.path for fd in run.file_diffs],
+            run.git_decay_map,
+            run.exclude_patterns,
+            failures,
+        )
+    run.knowledge_graph_outdated = bool(failures)
+    if failures and (run.config.generation_changed or (run.wiki_rebuild and not run.index_only)):
+        # The whole wiki, and paid for with a model: not without its layers.
+        raise RuntimeError(
+            f"The knowledge graph the wiki is rebuilt from could not be refreshed "
+            f"({failures[0]}); the next update retries."
+        )
+    run.degraded.extend(f"Knowledge graph refresh: {reason}" for reason in failures)
 
 
 @dataclass
@@ -2330,7 +2359,13 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     repo_path = run.repo_path
     # The persist closed ``run`` at its state write; what follows counts as well.
     run.timings.start("run")
-    _finish_outcome(repo_path, opts.agents_md, run.degraded, timings=run.timings)
+    _finish_outcome(
+        repo_path,
+        opts.agents_md,
+        run.degraded,
+        timings=run.timings,
+        walked=tree_of_build(run.graph_builder, run.source_map),
+    )
     run.timings.stop("run")
     _record_timings(repo_path, run.timings)
     consume_update_pending(repo_path, run.head)
@@ -2373,7 +2408,10 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     with timed(run.timings, "render"):
         out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
     out.renderer_render_ok = not (run.renderer_changed or run.wiki_rebuild) or (
-        bool(out.pages) and len(degraded) == degraded_before_render
+        bool(out.pages)
+        and len(degraded) == degraded_before_render
+        # Rendered without layers: the next run renders the wiki again.
+        and not run.knowledge_graph_outdated
     )
     if run.config.generation_changed and len(degraded) > degraded_before_render:
         raise RuntimeError(
@@ -2406,6 +2444,7 @@ def _render_template_page_set(
     )
 
     assert run.config is not None
+    kg_data = run.kg_data
     pages = regenerate_deterministic_pages(
         repo_path=run.repo_path,
         parsed_files=run.parsed_files,
@@ -2420,6 +2459,7 @@ def _render_template_page_set(
         dead_code_report=run.dead_code_report,
         prior_page_ids=prior_ids,
         full_scope=full_scope,
+        kg_data=kg_data,
         stats_out=out.render_stats,
         # Config persistence embeds the finalized pages (_embed_config_pages),
         # so a config run does not embed them twice here.
@@ -2442,6 +2482,7 @@ def _render_template_page_set(
                 degraded=run.degraded,
                 dead_code_report=run.dead_code_report,
                 prior_page_ids=prior_ids,
+                kg_data=kg_data,
                 stats_out=out.render_stats,
                 # Same as above: a failed embed here would also land in
                 # ``degraded`` and abort a config run before anything is saved.
@@ -2642,7 +2683,13 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         repo_path, run.state, run.parsed_files, run.graph_builder, run.persisted_git_meta
     )
     save_state(repo_path, run.state)
-    _finish_outcome(repo_path, opts.agents_md, run.degraded, timings=run.timings)
+    _finish_outcome(
+        repo_path,
+        opts.agents_md,
+        run.degraded,
+        timings=run.timings,
+        walked=tree_of_build(run.graph_builder, run.source_map),
+    )
     _save_docs_state(run, docs)
 
     # A pending marker is kept only when it names a newer commit.
@@ -2903,7 +2950,7 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
 
     # ``_docs_update`` recorded the marker, before the pointer moves here. A clean run
     # leaves an earlier one for the index-only update that widens to it.
-    clear_prune_refusal(state)
+    clear_prune_refusal(state, repo_path)
     if docs.failed_steps:
         # A failed render retries at this commit.
         state.pop(STALE_PAGES_PLANNED_KEY, None)
@@ -2938,7 +2985,9 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
         run.config.curr_dependency_fps,
         ("generation",) if config_embed_failed else (),
     )
-    state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
+    if not run.knowledge_graph_outdated:
+        # Pages rendered without their layers do not settle a renderer change.
+        state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
     if not docs.failed_steps:
         # A run that left work behind keeps the old extractor stamp, so the
         # next update re-reads the files an extractor change moved.
@@ -3244,6 +3293,16 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             "Nothing was written: run `repowise update` again.[/yellow]"
         )
         return _emit_done(run, UpdateOutcome.DEFERRED)
+    if (
+        not (opts.dry_run or console.is_terminal)
+        and opts.since is None
+        and standing_hold(run.repo_path, run.state)
+    ):
+        # The post-commit hook runs on every commit: the rebuild would end at the
+        # same refusal and be thrown away.
+        console.print(f"[yellow]{PRUNE_HOLD_MESSAGE}[/yellow]")
+        release_update_lock(run.repo_path)
+        return _emit_done(run, UpdateOutcome.PRUNE_REFUSED)
     if not opts.dry_run:
         # Temp files killed cache writes left; the age guard spares one in flight.
         sweep_orphan_temps(get_repowise_dir(run.repo_path))

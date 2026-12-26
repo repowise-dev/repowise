@@ -1079,7 +1079,12 @@ class _GenerationRun:
                     all_pages,
                     import_edges=self._file_import_edges(),
                     git_meta_map=self.git_meta_map,
-                    module_groups=self.sel_module_groups,
+                    # Groups made from the changed files alone are not the modules.
+                    module_groups=(
+                        None
+                        if getattr(self.config, "file_pages_only", False)
+                        else self.sel_module_groups
+                    ),
                     pagerank=self.pagerank,
                     # On incremental updates only the affected pages are in
                     # all_pages; the persisted ids keep resolution repo-wide.

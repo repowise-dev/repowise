@@ -56,11 +56,11 @@ HAPPY_ORDER = [
     "sweep_deselected_flow_pages",
     # Swept embeddings leave before the SQL session commits.
     "vectors.delete_many",
+    "mark_page_ids_stale",
+    "persist_kg",
     "file_import_edges",
     "backfill_related_pages",
-    "mark_page_ids_stale",
     "rebuild_page_tree",
-    "persist_kg",
     "unretire_auto_superseded",
     "purge_proposed_decisions_by_source",
     "purge_proposed_decisions_by_source",
@@ -224,11 +224,11 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         "upsert_pages_from_generated",
         "tombstone_pages_outside_generation",
         "sweep_store_hygiene",
+        "mark_page_ids_stale",
+        "persist_kg",
         "file_import_edges",
         "backfill_related_pages",
-        "mark_page_ids_stale",
         "rebuild_page_tree",
-        "persist_kg",
         # Each repair fails on its own; the upsert still runs.
         "unretire_auto_superseded",
         "purge_proposed_decisions_by_source",
@@ -254,10 +254,10 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
             for step in (
                 "Generation scope reconciliation",
                 "Retired page sweep",
-                "Related-pages backfill",
                 "Stale-page decay",
-                "Page tree rebuild",
                 "Knowledge-graph persist",
+                "Related-pages backfill",
+                "Page tree rebuild",
                 "Decision unretire",
                 "Retired-source decision purge",
                 "Decision source-rank repair",
@@ -362,8 +362,9 @@ SHARED_STEPS = [
     "persist_incremental_symbols",
     "persist_incremental_security_findings",
     "persist_incremental_edges",
-    "file_import_edges",
     "persist_kg",
+    "file_import_edges",
+    "backfill_related_pages",
     "refresh_external_systems",
     "prune_deleted_file_rows",
     "prune_absent_synthetic_nodes",
@@ -434,11 +435,6 @@ async def test_shared_steps_receive_the_same_inputs_from_both_persisters(repo, m
     ((core_args, core_kwargs),) = _calls(core, "replace_dead_code_findings")
     ((cli_args, cli_kwargs),) = _calls(cli, "replace_dead_code_findings")
     assert core_args[:2] == cli_args[:2] and core_kwargs == cli_kwargs
-    # Related pages: the CLI skips the pages this run just generated.
-    ((_a, core_rel),) = _calls(core, "backfill_related_pages")
-    ((_a, cli_rel),) = _calls(cli, "backfill_related_pages")
-    assert cli_rel.pop("skip_page_ids") == {"file_page:src/a.py"}
-    assert core_rel == cli_rel
     # Decisions: core drains only code_comment, the CLI every retired source.
     assert [a[2] for a, _k in _calls(core, "purge_proposed_decisions_by_source")] == [
         "code_comment"
@@ -467,3 +463,11 @@ async def test_replaced_document_sections_leave_both_search_stores(repo, monkeyp
 
     assert replaced in rec.args_of("fts.delete_many")[-1][0][0]
     assert replaced in rec.args_of("vectors.delete_many")[-1][0][0]
+
+
+def test_pages_are_related_after_the_document_sections_are_written():
+    from repowise.cli.commands.update_cmd.full_persist import DOCS_STEPS
+    from repowise.core.pipeline.incremental.persist_index import DOCUMENT_SECTIONS_STEP
+
+    names = [step.name for step in DOCS_STEPS]
+    assert names.index("Related-pages backfill") > names.index(DOCUMENT_SECTIONS_STEP.name)

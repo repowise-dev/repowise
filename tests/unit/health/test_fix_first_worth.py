@@ -160,8 +160,8 @@ def test_a_function_lost_in_a_hub_file_is_not_central() -> None:
     (lost,), (kept,) = hub.items, focused.items
     assert (lost.value, kept.value) == (2, 3)
     facts = {f.factor: f.value for f in lost.why_ranked}
-    assert facts["files that import it"] == "287, 4 counted for its share of the file"
-    assert {f.factor: f.value for f in kept.why_ranked}["files that import it"] == "287 (top fifth)"
+    assert facts["files that use it"] == "287, 4 counted for its share of the file"
+    assert {f.factor: f.value for f in kept.why_ranked}["files that use it"] == "287 (top fifth)"
     # What the file is, the item still says.
     assert "287" in lost.why
 

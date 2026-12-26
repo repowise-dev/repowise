@@ -551,6 +551,78 @@ async def test_a_failed_structure_read_is_kept_as_unknown_and_not_read_again(see
 
 
 @pytest.mark.asyncio
+async def test_a_deadline_returns_what_was_read_and_the_next_call_goes_on(seeded, monkeypatch):
+    import asyncio
+    import time
+
+    import repowise.core.changes.collect as collect
+    from repowise.core.changes import interface
+
+    factory, repo_id, root, _newest = seeded
+    monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
+    monkeypatch.setattr("repowise.core.changes.ranking.CONCURRENCY", 1)
+    read, real, real_compare = [], collect.change_structure, interface.compare_window
+    month = br.Request(window="30d")
+
+    async def second_hangs(session, rid, where, row, **k):
+        read.append(row.change_id)
+        if len(read) > 1:
+            await asyncio.sleep(60)
+        return await real(session, rid, where, row, **k)
+
+    async def slow_compare(*a, **k):
+        await asyncio.sleep(60)
+
+    # Past already: nothing is read, and the briefing still says so.
+    none = await br.window_briefing(factory, repo_id, root, month, deadline=time.monotonic() - 1)
+    assert none.briefing["coverage"]["structure_pending"] == 3  # two shapes and the compare
+    assert none.briefing["coverage"]["api_pending"] > 0
+
+    # Cut in the second change: the first is kept.
+    monkeypatch.setattr(collect, "change_structure", second_hangs)
+    began = time.monotonic()
+    cut = await br.window_briefing(factory, repo_id, root, month, deadline=began + 3)
+    assert time.monotonic() - began < 20
+    assert len(read) == 2 and cut.briefing["coverage"]["structure_pending"] == 2
+    assert cut.briefing["coverage"]["structure_read"] == 1
+    assert await br.prose_from(_Provider("x"), cut) is None  # no prose from half a window
+
+    # Cut in the interface compare: every shape is kept, the breaks are pending.
+    monkeypatch.setattr(collect, "change_structure", real)
+    monkeypatch.setattr(interface, "compare_window", slow_compare)
+    late = await br.window_briefing(
+        factory, repo_id, root, month, deadline=time.monotonic() + 5
+    )
+    assert late.briefing["coverage"]["structure_pending"] == 1
+    assert late.briefing["coverage"]["api_pending"] > 0
+
+    # Time enough: whole, and the same as one that never had a deadline.
+    monkeypatch.setattr(interface, "compare_window", real_compare)
+    whole = await br.window_briefing(
+        factory, repo_id, root, month, deadline=time.monotonic() + 600
+    )
+    assert whole.briefing["coverage"]["complete"]
+    assert whole == await br.window_briefing(factory, repo_id, root, month)
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_be_written_is_tried_once(seeded, monkeypatch):
+    from repowise.core.persistence import crud
+
+    factory, repo_id, root, _newest = seeded
+    tried = []
+
+    async def locked(*a, **k):
+        tried.append(1)
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(crud, "keep_change_shapes", locked)
+    got = await br.window_briefing(factory, repo_id, root, br.Request(window="30d"))
+    # Once for the two shapes, once for the interface compare.
+    assert len(tried) == 2 and got.briefing["coverage"]["structure_pending"] == 3
+
+
+@pytest.mark.asyncio
 async def test_coverage_refs_and_certainty_reach_the_briefing(seeded, monkeypatch):
     factory, repo_id, root, _newest = seeded
     monkeypatch.setattr(br, "prose_wanted", lambda _root: False)

@@ -595,7 +595,7 @@ def _layer_map_from_kg(
     return layer_of_file, labels
 
 
-def _doc_app_roots(parsed_files: list[Any]) -> frozenset[str]:
+def _doc_app_roots(paths: Iterable[str]) -> frozenset[str]:
     """Top-level doc directories that hold their own package manifest.
 
     A ``docs/package.json`` makes ``docs/`` a separately built app (a docs
@@ -605,8 +605,8 @@ def _doc_app_roots(parsed_files: list[Any]) -> frozenset[str]:
     """
     names = package_manifest_names()
     roots: set[str] = set()
-    for p in parsed_files:
-        head, sep, rest = p.file_info.path.partition("/")
+    for path in paths:
+        head, sep, rest = path.partition("/")
         if sep and rest in names and head.lower() in _DOC_ROOT_DIRS:
             roots.add(head.lower())
     return frozenset(roots)
@@ -632,6 +632,27 @@ def _is_support_file(path: str, doc_app_roots: frozenset[str]) -> bool:
     """
     head = path.split("/", 1)[0].lower()
     return head in _SUPPORT_ROOT_DIRS and head not in doc_app_roots
+
+
+def without_support_files(code_files: list[str], all_files: Iterable[str]) -> list[str]:
+    """*code_files* that are the subject of a repository holding *all_files*.
+
+    All of them where the production code is entirely under a support root.
+    Documenting the docs is a bad wiki; having no wiki at all is a worse one, so
+    the floor yields rather than emptying the tree.
+    """
+    doc_apps = _doc_app_roots(all_files)
+    files = [p for p in code_files if not _is_support_file(p, doc_apps)]
+    if code_files and not files:
+        log.info("page_selection.support_floor_skipped", files=len(code_files))
+        return code_files
+    if len(files) != len(code_files):
+        log.info(
+            "page_selection.support_floor",
+            excluded=len(code_files) - len(files),
+            kept=len(files),
+        )
+    return files
 
 
 def _build_module_groups(inputs: SelectionInputs) -> ConceptCandidates:
@@ -660,21 +681,7 @@ def _build_module_groups(inputs: SelectionInputs) -> ConceptCandidates:
         for p in inputs.parsed_files
         if _is_code_file(p) and not getattr(p.file_info, "is_test", False)
     ]
-    doc_apps = _doc_app_roots(inputs.parsed_files)
-    files = [p for p in production if not _is_support_file(p, doc_apps)]
-    if not files:
-        # A repository whose production code is entirely under one of those
-        # roots. Documenting the docs is a bad wiki; having no wiki at all is
-        # a worse one, so the floor yields rather than emptying the tree.
-        if production:
-            log.info("page_selection.support_floor_skipped", files=len(production))
-        files = production
-    elif len(files) != len(production):
-        log.info(
-            "page_selection.support_floor",
-            excluded=len(production) - len(files),
-            kept=len(files),
-        )
+    files = without_support_files(production, [p.file_info.path for p in inputs.parsed_files])
     if not files:
         return ConceptCandidates()
 

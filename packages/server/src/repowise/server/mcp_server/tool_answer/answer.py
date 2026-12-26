@@ -58,8 +58,6 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._answer_context import (
     _MAX_CHARS_PER_HIT_EXCERPT,
 )
@@ -1422,18 +1420,6 @@ _get_answer_raw = get_answer
 _projected_get_answer = projected_answer(_get_answer_raw)
 
 
-@mcp.tool(
-    surface_order=10,
-    artifact_type="answer",
-    presentation="answer",
-    recipes=(
-        ToolRecipe(
-            "answer_question",
-            'get_answer(question="how does X work?")',
-            ("get_answer",),
-        ),
-    ),
-)
 async def get_answer(
     question: str,
     scope: str | None = None,
@@ -1441,24 +1427,13 @@ async def get_answer(
     include: list[str] | None = None,
     identifiers: list[str] | None = None,
 ) -> dict:
-    """Answer a how, where, or why question in one evidence-grounded call;
-    guess likely code names in `identifiers`.
-
-    High confidence may be used directly; medium and low lead with the
-    evidence to verify. `candidate_files` ranks files worth opening that
-    the citations do not name.
-
-    Args:
-        question: One specific question naming the behaviour, input or error; split a multi-part task.
-        scope: Repository-relative path prefix; several, comma-separated, search their union.
-        repo: Usually omitted.
-        include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
-        identifiers: Always fill in, guesses are fine: up to 12 functions, classes, config keys.
-    """
-    return await _projected_get_answer(
-        question=question,
-        scope=scope,
-        repo=repo,
-        include=include,
-        identifiers=identifiers,
-    )
+    """Answer ``get_answer``. Agents read the signature and text in ``_declared.tool_answer``."""
+    # One memo for the whole call: retrieval and the projection grep the same tree.
+    with line_read_memo():
+        return await _projected_get_answer(
+            question=question,
+            scope=scope,
+            repo=repo,
+            include=include,
+            identifiers=identifiers,
+        )

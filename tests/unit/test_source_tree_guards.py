@@ -418,11 +418,11 @@ def _snapshot_calls() -> list[tuple[Path, ast.Call]]:
 
 
 class TestSnapshotWritersAgree:
-    """Every snapshot writer has to record the same thing.
+    """Every snapshot has to record the same thing.
 
-    ``save_health_snapshot`` is called from four places: the ``repowise health``
-    persister, the upgrade flow, the full-index pipeline, and the store wrapper
-    that forwards to crud. A repo's history is whichever of those wrote it last.
+    ``snapshot_health_from_store`` is the one place that calls
+    ``save_health_snapshot``: a full index, an update, ``repowise health`` and the
+    full upgrade all write their snapshot through it.
 
     This has already gone wrong once here, with a different argument: four
     ``HealthAnalyzer`` call sites of which only one passed ``community_label_map``, so a
@@ -432,14 +432,14 @@ class TestSnapshotWritersAgree:
     ``repowise upgrade`` and a full index — a bug that reproduces only for people
     who use more than one of them.
 
-    So this walks the source rather than any one code path. A fifth writer added
+    So this walks the source rather than any one code path. A second writer added
     later gets caught the day it lands, which is the only time the fix is cheap.
     """
 
-    def test_the_writers_this_test_guards_still_exist(self) -> None:
-        """Without this the sweep below passes vacuously if the call is renamed."""
-        calls = _snapshot_calls()
-        assert len(calls) >= 3, [str(p) for p, _ in calls]
+    def test_there_is_one_writer(self) -> None:
+        """Its absence would also let the sweep below pass vacuously."""
+        writers = [path.relative_to(PACKAGES).as_posix() for path, _ in _snapshot_calls()]
+        assert writers == ["core/src/repowise/core/pipeline/persist/health.py"]
 
     def test_every_writer_records_the_depth_as_well_as_the_score(self) -> None:
         missing = []

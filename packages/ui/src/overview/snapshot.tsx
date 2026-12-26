@@ -228,7 +228,7 @@ export function Snapshot({
   return (
     <section
       aria-label={c.label}
-      // Top rule only: the section after it ("Do next") opens with its own.
+      // Top rule only: the section after it opens with its own.
       className="grid grid-cols-1 gap-8 border-t border-[var(--color-border-default)] pt-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-12"
     >
       <div className="flex min-w-0 flex-col gap-2">

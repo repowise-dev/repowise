@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from repowise.core.evidence.statement_join import match_statement, statement_shape
+from repowise.core.workspace import prisma_queries
 from repowise.core.workspace.statement_sites import attach_functions, read_sites
 
 SCHEMA = """
@@ -666,3 +669,39 @@ export async function raw(id: number) {{
         ]
     assert sites(plain, escaped) == []
     assert sites(escaped, plain) == []
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "'SELECT id FROM posts'",
+        "`\n  ( insert into posts (id) values (1)`",
+        "`UPDATE\tposts SET views = ${n}`",
+        "`\u017felect id from posts`",
+        '"\u0131n\u017fert into posts (id) values (1)"',
+    ],
+)
+def test_a_sql_text_is_found_from_the_word_it_starts_with(
+    monkeypatch: pytest.MonkeyPatch, literal: str
+) -> None:
+    files = {
+        "prisma/schema.prisma": SCHEMA,
+        "src/raw.ts": f"import {{ PrismaClient }} from '@prisma/client';\n"
+        f"export function f(db, n) {{ return db.query({literal}); }}\n",
+    }
+    found = read_sites(files)
+    assert [s.name for s in found] == ["posts"]
+    monkeypatch.setattr(prisma_queries._File, "sql_literals", prisma_queries._File.walk)
+    assert read_sites(files) == found
+
+
+def test_the_children_that_hold_a_place_are_those_a_look_at_each_finds() -> None:
+    items = ", ".join(f"/* c{i} */ x{i % 7}" for i in range(60))
+    file = prisma_queries._File("a.ts", f"f([{items}]); const é = [{items}, x1x];")
+    for name in ("x1", "x6", "c3", "f"):
+        starts = file.starts((name,), file.root)
+        assert starts
+        for node in file.walk():
+            assert prisma_queries._children_holding(node, starts) == [
+                c for c in node.named_children if any(c.start_byte <= s < c.end_byte for s in starts)
+            ]

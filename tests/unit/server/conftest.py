@@ -20,6 +20,7 @@ from repowise.core.persistence.database import init_db
 from repowise.core.persistence.search import FullTextSearch
 from repowise.core.persistence.vector_store import InMemoryVectorStore
 from repowise.core.providers.embedding.base import MockEmbedder
+from tests.unit.schema_template import init_memory_db
 
 
 def _create_test_app():
@@ -130,7 +131,7 @@ async def test_engine():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    await init_db(engine)
+    await init_memory_db(engine)
     yield engine
     await engine.dispose()
 

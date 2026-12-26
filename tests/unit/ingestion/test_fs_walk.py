@@ -11,6 +11,7 @@ Every repo-wide scan must go through ``fs_walk``.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -25,6 +26,7 @@ from repowise.core.fs_walk import (
     PRUNED_DIRS,
     PRUNED_DIRS_DERIVED,
     WalkSnapshot,
+    _matcher,
     iter_files,
     iter_glob,
     walk_repo,
@@ -786,3 +788,17 @@ class TestNoUnprunedWalkRegression:
                 if not kind_res[kind].search(text):
                     stale.append(f"{tree}:{rel} [{kind}]")
         assert not stale, f"Stale allowlist entries — remove them: {stale}"
+
+
+@pytest.mark.parametrize("name", ["Go.mod", "a.JSON", "x.ts", "README", "b", "[odd].md"])
+@pytest.mark.parametrize("folder", ["", "src/", "Src/deep/", "META-INF/spring/"])
+def test_many_patterns_match_as_fnmatch_does_one_by_one(name: str, folder: str) -> None:
+    patterns = ("go.mod", "*.json", "[xy].ts", "src/*", "META-INF/spring/*.md", "READ?E", "[[]*")
+
+    def alone(pattern: str) -> bool:
+        if "/" not in pattern:
+            return fnmatch.fnmatch(name, pattern)
+        return any(fnmatch.fnmatch(folder + name, p) for p in (pattern, "*/" + pattern))
+
+    assert _matcher(patterns)(folder + name, name) == any(map(alone, patterns))
+    assert not _matcher(())(folder + name, name)

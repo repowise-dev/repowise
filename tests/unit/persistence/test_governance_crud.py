@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from repowise.core.analysis.health.marks import is_detected
 from repowise.core.analysis.health.models import HealthFindingData, Severity
 from repowise.core.persistence.crud import (
     replace_governance_findings,
     save_health_findings,
+    upsert_health_findings,
 )
 from repowise.core.persistence.models import HealthFinding
 from tests.unit.persistence.helpers import insert_repo
@@ -102,6 +104,82 @@ async def test_replace_governance_findings_idempotent(async_session):
     rows = result.scalars().all()
     # Exactly one row — no duplicates
     assert len(rows) == 1
+
+
+async def test_a_governance_run_that_found_the_same_keeps_the_rows(async_session):
+    repo = await insert_repo(async_session, local_path="/tmp/gov-same")
+
+    async def ids(findings) -> dict[str, str]:
+        await replace_governance_findings(async_session, repo.id, findings)
+        rows = await async_session.execute(
+            select(HealthFinding.file_path, HealthFinding.id).where(
+                HealthFinding.repository_id == repo.id
+            )
+        )
+        return dict(rows.tuples().all())
+
+    first = await ids([_gov_finding("src/x.py"), _gov_finding("src/y.py")])
+    assert await ids([_gov_finding("src/y.py"), _gov_finding("src/x.py")]) == first
+
+    # A changed file's own findings are replaced around it; the history refresh
+    # hands the stored governance finding along with them.
+    await upsert_health_findings(
+        async_session,
+        repo.id,
+        [_structural_finding("src/x.py"), _gov_finding("src/x.py")],
+        file_paths=["src/x.py"],
+    )
+    governance = HealthFinding.biomarker_type == "ungoverned_hotspot"
+    rows = await async_session.execute(
+        select(HealthFinding.file_path, HealthFinding.id).where(governance)
+    )
+    assert dict(rows.tuples().all()) == first
+
+
+@pytest.mark.parametrize("status", ["acknowledged", "resolved"])
+async def test_a_triaged_governance_row_only_forces_a_rewrite_when_it_reopens(
+    async_session, status
+):
+    repo = await insert_repo(async_session, local_path="/tmp/gov-triage")
+    findings = [_gov_finding("src/x.py"), _gov_finding("src/y.py")]
+    await replace_governance_findings(async_session, repo.id, findings)
+
+    async def rows() -> dict[str, tuple[str, str]]:
+        found = await async_session.execute(
+            select(HealthFinding.file_path, HealthFinding.id, HealthFinding.status)
+        )
+        return {path: (row_id, now) for path, row_id, now in found}
+
+    await async_session.execute(
+        update(HealthFinding).where(HealthFinding.file_path == "src/x.py").values(status=status)
+    )
+    before = await rows()
+    await replace_governance_findings(async_session, repo.id, findings)
+    after = await rows()
+
+    assert after["src/x.py"][1] == ("open" if status == "resolved" else status)
+    assert (after["src/y.py"] == before["src/y.py"]) == (status == "acknowledged")
+
+    # The hotspot cooled: its triaged row waits, an open one goes.
+    await replace_governance_findings(async_session, repo.id, [_gov_finding("src/y.py")])
+    assert ("src/x.py" in await rows()) == (status == "acknowledged")
+
+
+async def test_a_gone_triaged_governance_row_is_noted_once(async_session):
+    repo = await insert_repo(async_session, local_path="/tmp/gov-gone")
+    both = [_gov_finding("src/x.py"), _gov_finding("src/y.py")]
+    await replace_governance_findings(async_session, repo.id, both)
+    await async_session.execute(update(HealthFinding).values(status="acknowledged"))
+
+    async def detected() -> dict[str, bool]:
+        rows = (await async_session.execute(select(HealthFinding))).scalars()
+        return {row.file_path: is_detected(row) for row in rows}
+
+    for _ in range(2):
+        await replace_governance_findings(async_session, repo.id, both[1:])
+        assert await detected() == {"src/x.py": False, "src/y.py": True}
+    await replace_governance_findings(async_session, repo.id, both)
+    assert await detected() == {"src/x.py": True, "src/y.py": True}
 
 
 # ---------------------------------------------------------------------------

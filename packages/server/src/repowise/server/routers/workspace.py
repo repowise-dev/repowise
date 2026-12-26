@@ -28,6 +28,7 @@ from repowise.core.workspace.repo_stats import (
 )
 from repowise.core.workspace.store import read_member_stats, repo_stamp, store_path
 from repowise.server.deps import (
+    enforce_every_repo_scope,
     get_cross_repo_enricher,
     get_workspace_config,
     resolve_session_factory,
@@ -1232,6 +1233,7 @@ async def sync_workspace(
     from repowise.server.routers.repos import _refuse_when_indexing_is_external
     from repowise.server.schemas import WorkspaceSyncResult
 
+    await enforce_every_repo_scope(request)
     _require_workspace(ws_config)
     _refuse_when_indexing_is_external()
 
@@ -1407,6 +1409,7 @@ async def remove_workspace_repo(
     running server state (session factories, FTS, repo id mappings) so
     the change takes effect immediately without requiring a restart.
     """
+    await enforce_every_repo_scope(request)
     _require_workspace(ws_config)
 
     ws_root = getattr(request.app.state, "workspace_root", None)

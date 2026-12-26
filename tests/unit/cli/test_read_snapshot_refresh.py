@@ -53,14 +53,20 @@ def test_index_writes_and_update_restores_the_snapshots(tmp_path: Path) -> None:
 
 def test_every_update_outcome_ends_in_one_helper() -> None:
     """Each outcome of ``repowise update`` refreshes the views through one exit."""
+    import ast
     import inspect
+    from collections import Counter
 
     from repowise.cli.commands.update_cmd import command
 
-    source = inspect.getsource(command)
-    assert source.count("_refresh_editor_stamp(repo_path") == 1  # only inside the helper
-    assert source.count("refresh_read_snapshots(repo_path)") == 1
-    assert source.count("_finish_outcome(repo_path") == 5
+    calls = Counter(
+        ast.unparse(node.func)
+        for node in ast.walk(ast.parse(inspect.getsource(command)))
+        if isinstance(node, ast.Call) and node.args and ast.unparse(node.args[0]) == "repo_path"
+    )
+    assert calls["_refresh_editor_stamp"] == 1  # only inside the helper
+    assert calls["refresh_read_snapshots"] == 1
+    assert calls["_finish_outcome"] == 5
 
 
 def test_the_up_to_date_outcome_refreshes_the_views(tmp_path: Path, monkeypatch) -> None:

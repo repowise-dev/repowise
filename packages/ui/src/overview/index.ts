@@ -94,6 +94,7 @@ export {
   buildRibbon,
   COVERAGE_ADD_COMMAND,
   docPageCount,
+  hasActNow,
   previousSnapshotAt,
   resolveOverviewRoutes,
 } from "./overview-model";

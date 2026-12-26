@@ -400,10 +400,10 @@ describe("the fix_first rule", () => {
     tier: "act_now",
     horizons: ["week", "quarter"],
     title: "Extract lines 60-122 of quick_repo_scan into compute_info",
-    impact: "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files import it, changed 5 times in 90 days.",
+    impact: "quick_repo_scan: CCN 15, 44 lines, nests 3 deep; 4 files use it, changed 5 times in 90 days.",
     why: [
       { label: "gain", value: "+1.7 health on this file", basis: "inferred" },
-      { label: "files that import it", value: "4", basis: "measured" },
+      { label: "files that use it", value: "4", basis: "measured" },
     ],
     target: {
       kind: "symbol",

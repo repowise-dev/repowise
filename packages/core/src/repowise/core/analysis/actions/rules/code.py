@@ -498,8 +498,8 @@ def _fragile_why(f: FileFacts, facts: RepoFacts) -> tuple[tuple[WhyFact, ...], s
         "were bug fixes that changed its code."
     )
     if f.dependents and f.dependents >= 5:
-        why.append(WhyFact("files that import it", str(f.dependents)))
-        impact += f" {f.dependents} files import it."
+        why.append(WhyFact("files that use it", str(f.dependents)))
+        impact += f" {f.dependents} files use it."
     return tuple(why), impact
 
 

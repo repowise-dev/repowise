@@ -174,7 +174,7 @@ def test_update_stops_before_rebuilding_the_index(tmp_path, monkeypatch):
 
     monkeypatch.setattr(command, "render_changed_files", _no_work)
     monkeypatch.setattr(command, "_rebuild_index", _no_work)
-    opts = SimpleNamespace(dry_run=False, verbose=False)
+    opts = SimpleNamespace(dry_run=False, verbose=False, since=None)
 
     with pytest.raises(click.ClickException, match="cannot safely refresh"):
         command._update_changed_files(opts, run)

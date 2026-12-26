@@ -170,16 +170,27 @@ def test_comment_nesting_follows_the_dialect() -> None:
 
 def test_command_lines_inside_a_statement_are_linear() -> None:
     # A statement-leading prefix of many line comments, then many command lines inside it.
-    source = (
-        "SELECT 0;\n"
-        + "-- c\n" * 20000
-        + "SELECT\n"
-        + "\\echo x\n" * 20000
-        + "1;\nCREATE TABLE z (id INT);"
-    )
-    start = time.perf_counter()
-    assert "CREATE TABLE z" in ddl_only(source)
-    assert time.perf_counter() - start < 2
+    # Timed against the same input four times larger, not a fixed limit, so a slow runner
+    # cannot fail it: linear grows about 4x, quadratic (each command line rescanning the
+    # comments) about 16x.
+    def source(n: int) -> str:
+        return (
+            "SELECT 0;\n"
+            + "-- c\n" * n
+            + "SELECT\n"
+            + "\\echo x\n" * n
+            + "1;\nCREATE TABLE z (id INT);"
+        )
+
+    def best_time(sql: str) -> float:
+        times = []
+        for _ in range(5):
+            start = time.perf_counter()
+            assert "CREATE TABLE z" in ddl_only(sql)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    assert best_time(source(8000)) < 8 * best_time(source(2000))
 
 
 def test_dump_header_keeps_server_database_signal(tmp_path: Path) -> None:

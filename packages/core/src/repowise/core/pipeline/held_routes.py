@@ -100,6 +100,7 @@ async def _read(
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.workspace.repo_routes import (
         HeldRoutes,
+        _calls_for_contracts,
         _reads_for_contracts,
         read_routes,
         routes_fingerprint,
@@ -122,6 +123,9 @@ async def _read(
         tuple(routes),
         fingerprint,
         reads,
+        # Empty here: the system map fills it in the generation phase, before
+        # ``refresh_route_table`` stores the routes and saves it.
+        calls=None if reuse else _calls_for_contracts(repo_path),
         index_fingerprint=index.fingerprint(),
         origins=index.origins,
         graph_whole=_graph_whole(graph_builder, parsed_files),
