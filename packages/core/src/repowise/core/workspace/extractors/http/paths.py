@@ -53,6 +53,15 @@ def normalize_http_path(path: str) -> str:
     # route segment that merely starts with "http" (``httpchecks``) does not.
     if s and not s.startswith(("/", "http://", "https://")):
         s = "/" + s
+    # Express 5 (path-to-regexp 8) optional groups: ``/users{/:id}``,
+    # ``/files/:name{.:ext}``, ``/api/users{:id}``. Unwrap the braces so the
+    # ``:param`` rules below normalise the inner segment and the separator
+    # survives (an optional segment still matches its non-optional spelling).
+    s = re.sub(r"\{([/.][^}]*)\}", r"\1", s)
+    # Bare optional param ``{:id}`` behaves like an optional ``/:id`` segment
+    # (insert the separator unless one is already present).
+    s = re.sub(r"(?<!/)\{:(\w+)\}", r"/:\1", s)
+    s = re.sub(r"\{:(\w+)\}", r":\1", s)
     # Unify Express :param (must run before {…} so it doesn't eat braces).
     s = re.sub(r":(\w+)", "{param}", s)
     # Unify Spring/FastAPI {name} → {param}
