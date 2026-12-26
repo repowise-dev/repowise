@@ -27,6 +27,7 @@ from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport
 from .finding_identity import SYMBOL_INDEX_KEY, SYMBOL_KEY, SYMBOL_LINE_KEY
 from .function_blame_rollup import blame_commit_entries, commit_spans
+from .function_churn import FileChurn, read_candidates
 from .history_refresh import BLAME_MARKERS, as_biomarker_result
 from .marks import is_detected
 from .models import HealthFileMetricData, HealthFindingData, Severity
@@ -243,6 +244,8 @@ class FileEvaluator:
     run: _RunConfig = field(default_factory=lambda: _RunConfig.read(None))
     graph_view: HasEdge | None = None
     function_mod_p80: int | None = None
+    #: Function changes by file (``function_churn``).
+    function_churn: Mapping[str, FileChurn] = field(default_factory=dict)
     dependents_p80: int | None = None
     active_contributors: int | None = None
     file_scc_index: dict[str, tuple[str, ...]] | None = None
@@ -391,6 +394,7 @@ class FileEvaluator:
             graph_view=self.graph_view,
             split_partial_types=(self.split_partial_types or {}).get(file_path, frozenset()),
             blame_index=blame_idx_obj if isinstance(blame_idx_obj, BlameIndex) else None,
+            hotspot_candidates=read_candidates(self.function_churn.get(file_path, ())),
             repo_function_mod_p80=self.function_mod_p80,
             repo_active_contributors_90d=self.active_contributors,
             error_handling_hits=fcx.error_handling_hits,
@@ -463,8 +467,10 @@ class FileEvaluator:
             replayed = as_biomarker_result(stored)
             if replayed.biomarker_type not in BLAME_MARKERS or replayed.biomarker_type in disabled:
                 continue
-            if replayed.biomarker_type == "function_hotspot" and not refresh_replayed(
-                replayed, ctx.all_functions, claimed
+            # The index that has every function's changes has judged this one already.
+            if replayed.biomarker_type == "function_hotspot" and (
+                self.analyzer.stored_function_churn is not None
+                or not refresh_replayed(replayed, ctx.all_functions, claimed)
             ):
                 continue
             if replayed.biomarker_type == "code_age_volatility":

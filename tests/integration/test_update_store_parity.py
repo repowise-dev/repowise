@@ -9,6 +9,7 @@ carries forward; those are listed with the reason.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -26,6 +27,7 @@ from click.testing import CliRunner
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
+from repowise.core.workspace.update import update_single_repo_index
 
 from .update_parity.fixture_repo import STEPS, build, changed_files
 from .update_parity.known_differences import KNOWN, matches
@@ -320,6 +322,141 @@ def test_a_test_added_or_removed_moves_its_unchanged_file(tmp_path: Path, monkey
     untested = {row[0] for row in findings if row[1] == "untested_complexity"}
     assert untested == {"src/app/loses.py"}, "fixture must move a finding, not only the flag"
     assert _health_rows(incremental) == (metrics, findings)
+
+
+def _steps_of(name: str, lines: int, branches: int = 0) -> str:
+    """A function with a line per change to come, and enough branches to be a hotspot."""
+    args = [f"a{i}" for i in range(branches)]
+    body = "".join(f"    s{i} = 0\n" for i in range(lines))
+    body += "".join(f"    if {a} > {i}:\n        s0 += {a}\n" for i, a in enumerate(args))
+    return f"def {name}({', '.join(args)}):\n{body}    return s0\n\n\n"
+
+
+def test_a_moved_hotspot_bar_judges_the_files_it_was_not_moved_by(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The bar is over the whole repository, and a commit touches a few files of it."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _git(incremental, "init", "-q")
+    hot, plain = "src/app/hot.py", "src/app/plain.py"
+    # Two methods of one name, so counts kept by name would give another bar.
+    twins = "".join(
+        f"class {c}:\n" + "".join(f"    {row}\n" if row else "\n" for row in body.split("\n"))
+        for c in ("One", "Two")
+        for body in [_steps_of("run", 9).rstrip()]
+    )
+    _write(
+        incremental,
+        {
+            hot: _steps_of("six", 9, 11) + _steps_of("eight", 9, 11),
+            plain: _steps_of("plain", 9) + twins,
+            "pyproject.toml": "[project]\nname = 'parity'\n",
+        },
+    )
+    _commit(incremental, "feat: seed")
+
+    def change(path: str, function: str, line: int, nth: int = 0) -> None:
+        text = (incremental / path).read_text(encoding="utf-8")
+        at = -1
+        for _ in range(nth + 1):
+            at = text.index(f"def {function}(", at + 1)
+        at = text.index(f"s{line} = 0", at)
+        _write(incremental, {path: text[:at] + f"s{line} = 1" + text[at + len("s0 = 0") :]})
+
+    for i in range(1, 8):
+        if i < 6:
+            change(hot, "six", i)
+        change(hot, "eight", i)
+        _commit(incremental, f"feat: change {i}")
+        if i < 6:
+            change(plain, "run", i)
+        change(plain, "run", i, nth=1)
+        _commit(incremental, f"feat: change plain {i}")
+    runner = CliRunner()
+
+    def bar_and_hotspots(repo: Path) -> tuple[int | None, set]:
+        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+            ((bar,),) = conn.execute("SELECT function_mod_p80 FROM repositories").fetchall()
+        findings = _health_rows(repo)[1]
+        return bar, {row[2] for row in findings if row[1] == "function_hotspot"}
+
+    def use(repo: Path) -> None:
+        monkeypatch.setenv(
+            "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}"
+        )
+
+    use(incremental)
+    _invoke(runner, incremental, *_INIT)
+    assert bar_and_hotspots(incremental) == (8, {"eight"})
+
+    def lower() -> None:
+        text = "".join(_steps_of(f"small{i}", 2) for i in range(10))
+        for i in range(5):
+            _write(incremental, {"src/app/small.py": text + f"\nN = {i}\n"})
+            _commit(incremental, f"feat: small {i}")
+
+    def rename() -> None:
+        _git(incremental, "mv", hot, "src/app/moved.py")
+        _commit(incremental, "refactor: rename")
+
+    def delete() -> None:
+        (incremental / "src/app/small.py").unlink()
+        _commit(incremental, "chore: drop small")
+
+    def edit() -> None:
+        for i in range(6, 9):
+            change("src/app/moved.py", "six", i)
+            _commit(incremental, f"feat: change moved {i}")
+
+    def grow() -> None:
+        # Past the size whose blame health reads.
+        text = (incremental / "src/app/moved.py").read_text(encoding="utf-8")
+        _write(incremental, {"src/app/moved.py": text + f"# {'x' * 77}\n" * 1400})
+        _commit(incremental, "docs: notes")
+
+    def empty() -> None:
+        _write(incremental, {"src/app/moved.py": "A = 1\n", plain: "B = 1\n"})
+        _commit(incremental, "refactor: constants")
+
+    def update() -> None:
+        _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+
+    def rescore_in_a_workspace() -> None:
+        asyncio.run(update_single_repo_index(incremental, rescore_health=True))
+
+    for step, (move, follow, expected) in enumerate(
+        (
+            (lower, update, (6, {"six", "eight"})),
+            (rename, update, (6, {"six", "eight"})),
+            (delete, update, (8, {"eight"})),
+            (edit, rescore_in_a_workspace, (9, {"six"})),
+            (grow, rescore_in_a_workspace, (8, set())),
+            (empty, update, (None, set())),
+        )
+    ):
+        move()
+        use(incremental)
+        follow()
+        control = tmp_path / f"control{step}" / "repo"
+        shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+        use(control)
+        _invoke(runner, control, *_INIT)
+        assert bar_and_hotspots(incremental) == bar_and_hotspots(control)
+        assert _health_rows(incremental) == _health_rows(control)
+        assert bar_and_hotspots(incremental) == expected
+
+    # An index from before the counts were kept: its bar stays, whatever a run blames.
+    db = incremental / ".repowise" / "wiki.db"
+    for follow in (update, rescore_in_a_workspace):
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE repositories SET function_churn = NULL, function_mod_p80 = 7")
+        lower()
+        use(incremental)
+        follow()
+        with closing(sqlite3.connect(db)) as conn:
+            kept = conn.execute("SELECT function_churn, function_mod_p80 FROM repositories")
+            assert kept.fetchall() == [(None, 7)]
 
 
 def test_a_copied_assertion_block_edited_on_one_side_moves_the_other(

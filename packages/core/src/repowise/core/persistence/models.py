@@ -142,6 +142,11 @@ class Repository(Base):
     # not flip between ``init`` and ``update`` (issue #1484). NULL until the
     # first full index after this field landed, where the reader falls back.
     function_mod_p80: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # What that percentile is taken from: each file's function changes
+    # (``analysis.health.function_churn``), zlib-packed JSON, so an update can
+    # put its files' counts in and move the bar. NULL until a full index
+    # counts them. Deferred: only the health writers read it.
+    function_churn: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     # ``graph_fingerprint()`` of the build that last wrote this repo's
     # ``graph_edges``. An incremental update only rewrites the git-changed
     # files' edges, so a query/extractor change would otherwise reach a file

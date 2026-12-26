@@ -8,6 +8,7 @@ from repowise.core.analysis.health.biomarkers.function_hotspot import (
     refresh_replayed,
 )
 from repowise.core.analysis.health.complexity import FunctionComplexity
+from repowise.core.analysis.health.function_churn import measure
 from repowise.core.analysis.health.models import Severity
 from repowise.core.ingestion.git_indexer.function_blame import BlameIndex
 
@@ -58,7 +59,7 @@ def _ctx(
         has_test_file=False,
         module=None,
         all_functions=(fc,),
-        blame_index=blame,
+        hotspot_candidates=measure([fc], [fc], blame)[1] if blame else [],
         repo_function_mod_p80=p80,
     )
 
