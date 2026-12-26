@@ -119,6 +119,11 @@ def _context(source: str, call: str = "work(") -> str:
         # A quote mark in a comment, a string or a regex opens no string.
         ("function run() {\n  // a ` mark\n  for (const v of xs) {\n    work(v);\n  }\n}", "loop"),
         ("function run() {\n  s = s.replace(/`/g, '');\n  if (ok) {\n    work();\n  }\n}", "conditional"),
+        ("function run() {\n  a();// a ` mark\n  if (ok) {\n    b();// a ` mark\n    work();\n  }\n}", "conditional"),
+        ("function run() {\n  /* a ` mark\n  */\n  if (ok) {\n    /* a ` mark\n    */\n    work();\n  }\n}", "conditional"),
+        ("function run() {\n  if (s) {\n    return /`/.test(s);\n  }\n  for (x of s) {\n    a(`t`);\n    work();\n  }\n}", "loop"),
+        # An OCaml variant: a mark that never opens a string.
+        ("let run x =\n  let a = `Foo in\n  if x then\n    let b = `Bar in\n    work(a)", "conditional"),
         ("def run():\n    q = \"'''\"\n    for v in xs:\n        work(v)", "loop"),
     ],
 )

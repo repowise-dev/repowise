@@ -136,7 +136,9 @@ def _titles(plans: Sequence[FlowPlan]) -> Callable[[str, Entry | Start], str]:
     the first entry of that function gets the link.
     """
     by_name = {
-        (p.kind, name, p.steps[0].path): p.title for p in reversed(plans) for name in p.names or (p.public,)
+        (p.kind, name, p.steps[0].path): p.title
+        for p in reversed(plans)
+        for name in p.names or (p.public,)
     }
     by_node = {p.entry_id: p.title for p in plans if p.kind == FUNCTION}
     return lambda kind, e: by_name.get((kind, e.name, e.file)) or by_node.pop(e.node, "")

@@ -73,8 +73,8 @@ _LINE_COMMENT = re.compile(r"(?<!\\)//.*|(?:^|(?<=\s))#\s.*")
 _MULTILINE_QUOTES = ('"""', "'''", "`")
 # What can hold a quote mark that opens nothing: strings, comments, a regex literal.
 _TOKEN = re.compile(
-    rf"\"\"\"|'''|{_STRING.pattern}|`|/\*.*?\*/|^\s*\*.*|(?:^|(?<=\s))(?://|#).*"
-    r"|(?<=[(,=])\s*/(?![/*])(?:\\.|[^/\\])+/"
+    rf"\"\"\"|'''|{_STRING.pattern}|`|/\*.*?\*/|^\s*\*.*|(?:^|(?<=[\s;]))(?://|#).*"
+    r"|(?:(?<=[(,=])|(?<=\breturn))\s*/(?![/*])(?:\\.|[^/\\])+/"
 )
 # ``super().save()``, ``base.Save()``: the method of the base itself, never an override.
 _ON_BASE = re.compile(r"\b(?:super(?:\([^()]*\))?\s*(?:\.|::)|base\.|parent::)\s*$")
@@ -323,7 +323,8 @@ def _folded(
     """*lines* with each multi-line string above *line* folded into the line it opens on,
     and the line and column where the one around *line* opens.
 
-    The text of a string has an indent of its own, and its words are not blocks.
+    The text of a string has an indent of its own, and its words are not blocks. A line
+    as deep as the opening one stays: it ends no block, and the mark may open no string.
     """
     if not any(mark in t for t in lines[def_line - 1 : line - 1] for mark in _MULTILINE_QUOTES):
         return lines, None
@@ -331,8 +332,9 @@ def _folded(
     for number in range(def_line, line):
         text, at = lines[number - 1], 0
         if quote:
-            out[number - 1] = ""
             close = text.find(quote)
+            if close >= 0 or _indent(text) < _indent(lines[home - 1]):
+                out[number - 1] = ""
             if close < 0:
                 continue
             at = len(out[home - 1])
