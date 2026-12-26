@@ -76,10 +76,7 @@ def analyzer_config(repo_path: Path, paths: list[str]) -> dict | None:
     """The repo's ``.repowise/health-rules.json`` as analyzer config, or ``None``."""
     from repowise.core.analysis.health.config import HealthConfig
 
-    health_cfg = HealthConfig.load(repo_path)
-    if not (health_cfg.disabled_biomarkers or health_cfg.rules):
-        return None
-    return health_cfg.to_analyzer_config(paths)
+    return HealthConfig.analyzer_config(repo_path, paths)
 
 
 def _index_inputs(repo_path: Path) -> IndexInputs:
