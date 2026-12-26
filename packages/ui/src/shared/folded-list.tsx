@@ -12,11 +12,13 @@ export interface FoldedListProps {
   limit?: number;
   /** The real count, when the server sent only part of the list. */
   total?: number | undefined;
+  /** Without the hairlines, for lines inside a row that already has one. */
+  plain?: boolean;
   className?: string;
 }
 
 /** Hairline rows that fold past `limit`, and say how many exist beyond the ones sent. */
-export function FoldedList({ children, limit = 10, total, className }: FoldedListProps) {
+export function FoldedList({ children, limit = 10, total, plain = false, className }: FoldedListProps) {
   const [open, setOpen] = useState(false);
   const rows = Children.toArray(children);
   const foldable = rows.length > limit;
@@ -29,7 +31,7 @@ export function FoldedList({ children, limit = 10, total, className }: FoldedLis
 
   return (
     <div className={cn("min-w-0", className)}>
-      <ul className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
+      <ul className={plain ? undefined : "divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]"}>
         {shown}
       </ul>
       {foldable ? (

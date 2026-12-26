@@ -401,7 +401,7 @@ export function FindingsView({ adapter }: { adapter: CodeHealthAdapter }) {
     <div className="space-y-6">
       <div className="space-y-3">
         <div className="flex flex-wrap items-baseline gap-2">
-          <h3 className="text-sm font-medium uppercase tracking-wider text-[var(--color-text-tertiary)]">
+          <h3 className="text-base font-semibold tracking-tight text-[var(--color-text-primary)]">
             Fix next
           </h3>
           {queue && !queueValidating ? (

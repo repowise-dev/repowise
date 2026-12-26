@@ -353,7 +353,7 @@ describe("PerformanceView states", () => {
     expect(await screen.findByText("Add runtime evidence to rank by measured time")).toBeTruthy();
     expect(screen.getByText(".benchmarks/run.json")).toBeTruthy();
     expect(screen.queryByText(/No performance changes/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("repowise evidence setup --format json");
     expect(screen.getByText("repowise evidence setup")).toBeTruthy();
@@ -381,7 +381,7 @@ describe("PerformanceView states", () => {
     expect(await screen.findByText("Add runtime evidence to rank by measured time")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Read the setup guide" })).toBeTruthy();
     expect(screen.queryByText("repowise evidence setup")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });
@@ -397,7 +397,7 @@ describe("PerformanceView states", () => {
       />,
     );
     expect(await screen.findByText("Ranked by code shape.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });

@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
 import { withInlineCode } from "../shared/inline-code";
+import { SlashBreaks } from "../shared/file-path";
+import { FoldedList } from "../shared/folded-list";
 import { disambiguateBasenames } from "../lib/format";
 import type { CommitHealthFinding } from "@repowise-dev/types/git";
 import { attributionKind, groupFindingsByFile, movedFromLabel } from "./health-delta";
@@ -97,17 +99,17 @@ function FileGroup<F extends CommitHealthFinding>({
     // `group/row` so a per-row prompt action reveals on hover and focus within.
     <section className="group/row py-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="min-w-0 font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]" title={group.path}>
-          {label}
+        <span className="min-w-0 font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:break-word]" title={group.path}>
+          <SlashBreaks text={label} />
         </span>
         <span className="text-xs text-[var(--color-text-tertiary)]">{l.count(group.findings.length)}</span>
         {action && <span className="ml-auto">{action}</span>}
       </div>
-      <ul className="mt-1">
+      <FoldedList plain className="mt-1">
         {group.findings.map((f) => (
           <FindingRow key={`${f.line_start ?? 0}:${f.biomarker_type}:${f.symbol ?? ""}`} f={f} l={l} />
         ))}
-      </ul>
+      </FoldedList>
     </section>
   );
 }

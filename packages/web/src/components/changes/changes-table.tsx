@@ -111,8 +111,8 @@ export function ChangesTable({ repoId, rows }: { repoId: string; rows: ChangeLis
     },
   ];
   return (
-    <div className="overflow-hidden rounded-lg border border-[var(--color-border-default)]">
-      <ResponsiveTable columns={columns} rows={rows} rowKey={(c) => c.id} stacked="sm" bare />
+    <div className="border-y border-[var(--color-border-default)]">
+      <ResponsiveTable columns={columns} rows={rows} rowKey={(c) => c.id} stacked="sm" />
     </div>
   );
 }

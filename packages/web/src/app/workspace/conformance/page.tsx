@@ -10,7 +10,7 @@ import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede, LedeLink } from "@repowise-dev/ui/shared/page-lede";
 import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
-import { OverviewSection, SectionLink } from "@repowise-dev/ui/overview";
+import { OverviewSection } from "@repowise-dev/ui/overview";
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
 import { buildDsm, DsmMatrixView } from "@repowise-dev/ui/workspace/dsm";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
@@ -187,11 +187,6 @@ export default async function ConformancePage() {
       <OverviewSection
         title={t("dsmTitle")}
         description={t("dsmDescription")}
-        action={
-          <SectionLink href="/workspace/system-map" LinkComponent={Link}>
-            {t("dsmSystemMapLink")}
-          </SectionLink>
-        }
       >
         <DsmMatrixView matrix={matrix} {...(metrics ? { metrics } : {})} />
       </OverviewSection>

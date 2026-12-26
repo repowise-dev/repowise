@@ -149,7 +149,7 @@ export function SavingsChecks({
 
   const header = (
     <div className="border-b border-[var(--color-border-default)] pb-3">
-      <h2 className="text-[18px] font-semibold text-[var(--color-text-primary)]">{copy.title}</h2>
+      <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">{copy.title}</h2>
       <p className="mt-0.5 max-w-[72ch] text-xs text-[var(--color-text-tertiary)]">{copy.sub}</p>
     </div>
   );
@@ -494,7 +494,7 @@ function AgentTools({
               {[copy.colAgent, copy.colProfile, copy.colTools, copy.colLastCall].map((label) => (
                 <th
                   key={label}
-                  className="whitespace-nowrap border-b border-[var(--color-border-default)] py-2.5 pr-4 text-left font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--color-text-tertiary)]"
+                  className="whitespace-nowrap border-b border-[var(--color-border-default)] py-2.5 pr-4 text-left font-mono text-[10px] font-normal uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]"
                 >
                   {label}
                 </th>

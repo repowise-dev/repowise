@@ -11,6 +11,7 @@ import {
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
 import { HealthBar } from "./health-bar";
+import { TABLE_HEAD } from "../shared/table-styles";
 import { NAME_LINK } from "./page-section";
 
 export interface WorkspaceRepoRow {
@@ -59,7 +60,8 @@ export function WorkspaceRepoRows({
       <div
         aria-hidden
         className={cn(
-          "hidden items-end gap-x-6 border-b border-[var(--color-border-default)] py-2 text-xs text-[var(--color-text-tertiary)] @3xl:grid",
+          TABLE_HEAD,
+          "hidden items-end gap-x-6 border-b border-[var(--color-border-default)] py-2 @3xl:grid",
           COLS,
         )}
       >

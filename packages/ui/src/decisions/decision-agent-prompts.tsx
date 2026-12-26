@@ -140,7 +140,7 @@ export function DecisionAgentHero({
   eyebrow = "Hand off to your agent",
   heading,
   description,
-  copyLabel = "Copy prompt for your agent",
+  copyLabel = "Copy prompt",
   copiedLabel = "Copied. Paste it into your agent.",
   failedLabel = "Couldn't copy. Select the preview and copy it by hand.",
   footnote,

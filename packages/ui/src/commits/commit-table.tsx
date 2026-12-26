@@ -176,7 +176,7 @@ export function CommitList({
     return <EmptyState title="No matches" description="Try adjusting your search or filters." />;
   }
   return (
-    <div className="overflow-hidden rounded-lg border border-[var(--color-border-default)]">
+    <div className="border-y border-[var(--color-border-default)]">
       <ResponsiveTable
         columns={cols}
         rows={shown.map((c, i) => ({ ...c, _idx: i }))}
@@ -184,7 +184,6 @@ export function CommitList({
         caption="Commits, each led by what it did to code health"
         {...(onSelect ? { onRowClick: onSelect } : {})}
         stacked="sm"
-        bare
       />
       {total != null && (
         <ResultsFooter

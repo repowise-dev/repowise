@@ -18,7 +18,6 @@
 
 import { useCallback, useState } from "react";
 import Link from "next/link";
-import { ListTree } from "lucide-react";
 import { CodeGraphTree } from "@repowise-dev/ui/graph/code-graph-tree";
 import { GraphTruncationBanner, truncationFigures } from "@repowise-dev/ui/graph/graph-truncation-banner";
 import {
@@ -26,6 +25,7 @@ import {
   type GraphScope,
 } from "@repowise-dev/ui/graph/graph-scope-controls";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
+import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
 import { toFriendlyMessage } from "@repowise-dev/ui/lib/errors";
 import { useGraph } from "@/lib/hooks/use-graph";
@@ -62,25 +62,12 @@ export function CodeGraphTreeView({
   }
 
   return (
-    <div className="max-w-[1600px] space-y-5 p-4 sm:p-6">
-      <div className="flex flex-col gap-3 border-b border-[var(--color-border-default)] pb-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="mb-1 flex items-center gap-2 text-xl font-semibold text-[var(--color-text-primary)]">
-            <ListTree className="h-5 w-5 text-[var(--color-text-secondary)]" />
-            Code graph tree
-          </h1>
-          <p className="max-w-3xl text-sm text-[var(--color-text-secondary)]">
-            The same files and dependencies the Map draws, as a tree you can open. Expand a
-            directory to walk it, then a file to see the types it imports and which file each
-            one comes from. Counts are read off this payload, so the tree and the map never
-            disagree about how many files are in it.
-          </p>
-        </div>
-        <div className="shrink-0">
-          <GraphScopeSwitcher scope={scope} onScopeChange={onScopeChange} copy={mapCopy.scope} />
-        </div>
-      </div>
-
+    <PageShell
+      maxWidth="wide"
+      title="Code graph tree"
+      description="The same files and dependencies the Map draws, as a tree you can open. Expand a directory to walk it, then a file to see the types it imports and which file each one comes from."
+      actions={<GraphScopeSwitcher scope={scope} onScopeChange={onScopeChange} copy={mapCopy.scope} />}
+    >
       {graph?.truncated && graph.total_node_count != null && (
         <GraphTruncationBanner
           {...truncationFigures(graph)}
@@ -96,6 +83,6 @@ export function CodeGraphTreeView({
         fileHref={fileHref}
         LinkComponent={Link}
       />
-    </div>
+    </PageShell>
   );
 }

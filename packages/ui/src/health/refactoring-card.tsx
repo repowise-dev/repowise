@@ -26,6 +26,7 @@ import { PreviewBadge } from "./preview-badge";
 import { AiPromptButton } from "./ai-prompt-button";
 import { AGENT_PROMPT_LABEL } from "./ai-prompt-action";
 import { cn } from "../lib/cn";
+import { withInlineCode } from "../shared/inline-code";
 
 export type EffortBucket = "S" | "M" | "L" | "XL";
 
@@ -239,12 +240,12 @@ export function HealthWorkItemCard({
         </span>
       </button>
       <p className="max-w-[90ch] text-xs text-[var(--color-text-secondary)] line-clamp-2">
-        {target.primary_reason}
+        {withInlineCode(target.primary_reason)}
       </p>
       {/* The action comes from core, per marker; the row never writes one. */}
       {target.primary_suggestion ? (
         <p className="max-w-[90ch] text-xs text-[var(--color-text-secondary)] line-clamp-3">
-          {target.primary_suggestion}
+          {withInlineCode(target.primary_suggestion)}
         </p>
       ) : null}
       {watch ? (
@@ -290,7 +291,7 @@ export function HealthWorkItemCard({
                 <FindingLine lineStart={f.line_start} />
                 <ImpactFigure impact={f.health_impact} className="ml-auto text-xs" />
               </div>
-              <p className="max-w-[90ch] text-xs text-[var(--color-text-tertiary)] line-clamp-2">{f.reason}</p>
+              <p className="max-w-[90ch] text-xs text-[var(--color-text-tertiary)] line-clamp-2">{withInlineCode(f.reason)}</p>
               <FindingOpportunityLink
                 opportunity={shownOpportunity}
                 biomarkerType={f.biomarker_type}
