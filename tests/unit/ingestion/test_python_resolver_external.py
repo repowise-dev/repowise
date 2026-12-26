@@ -9,6 +9,8 @@ own directory, and nothing else (no stem guesses, no self-imports).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import networkx as nx
 import pytest
 
@@ -454,3 +456,47 @@ def test_graph_does_not_call_a_vendored_stdlib_shadow(tmp_path) -> None:
     )
     assert ("plugins/adapter/client.py::read", "plugins/adapter/helper.py::other") in edges
     assert ("plugins/adapter/client.py::read", "vendor/signal/__init__.py::getsignal") not in edges
+
+
+ROOT_PACKAGE = {"__init__.py", "utils.py", "tools/__init__.py", "tools/names.py"}
+
+
+def _root_ctx(folder: str, paths: set[str] = ROOT_PACKAGE) -> ResolverContext:
+    return ResolverContext(
+        path_set=set(paths), stem_map={}, graph=nx.DiGraph(), repo_path=Path("/src") / folder
+    )
+
+
+@pytest.mark.parametrize("folder", ["demo", "demo-master", "demo-main"])
+def test_root_package_imports_itself_by_name(folder: str) -> None:
+    ctx = _root_ctx(folder)
+    assert resolve_python_import("demo.tools.names", "utils.py", ctx) == "tools/names.py"
+    assert resolve_python_import("demo.tools", "utils.py", ctx) == "tools/__init__.py"
+    assert resolve_python_import("demo", "utils.py", ctx) == "__init__.py"
+    assert resolve_python_import_all(_imp("demo", ["utils"]), "tools/names.py", ctx) == (
+        "utils.py",
+    )
+    assert not ctx.graph.nodes
+
+
+def test_root_package_does_not_claim_other_packages() -> None:
+    ctx = _root_ctx("demo")
+    assert resolve_python_import("requests.utils", "utils.py", ctx) == "external:requests.utils"
+    assert resolve_python_import("demo.missing", "utils.py", ctx) == "external:demo.missing"
+
+
+@pytest.mark.parametrize("folder", ["requests-demo", "demo-1.2", "my-copy"])
+def test_root_package_in_a_renamed_folder_stays_external(folder: str) -> None:
+    ctx = _root_ctx(folder)
+    assert resolve_python_import("requests.utils", "utils.py", ctx) == "external:requests.utils"
+    assert resolve_python_import("demo.utils", "tools/names.py", ctx) == "external:demo.utils"
+
+
+def test_root_without_init_is_not_a_package() -> None:
+    ctx = _root_ctx("demo", ROOT_PACKAGE - {"__init__.py"})
+    assert resolve_python_import("demo.utils", "tools/names.py", ctx) == "external:demo.utils"
+
+
+def test_root_package_named_like_a_stdlib_module_stays_external() -> None:
+    ctx = _root_ctx("json")
+    assert resolve_python_import("json.utils", "tools/names.py", ctx) == "external:json.utils"
