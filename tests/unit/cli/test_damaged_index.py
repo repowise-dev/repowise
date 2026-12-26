@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -152,6 +153,7 @@ _READERS = [
     ("context", "app.py", "--path", "{repo}"),
     ("why", "app.py", "--path", "{repo}"),
     ("symbol", "app.py::pay", "--path", "{repo}"),
+    ("decision", "list", "{repo}"),
 ]
 
 
@@ -175,6 +177,50 @@ def test_a_command_that_reads_the_index_gives_a_person_the_way_out(
     payload = json.loads(document.output[document.output.index("{") :])
     assert "is damaged and cannot be read" in payload["error"]
     assert payload["remedy"].startswith("Move wiki.db")
+
+
+@pytest.mark.parametrize("table", ["health_file_metrics", "decision_records"])
+async def test_status_ends_on_damage_in_a_table_behind_the_pages(repo: Path, table: str) -> None:
+    db = await _store(repo)
+    con = sqlite3.connect(db)
+    con.execute(
+        "INSERT INTO repositories (id, name, url, local_path, default_branch, settings_json, "
+        "created_at, updated_at) VALUES ('r', 'shop', '', ?, 'main', '{}', "
+        "'2026-01-01 00:00:00', '2026-01-01 00:00:00')",
+        (str(repo),),
+    )
+    con.commit()
+    pages = con.execute("SELECT rootpage FROM sqlite_master WHERE tbl_name = ?", (table,)).fetchall()
+    (size,) = con.execute("PRAGMA page_size").fetchone()
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    con.close()
+    with db.open("r+b") as f:
+        for (page,) in pages:
+            f.seek((page - 1) * size)
+            f.write(b"\xff" * size)
+
+    result = await asyncio.to_thread(CliRunner().invoke, cli, ["status", str(repo)])
+
+    assert result.exit_code == 1, result.output
+    assert "is damaged and cannot be read" in result.output
+
+
+@pytest.mark.parametrize(
+    "command", [("risk", "HEAD"), ("impacted-tests", "HEAD"), ("coverage", "check")]
+)
+def test_a_command_that_answers_without_an_index_names_the_damage(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...]
+) -> None:
+    monkeypatch.chdir(repo)
+    without = CliRunner().invoke(cli, command)
+    get_repo_db_path(repo).write_text("not a database", encoding="utf-8")
+    _note_damage.cache_clear()
+
+    result = CliRunner().invoke(cli, command)
+
+    assert result.exit_code == without.exit_code, result.output
+    assert "is damaged and cannot be read" in result.output
+    assert "Going on without it" in result.output
 
 
 async def test_a_gate_goes_on_without_the_index_and_says_so(

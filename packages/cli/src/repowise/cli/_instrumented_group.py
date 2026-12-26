@@ -357,8 +357,14 @@ class InstrumentedGroup(click.Group):
             # Only the exception that actually ends the command reports its
             # reason. Recording at the raise site instead attributed a failure
             # to runs that caught it and went on to succeed.
-            _report_reason(exc)
             _record_group_leaves(exc)
+            from repowise.core.damaged_index import damaged_index
+
+            # A command may have put its own message around the damage.
+            stop = _plain_stop(exc, ctx) if damaged_index(exc) else None
+            _report_reason(stop or exc)
+            if stop is not None:
+                raise stop from exc
             raise
         except Exception as exc:
             if _stdout_closed(exc):

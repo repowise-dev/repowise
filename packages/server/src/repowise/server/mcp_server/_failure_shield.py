@@ -243,7 +243,14 @@ def _shape_broken_install(exc: Exception) -> dict[str, Any]:
 def _shape_internal_error(tool: str, exc: Exception, long_running: bool) -> dict[str, Any]:
     """Success-shaped response for an unexpected internal failure."""
     if damage := damaged_index(exc):
-        return _shape_store_unavailable(Exception(" ".join(damage)))
+        return {
+            "error": damage[0],
+            "remedy": f"Fixing it is the user's step: tell them once. {damage[1]}",
+            "guidance": (
+                "A call that reads the damaged part fails the same way until then: answer "
+                "that question with your own file-reading and searching tools."
+            ),
+        }
     # The driver's own words: SQLAlchemy appends the statement and its parameters.
     cause = getattr(exc, "orig", None) or exc
     return {
