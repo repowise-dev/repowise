@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useFormatter, useTranslations } from "next-intl";
 import { Skeleton, SkeletonRegion } from "@repowise-dev/ui/ui/skeleton";
 import { Button } from "@repowise-dev/ui/ui/button";
-import { RowPromptAction } from "@repowise-dev/ui/health/row-prompt-action";
 import { SettingsRow, SettingsRows } from "@repowise-dev/ui/settings";
 import { hostedLink } from "@/lib/hosted";
 import type { RepoResponse } from "@/lib/api/types";
@@ -19,23 +18,23 @@ import { SetupRing, useSetupProgress, useSetupProgressText } from "./setup-entry
 
 /**
  * One Setup row as a settings row: what it is, its status and one line of
- * detail on the left; its control and the agent prompt on the right.
+ * detail on the left; the agent prompt and its control on the right, the
+ * control last so every row ends on one edge.
  */
 function SetupSettingRow({
   row,
   action,
-  onOpenPrompt,
 }: {
   row: SetupRow;
   action: ReactNode;
-  onOpenPrompt: () => void;
 }) {
   const text = useSetupText();
-  const title = text(row.title);
+  const promptLeads = row.action?.kind === "prompt";
   return (
     <SettingsRow
-      className="group/row"
-      label={title}
+      inline
+      className="group/row max-sm:flex-col max-sm:gap-2"
+      label={text(row.title)}
       hint={
         <>
           <span className="mr-1.5 inline-flex items-center gap-1.5 text-[var(--color-text-secondary)]">
@@ -46,9 +45,9 @@ function SetupSettingRow({
         </>
       }
     >
-      <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-        {row.action?.kind === "prompt" ? <SetupPrompt row={row} /> : action}
-        {row.action?.kind !== "prompt" && <RowPromptAction onClick={onOpenPrompt} subject={title} />}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <SetupPrompt row={row} quiet={!promptLeads} />
+        {!promptLeads && action}
       </div>
     </SettingsRow>
   );
@@ -80,12 +79,7 @@ function SetupRowsBlock({ repoId, rows }: { repoId: string; rows: SetupRow[] }) 
   return (
     <>
       {rows.map((row) => (
-        <SetupSettingRow
-          key={row.id}
-          row={row}
-          action={controls.actionFor(row)}
-          onOpenPrompt={() => controls.openRowPrompt(row)}
-        />
+        <SetupSettingRow key={row.id} row={row} action={controls.actionFor(row)} />
       ))}
       {controls.dialogs}
     </>
@@ -157,12 +151,10 @@ export function RepoAgentRows({ repoId, repoName }: { repoId: string; repoName: 
 export function HostedAgentsRow() {
   const t = useTranslations("setup.row.agents");
   return (
-    <SettingsRow label={t("hostedTitle")} hint={t("hostedDetail")}>
-      <div className="flex sm:justify-end">
-        <a href={hostedLink("settings_agents", "mcp")} target="_blank" rel="noopener noreferrer" className={SETTINGS_LINK}>
-          {t("hostedLink")}
-        </a>
-      </div>
+    <SettingsRow inline label={t("hostedTitle")} hint={t("hostedDetail")}>
+      <a href={hostedLink("settings_agents", "mcp")} target="_blank" rel="noopener noreferrer" className={SETTINGS_LINK}>
+        {t("hostedLink")}
+      </a>
     </SettingsRow>
   );
 }
@@ -198,7 +190,7 @@ function RepoLinkRows({
           className="flex items-center justify-between gap-3 border-b border-[var(--color-border-default)] py-2.5 last:border-b-0"
         >
           <span className="min-w-0">
-            <span className="block truncate text-sm text-[var(--color-text-primary)]">{repo.name}</span>
+            <span className="block text-sm [overflow-wrap:anywhere] text-[var(--color-text-primary)]">{repo.name}</span>
             {detail?.(repo)}
           </span>
           <Link href={hrefFor(repo.id)} className={SETTINGS_LINK} aria-label={linkAria(repo.name)}>

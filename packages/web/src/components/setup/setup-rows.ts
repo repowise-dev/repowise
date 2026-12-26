@@ -21,7 +21,7 @@ export type SetupMsg =
   | { key: string; values?: Record<string, string | number> }
   | { text: string };
 
-export type SetupTone = "done" | "waiting" | "attention" | "off" | "found" | "model";
+export type SetupTone = "done" | "waiting" | "attention" | "off" | "found" | "model" | "failed";
 
 export type SetupHook = "post-commit" | "rewrite";
 
@@ -827,7 +827,8 @@ function checkRow(check: NonNullable<SetupResponse["checks"]>[number], o: Derive
   const detail = withoutRunHint(check.detail ?? "", command);
   return {
     id: `check-${check.id}`,
-    tone: "attention",
+    // The whole group is a list of things to fix, so only a failed check is marked.
+    tone: check.level === "fail" ? "failed" : "off",
     status: msg(check.level === "fail" ? "check.statusFail" : "check.statusWarn"),
     title: { text: check.name },
     detail: { text: detail },
