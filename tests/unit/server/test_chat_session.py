@@ -12,6 +12,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import asdict, replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -816,6 +817,26 @@ def test_a_views_id_never_verifies_a_figure():
     }
     figures = check_figures("3 fixes, 42 callers.", _view_sources([part])).figures
     assert [(f.text, f.verified) for f in figures] == [("3", True), ("42", False)]
+
+
+@pytest.mark.parametrize("reference", ["latest:get_risk", "placeholder"])
+async def test_an_id_in_a_view_tools_result_never_verifies_a_figure(store, monkeypatch, reference):
+    """The receipt names the result ``latest:`` picked; a refusal lists every id."""
+    artifact_id = "eeeeeeeeeeee42aaaaaaaaaaaaaaaaaa"
+    monkeypatch.setattr(
+        "repowise.server.chat_views.uuid4", lambda: SimpleNamespace(hex=artifact_id)
+    )
+    provider = ScriptedProvider(
+        [
+            [_tool("t1", "get_risk"), _tool("t2", SHOW_VIEW_TOOL, _table(reference))],
+            [_text("3 fixes, 42 callers.")],
+        ]
+    )
+    result = await (await _open(store, provider)).send("table of risk")
+
+    # The model still reads the id.
+    assert artifact_id in provider.calls[1]["messages"][-1]["content"]
+    assert [(f["text"], f["verified"]) for f in result.figures] == [("3", True), ("42", False)]
 
 
 async def test_an_answer_without_figures_stores_no_check(store):

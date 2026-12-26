@@ -658,8 +658,17 @@ def _artifact_sources(tool_calls: list[dict[str, Any]]) -> list[tuple[str | None
     for call in tool_calls:
         artifact = call.get("artifact") or {}
         if isinstance(artifact, dict) and "data" in artifact:
-            sources.append((artifact.get("id"), artifact["data"]))
+            data = artifact["data"]
+            if call.get("name") in VIEW_TOOLS and isinstance(data, dict):
+                if data.get("error_code") == "unknown_artifact":
+                    continue  # it only echoes and lists artifact ids
+                data = {k: v for k, v in data.items() if k not in _RECEIPT_IDS}
+            sources.append((artifact.get("id"), data))
     return sources
+
+
+#: Ids in the receipt a view tool returns; no figure may be verified by one.
+_RECEIPT_IDS = frozenset({"view_id", "resolved_artifact_id", "redrawn_from"})
 
 
 #: Keys ``finish_part`` adds to a view: ids, a commit and a schema number. A digit
