@@ -251,6 +251,7 @@ def test_index_only_finish_preserves_config_only_pinned_embedding_model(tmp_path
         index_only_embedder="ollama",
         exclude_patterns=[],
         resolved_commit_limit=50,
+        keep_written_docs=False,
         opts=SimpleNamespace(commit_limit=None),
         result=SimpleNamespace(),
     )
