@@ -7,6 +7,7 @@ finished error/degrade payload) or returns None to fall through. They run in
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ from repowise.server.mcp_server._symbol_lookup import (
     symbol_id_variants,
 )
 from repowise.server.mcp_server.tool_context.preview import _file_preview_async
+from repowise.server.repo_paths import missing_path_hint, normalize_target_path
 
 
 @dataclass(frozen=True)
@@ -475,6 +477,13 @@ async def _not_found(q: TargetQuery) -> dict[str, Any]:
     if suggestions:
         miss["suggestions"] = suggestions
     miss.update(await _did_you_mean(q.session, q.repo_id, target, exclude_spec=q.exclude_spec))
+    repo_root = str(q.repo_root) if q.repo_root else None
+    if repo_root and "::" not in target:
+        lookup_path = normalize_target_path(q.clean_target, repo_root)
+        if lookup_path:
+            hint = await asyncio.to_thread(missing_path_hint, repo_root, lookup_path)
+            if hint:
+                miss.update(hint)
     return miss
 
 
