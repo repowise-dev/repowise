@@ -30,10 +30,7 @@ import structlog
 from ...code_origin import CodeOrigin, code_origin
 from ...git_refs import project_name
 from ...ingestion.git_indexer.enrich import count_active_contributors
-from ...ingestion.git_indexer.function_blame import (
-    BlameIndex,
-    distinct_commits_in_range,
-)
+from ...ingestion.git_indexer.function_blame import BlameIndex
 
 # Package attribution lives in one place, shared with the traverser and with
 # the `repowise update` backfill, so all three agree on what a package is.
@@ -56,10 +53,11 @@ from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
 from .duplication.isolation import CloneScanAhead
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
-from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig
+from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, _stamp_symbol_lines
 from .file_evaluator import _mark_deepest_block as _mark_deepest_block
 from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
+from .function_churn import FileChurn, as_rows, function_mod_p80, measure, remeasure
 from .models import HealthFileMetricData, HealthFindingData, HealthReport
 from .neighbours import NeighbourFile, StoredSignals, evaluate_neighbours
 from .perf import (
@@ -197,30 +195,6 @@ def _full_repo_p80(
     return value
 
 
-def _compute_repo_function_mod_p80(
-    walked: list[tuple[Any, FileComplexity]],
-    git_meta_map: dict[str, dict],
-) -> int | None:
-    """Compute the repo-wide 80th percentile of per-function modification counts.
-
-    Uses the per-file ``BlameIndex`` produced by the FULL git tier. Returns
-    ``None`` when blame is unavailable on every file (ESSENTIAL tier, or
-    git indexing skipped entirely) — biomarkers treat ``None`` as the
-    "no signal" outcome.
-    """
-    counts: list[int] = []
-    for pf, fcx in walked:
-        meta = git_meta_map.get(pf.file_info.path) or {}
-        idx = meta.get("blame_index")
-        if not isinstance(idx, BlameIndex) or not idx.lines:
-            continue
-        for fc in fcx.functions:
-            mod_count = len(distinct_commits_in_range(idx, fc.start_line, fc.end_line))
-            if mod_count > 0:
-                counts.append(mod_count)
-    return percentile(counts, 0.8)
-
-
 def _dependents_count(graph: Any, path: str) -> int:
     """Distinct files that use *path* in code: co-change is history, and a Go
     package sibling or a synthetic header pair edge uses nothing."""
@@ -332,6 +306,7 @@ class HealthAnalyzer:
         repo_root: Any | None = None,
         source_reader: SourceReader | None = None,
         stored_blame_findings: dict[str, list[Any]] | None = None,
+        stored_function_churn: Mapping[str, FileChurn] | None = None,
         file_dependents: dict[str, int] | None = None,
         tested_files: set[str] | frozenset[str] | None = None,
         walk_cache: HealthWalkCache | None = None,
@@ -390,6 +365,9 @@ class HealthAnalyzer:
         # without a blame index (a re-score from stored git metadata) so the
         # pass does not delete what it cannot recompute.
         self.stored_blame_findings = stored_blame_findings or {}
+        # The index's function changes by path, for the files scored without a
+        # blame index. ``None`` when the index has none.
+        self.stored_function_churn = stored_function_churn
         # An index's ``.repowise`` for a pass over a few files: their clones
         # are spliced against the index's pair state (read-only) so partners
         # this pass never reads still count. ``clone_source`` says where the
@@ -848,10 +826,11 @@ class HealthAnalyzer:
         from repowise.core.pipeline.phase_timing import timed
 
         with timed(timings, "analysis.health.repo_stats"):
+            function_churn = self._function_churn(walked)
             fn_mod_p80 = (
                 repo_function_mod_p80
                 if repo_function_mod_p80 is not None
-                else _compute_repo_function_mod_p80(walked, self.git_meta_map)
+                else function_mod_p80(function_churn or {})
             )
             full_repo_fn_mod_p80 = _full_repo_p80(
                 fn_mod_p80, changed_files, repo_function_mod_p80
@@ -869,7 +848,7 @@ class HealthAnalyzer:
             function_tests = self.test_index.function_tests()
         with timed(timings, "analysis.health.repo_stats"):
             evaluator = self._file_evaluator(
-                run, dup_report, fn_mod_p80, dataflow_cache, function_tests
+                run, dup_report, fn_mod_p80, dataflow_cache, function_tests, function_churn
             )
         with timed(timings, "analysis.health.evaluate"):
             metrics, findings, suggestions = self._evaluate_all(evaluator, walked, on_step)
@@ -896,6 +875,7 @@ class HealthAnalyzer:
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
             repo_function_mod_p80=full_repo_fn_mod_p80,
+            function_churn=function_churn,
             refactoring_suggestions=suggestions,
             performance_plan_policy=PerformancePlanPolicy(
                 enabled=run.performance_fix,
@@ -910,6 +890,7 @@ class HealthAnalyzer:
         fn_mod_p80: int | None,
         dataflow_cache: FileDataflowCache,
         function_tests: FunctionTests | None = None,
+        function_churn: Mapping[str, FileChurn] | None = None,
     ) -> FileEvaluator:
         """The repo-wide inputs every file's evaluation reads, built once per pass."""
         analyzed_paths = {pf.file_info.path for pf in self.parsed_files}
@@ -922,6 +903,7 @@ class HealthAnalyzer:
             run=run,
             graph_view=ImportEdgeView(self.graph) if self.graph is not None else None,
             function_mod_p80=fn_mod_p80,
+            function_churn=function_churn or {},
             dependents_p80=_compute_repo_dependents_p80(self.file_dependents()),
             active_contributors=_compute_repo_active_contributors(self.git_meta_map),
             file_scc_index=build_file_scc_index(self.graph),
@@ -1137,6 +1119,36 @@ class HealthAnalyzer:
                     continue
                 rows.append(fc.fact_row(symbol))
         return rows
+
+    def _function_churn(
+        self, walked: list[tuple[Any, FileComplexity]]
+    ) -> dict[str, FileChurn] | None:
+        """Each walked file's function changes, from its blame or else as stored.
+
+        None when the pass has neither. A file under the commit floor has only a
+        ``history_blame_index``, which still says that this git tier blames.
+        """
+        if self.stored_function_churn is None and not any(
+            meta.get("blame_index") or meta.get("history_blame_index")
+            for meta in self.git_meta_map.values()
+        ):
+            return None
+        out: dict[str, FileChurn] = {}
+        for pf, fcx in walked:
+            path = pf.file_info.path
+            judged = walked_functions(fcx.functions, pf.file_info.language)
+            idx = (self.git_meta_map.get(path) or {}).get("blame_index")
+            if isinstance(idx, BlameIndex) and idx.lines:
+                counts, candidates = measure(fcx.functions, judged, idx)
+            elif stored := (self.stored_function_churn or {}).get(path):
+                counts, candidates = remeasure(stored, judged)
+            else:
+                continue
+            _mark_function_facts(candidates, fcx.functions)
+            _stamp_symbol_lines(candidates, fcx)
+            if rows := as_rows(counts, candidates):
+                out[path] = rows
+        return out
 
     def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:
         """Build the per-function blame rollup from the walked files + the

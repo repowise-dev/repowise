@@ -838,6 +838,13 @@ derives them from merged rows). `update_cmd/` takes the set from
 `change_detector.get_changed_files()` and **upserts** (`upsert_health_metrics`,
 `upsert_health_findings`); full init deletes and inserts (`save_health_*`).
 
+`function_hotspot` judges by a bar over the whole repository, the 80th percentile of
+changes per function. `repositories.function_churn` keeps the counts of every file
+(`function_churn.py`, packed JSON). An update puts in the counts of the files it blamed,
+drops those of deleted files, takes the percentile again and judges every file by it from
+the stored counts (`refresh_unchanged_history`). An index without the counts keeps its bar
+until the next full index.
+
 ---
 
 ## 10. Persistence schema

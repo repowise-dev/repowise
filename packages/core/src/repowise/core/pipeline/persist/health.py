@@ -380,6 +380,22 @@ def _scored_nothing(report: Any) -> bool:
     return not getattr(report, "metrics", None) and not getattr(report, "findings", None)
 
 
+async def _save_function_churn(session: Any, repo_id: str, report: Any) -> None:
+    """The bar function hotspots were judged by, and the changes it comes from.
+
+    An index run without blame has no changes: the older ones go, since its rows do
+    not follow from them, and the bar stays for the next update to score against.
+    """
+    from repowise.core.persistence.crud import set_repo_function_churn
+
+    await set_repo_function_churn(
+        session,
+        repo_id,
+        getattr(report, "function_churn", None),
+        getattr(report, "repo_function_mod_p80", None),
+    )
+
+
 async def save_scores_and_findings(
     session: Any, repo_id: str, report: Any, *, analyzed_commit: str | None, repo_path: Any
 ) -> bool:
@@ -395,6 +411,9 @@ async def save_scores_and_findings(
         session, repo_id, list(report.metrics or []), analyzed_commit=analyzed_commit
     )
     await save_health_findings(session, repo_id, list(report.findings or []))
+    # A pass that could not read git says nothing about the index's own counts.
+    if getattr(report, "function_churn", None) is not None:
+        await _save_function_churn(session, repo_id, report)
     await persist_skipped_generated_placeholders(
         session, repo_id, repo_path=repo_path, analyzed_commit=analyzed_commit
     )
@@ -461,6 +480,7 @@ async def save_full_health_report(
         metrics.extend(gen_metrics)
 
     await save_health_metrics(session, repo_id, metrics, analyzed_commit=analyzed_commit)
+    await _save_function_churn(session, repo_id, hr)
     await _persist_health_subsystems(
         session,
         repo_id,
