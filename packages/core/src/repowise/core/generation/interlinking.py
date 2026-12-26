@@ -166,20 +166,22 @@ class LinkIndex:
         exists, so stale prior ids are harmless as targets. The name of a file
         page counts only without parsed files: with them, a name not known yet is
         of a file that is gone, and must not make a live one ambiguous. Only
-        file-backed, module and symbol pages and the overview, which the name
-        of the repository means, are added.
+        file-backed, module and symbol pages and the overview are added. The
+        overview comes last: the name of the repository means it only when no
+        file or module has that name.
         """
-        for pid in prior_page_ids or ():
-            ptype, _, tpath = str(pid).partition(":")
+        ids = [str(pid) for pid in prior_page_ids or ()]
+        for pid in sorted(ids, key=lambda pid: pid.startswith("repo_overview:")):
+            ptype, _, tpath = pid.partition(":")
             if not tpath:
                 continue
             if ptype in FILE_BACKED_PAGE_TYPES:
-                self.by_target.setdefault(tpath, str(pid))
-                self.by_path.setdefault(tpath, str(pid))
+                self.by_target.setdefault(tpath, pid)
+                self.by_path.setdefault(tpath, pid)
                 if ptype != "file_page" or not self.has_files:
                     _add_file(self.files_by_name, _file_name(tpath), tpath)
             elif ptype in ("module_page", "repo_overview") or (ptype == "symbol_spotlight" and "::" in tpath):
-                self.by_target.setdefault(tpath, str(pid))
+                self.by_target.setdefault(tpath, pid)
 
     def resolve(self, ref: str, page_path: str = "") -> str | None:
         """Resolve a single ref to a ``page_id``; ``None`` if unmatched.
