@@ -81,6 +81,13 @@ export function byAttention(
   };
 }
 
+function localPath(repo: WorkspaceRepoEntry, root?: string | null): string {
+  if (repo.path !== ".") return repo.path;
+  if (!root) return repo.alias;
+  if (/^[A-Za-z]:[\\/]+$/.test(root)) return root;
+  return root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+}
+
 /**
  * One member as a row. Only an indexed repository links anywhere: a member
  * with no index, or no directory, has no Overview to open, and pointing it at
@@ -89,12 +96,13 @@ export function byAttention(
 export function toRow(
   repo: WorkspaceRepoEntry,
   jobs: ReadonlyMap<string, JobResponse> = new Map(),
+  workspaceRoot?: string | null,
 ): RepoRow {
   const status = statusOf(repo);
   return {
     id: repo.alias,
     name: repo.alias,
-    localPath: repo.path,
+    localPath: localPath(repo, workspaceRoot),
     href: status === "indexed" && repo.repo_id ? `/repos/${repo.repo_id}/overview` : null,
     status,
     // The wire carries 0-100; RepoRows reads 0-10.
