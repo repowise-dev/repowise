@@ -23,6 +23,7 @@ from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.persistence.crud import http_routes
 from repowise.core.pipeline import held_routes
 from repowise.core.pipeline.full_index import index_repo_full
+from repowise.core.pipeline.incremental import rescore
 from repowise.core.workspace import repo_routes, statement_sites
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import CONTRACTS_VERSION
@@ -344,15 +345,19 @@ def test_a_gitattributes_edit_reaches_the_file_it_marks(repo: Path, how: str) ->
     assert code_origin.is_vendored_or_generated_path("web/app.py", repo_root=repo)
 
 
+def _update_workspace_of(repo: Path) -> RepoUpdateResult:
+    members = WorkspaceConfig(repos=[RepoEntry(path=repo.name, alias="shop")])
+    (result,) = asyncio.run(update_workspace(repo.parent, members, run_hooks=False))
+    return result
+
+
 def test_a_workspace_scores_a_member_whose_only_change_is_a_mark(repo: Path) -> None:
     """The mark is not committed, so HEAD and the config say the member is up to date."""
     _run("init", repo)
-    members = WorkspaceConfig(repos=[RepoEntry(path=repo.name, alias="shop")])
     head = json.loads((repo / ".repowise" / "state.json").read_text("utf-8"))["last_sync_commit"]
 
     def update() -> RepoUpdateResult:
-        (result,) = asyncio.run(update_workspace(repo.parent, members, run_hooks=False))
-        return result
+        return _update_workspace_of(repo)
 
     assert update().skipped_reason == "up_to_date"
     assert not _repo_staleness(repo, head, False).is_stale
@@ -363,3 +368,31 @@ def test_a_workspace_scores_a_member_whose_only_change_is_a_mark(repo: Path) -> 
     assert _stored(repo)["origins"]["web/app.py"] == "generated"
     assert update().skipped_reason == "up_to_date"
     assert not _repo_staleness(repo, head, False).is_stale
+
+
+@pytest.mark.parametrize("member", ["scoring fails", "docs only"])
+def test_a_workspace_scores_a_marked_member_once(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, member: str
+) -> None:
+    """Whatever comes of the score, the next pass has nothing to do."""
+    tries: list[str] = []
+    real = rescore.rescore_health_from_store
+
+    async def tried(*args: Any, **kwargs: Any) -> Any:
+        tries.append(member)
+        if member == "scoring fails":
+            raise RuntimeError("no score")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(rescore, "rescore_health_from_store", tried)
+    if member == "docs only":
+        _git(repo, "rm", "-rq", "web")
+        (repo / "README.md").write_text("# Shop\n", encoding="utf-8")
+        _git(repo, "add", "README.md")
+        _git(repo, "commit", "-qm", "docs only")
+    _run("init", repo)
+    (repo / ".gitattributes").write_text("web/** linguist-generated\n", encoding="utf-8")
+
+    assert _update_workspace_of(repo).updated
+    assert _update_workspace_of(repo).skipped_reason == "up_to_date"
+    assert tries == [member]

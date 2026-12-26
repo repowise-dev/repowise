@@ -451,11 +451,11 @@ def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[s
 
 
 def health_scores_outdated(repo_path: Path | str, state: dict[str, Any]) -> bool:
-    """Whether the health bucket moved since the scores in *state*'s index were written.
+    """Whether the health bucket moved since the update that wrote *state*.
 
-    Linguist marks in ``.gitattributes`` move it without a config edit, and a
-    re-score that failed leaves it behind. A state without the grouped hashes
-    cannot tell, and a config that does not parse is the update's to report.
+    Linguist marks in ``.gitattributes`` move it without a config edit. A state
+    without the grouped hashes cannot tell, and a config that does not parse is
+    the update's to report.
     """
     stored = state.get("config_dependency_fingerprints")
     if not isinstance(stored, dict):

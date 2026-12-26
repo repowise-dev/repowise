@@ -501,12 +501,10 @@ def _write_repo_state(
         )
 
         state["config_fingerprint"] = config_fingerprint(path)
-        fingerprints = config_dependency_fingerprints(path, config=load_repo_config(path))
-        stored = state.get("config_dependency_fingerprints")
-        if not result.health_rescored and isinstance(stored, dict) and "health" in stored:
-            # A change that is still to be scored stays one for the next update.
-            fingerprints["health"] = stored["health"]
-        state["config_dependency_fingerprints"] = fingerprints
+        # Also after a re-score that failed: one try, not one on every pass.
+        state["config_dependency_fingerprints"] = config_dependency_fingerprints(
+            path, config=load_repo_config(path)
+        )
     # Mark first-time so downstream tooling (status, doctor) can
     # distinguish a never-indexed repo from one that's been
     # updated at least once.
