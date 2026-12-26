@@ -276,10 +276,9 @@ directly.
     prompt for any step left. If the person declines it, run `repowise next
     --dismiss setup` (`repowise next --undismiss setup` offers it again).
     Then run `repowise doctor` again and report.
-    `.repowise/` (the local index) and the coverage report show as untracked;
-    to keep the index out of git, add `/.repowise/*` and
-    `!/.repowise/decisions.yaml` to `.gitignore` (`decisions.yaml` is meant to
-    be committed).
+    The index keeps itself out of git. The coverage report and the
+    `.repowise/` files a team shares (`config.yaml`, `decisions.yaml`) show as
+    untracked: commit them or not, as the team prefers.
 
 ## Modes and upgrades
 

@@ -101,7 +101,7 @@ def test_doctor_ends_on_repowise_next(tmp_path) -> None:
     from repowise.cli.commands.doctor_cmd.command import _next_line
     from repowise.core.setup_state import write_setup_state
 
-    assert _next_line(tmp_path) == "[dim]Next: [bold]repowise next[/bold] lists what is worth doing.[/dim]"
+    assert _next_line(tmp_path, []) == "[dim]Next: [bold]repowise next[/bold] lists what is worth doing.[/dim]"
     (tmp_path / ".repowise").mkdir()
     write_setup_state(tmp_path, open=7)
-    assert "lists the 7 setup steps left." in _next_line(tmp_path)
+    assert "lists the 7 setup steps left." in _next_line(tmp_path, [])

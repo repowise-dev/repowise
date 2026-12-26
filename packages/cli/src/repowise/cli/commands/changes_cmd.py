@@ -48,7 +48,7 @@ async def _list(
     from repowise.core.changes.summary import summaries_for
     from repowise.core.persistence.crud import list_changes
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -69,7 +69,7 @@ async def _show(root: Path, ref: str, *, evidence: bool, refresh: bool) -> dict 
     from repowise.core.persistence.crud import get_change
     from repowise.core.persistence.crud.issue_links import record_linked_issues
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return False
         session, repo_id = opened
@@ -141,7 +141,7 @@ async def _export(
     from repowise.core.changes.period import PeriodRequest, period_evidence
     from repowise.core.changes.record import change_record
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -473,7 +473,7 @@ async def _brief(root: Path, req: object) -> dict | bool | None:
     from repowise.core.changes.briefing import briefing
     from repowise.core.persistence import create_session_factory
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return False
         session, repo_id = opened

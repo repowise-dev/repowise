@@ -432,8 +432,14 @@ class TestUpdateWorkspace:
         assert state["health_analyzer_version"] == HEALTH_ANALYZER_VERSION
         assert state["last_sync_commit"] == head
 
+        ignore = repo / ".repowise" / ".gitignore"
+        assert "!/config.yaml" in ignore.read_text(encoding="utf-8").splitlines()
+        ignore.write_text("/events.key\n", encoding="utf-8")
+
         second = asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))
         assert second[0].skipped_reason == "up_to_date"
+        # An index from before the ignore file gets it without a new commit.
+        assert "!/config.yaml" in ignore.read_text(encoding="utf-8").splitlines()
 
     def test_a_graph_other_code_built_is_rebuilt_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
