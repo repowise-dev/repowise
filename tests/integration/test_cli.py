@@ -7,14 +7,20 @@ import shutil
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.helpers import console, err_console
 from repowise.cli.main import cli
-
-#: A terminal wide enough that a long temp path never wraps the text a test reads.
-_WIDE = {"COLUMNS": "400"}
+from repowise.cli.output import NON_TTY_WIDTH
 
 
 @pytest.fixture
-def runner():
+def runner(monkeypatch):
+    """A runner whose output is as wide as a pipe's, whatever the test process's terminal.
+
+    The shared consoles take their width at import, so a ``COLUMNS=80`` or a
+    long temp path would otherwise wrap the messages these tests read.
+    """
+    monkeypatch.setattr(console, "_width", NON_TTY_WIDTH)
+    monkeypatch.setattr(err_console, "_width", NON_TTY_WIDTH)
     return CliRunner()
 
 
@@ -249,7 +255,6 @@ class TestInitDryRun:
             cli,
             ["init", str(work_repo), "--mode", "fast", "--dry-run", "--yes"],
             catch_exceptions=False,
-            env=_WIDE,
         )
         assert result.exit_code == 0, result.output
         assert "No documentation written" in result.output
@@ -528,7 +533,7 @@ class TestStatusDoctorWithEnvDb:
         # Corrupt: not a valid SQLite file.
         (dest / ".repowise" / "wiki.db").write_text("this is not a database", encoding="utf-8")
 
-        result = runner.invoke(cli, ["doctor", str(dest)], catch_exceptions=False, env=_WIDE)
+        result = runner.invoke(cli, ["doctor", str(dest)], catch_exceptions=False)
         assert result.exit_code == 1, result.output
         # Exactly one Database row — the real connection error, not a second
         # contradictory "wiki.db not found" row.
@@ -674,7 +679,6 @@ class TestDeleteWithConfiguredDb:
             cli,
             ["delete", "--path", str(unknown), "--force"],
             catch_exceptions=False,
-            env=_WIDE,
         )
 
         assert result.exit_code == 1, result.output
