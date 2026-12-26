@@ -233,7 +233,7 @@ class _Run:
         """When task *idx* is late. Until it begins, its worker has the start-up time."""
         if began := self.task_began[idx]:
             return began + self.timeout
-        return handed_out + max(self.timeout, _STARTUP_TIMEOUT_S)
+        return handed_out + _STARTUP_TIMEOUT_S
 
     def expire(self, in_flight: dict[Future, tuple[int, float]]) -> bool:
         """Record every task past its deadline; True when any was."""
