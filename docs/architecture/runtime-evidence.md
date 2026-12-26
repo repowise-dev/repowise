@@ -2321,9 +2321,18 @@ it is written) is an open site, and so is a constant read at package level,
 every text of a module that prepares statements (a `stmt.Exec(...)` takes
 bind values), and each statement of a `.sql` file in the module (embedded or
 loaded by name): they can make a statement ambiguous, never named. A module that
-requires a library writing SQL from code (GORM, ent, Bun, xorm, squirrel,
-goqu, SQLBoiler, pop, Jet and the like) reads no sites, so its statements
-stay unjoined.
+requires a library writing SQL from code (ent, Bun, xorm, squirrel, goqu,
+SQLBoiler, pop, Jet and the like) reads no sites, so its statements stay
+unjoined. A module that requires GORM is the exception: its calls name the
+table their model's type reaches, read as open sites. A call through
+`Model(&T{})` and its finisher (`Find`, `First`, `Last`, `Take`, `Scan`,
+`Count`, `Pluck`, `Row`, `Rows`, `Create`, `Update`, `Updates`, `Save`,
+`Delete`), or `Find`/`First`/`Create`/`Save`/`Delete` on a variable whose type
+the function shows, names the table `T` maps to: a literal `TableName()`, else
+GORM's default (snake case, plural). `Model` wins over a variable's type, also
+when an earlier line put it on the handle. A custom `NamingStrategy`, a
+computed `TableName()`, a type or finisher that cannot be read, and a default
+that is not certain (`APIKey`, `Person`) give nothing.
 
 ### Java and Hibernate
 
