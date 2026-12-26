@@ -315,8 +315,9 @@ def _gated_lead(lead: Any, include_unverified: bool) -> bool:
 def summary_payload(row: Any | None, *, include_unverified: bool = False) -> dict[str, Any]:
     """The Level-1 rollup from the stored summary row.
 
-    A lead on a gated language is not named (``lead`` is ``None``); the stored
-    totals still count every opportunity.
+    A lead on a gated language is not named (``lead`` is ``None``). The totals
+    here count every opportunity; ``served_refactoring_rollup`` recounts them
+    over what the lists serve.
     """
     if row is None:
         return dict(UNAVAILABLE)

@@ -39,7 +39,6 @@ from repowise.core.analysis.health.refactoring.serving import (
     plan_payload,
     serialize,
     stored_validation,
-    summary_payload,
     validation_from_profile,
 )
 from repowise.core.analysis.health.refactoring_summary import summarize_plans
@@ -62,6 +61,7 @@ from repowise.core.persistence.crud.analysis.refactoring_opportunities import (
     refactoring_opportunities_by_id,
     refactoring_reason_counts,
     refactoring_step_counts,
+    served_refactoring_rollup,
 )
 from repowise.core.persistence.crud.analysis.refactoring_payoff import plan_payoff
 from repowise.core.persistence.crud.analysis.refactoring_recommendations import (
@@ -342,10 +342,9 @@ class RefactoringHealthService:
     # -- headline ---------------------------------------------------------
 
     async def summary(self) -> dict[str, Any]:
-        """The Level-1 rollup, read by primary key, plus what the gates hold back."""
-        payload = summary_payload(
-            await get_refactoring_summary(self._session, self._repository_id),
-            include_unverified=self._include_unverified,
+        """The Level-1 rollup over what the lists serve, plus what the gates hold back."""
+        payload = await served_refactoring_rollup(
+            self._session, self._repository_id, include_unverified=self._include_unverified
         )
         if payload.get("status") == "available":
             payload["gated"] = await self.gated()

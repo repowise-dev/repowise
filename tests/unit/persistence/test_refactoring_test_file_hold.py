@@ -114,3 +114,37 @@ async def test_opportunity_lists_and_counts_hold_back_test_files(async_session):
     assert counts["gated"] == 1
     rows, total = await list_refactoring_opportunities(async_session, rid, include_unverified=True)
     assert total == 2
+
+
+@pytest.mark.asyncio
+async def test_the_headline_counts_what_the_lists_and_facets_count(async_session):
+    """The stored rollup says two; the list serves one, so the headline says one."""
+    from repowise.core.persistence.crud.analysis.refactoring_opportunities import (
+        refactoring_facet_counts,
+        served_refactoring_rollup,
+    )
+    from repowise.core.persistence.models import RefactoringSummary
+
+    rid = await _seed(async_session)
+    assert (await served_refactoring_rollup(async_session, rid))["status"] == "unavailable"
+    async_session.add(
+        RefactoringSummary(
+            repository_id=rid,
+            opportunities_total=2,
+            summary_json='{"opportunities_total": 2, "steps_total": 2, "plans_total": 2,'
+            ' "by_status": {"open": 2, "acknowledged": 1}}',
+        )
+    )
+    await async_session.flush()
+    rollup = await served_refactoring_rollup(async_session, rid)
+    facets = await refactoring_facet_counts(async_session, rid)
+    assert rollup["opportunities_total"] == rollup["files_total"] == 1
+    assert rollup["steps_total"] == rollup["mechanical_steps_total"] == 1
+    assert rollup["by_lead_type"] == facets["lead_type"]
+    assert rollup["by_effort"] == facets["effort"]
+    assert rollup["by_confidence"] == facets["confidence"]
+    assert rollup["addresses_primary_problem"] == {"yes": 0, "no": 0, "unknown": 1}
+    assert rollup["by_status"] == {"open": 1, "acknowledged": 1}
+    assert rollup["plans_total"] == 2
+    every = await served_refactoring_rollup(async_session, rid, include_unverified=True)
+    assert every["opportunities_total"] == 2

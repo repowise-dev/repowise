@@ -16,6 +16,7 @@ answering and stops reading as current.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Select, func, select, update
@@ -882,6 +883,74 @@ async def get_refactoring_summary(
     return await session.get(RefactoringSummary, repository_id)
 
 
+async def served_refactoring_rollup(
+    session: AsyncSession, repository_id: str, *, include_unverified: bool = False
+) -> dict[str, Any]:
+    """The rollup a surface shows: the stored summary, with its opportunity and
+    step counts read from the open rows the lists serve.
+
+    The stored counts include what a gate holds back (test files, say) and
+    predate triage since the index, so a headline read from them alone names
+    more work than any list holds. The plan inventory (``plans_total`` and its
+    evidence, unattached and design shares) stays as the index wrote it.
+    """
+    from ....analysis.health.refactoring.serving import summary_payload
+
+    payload = summary_payload(
+        await get_refactoring_summary(session, repository_id),
+        include_unverified=include_unverified,
+    )
+    if payload["status"] != "available":
+        return payload
+    o = RefactoringOpportunity
+    rows = await session.execute(
+        select(
+            o.lead_refactoring_type,
+            o.effort_bucket,
+            o.confidence,
+            o.addresses_primary_problem,
+            func.count(),
+            func.sum(o.mechanical_steps),
+            func.sum(o.judgment_steps),
+        )
+        .where(
+            *_opportunity_filters(
+                repository_id, status="open", include_unverified=include_unverified
+            )
+        )
+        .group_by(
+            o.lead_refactoring_type, o.effort_bucket, o.confidence, o.addresses_primary_problem
+        )
+    )
+    by_type: Counter[str] = Counter()
+    by_effort: Counter[str] = Counter()
+    by_confidence: Counter[str] = Counter()
+    primary: Counter[str] = Counter({"yes": 0, "no": 0, "unknown": 0})
+    mechanical = judgment = 0
+    for lead_type, effort, confidence, addresses, n, mechanical_n, judgment_n in rows.all():
+        by_type[lead_type] += n
+        by_effort[effort] += n
+        by_confidence[confidence] += n
+        primary["unknown" if addresses is None else "yes" if addresses else "no"] += n
+        mechanical += int(mechanical_n or 0)
+        judgment += int(judgment_n or 0)
+    total = by_type.total()
+    return {
+        **payload,
+        "opportunities_total": total,
+        # One opportunity is one file's work.
+        "files_total": total,
+        "steps_total": mechanical + judgment,
+        "mechanical_steps_total": mechanical,
+        "judgment_steps_total": judgment,
+        "by_lead_type": dict(by_type),
+        "by_effort": dict(by_effort),
+        "by_confidence": dict(by_confidence),
+        "by_status": {**(payload.get("by_status") or {}), "open": total},
+        "addresses_primary_problem": dict(primary),
+    }
+
+
 async def refactoring_facet_counts(
     session: AsyncSession, repository_id: str, *, status: str = "open", **filters: Any
 ) -> dict[str, dict[str, int]]:
@@ -951,5 +1020,6 @@ __all__ = [
     "refactoring_opportunities_by_id",
     "refactoring_reason_counts",
     "refactoring_step_counts",
+    "served_refactoring_rollup",
     "update_refactoring_opportunity_status",
 ]
