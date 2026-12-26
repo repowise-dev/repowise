@@ -359,7 +359,8 @@ class RefactoringHealthService:
     async def directive(self) -> dict[str, Any]:
         """The Level-0 lead: one opportunity, and the exact call that opens it.
 
-        Its total is the one the summary and the lists show.
+        Its total is the one the summary and the lists show, so it pays one
+        grouped count over the open rows beside the primary-key read.
         """
         rollup = await served_refactoring_rollup(
             self._session, self._repository_id, include_unverified=self._include_unverified

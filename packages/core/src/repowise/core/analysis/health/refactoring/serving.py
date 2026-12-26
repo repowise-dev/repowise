@@ -340,8 +340,9 @@ def directive_from_summary(
         return dict(UNAVAILABLE)
     payload = _loads_dict(field(row, "summary_json"))
     lead = payload.get("lead")
-    stored = int(payload.get("opportunities_total") or 0)
-    total = stored if served_total is None else served_total
+    total = (
+        int(payload.get("opportunities_total") or 0) if served_total is None else served_total
+    )
     if _gated_lead(lead, include_unverified):
         # Deliberate shortcut: the finalizer stores one lead, so a gated lead
         # is withheld rather than replaced by the best shown opportunity.
@@ -357,13 +358,13 @@ def directive_from_summary(
         }
     if not lead:
         # The finalizer never leads with a test file, so opportunities
-        # without a lead are all in tests.
+        # without a lead are all in tests; none served means none is open.
         return {
             "status": "clear",
-            "reason": "only_test_file_opportunities" if stored else "no_open_opportunities",
+            "reason": "only_test_file_opportunities" if total else "no_open_opportunities",
             "detail": (
                 "Every open refactoring opportunity is in a test file; none leads."
-                if stored
+                if total
                 else "No refactoring opportunity is open for this repository."
             ),
             "opportunities_total": total,
