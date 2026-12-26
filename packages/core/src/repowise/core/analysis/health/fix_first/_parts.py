@@ -129,7 +129,7 @@ def _risk(files_touched: int, dependents: int | None, *, function: bool = False)
         level = "low"
     parts = [f"touches {text.plural(files_touched, 'file')}"]
     if dependents:
-        parts.append(text.imports_it(dependents, function=function))
+        parts.append(text.uses_it(dependents, function=function))
     return FixRisk(level, dependents, files_touched, "; ".join(parts).capitalize() + ".")
 
 

@@ -37,6 +37,8 @@ const OVERVIEW_HIDE = [
   "source",
   "dependencies (modules this imports)",
   "dependents (modules that import this)",
+  "dependencies (files this uses)",
+  "dependents (files that use this)",
 ];
 
 const HIDE_BY_PERSONA: Record<ReaderPersona, string[]> = {

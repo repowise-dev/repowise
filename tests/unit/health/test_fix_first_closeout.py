@@ -134,5 +134,5 @@ def test_no_text_field_carries_an_internal_token(via: str, magnitude: str) -> No
 
 def test_one_importer_reads_in_the_singular() -> None:
     item = next(i for i in _validated("unknown", "mixed", 1).items if i.kind == "finding")
-    assert item.risk.text == "Touches 1 file; its file is imported by 1 file."
-    assert text.imports_it(1) == "1 file imports it"
+    assert item.risk.text == "Touches 1 file; its file is used by 1 file."
+    assert text.uses_it(1) == "1 file uses it"

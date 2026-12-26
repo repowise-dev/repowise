@@ -372,6 +372,8 @@ class ContextAssembler:
         # page lists (and caps at 25) importers in this order.
         in_edges = sorted(file_dependency_neighbors(graph, path, incoming=True))
         out_edges = file_dependency_neighbors(graph, path, incoming=False)
+        importers = file_dependency_neighbors(graph, path, incoming=True, imports_only=True)
+        imported = file_dependency_neighbors(graph, path, incoming=False, imports_only=True)
 
         # Decoded to derive the vocabulary below, and deliberately not carried on
         # the returned context. The context used to hold a ``file_source_snippet``
@@ -429,6 +431,8 @@ class ContextAssembler:
             community_id=community.get(path, 0),
             dependents=in_edges,
             dependencies=out_edges,
+            dependents_not_importing=frozenset(in_edges).difference(importers),
+            dependencies_not_imported=frozenset(out_edges).difference(imported),
             is_api_contract=parsed.file_info.is_api_contract,
             is_entry_point=parsed.file_info.is_entry_point,
             is_test=parsed.file_info.is_test,

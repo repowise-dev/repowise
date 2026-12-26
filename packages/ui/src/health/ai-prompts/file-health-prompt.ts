@@ -234,9 +234,9 @@ function churnFacts(signals: FileHealthPromptSignals): (string | null)[] {
 function topologyFacts(signals: FileHealthPromptSignals): (string | null)[] {
   return [
     signals.in_degree != null
-      ? `${signals.in_degree} file${pluralS(signals.in_degree)} import this one, so changing its public surface reaches all of them`
+      ? `${signals.in_degree} ${signals.in_degree === 1 ? "file depends" : "files depend"} on this one, so changing its public surface reaches all of them`
       : null,
-    signals.out_degree != null ? `It imports ${signals.out_degree} others` : null,
+    signals.out_degree != null ? `It depends on ${signals.out_degree} others` : null,
     signals.age_days != null ? `First seen ${signals.age_days} days ago` : null,
   ];
 }

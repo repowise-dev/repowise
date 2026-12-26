@@ -816,7 +816,7 @@ export function blastRadiusLine(
 ): string {
   const files = detail.affected_files_total;
   const touched = `Touches ${formatNumber(files)} file${files === 1 ? "" : "s"}`;
-  if (detail.dependents == null) return `${touched}; importers not recorded.`;
+  if (detail.dependents == null) return `${touched}; dependents not recorded.`;
   const deps = detail.dependents;
-  return `${touched}; ${formatNumber(deps)} file${deps === 1 ? " imports" : "s import"} it.`;
+  return `${touched}; ${formatNumber(deps)} file${deps === 1 ? " uses" : "s use"} it.`;
 }

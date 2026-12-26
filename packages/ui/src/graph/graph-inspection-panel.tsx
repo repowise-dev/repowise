@@ -251,7 +251,7 @@ export const GraphInspectionPanel = memo(function GraphInspectionPanel({
                       </p>
                     </div>
                     <span className="text-caption text-[var(--color-text-tertiary)] shrink-0">
-                      {n.direction === "importer" ? "imports this" : "imported"}
+                      {n.direction === "importer" ? "uses this" : "used"}
                       {n.edgeCount > 1 && (
                         <span className="tabular-nums"> · {n.edgeCount}</span>
                       )}
@@ -451,10 +451,10 @@ function FileMetadata({
       <div className="flex items-center justify-between text-xs">
         <span className="text-[var(--color-text-tertiary)]">Degree</span>
         <span className="font-medium text-[var(--color-text-primary)] tabular-nums flex items-center gap-2">
-          <span className="flex items-center gap-0.5" title="In-degree (importers)">
+          <span className="flex items-center gap-0.5" title="In-degree (files that depend on it)">
             <ArrowDownToLine className="w-3 h-3 text-[var(--color-text-tertiary)]" />{inDegree}
           </span>
-          <span className="flex items-center gap-0.5" title="Out-degree (imports)">
+          <span className="flex items-center gap-0.5" title="Out-degree (files it depends on)">
             <ArrowUpFromLine className="w-3 h-3 text-[var(--color-text-tertiary)]" />{outDegree}
           </span>
         </span>

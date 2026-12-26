@@ -171,8 +171,8 @@ export function FileOverviewTab({
           description={
             <>
               <Fig>{data.graph.in_degree}</Fig>{" "}
-              {data.graph.in_degree === 1 ? "file imports" : "files import"} this one and it
-              imports <Fig>{data.graph.out_degree}</Fig>. Five of each are below, and the
+              {data.graph.in_degree === 1 ? "file depends" : "files depend"} on this one and it
+              depends on <Fig>{data.graph.out_degree}</Fig>. Five of each are below, and the
               Dependencies tab widens that to twenty — the aggregate ranks and cuts the edge
               list server-side, so neither view is the whole graph. The dependency canvas is.
             </>
